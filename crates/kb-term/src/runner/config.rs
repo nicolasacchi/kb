@@ -92,6 +92,11 @@ pub struct RunnerConfig {
     /// The omp program `usage_limits` runs; `None` looks it up as a launch
     /// does (`PATH`, then `~/.local/bin`).
     pub omp_bin: Option<PathBuf>,
+    /// Whether a terminal gets the variables of the desk, so that a program in
+    /// it can open a window there.
+    pub desktop_windows: bool,
+    /// The `systemctl` that is asked for the desk (tests give a script).
+    pub systemctl_bin: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -166,6 +171,16 @@ struct Cli {
     /// The omp program `omp usage` is run with (default: looked up on PATH).
     #[arg(long, env = "KB_TERM_OMP_BIN")]
     omp_bin: Option<PathBuf>,
+    /// Let programs in a terminal open windows on the desk of this machine
+    /// (false: a terminal never learns of a desk).
+    #[arg(
+        long,
+        env = crate::runner::desktop::SWITCH_ENV,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new(),
+        default_value = "true"
+    )]
+    desktop_windows: bool,
     /// Print the runner RPC ops this binary answers, one per line, and exit.
     #[arg(long)]
     ops: bool,
@@ -229,6 +244,8 @@ impl RunnerConfig {
             block_root: PathBuf::from("/sys/block"),
             usage_limits: cli.usage_limits,
             omp_bin: cli.omp_bin,
+            desktop_windows: cli.desktop_windows,
+            systemctl_bin: PathBuf::from("systemctl"),
         }
     }
 
@@ -262,6 +279,9 @@ impl RunnerConfig {
             block_root: PathBuf::from("/sys/block"),
             usage_limits: true,
             omp_bin: None,
+            // A test must not see the desk of the machine it runs on.
+            desktop_windows: false,
+            systemctl_bin: PathBuf::from("systemctl"),
         }
     }
     /// The responder profile for the anchor and every hidden client.
@@ -331,6 +351,17 @@ mod tests {
         assert!(Cli::try_parse_from(["kb-termd", "--usage-limits", "maybe"]).is_err());
         let with = Cli::try_parse_from(["kb-termd", "--omp-bin", "/opt/omp"]).expect("path");
         assert_eq!(with.omp_bin, Some(PathBuf::from("/opt/omp")));
+    }
+
+    #[test]
+    fn desktop_windows_are_on_by_default_and_doctor_reads_the_switch_alike() {
+        use crate::runner::desktop::switched_off;
+        let plain = Cli::try_parse_from(["kb-termd"]).expect("bare parse");
+        assert!(plain.desktop_windows);
+        for word in ["false", "0", "off", "no", "N", "F", "true", "1", "on", "y"] {
+            let cli = Cli::try_parse_from(["kb-termd", "--desktop-windows", word]).expect(word);
+            assert_eq!(cli.desktop_windows, !switched_off(word), "{word}");
+        }
     }
 
     #[test]

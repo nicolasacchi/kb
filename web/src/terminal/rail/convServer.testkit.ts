@@ -96,7 +96,7 @@ export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope
     if (!inPrompt && !inAnswer) continue;
     total += 1;
     if (end === "newest" && matches.length === 100) matches.shift();
-    if (matches.length < 100) matches.push({ n: r.n, id: r.id, field: inPrompt ? "prompt" : "answer", excerpt: around(inPrompt ? p : a, needle) });
+    if (matches.length < 100) matches.push({ n: r.n, id: r.id, field: inPrompt ? "prompt" : "answer", excerpt: around(inPrompt ? p : a, needle), left_behind: false });
   }
   return { q, scope: promptOnly ? "prompt" : "all", total_matches: total, truncated: total > matches.length, matches };
 }

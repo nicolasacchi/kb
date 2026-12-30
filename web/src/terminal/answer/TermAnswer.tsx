@@ -8,6 +8,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement,
 import { Icon } from "@kb/ui/icons";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { useDispatchHolds } from "../../hooks/useDispatch";
+import { UNSURE_COPY, askFacts } from "../asks";
 import type { HubRow } from "../hub/termHub";
 import { NEEDS_KIND_LABEL, deriveNeeds } from "../needs/needsYou";
 import type { ChoiceButton } from "../phone/choiceKeys";
@@ -133,7 +134,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
     >
       {needs !== null ? (
         <p className="kb-answer__ask" id={askId} data-testid="answer-question">
-          <span className="kb-answer__kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
+          <span className="kb-answer__kind">{askFacts(asking.live).unsure ? UNSURE_COPY : NEEDS_KIND_LABEL[needs.kind]}</span>
           {needs.tool ? <span className="kb-answer__tool">{needs.tool}</span> : null}
           <span dir="auto">{needs.text}</span>
         </p>

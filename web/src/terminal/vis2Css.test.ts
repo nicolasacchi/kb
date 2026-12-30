@@ -14,16 +14,20 @@ function rule(css: string, sel: string): string {
 }
 
 describe("VIS2 rail tab strip", () => {
-  const css = read("./termShell.css");
-  it("tabs share the strip: flex 1 1 0, min-width 0, and the strip no longer scrolls sideways", () => {
-    const tab = rule(css, ".kb-termshell__tabs > .kb-termshell__tab");
+  const css = read("../../../ui/src/sidepanel.css");
+  it("tabs share the strip: flex 1 1 0, eight of them at least 24 px each beside the open one's name, and the strip no longer scrolls sideways", () => {
+    const tab = rule(css, ".kb-panel__tabs > .kb-panel__tab");
     expect(tab).toMatch(/flex:\s*1 1 0/);
     expect(tab).toMatch(/min-width:\s*0/);
-    expect(rule(css, ".kb-termshell__tabs")).not.toMatch(/overflow-x:\s*auto/);
+    const eight = ".kb-panel__tabs:has(> :nth-child(8))";
+    expect(rule(css, `${eight} > .kb-panel__tab`)).toMatch(/min-width:\s*24px/);
+    expect(rule(css, `${eight} > .kb-panel__tab[aria-selected="true"]`)).toMatch(/flex:\s*0 1 auto/);
+    expect(read("./termShell.css")).toMatch(/--term-rail-w:\s*300px;/);
+    expect(rule(css, ".kb-panel__tabs")).not.toMatch(/overflow-x:\s*auto/);
   });
 
   it("the badge is out of flow instead of pushing the icon", () => {
-    const badge = rule(css, ".kb-termshell__badge");
+    const badge = rule(css, ".kb-panel__badge");
     expect(badge).toMatch(/position:\s*absolute/);
     expect(badge).not.toMatch(/margin-left/);
   });
@@ -58,7 +62,7 @@ describe("VIS2 Now link, hub actions and header fold", () => {
   });
 
   it("no new colour literals", () => {
-    for (const f of ["./termShell.css", "./rail/now/nowRail.css", "./hub/hubActions.css"]) {
+    for (const f of ["../../../ui/src/sidepanel.css", "./termShell.css", "./rail/now/nowRail.css", "./hub/hubActions.css"]) {
       expect(read(f), f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
     }
   });

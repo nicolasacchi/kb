@@ -266,9 +266,9 @@ export default function ReplayRoute() {
       <header className="kb-replay__head">
         <Link
           className="kb-replay__back"
-          to={`/sessions?focus=${encodeURIComponent(sid)}`}
+          to={sessionTurnUrl(sid, null)}
         >
-          <Icon.ArrowLeft aria-hidden="true" /> sessions
+          <Icon.ArrowLeft aria-hidden="true" /> session
         </Link>
         <h1 className="kb-replay__title">Replay</h1>
         {opening && (

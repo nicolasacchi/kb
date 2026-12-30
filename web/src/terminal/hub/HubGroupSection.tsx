@@ -5,9 +5,13 @@
 // terminals at once.
 
 import type { ReactElement } from "react";
+import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { ManyAll } from "../many/ManyRow";
+import type { SlateSummary } from "../../api/slateTypes";
+import { questionsForYouOn } from "../../lib/slateLanes";
+import { questionsText } from "./boards";
 import { HubItem } from "./HubItem";
 import { groupSummary, type HubGroup } from "./hubGroups";
 import { RUN_LABEL } from "./runState";
@@ -17,8 +21,11 @@ export function HubGroupSection({
   now,
   phone,
   onBusy,
+  board = null,
 }: {
   group: HubGroup;
+  /** The project's open board, when it is certain which one that is (`boardOf`). */
+  board?: SlateSummary | null;
   /** Epoch milliseconds, the page's clock tick. */
   now: number;
   phone: boolean;
@@ -45,6 +52,7 @@ export function HubGroupSection({
         <span className="kb-hub__group-sum" data-testid="hub-group-summary">
           {groupSummary(group.counts)}
         </span>
+        {board === null ? null : <BoardLink board={board} />}
         <ManyAll project={project} rows={live} />
       </header>
       {live.length > 0 ? (
@@ -70,5 +78,21 @@ export function HubGroupSection({
         </details>
       ) : null}
     </section>
+  );
+}
+
+/** Said with its own number only when that board asks the operator something. */
+function BoardLink({ board }: { board: SlateSummary }): ReactElement {
+  const n = questionsForYouOn(board);
+  return (
+    <Link
+      to={`/slates/${encodeURIComponent(board.slug)}`}
+      className="kb-hub__board"
+      data-testid="hub-board"
+      aria-label={n > 0 ? `Board, ${board.slug}, ${questionsText(n)}` : `Board, ${board.slug}`}
+      title="What the sessions of this project wrote for each other"
+    >
+      Board{n > 0 ? <span aria-hidden="true">&nbsp;{n}</span> : null}
+    </Link>
   );
 }

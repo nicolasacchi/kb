@@ -29,10 +29,10 @@ Injected block shape:
 kb-code provenance — src/lib.rs:
 - Session: fixed the gizmo race (committed 2026-07-02)
 - Decision: use a trailer instead of a squash-subject match
-- kb session: http://127.0.0.1:4000/sessions?focus=<session_id>&kb=<kb>
+- kb session: http://127.0.0.1:4000/sessions/<session_id>?kb=<kb>
 ```
 
-(`&kb=<kb>` is appended only when the line-grade response resolved one —
+(`?kb=<kb>` is appended only when the line-grade response resolved one —
 see "Known limitation" below.)
 
 **Verified injection mechanism** (see the header comment in

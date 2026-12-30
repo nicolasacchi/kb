@@ -1,23 +1,6 @@
-/* Track V — artifact version timeline + diff panel. Mirrors the
-   .comments-panel right rail (360px, border-left) so the two read as
-   siblings; uses the same --bg-alt / --border / --fg token set. */
-
-.detail--with-versions {
-  display: grid;
-  grid-template-columns: 1fr 360px;
-  height: 100%;
-}
-
-.versions-panel {
-  display: flex;
-  flex-direction: column;
-  width: 360px;
-  height: 100%;
-  background: var(--bg-panel);
-  border-left: 1px solid var(--rule);
-  font-size: var(--fs-sm);
-  overflow: hidden;
-}
+/* Track V — the versions of a document and what changed between two of them:
+   a tab of the panel beside it. The outer box is `.versions-panel` in app.css,
+   shared with the comments. */
 
 .vp__head {
   display: flex;
@@ -27,12 +10,7 @@
   border-bottom: 1px solid var(--rule);
   flex: 0 0 auto;
 }
-.vp__title {
-  font-weight: 600;
-  color: var(--ink);
-}
 .vp__mode {
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--ink-mute);
 }
@@ -75,8 +53,6 @@
   box-shadow: inset 2px 0 0 var(--rule);
 }
 .vp__memento-lab {
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   font-size: var(--fs-xs);
 }
 .vp__memento-hit {
@@ -104,8 +80,8 @@
   min-height: var(--ctl-h);
   margin-left: var(--pad-2);
   padding: 0 var(--pad-2);
-  background: transparent;
-  border: 1px solid var(--rule);
+  background: var(--bg-card);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
   color: var(--ink);
   font: inherit;
@@ -173,7 +149,6 @@
 }
 .vp__when {
   grid-area: when;
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--ink-mute);
   justify-self: end;
@@ -270,7 +245,6 @@
 }
 .vp__galley-title {
   margin: 0;
-  font-family: var(--font-serif);
   font-size: var(--fs-sm);
   font-weight: 600;
   white-space: nowrap;

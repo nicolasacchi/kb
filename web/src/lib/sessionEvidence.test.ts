@@ -1,63 +1,13 @@
 // OL IDEA3 — the pure copy and layout helpers around the server's evidence
 // sentences.
 import { describe, expect, it } from "vitest";
-import type { SessionEvidenceOut } from "../api/sessions";
 import {
   CHECKS_CAPTION,
   checkWhen,
   ignoredEditsNote,
   notNamedLine,
-  resumeEvidenceLines,
-  rowEvidence,
   segmentCaption,
 } from "./sessionEvidence";
-
-const ev = (over: Partial<SessionEvidenceOut>): SessionEvidenceOut => ({
-  verdict: "verified",
-  phrase: "cargo test passed after the last edit",
-  deciding: {
-    label: "cargo test",
-    cmd: "cargo test -p widget",
-    runners: ["cargo-test"],
-    outcome: "pass",
-    text: "passed",
-  },
-  checks_total: 1,
-  checks_after_edit: 1,
-  edits_ignored: 0,
-  uncommitted: false,
-  ...over,
-});
-
-describe("rowEvidence", () => {
-  it("carries the server's phrase and a `$ cmd` title for every row verdict", () => {
-    const r = rowEvidence(ev({}));
-    expect(r).toEqual({
-      verdict: "verified",
-      phrase: "cargo test passed after the last edit",
-      title: "$ cargo test -p widget",
-    });
-    for (const verdict of ["failing", "unconfirmed", "stale", "unchecked"] as const) {
-      expect(rowEvidence(ev({ verdict }))?.verdict).toBe(verdict);
-    }
-  });
-
-  it("is silent for no_edits, not_extracted, a missing phrase and no evidence", () => {
-    expect(rowEvidence(ev({ verdict: "no_edits" }))).toBeNull();
-    expect(rowEvidence(ev({ verdict: "not_extracted" }))).toBeNull();
-    expect(rowEvidence(ev({ phrase: undefined }))).toBeNull();
-    expect(rowEvidence(ev({ phrase: "   " }))).toBeNull();
-    expect(rowEvidence(undefined)).toBeNull();
-    expect(rowEvidence(null)).toBeNull();
-  });
-
-  it("has no title when the verdict rests on no single check", () => {
-    const r = rowEvidence(
-      ev({ verdict: "unchecked", phrase: "edited, no checks ran", deciding: undefined }),
-    );
-    expect(r?.title).toBeUndefined();
-  });
-});
 
 describe("captions and lines", () => {
   it("states what the evidence can and cannot see", () => {
@@ -93,32 +43,5 @@ describe("captions and lines", () => {
     expect(checkWhen({ after_last_edit: true })).toBe("after the last edit");
     expect(checkWhen({ after_last_edit: false })).toBe("before the last edit");
     expect(checkWhen({})).toBe("");
-  });
-});
-
-describe("resumeEvidenceLines", () => {
-  it("mirrors the CLI resume block", () => {
-    expect(resumeEvidenceLines(ev({ uncommitted: true }))).toEqual([
-      "Checks: cargo test passed after the last edit",
-      "  $ cargo test -p widget",
-      "Not committed: no commit detected in this session",
-    ]);
-    expect(resumeEvidenceLines(ev({}))).toEqual([
-      "Checks: cargo test passed after the last edit",
-      "  $ cargo test -p widget",
-    ]);
-  });
-
-  it("is silent without edits or evidence, and honest about a missing extraction", () => {
-    expect(resumeEvidenceLines(undefined)).toEqual([]);
-    expect(resumeEvidenceLines(ev({ verdict: "no_edits", phrase: undefined }))).toEqual([]);
-    expect(
-      resumeEvidenceLines(ev({ verdict: "not_extracted", phrase: undefined, deciding: undefined })),
-    ).toEqual(["Checks: not extracted for this capture"]);
-    expect(
-      resumeEvidenceLines(
-        ev({ verdict: "unchecked", phrase: "edited, no checks ran", deciding: undefined }),
-      ),
-    ).toEqual(["Checks: edited, no checks ran"]);
   });
 });

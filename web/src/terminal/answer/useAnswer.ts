@@ -1,7 +1,7 @@
 // The one way to answer an agent's question with a key, for a row, a hover card and the phone's choice bar.
 //
-// The danger is an answer to a question that is not there any more. What a session REPORTS can be minutes old
-// (Claude reports nothing when a question is answered), so an answer names the prompt on the SCREEN: the
+// The danger is an answer to a question that is not there any more. What a session REPORTS can be a moment old, and
+// somebody may answer elsewhere, so an answer names the prompt on the SCREEN: the
 // daemon's read hands out the prompt's own lines with a token, the lines are what is shown, and the token goes
 // back with the key. The daemon reads the screen again in the same request and writes the key only when it makes
 // the same token. So here:
@@ -9,17 +9,21 @@
 //   * no key before a screen was read that is newer than the question, and none where the daemon sees no prompt
 //     or not the whole of it; where the program itself shows only a part, the key that refuses alone;
 //   * after an answer the keys stay off until the screen shows another prompt or the session asks anew;
+//   * an answered question goes from the whole page at once (`lib/answeredHere.ts`): a permission with its key, a
+//     question or a plan when no prompt is left on the screen, for a form can have more than one question;
 //   * Up and Down only move the selection: they carry no token, and the prompt is read again after them;
 //   * a press just after an answer appeared, went or changed anywhere on the page counts for nothing.
 //
-// Screen text is terminal bytes: it is held here, never in a query cache. It is read twice per question (a prompt
-// may be drawn a moment after it is reported), after each key, and when somebody asks for it (`look`): a command
-// that the program shortened can be opened in the terminal, and nothing reports that. Nothing polls.
+// Screen text is terminal bytes: it is held here, never in a query cache. It is read when a question is seen, a
+// moment later (a prompt may be drawn after it is reported), after each key, and then every two seconds while the
+// answers show in a page somebody can see: the question may be answered elsewhere. A read that finds no prompt has
+// the live rows read again, for the daemon closes a question on that same look.
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { readTermScreen, type TermPrompt } from "../../api/terms";
-import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
+import { markAnswered } from "../../lib/answeredHere";
+import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
 import { toast } from "../../lib/toast";
 import { screenTail } from "../peek/screenTail";
 import { choiceKeysFor, type ChoiceButton, type ChoicePlan } from "../phone/choiceKeys";
@@ -33,12 +37,17 @@ import {
   sendKeys,
   type Drive,
 } from "../phone/driveApi";
+import { ANSWERED_COPY } from "../agentAsks";
 import { tellOnce } from "../inputLine";
 import { targetsMoved, targetsSettled } from "../pressGuards";
 import { SHOWN_COLS, answerKeys, markedOption, movesOnly, optionsOf, refuses, shownLines, withOptions, type Asking } from "./answerModel";
 
 /** The second read of the screen, for a prompt that is drawn after the harness reported it. */
 export const SCREEN_AGAIN_MS = 1500;
+/** After those two, how often the screen is read while the answers show. */
+export const SCREEN_EVERY_MS = 2_000;
+/** A read that takes longer has failed. */
+const SCREEN_WAIT_MS = 5_000;
 /** An answer that nothing was heard of by then says so. */
 export const ANSWER_LATE_MS = 10_000;
 /**
@@ -50,9 +59,9 @@ export const ANSWER_FREE_MS = 31_000;
 const TAIL_LINES = 12;
 
 export const STALE_PROMPT_COPY = "The prompt changed. Check it and answer again.";
-export const ANSWERED_COPY = "This question was answered already.";
-export const UNREAD_COPY = "The screen cannot be read. Answer in the terminal.";
-export const UNSEEN_COPY = "No question is seen on the screen. Answer in the terminal.";
+export { ANSWERED_COPY };
+export const UNREAD_COPY = "The screen cannot be read. Look at the terminal.";
+export const UNSEEN_COPY = "kb cannot see the question. Look at the terminal.";
 export const CUT_COPY = "The question does not fit on the screen. Answer in the terminal.";
 export const ABRIDGED_COPY = "Only a part of the command is shown. Approve it in the terminal, or refuse it here.";
 export const JUST_TYPED_COPY = "The terminal got a key a moment ago. Check the question and answer again.";
@@ -65,7 +74,6 @@ export const LOOK_LABEL = "Look again";
 
 const REFUSED: Readonly<Record<string, string | undefined>> = {
   [PROMPT_CHANGED_TYPE]: STALE_PROMPT_COPY,
-  [PROMPT_ANSWERED_TYPE]: ANSWERED_COPY,
   [PROMPT_ABRIDGED_TYPE]: ABRIDGED_COPY,
   [JUST_TYPED_TYPE]: JUST_TYPED_COPY,
   [SCREEN_UNREAD_TYPE]: UNREAD_COPY,
@@ -82,37 +90,70 @@ interface Shot {
   failed: boolean;
 }
 
-/** The screen of terminal `id`, read since question `key` was seen; null until then. */
-function useAskedScreen(id: string, key: string, on: boolean): { shot: Shot | null; again: () => void } {
+/** Two reads that show the same: the first one is kept, so that nothing is drawn again for the second. */
+function sameShot(a: Shot, b: Shot): boolean {
+  return (
+    a.key === b.key &&
+    a.cut === b.cut &&
+    a.failed === b.failed &&
+    a.prompt?.token === b.prompt?.token &&
+    a.prompt?.abridged === b.prompt?.abridged &&
+    a.tail.join("\n") === b.tail.join("\n")
+  );
+}
+
+/** The screen of terminal `id`, read since question `key` was seen; null until then. `unseen`: a read found no prompt. */
+function useAskedScreen(id: string, key: string, on: boolean, unseen: () => void): { shot: Shot | null; again: () => void } {
   const [shot, setShot] = useState<Shot | null>(null);
   const [round, setRound] = useState(0);
   const again = useCallback(() => setRound((n) => n + 1), []);
+  const none = useRef(unseen);
+  none.current = unseen;
   useEffect(() => {
     if (!on) return;
     const stop = new AbortController();
     let started = 0;
     let shown = 0;
+    let open = 0;
+    let failed = 0;
     const read = async (): Promise<void> => {
       started += 1;
+      open += 1;
       const nth = started;
       let next: Shot;
       try {
-        const { text, prompt, promptCut } = await readTermScreen(id, stop.signal);
+        const { text, prompt, promptCut } = await readTermScreen(id, AbortSignal.any([stop.signal, AbortSignal.timeout(SCREEN_WAIT_MS)]));
         const tail = screenTail(text, TAIL_LINES, SHOWN_COLS + 1);
         next = { key, prompt: prompt ?? null, cut: promptCut === true, tail, failed: false };
+        failed = 0;
       } catch {
         next = { key, prompt: null, cut: false, tail: [], failed: true };
+        failed += 1;
+      } finally {
+        open -= 1;
       }
-      // A slow first read never replaces the second.
-      if (stop.signal.aborted || nth < shown) return;
+      // A slow first read never replaces the second. Of the later ones, one that failed takes nothing away: a key
+      // names its prompt, and the daemon looks again.
+      if (stop.signal.aborted || nth < shown || (next.failed && nth > 2 && failed === 1)) return;
       shown = nth;
-      setShot(next);
+      setShot((was) => (was !== null && sameShot(was, next) ? was : next));
+      if (!next.failed && next.prompt === null && !next.cut) none.current();
     };
+    const seen = (): void => {
+      if (!document.hidden && open < 2) void read();
+    };
+    let every = 0;
     void read();
-    const timer = window.setTimeout(() => void read(), SCREEN_AGAIN_MS);
+    const second = window.setTimeout(() => {
+      void read();
+      every = window.setInterval(seen, SCREEN_EVERY_MS);
+    }, SCREEN_AGAIN_MS);
+    document.addEventListener("visibilitychange", seen);
     return () => {
       stop.abort();
-      window.clearTimeout(timer);
+      window.clearTimeout(second);
+      window.clearInterval(every);
+      document.removeEventListener("visibilitychange", seen);
     };
   }, [id, key, on, round]);
   return { shot: shot !== null && shot.key === key ? shot : null, again };
@@ -155,7 +196,8 @@ interface Given {
 export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => void): Answer {
   const qc = useContext(QueryClientContext);
   const plan = choiceKeysFor(drive.harness, live.request);
-  const { shot, again } = useAskedScreen(drive.termId, key, plan.mode === "keys");
+  const reread = (): void => void qc?.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
+  const { shot, again } = useAskedScreen(drive.termId, key, plan.mode === "keys", reread);
   const [sending, setSending] = useState(false);
   const [given, setGiven] = useState<Given | null>(null);
   const [late, setLate] = useState<Given | null>(null);
@@ -170,6 +212,14 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
   const left = prompt === null && answered ? given : null;
   const said = prompt !== null ? shownLines(prompt.lines) : (left?.said ?? []);
   const abridged = (prompt ?? left)?.abridged ?? false;
+
+  // Answered to its end: no prompt is left where one was answered.
+  const over = answered && shot !== null && prompt === null && !shot.cut && !shot.failed;
+  const asked = useRef(live);
+  asked.current = live;
+  useEffect(() => {
+    if (over) markAnswered(qc, asked.current);
+  }, [over, qc]);
 
   // Whatever is pressable here moved: this panel appears, shows another prompt, or goes.
   const face = `${key}|${reading ? "" : (prompt?.token ?? "none")}`;
@@ -199,16 +249,27 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
     try {
       const r = await sendKeys(drive, b.seq, moves ? undefined : prompt.token);
       if (r.kind === "sent") {
-        if (!moves) setGiven({ key, token: prompt.token, said, abridged });
+        if (!moves) {
+          setGiven({ key, token: prompt.token, said, abridged });
+          if (live.request?.kind === "permission") markAnswered(qc, live);
+        }
         onSent?.();
         again();
       }
     } catch (e: unknown) {
+      if (e instanceof DriveError && e.type === PROMPT_ANSWERED_TYPE) {
+        // Somebody was faster: that is no error, and the question is over.
+        markAnswered(qc, live);
+        again();
+        reread();
+        if (tellOnce(e)) toast.info(ANSWERED_COPY);
+        return;
+      }
       const refused = e instanceof DriveError && e.type !== null ? REFUSED[e.type] : undefined;
       if (refused !== undefined) {
         // Nothing went. Show what is asked now, if anything is.
         again();
-        void qc?.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
+        reread();
       }
       if (tellOnce(e)) toast.err(refused ?? (e instanceof DriveError ? e.detail : "Could not reach the terminal"));
     } finally {

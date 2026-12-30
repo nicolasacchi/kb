@@ -17,6 +17,7 @@ vi.mock("../hooks/useKbs", () => ({ useKbs: () => ({ data: [] }) }));
 vi.mock("../hooks/useCodeUrlForKb", () => ({ useCodeUrlForKb: () => null }));
 vi.mock("../hooks/useNavState", () => ({ useNavItems: () => [] }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
+vi.mock("../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../api/client", () => ({
   fetchKbs: vi.fn(async () => []),
   fetchRecall: vi.fn(async () => ({ hits: [] })),
@@ -75,6 +76,12 @@ describe("Cmdk desktop markup (unchanged)", () => {
     expect(foot.querySelector(".cmdk__counter")?.getAttribute("role")).toBe("status");
     expect(foot.querySelector(".cmdk__keys")).not.toBeNull();
     expect(container.querySelector(".cmdk__count")).toBeNull();
+  });
+
+  it("names the Worklog as the menu does, and still finds it by the word sessions", () => {
+    const { container, getByText } = mount();
+    fireEvent.change(container.querySelector(".cmdk__head input")!, { target: { value: "sessions" } });
+    expect(getByText("Worklog: what was done")).toBeTruthy();
   });
 });
 

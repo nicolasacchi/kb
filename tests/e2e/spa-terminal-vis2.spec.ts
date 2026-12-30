@@ -3,6 +3,7 @@ import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openTermMore } from "./fixtures/term-more";
 import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
+import { agentsAnswer, mockAgents } from "./fixtures/agents-mock";
 
 // VIS2 -- the second visual pass on the web terminal. The BSNAP goldens pin the
 // pixels; these geometry and DOM assertions pin each defect those goldens
@@ -12,7 +13,7 @@ import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
 
 const T0 = Math.floor(Date.now() / 1000);
 const id = (t: string) => `[data-testid="${t}"]`;
-const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
+const TABS = ["now", "conversation", "agents", "changes", "files", "knowledge", "board", "commands"] as const;
 
 async function box(page: Page | Locator, selector?: string): Promise<Box> {
   const loc = selector === undefined ? (page as Locator) : (page as Page).locator(selector);
@@ -133,27 +134,46 @@ for (const vp of [
   test.describe(`VIS2 desktop ${vp.w}x${vp.h}`, () => {
     test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
 
-    // V1: all seven tabs are visible inside the rail at once, no sideways scroll.
-    test("V1 all seven rail tabs sit inside the rail box with no scrolling", async ({ page }) => {
-      await openShell(page, "desktop");
-      // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
-      const tabs = Object.fromEntries(TABS.map((t) => [t, id(`term-tab-${t}`)]));
-      const parts = { rail: ".kb-termshell__rail", shrink: id("term-rail-shrink"), ...tabs };
-      await expect(async () => {
-        const { rail, shrink, ...tab } = await boxesOf(page, parts, { first: true });
-        for (const [t, b] of Object.entries(tab)) {
-          expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
-          expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
-          expect(b.x + b.width, `tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
-        }
-        expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
-      }).toPass(SETTLE);
-      const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
-      expect(strip.sw, "the strip does not scroll").toBeLessThanOrEqual(strip.cw);
-      // Icon-only tabs keep their name; the selected one shows its label.
-      await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", /^Board(, \d+ pending)?$/);
-      await expect(page.locator(id("term-tab-now"))).toContainText("Now");
-    });
+    // V1: all eight tabs are visible inside the rail at once, whichever is open, with and without a count, at the
+    // narrowest and the widest rail. No sideways scroll, no name cut off, no count on another tab.
+    for (const width of [300, 340]) {
+      for (const running of [true, false]) {
+        test(`V1 all eight rail tabs sit side by side in a ${width} px rail, ${running ? "with" : "without"} agents at work`, async ({ page }) => {
+          await mockAgents(page, agentsAnswer(running ? "workflow-open" : "workflow-completed"));
+          await openShell(page, "desktop");
+          await page.addStyleTag({ content: `.kb-termshell__body { grid-template-columns: minmax(0, 1fr) ${width}px !important; }` });
+          await expect(page.locator(id("term-tab-agents"))).toHaveAccessibleName(running ? "Agents, 5 running" : "Agents", { timeout: 20_000 });
+          await expect(page.locator(id("term-tab-board"))).toHaveAccessibleName("Board, 1 pending", { timeout: 20_000 });
+          const boxes = Object.fromEntries(TABS.map((t) => [t, id(`term-tab-${t}`)]));
+          for (const open of TABS) {
+            await page.locator(id(`term-tab-${open}`)).click();
+            await expect(page.locator(id(`term-tab-${open}`))).toHaveAttribute("aria-selected", "true");
+            // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
+            await expect(async () => {
+              const { rail, shrink, ...tab } = await boxesOf(page, { rail: ".kb-termshell__rail", shrink: id("term-rail-shrink"), ...boxes }, { first: true });
+              expect(Math.abs(rail.width - width), `the rail is ${rail.width} px`).toBeLessThanOrEqual(1);
+              const row = Object.values(tab);
+              for (const [t, b] of Object.entries(tab)) {
+                expect(inside(b, rail), `${open} open: tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+                expect(b.width, `${open} open: tab ${t} is wide enough to press`).toBeGreaterThanOrEqual(23.5);
+                expect(b.x + b.width, `${open} open: tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
+                expect(Math.abs(b.y - row[0].y), `${open} open: tab ${t} is in the one row`).toBeLessThanOrEqual(0.5);
+              }
+              expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+            }).toPass(SETTLE);
+            const cut = await page.locator(".kb-panel__tabs").evaluate((el) => {
+              const label = el.querySelector(".kb-panel__tab-label")!;
+              const off = [...el.querySelectorAll(".kb-panel__badge")].filter((b) => {
+                const [n, t] = [b.getBoundingClientRect(), b.closest(".kb-panel__tab")!.getBoundingClientRect()];
+                return n.left < t.left - 0.5 || n.right > t.right + 0.5;
+              });
+              return { strip: el.scrollWidth - el.clientWidth, label: label.scrollWidth - label.clientWidth, name: label.textContent, off: off.length };
+            });
+            expect(cut, `${open} open`).toEqual({ strip: 0, label: 0, name: open[0].toUpperCase() + open.slice(1), off: 0 });
+          }
+        });
+      }
+    }
 
     // V2: Open in Board is a small link on the asks header row.
     test("V2 Open in Board is a quiet link on the section's header row", async ({ page }) => {
@@ -336,22 +356,46 @@ for (const vp of [
       expect(hits, "grip overlaps").toEqual([]);
     });
 
-    // V1 on the phone: the sheet's tabs are all inside the sheet.
-    test("V1 all seven sheet tabs sit inside the open sheet", async ({ page }) => {
-      await openShell(page, "phone", "conversation");
+    // V1 on the phone: the sheet's tabs are all inside the sheet, in one row, each a finger wide; the open one's name
+    // stands in the handle's row.
+    test("V1 all eight sheet tabs sit in one row of the open sheet", async ({ page }) => {
+      await mockAgents(page, agentsAnswer("workflow-open"));
+      await openShell(page, "phone", "agents");
       await page.locator(id("term-sheet-handle")).click();
-      await expect(page.locator(id("term-tab-conversation"))).toBeVisible();
+      await expect(page.locator(id("term-tab-agents"))).toBeVisible();
+      await expect(page.locator(".kb-panel__handle-name")).toHaveText("Agents");
+      await expect(page.locator(id("term-tab-agents"))).toHaveAccessibleName("Agents, 5 running", { timeout: 20_000 });
       // The sheet opens with a transition: a box read mid-flight is the grip-height sheet while the
       // tabs are read a moment later at their final place. Retry until one consistent reading holds.
       await expect(async () => {
         const sheet = await box(page, id("term-sheet"));
+        const top = (await box(page, id("term-tab-now"))).y;
         for (const t of TABS) {
           const b = await box(page, id(`term-tab-${t}`));
-          expect(inside(b, sheet), `tab ${t} ${JSON.stringify(b)} inside sheet ${JSON.stringify(sheet)}`).toBe(true);
+          expect(inside(b, sheet, 1), `tab ${t} ${JSON.stringify(b)} inside sheet ${JSON.stringify(sheet)}`).toBe(true);
+          expect(Math.abs(b.y - top), `tab ${t} is in the one row`).toBeLessThanOrEqual(0.5);
+          expect(b.height, `tab ${t} height`).toBeGreaterThanOrEqual(44);
+          expect(b.width, `tab ${t} width`).toBeGreaterThanOrEqual(44);
         }
       }).toPass({ timeout: 10_000 });
-      const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
+      const strip = await page.locator(".kb-panel__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
       expect(strip.sw).toBeLessThanOrEqual(strip.cw);
     });
   });
 }
+
+test.describe("VIS2 phone 320x640", () => {
+  test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+  test("V1 the eight sheet tabs share a narrow phone with no sideways scroll", async ({ page }) => {
+    await openShell(page, "phone", "agents");
+    await page.locator(id("term-sheet-handle")).click();
+    await expect(page.locator(id("term-tab-commands"))).toBeVisible();
+    await expect(async () => {
+      const sheet = await box(page, id("term-sheet"));
+      for (const t of TABS) expect(inside(await box(page, id(`term-tab-${t}`)), sheet, 1), `tab ${t} inside the sheet`).toBe(true);
+    }).toPass({ timeout: 10_000 });
+    const over = await page.locator(id("term-sheet")).evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, ...[...el.querySelectorAll(".kb-panel__tabs, .kb-termshell__panel")].map((x) => x.scrollWidth - x.clientWidth)));
+    expect(over).toBeLessThanOrEqual(0);
+  });
+});

@@ -28455,6 +28455,38 @@ async fn beat_binds_a_kb_term_terminal_and_live_status_names_it() {
     assert_eq!(id["terminal_admitted"], true, "{id}");
 }
 
+/// `/branch` in Claude Code: the old session ends and its copy starts, in one
+/// process. `/fork` there starts a copy in the background, which inherits the
+/// terminal's id and runs under another process.
+#[tokio::test]
+async fn a_copied_session_takes_its_terminal_and_one_in_the_background_does_not() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list".to_string(), runner_list_reply(&["abc123"]));
+    let fake_dir = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_runner(fake_dir.path(), replies);
+    let (_tmp, addr) = boot_with_terminal(&fake).await;
+    let client = reqwest::Client::new();
+    get_terms_list(&client, addr).await;
+    for (sid, event, pid) in [
+        ("first-1", "start", 4242),
+        ("first-1", "end", 4242),
+        ("copy-1", "start", 4242),
+        ("background-1", "start", 9999),
+        ("background-1", "prompt", 9999),
+        ("copy-1", "prompt", 4242),
+    ] {
+        let none = serde_json::json!({});
+        post_term_beat(&client, addr, sid, event, Some("abc123"), Some(pid), none).await;
+    }
+    let row = live_status_row(&client, addr, "copy-1", false).await;
+    assert_eq!(row["term"], "abc123", "{row}");
+    let row = live_status_row(&client, addr, "background-1", false).await;
+    assert!(row.get("term").is_none(), "{row}");
+    let list = get_terms_list(&client, addr).await;
+    let list_body: serde_json::Value = list.json().await.unwrap();
+    assert_eq!(list_body["terms"][0]["session_id"], "copy-1", "{list_body}");
+}
+
 #[tokio::test]
 async fn beat_triggers_an_async_directory_refresh_and_late_binds() {
     // FXT13: the async beat-triggered path (maybe_refresh_term_dir) has no
@@ -28627,9 +28659,12 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let client = reqwest::Client::new();
     let list = get_terms_list(&client, addr).await;
     assert_eq!(list.status().as_u16(), 200);
-    // The list read is one runner connection for the rows plus one capability ping (FSR2); what the
-    // gated/ungated enters below must not add is anything beyond this count.
-    let after_list = fake.conns.load(std::sync::atomic::Ordering::SeqCst);
+    // A question is looked for on the screen, so reads are free; what the
+    // gated/ungated enters below must not add is a key.
+    let enters = || {
+        let ops = fake.ops.lock().unwrap();
+        ops.iter().filter(|o| *o == "enter").count()
+    };
     post_term_beat(
         &client,
         addr,
@@ -28669,19 +28704,13 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     assert_eq!(resp.status().as_u16(), 403, "ungated enter must be refused");
     let text = resp.text().await.unwrap();
     assert!(!text.contains("term-blocked"), "{text}");
-    assert!(
-        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == after_list,
-        "the ungated caller must not reach the runner"
-    );
+    assert_eq!(enters(), 0, "the ungated caller must not reach the runner");
     // The gated enter on a blocked binding is a 409, never a relay.
     let resp = enter(true).await;
     assert_eq!(resp.status().as_u16(), 409, "blocked enter must be 409");
     let text = resp.text().await.unwrap();
     assert!(text.contains("urn:kb:errors:term-blocked"), "{text}");
-    assert!(
-        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == after_list,
-        "a blocked binding refuses before the runner relay"
-    );
+    assert_eq!(enters(), 0, "a blocked binding refuses before the relay");
     // After an unblocked beat the same bound terminal relays again.
     post_term_beat(
         &client,
@@ -28869,6 +28898,8 @@ async fn paste_with_enter_maps_an_enter_side_runner_error_inside_a_200() {
 /// FUBRANCH — `rewound_turns` on `GET /api/sessions/{id}/view`: a rewound
 /// Claude Code branch names its abandoned turns, the field follows the
 /// `?turns=` window and the `?fields=` gate, and a linear transcript omits it.
+/// WAYS-LEFT: an omp capture with the same go-back says the same, and so does
+/// the lean shape of both.
 // invariant:11 rewound_turns through the real view route
 #[tokio::test]
 async fn view_route_rewound_turns_follow_window_fields_and_linearity() {
@@ -28907,7 +28938,35 @@ async fn view_route_rewound_turns_follow_window_fields_and_linearity() {
         asst("lin-e2e", 4, 3),
     ]
     .join("\n");
+    // The same go-back as the omp adapter writes it: no parent, a mark.
+    let omp_line = |n: u32, role: &str| {
+        let mut v = serde_json::json!({
+            "sessionId": "omp-e2e", "type": role, "uuid": uu(n),
+            "timestamp": format!("2026-05-27T08:00:{n:02}Z"),
+            "message": {"role": role, "content": [{"type": "text", "text": format!("text {n}")}]},
+        });
+        if n == 3 || n == 4 {
+            v["leftBehind"] = serde_json::json!({"after": uu(2)});
+        }
+        v.to_string()
+    };
+    let omp = [
+        r#"{"sessionId":"omp-e2e","type":"adapter-meta","harness":"omp"}"#.to_string(),
+        omp_line(1, "user"),
+        omp_line(2, "assistant"),
+        omp_line(3, "user"),
+        omp_line(4, "assistant"),
+        r#"{"sessionId":"omp-e2e","type":"system","subtype":"branch_summary","content":"no luck"}"#
+            .to_string(),
+        omp_line(5, "user"),
+        omp_line(6, "assistant"),
+    ]
+    .join("\n");
     let global = vec![
+        (
+            "session-20260601T120000Z-omp-e2e.html",
+            session_transcript_html("omp-e2e", "20260601T120000Z", &omp),
+        ),
         (
             "session-20260601T100000Z-rw-e2e.html",
             session_transcript_html("rw-e2e", "20260601T100000Z", &rewound),
@@ -28931,7 +28990,7 @@ async fn view_route_rewound_turns_follow_window_fields_and_linearity() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let (_, all) = get("/api/sessions?limit=50".into()).await;
-        if all["sessions"].as_array().is_some_and(|a| a.len() == 2) {
+        if all["sessions"].as_array().is_some_and(|a| a.len() == 3) {
             break;
         }
         assert!(
@@ -28981,6 +29040,34 @@ async fn view_route_rewound_turns_follow_window_fields_and_linearity() {
     // A linear transcript never carries it.
     let (_, lin) = get("/api/sessions/lin-e2e/view?turns=all".into()).await;
     assert!(lin.get("rewound_turns").is_none(), "{lin}");
+
+    // Both tools, both shapes.
+    for (sid, lean) in [("rw-e2e", true), ("omp-e2e", false), ("omp-e2e", true)] {
+        let fields = if lean { "turns,lean" } else { "turns" };
+        let (_, v) = get(format!(
+            "/api/sessions/{sid}/view?fields={fields}&turns=all"
+        ))
+        .await;
+        assert_eq!(v["rewound_turns"], full["rewound_turns"], "{sid}: {v}");
+        let note = serde_json::json!([{"turn_id": tid(4), "text": "no luck"}]);
+        let want = if sid == "omp-e2e" {
+            note
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(v["rewound_notes"], want, "{sid}: {v}");
+        assert!(v.get("rewound_elsewhere").is_none(), "{sid}: {v}");
+        // The newest turn alone, lean: the older ones that were left are named.
+        let (_, v) = get(format!(
+            "/api/sessions/{sid}/view?fields=turns,lean&turns=1"
+        ))
+        .await;
+        assert!(v.get("rewound_turns").is_none(), "{sid}: {v}");
+        assert_eq!(v["rewound_elsewhere"], full["rewound_turns"], "{sid}: {v}");
+    }
+    let (_, lin) = get("/api/sessions/lin-e2e/view?fields=turns,lean&turns=all".into()).await;
+    assert!(lin.get("rewound_turns").is_none(), "{lin}");
+    assert!(lin.get("rewound_notes").is_none(), "{lin}");
 }
 
 // --- STATREG: typed `status` beats -------------------------------------------
@@ -30334,7 +30421,8 @@ async fn turnslim_measure_windows_default_vs_lean() {
                     "{label}: all must not truncate"
                 );
             }
-            assert!(lv.get("side_lanes").is_none() && lv.get("rewound_turns").is_none());
+            assert!(lv.get("side_lanes").is_none());
+            assert_eq!(dv["rewound_turns"], lv["rewound_turns"], "{label}");
             assert!(!l.contains("\"raw_lines\"") && !l.contains("\"input_view\""));
             assert!(d.contains("\"raw_lines\""));
             if spec == "all" {
@@ -31122,7 +31210,7 @@ async fn lean_view_of_a_segmented_chain_member_keeps_the_chain_totals_and_drops_
     assert_eq!(lean["turns_returned"], n);
     assert_eq!(lean["turns"].as_array().unwrap().len() as u64, n);
     assert_eq!(lean["segment"]["count"], 3, "{lean}");
-    for key in ["raw_lines", "side_lanes", "rewound_turns", "input_view"] {
+    for key in ["raw_lines", "side_lanes", "input_view"] {
         assert!(!has_key(&lean, key), "lean carries no `{key}`: {lean}");
     }
 }

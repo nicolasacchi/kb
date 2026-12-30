@@ -74,6 +74,14 @@ describe("blockedTermCount", () => {
     ).toBe(2);
   });
 
+  it("the live row of a session wins over the list, both ways", () => {
+    const live = (sid: string, blocked: boolean) => ({ session_id: sid, blocked, state: "working" }) as LiveStatusRow;
+    const rows = [row("a", { session_id: "s-a", blocked: true }), row("b", { session_id: "s-b", blocked: false }), row("c", { session_id: "s-c", blocked: true })];
+    // Answered; asks and the list does not know it yet; no live row.
+    expect(blockedTermCount(rows, undefined, [live("s-a", false), live("s-b", true)])).toBe(2);
+    expect(blockedTermCount(rows, undefined, [live("s-a", false), live("s-b", false), live("s-c", false)])).toBe(0);
+  });
+
   it("a stale blocked row (its holder does not answer) is ended, not waiting on the operator", () => {
     expect(
       blockedTermCount([
@@ -172,5 +180,43 @@ describe("useNavState and snooze", () => {
     act(() => removeSnooze("s-a"));
     expect(screen.getByTestId("n").textContent).toBe("2");
     __resetSnoozes();
+  });
+});
+
+// ELSEWHERE - the one number also has the sessions that wait in no terminal of kb.
+describe("useNavState and what runs elsewhere", () => {
+  const live = (sid: string, o: Partial<LiveStatusRow> = {}) =>
+    ({ session_id: sid, source: "hook", state: "working", blocked: true, blocked_since_unix: 7, since_unix: 7, place: "outside", ...o }) as unknown as LiveStatusRow;
+  const show = (rows: LiveStatusRow[]) => {
+    const qc = new QueryClient();
+    qc.setQueryData(["terms"], [row("a", { blocked: true, session_id: "s-a" })]);
+    qc.setQueryData(["sessions", "live"], rows);
+    render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    return () => screen.getByTestId("n").textContent;
+  };
+
+  it("adds the ones outside kb and the helpers, and a terminal's own session once", () => {
+    const n = show([live("s-a"), live("s-out"), live("s-in", { place: "inside" }), live("s-unknown", { place: undefined })]);
+    expect(n()).toBe("3");
+  });
+
+  it("leaves a snoozed one out", () => {
+    localStorage.clear();
+    __resetSnoozes();
+    const out = live("s-out");
+    const n = show([out]);
+    expect(n()).toBe("2");
+    act(() => addSnooze(makeSnooze(out, "1h", Date.now())));
+    expect(n()).toBe("1");
+    __resetSnoozes();
+  });
+
+  it("a caller without terminals has no such number", () => {
+    admitted = false;
+    expect(show([live("s-out")])()).toBe("0");
   });
 });

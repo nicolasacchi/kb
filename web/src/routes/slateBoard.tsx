@@ -483,6 +483,7 @@ export default function SlateBoardRoute() {
         rows={history.rows}
         loading={history.loading}
         error={history.error}
+        onRetry={history.retry}
         onClose={closeHistory}
         mobile={isMobile}
         flashSeq={flashSeq}

@@ -42,14 +42,16 @@ describe("DoorStrip", () => {
     expect(out).toContain("Library");
   });
 
-  it("keeps the five real doors' markup", () => {
+  it("keeps the real doors' markup", () => {
     const out = html(NAV_ITEMS, "/sessions");
-    for (const l of ["Library", "Search", "Memory", "Worklog", "Lists"]) {
+    for (const l of ["Terminals", "Worklog", "Library", "Search", "Memory"]) {
       expect(out).toContain(`title="${l}"`);
     }
     expect(out).toContain('aria-current="page"');
     expect(out).toContain('data-testid="header-sessions-tab"');
     expect(out).not.toContain("kb-door__badge");
+    // MENU5: in this order, and no door to Lists.
+    expect([...out.matchAll(/title="([A-Za-z]+)"/g)].map((m) => m[1])).toEqual(["Terminals", "Worklog", "Library", "Search", "Memory"]);
   });
 });
 

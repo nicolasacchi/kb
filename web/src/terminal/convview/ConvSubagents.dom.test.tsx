@@ -76,7 +76,7 @@ describe("ConvSubagents", () => {
     expect(q(container, "convview-subagents")).not.toBeNull();
     expect(head.tagName).toBe("BUTTON");
     expect(head.getAttribute("aria-expanded")).toBe("false");
-    expect(head.textContent).toContain("Subagents");
+    expect(head.textContent).toBe("Agents2");
     expect(q(container, "convview-subagents-count")?.textContent).toBe("2");
     expect(q(container, "convview-subagents-list")).toBeNull();
     expect(all(container, "convview-subagent")).toHaveLength(0);

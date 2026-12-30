@@ -36,7 +36,8 @@ use kb_core::sessions::omp_tail::OmpTailTranslator;
 use serde_json::Value;
 
 /// Existing capture fixtures plus `tail-omp-session.jsonl`, written for this
-/// test (a title slot, an abandoned branch, every translated entry kind).
+/// test (a title slot, a branch that was left behind and is marked, every
+/// translated entry kind).
 /// `resultcap-omp-session.jsonl` holds tool results at, one over and well over
 /// the result cap, one of them with multi-byte characters at the cut.
 const FIXTURES: [&str; 8] = [
@@ -151,6 +152,7 @@ fn the_tail_translator_emits_the_lines_the_capture_program_emits() {
     let program = translate_program();
     let scratch = tempfile::tempdir().expect("create a scratch dir");
     let mut with_line_ids = Vec::new();
+    let mut marked = 0;
     for name in FIXTURES {
         let path = hooks_dir().join("tests/fixtures").join(name);
         let raw = std::fs::read_to_string(path).expect("read an omp fixture");
@@ -164,6 +166,7 @@ fn the_tail_translator_emits_the_lines_the_capture_program_emits() {
             jq.pop();
         }
         assert!(!jq.is_empty(), "{name}: the jq program emitted nothing");
+        marked += jq.iter().filter(|l| l.get("leftBehind").is_some()).count();
 
         // The tail takes the session id and cwd from the live row; here they
         // are the file's own header, which is what the capture reads.
@@ -192,5 +195,6 @@ fn the_tail_translator_emits_the_lines_the_capture_program_emits() {
             assert_eq!(ours, theirs, "{name}: line {i} differs from the jq line");
         }
     }
+    assert!(marked > 0, "no fixture holds a branch that was left behind");
     eprintln!("omp tail parity witness: line ids compared in {with_line_ids:?}");
 }

@@ -108,7 +108,7 @@ test("shell: capture sheet", async ({ page }, info) => {
     surface: "capture-sheet",
     open: async (p) => {
       await home(p);
-      await p.locator('.kb-head [data-kb-act="capture"]').click();
+      await p.locator('[data-kb-act="capture"]').click();
       await p.getByRole("dialog", { name: "capture files" }).waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
     },
     regions: {
@@ -259,12 +259,11 @@ test("Q12: 915x412 touch pass: which shell renders", async ({ page }) => {
       doors: vis(".kb-head .kb-doors"),
       menu: vis("[data-kb-spine-menu]"),
       tabbar: vis(".kb-tabbar"),
-      rail: vis(".body--with-rail > .kb-side"),
       coarse: window.matchMedia("(pointer: coarse)").matches,
     };
   });
   const shell = m.tabbar || m.menu ? "phone" : "desktop";
-  answer(12, `web 915x412 touch -> ${shell} shell (doors ${m.doors}, spine menu ${m.menu}, tab bar ${m.tabbar}, filter rail ${m.rail}, coarse ${m.coarse})`);
+  answer(12, `web 915x412 touch -> ${shell} shell (doors ${m.doors}, spine menu ${m.menu}, tab bar ${m.tabbar}, coarse ${m.coarse})`);
 });
 
 // The cascade proof. The phone stylesheets are imported last in main.tsx, so they sit in the main

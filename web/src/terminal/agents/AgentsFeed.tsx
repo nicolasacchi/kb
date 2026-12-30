@@ -3,10 +3,7 @@
 
 import { useMemo, type ReactElement, type ReactNode } from "react";
 import { useTermAgents } from "../../hooks/useTermAgents";
-import { ConvSubagents, type ConvSubagentsProps } from "../convview/ConvSubagents";
-import { foldName, agentNames } from "./agentsModel";
-import { AgentsFeedContext, useAgentsFeed, type AgentsFeedValue } from "./agentsContext";
-import { agentsLineParts } from "./AgentsLine";
+import { AgentsFeedContext, type AgentsFeedValue } from "./agentsContext";
 
 export interface AgentsFeedProps {
   termId: string;
@@ -26,15 +23,4 @@ export function AgentsFeed({ termId, sid, presumed, working, background, childre
     [termId, sid, working, answer, tooOld, receivedAt],
   );
   return <AgentsFeedContext.Provider value={value}>{children}</AgentsFeedContext.Provider>;
-}
-
-/** The strip of captured subagents, without those the Agents line lists: an agent has one row. */
-export function CapturedSubagents(props: ConvSubagentsProps): ReactElement {
-  const agents = useAgentsFeed();
-  const listed = agentsLineParts(agents, Date.now()) !== null ? agents.answer : null;
-  const cards = useMemo(() => {
-    const names = agentNames(listed);
-    return names.size === 0 ? props.cards : props.cards.filter((c) => !names.has(foldName(c.name)));
-  }, [listed, props.cards]);
-  return <ConvSubagents {...props} cards={cards} />;
 }

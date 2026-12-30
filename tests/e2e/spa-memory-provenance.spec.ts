@@ -13,13 +13,12 @@ test.describe("provenance dossier — CT-E4 widened gate", () => {
   test("the dossier opens for a memory with no origin session (hand-written origin, honest chain absence)", async ({
     page,
   }) => {
-    await page.goto(`http://127.0.0.1:${PORT}/memory`);
+    await page.goto(`http://127.0.0.1:${PORT}/memory?scope=global`);
     const row = page.getByTestId("memory-item").filter({ hasText: "Prefers tabs" });
     await expect(row).toBeVisible({ timeout: 10_000 });
 
-    const btn = row.getByRole("button", { name: "provenance" });
-    await expect(btn).toBeEnabled();
-    await btn.click();
+    await row.getByTestId("memory-more").click();
+    await page.getByTestId("memory-act-details").click();
 
     const dossier = page.getByTestId("provenance-thread");
     await expect(dossier).toBeVisible();

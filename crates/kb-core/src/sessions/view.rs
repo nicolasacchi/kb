@@ -224,7 +224,8 @@ pub struct SessionView {
     /// FUBRANCH — ids of turns the live conversation LEFT BEHIND (a rewound
     /// or edited Claude Code prompt and everything below it; the same
     /// `parentUuid` chain the handoff reader walks, one shared walker in
-    /// `sessions::chain`). DERIVED per read from the whole document, never
+    /// `sessions::chain`; in an omp capture the lines its adapter marked, see
+    /// WAYS-LEFT there). DERIVED per read from the whole document, never
     /// stored, never a rank/sort/filter term, never an input to the digest,
     /// chunks, excerpt or the `code` evidence lane. Empty when nothing was
     /// rewound OR the chain cannot be trusted (no uuids, a cycle, a missing
@@ -233,6 +234,10 @@ pub struct SessionView {
     /// turn, so a streaming turn has no final status); the capture wins.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rewound: Vec<String>,
+    /// WAYS-LEFT — what the agent itself wrote about a branch that was left
+    /// (omp's `branch_summary`, off by default there). Derived like `rewound`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rewound_notes: Vec<RewoundNote>,
     pub outline: Vec<OutlineRow>,
     pub tasks_final: Vec<TaskBoardRow>,
     pub subagents: Vec<SubagentSummary>,
@@ -357,6 +362,15 @@ pub struct SubagentSummary {
     pub tool_calls: u32,
     pub errors: u32,
     pub truncated: bool,
+}
+
+/// What the agent wrote about a branch of the conversation that was left.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RewoundNote {
+    /// The last turn of that branch.
+    pub turn_id: String,
+    pub text: String,
 }
 
 /// A consecutive run of sidechain turns (reader.md Proposal 4's "in-flow"
@@ -3071,6 +3085,7 @@ pub fn session_view(jsonl: &str, tail: &TailBlocks, _opts: &ViewOptions) -> Sess
 
     let side_lanes = build_side_lanes(&turns);
     let rewound = rewound_turn_ids(jsonl, &turns);
+    let rewound_notes = rewound_notes(jsonl, &turns, &rewound);
     let outline = build_outline(&turns);
     let minimap = build_minimap(&turns);
     let tasks_final = carry
@@ -3101,11 +3116,15 @@ pub fn session_view(jsonl: &str, tail: &TailBlocks, _opts: &ViewOptions) -> Sess
         })
         .unwrap_or_default();
 
-    let opening = outline.first().map(|row| Anchor {
+    // How the conversation opened and ended is said by its own turns, not by
+    // those it left behind.
+    let left: HashSet<&str> = rewound.iter().map(String::as_str).collect();
+    let first = outline.iter().find(|row| !left.contains(row.id.as_str()));
+    let opening = first.or(outline.first()).map(|row| Anchor {
         text: outline_full_prose(&turns, &row.id).unwrap_or_else(|| row.preview.clone()),
         turn_id: Some(row.id.clone()),
     });
-    let outcome = build_outcome(&turns, tail, carry.stop_reason.clone());
+    let outcome = build_outcome(&turns, &left, tail, carry.stop_reason.clone());
 
     let event_times = carry.event_times.clone();
     let active = active_secs(&event_times);
@@ -3152,6 +3171,7 @@ pub fn session_view(jsonl: &str, tail: &TailBlocks, _opts: &ViewOptions) -> Sess
         turns,
         side_lanes,
         rewound,
+        rewound_notes,
         outline,
         tasks_final,
         subagents,
@@ -3169,36 +3189,143 @@ pub fn session_view(jsonl: &str, tail: &TailBlocks, _opts: &ViewOptions) -> Sess
 /// it is off the live chain; a mixed turn, a sidechain turn and a turn with no
 /// chain record stay unmarked.
 pub fn rewound_turn_ids(jsonl: &str, turns: &[Turn]) -> Vec<String> {
-    use super::chain::Verdict;
-    let Some(verdicts) = super::chain::chain_verdicts(jsonl) else {
+    let Some(marks) = super::chain::chain_verdicts(jsonl).map(TurnMarks::new) else {
         return Vec::new();
     };
-    // A human turn carries no `raw_lines`, but its id is derived from its
-    // record's uuid; assistant turns also fold further records, named by
-    // `raw_lines`. Only chain records decide a turn: a snapshot or mode line
-    // folded into the same turn says nothing about the branch.
-    let by_id: HashMap<String, Verdict> = verdicts
-        .by_uuid
-        .iter()
-        .map(|(u, v)| (turn_id_from_uuid(u), *v))
-        .collect();
     turns
         .iter()
-        .filter(|t| !t.sidechain)
-        .filter(|t| {
-            let own = by_id.get(&t.id).copied();
-            let folded = t.raw_lines.iter().filter_map(|l| verdicts.by_line.get(l));
-            let mut any = false;
-            for v in own.iter().chain(folded) {
-                any = true;
-                if *v != Verdict::Off {
-                    return false;
-                }
-            }
-            any
-        })
+        .filter(|t| !t.sidechain && marks.rewound(&t.id, &t.raw_lines))
         .map(|t| t.id.clone())
         .collect()
+}
+
+/// What the chain says about whole turns.
+struct TurnMarks {
+    by_id: HashMap<String, super::chain::Verdict>,
+    by_line: HashMap<u32, super::chain::Verdict>,
+}
+
+impl TurnMarks {
+    fn new(verdicts: super::chain::ChainVerdicts) -> Self {
+        let by_uuid = verdicts.by_uuid.iter();
+        Self {
+            by_id: by_uuid.map(|(u, v)| (turn_id_from_uuid(u), *v)).collect(),
+            by_line: verdicts.by_line,
+        }
+    }
+
+    /// A human turn carries no `raw_lines`, but its id is derived from its
+    /// record's uuid; assistant turns also fold further records, named by
+    /// `raw_lines`. Only chain records decide a turn: a snapshot or mode line
+    /// folded into the same turn says nothing about the branch.
+    fn rewound(&self, id: &str, raw_lines: &[u32]) -> bool {
+        use super::chain::Verdict;
+        let folded = raw_lines.iter().filter_map(|l| self.by_line.get(l));
+        let mut any = false;
+        for v in self.by_id.get(id).into_iter().chain(folded) {
+            any = true;
+            if *v != Verdict::Off {
+                return false;
+            }
+        }
+        any
+    }
+}
+
+/// WAYS-LEFT — the live tail's twin of [`rewound_turn_ids`]: it is fed the lines
+/// that [`view_append`] is fed and judges a turn by the same rule, so a turn is
+/// left behind there exactly when a capture of the same lines says so.
+#[derive(Default)]
+pub struct RewoundLog {
+    log: super::chain::ChainLog,
+    /// `None` while nothing was left.
+    marks: Option<TurnMarks>,
+    known: bool,
+}
+
+impl RewoundLog {
+    pub fn push(&mut self, lines: &str) {
+        self.log.push(lines);
+        self.judge();
+    }
+
+    /// The first line was not the first of the session.
+    pub fn starts_in_the_middle(&mut self) {
+        self.log.starts_in_the_middle();
+        self.judge();
+    }
+
+    fn judge(&mut self) {
+        use super::chain::Verdict;
+        let verdicts = self.log.verdicts();
+        self.known = verdicts.is_some();
+        self.marks = verdicts
+            .filter(|v| v.by_line.values().any(|v| *v == Verdict::Off))
+            .map(TurnMarks::new);
+    }
+
+    /// Whether the lines say where every turn stands. `false`: nothing is
+    /// marked because nothing is known.
+    pub fn known(&self) -> bool {
+        self.known
+    }
+
+    /// Whether anything was left behind at all.
+    pub fn any(&self) -> bool {
+        self.marks.is_some()
+    }
+
+    /// Whether the turn `id` made of `raw_lines` was left behind.
+    pub fn is_left(&self, id: &str, raw_lines: &[u32]) -> bool {
+        let marks = self.marks.as_ref();
+        marks.is_some_and(|m| m.rewound(id, raw_lines))
+    }
+}
+
+/// WAYS-LEFT — the `branch_summary` lines of an omp capture, each with the last
+/// turn of the branch it is about: the newest one left behind before it.
+fn rewound_notes(jsonl: &str, turns: &[Turn], rewound: &[String]) -> Vec<RewoundNote> {
+    if rewound.is_empty() || !jsonl.contains("\"branch_summary\"") {
+        return Vec::new();
+    }
+    let left: HashSet<&str> = rewound.iter().map(String::as_str).collect();
+    let by_line: HashMap<u32, &str> = turns
+        .iter()
+        .filter(|t| left.contains(t.id.as_str()))
+        .flat_map(|t| t.raw_lines.iter().map(|l| (*l, t.id.as_str())))
+        .collect();
+    let mut last: Option<String> = None;
+    let mut notes: Vec<RewoundNote> = Vec::new();
+    for (n, line) in jsonl.lines().enumerate() {
+        // Asked first: the line counts among those of the answer before it.
+        if let Some(text) = branch_summary_text(line) {
+            if let Some(turn_id) = last.clone() {
+                notes.push(RewoundNote { turn_id, text });
+            }
+        } else if let Some(id) = by_line.get(&(n as u32)) {
+            last = Some((*id).to_string());
+        } else if line.contains("\"leftBehind\"") {
+            // A prompt: its id is its record's uuid, and it has no `raw_lines`.
+            let record = serde_json::from_str::<Value>(line).ok();
+            let uuid = record.as_ref().and_then(|v| v["uuid"].as_str());
+            let id = uuid.map(turn_id_from_uuid);
+            last = id.filter(|id| left.contains(id.as_str())).or(last);
+        }
+    }
+    notes
+}
+
+/// What a `branch_summary` line says; `None` for every other line.
+fn branch_summary_text(line: &str) -> Option<String> {
+    if !line.contains("\"branch_summary\"") {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    if v["type"] != "system" || v["subtype"] != "branch_summary" {
+        return None;
+    }
+    let text = v["content"].as_str().map(str::trim).unwrap_or_default();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// Recover a turn's full (untruncated) leading Prose text by id — used for
@@ -3315,6 +3442,7 @@ fn build_minimap(turns: &[Turn]) -> Vec<MinimapPoint> {
 /// No second full-JSONL re-parse — the walk's turns are the source.
 fn build_outcome(
     turns: &[Turn],
+    left: &HashSet<&str>,
     tail: &TailBlocks,
     stop_reason: Option<String>,
 ) -> Option<Outcome> {
@@ -3322,6 +3450,7 @@ fn build_outcome(
         turns
             .iter()
             .filter(|t| t.role == Role::Assistant && !t.sidechain)
+            .filter(|t| !left.contains(t.id.as_str()))
             .flat_map(|t| t.items.iter())
             .filter_map(|i| match i {
                 Item::Prose { text } => Some(text.as_str()),
@@ -3336,7 +3465,9 @@ fn build_outcome(
         .iter()
         .rev()
         .find(|t| {
-            t.role == Role::Assistant && t.items.iter().any(|i| matches!(i, Item::Prose { .. }))
+            t.role == Role::Assistant
+                && !left.contains(t.id.as_str())
+                && t.items.iter().any(|i| matches!(i, Item::Prose { .. }))
         })
         .map(|t| t.id.clone());
     Some(Outcome {
@@ -4007,6 +4138,8 @@ pub struct ConvMatch {
     // Whitespace-collapsed, at most [`CONV_FIND_EXCERPT_CAP`] chars,
     // centred on the first hit.
     pub excerpt: String,
+    // The conversation went back and left the matched text behind.
+    pub left_behind: bool,
 }
 
 /// A row anchor: a non-sidechain Human turn with a primary prose item (the
@@ -4261,14 +4394,25 @@ fn conv_row_ranges(view: &SessionView) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The turns that tell what came of one row. A prompt that is part of the
+/// conversation can have an answer beside the one that counts: in omp a person
+/// can go back to an answer, or have it written again. What was left there is
+/// not its answer. A row that was itself left behind is told by all it has.
+fn conv_row_span<'a>(turns: &'a [Turn], left: &HashSet<&str>) -> Vec<&'a Turn> {
+    let is_left = |t: &Turn| left.contains(t.id.as_str());
+    let whole = turns.first().is_some_and(is_left);
+    turns.iter().filter(|&t| whole || !is_left(t)).collect()
+}
+
 /// Every conversation row of `view`, oldest first.
 fn conv_all_rows(view: &SessionView) -> Vec<ConvRow> {
     let turns = &view.turns;
     let ranges = conv_row_ranges(view);
+    let left: HashSet<&str> = view.rewound.iter().map(String::as_str).collect();
     let n_rows = ranges.len();
     let mut rows = Vec::with_capacity(n_rows);
     for (k, &(start, end)) in ranges.iter().enumerate() {
-        let span: Vec<&Turn> = turns[start..end].iter().collect();
+        let span = conv_row_span(&turns[start..end], &left);
         let prompt = conv_anchor_prompt(&turns[start]).unwrap_or_default();
         rows.push(conv_row(&turns[start], prompt, &span, k + 1 == n_rows));
     }
@@ -4382,10 +4526,12 @@ fn conv_find(
     let needle: Vec<char> = conv_lower_map(q).0;
     let turns = &view.turns;
     let ranges = conv_row_ranges(view);
+    let left: HashSet<&str> = view.rewound.iter().map(String::as_str).collect();
     let mut matches = Vec::new();
     let mut total = 0u32;
     for (&(start, end), row) in ranges.iter().zip(rows) {
-        let span: Vec<&Turn> = turns[start..end].iter().collect();
+        let span = conv_row_span(&turns[start..end], &left);
+        let mut left_behind = left.contains(turns[start].id.as_str());
         let prompt = conv_anchor_prompt(&turns[start]).unwrap_or_default();
         let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut found: Option<(&str, String)> = None;
@@ -4405,6 +4551,24 @@ fn conv_find(
                     found = Some(("ask", conv_excerpt(&a, hit)));
                 }
             }
+            if found.is_none() && !left_behind {
+                // An answer beside the one that counts, newest first.
+                let beside = turns[start..end].iter().rev();
+                let texts = beside
+                    .filter(|t| left.contains(t.id.as_str()) && t.role == Role::Assistant)
+                    .flat_map(|t| t.items.iter().rev())
+                    .filter_map(|item| match item {
+                        Item::Prose { text } => Some(collapse(text)),
+                        _ => None,
+                    });
+                for a in texts {
+                    if let Some(hit) = conv_find_hit(&a, &needle) {
+                        found = Some(("answer", conv_excerpt(&a, hit)));
+                        left_behind = true;
+                        break;
+                    }
+                }
+            }
         }
         if let Some((field, excerpt)) = found {
             total += 1;
@@ -4417,6 +4581,7 @@ fn conv_find(
                     id: turns[start].id.clone(),
                     field: field.to_string(),
                     excerpt,
+                    left_behind,
                 });
             }
         }
@@ -6933,6 +7098,68 @@ mod tests {
         assert!(serde_json::to_value(&v).unwrap().get("rewound").is_some());
     }
 
+    /// The conversation of `rewind_fixture` as an omp capture has it: no
+    /// `parentUuid`, and the mark of the adapter on the lines that were left.
+    fn omp_rewind_fixture(left: &[u32]) -> String {
+        let line = |n: u32, role: &str, text: &str| {
+            let mut v = serde_json::json!({
+                "sessionId": "s1", "type": role, "uuid": uu(n),
+                "timestamp": format!("2026-05-27T08:00:{n:02}Z"),
+                "message": {"role": role, "content": [{"type": "text", "text": text}]},
+            });
+            if left.contains(&n) {
+                v["leftBehind"] = serde_json::json!({"after": uu(2)});
+            }
+            v.to_string()
+        };
+        [
+            r#"{"sessionId":"s1","type":"adapter-meta","harness":"omp"}"#.to_string(),
+            line(1, "user", "first prompt"),
+            line(2, "assistant", "first answer"),
+            line(3, "user", "prompt that was later edited"),
+            line(4, "assistant", "answer on the abandoned branch"),
+            r#"{"sessionId":"s1","type":"system","subtype":"branch_summary","content":"The other way did not work."}"#.to_string(),
+            line(5, "user", "the edited prompt"),
+            line(6, "assistant", "answer on the live branch"),
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn the_same_go_back_says_the_same_in_claude_and_in_omp() {
+        let view = |d: &str| session_view(d, &TailBlocks::default(), &ViewOptions::default());
+        let claude = view(&rewind_fixture());
+        let omp = view(&omp_rewind_fixture(&[3, 4]));
+        assert_eq!(claude.rewound, vec![tid(3), tid(4)]);
+        assert_eq!(omp.rewound, claude.rewound);
+        let ids =
+            |v: &SessionView| -> Vec<String> { v.turns.iter().map(|t| t.id.clone()).collect() };
+        assert_eq!(ids(&omp), ids(&claude), "a summary is not a turn");
+        // What omp wrote about the branch goes with the last turn of it.
+        assert_eq!(omp.rewound_notes.len(), 1);
+        assert_eq!(omp.rewound_notes[0].turn_id, tid(4));
+        assert_eq!(omp.rewound_notes[0].text, "The other way did not work.");
+        assert!(claude.rewound_notes.is_empty());
+        // Nothing left: no mark, and a summary without its branch is no note.
+        let none = view(&omp_rewind_fixture(&[]));
+        assert!(none.rewound.is_empty() && none.rewound_notes.is_empty());
+    }
+
+    #[test]
+    fn a_left_branch_is_neither_the_opening_nor_the_outcome() {
+        // The person went back from the edited prompt to the first one: 5 and 6
+        // are what was left, and they are written last.
+        let v = session_view(
+            &omp_rewind_fixture(&[1, 5, 6]),
+            &TailBlocks::default(),
+            &ViewOptions::default(),
+        );
+        assert_eq!(v.header.opening.unwrap().turn_id, Some(tid(3)));
+        let outcome = v.header.outcome.unwrap();
+        assert_eq!(outcome.text, "answer on the abandoned branch");
+        assert_eq!(outcome.turn_id, Some(tid(4)));
+    }
+
     #[test]
     fn a_compaction_crossing_marks_nothing_that_is_still_live() {
         let jsonl = [
@@ -7842,6 +8069,50 @@ mod conversation_tests {
                 ..opts()
             },
         )
+    }
+
+    #[test]
+    fn conversation_find_says_which_match_was_left_behind() {
+        let left = |line: String| {
+            let mut v: Value = serde_json::from_str(&line).unwrap();
+            v["leftBehind"] = json!({"after": uu(2)});
+            v.to_string()
+        };
+        let lines = [
+            json!({"type":"adapter-meta","harness":"omp"}).to_string(),
+            user(1, "look at the zebra"),
+            asst_text(2, "seen", false),
+            left(user(3, "paint the zebra red")),
+            left(asst_text(4, "painted", false)),
+            user(5, "keep the zebra as it is"),
+            asst_text(6, "kept", false),
+        ];
+        let found = find_of(&lines, "zebra", false).find.unwrap();
+        let said: Vec<bool> = found.matches.iter().map(|m| m.left_behind).collect();
+        assert_eq!(said, [false, true, false], "{:?}", found.matches);
+    }
+
+    #[test]
+    fn an_answer_that_was_left_beside_a_live_prompt_is_not_its_answer() {
+        // omp: the answer was written again (3), then the person went back to
+        // the first one (2) and went on from there.
+        let mut beside: Value = serde_json::from_str(&asst_text(3, "a yak", false)).unwrap();
+        beside["leftBehind"] = json!({"after": uu(1)});
+        let lines = [
+            json!({"type":"adapter-meta","harness":"omp"}).to_string(),
+            user(1, "name an animal"),
+            asst_text(2, "a zebra", false),
+            beside.to_string(),
+            user(4, "good"),
+        ];
+        let c = find_of(&lines, "yak", false);
+        assert_eq!(c.rows[0].answer.as_deref(), Some("a zebra"));
+        let found = c.find.unwrap();
+        assert_eq!(found.matches.len(), 1, "{:?}", found.matches);
+        assert!(found.matches[0].left_behind);
+        assert_eq!(found.matches[0].excerpt, "a yak");
+        let live = find_of(&lines, "zebra", false).find.unwrap();
+        assert!(!live.matches[0].left_behind);
     }
 
     #[test]

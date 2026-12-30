@@ -584,6 +584,44 @@ test.describe("PHONEMIN 44 px touch targets (360x640)", () => {
   }
 });
 
+// The handle row and the tabs of the open sheet keep their place: only the tab's body scrolls. Below 480 px the strip
+// has no room for the open tab's name, so the handle row says it.
+for (const vp of [
+  { w: 360, h: 640 },
+  { w: 390, h: 844 },
+  { w: 430, h: 932 },
+  { w: 480, h: 932 },
+]) {
+  test.describe(`PHONEMIN open sheet ${vp.w}x${vp.h}`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+    test("scrolled to its end, the handle and the tabs are where they were, and one place names the open tab", async ({ page }) => {
+      await openPhone(page, { tab: "files" });
+      await page.locator(id("term-sheet-handle")).click();
+      const panel = page.locator(`${id("term-sheet")} [role="tabpanel"]`);
+      await expect(page.locator(id("files-rail"))).toBeVisible({ timeout: 15_000 });
+      const parts = { sheet: id("term-sheet"), handle: id("term-sheet-handle"), tabs: `${id("term-sheet")} [role="tablist"]` };
+      await expect(async () => {
+        await panel.evaluate((el) => el.scrollTo(0, 0));
+        const before = await boxesOf(page, parts, { first: true });
+        expect(await panel.evaluate((el) => (el.scrollTo(0, el.scrollHeight), el.scrollTop)), "the body scrolls").toBeGreaterThan(0);
+        const after = await boxesOf(page, parts, { first: true });
+        expect(after).toEqual(before);
+        expect(after.tabs.y).toBeGreaterThanOrEqual(after.sheet.y);
+        expect(after.tabs.y + after.tabs.height).toBeLessThanOrEqual(vp.h);
+      }).toPass(SETTLE);
+      expect(await page.locator(".kb-termshell__sheet-body").evaluate((el) => (el.scrollTo(0, el.scrollHeight), el.scrollTop)), "nothing else in the sheet does").toBe(0);
+
+      const inRow = page.locator(".kb-panel__handle-name");
+      const inStrip = page.locator(`${id("term-tab-files")} .kb-panel__tab-label`);
+      await expect(inRow).toHaveText("Files");
+      await expect(inRow).toBeVisible({ visible: vp.w < 480 });
+      expect((await inStrip.boundingBox())!.width > 1, "the strip has the name").toBe(vp.w >= 480);
+      await expect(page.locator(id("term-tab-files"))).toHaveAccessibleName("Files");
+    });
+  });
+}
+
 // (f) The rail sheet's grip (a fixed handle on the right edge, at mid-height) never covers a title-bar or dock control.
 for (const vp of [
   { w: 360, h: 640 },

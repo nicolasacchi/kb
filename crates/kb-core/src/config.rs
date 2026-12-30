@@ -647,7 +647,9 @@ impl KbConfig {
     /// surfaces may serve is decided by [`Self::reader_refusal`] and
     /// [`Self::guest_refusal`], which are stricter (they also refuse by name
     /// prefix, so `memory-notes` without a scope is `Documents` here and
-    /// refused there). Nothing about recall, ranking or grants reads this.
+    /// refused there). Nothing about recall, ranking or grants reads this; a
+    /// `scope=all` search leaves corpora out by it when the caller asks
+    /// (`holds=`).
     pub fn corpus_kind(&self, name: &str) -> CorpusKind {
         if self.terminal.files_kb() == Some(name) {
             return CorpusKind::Files;

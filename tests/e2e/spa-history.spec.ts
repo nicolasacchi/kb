@@ -50,7 +50,8 @@ test.describe("gallery history view", () => {
   test("search via cmdk + Enter records a search history row", async ({
     page,
   }) => {
-    await page.goto(`${base()}/`);
+    // The Library has a search field of its own and no launcher in the bar.
+    await page.goto(`${base()}/sessions?kb=canon`);
     await page.getByRole("button", { name: /open search/i }).click();
     const dialog = page.getByRole("dialog", { name: "search" });
     await expect(dialog).toBeVisible();

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// AGENTLARGE - one agent in the main area of the terminal page: from its row and from the address, its neighbours,
-// what is under it, the keyboard, and the phone's page. The daemon is a fetch stub that serves the route's own golden
+// AGENTLARGE, AGENTVIEW - one agent in the main area of the terminal page: from the Agents tab and from the address,
+// at a glance first and with all its turns on a press, its neighbours, what is under it, the keyboard, and the phone's
+// page. The daemon is a fetch stub that serves the route's own golden
 // answers; the page around it is a small stand-in with the real address hook.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,18 +18,24 @@ vi.mock("../../hooks/useArtifactHost", async (orig) => ({
   useArtifactHostSuffix: () => ".artifacts.example.test",
 }));
 
+const env = vi.hoisted(() => ({ phone: false }));
+vi.mock("../../hooks/useIsMobile", async (orig) => ({ ...(await orig<typeof IsMobile>()), usePhonePanel: () => env.phone }));
+
 import type * as ArtifactHost from "../../hooks/useArtifactHost";
+import type * as IsMobile from "../../hooks/useIsMobile";
 import { dropFocusIntent, useFocusIntent } from "../focusIntent";
+import { AgentsRail } from "../rail/agents/AgentsRail";
 import { TermRailContext } from "../rail/context";
+import { aboutAtWork } from "./about.testkit";
 import { AGENT_GONE, AGENTS_UNREADABLE, AgentLarge } from "./AgentLarge";
 import { AgentLargeContext, agentOf, keepAgent, useAgentLarge, useLargeAgent, withAgent, withoutAgent } from "./agentLarge";
 import { AgentLargePage } from "./AgentLargePage";
-import { AgentsFeed } from "./AgentsFeed";
 // Loaded here, so a first press does not wait for the module.
 import "./AgentTurns";
-import { ConvAgentsLine } from "./ConvAgentsLine";
-import { FIXTURE_SID as SID, isTail, stubAgents, wire } from "./agentsFixture.testutil";
+import { FIXTURE_SID as SID, isTail, stubAgents as stub, wire } from "./agentsFixture.testutil";
+import { resetAgentsTab } from "./agentsTab";
 
+const stubAgents: typeof stub = (over) => stub({ about: aboutAtWork(), ...over });
 const TERM = "t1";
 const RUN = "wf_00000001-aaa";
 const at = (agent: string, run = RUN, term = TERM): string => `/terminals/${TERM}?agent=${term}/${run}/${agent}`;
@@ -52,9 +59,7 @@ function Page({ phone, presumed, ended }: { phone: boolean; presumed: boolean; e
           {phone ? <AgentLargePage termId={TERM} /> : <AgentLarge termId={TERM} />}
         </div>
         <Other />
-        <AgentsFeed termId={TERM} sid={SID} presumed={presumed} working background={0}>
-          <ConvAgentsLine phone={phone} background={0} cards={[]} reader={null} />
-        </AgentsFeed>
+        <AgentsRail />
       </TermRailContext.Provider>
     </AgentLargeContext.Provider>
   );
@@ -62,6 +67,7 @@ function Page({ phone, presumed, ended }: { phone: boolean; presumed: boolean; e
 const Other = (): ReactElement => <i data-testid="other">{useLargeAgent("t2")?.agent ?? "none"}</i>;
 
 function mount(path = `/terminals/${TERM}`, o: { phone?: boolean; presumed?: boolean; ended?: boolean } = {}) {
+  env.phone = o.phone ?? false;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
@@ -76,22 +82,27 @@ const where = (): string => screen.getByTestId("where").textContent ?? "";
 const large = (): HTMLElement => screen.getByTestId("agent-large");
 const nameOf = (): string => screen.getByTestId("agent-large-name").textContent ?? "";
 const rowOf = (label: string): HTMLElement => {
-  const hit = screen.getAllByTestId("agent-row").find((r) => r.querySelector(".kb-agents__name")?.textContent === label);
+  const hit = screen.getAllByTestId("agent-row").find((r) => r.querySelector(".kb-agents__label")?.textContent === label);
   if (!hit) throw new Error(`no row ${label}`);
   return hit;
 };
-const linkOf = (label: string): HTMLElement => within(rowOf(label)).getByTestId("agent-larger");
-const openList = async (): Promise<void> => {
-  fireEvent.click(await screen.findByTestId("agents-line"));
-  await screen.findByTestId("agents-list");
+const buttonOf = (label: string): HTMLElement => within(rowOf(label)).getByTestId("agent-open");
+const openList = (): Promise<HTMLElement> => screen.findByTestId("agents-list");
+/** Opens the agent in the tab, and gives its link to the large view. */
+const linkOf = async (label: string): Promise<HTMLElement> => {
+  await openList();
+  fireEvent.click(buttonOf(label));
+  return screen.findByTestId("agent-larger");
 };
 const openLarger = async (label: string): Promise<void> => {
-  fireEvent.click(linkOf(label));
+  fireEvent.click(await linkOf(label));
   await waitFor(() => expect(nameOf()).toBe(label));
 };
+const allTurns = (el: HTMLElement): void => void fireEvent.click(within(el).getByTestId("agent-side-turns"));
 
 afterEach(() => {
   cleanup();
+  resetAgentsTab();
   dropFocusIntent();
   vi.unstubAllGlobals();
 });
@@ -115,20 +126,22 @@ describe("the address", () => {
   });
 });
 
-describe("open larger", () => {
-  it("shows the agent over the terminal, which is out of reach, and its turns nowhere else", async () => {
+describe("open large", () => {
+  it("shows the agent at a glance over the terminal, which is out of reach; its turns only when they are asked for", async () => {
     const d = stubAgents({ list: wire("workflow-open") });
     mount();
-    await openList();
-    // Open in the list first: one agent is still polled once.
-    fireEvent.click(within(rowOf("judge-security")).getByTestId("agent-open"));
-    await waitFor(() => expect(screen.getAllByTestId("agent-turns")).toHaveLength(1));
     await openLarger("judge-security");
     expect(where()).toBe(at(SECURITY));
-    expect(screen.getByTestId("agent-large-facts").textContent).toBe("Check · opus · running for 10 min · 54 calls · 6.6k tokens");
-    expect(screen.getByTestId("agent-large-doing").textContent).toBe("Bash · git grep -n bound_tail · 40 s");
+    const glance = await within(large()).findByTestId("agent-glance");
+    expect(within(glance).getByTestId("agent-state").textContent).toBe("Running for 10 min");
+    // The head has the name, and the tab has its list again: one agent is on the page once.
+    expect(within(glance).queryByTestId("agent-name")).toBeNull();
+    expect(screen.getAllByTestId("agent-glance")).toHaveLength(1);
+    expect(d.asked.filter(isTail)).toEqual([]);
+    allTurns(large());
     await waitFor(() => expect(within(large()).getByTestId("agent-turns").textContent).toContain("Find who calls bound_tail."));
     expect(screen.getAllByTestId("agent-turns")).toHaveLength(1);
+    expect(screen.queryByTestId("agent-glance")).toBeNull();
     expect(screen.getByTestId("terminal").hasAttribute("inert")).toBe(true);
     expect(large().querySelector("textarea, input")).toBeNull();
     expect(new Set(d.asked.filter(isTail).map((u) => u.replace(/&cursor=.*/, "")))).toEqual(new Set([`/api/terms/${TERM}/agents/${SECURITY}/tail?run=${RUN}`]));
@@ -136,20 +149,43 @@ describe("open larger", () => {
     expect(screen.getByTestId("other").textContent).toBe("none");
   });
 
-  it("has the keyboard while it is open; Escape closes it and the link has it again", async () => {
+  it("the side that was chosen stays while the reader goes from one agent to the next", async () => {
+    stubAgents({ list: wire("workflow-open") });
+    mount(at(SECURITY));
+    await within(await screen.findByTestId("agent-large")).findByTestId("agent-glance");
+    allTurns(large());
+    fireEvent.click(screen.getByTestId("agent-large-next"));
+    await waitFor(() => expect(nameOf()).toBe("judge-ui"));
+    expect(screen.getByTestId("agent-side-turns").getAttribute("aria-pressed")).toBe("true");
+    expect(within(large()).queryByTestId("agent-glance")).toBeNull();
+    fireEvent.click(screen.getByTestId("agent-side-glance"));
+    expect(within(large()).queryByTestId("agent-glance")).not.toBeNull();
+  });
+
+  it("the next agent starts at its top, however far the last one was scrolled", async () => {
+    stubAgents({ list: wire("workflow-open") });
+    mount(at(SECURITY));
+    const box = await within(await screen.findByTestId("agent-large")).findByTestId("agent-glance-scroll");
+    fireEvent.click(screen.getByTestId("agent-large-next"));
+    await waitFor(() => expect(nameOf()).toBe("judge-ui"));
+    // Another box: nothing of the scroll place of the one before.
+    expect(within(large()).getByTestId("agent-glance-scroll")).not.toBe(box);
+  });
+
+  it("has the keyboard while it is open; Escape closes it and the row has it again", async () => {
     stubAgents({ list: wire("workflow-open") });
     mount();
-    await openList();
-    linkOf("judge-ui").focus();
-    await openLarger("judge-ui");
+    (await linkOf("judge-ui")).focus();
+    fireEvent.click(screen.getByTestId("agent-larger"));
+    await waitFor(() => expect(nameOf()).toBe("judge-ui"));
     expect(document.activeElement).toBe(large());
     fireEvent.keyDown(large(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("agent-large")).toBeNull());
     expect(where()).toBe(`/terminals/${TERM}`);
-    expect(document.activeElement).toBe(linkOf("judge-ui"));
+    expect(document.activeElement).toBe(buttonOf("judge-ui"));
     expect(screen.getByTestId("terminal").hasAttribute("inert")).toBe(false);
-    // The list is as it was: nothing opened under the row.
-    expect(screen.queryByTestId("agent-turns")).toBeNull();
+    // The tab has its list.
+    expect(screen.queryByTestId("agent-glance")).toBeNull();
   });
 
   it("an Escape that something inside it used does not close it", async () => {
@@ -166,16 +202,15 @@ describe("open larger", () => {
   it("a press on another row switches it, the list says which one, and one Back closes it", async () => {
     stubAgents({ list: wire("workflow-open") });
     mount();
-    await openList();
     await openLarger("judge-security");
-    expect(within(rowOf("judge-security")).getByTestId("agent-open").getAttribute("aria-current")).toBe("true");
-    fireEvent.click(within(rowOf("explorer")).getByTestId("agent-open"));
+    expect(buttonOf("judge-security").getAttribute("aria-current")).toBe("true");
+    fireEvent.click(buttonOf("explorer"));
     await waitFor(() => expect(nameOf()).toBe("explorer"));
     // The session started this one itself: it has no run, and no neighbours here.
     expect(where()).toBe(at("a0000000000000009", ""));
     expect(screen.queryByTestId("agent-large-next")).toBeNull();
-    expect(within(rowOf("judge-security")).getByTestId("agent-open").getAttribute("aria-current")).toBe("false");
-    expect(within(rowOf("explorer")).getByTestId("agent-open").getAttribute("aria-current")).toBe("true");
+    expect(buttonOf("judge-security").getAttribute("aria-current")).toBe("false");
+    expect(buttonOf("explorer").getAttribute("aria-current")).toBe("true");
     act(() => void go(-1));
     await waitFor(() => expect(screen.queryByTestId("agent-large")).toBeNull());
     expect(where()).toBe(`/terminals/${TERM}`);
@@ -185,20 +220,20 @@ describe("open larger", () => {
 
   it("goes to the previous and the next agent of the same run, in the list's order", async () => {
     stubAgents({ list: wire("workflow-open") });
-    mount(at(SECURITY));
+    mount(at("a0000000000000006"));
     await waitFor(() => expect(screen.getByTestId("agent-large-place").textContent).toBe("1 of 7"));
     const prev = screen.getByTestId("agent-large-prev");
     const next = screen.getByTestId("agent-large-next");
     expect(prev.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(prev);
-    expect(nameOf()).toBe("judge-security");
+    expect(nameOf()).toBe("facts-omp");
     const seen: string[] = [];
     for (let i = 2; i <= 7; i += 1) {
       fireEvent.click(next);
       await waitFor(() => expect(screen.getByTestId("agent-large-place").textContent).toBe(`${i} of 7`));
       seen.push(nameOf());
     }
-    expect(seen).toEqual(["judge-ui", "judge-wire", "judge-docs", "facts-omp", "facts-claude", "facts-runner"]);
+    expect(seen).toEqual(["facts-claude", "facts-runner", "judge-security", "judge-ui", "judge-wire", "judge-docs"]);
     expect(next.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByTestId("agent-large-next")).toBe(next);
   });
@@ -206,8 +241,8 @@ describe("open larger", () => {
   it("the link is a real one: with a modifier key the browser has it", async () => {
     stubAgents({ list: wire("workflow-open") });
     mount();
-    await openList();
-    expect(linkOf("judge-ui").getAttribute("href")).toBe(at(UI));
+    const link = await linkOf("judge-ui");
+    expect(link.getAttribute("href")).toBe(at(UI));
     let left: boolean | null = null;
     // After the page's own handlers; jsdom cannot open a tab.
     const last = (e: Event): void => {
@@ -215,7 +250,7 @@ describe("open larger", () => {
       e.preventDefault();
     };
     document.addEventListener("click", last);
-    fireEvent.click(linkOf("judge-ui"), { ctrlKey: true });
+    fireEvent.click(link, { ctrlKey: true });
     document.removeEventListener("click", last);
     expect(left).toBe(true);
     expect(where()).toBe(`/terminals/${TERM}`);
@@ -223,10 +258,25 @@ describe("open larger", () => {
 });
 
 describe("the reading keys", () => {
+  it("scroll the glance from the head of the view", async () => {
+    stubAgents({ list: wire("workflow-open") });
+    mount(at(SECURITY));
+    const box = await within(await screen.findByTestId("agent-large")).findByTestId("agent-glance-scroll");
+    // jsdom has no layout.
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(box, "scrollTop", { configurable: true, writable: true, value: 0 });
+    fireEvent.keyDown(large(), { key: "PageDown" });
+    expect(box.scrollTop).toBe(90);
+    fireEvent.keyDown(large(), { key: "ArrowUp" });
+    expect(box.scrollTop).toBe(50);
+  });
+
   it("scroll the turns from wherever the keyboard is in the view; in the list the browser does it", async () => {
     stubAgents({ list: wire("workflow-open") });
     mount(at(SECURITY));
-    const list = await within(await screen.findByTestId("agent-large")).findByTestId("agent-turns-scroll");
+    await within(await screen.findByTestId("agent-large")).findByTestId("agent-glance");
+    allTurns(large());
+    const list = await within(large()).findByTestId("agent-turns-scroll");
     expect(document.activeElement).toBe(large());
     // jsdom has no layout.
     Object.defineProperty(list, "clientHeight", { configurable: true, value: 100 });
@@ -266,20 +316,22 @@ describe("what the small view has", () => {
     stubAgents({ list: wire("workflow-open"), tail: tail(), other });
     mount(at(SECURITY), { phone });
     const el = await screen.findByTestId(view);
+    await within(el).findByTestId("agent-glance");
+    allTurns(el);
     await waitFor(() => expect(within(el).getByTestId("agent-transcript").getAttribute("href")).toBe("/sessions/s-child"));
     await waitFor(() => expect(el.querySelector('a[href="/a/demo/notes/callers.html"]')).not.toBeNull());
   });
 });
 
 describe("a terminal that has ended", () => {
-  it("has no view and no link to one: a row opens in the list, whatever the address says", async () => {
+  it("has no view and no link to one: a row opens in the tab, whatever the address says", async () => {
     stubAgents({ list: wire("workflow-open") });
     mount(at(UI), { ended: true });
     expect(screen.queryByTestId("agent-large")).toBeNull();
     await openList();
+    fireEvent.click(buttonOf("judge-security"));
+    await screen.findByTestId("agent-glance");
     expect(screen.queryByTestId("agent-larger")).toBeNull();
-    fireEvent.click(within(rowOf("judge-security")).getByTestId("agent-open"));
-    await waitFor(() => expect(within(rowOf("judge-security")).getByTestId("agent-turns")).not.toBeNull());
     expect(where()).toBe(at(UI));
   });
 });
@@ -343,27 +395,44 @@ describe("opened by its address", () => {
 });
 
 describe("the phone", () => {
-  it("opens the agent as a page with the same address, and has no button for it", async () => {
-    stubAgents({ list: wire("workflow-open") });
+  it("opens the agent of the tab as a page with the same address; Back finds the tab as it was", async () => {
+    const d = stubAgents({ list: wire("workflow-open") });
     mount(undefined, { phone: true });
     await openList();
-    expect(screen.queryByTestId("agent-larger")).toBeNull();
-    fireEvent.click(within(rowOf("judge-security")).getByTestId("agent-open"));
+    fireEvent.click(buttonOf("judge-security"));
+    fireEvent.click(await screen.findByTestId("agent-larger"));
     const page = await screen.findByTestId("agent-page");
     expect(where()).toBe(at(SECURITY));
-    expect(screen.getAllByTestId("agent-page")).toHaveLength(1);
+    expect(within(page).getByTestId("agent-page-name").textContent).toBe("judge-security");
+    expect(within(page).getByTestId("agent-page-place").textContent).toBe("4 of 7");
+    await within(page).findByTestId("agent-glance");
+    expect(d.asked.filter(isTail)).toEqual([]);
+    allTurns(page);
     await waitFor(() => expect(within(page).getByTestId("agent-turns").textContent).toContain("Find who calls bound_tail."));
     act(() => void go(-1));
     await waitFor(() => expect(screen.queryByTestId("agent-page")).toBeNull());
-    expect(screen.queryByTestId("agents-sheet")).not.toBeNull();
+    expect(screen.getByTestId("agent-name").textContent).toBe("judge-security");
   });
 
-  it("shows it again after a reload, with no list under it", async () => {
+  it("the tab under it goes along to the next agent", async () => {
+    stubAgents({ list: wire("workflow-open") });
+    mount(undefined, { phone: true });
+    await openList();
+    fireEvent.click(buttonOf("judge-security"));
+    fireEvent.click(await screen.findByTestId("agent-larger"));
+    await screen.findByTestId("agent-page");
+    fireEvent.click(screen.getByTestId("agent-page-next"));
+    await waitFor(() => expect(screen.getByTestId("agent-page-name").textContent).toBe("judge-ui"));
+    fireEvent.click(screen.getByTestId("agent-back"));
+    await waitFor(() => expect(screen.queryByTestId("agent-page")).toBeNull());
+    expect(screen.getByTestId("agent-name").textContent).toBe("judge-ui");
+  });
+
+  it("shows it again after a reload", async () => {
     stubAgents({ list: wire("workflow-open") });
     mount(at(SECURITY), { phone: true });
     const page = await screen.findByTestId("agent-page");
-    await waitFor(() => expect(within(page).getByTestId("agent-page-facts").textContent).toContain("git grep -n bound_tail"));
-    expect(screen.queryByTestId("agents-sheet")).toBeNull();
+    await within(page).findByTestId("agent-glance");
     fireEvent.click(screen.getByTestId("agent-back"));
     await waitFor(() => expect(screen.queryByTestId("agent-page")).toBeNull());
     expect(where()).toBe(`/terminals/${TERM}`);

@@ -4,8 +4,8 @@ import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useDispatch, useDispatchRules } from "../hooks/useDispatch";
-import { useDispatchActions } from "../hooks/useDispatchActions";
-import { useKeysOffers } from "../hooks/useKeysOffers";
+import { useDispatchActions, type DispatchActions } from "../hooks/useDispatchActions";
+import { useKeysOffers, type KeysEntry } from "../hooks/useKeysOffers";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
@@ -14,6 +14,7 @@ import {
   answerQuestion,
   approveAct,
   denyAct,
+  cardGone,
   revokeRule,
   setHandsOff,
   setPaused,
@@ -26,15 +27,19 @@ import {
   filterActs,
   getBoardView,
   setBoardView,
-  isPermission,
   needsYou,
   parseBoardFilter,
+  permHeld,
   READ_ONLY_TEXT,
   sessionToggles,
   stopChainConfirmBody,
   threadRows,
   type RuleForm,
 } from "../lib/dispatchBoard";
+import { toast } from "../lib/toast";
+import { queryClient } from "../api/queryClient";
+import { ALREADY_ANSWERED } from "../terminal/needs/askFacts";
+import { stillAsks } from "../terminal/needs/useAskJump";
 import { AskQuestions } from "../components/dispatch/AskQuestions";
 import { NeedsYou } from "../components/dispatch/NeedsYou";
 import { BoardColumns } from "../components/dispatch/BoardColumns";
@@ -42,6 +47,13 @@ import { ActList } from "../components/dispatch/ActList";
 import { PolicyBar } from "../components/dispatch/PolicyBar";
 import { Rules } from "../components/dispatch/Rules";
 import "../styles/dispatch.css";
+
+/** The action keys (`useDispatchActions`) of the cards that answer a question; the others release a message. */
+const QUESTION_CARDS: ReadonlySet<string> = new Set(["perm", "keys", "answer"]);
+/** Said when a card can answer no more while its session still waits. */
+const CARD_CLOSED = "This card is closed. Look at the terminal.";
+/** One dialog of one session: its next one is another card. */
+const blockKey = (k: KeysEntry): string => `keys:${k.offer.session_id}:${k.offer.blocked_since_unix}`;
 
 /** The chip of the active Acts filter: session and/or chain, or just "Waiting for you". */
 function filterLabel(f: { session?: string; root?: string; pending?: boolean }): string {
@@ -61,7 +73,7 @@ export default function DispatchBoardRoute() {
   useDocumentTitle("Dispatch");
   const data = useDispatch();
   const identity = useIdentity();
-  const actions = useDispatchActions();
+  const board = useDispatchActions();
   const confirm = useConfirm();
   // A finer tick than the age labels need: the consent cards count their five minutes down.
   const now = useNowTick(10_000);
@@ -69,15 +81,41 @@ export default function DispatchBoardRoute() {
   // admitted for this caller the board is read-only, and says so.
   const canAct = identity?.terminal_admitted === true;
 
-  const needs = useMemo(() => needsYou(data.acts), [data.acts]);
+  // ASKBAR: the cards whose question a press found answered already. They go at once, and nothing is an error.
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const acts = useMemo(() => (gone.size === 0 ? data.acts : data.acts.filter((a) => !gone.has(a.id))), [data.acts, gone]);
+  const needs = useMemo(() => needsYou(acts), [acts]);
   // DISP45: a session blocked on a permission dialog with NO hook request is offered the keys fallback. A session
   // that already has a permission card is skipped here (the hook path wins; the daemon answers null for it too).
   const live = useLiveSessions();
-  const permSessions = useMemo(
-    () => new Set(needs.filter(isPermission).flatMap((a) => (a.to?.session_id ? [a.to.session_id] : []))),
-    [needs],
-  );
-  const keys = useKeysOffers(live.rows, permSessions, canAct && data.status === "ready");
+  // A request that is decided but did not reach its session yet is on the board still: no second card for it.
+  const permSessions = useMemo(() => permHeld(data.acts, now), [data.acts, now]);
+  const offers = useKeysOffers(live.rows, permSessions, canAct && data.status === "ready");
+  const keys = useMemo(() => (gone.size === 0 ? offers : offers.filter((k) => !gone.has(blockKey(k)))), [offers, gone]);
+  /** `actions`, where a refusal that says the question is over takes its card away. */
+  const actions: DispatchActions = {
+    ...board,
+    run: (key, fn) =>
+      board.run(key, async () => {
+        try {
+          return await fn();
+        } catch (e) {
+          const [what, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+          const how = QUESTION_CARDS.has(what) ? cardGone(e) : null;
+          if (how === null) throw e;
+          const offer = what === "keys" ? offers.find((k) => k.offer.session_id === id) : undefined;
+          // A card that is over does not mean that the question is: its hook may have left it to the terminal.
+          const act = data.acts.find((a) => a.id === id);
+          const sid = offer?.offer.session_id ?? act?.to?.session_id ?? act?.actor.id ?? "";
+          const term = live.rows.find((r) => r.session_id === sid)?.term ?? "";
+          const asks = how !== "answered" && (await stillAsks(queryClient, term, sid));
+          if (asks && how === "unseen") throw e;
+          toast.info(asks ? CARD_CLOSED : ALREADY_ANSWERED);
+          setGone((cur) => new Set(cur).add(offer === undefined ? id : blockKey(offer)));
+          throw e;
+        }
+      }),
+  };
   // DISP43: the standing rules (null while loading or when the permission hook is off: no editor then) and the
   // pre-filled draft an "Always allow this for..." tap hands over. The draft posts nothing by itself.
   const rules = useDispatchRules(data.status === "ready");
@@ -215,7 +253,7 @@ export default function DispatchBoardRoute() {
           onHandsOff={(sid, on) => void actions.run(`hands:${sid}`, () => setHandsOff(sid, on))}
         />
         <AskQuestions
-          acts={data.acts}
+          acts={acts}
           canAct={canAct}
           actions={actions}
           now={now}

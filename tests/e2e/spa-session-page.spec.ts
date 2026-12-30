@@ -2,7 +2,7 @@ import { test, expect } from "./test";
 import { PORT } from "./helpers";
 import { SETTLE, boxesOf } from "./fixtures/boxes";
 
-// A4 — the per-session page at /sessions/:sid and the collapsed list.
+// A4 — the per-session page at /sessions/:sid.
 //
 // Seeding uses the same mechanism as spa-sessions.spec.ts: POST a
 // memory-session artifact with a JSONL `<pre>` body so the indexer's
@@ -19,6 +19,8 @@ async function seedSession(
   opts: {
     prompt: string;
     closing: string;
+    /** What the person asked after that. A session of one request is a short run on the Worklog. */
+    then?: string;
     harness?: string;
     parent?: string;
     root?: string;
@@ -44,6 +46,11 @@ async function seedSession(
   lines.push(
     `{"type":"assistant","timestamp":"2026-07-01T09:05:00Z","message":{"role":"assistant","content":[{"type":"text","text":${JSON.stringify(opts.closing)}}]}}`,
   );
+  if (opts.then !== undefined) {
+    lines.push(
+      `{"type":"user","timestamp":"2026-07-01T09:06:00Z","cwd":"/proj/a4","gitBranch":"main","promptSource":"typed","message":{"role":"user","content":${JSON.stringify(opts.then)}}}`,
+    );
+  }
   const seed = await page.request.post(`${base}/api/kb/mem/artifacts`, {
     data: {
       title: `Session transcript 20260701T0900${sid.slice(-4)}Z`,
@@ -79,8 +86,8 @@ async function waitForList(
   );
 }
 
-test.describe("A4 — session page + collapsed list", () => {
-  test("session page at 1280: sections open, one column; open-page link navigates; back link returns", async ({
+test.describe("A4 — session page", () => {
+  test("session page at 1280: sections open, one column; its Worklog row opens it; back link returns", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 844 });
@@ -88,6 +95,7 @@ test.describe("A4 — session page + collapsed list", () => {
     const sid = "spec-a4-page-0001";
     await seedSession(page, base, sid, {
       prompt: "page walkthrough",
+      then: "and once more",
       closing: "Done.",
     });
     await waitForList(
@@ -97,12 +105,10 @@ test.describe("A4 — session page + collapsed list", () => {
       "session must surface in /api/sessions",
     );
 
-    // Arrive the way the operator does: from the ?focus= inspector sheet.
-    await page.goto(`${base}/sessions?focus=${sid}`);
-    await expect(page.locator(".kb-ses__inspector, .kb-ses__inspector--sheet")).toBeVisible({
-      timeout: 10_000,
-    });
-    await page.locator('[data-testid="session-open-page"]').click();
+    // Arrive the way the operator does: from its row on the Worklog. A posted capture counts as begun today.
+    const list = "/sessions?days=1&project=a4";
+    await page.goto(`${base}${list}`);
+    await page.locator(`[data-testid="worklog-item"][data-session-id="${sid}"] [data-testid="worklog-row"]`).click();
     await expect(page).toHaveURL(new RegExp(`/sessions/${sid}$`));
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
 
@@ -116,13 +122,13 @@ test.describe("A4 — session page + collapsed list", () => {
       expect(box.transcript.y).toBeGreaterThan(box.outcome.y);
     }).toPass(SETTLE);
 
-    // The back link returns to the originating list URL (?focus= from).
+    // The back link returns to the page the row was on.
     await page.locator('[data-testid="session-back"]').click();
-    await expect(page).toHaveURL(new RegExp(`/sessions\\?focus=${sid}$`));
+    await expect(page).toHaveURL(`${base}${list}`);
   });
 
-  // DK-SESS-A: from 1200px the page is two columns (the sections, and a sticky side card with the id line and
-  // chips); below it the old single column, with the card between the title and the sections as before.
+  // DK-SESS-A: from 1200px the page is two columns (the sections, and a sticky side card with the request the
+  // session started from); below it one column of sections, without the card.
   test("session page: two columns at 1280, one column at 1100", async ({ page }) => {
     const base = `http://127.0.0.1:${PORT}`;
     const sid = "spec-dksessa-cols-0001";
@@ -134,8 +140,8 @@ test.describe("A4 — session page + collapsed list", () => {
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
     const side = page.locator('[data-testid="session-side-card"]');
     const parts = { side: '[data-testid="session-side-card"]', outcome: '[data-testid="session-sec-outcome"]' };
-    await expect(side).toBeVisible();
-    // Beside, not above: the card starts to the right of the section column and its top is not below the first section's.
+    // The request is the title here, so the card is empty; its column is there all the same.
+    await expect(side).toBeAttached();
     await expect(async () => {
       const wide = await boxesOf(page, parts);
       expect(wide.side.x).toBeGreaterThan(wide.outcome.x + wide.outcome.width - 1);
@@ -143,14 +149,58 @@ test.describe("A4 — session page + collapsed list", () => {
     }).toPass(SETTLE);
 
     await page.setViewportSize({ width: 1100, height: 720 });
-    await expect(side).toBeVisible();
-    // One column: the card sits above the sections, on the same left edge.
+    await expect(side).toBeHidden();
+    // One column: the sections start at the title's left edge.
     await expect(async () => {
-      const narrow = await boxesOf(page, parts);
-      expect(Math.abs(narrow.side.x - narrow.outcome.x)).toBeLessThan(2);
-      expect(narrow.side.y).toBeLessThan(narrow.outcome.y);
+      const narrow = await boxesOf(page, { head: ".kb-sp__head", outcome: parts.outcome });
+      expect(Math.abs(narrow.head.x - narrow.outcome.x)).toBeLessThan(2);
     }).toPass(SETTLE);
   });
+
+  // WAYS: one filled button, seen without a scroll, one press from the launcher.
+  for (const size of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    test(`session page at ${size.width}x${size.height}: Go on is the one filled button and opens the launcher`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const base = `http://127.0.0.1:${PORT}`;
+      const sid = `spec-ways-go-${size.width}-0001`;
+      await page.route("**/api/identity*", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...(await response.json()), terminal_admitted: true } });
+      });
+      await page.route("**/api/terms", (route) => route.fulfill({ json: { terms: [] } }));
+      await seedSession(page, base, sid, { prompt: "ways walkthrough", closing: "Done." });
+      await waitForList(page, base, (sessions) => sessions.some((s) => s.session_id === sid), "session must surface");
+      await page.goto(`${base}/sessions/${sid}`);
+
+      const go = page.locator('[data-testid="continue-in-terminal"]');
+      await expect(go).toBeInViewport({ timeout: 20_000 });
+      await expect(go).toHaveText("Go on");
+      await expect(page.locator(".kb-sp__go")).toHaveCount(1);
+      const fill = await go.evaluate((el) => getComputedStyle(el).backgroundColor);
+      expect(fill).not.toBe("rgba(0, 0, 0, 0)");
+      // The id and the command are behind "...", not on the page.
+      const shown = page.locator('[data-testid="session-page"]');
+      await expect(shown).not.toContainText(sid);
+      await page.locator('[data-testid="session-more"]').click();
+      await expect(page.locator('[data-testid="session-copy-id"]')).toBeVisible();
+      await expect(page.locator('[data-testid="session-copy-resume"]')).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.locator('[data-testid="session-copy-id"]')).toHaveCount(0);
+
+      if (size.width < 860) {
+        // Directly below the title bar, as wide as it, and a full touch target.
+        await expect(async () => {
+          const box = await boxesOf(page, { bar: '[data-testid="session-titlebar"]', go: '[data-testid="continue-in-terminal"]' });
+          expect(box.go.width).toBeGreaterThan(size.width * 0.85);
+          expect(box.go.height).toBeGreaterThanOrEqual(43.5);
+          expect(box.go.y).toBeGreaterThanOrEqual(box.bar.y + box.bar.height - 1);
+          expect(box.go.y - (box.bar.y + box.bar.height)).toBeLessThan(24);
+        }).toPass(SETTLE);
+      }
+      await go.click();
+      await expect(page.locator('[data-testid="launch-dialog"]')).toBeVisible({ timeout: 15_000 });
+    });
+  }
 
   test("session page at 390: Outcome open, other sections collapsed, no horizontal overflow", async ({
     page,
@@ -172,7 +222,7 @@ test.describe("A4 — session page + collapsed list", () => {
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
     // PH2-SES-A: the outcome is the point of the page, so it is open on a phone; the rest start closed.
     await expect(page.locator('[data-testid="session-sec-outcome"]')).toHaveAttribute("open", /.*/);
-    await expect(page.locator('[data-testid="session-sec-resume"]')).not.toHaveAttribute("open", /.+/);
+    await expect(page.locator('[data-testid="session-sec-slate"][open], [data-testid="session-sec-comments"][open]')).toHaveCount(0);
     // The seeded session touched no file: no empty section for it, one line names what is missing.
     await expect(page.locator('[data-testid="session-sec-files"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="session-nothing-recorded"]')).toContainText("files");
@@ -182,7 +232,7 @@ test.describe("A4 — session page + collapsed list", () => {
     expect(overflow).toBe(false);
   });
 
-  test("list collapses subagents under their root and the flat toggle shows them", async ({
+  test("the Worklog has the subagents in the row of their session, and its page names them", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 844 });
@@ -192,6 +242,7 @@ test.describe("A4 — session page + collapsed list", () => {
     const child2 = "spec-a4-child-002";
     await seedSession(page, base, root, {
       prompt: "root session",
+      then: "now check it",
       closing: "Done.",
     });
     await seedSession(page, base, child1, {
@@ -216,31 +267,31 @@ test.describe("A4 — session page + collapsed list", () => {
       "root must surface with child_count 2",
     );
 
-    // Default (collapsed): only the root row, carrying the +2 chip.
-    await page.goto(`${base}/sessions`);
-    const rootRow = page.locator(`[data-session-id="${root}"]`);
-    await expect(rootRow).toBeVisible({ timeout: 10_000 });
-    const chip = page.locator(
-      `[data-session-id="${root}"] [data-testid="session-subagents-chip"]`,
-    );
-    await expect(chip).toContainText("+2 subagents");
-    await expect(chip).toHaveAttribute("href", `/sessions/${root}#sec-children`);
-    await expect(
-      page.locator(`[data-session-id="${child1}"]`),
-    ).toHaveCount(0);
-    await expect(
-      page.locator(`[data-session-id="${child2}"]`),
-    ).toHaveCount(0);
+    await page.goto(`${base}/sessions?days=1&project=a4`);
+    const item = (sid: string) => page.locator(`[data-testid="worklog-item"][data-session-id="${sid}"]`);
+    await expect(item(root)).toBeVisible({ timeout: 10_000 });
+    await expect(item(child1)).toHaveCount(0);
+    await expect(item(child2)).toHaveCount(0);
+    // They are part of that conversation: not among the short runs either (another test may have left some).
+    const short = page.locator('[data-testid="worklog-short"] > summary');
+    if ((await short.count()) > 0) {
+      await short.click();
+      await expect(page.locator('[data-testid="worklog-item"][data-short]').first()).toBeVisible();
+    }
+    await expect(item(child1)).toHaveCount(0);
+    await expect(item(child2)).toHaveCount(0);
+    await expect(item(root)).toHaveCount(1);
 
-    // Flat: every capture row shows.
-    await page.locator('[data-testid="sessions-tree-flat"]').click();
-    await expect(page).toHaveURL(/tree=flat/);
-    await expect(page.locator(`[data-session-id="${root}"]`)).toBeVisible();
-    await expect(page.locator(`[data-session-id="${child1}"]`)).toBeVisible();
-    await expect(page.locator(`[data-session-id="${child2}"]`)).toBeVisible();
+    await item(root).locator('[data-testid="worklog-row"]').click();
+    await expect(page).toHaveURL(new RegExp(`/sessions/${root}$`));
+    const names = page.locator('[data-testid="session-child-link"]');
+    await expect(names).toHaveCount(2);
+    for (const child of [child1, child2]) {
+      await expect(page.locator(`[data-testid="session-child-link"][href="/sessions/${child}"]`)).toBeVisible();
+    }
   });
 
-  test("terminal slot absent when terminal is disabled (regression pin only)", async ({
+  test("no terminal button, and no error, when the terminal is disabled", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 844 });
@@ -258,11 +309,8 @@ test.describe("A4 — session page + collapsed list", () => {
     );
     await page.goto(`${base}/sessions/${sid}`);
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
-    // FXA4 regression pin only: the page wrapper never emits a terminal
-    // section while the slot renders nothing. The real pin is the vitest
-    // TerminalSlot/shouldRenderTerminal unit test.
-    await expect(
-      page.locator('[data-testid="session-sec-terminal"]'),
-    ).toHaveCount(0);
+    await expect(page.locator('[data-testid="session-more"]')).toBeVisible();
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="session-page"] [role="alert"]')).toHaveCount(0);
   });
 });

@@ -1,5 +1,5 @@
-// OL L3 — the Front Page band: pure composition for the unfiltered Library's
-// opening band (components/FrontPage.tsx). Everything here is deterministic
+// OL L3 — the Front Page: pure composition for the Library's newspaper view
+// (components/FrontPage.tsx). Everything here is deterministic
 // and side-effect free (storage and clocks are injected), in the same posture
 // as lib/broadsheet.ts, whose `scoreDoc` ranking it reuses. No numbers are
 // invented: every count is either server-authoritative or says so.
@@ -8,45 +8,10 @@ import type { DocSummary, EchoOut, ResurfaceItem } from "../api/client";
 import { scoreDoc, type ScoreExplain } from "./broadsheet";
 import { documentCorpora, type CorpusRow } from "./corpora";
 import { isIndexPage } from "./derive";
+import { sessionTurnUrl } from "./sessionsUrl";
 import { relativeAge } from "./time";
 
-// ── 1. when the band shows ────────────────────────────────────────────────
-
-export type FrontPageGate = {
-  activeFolder: string | null | undefined;
-  tagCount: number;
-  capCount: number;
-  q: string | null | undefined;
-  category: string | null | undefined;
-  readFilter: unknown;
-  since: string;
-  fromUnix: number | null | undefined;
-  toUnix: number | null | undefined;
-  sort: string;
-  view: string;
-};
-
-/// The band renders iff the Library is unfiltered: the lobby's old gate
-/// (no folder/tags/caps/q/category/read, since=all, no from/to, sort=recent)
-/// AND the view is the grid or list. Any filter, query or sort is intent, and
-/// the band's whole point is the moment before intent.
-export function showsFrontPage(g: FrontPageGate): boolean {
-  return (
-    !g.activeFolder &&
-    g.tagCount === 0 &&
-    g.capCount === 0 &&
-    !g.q &&
-    !g.category &&
-    !g.readFilter &&
-    g.since === "all" &&
-    g.fromUnix == null &&
-    g.toUnix == null &&
-    g.sort === "recent" &&
-    (g.view === "grid" || g.view === "list")
-  );
-}
-
-// ── 2. scope + the fleet kb walk ──────────────────────────────────────────
+// ── 1. scope + the fleet kb walk ──────────────────────────────────────────
 
 /// The daemon's fan-out cap (CLAUDE.md #28, `[server] fanout_cap` default 8):
 /// the client never walks more kbs than a single federated request would.
@@ -69,7 +34,7 @@ export function rowKey(kb: string, id: string): string {
 
 export type FrontRow = { kb: string; doc: DocSummary };
 
-// ── 3. visits ─────────────────────────────────────────────────────────────
+// ── 2. visits ─────────────────────────────────────────────────────────────
 
 export type VisitState = { last: number | null; prev: number | null };
 
@@ -118,7 +83,7 @@ export function countNewSince(
   return { count, exact };
 }
 
-// ── 4. masthead text ──────────────────────────────────────────────────────
+// ── 3. masthead text ──────────────────────────────────────────────────────
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = [
@@ -177,7 +142,7 @@ export function folderKicker(folder: string | null | undefined): string {
   return parts.length > 2 ? `… / ${parts.slice(-2).join(" / ")}` : parts.join(" / ");
 }
 
-// ── 5. the page ───────────────────────────────────────────────────────────
+// ── 4. the page ───────────────────────────────────────────────────────────
 
 export type FrontLead = {
   kb: string;
@@ -283,7 +248,7 @@ export function composeFrontPage(input: ComposeInput): FrontPageModel {
   };
 }
 
-// ── 6. echoes ("on this day") ─────────────────────────────────────────────
+// ── 5. echoes ("on this day") ─────────────────────────────────────────────
 
 /// "1y"/"2y" for whole years, "6mo" for the half-anniversary.
 export function echoAge(monthsAgo: number): string {
@@ -291,22 +256,20 @@ export function echoAge(monthsAgo: number): string {
 }
 
 /// Artifact echoes deep-link to the reader (caller passes the shared
-/// permalink builder); session echoes into the worklog, focused on that
-/// capture. `null` = nothing to link to.
+/// permalink builder); session echoes to the page of that
+/// session. `null` = nothing to link to.
 export function echoTarget(
   kb: string,
   item: EchoOut,
   artifactHref: (kb: string, rel: string) => string,
 ): string | null {
   if (item.kind === "worked") {
-    return item.session_id
-      ? `/sessions?kb=${encodeURIComponent(kb)}&focus=${encodeURIComponent(item.session_id)}`
-      : null;
+    return item.session_id ? sessionTurnUrl(item.session_id, null) : null;
   }
   return item.source_relative ? artifactHref(kb, item.source_relative) : null;
 }
 
-// ── 7. the masthead's Index link ──────────────────────────────────────────
+// ── 6. the masthead's Index link ──────────────────────────────────────────
 
 function newer(a: DocSummary, b: DocSummary): boolean {
   return (a.indexed_at_unix ?? a.mtime_unix ?? 0) > (b.indexed_at_unix ?? b.mtime_unix ?? 0);

@@ -20,7 +20,6 @@ vi.mock("./SaveAnswerSheet", () => ({
 }));
 vi.mock("../useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../../hooks/useConvTail", () => ({ useConvTail: () => fake.tail }));
-vi.mock("../../../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: undefined }) }));
 vi.mock("../../../hooks/useConvTurns", () => {
   const turn = (n: number, role: string, items: unknown[]) => ({
     id: `t-${n}`,

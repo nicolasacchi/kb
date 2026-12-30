@@ -344,7 +344,7 @@ describe("the turns", () => {
     fireEvent.click(toggleOf(container, "scout"));
     await waitFor(() => expect(turnsIn(container, "scout")).toHaveLength(2));
     expect(q(areaOf(container, "scout") as HTMLElement, "convview-caption")?.textContent).toBe(
-      "Showing the last 2 of 3 turns · 1 subagent turn not shown",
+      "Showing the last 2 of 3 turns · 1 agent turn not shown",
     );
   });
 
@@ -564,7 +564,7 @@ describe("the states, one plain line each", () => {
     const { container } = mount([BUILDER]);
     fireEvent.click(toggleOf(container, "builder"));
     await waitFor(() => expect(line(container, "builder", "unavailable")).toBe(SUBAGENT_TURNS_UNAVAILABLE));
-    expect(SUBAGENT_TURNS_UNAVAILABLE).toBe("This subagent's transcript is not in the capture.");
+    expect(SUBAGENT_TURNS_UNAVAILABLE).toBe("This agent's transcript is not in the capture.");
     expect(q(areaOf(container, "builder") as HTMLElement, SUBAGENT_SCROLL_TEST_ID)).toBeNull();
     expect(line(container, "builder", "empty")).toBeUndefined();
   });
@@ -586,7 +586,7 @@ describe("the states, one plain line each", () => {
     const { container } = mount([BUILDER]);
     fireEvent.click(toggleOf(container, "builder"));
     await waitFor(() => expect(line(container, "builder", "cut")).toBe(SUBAGENT_TURNS_CUT));
-    expect(SUBAGENT_TURNS_CUT).toBe("This subagent's transcript was cut entirely when it was captured.");
+    expect(SUBAGENT_TURNS_CUT).toBe("This agent's transcript was cut entirely when it was captured.");
     const area = areaOf(container, "builder") as HTMLElement;
     expect(area.textContent).toBe(SUBAGENT_TURNS_CUT);
     expect(line(container, "builder", "empty")).toBeUndefined();

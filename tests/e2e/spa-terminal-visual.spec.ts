@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openMore } from "./fixtures/phone-more";
+import { agentsAnswer, mockAgents } from "./fixtures/agents-mock";
 import { awaitFitSettled } from "./fixtures/term-fit";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
@@ -384,6 +385,35 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
     });
   }
 
+  // AGENTVIEW: the Agents tab with a workflow at work, and one agent of each end at a glance. The list and the page of an
+  // agent carry their own clock (`as_of_unix`), and the page's stands still: every time in them is fixed.
+  for (const theme of ["dark", "light"] as const) {
+    test(`agents tab: a workflow at work, ${theme}`, async ({ page }) => {
+      await mockAgents(page, agentsAnswer("workflow-open"));
+      await openTerminal(page, "desktop", { theme, tab: "agents" });
+      await expect(page.locator(id("agent-row"))).toHaveCount(6, { timeout: 20_000 });
+      await shot(page, `desktop-agents-list-${theme}.png`);
+    });
+    test(`agents tab: an agent that finished, ${theme}`, async ({ page }) => {
+      await mockAgents(page, agentsAnswer("workflow-open"));
+      await openTerminal(page, "desktop", { theme, tab: "agents" });
+      await page.locator(id("agents-finished")).first().click({ timeout: 20_000 });
+      await page.locator('[data-testid="agent-row"][data-state="finished"] [data-testid="agent-open"]').first().click();
+      await expect(page.locator(id("agent-answer"))).toBeVisible();
+      await shot(page, `desktop-agent-finished-${theme}.png`);
+    });
+  }
+  test("agents tab: an agent that failed, and larger", async ({ page }) => {
+    await mockAgents(page, agentsAnswer("workflow-open"));
+    await openTerminal(page, "desktop", { tab: "agents" });
+    await page.locator('[data-testid="agent-row"][data-state="failed"] [data-testid="agent-open"]').click({ timeout: 20_000 });
+    await expect(page.locator(id("agent-trouble"))).toBeVisible();
+    await shot(page, "desktop-agent-failed.png");
+    await page.locator(id("agent-larger")).click();
+    await expect(page.locator(`${id("agent-large")} ${id("agent-asked-first")}`)).toBeVisible();
+    await shot(page, "desktop-agent-large.png");
+  });
+
   test("needs-you banner", async ({ page }) => {
     await openTerminal(page, "desktop", { blocked: true });
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -391,7 +421,7 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
     await shot(page, "desktop-needs-banner.png");
   });
 
-  // TERMUI: the right rail shrunk to its 44 px strip (state, context ring, the seven tab icons, Hide).
+  // TERMUI: the right rail shrunk to its 44 px strip (state, context ring, the eight tab icons, Hide).
   test("rail shrunk to the mini strip", async ({ page }) => {
     await openTerminal(page, "desktop", { rail: "mini" });
     await expect(page.locator(id("term-shell"))).toHaveAttribute("data-rail", "mini");
@@ -656,9 +686,9 @@ test.describe("BSNAP VISFIX layout (desktop 1280x720, banner shown)", () => {
       expect(m.view?.sw, `view scrollWidth ${why}`).toBeLessThanOrEqual(m.view?.cw ?? 0);
       expect(m.spine?.right, `spine fits ${why}`).toBeLessThanOrEqual(m.inner + 0.5);
       const banner = await box(page, id("needs-you"));
-      const jump = await box(page, id("needs-you-jump"));
+      const jump = await box(page, id("needs-you-go"));
       expect(banner.x + banner.width, "banner right border inside").toBeLessThanOrEqual(m.inner + 0.5);
-      expect(jump.x + jump.width, "Show in Conversation inside").toBeLessThanOrEqual(m.inner + 0.5);
+      expect(jump.x + jump.width, "Go to the question inside").toBeLessThanOrEqual(m.inner + 0.5);
       if (rail === "open") {
         const r = await box(page, ".kb-termshell__rail");
         expect(r.x + r.width, "rail right edge inside").toBeLessThanOrEqual(m.inner + 0.5);
@@ -672,10 +702,10 @@ test.describe("BSNAP VISFIX layout (desktop 1280x720, banner shown)", () => {
     });
   }
 
-  // D2: all seven tabs are reachable inside the rail's box; the selected one is scrolled into view.
-  test("each of the seven rail tabs is fully inside the rail once selected", async ({ page }) => {
+  // D2: all eight tabs are reachable inside the rail's box; the selected one is scrolled into view.
+  test("each of the eight rail tabs is fully inside the rail once selected", async ({ page }) => {
     await openBlocked(page, "open");
-    for (const tab of TABS) {
+    for (const tab of [...TABS, "agents"]) {
       await page.locator(id(`term-tab-${tab}`)).click();
       await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
       await expect
@@ -746,6 +776,19 @@ for (const vp of [
         // Offered once the session bound to the terminal is known.
         await expect(page.locator(id("kb-term-more-item-conversation-only"))).toBeVisible();
         await shot(page, `${tag}-more-sheet.png`);
+      });
+
+      // AGENTVIEW: the Agents tab in the panels sheet, and one agent over the whole screen.
+      test("agents tab and an agent, large", async ({ page }) => {
+        await mockAgents(page, agentsAnswer("workflow-open"));
+        await openTerminal(page, "phone", { tab: "agents" });
+        await page.locator(id("term-sheet-handle")).click();
+        await expect(page.locator(id("agent-row"))).toHaveCount(6, { timeout: 20_000 });
+        await shot(page, `${tag}-agents-list.png`);
+        await page.locator('[data-testid="agent-row"][data-state="failed"] [data-testid="agent-open"]').click();
+        await page.locator(id("agent-larger")).click();
+        await expect(page.locator(`#kb-agent-sheet ${id("agent-trouble")}`)).toBeVisible();
+        await shot(page, `${tag}-agent-large.png`);
       });
 
       /** The soft keyboard, modelled the way the layout probe does: the layout and visual viewport shrink, the screen keeps its size. */

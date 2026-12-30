@@ -265,7 +265,8 @@ async fn a_text_is_found_once_per_conversation_in_its_newest_capture_and_its_who
     assert_eq!(twice["open_term"], Value::Null);
     assert_eq!(
         twice["lines"][1],
-        json!({"turn": turn_id(2), "role": "user", "text": "the quokka den moved"})
+        json!({"turn": turn_id(2), "role": "user", "text": "the quokka den moved",
+               "left_behind": false})
     );
     let ended = |s: &Value| s["ended_unix"].as_i64().unwrap();
     assert_eq!(ended(&reply["sessions"][0]) - ended(twice), 2 * 3600);
@@ -275,6 +276,50 @@ async fn a_text_is_found_once_per_conversation_in_its_newest_capture_and_its_who
     assert!(asked.iter().all(|r| r["op"] != "search"), "{asked:?}");
     let nothing = d.find("no such words anywhere").await;
     assert!(found(&nothing).is_empty(), "{nothing}");
+}
+
+#[tokio::test]
+async fn what_was_left_behind_is_found_and_labeled() {
+    let after = |parent: Option<u32>, mut record: Value| {
+        record["parentUuid"] = parent.map(uuid).into();
+        record
+    };
+    let d = boot(
+        &[
+            capture(
+                "back",
+                10,
+                &[
+                    after(None, prompt("back", 1, 7, "start")),
+                    after(Some(1), prompt("back", 2, 8, "dig for the bilby")),
+                    after(Some(1), prompt("back", 3, 9, "climb for the glider")),
+                ],
+            ),
+            capture("other", 11, &[prompt("other", 4, 11, "nothing of it")]),
+        ],
+        &["back", "other"],
+    )
+    .await;
+    // The words are in no lane of the index: the capture is found because it
+    // says that it left something behind.
+    let reply = common::poll_until("the capture to be enriched", || async {
+        let reply = d.find("the bilby").await;
+        (!found(&reply).is_empty()).then_some(reply)
+    })
+    .await;
+    assert_eq!(found(&reply), [("back", vec!["dig for the bilby"])]);
+    assert_eq!(reply["sessions"][0]["lines"][0]["left_behind"], true);
+    let live = d.find("the glider").await;
+    assert_eq!(found(&live), [("back", vec!["climb for the glider"])]);
+    assert_eq!(live["sessions"][0]["lines"][0]["left_behind"], false);
+    // The search over the documents does not have it, asked for sessions too.
+    let hits = |q: &str| {
+        let url =
+            format!("/api/search?q={q}&mode=keyword&kb={KB}&category=memory-session&limit=10");
+        let d = &d;
+        async move { d.get(&url).await["hits"].as_array().unwrap().len() }
+    };
+    assert_eq!((hits("glider").await, hits("bilby").await), (1, 0));
 }
 
 #[tokio::test]

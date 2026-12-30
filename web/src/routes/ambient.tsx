@@ -48,6 +48,7 @@ import type { DaycardResponse } from "../api/generated/DaycardResponse";
 import type { DaycardCommentItem } from "../api/generated/DaycardCommentItem";
 import type { DaycardSessionItem } from "../api/generated/DaycardSessionItem";
 import { artifactHref } from "../lib/artifactHref";
+import { sessionTurnUrl } from "../lib/sessionsUrl";
 import EmptyState from "../components/EmptyState";
 import "../styles/ambient.css";
 
@@ -110,13 +111,6 @@ function ambientPermalink(kb: string, since: string): string {
   q.set("kb", kb);
   q.set("since", since);
   return `/ambient?${q.toString()}`;
-}
-
-function sessionHref(kb: string, sessionId: string): string {
-  const q = new URLSearchParams();
-  q.set("kb", kb);
-  q.set("focus", sessionId);
-  return `/sessions?${q.toString()}`;
 }
 
 function commentHref(kb: string, sourceRelative: string, commentId: string): string {
@@ -317,7 +311,6 @@ export default function AmbientRoute() {
                   <div key={slice.kb}>
                     <p className="kb-ambient__sub">{slice.kb}</p>
                     <SessionList
-                      kb={slice.kb}
                       items={slice.sessions}
                       truncated={slice.sessions_truncated}
                     />
@@ -505,11 +498,9 @@ function SinceDocs({
 }
 
 function SessionList({
-  kb,
   items,
   truncated,
 }: {
-  kb: string;
   items: DaycardSessionItem[];
   truncated: boolean;
 }) {
@@ -521,7 +512,7 @@ function SessionList({
       <ul className="kb-ambient__list">
         {items.map((item) => (
           <li key={item.session_id}>
-            <Link to={sessionHref(kb, item.session_id)}>{item.title}</Link>
+            <Link to={sessionTurnUrl(item.session_id, null)}>{item.title}</Link>
           </li>
         ))}
       </ul>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { StateCard } from "@kb/ui/StateCard";
+import "@kb/ui/sidepanel.css";
 import SlateIcon from "./SlateIcon";
 import { useReturnFocus } from "./useReturnFocus";
 import { glyphForKind } from "../../lib/slateGlyphs";
@@ -23,6 +24,7 @@ type Props = {
   rows: SlateHistoryRow[];
   loading: boolean;
   error: string | null;
+  onRetry: () => void;
   onClose: () => void;
   mobile?: boolean;
   /// A `(was #n)` link flashes its ancestor here.
@@ -34,6 +36,7 @@ export default function HistoryDrawer({
   rows,
   loading,
   error,
+  onRetry,
   onClose,
   mobile = false,
   flashSeq = null,
@@ -74,7 +77,7 @@ export default function HistoryDrawer({
   const drawer = (
       <div
         ref={ref}
-        className={`slate-hist${open ? " is-open" : ""}`}
+        className={`kb-panel slate-hist${open ? " is-open" : ""}`}
         id="slate-history"
         hidden={!open}
         aria-label="History — dropped and superseded posts"
@@ -84,7 +87,7 @@ export default function HistoryDrawer({
           <button
             ref={closeRef}
             type="button"
-            className="slate-hist__close"
+            className="kb-panel__btn slate-hist__close"
             onClick={onClose}
             aria-label="Close history"
           >
@@ -92,49 +95,45 @@ export default function HistoryDrawer({
           </button>
         </header>
         {error && (
-          <p className="slate-hist__error" role="alert">
-            {error}
-          </p>
-        )}
-        {!error && loading &&
-          (mobile ? (
-            <StateCard kind="loading" size="inline" title="loading…" />
-          ) : (
-            <p className="slate-hist__empty">loading…</p>
-          ))}
-        {!error && !loading && rows.length === 0 &&
-          (mobile ? (
+          <div role="alert">
             <StateCard
-              kind="empty"
+              kind="degraded"
               size="inline"
-              title="Nothing has been dropped or rewritten yet."
+              title="History could not be loaded."
+              reason={error}
+              actions={[{ label: "Try again", onClick: onRetry }]}
             />
-          ) : (
-            <p className="slate-hist__empty">
-              Nothing has been dropped or rewritten yet.
-            </p>
-          ))}
-        <ul className="slate-hist__rows">
+          </div>
+        )}
+        {!error && loading && (
+          <StateCard kind="loading" size="inline" title="Loading history…" />
+        )}
+        {!error && !loading && rows.length === 0 && (
+          <StateCard kind="empty" size="inline" title="Nothing has been removed or rewritten yet." />
+        )}
+        <ul className="kb-panel__list">
           {rows.map((r) => {
             const k = glyphForKind(r.post.kind);
             return (
               <li
                 key={r.post.seq}
-                className={`slate-hist__row${flashSeq === r.post.seq ? " is-flashing" : ""}`}
+                className={`kb-panel__row slate-hist__row${flashSeq === r.post.seq ? " is-flashing" : ""}`}
                 data-hist-seq={r.post.seq}
               >
-                <span className="slate-hist__kind">
-                  {!mobile && <SlateIcon name={k.icon} />}
-                  {k.word}
-                </span>
-                <span className="slate-hist__seq">#{r.post.seq}</span>
+                <div className="kb-panel__rowhead">
+                  <span className="slate-hist__kind">
+                    {!mobile && <SlateIcon name={k.icon} />}
+                    {k.word}
+                  </span>
+                  <span className="kb-panel__meta">#{r.post.seq}</span>
+                </div>
                 {/* Struck through — the ONE place strikethrough is used, and
-                    it is decoration on top of the prose reason beside it,
+                    it is decoration on top of the prose reason below it,
                     never the only cue (§4 "Crossing out"). */}
-                <s className="slate-hist__line">{r.post.line}</s>
-                <span className="slate-hist__why">
-                  {r.reason} by {r.who} (#{r.hidden_by})
-                  {r.why ? ` — ${r.why}` : ""} · {relativeAge(r.at)}
+                <s className="kb-panel__name">{r.post.line}</s>
+                <span className="kb-panel__meta">
+                  {r.reason} {r.reason === "superseded" ? "by" : "in"} #{r.hidden_by}
+                  {r.why ? ` · ${r.why}` : ""} · {r.who} · {relativeAge(r.at)}
                 </span>
               </li>
             );

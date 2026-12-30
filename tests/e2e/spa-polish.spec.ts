@@ -4,15 +4,15 @@ import { PORT } from "./helpers";
 // OL P3 — search bar fit, search focus ring, one desktop status home.
 
 for (const width of [1280, 1440]) {
-  test(`the search ViewBar does not clip at ${width}px`, async ({ page }) => {
+  test(`the tools of Search do not clip at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`http://127.0.0.1:${PORT}/search?q=canon`);
-    const bar = page.locator("[data-kb-viewbar]");
+    const bar = page.locator(".kb-search .kb-lib__tools");
     await expect(bar).toBeVisible();
     const fits = await bar.evaluate((el) => el.scrollWidth <= el.clientWidth);
     expect(fits).toBe(true);
-    // DKLIBB: and it is ONE row (the controls share a vertical centre to within a few px).
-    const centres = await bar.locator("button, select").evaluateAll((els) =>
+    // And it is ONE row (the controls share a vertical centre to within a few px).
+    const centres = await bar.locator("button").evaluateAll((els) =>
       els.map((e) => {
         const r = e.getBoundingClientRect();
         return r.top + r.height / 2;

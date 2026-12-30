@@ -22,6 +22,12 @@
 // resync — the events in between are unknowable, consumers refetch
 // wholesale.
 //
+// A connection can be dead without an error: the machine slept, the network
+// changed, a proxy holds the socket. The daemon sends a tick a second and a
+// keep-alive comment every 15 s, so one that brings no byte for `SILENT_MS`
+// is cut and opened again. `wake()` looks at that at once, because the timers
+// of a page that was away may not have run.
+//
 // CT — a reconnect response that LOOKS auth-shaped (401/403, a redirect
 // to a different origin, or a 2xx that isn't actually an event stream —
 // a forward-auth login page) sets `authSuspect` on the snapshot instead
@@ -35,6 +41,12 @@ import { readSseStream, type SseFrame } from "./stream";
 
 const BACKOFF_INITIAL_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
+/// No byte for this long: the connection is dead (keep-alive is 15 s).
+const SILENT_MS = 20_000;
+/// Wakes this close together are one return of the person (visible + focus).
+const RETURN_MS = 2_000;
+/// `wake()` never starts an attempt sooner than this after the last one.
+const WAKE_FLOOR_MS = 1_000;
 /// The cap while the answer is a login one. A page left open with an expired
 /// session would otherwise ask every few seconds for hours.
 const LOGIN_BACKOFF_MAX_MS = 5 * 60_000;
@@ -98,6 +110,14 @@ type DaemonState = {
   /// error clears it: only this one is waited out longer and cut by `wake()`.
   loginRefused: boolean;
   connected: boolean;
+  /// The last byte of the open attempt; its start before the first one.
+  heardAt: number;
+  /// When the last attempt began, and when the next one is due.
+  triedAt: number;
+  retryAt: number;
+  silence: ReturnType<typeof setTimeout> | null;
+  /// This core cut the open attempt because it was silent: retry it.
+  lost: boolean;
   lastEventAt: number | null;
   /// The id of the newest tick, while nothing newer than it has arrived: where
   /// a reconnect resumes from, held here so that no tick writes the store.
@@ -143,6 +163,7 @@ export class SseCore {
   private sink: CoreSink;
   private fetchImpl: typeof fetch;
   private stopped = false;
+  private returnedAt = Number.NEGATIVE_INFINITY;
   /// Injectable so backoff-jitter tests can pin the spread instead of
   /// asserting on a range.
   private random: () => number;
@@ -179,17 +200,55 @@ export class SseCore {
     }
   }
 
-  /// The page is back in front of a person, or the network returned: try now
-  /// every daemon that is waiting out a login answer. The backoff is not reset,
-  /// so a session that is still expired goes on waiting as long as before.
-  /// Ordinary reconnects (30s at most) are left alone.
+  /// The page is back in front of a person, or the network returned: cut every
+  /// connection that went silent, and try now every daemon that is being waited
+  /// for. The backoff is not reset, so a session that is still expired (or a
+  /// daemon that is still down) goes on waiting as long as before. An ordinary
+  /// wait is cut once per return and never within a second of its last attempt.
   wake() {
+    const now = Date.now();
+    const again = now - this.returnedAt >= RETURN_MS;
+    if (again) this.returnedAt = now;
     for (const state of this.daemons.values()) {
-      if (!state.loginRefused || !state.reconnectTimer) continue;
-      clearTimeout(state.reconnectTimer);
+      if (!state.reconnectTimer) {
+        this.checkSilence(state);
+        continue;
+      }
+      if (state.loginRefused) this.retryIn(state, 0);
+      else if (again) {
+        const wait = Math.max(0, state.triedAt + WAKE_FLOOR_MS - now);
+        if (now + wait < state.retryAt) this.retryIn(state, wait);
+      }
+    }
+  }
+
+  private retryIn(state: DaemonState, delay: number) {
+    if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    state.retryAt = Date.now() + delay;
+    if (delay === 0) {
+      void this.pump(state);
+      return;
+    }
+    state.reconnectTimer = setTimeout(() => {
       state.reconnectTimer = null;
       void this.pump(state);
+    }, delay);
+  }
+
+  /// Cut the open attempt when nothing was heard for too long, else look again
+  /// when that could be so. One timer per attempt, not one per byte.
+  private checkSilence(state: DaemonState) {
+    if (state.silence) clearTimeout(state.silence);
+    state.silence = null;
+    if (!state.abort || state.abort.signal.aborted) return;
+    const left = state.heardAt + SILENT_MS - Date.now();
+    if (left <= 0) {
+      state.lost = true;
+      state.abort.abort();
+      return;
     }
+    state.silence = setTimeout(() => this.checkSilence(state), left);
   }
 
   snapshots(): DaemonSnapshot[] {
@@ -204,6 +263,11 @@ export class SseCore {
       backoff: BACKOFF_INITIAL_MS,
       loginRefused: false,
       connected: false,
+      heardAt: 0,
+      triedAt: 0,
+      retryAt: 0,
+      silence: null,
+      lost: false,
       lastEventAt: null,
       tickId: null,
       runs: new Set(),
@@ -223,14 +287,18 @@ export class SseCore {
     this.daemons.delete(url);
     state.abort?.abort();
     if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+    if (state.silence) clearTimeout(state.silence);
   }
 
   /// One connection attempt: fetch the stream, drain frames until the
-  /// server ends it or the network drops, then schedule a retry. An
-  /// abort from disconnectOne/stop ends the pump silently.
+  /// server ends it, the network drops or it goes silent, then schedule a
+  /// retry. An abort from disconnectOne/stop ends the pump silently.
   private async pump(state: DaemonState) {
     const ac = new AbortController();
     state.abort = ac;
+    state.lost = false;
+    state.triedAt = state.heardAt = Date.now();
+    this.checkSilence(state);
     const lid = state.tickId ?? this.cursors.get(state.url);
     const url =
       `${state.url}/api/events` +
@@ -267,15 +335,20 @@ export class SseCore {
       state.connected = true;
       state.backoff = BACKOFF_INITIAL_MS;
       this.sink.status(this.snapshot(state));
-      await readSseStream(res.body, (frame) => this.handleFrame(state, frame));
+      await readSseStream(res.body, (frame) => this.handleFrame(state, frame), () => {
+        state.heardAt = Date.now();
+      });
       // Stream ended cleanly — daemon shutting down (take_until closes
       // SSE on SIGTERM). Fall through to the reconnect path.
     } catch {
       // Network error, non-2xx, or abort.
     }
-    if (ac.signal.aborted || this.stopped || !this.daemons.has(state.url)) {
+    if (this.stopped || this.daemons.get(state.url) !== state || (ac.signal.aborted && !state.lost)) {
       return; // intentional teardown
     }
+    if (state.silence) clearTimeout(state.silence);
+    state.silence = null;
+    state.abort = null;
     if (state.connected) {
       state.connected = false;
       this.sink.status(this.snapshot(state));
@@ -294,10 +367,7 @@ export class SseCore {
       wait * (JITTER_FLOOR + this.random() * JITTER_SPREAD),
     );
     state.backoff = Math.min(wait * 2, cap);
-    state.reconnectTimer = setTimeout(() => {
-      state.reconnectTimer = null;
-      void this.pump(state);
-    }, delay);
+    this.retryIn(state, delay);
   }
 
   private handleFrame(state: DaemonState, frame: SseFrame) {

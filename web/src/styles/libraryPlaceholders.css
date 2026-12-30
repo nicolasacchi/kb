@@ -15,11 +15,17 @@
     animation-duration: 1ms;
   }
 }
+/* The head of the page: its name, the field, the row of tools (library.css). */
+.kb-wait__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2h);
+}
 .kb-wait__bar {
   box-sizing: border-box;
-  height: 40px;
+  height: 36px;
   border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-panel);
 }
 .kb-wait__cards {
@@ -32,9 +38,6 @@
   border: 1px solid var(--rule);
   border-radius: 10px;
   background: var(--bg-card);
-}
-.kb-wait__mast {
-  min-height: 82px;
 }
 .kb-wait__story {
   display: flex;
@@ -52,6 +55,14 @@
   max-width: 60%;
   height: 12px;
   margin-bottom: 14px;
+}
+.kb-wait__line--name {
+  width: 220px;
+  height: 36px;
+}
+.kb-wait__line--tools {
+  width: 60%;
+  height: 32px;
 }
 .kb-wait__line--lead {
   width: 80%;
@@ -77,14 +88,13 @@
   display: block;
 }
 @media (max-width: 860px) {
-  .kb-wait__bar {
+  .kb-wait__bar,
+  .kb-wait__line--name,
+  .kb-wait__line--tools {
     height: var(--touch-min);
   }
   .kb-wait__card {
     height: 132px;
-  }
-  .kb-wait__mast {
-    min-height: 132px;
   }
   .kb-wait__features {
     grid-template-columns: 1fr;

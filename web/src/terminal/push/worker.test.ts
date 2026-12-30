@@ -46,8 +46,8 @@ function start(): (type: string, event: Record<string, unknown>) => Promise<unkn
   };
 }
 const push = (message: unknown): Promise<unknown> => start()("push", { data: { json: () => message } });
-const tap = (term: string | null, review = false): Promise<unknown> =>
-  start()("notificationclick", { notification: { close: vi.fn(), data: { term, review } } });
+const tap = (term: string | null, review = false, kind?: string): Promise<unknown> =>
+  start()("notificationclick", { notification: { close: vi.fn(), data: { term, review, ...(kind ? { kind } : {}) } } });
 
 beforeEach(() => {
   pages = [];
@@ -64,7 +64,7 @@ describe("a push message", () => {
     await push({ v: 1, kind, term: "t1", name: "Synthetic task", project: "demo" });
     expect(showNotification).toHaveBeenCalledTimes(1);
     expect(showNotification.mock.calls[0][0]).toBe(title);
-    expect(showNotification.mock.calls[0][1]).toMatchObject({ body: "demo", tag: "kb-term-t1", data: { term: "t1" } });
+    expect(showNotification.mock.calls[0][1]).toMatchObject({ body: "demo", tag: "kb-term-t1", data: { term: "t1", kind, at: expect.any(Number) } });
   });
 
   it("after a restart it says how many terminals can be reopened, also over a page in use", async () => {
@@ -182,6 +182,14 @@ describe("a tap", () => {
     pages = [page("/terminals")];
     await tap(null, true);
     expect(pages[0].postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: null, review: true });
+  });
+
+  it("on a question tells the page that it was one, so that it can look whether it still is", async () => {
+    pages = [page("/terminals")];
+    await tap("t1", false, "asks");
+    expect(pages[0].postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: "t1", kind: "asks" });
+    await tap("t1", false, "finished");
+    expect(pages[0].postMessage).toHaveBeenLastCalledWith({ type: "kb-open-terminal", term: "t1" });
   });
 
   it("goes to the page that shows it, else asks an open terminals page to go there", async () => {

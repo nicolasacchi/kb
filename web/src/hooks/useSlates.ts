@@ -66,7 +66,8 @@ export function useSlates(): UseSlatesResult {
     queryFn: ({ signal }) => fetchSlates(signal),
     staleTime: Infinity,
   });
-  const slates = q.data ?? EMPTY_SLATES;
+  // An answer that is not a list (a foreign or stubbed one) counts as no slate, never a throw.
+  const slates = Array.isArray(q.data) ? q.data : EMPTY_SLATES;
   return {
     slates,
     attention: useMemo(() => questionsForYou(slates), [slates]),
@@ -153,7 +154,7 @@ export function useSlateBoard(
 export function useSlateHistory(
   slug: string,
   enabled: boolean,
-): { rows: SlateHistoryRow[]; loading: boolean; error: string | null } {
+): { rows: SlateHistoryRow[]; loading: boolean; error: string | null; retry: () => void } {
   const q = useQuery({
     queryKey: slateHistoryKey(slug),
     queryFn: ({ signal }) => fetchSlateHistory(slug, {}, signal),
@@ -164,6 +165,7 @@ export function useSlateHistory(
     rows: q.data ?? EMPTY_HISTORY,
     loading: q.isPending && enabled,
     error: q.error ? String(q.error) : null,
+    retry: () => void q.refetch(),
   };
 }
 

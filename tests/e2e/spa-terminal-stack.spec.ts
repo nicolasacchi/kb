@@ -840,9 +840,8 @@ test("FUTERMOWN: a phone (Pixel 7, touch) takes the grid from a local attach wit
     const seed = await runnerRpc("take_size", { id: term.id, cols: 120, rows: 40, owner: "local:9", force: false });
     expect(seed.status, JSON.stringify(seed)).toBe("ok");
     await page.goto(`${MAIN}/sessions/${sid}`);
-    const open = page.locator('[data-testid="kb-term-open"]');
-    if (!(await open.isVisible())) await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-    await expect(open).toBeVisible({ timeout: 30_000 });
+    const open = page.locator('[data-testid="continue-in-terminal"]');
+    if (!(await open.isVisible()))    await expect(open).toBeVisible({ timeout: 30_000 });
     await open.click();
     const vp = page.locator("[data-kb-term-viewport]");
     await expect(vp).toBeVisible({ timeout: 30_000 });
@@ -1650,7 +1649,7 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   // a reload mid-full-screen leaves nothing stuck
   await gridIs(c.api, c.term.id, pageGrid);
   await page.goBack(); // Close went to the Terminals page
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The reopened panel is at the page's grid and font, not at the screen's grid shrunk into the page's box.
   await expect
@@ -1740,7 +1739,7 @@ test("FUTERMFULL: Close inside a still unanswered entering take: the leaving tak
   hold = false;
   await gridIs(c.api, c.term.id, pageGrid);
   await page.goBack(); // Close went to the Terminals page
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await expect
     .poll(async () => {

@@ -3,9 +3,9 @@ import { BASE } from "./helpers";
 import { noHorizontalOverflow } from "./fixtures/phone2-probe";
 import { cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fixtures";
 
-// PH2-TRIAGE-A (PHUI2) - Memory, Lists, a list's detail and Notes on a phone. At 390x760 with touch: a memory row
-// has no hover strip (its verbs live in a More sheet), Pin and More are 44 px, the head is one line and the filter
-// opens from a Search icon; a list card has Pin, More and one 44 px Play; a list's title row is
+// PH2-TRIAGE-A (PHUI2) - Memory, Lists, a list's detail and Notes on a phone. At 390x760 with touch: a memory row's
+// verbs live in a More sheet, More is 44 px and the search opens from an icon; a list card
+// has Pin, More and one 44 px Play; a list's title row is
 // [back][title][Pin][More] with the rare verbs in a sheet; an entry's read mark is a visible 44 px target that
 // opens a sheet whose Move up reorders (no hover, no drag); a note opened from the list scrolls its editor into
 // view with a way back. At 1280 the desktop DOM is unchanged (the desktop-DOM hashes are the byte proof; the
@@ -50,32 +50,29 @@ const box = async (page: Page, sel: string) => {
 
 test.describe("memory (390x760)", () => {
   test.use({ viewport: { width: 390, height: 760 }, ...TOUCH });
+  const LIST = `${BASE}/memory?scope=global`;
 
-  test("a row has no strip: the title keeps its width, Pin and More are 44 px", async ({ page }) => {
-    await page.goto(`${BASE}/memory`);
+  test("a row is its name, one line and a 44 px More", async ({ page }) => {
+    await page.goto(LIST);
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator(".kb-mem__strip")).toHaveCount(0);
-    await expect(page.getByTestId("memory-forget")).toHaveCount(0);
-    const title = (await row.locator(".kb-mem__title").boundingBox())!;
+    const title = (await row.locator(".kb-memrow__title").boundingBox())!;
     expect(title.width, "row title width").toBeGreaterThanOrEqual(180);
-    for (const id of ["memory-pin", "memory-more"]) {
-      const b = (await row.getByTestId(id).boundingBox())!;
-      expect(b.width, id).toBeGreaterThanOrEqual(43.5);
-      expect(b.height, id).toBeGreaterThanOrEqual(43.5);
-    }
-    await expect(row.getByTestId("memory-pin")).toHaveAttribute("aria-pressed", /true|false/);
+    expect((await row.boundingBox())!.height).toBe(60);
+    const b = (await row.getByTestId("memory-more").boundingBox())!;
+    expect(b.width).toBeGreaterThanOrEqual(43.5);
+    expect(b.height).toBeGreaterThanOrEqual(43.5);
     expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(1);
   });
 
-  test("More lists lineage, provenance, promote and forget, and Escape closes it once", async ({ page }) => {
-    await page.goto(`${BASE}/memory`);
+  test("More lists what one can do with a memory, and Escape closes it once", async ({ page }) => {
+    await page.goto(LIST);
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
     await row.getByTestId("memory-more").tap();
     const sheet = page.getByRole("dialog", { name: "memory actions" });
     await expect(sheet).toBeVisible();
-    for (const id of ["lineage", "provenance", "promote", "forget"])
+    for (const id of ["pin", "details", "links", "importance", "copy", "forget"])
       await expect(sheet.getByTestId(`memory-act-${id}`)).toBeVisible();
     const url = page.url();
     await page.keyboard.press("Escape");
@@ -84,7 +81,7 @@ test.describe("memory (390x760)", () => {
   });
 
   test("Forget asks first; cancelling keeps every memory", async ({ page }) => {
-    await page.goto(`${BASE}/memory`);
+    await page.goto(LIST);
     const items = page.getByTestId("memory-item");
     await expect(items.first()).toBeVisible({ timeout: 10_000 });
     const before = await items.count();
@@ -98,23 +95,15 @@ test.describe("memory (390x760)", () => {
     expect(await items.count()).toBe(before);
   });
 
-  test("the head is one line; scope tabs are a 44 px row; the filter opens from a Search icon", async ({ page }) => {
-    await page.goto(`${BASE}/memory`);
+  test("the search opens from an icon; the order is behind the page's More", async ({ page }) => {
+    await page.goto(LIST);
     await expect(page.getByTestId("memory-item").first()).toBeVisible({ timeout: 10_000 });
-    const h1 = await box(page, ".kb-mem__head h1");
-    const meta = await box(page, ".kb-mem__head-meta");
-    expect(Math.abs(h1.y - meta.y), "title and count share one line").toBeLessThan(h1.height);
-    expect(h1.height).toBeLessThan(40);
-    for (const s of ["all", "global", "project"]) {
-      const b = await box(page, `[data-testid="memory-scope-${s}"]`);
-      expect(b.height, s).toBeGreaterThanOrEqual(43.5);
-    }
-    await expect(page.locator(".kb-mem__search")).toHaveCount(0);
-    await page.getByTestId("memory-filter-toggle").tap();
-    const input = page.getByLabel("filter memories", { exact: true }).and(page.locator("input"));
-    await expect(input).toBeVisible();
+    const input = page.getByLabel("Search memories", { exact: true });
+    await expect(input).toHaveCount(0);
+    await page.getByTestId("memory-search-toggle").tap();
+    await expect(input).toBeFocused();
     expect(await input.evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
-    await page.getByTestId("memory-sort").tap();
+    await page.getByTestId("memory-menu").tap();
     const order = page.getByTestId("memory-sort-unverified");
     await expect(order).toHaveAttribute("aria-checked", "false");
     const b = await box(page, '[data-testid="memory-sort-unverified"]');
@@ -123,12 +112,11 @@ test.describe("memory (390x760)", () => {
     await expect(page).toHaveURL(/[?&]sort=unverified(&|$)/);
   });
 
-  test("no owned target is under 44 px", async ({ page }) => {
-    await page.goto(`${BASE}/memory`);
+  test("no target of the page is under 44 px", async ({ page }) => {
+    await page.goto(LIST);
     await expect(page.getByTestId("memory-item").first()).toBeVisible({ timeout: 10_000 });
-    // The row's chips (provenance, link chips, citations) and the decay charts belong to other units.
-    const bad = await small(page, [".kb-mem__head", ".kb-mem__bar", ".kb-mem__row .kb-mem__actions", ".kb-mem__row .kb-mem__title", ".kb-mem__decay-ctl"]);
-    expect(bad).toEqual([]);
+    // The name's link covers its whole row, whatever its own box measures.
+    expect(await small(page, [".kb-mempage"], [".kb-memrow__title"])).toEqual([]);
   });
 });
 
@@ -148,18 +136,17 @@ test.describe("lists (390x760)", () => {
     await request.dispose();
   });
 
-  test("a card has Pin, More and one 44 px Play; New reading list is a header Plus", async ({ page }) => {
+  test("a card has More and nothing else; New reading list is a header Plus", async ({ page }) => {
     test.skip(!seed?.list, "the probe seed could not create a list");
     await page.goto(`${BASE}/lists`);
     const card = page.getByTestId("list-card").filter({ hasText: "phone2 probe list" }).first();
     await expect(card).toBeVisible({ timeout: 10_000 });
-    for (const id of ["list-card-pin", "list-card-more", "list-card-continue"]) {
-      const b = (await card.getByTestId(id).boundingBox())!;
-      expect(b.width, id).toBeGreaterThanOrEqual(43.5);
-      expect(b.height, id).toBeGreaterThanOrEqual(43.5);
-    }
-    await expect(card.getByRole("button", { name: "Continue reading" })).toHaveCount(1);
+    const more = (await card.getByTestId("list-card-more").boundingBox())!;
+    expect(more.width).toBeGreaterThanOrEqual(43.5);
+    expect(more.height).toBeGreaterThanOrEqual(43.5);
+    await expect(card.getByRole("button")).toHaveCount(1);
     await card.getByTestId("list-card-more").tap();
+    await expect(page.getByTestId("list-card-pin")).toBeVisible();
     await expect(page.getByTestId("list-card-archive")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByLabel("new list title")).toHaveCount(0);
@@ -172,18 +159,16 @@ test.describe("lists (390x760)", () => {
     expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(1);
   });
 
-  test("a list's title row is [back][title][Pin][More]; More holds the rare verbs", async ({ page }) => {
+  test("a list's title row is [back][title][More]; More holds the rare verbs", async ({ page }) => {
     test.skip(!seed?.list, "the probe seed could not create a list");
     await page.goto(`${BASE}/lists/${seed!.list!.kb}/${seed!.list!.id}`);
     await expect(page.getByTestId("list-entry").first()).toBeVisible({ timeout: 10_000 });
     const back = await box(page, ".kb-listd__back");
-    const pin = await box(page, '[data-testid="listd-pin"]');
     const more = await box(page, '[data-testid="listd-more"]');
     const title = await box(page, ".kb-listd__title");
     expect(back.x).toBeLessThan(title.x);
-    expect(title.x).toBeLessThan(pin.x);
-    expect(pin.x).toBeLessThan(more.x);
-    for (const b of [back, pin, more]) {
+    expect(title.x).toBeLessThan(more.x);
+    for (const b of [back, more]) {
       expect(b.width).toBeGreaterThanOrEqual(43.5);
       expect(b.height).toBeGreaterThanOrEqual(43.5);
     }
@@ -191,9 +176,9 @@ test.describe("lists (390x760)", () => {
     await expect(page.locator(".kb-listd__foot")).toHaveCount(0);
     await page.getByTestId("listd-more").tap();
     const sheet = page.getByRole("dialog", { name: "list actions" });
-    for (const id of ["archive", "share", "delete"]) await expect(sheet.getByTestId(`listd-${id}`)).toBeVisible();
+    for (const id of ["pin", "archive", "share", "delete"]) await expect(sheet.getByTestId(`listd-${id}`)).toBeVisible();
     // Link rows are drawn through the route's renderLink (no testid): find them by name.
-    for (const name of ["Open as board", "Export markdown", "Export json"])
+    for (const name of ["Open as board", "Export as Markdown", "Export as JSON"])
       await expect(sheet.getByRole("link", { name })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
@@ -224,6 +209,7 @@ test.describe("lists (390x760)", () => {
     for (const id of ["up", "down", "note", "remove"]) await expect(sheet.getByTestId(`entry-act-${id}`)).toBeVisible();
     await sheet.getByTestId("entry-act-up").tap();
     await expect(sheet).toHaveCount(0);
+    await page.getByTestId("listd-add").tap();
     await expect.poll(ids, { timeout: 10_000 }).toEqual([before[1], before[0], ...before.slice(2)]);
     const bad = await small(page, [".kb-listd__head", ".kb-listd__row", ".kb-listd__add"]);
     expect(bad).toEqual([]);
@@ -304,26 +290,27 @@ test.describe("notes (390x760)", () => {
 test.describe("desktop (1280x800)", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("a memory row keeps its hover strip, Forget and the aria-expanded More", async ({ page }) => {
-    await page.goto(`${BASE}/memory`);
+  test("memory has its search field open and its row menu as a menu", async ({ page }) => {
+    await page.goto(`${BASE}/memory?scope=global`);
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
-    await expect(row.locator(".kb-mem__strip")).toHaveCount(1);
-    await expect(row.getByTestId("memory-forget")).toHaveCount(1);
-    await expect(row.getByTestId("memory-more")).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("memory-pin")).toHaveCount(0);
-    await expect(page.getByTestId("memory-filter-toggle")).toHaveCount(0);
+    await expect(page.getByLabel("Search memories", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("memory-search-toggle")).toHaveCount(0);
+    await row.getByTestId("memory-more").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "memory actions" })).toHaveCount(0);
   });
 
   test("lists and notes keep their text controls", async ({ page }) => {
     await page.goto(`${BASE}/lists`);
     await expect(page.getByTestId("lists-view")).toBeVisible();
+    await expect(page.getByLabel("new list title")).toHaveCount(0);
+    await page.getByRole("button", { name: "New list" }).click();
     await expect(page.getByLabel("new list title")).toBeVisible();
-    await expect(page.getByTestId("lists-new-toggle")).toHaveCount(0);
     await page.goto(`${BASE}/notes`);
     await expect(page.getByTestId("notes-view")).toBeVisible();
     await expect(page.locator(".kb-notes__search")).toBeVisible();
-    await expect(page.getByRole("button", { name: "+ New note" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New note", exact: true })).toBeVisible();
     await expect(page.getByTestId("notes-filter-toggle")).toHaveCount(0);
   });
 });

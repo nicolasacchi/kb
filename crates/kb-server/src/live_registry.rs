@@ -25,9 +25,10 @@
 //! the operator sees is computed, and can therefore be recomputed,
 //! explained, and corrected" principle (§5) demands.
 
+use crate::live_asks::{AskWhich, Asks, AsksMark};
 use kb_core::sessions::live::{
     derive_state, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveState,
-    LiveStatusInfo, ToldLine,
+    LiveStatusInfo, RunPlace, ToldLine,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
@@ -156,8 +157,9 @@ pub struct LiveRow {
     /// The tool a `blocked` beat named (`detail.tool`), validated at intake;
     /// only ever set on a blocked row.
     pub blocked_tool: Option<String>,
-    /// Unix seconds of the `blocked` beat that set the flag (that beat's own
-    /// `at`); only ever set on a blocked row.
+    /// Unix seconds of the `blocked` beat that raised the shown question (that
+    /// beat's own `at`): never another one for the same question. Only ever set
+    /// on a blocked row.
     pub blocked_since_unix: Option<i64>,
     /// Wall-clock receipt time (unix seconds) — the TTL/LRU-by-touch clock.
     /// Distinct from `last_activity_unix`; see that field's doc comment.
@@ -187,6 +189,13 @@ pub struct LiveRow {
     pub term: Option<String>,
     /// T13 — when this row became the binding for `term` (see `terminal::binding::bound_at`).
     pub term_bound_unix: Option<i64>,
+    /// Since when (receipt clock) this session says it runs in one of kb's
+    /// terminals without being bound to it; `None` when its newest lifecycle
+    /// beat named no terminal. A bound row keeps it at its newest beat, so a
+    /// binding lost for one beat starts the wait of [`Self::place`] anew.
+    /// Computed under the registry lock, any input is ignored; the claimed id
+    /// itself is never kept here. Display only, never a `derive_state` input.
+    pub claimed_since_unix: Option<i64>,
     /// STATREG — the last typed status a `status` beat merged into this row.
     /// Display only, never a `derive_state` input. On input to a `record_beat*`
     /// call it is ignored: the stored value is carried forward under the lock
@@ -195,10 +204,8 @@ pub struct LiveRow {
     pub status: Option<LiveStatusInfo>,
     /// GLANCE1 — the pending request a `blocked` beat carried (already
     /// scrubbed at intake). Memory-only, display only, never a `derive_state`
-    /// input. Resolved under the lock by the blocked-flag `match`: `Set` with
-    /// a request stores it, `Set` without one keeps an already-blocked row's
-    /// request (PreToolUse beat then generic Notification beat), `Keep`
-    /// carries it, `Clear` (unblock, end, any other event) drops it.
+    /// input. On a stored row it is the request of the question that is shown
+    /// ([`Asks::shown`]), like the four fields above.
     pub request: Option<BlockedRequest>,
     /// GLANCE1 — the first-prompt hint (<= 70 chars, scrubbed at intake):
     /// first non-empty wins, carried forward by later beats, cleared by an
@@ -209,9 +216,55 @@ pub struct LiveRow {
     /// ignored, the stored one is carried forward under the lock and cleared by
     /// the end, and only [`LiveRegistry::tell`] writes it.
     pub told: Option<ToldLine>,
+    /// Every question that is open now. On input: what this beat says of them
+    /// (`Asks::of_beat`; without it, `effect` says it). Never a `derive_state`
+    /// input.
+    pub asks: Asks,
 }
 
+/// The harnesses whose beats name the kb terminal they run in. From another one
+/// a beat without a terminal says nothing: nobody has checked that its hooks
+/// see the pane's environment.
+const HARNESSES_THAT_CLAIM: [&str; 4] = ["claude", "codex", "omp", "opencode"];
+
 impl LiveRow {
+    /// Where the session runs, or `None` when kb does not know. `bound`: it is
+    /// the session its terminal belongs to. `state` is its derived state now; a
+    /// session that has ended runs nowhere.
+    ///
+    /// A program that has just started names its terminal before kb can check
+    /// it, so for [`CLAIM_MEMORY_SECS`] an unbound claim is "not known yet".
+    pub fn place(&self, bound: bool, state: LiveState, now_unix: i64) -> Option<RunPlace> {
+        if matches!(state, LiveState::Finished | LiveState::PresumedEnded) {
+            return None;
+        }
+        if bound {
+            return Some(RunPlace::Terminal);
+        }
+        match self.claimed_since_unix {
+            Some(since) if now_unix - since < CLAIM_MEMORY_SECS => None,
+            Some(_) => Some(RunPlace::Inside),
+            // Another session took its terminal, and it never said where it is.
+            None if self.term.is_some() => None,
+            None => HARNESSES_THAT_CLAIM
+                .contains(&self.harness.as_str())
+                .then_some(RunPlace::Outside),
+        }
+    }
+
+    /// A claim that nobody confirmed for so long that the session is presumed
+    /// ended is not shown by any reader.
+    fn without_dead_claim(mut self, state: LiveState) -> Self {
+        if matches!(state, LiveState::PresumedEnded | LiveState::Finished) {
+            self.blocked = false;
+            self.detail_reason = None;
+            self.blocked_tool = None;
+            self.blocked_since_unix = None;
+            self.request = None;
+        }
+        self
+    }
+
     /// BGDONE — the turn ended and the harness reported background AGENTS still
     /// at work. Shells never count, and an unknown count is none.
     pub(crate) fn reports_agents(&self) -> bool {
@@ -256,11 +309,61 @@ pub struct RecordOutcome {
     /// BGDONE — [`LiveRow::reports_agents`] of the row immediately BEFORE this
     /// beat: the last agent can report back without a change of state.
     pub previous_reports_agents: bool,
+    /// Which question was shown, how many more were open, whether kb was sure
+    /// and whether the person had stopped the turn, BEFORE this.
+    pub previous_asks: Option<AsksMark>,
 }
 
-/// What a beat does to the sticky `blocked` flag (OL IDEA1): `blocked` sets
-/// it, a `tool` heartbeat keeps whatever the row had, every other event
-/// clears it.
+/// The row as it was, for the comparison of a [`RecordOutcome`].
+struct Before {
+    state: Option<LiveState>,
+    blocked: Option<bool>,
+    request_fp: Option<u64>,
+    reports_agents: bool,
+    asks: Option<AsksMark>,
+}
+
+impl Before {
+    fn of(old: Option<&LiveRow>, now_unix: i64) -> Self {
+        Before {
+            state: old.map(|r| derived(r, now_unix).0),
+            blocked: old.map(|r| r.blocked),
+            request_fp: old
+                .and_then(|r| r.request.as_ref())
+                .map(BlockedRequest::fingerprint),
+            reports_agents: old.is_some_and(LiveRow::reports_agents),
+            asks: old.map(|r| r.asks.mark()),
+        }
+    }
+
+    fn outcome(self, row: &LiveRow, now_unix: i64) -> RecordOutcome {
+        let (state, confidence) = derived(row, now_unix);
+        RecordOutcome {
+            row: row.clone(),
+            state,
+            confidence,
+            previous_state: self.state,
+            previous_blocked: self.blocked,
+            previous_request_fp: self.request_fp,
+            previous_reports_agents: self.reports_agents,
+            previous_asks: self.asks,
+        }
+    }
+}
+
+fn derived(r: &LiveRow, now_unix: i64) -> (LiveState, Confidence) {
+    derive_state(
+        r.holder,
+        r.last_activity_unix,
+        now_unix,
+        kb_core::sessions::live::StateSource::Hook,
+        &LivePolicy::default(),
+    )
+}
+
+/// What a beat does to the open questions when it does not say it itself
+/// (`Asks::of_beat`): `blocked` raises or confirms one, a `tool` heartbeat
+/// keeps them, every other event closes them all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockEffect {
     Set,
@@ -471,6 +574,7 @@ impl LiveRegistry {
             // The pages heard a guess, with the time of the guess.
             out.previous_state = None;
             out.previous_blocked = None;
+            out.previous_asks = None;
         }
         Some(out)
     }
@@ -506,66 +610,7 @@ impl LiveRegistry {
         // the write path, never on a read.
         g.retain(|_, r| now_unix - r.touched_unix < REGISTRY_TTL_SECS);
 
-        let previous_state = g.get(&row.session_id).map(|old| {
-            derive_state(
-                old.holder,
-                old.last_activity_unix,
-                now_unix,
-                kb_core::sessions::live::StateSource::Hook,
-                &policy,
-            )
-            .0
-        });
-
-        let previous_blocked = g.get(&row.session_id).map(|old| old.blocked);
-        let previous_request_fp = g
-            .get(&row.session_id)
-            .and_then(|old| old.request.as_ref())
-            .map(BlockedRequest::fingerprint);
-        let previous_reports_agents = g.get(&row.session_id).is_some_and(LiveRow::reports_agents);
-
-        // Blocked flag (OL IDEA1), resolved under this one lock: Set takes
-        // this beat's reason/tool and stamps `since` with the beat's own
-        // `at` (Claude sends one notification per prompt, so a second blocked
-        // beat is a new prompt); Keep carries a blocked old row's four fields
-        // forward; Clear drops them all.
-        match effect {
-            BlockEffect::Set => {
-                row.blocked = true;
-                row.blocked_since_unix = Some(row.last_activity_unix);
-                // GLANCE1 preserve rule: a blocked beat without a request
-                // keeps the request an already-blocked row holds.
-                if row.request.is_none() {
-                    row.request = g
-                        .get(&row.session_id)
-                        .filter(|old| old.blocked)
-                        .and_then(|old| old.request.clone());
-                }
-            }
-            BlockEffect::Keep => match g.get(&row.session_id).filter(|old| old.blocked) {
-                Some(old) => {
-                    row.blocked = true;
-                    row.detail_reason = old.detail_reason.clone();
-                    row.blocked_tool = old.blocked_tool.clone();
-                    row.blocked_since_unix = old.blocked_since_unix;
-                    row.request = old.request.clone();
-                }
-                None => {
-                    row.blocked = false;
-                    row.detail_reason = None;
-                    row.blocked_tool = None;
-                    row.blocked_since_unix = None;
-                    row.request = None;
-                }
-            },
-            BlockEffect::Clear => {
-                row.blocked = false;
-                row.detail_reason = None;
-                row.blocked_tool = None;
-                row.blocked_since_unix = None;
-                row.request = None;
-            }
-        }
+        let before = Before::of(g.get(&row.session_id), now_unix);
 
         // GLANCE1 — name inputs carried forward under the same lock (the row
         // is otherwise replaced wholesale by every beat): the native title
@@ -652,6 +697,12 @@ impl LiveRegistry {
             g.get(&row.session_id).and_then(|old| old.status.clone())
         };
 
+        // What this beat says of a terminal: the raw claim, or the verified one.
+        let claims = carry
+            .flatten()
+            .or(row.term.as_deref())
+            .is_some_and(crate::terminal::binding::is_valid_term_id);
+
         // T13 — the terminal binding, inside the one lock, before the final
         // insert: a verified claim on `row.term` resolves through bound_at.
         // The event string is "start" when is_start, "end" when ended.
@@ -718,24 +769,89 @@ impl LiveRegistry {
             }
         }
 
-        let (state, confidence) = derive_state(
-            row.holder,
-            row.last_activity_unix,
-            now_unix,
-            kb_core::sessions::live::StateSource::Hook,
-            &policy,
-        );
-        g.insert(row.session_id.clone(), row.clone());
+        // Counted from the first beat that claims without being bound.
+        row.claimed_since_unix = claims.then(|| {
+            g.get(&row.session_id)
+                .filter(|old| old.term.is_none() && row.term.is_none())
+                .and_then(|old| old.claimed_since_unix)
+                .unwrap_or(now_unix)
+        });
 
-        RecordOutcome {
-            row,
-            state,
-            confidence,
-            previous_state,
-            previous_blocked,
-            previous_request_fp,
-            previous_reports_agents,
-        }
+        // The open questions, resolved under this one lock and after the
+        // terminal: only a verified screen lets a subagent's question outlive
+        // the turn of the main thread.
+        let reads_screen = row.harness == "claude" && row.term_bound_unix.is_some();
+        Asks::hear(
+            g.get(&row.session_id),
+            &mut row,
+            effect,
+            now_unix,
+            reads_screen,
+        );
+
+        g.insert(row.session_id.clone(), row.clone());
+        before.outcome(&row, now_unix)
+    }
+
+    /// Close the questions of `sid` that `which` names, less any the daemon
+    /// heard of at `raised_before_ms` or later: compare and set under the one
+    /// lock, so an old proof never closes a newer question. `None` when nothing
+    /// was open; the caller emits the outcome.
+    pub fn close_questions(
+        &self,
+        sid: &str,
+        which: &AskWhich,
+        raised_before_ms: i64,
+        now_ms: i64,
+    ) -> Option<RecordOutcome> {
+        let mut closed = false;
+        let out = self.with_asks(sid, now_ms / 1000, |row| {
+            closed = Asks::close(row, which, raised_before_ms, now_ms);
+        });
+        out.filter(|_| closed)
+    }
+
+    /// What a look at the terminal of `sid` found: the questions its prompt
+    /// says and whether the look was sure (`None` leaves either as it is). It
+    /// raises none and moves no holder. The outcome only when the shown question
+    /// or the certainty changed.
+    pub fn screen_said(
+        &self,
+        sid: &str,
+        said: Option<&[u64]>,
+        unsure: Option<bool>,
+        now_unix: i64,
+    ) -> Option<RecordOutcome> {
+        let out = self.with_asks(sid, now_unix, |row| Asks::looked(row, said, unsure))?;
+        (out.previous_asks != Some(out.row.asks.mark())).then_some(out)
+    }
+
+    fn with_asks(
+        &self,
+        sid: &str,
+        now_unix: i64,
+        change: impl FnOnce(&mut LiveRow),
+    ) -> Option<RecordOutcome> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = g.get_mut(sid).filter(|r| r.holder != Holder::Ended)?;
+        let before = Before::of(Some(&*row), now_unix);
+        change(row);
+        Some(before.outcome(row, now_unix))
+    }
+
+    /// The row of `sid` as it is stored.
+    pub fn row_of(&self, sid: &str) -> Option<LiveRow> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(sid).cloned()
+    }
+
+    /// Every row with an open question, with its derived state.
+    pub fn asking(&self, now_unix: i64) -> Vec<(LiveRow, LiveState)> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.values()
+            .filter(|r| !r.asks.open().is_empty())
+            .map(|r| (r.clone(), derived(r, now_unix).0))
+            .collect()
     }
 
     /// STATREG — merge a typed status into an EXISTING row, per field (an
@@ -859,8 +975,24 @@ impl LiveRegistry {
                     kb_core::sessions::live::StateSource::Hook,
                     &policy,
                 );
-                (r.clone(), state, confidence)
+                (r.clone().without_dead_claim(state), state, confidence)
             })
+            .collect()
+    }
+
+    /// The sessions that run now and say that they are in none of kb's
+    /// terminals. One of them is not started a second time from the row of the
+    /// terminal it was in before.
+    pub fn running_outside(&self, now_unix: i64) -> HashSet<String> {
+        self.snapshot(now_unix)
+            .into_iter()
+            .filter(|(r, state, _)| {
+                matches!(
+                    state,
+                    LiveState::Working | LiveState::Stalled | LiveState::Waiting
+                ) && r.place(false, *state, now_unix) == Some(RunPlace::Outside)
+            })
+            .map(|(r, ..)| r.session_id)
             .collect()
     }
 
@@ -1001,7 +1133,6 @@ impl LiveRegistry {
     /// carries `term` and is not touched. A later beat replaces the row as it
     /// replaces any ended one. Returns one outcome per ended row.
     pub fn end_for_term(&self, term: &str, now_unix: i64) -> Vec<RecordOutcome> {
-        let policy = LivePolicy::default();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut ended = Vec::new();
         for r in g.values_mut() {
@@ -1011,45 +1142,19 @@ impl LiveRegistry {
             {
                 continue;
             }
-            let (previous_state, _) = derive_state(
-                r.holder,
-                r.last_activity_unix,
-                now_unix,
-                kb_core::sessions::live::StateSource::Hook,
-                &policy,
-            );
-            let previous_blocked = r.blocked;
-            let previous_request_fp = r.request.as_ref().map(BlockedRequest::fingerprint);
-            let previous_reports_agents = r.reports_agents();
+            let before = Before::of(Some(&*r), now_unix);
             r.holder = Holder::Ended;
             r.last_activity_unix = now_unix;
             r.touched_unix = now_unix;
-            r.blocked = false;
-            r.detail_reason = None;
-            r.blocked_tool = None;
-            r.blocked_since_unix = None;
-            r.request = None;
+            Asks::end(r, now_unix);
+            // As after an `end` beat, the newest thing heard of its terminal.
+            r.claimed_since_unix = r.claimed_since_unix.map(|_| now_unix);
             r.last_tool = None;
             r.background = None;
             r.status = None;
             r.first_prompt = None;
             r.told = None;
-            let (state, confidence) = derive_state(
-                r.holder,
-                r.last_activity_unix,
-                now_unix,
-                kb_core::sessions::live::StateSource::Hook,
-                &policy,
-            );
-            ended.push(RecordOutcome {
-                row: r.clone(),
-                state,
-                confidence,
-                previous_state: Some(previous_state),
-                previous_blocked: Some(previous_blocked),
-                previous_request_fp,
-                previous_reports_agents,
-            });
+            ended.push(before.outcome(r, now_unix));
         }
         ended
     }
@@ -1268,10 +1373,12 @@ impl LiveRegistry {
                         background_known: false,
                         term: Some(term.to_string()),
                         term_bound_unix: Some(now_unix),
+                        claimed_since_unix: None,
                         status: None,
                         request: None,
                         first_prompt: None,
                         told: None,
+                        asks: Asks::default(),
                     },
                 );
             }
@@ -1390,10 +1497,12 @@ mod tests {
             background_known: false,
             term: None,
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request: None,
             first_prompt: None,
             told: None,
+            asks: Asks::default(),
         }
     }
 
@@ -1517,12 +1626,12 @@ mod tests {
     }
 
     #[test]
-    fn a_second_set_resets_since_to_the_new_beat() {
+    fn a_second_report_of_a_question_keeps_when_it_was_asked() {
         let reg = LiveRegistry::new();
         let now = 1_000_000;
         reg.record_beat_effect(blocked_row("a", now), now, BlockEffect::Set);
         reg.record_beat_effect(blocked_row("a", now + 90), now + 90, BlockEffect::Set);
-        assert_eq!(stored(&reg, now + 90).blocked_since_unix, Some(now + 90));
+        assert_eq!(stored(&reg, now + 90).blocked_since_unix, Some(now));
     }
 
     #[test]
@@ -3380,5 +3489,188 @@ mod tests {
             reg.term_for_session("s1", 1_905).as_deref(),
             Some("term0001")
         );
+    }
+
+    // ---- where a session runs ----
+
+    /// A beat as the route records it: `claim` is the raw terminal of the beat,
+    /// `verified` whether the directory confirmed it.
+    fn beat_in(
+        reg: &LiveRegistry,
+        sid: &str,
+        now: i64,
+        event: &str,
+        claim: Option<&str>,
+        verified: bool,
+    ) {
+        let holder = match event {
+            "end" => Holder::Ended,
+            "turn_end" => Holder::Human,
+            _ => Holder::Agent,
+        };
+        let mut r = with_pid(row(sid, holder, now, now), if verified { 42 } else { 77 });
+        r.term = claim.filter(|_| verified).map(str::to_string);
+        reg.record_beat_claimed(r, now, BlockEffect::Clear, event == "start", claim);
+    }
+
+    fn place_of(reg: &LiveRegistry, sid: &str, now: i64) -> Option<RunPlace> {
+        let bound = reg.term_for_session(sid, now).is_some();
+        let rows = reg.snapshot(now);
+        let (r, state, _) = rows.iter().find(|(r, ..)| r.session_id == sid).unwrap();
+        r.place(bound, *state, now)
+    }
+
+    #[test]
+    fn a_bound_session_runs_in_its_terminal() {
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "s1", 1_000, "start", Some("term0001"), true);
+        for at in [1_000, 1_300] {
+            assert_eq!(place_of(&reg, "s1", at), Some(RunPlace::Terminal));
+        }
+        beat_in(&reg, "s1", 1_400, "end", Some("term0001"), true);
+        assert_eq!(place_of(&reg, "s1", 1_400), None, "it runs nowhere now");
+    }
+
+    #[test]
+    fn a_claim_with_another_pid_is_unknown_first_and_then_a_helper() {
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "help", 1_000, "start", Some("term0001"), false);
+        assert_eq!(place_of(&reg, "help", 1_000), None);
+        // A later claim does not start the wait again.
+        beat_in(&reg, "help", 1_015, "tool", Some("term0001"), false);
+        let known = 1_000 + CLAIM_MEMORY_SECS;
+        assert_eq!(place_of(&reg, "help", known - 1), None);
+        assert_eq!(place_of(&reg, "help", known), Some(RunPlace::Inside));
+        // The id it named is not kept with the row.
+        assert!(!format!("{:?}", reg.snapshot(known)).contains("term0001"));
+    }
+
+    #[test]
+    fn no_claim_or_a_malformed_one_is_outside() {
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "none", 1_000, "prompt", None, false);
+        beat_in(&reg, "bad", 1_000, "prompt", Some("Not An Id"), false);
+        for sid in ["none", "bad"] {
+            assert_eq!(place_of(&reg, sid, 1_000), Some(RunPlace::Outside));
+        }
+        // Eight hours of silence: nobody knows that it runs at all.
+        let long = 1_000 + LivePolicy::default().abandon_after_secs;
+        assert_eq!(place_of(&reg, "none", long), None);
+    }
+
+    #[test]
+    fn a_session_resumed_elsewhere_moves_with_its_newest_beat() {
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "s1", 1_000, "start", Some("term0001"), false);
+        assert_eq!(place_of(&reg, "s1", 1_100), Some(RunPlace::Inside));
+        beat_in(&reg, "s1", 1_200, "start", None, false);
+        assert_eq!(place_of(&reg, "s1", 1_200), Some(RunPlace::Outside));
+        // From its own terminal to a shell outside.
+        beat_in(&reg, "s2", 1_000, "start", Some("term0002"), true);
+        beat_in(&reg, "s2", 1_200, "start", None, false);
+        assert_eq!(place_of(&reg, "s2", 1_200), Some(RunPlace::Outside));
+    }
+
+    #[test]
+    fn a_binding_lost_for_one_beat_does_not_look_like_a_helper() {
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "s1", 1_000, "start", Some("term0001"), true);
+        beat_in(&reg, "s1", 2_000, "tool", Some("term0001"), false);
+        assert_eq!(place_of(&reg, "s1", 2_000), None);
+        beat_in(&reg, "s1", 2_005, "tool", Some("term0001"), true);
+        assert_eq!(place_of(&reg, "s1", 2_005), Some(RunPlace::Terminal));
+    }
+
+    #[test]
+    fn a_session_whose_terminal_another_one_took_is_not_outside() {
+        let reg = LiveRegistry::new();
+        reg.bind_attested("term0001", 42, "old", "claude", None, 1_000)
+            .unwrap();
+        beat_in(&reg, "new", 1_100, "start", Some("term0001"), true);
+        assert_eq!(place_of(&reg, "new", 1_100), Some(RunPlace::Terminal));
+        assert_eq!(place_of(&reg, "old", 1_100), None);
+    }
+
+    #[test]
+    fn only_a_session_that_runs_outside_now_is_running_outside() {
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "out", 1_000, "prompt", None, false);
+        beat_in(&reg, "help", 1_000, "prompt", Some("term0001"), false);
+        beat_in(&reg, "bound", 1_000, "start", Some("term0002"), true);
+        beat_in(&reg, "over", 1_000, "end", None, false);
+        assert_eq!(
+            reg.running_outside(1_100),
+            HashSet::from(["out".to_string()])
+        );
+        // A long silence: nobody knows that it still runs.
+        let long = 1_000 + LivePolicy::default().abandon_after_secs;
+        assert!(reg.running_outside(long).is_empty());
+    }
+
+    #[test]
+    fn a_status_beat_says_nothing_of_the_place() {
+        let status = || LiveStatusInfo {
+            model: Some("m".to_string()),
+            ..Default::default()
+        };
+        let reg = LiveRegistry::new();
+        beat_in(&reg, "in", 1_000, "start", Some("term0001"), false);
+        beat_in(&reg, "out", 1_000, "start", None, false);
+        for sid in ["in", "out"] {
+            assert!(reg.record_status(sid, "claude", status()).applied);
+        }
+        assert_eq!(place_of(&reg, "in", 1_100), Some(RunPlace::Inside));
+        assert_eq!(place_of(&reg, "out", 1_100), Some(RunPlace::Outside));
+    }
+
+    #[test]
+    fn a_resent_beat_says_where_like_any_other() {
+        let reg = LiveRegistry::new();
+        for (sid, claim) in [("in", Some("term0001")), ("out", None)] {
+            // True since 1 000, heard at 1 900.
+            let r = row(sid, Holder::Human, 1_000, 1_900);
+            reg.record_resent(r, 1_900, BlockEffect::Clear, claim)
+                .expect("restored");
+        }
+        assert_eq!(place_of(&reg, "out", 1_900), Some(RunPlace::Outside));
+        assert_eq!(place_of(&reg, "in", 1_900), None, "kb heard it just now");
+        assert_eq!(place_of(&reg, "in", 1_920), Some(RunPlace::Inside));
+        // The sweep finds that it is the program of the terminal after all.
+        reg.bind_attested("term0001", 42, "in", "claude", None, 1_930)
+            .unwrap();
+        assert_eq!(place_of(&reg, "in", 1_930), Some(RunPlace::Terminal));
+    }
+
+    #[test]
+    fn a_harness_that_never_names_a_terminal_is_not_outside() {
+        let reg = LiveRegistry::new();
+        for harness in kb_core::sessions::HARNESSES {
+            let mut r = row(harness, Holder::Agent, 1_000, 1_000);
+            r.harness = harness.to_string();
+            reg.record_beat_claimed(r, 1_000, BlockEffect::Clear, false, None);
+            let want = (harness != "grok").then_some(RunPlace::Outside);
+            assert_eq!(place_of(&reg, harness, 1_000), want, "{harness}");
+        }
+        // One that does name a terminal is believed.
+        let mut r = row("grok", Holder::Agent, 1_100, 1_100);
+        r.harness = "grok".to_string();
+        reg.record_beat_claimed(r, 1_100, BlockEffect::Clear, false, Some("term0001"));
+        assert_eq!(place_of(&reg, "grok", 1_200), Some(RunPlace::Inside));
+    }
+
+    #[test]
+    fn the_place_never_changes_the_derived_state() {
+        let (inside, outside) = (LiveRegistry::new(), LiveRegistry::new());
+        for (event, at) in [("start", 1_000), ("turn_end", 1_010), ("prompt", 4_000)] {
+            beat_in(&inside, "s", at, event, Some("term0001"), false);
+            beat_in(&outside, "s", at, event, None, false);
+            for off in [0, 60, 5_000, 100_000] {
+                let of = |reg: &LiveRegistry| {
+                    let (_, state, confidence) = reg.snapshot(at + off).remove(0);
+                    (state, confidence)
+                };
+                assert_eq!(of(&inside), of(&outside), "{event} +{off}");
+            }
+        }
     }
 }

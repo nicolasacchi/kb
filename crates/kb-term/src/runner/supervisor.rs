@@ -97,7 +97,7 @@ fn bus_env_for<F: Fn(&str) -> Option<String>>(get: F) -> Vec<(String, String)> {
 }
 
 /// The bus environment for `systemctl --user`, from this process's env.
-fn systemctl_env() -> Vec<(String, String)> {
+pub(super) fn systemctl_env() -> Vec<(String, String)> {
     bus_env_for(|k| std::env::var(k).ok())
 }
 

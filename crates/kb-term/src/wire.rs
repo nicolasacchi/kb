@@ -2505,7 +2505,8 @@ pub struct TermTmuxFacts {
     /// How many panes the window has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panes: Option<u32>,
-    /// Whether the input line holds no typed text; absent when unreadable.
+    /// Whether the tool's input box is empty; absent when the screen is not one
+    /// that is known, which is not "empty".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer_empty: Option<bool>,
 }

@@ -35,21 +35,30 @@ export interface FakeAgentsDaemon {
   /** The body for `?run=`; null = 404. */
   run: unknown;
   tail: unknown;
+  /** The bodies of the three routes of one agent, or what makes one of the address; null = a daemon without them. */
+  about: unknown;
+  request: unknown;
+  steps: unknown;
   /** The bodies of other routes, by path. */
   other: Record<string, unknown>;
   /** Every request, without the origin. */
   asked: string[];
 }
 
-/** Stubs `fetch` with the two routes and `other`, and nothing else. */
+/** Stubs `fetch` with the routes of the agents and `other`, and nothing else. */
 export function stubAgents(over: Partial<FakeAgentsDaemon> = {}): FakeAgentsDaemon {
-  const d: FakeAgentsDaemon = { list: null, run: null, tail: wire("tail"), other: {}, asked: [], ...over };
+  const d: FakeAgentsDaemon = { list: null, run: null, tail: wire("tail"), about: null, request: null, steps: null, other: {}, asked: [], ...over };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input).replace(/^https?:\/\/[^/]+/, "");
       d.asked.push(url);
-      const body = /\/tail(\?|$)/.test(url) ? d.tail : /[?&]run=/.test(url) ? d.run : /\/agents$/.test(url) ? d.list : (d.other[url.replace(/\?.*$/, "")] ?? null);
+      const one = /\/agents\/[^/?]+\/(tail|about|asked|steps)(\?|$)/.exec(url)?.[1];
+      let body: unknown;
+      if (one !== undefined) body = one === "tail" ? d.tail : one === "about" ? d.about : one === "asked" ? d.request : d.steps;
+      else if (/[?&]run=/.test(url)) body = d.run;
+      else body = /\/agents$/.test(url) ? d.list : (d.other[url.replace(/\?.*$/, "")] ?? null);
+      if (typeof body === "function") body = (body as (url: string) => unknown)(url);
       if (body === null) return new Response("", { status: 404 });
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
@@ -57,4 +66,5 @@ export function stubAgents(over: Partial<FakeAgentsDaemon> = {}): FakeAgentsDaem
   return d;
 }
 
+export const isAbout = (url: string): boolean => /\/about(\?|$)/.test(url);
 export const isTail = (url: string): boolean => /\/tail(\?|$)/.test(url);

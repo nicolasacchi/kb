@@ -6,6 +6,7 @@
 // still working or idle, and says so.
 
 import type { LiveState } from "../../api/generated/LiveState";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 
 /**
  * needs     the harness is blocked on the operator (permission, question, plan)
@@ -33,7 +34,7 @@ export const RUN_LABEL: Readonly<Record<RunState, string>> = {
 export interface RunInput {
   /** `TermRow.pane_dead`, or a stale row (the holder does not answer). */
   paneDead: boolean;
-  /** The term row's or the live row's blocked flag (either counts). */
+  /** It waits for the person (`termAsks` in `../asks.ts`). */
   blocked: boolean;
   /** The live row's derived state, else the term row's, else null. */
   state: LiveState | null;
@@ -56,6 +57,11 @@ export function runOfLive(row: { state: LiveState; blocked: boolean }): Exclude<
   if (row.state === "working") return "working";
   if (row.state === "stalled") return "stalled";
   return "idle";
+}
+
+/** A session that a program reports as running now: not a saved one, not one that went quiet or ended. */
+export function runningNow(row: Pick<LiveStatusRow, "source" | "state">): boolean {
+  return row.source === "hook" && (row.state === "working" || row.state === "stalled" || row.state === "waiting");
 }
 
 /** The most urgent state of a group (a project, the whole list), or null for an empty one. */

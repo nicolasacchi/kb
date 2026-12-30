@@ -57,17 +57,15 @@ describe("resolveNavItems", () => {
     expect("badge" in input[1]).toBe(false);
   });
 
-  it("not admitted: the five original doors, no badges, no Terminals", () => {
+  it("not admitted: Worklog, Library, Search, Memory; no badges, no Terminals", () => {
     const out = resolveNavItems(NAV_ITEMS, { terminalAdmitted: false, blockedTerms: 9 });
-    expect(out.map((i) => i.id)).toEqual(["library", "search", "memory", "worklog", "lists"]);
+    expect(out.map((i) => i.id)).toEqual(["worklog", "library", "search", "memory"]);
     expect(out.every((i) => i.badge === 0)).toBe(true);
   });
 
-  it("admitted: six doors, Terminals right after Worklog, badge = blocked count", () => {
+  it("admitted: five doors, Terminals first, badge = blocked count", () => {
     const out = resolveNavItems(NAV_ITEMS, S);
-    expect(out.map((i) => i.id)).toEqual([
-      "library", "search", "memory", "worklog", "terminals", "lists",
-    ]);
+    expect(out.map((i) => i.id)).toEqual(["terminals", "worklog", "library", "search", "memory"]);
     expect(out.find((i) => i.id === "terminals")?.badge).toBe(4);
     expect(out.filter((i) => i.badge > 0)).toHaveLength(1);
     expect(matchActiveNavItem("/terminals/t1", out)?.id).toBe("terminals");

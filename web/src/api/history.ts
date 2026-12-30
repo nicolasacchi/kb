@@ -153,6 +153,8 @@ export async function fetchHistory(
     limit?: number;
     before?: number;
     kind?: HistoryKind | "all";
+    /** One person's rows; without it everybody's. */
+    user?: string;
     signal?: AbortSignal;
   } = {},
 ): Promise<HistoryEntry[]> {
@@ -160,6 +162,7 @@ export async function fetchHistory(
   if (opts.limit !== undefined) params.set("limit", String(opts.limit));
   if (opts.before !== undefined) params.set("before", String(opts.before));
   if (opts.kind && opts.kind !== "all") params.set("kind", opts.kind);
+  if (opts.user) params.set("user", opts.user);
   const r = await fetch(
     `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/history?${params.toString()}`,
     { headers: { Accept: "application/json" }, signal: opts.signal },

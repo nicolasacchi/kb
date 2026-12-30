@@ -97,6 +97,13 @@
 .kb-needs__line-kind {
   color: var(--warn);
 }
+/* "and 2 more" never gives way to a long question. */
+.kb-needs__more {
+  flex: none;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
 .kb-needs__btn {
   flex: none;
   display: inline-flex;
@@ -140,9 +147,8 @@ body:has(.kb-termshell__sheet[data-kb-keyboard]):has(:is(.kb-drive__cmdsheet, .k
   }
 }
 
-/* DK-TERM-B: the desktop banner is the shared Notice strip (one line, warn tone), with the full card in
- * flow under it only while Show is on. The closed height is the strip's own and never depends on the ask,
- * so the terminal above or below it is not refitted when a question arrives. Classes are desktop-only. */
+/* DK-TERM-B: the desktop bar is the shared Notice strip: one line and its buttons. Its height never depends on
+ * the question, so the terminal above or below it is not refitted when one arrives. Classes are desktop-only. */
 .kb-needs-desk {
   display: flex;
   flex-direction: column;
@@ -157,6 +163,24 @@ body:has(.kb-termshell__sheet[data-kb-keyboard]):has(:is(.kb-drive__cmdsheet, .k
 }
 .kb-notice.kb-needs-desk__strip .kb-needs__line-kind {
   color: var(--warn);
+}
+.kb-needs__acts {
+  display: contents;
+}
+/* kb is not sure, or not connected: the same line in a quiet tone. */
+.kb-notice.kb-needs-desk__strip[data-doubt] {
+  border-left-color: var(--rule-hi);
+}
+.kb-notice.kb-needs-desk__strip[data-doubt] .kb-needs__line-kind,
+.kb-needs--phone[data-doubt] :is(.kb-needs__line-kind, .kb-needs__label) {
+  color: var(--ink-mute);
+}
+.kb-needs--phone[data-doubt] {
+  border-color: var(--rule-hi);
+}
+:is(.kb-needs__dbtn, .kb-needs__btn, .kb-needs__jump)[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
 }
 .kb-needs__dbtn {
   flex: none;
@@ -179,7 +203,4 @@ body:has(.kb-termshell__sheet[data-kb-keyboard]):has(:is(.kb-drive__cmdsheet, .k
 .kb-needs__dbtn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-.kb-needs--card {
-  margin-top: var(--pad-1);
 }

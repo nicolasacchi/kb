@@ -466,3 +466,87 @@ test.describe("HUBPHONE launch sheet stays inside the viewport", () => {
     });
   }
 });
+
+// ELSEWHERE - one session outside kb and one helper inside a terminal, as the daemon names them (`place`).
+const OUT_SID = "sid-e2e-outside";
+const HELPER_SID = "sid-e2e-helper";
+
+function liveRow(sid: string, o: Record<string, unknown> = {}) {
+  return {
+    session_id: sid,
+    harness: "claude",
+    holder: "human",
+    state: "waiting",
+    source: "hook",
+    confidence: "observed",
+    since_unix: 1760000000,
+    since_secs: 10,
+    resume: "",
+    blocked: false,
+    ...o,
+  };
+}
+
+/** The session outside kb is idle, or asks; the helper works. Call after the fake terminal, whose own answer this replaces. */
+async function elsewhere(page: Page, asks: () => boolean): Promise<void> {
+  await page.route("**/api/sessions/live-status", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        sessions: [
+          liveRow(OUT_SID, {
+            place: "outside",
+            name: "Synthetic outside session",
+            project: "synthetic",
+            ...(asks()
+              ? { holder: "agent", state: "working", blocked: true, blocked_since_unix: 1760000000, request: { kind: "question", question: "Which synthetic colour?" } }
+              : { last_line: "The synthetic work is done." }),
+          }),
+          liveRow(HELPER_SID, { place: "inside", name: "Synthetic helper", harness: "omp", holder: "agent", state: "working" }),
+        ],
+      }),
+    }),
+  );
+}
+
+test.describe("ELSEWHERE on a phone", () => {
+  for (const vp of VIEWPORTS) {
+    test(`${vp.width}x${vp.height}: closed 44 px lines, a question opens its own, and nothing is wider than the page`, async ({ page }) => {
+      let asks = false;
+      await page.setViewportSize(vp);
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await threeTerms(page);
+      await elsewhere(page, () => asks);
+      await page.goto(`${BASE}/terminals`);
+      const group = page.locator('[data-testid="hub-elsewhere"]');
+      const line = group.locator("summary");
+      await expect(line).toHaveText("Running elsewhere (1)", { timeout: 20_000 });
+      await expect(group).not.toHaveAttribute("open", /.*/);
+      const helpers = page.locator('[data-testid="hub-helpers"]');
+      await expect(helpers.locator("summary")).toHaveText("1 helper inside your terminals");
+      for (const s of [line, helpers.locator("summary")]) expect((await s.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+      asks = true;
+      await page.reload();
+      const row = group.locator('[data-testid="elsewhere-row"]');
+      await expect(row).toContainText("Which synthetic colour?", { timeout: 20_000 });
+      await expect(helpers).not.toHaveAttribute("open", /.*/);
+      expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
+      expect(fit.doc, await pastRight(page)).toBeLessThanOrEqual(fit.inner);
+      await row.click();
+      await expect(page).toHaveURL(new RegExp(`/sessions/${OUT_SID}$`));
+    });
+  }
+
+  test("the boards are behind the More button", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await threeTerms(page);
+    await page.goto(`${BASE}/terminals`);
+    await page.locator('[data-testid="hub-menu"]').click();
+    await page.locator('[data-testid="hub-boards"]').click();
+    await expect(page).toHaveURL(/\/slates$/);
+  });
+});

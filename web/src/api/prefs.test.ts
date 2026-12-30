@@ -1,12 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   coldSeedKb,
-  coldSeedSessionsView,
   coldSeedShell,
   loadHome,
   loadLastKb,
-  loadLastSessionsView,
-  loadPinchZoom,
   loadReadingDefault,
   loadRecentKbs,
   saveReadingDefault,
@@ -14,7 +11,6 @@ import {
   saveHome,
   savePrefs,
   rememberKb,
-  saveLastSessionsView,
   settingsPatchBody,
   DEFAULT_PREFS,
 } from "./prefs";
@@ -191,54 +187,6 @@ describe("lastKb persistence", () => {
   });
 });
 
-describe("lastSessionsView persistence (W3.C/D3)", () => {
-  beforeEach(() => stubLocalStorage());
-
-  it("defaults to list", () => {
-    expect(loadLastSessionsView()).toBe("list");
-  });
-
-  it("round-trips through localStorage", () => {
-    saveLastSessionsView("projects");
-    expect(loadLastSessionsView()).toBe("projects");
-    saveLastSessionsView("list");
-    expect(loadLastSessionsView()).toBe("list");
-  });
-
-  it("degrades an unknown/hand-edited value to list", () => {
-    localStorage.setItem(
-      "kb:prefs",
-      JSON.stringify({ ...DEFAULT_PREFS, lastSessionsView: "bogus" }),
-    );
-    expect(loadLastSessionsView()).toBe("list");
-  });
-});
-
-describe("coldSeedSessionsView (W3.C/D3 cold-entry gating)", () => {
-  it("promotes to projects only on a truly bare /sessions with the remembered pref set", () => {
-    expect(
-      coldSeedSessionsView({ search: "", lastSessionsView: "projects" }),
-    ).toBe("projects");
-    expect(
-      coldSeedSessionsView({ search: "?", lastSessionsView: "projects" }),
-    ).toBe("projects");
-  });
-
-  it("stays list-default when nothing is remembered", () => {
-    expect(
-      coldSeedSessionsView({ search: "", lastSessionsView: "list" }),
-    ).toBeNull();
-  });
-
-  it("yields to ANY query string — a deep link always wins", () => {
-    for (const search of ["?focus=sid-1", "?q=bug", "?project=kb", "?view=list"]) {
-      expect(
-        coldSeedSessionsView({ search, lastSessionsView: "projects" }),
-      ).toBeNull();
-    }
-  });
-});
-
 describe("themeFamily + the retired accent pref (OL F2)", () => {
   beforeEach(() => stubLocalStorage());
 
@@ -292,19 +240,6 @@ describe("settingsPatchBody (OL S1: the family travels to the daemon)", () => {
   it("stays out of the browser-local nav prefs", () => {
     const body = settingsPatchBody({ ...DEFAULT_PREFS, lastKb: "beta", recentKbs: ["beta"], home: "map" });
     expect(Object.keys(body).sort()).toEqual(["density", "themeFamily", "theme"].sort());
-  });
-});
-
-describe("loadPinchZoom (OL FX4)", () => {
-  it("defaults on, and only an explicit false turns it off", () => {
-    stubLocalStorage();
-    expect(loadPinchZoom()).toBe(true);
-    savePrefs({ ...DEFAULT_PREFS, pinchZoom: false });
-    expect(loadPinchZoom()).toBe(false);
-    savePrefs({ ...DEFAULT_PREFS, pinchZoom: true });
-    expect(loadPinchZoom()).toBe(true);
-    localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" }));
-    expect(loadPinchZoom()).toBe(true);
   });
 });
 

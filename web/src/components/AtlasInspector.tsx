@@ -1,61 +1,185 @@
-import { useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ApiError,
   fetchSimilar,
   type SimilarOut,
   type DocSummary,
 } from "../api/client";
 import { useAnchors } from "../hooks/useAnchors";
 import { useInspectorCollapsed } from "../hooks/useInspectorCollapsed";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { artifactHref } from "../lib/artifactHref";
 import { layoutStress, type StressPoint } from "../lib/atlasSelection";
-import { relativeAge, tagColor, tagsFor } from "../lib/derive";
-import CapabilityGlyphs, { glyphsFor } from "./CapabilityGlyphs";
+import { relativeAge, tagsFor } from "../lib/derive";
+import { sessionTurnUrl } from "../lib/sessionsUrl";
 import TagPill from "./TagPill";
 import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { PanelFold, PanelMini, PanelRows, PanelSection } from "@kb/ui/SidePanel";
+import { StateCard } from "@kb/ui/StateCard";
 
-// v0.11 A1 — Atlas inspector rail.
-//
-// 320px right column the AtlasView shows when a node is selected.
-// Mirrors PreviewInspector's shape but compressed for the constellation
-// context: title + excerpt → words/backlinks/age/caps stat block →
-// tag chips → true-neighbors rail (W2.3b) → sessions touching this dot →
-// action row (preview / open / ⚓).
-//
-// W2.3b ships the "Nearest neighbors" section the v0.11 A1 comment above
-// deferred ("neighbors land in a follow-up once cosine-similarity is in
-// the edge payload") — see `TrueNeighborsSection` below; it degrades to
-// the same honest "not available yet" copy when the endpoint is absent or
-// this kb has no embeddings, so an un-shipped/un-recomputed daemon never
-// looks broken.
-/// U2 — one entry per session whose touches set includes the
-/// currently-selected dot. The atlas view derives this from its
-/// already-loaded `sessionPolylines` so the inspector doesn't pay
-/// for an extra round-trip.
+// The details of the dot chosen on the atlas map, in the shared side panel's
+// look. Three homes, one content: the column beside the map (computer), a slot
+// at the top of the map-home list (`inSlot`), and a bottom sheet on a phone,
+// where the map fills the screen and a panel under it would open off screen.
+
+/// One entry per session whose touches set includes the chosen dot. The atlas
+/// view derives this from its already-loaded `sessionPolylines`, so the panel
+/// makes no extra request.
 export type InspectorSessionTouch = {
   sessionId: string;
   color: string;
   preview?: string;
 };
 
-// W2.3b — how many true (embedding-space) neighbors to ask for / render,
-// and the k used for the layout-stress comparison (of THIS many true
-// neighbors, how many land outside the same count's 2-D nearest points).
+// How many embedding-space neighbours to ask for, and the k of the
+// layout-stress comparison.
 const NEIGHBOR_LIMIT = 8;
 
-/// W3.F-c — this dot's row in the operator-vs-machine comparison, as the
-/// SERVER computed and ordered it (distance desc, id asc). `null` when the
-/// onion skin is off, or when this artifact was never hand-placed — the
-/// section then says so rather than showing a zero that would read as
-/// "we agree perfectly".
+/// This dot's row in the operator-vs-machine comparison, as the SERVER
+/// computed and ordered it (distance desc, id asc). `null` when the onion skin
+/// is off, or when this artifact was never hand-placed.
 export type InspectorFieldRow = {
   distance: number;
   rank: number;
   total: number;
 };
 
-export default function AtlasInspector({
+type Props = {
+  kb: string;
+  doc: DocSummary | null;
+  onClear: () => void;
+  touchedBySessions?: InspectorSessionTouch[];
+  /// Every dot's 2-D logical coords, for the far-on-the-map count. Passed down
+  /// so AtlasView's `points` stays the single source.
+  atlasPoints: StressPoint[];
+  /// A similar document's card re-centers and selects that dot.
+  onSelectNeighbor: (id: string) => void;
+  fieldRow?: InspectorFieldRow | null;
+  /// Drawn inside another panel: no box, no Shrink, the stored collapsed
+  /// choice does not apply, and nothing without a chosen dot.
+  inSlot?: boolean;
+};
+
+export default function AtlasInspector(props: Props) {
+  const { doc, onClear, inSlot = false } = props;
+  const mobile = useIsMobile();
+  const { collapsed, toggle } = useInspectorCollapsed("atlas");
+  const [detent, setDetent] = useState<Detent>("peek");
+  const open = doc !== null;
+  useEffect(() => {
+    if (open) setDetent("peek");
+  }, [open]);
+
+  // Shrink and Expand replace each other: the keyboard follows.
+  const pressed = useRef(false);
+  const shrinkRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    if (collapsed) document.querySelector<HTMLElement>("#kb-atlas-insp-mini button")?.focus();
+    else shrinkRef.current?.focus();
+  }, [collapsed]);
+  const flip = () => {
+    pressed.current = true;
+    toggle();
+  };
+
+  // Clear takes its own button away: the keyboard goes to Shrink, or to the
+  // panel the details were drawn in. (A sheet returns the focus by itself.)
+  const cleared = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (open || !cleared.current) return;
+    const panel = cleared.current;
+    cleared.current = null;
+    (shrinkRef.current ?? panel).focus();
+  }, [open]);
+  const clear = (from: HTMLElement) => {
+    cleared.current = from.closest<HTMLElement>("aside");
+    onClear();
+  };
+
+  if (inSlot) {
+    if (!doc) return null;
+    return (
+      <div className="kb-atlas-insp kb-atlas-insp--slot">
+        <Chosen {...props} doc={doc} onClear={clear} />
+      </div>
+    );
+  }
+
+  if (mobile) {
+    if (!doc) return null;
+    return (
+      <Sheet
+        open
+        detent={detent}
+        onDetentChange={setDetent}
+        onClose={onClear}
+        title="Chosen document"
+        titleHidden
+        slim
+        peek="55dvh"
+        full="92dvh"
+      >
+        <div className="kb-atlas-insp kb-atlas-insp--sheet">
+          <Chosen {...props} doc={doc} onClear={clear} />
+        </div>
+      </Sheet>
+    );
+  }
+
+  if (collapsed) {
+    return (
+      <PanelMini<never>
+        id="kb-atlas-insp-mini"
+        className="kb-atlas-insp kb-atlas-insp--collapsed"
+        label="atlas inspector (collapsed)"
+        tabs={[]}
+        onOpenTab={() => undefined}
+        onExpand={flip}
+        expandAttrs={{ "aria-label": "Expand panel", title: "Expand panel", "aria-expanded": "false" }}
+      />
+    );
+  }
+
+  const shrink = (
+    <button
+      ref={shrinkRef}
+      type="button"
+      className="kb-panel__btn kb-atlas-insp__icon"
+      onClick={flip}
+      title="Shrink panel"
+      aria-label="Shrink panel"
+      aria-expanded="true"
+    >
+      <Icon.Arrow aria-hidden="true" />
+    </button>
+  );
+
+  return (
+    <aside
+      className={doc ? "kb-panel kb-atlas-insp" : "kb-panel kb-atlas-insp kb-atlas-insp--empty"}
+      aria-label="atlas inspector"
+    >
+      <div className="kb-panel__body">
+        {doc ? (
+          <Chosen {...props} doc={doc} onClear={clear} shrink={shrink} />
+        ) : (
+          <div className="kb-atlas-insp__in">
+            <div className="kb-panel__tools kb-atlas-insp__end">{shrink}</div>
+            <StateCard kind="empty" size="inline" title="Click a dot to see its document." />
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function Chosen({
   kb,
   doc,
   onClear,
@@ -63,275 +187,177 @@ export default function AtlasInspector({
   atlasPoints,
   onSelectNeighbor,
   fieldRow,
-}: {
-  kb: string;
-  doc: DocSummary | null;
-  onClear: () => void;
-  touchedBySessions?: InspectorSessionTouch[];
-  /// W2.3b — every dot's 2-D logical coords, for the layout-stress badge's
-  /// client-side 2-D KNN. Passed down rather than re-derived here so the
-  /// single source of truth stays AtlasView's `points` memo.
-  atlasPoints: StressPoint[];
-  /// W2.3b — clicking a neighbor row re-centers + selects that dot
-  /// (AtlasView's `selectAndCenter`, `panToCluster`-shaped).
-  onSelectNeighbor: (id: string) => void;
-  /// W3.F-c — the operator-field displacement for THIS dot, or null.
-  fieldRow?: InspectorFieldRow | null;
+  shrink,
+}: Omit<Props, "doc" | "onClear"> & {
+  doc: DocSummary;
+  onClear: (from: HTMLElement) => void;
+  shrink?: React.ReactNode;
 }) {
   const { isAnchored, toggle } = useAnchors();
-  const { collapsed, toggle: toggleCollapsed } = useInspectorCollapsed("atlas");
-
-  if (collapsed) {
-    return (
-      <aside className="kb-atlas-insp kb-atlas-insp--collapsed" aria-label="atlas inspector (collapsed)">
-        <button
-          type="button"
-          className="kb-atlas-insp__expand"
-          onClick={toggleCollapsed}
-          title="expand inspector"
-          aria-label="expand inspector"
-          aria-expanded="false"
-        >
-          ‹
-        </button>
-      </aside>
-    );
-  }
-
-  if (!doc) {
-    return (
-      <aside className="kb-atlas-insp kb-atlas-insp--empty" aria-label="atlas inspector">
-        <header className="kb-atlas-insp__head">
-          <span className="kb-atlas-insp__lab">selected</span>
-          <button
-            type="button"
-            className="kb-atlas-insp__close"
-            onClick={toggleCollapsed}
-            title="collapse inspector"
-            aria-label="collapse inspector"
-            aria-expanded="true"
-          >
-            ›
-          </button>
-        </header>
-        <div className="kb-atlas-insp__body">
-          <p className="kb-atlas-insp__hint">
-            Click a dot in the constellation to inspect it. Cmd/⌘+click
-            opens in a new tab.
-          </p>
-        </div>
-      </aside>
-    );
-  }
-
+  const [details, setDetails] = useState(false);
   const tags = tagsFor(doc);
-  const accentTag = tags[0];
-  const accent = accentTag ? tagColor(accentTag) : "var(--accent)";
   const age = relativeAge(doc.indexed_at_unix ?? doc.mtime_unix);
-  const glyphs = glyphsFor(doc);
   const anchored = isAnchored(kb, doc.id);
+  const href = artifactHref(kb, doc.source_relative);
+  // A dot past the Library's loaded page comes with its title and place only.
+  const known = doc.word_count != null;
+  const inside = whatIsInside(doc);
+
+  // Another document starts at the top. When one of the cards below chose it,
+  // the card is gone: the keyboard goes to the new title.
+  const root = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const fromCard = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const scroller = root.current?.closest(".kb-panel__body, .kb-sheet__body");
+    if (scroller) scroller.scrollTop = 0;
+    if (fromCard.current === doc.id) title.current?.focus();
+    fromCard.current = null;
+  }, [doc.id]);
 
   return (
-    <aside
-      className="kb-atlas-insp"
-      style={{ "--insp-accent": accent } as React.CSSProperties}
-      aria-label="atlas inspector"
-    >
-      <header className="kb-atlas-insp__head">
-        <span className="kb-atlas-insp__live" aria-hidden />
-        <span className="kb-atlas-insp__lab">selected</span>
-        <button
-          type="button"
-          className="kb-atlas-insp__close"
-          onClick={onClear}
-          title="clear selection"
-          aria-label="clear selection"
-        >
-          <Icon.X />
-        </button>
-        <button
-          type="button"
-          className="kb-atlas-insp__close"
-          onClick={toggleCollapsed}
-          title="collapse inspector"
-          aria-label="collapse inspector"
-          aria-expanded="true"
-        >
-          ›
-        </button>
-      </header>
-      <div className="kb-atlas-insp__body">
-        {doc.folder && (
-          <div className="kb-atlas-insp__crumb" title={doc.folder}>
-            {doc.folder}
-          </div>
+    <div className="kb-atlas-insp__in" ref={root}>
+      <div className="kb-atlas-insp__head">
+        <h2 className="kb-atlas-insp__title" tabIndex={-1} ref={title}>
+          {doc.title || "(untitled)"}
+        </h2>
+        {(doc.folder || age) && (
+          <p className="kb-panel__meta">{[doc.folder, age].filter(Boolean).join(" · ")}</p>
         )}
-        <h2 className="kb-atlas-insp__title">{doc.title || "(untitled)"}</h2>
-        {doc.summary && (
-          <p className="kb-atlas-insp__excerpt">
-            {doc.summary.length > 240
-              ? doc.summary.slice(0, 240) + "…"
-              : doc.summary}
-          </p>
-        )}
-
-        {doc.word_count != null && (
-          <Stat label="words">{doc.word_count.toLocaleString()}</Stat>
-        )}
-        {doc.backlinks != null && (
-          <Stat label="backlinks">{doc.backlinks}↵</Stat>
-        )}
-        {age && <Stat label="age">{age}</Stat>}
-        {glyphs.length > 0 && (
-          <Stat label="caps">
-            <CapabilityGlyphs doc={doc} />
-          </Stat>
-        )}
-
-        {tags.length > 0 && (
-          <>
-            <h4>Tags</h4>
-            <div className="kb-atlas-insp__tags">
-              {tags.map((t) => (
-                <TagPill key={t} tag={t} accent={t === accentTag} />
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* W3.F-c — where YOU put this one, versus where the model did.
-            The number is the daemon's (Procrustes-aligned, so rotation /
-            scale / offset are already out of it); the rail only reads it.
-            Rendered only while the onion skin is on, so the inspector
-            doesn't grow a section for a feature that isn't in play. */}
-        {fieldRow && (
-          <>
-            <h4>Your field</h4>
-            <div className="kb-atlas-insp__stat">
-              <span>displacement</span>
-              <b>{fieldRow.distance.toFixed(3)}</b>
-            </div>
-            <p
-              className="kb-atlas-insp__hint"
-              title="Ranked by the daemon (largest disagreement first, ties by id) — the SPA never re-sorts or re-fits this."
+        <div className="kb-panel__tools">
+          <Link to={href} className="kb-panel__btn kb-panel__btn--main kb-atlas-insp__btn--primary">
+            Open
+          </Link>
+          <a className="kb-panel__btn" href={href} target="_blank" rel="noopener noreferrer">
+            Open in a new tab
+          </a>
+          <button
+            type="button"
+            className="kb-panel__btn"
+            onClick={() => toggle(kb, doc.id)}
+            aria-pressed={anchored}
+          >
+            {anchored ? "Anchored" : "Anchor"}
+          </button>
+          <span className="kb-atlas-insp__end">
+            <button
+              type="button"
+              className="kb-panel__btn kb-atlas-insp__icon"
+              onClick={(e) => onClear(e.currentTarget)}
+              title="Clear selection"
+              aria-label="Clear selection"
             >
-              #{fieldRow.rank} of {fieldRow.total} hand-placed artifacts, by
-              how far your placement sits from the machine&rsquo;s — relative
-              disagreement, after the two fields are fitted into one frame.
-            </p>
-          </>
-        )}
+              <Icon.X aria-hidden="true" />
+            </button>
+            {shrink}
+          </span>
+        </div>
+      </div>
 
-        <TrueNeighborsSection
+      {doc.summary && <p className="kb-atlas-insp__summary">{doc.summary}</p>}
+
+      {tags.length > 0 && (
+        <PanelSection title="Tags">
+          <div className="kb-atlas-insp__tags">
+            {tags.map((t, i) => (
+              <TagPill key={t} tag={t} accent={i === 0} />
+            ))}
+          </div>
+        </PanelSection>
+      )}
+
+      <PanelSection title="Similar documents">
+        <Similar
           kb={kb}
           docId={doc.id}
           atlasPoints={atlasPoints}
-          onSelectNeighbor={onSelectNeighbor}
+          onSelect={(id) => {
+            fromCard.current = id;
+            onSelectNeighbor(id);
+          }}
         />
+      </PanelSection>
 
-        {touchedBySessions && touchedBySessions.length > 0 && (
-          <>
-            <h4>Sessions</h4>
-            <ul className="kb-atlas-insp__sessions">
-              {touchedBySessions.map((s) => (
-                <li key={s.sessionId}>
-                  <Link
-                    to={`/sessions?focus=${encodeURIComponent(s.sessionId)}`}
-                    className="kb-atlas-insp__session-link"
-                  >
-                    <span
-                      className="kb-atlas-insp__session-swatch"
-                      style={
-                        { background: s.color } as React.CSSProperties
-                      }
-                      aria-hidden
-                    />
-                    <span className="kb-atlas-insp__session-label">
-                      {s.preview ?? s.sessionId.slice(0, 12)}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </div>
-      <div className="kb-atlas-insp__actions">
-        <Link
-          to={artifactHref(kb, doc.source_relative)}
-          className="kb-atlas-insp__btn kb-atlas-insp__btn--primary"
-          title="preview (p)"
-        >
-          <svg
-            width="11"
-            height="11"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden
+      {/* Where YOU put this one, versus where the model did. The number is
+          the daemon's (Procrustes-aligned); the panel only reads it. */}
+      {fieldRow && (
+        <PanelSection title="Your place on the map">
+          <p
+            className="kb-panel__hint"
+            title={`Displacement ${fieldRow.distance.toFixed(3)}. Ranked by the daemon (largest disagreement first, ties by id), after the two fields are fitted into one frame.`}
           >
-            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-          preview
-        </Link>
-        <a
-          className="kb-atlas-insp__btn"
-          href={artifactHref(kb, doc.source_relative)}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="open in tab (o)"
-        >
-          ↗ open
-        </a>
-        <button
-          type="button"
-          className={`kb-atlas-insp__btn kb-atlas-insp__btn--anchor ${anchored ? "is-on" : ""}`}
-          onClick={() => toggle(kb, doc.id)}
-          title={anchored ? "unanchor (a)" : "anchor (a)"}
-          aria-pressed={anchored}
-        >
-          <Icon.Anchor />
-        </button>
-      </div>
-    </aside>
-  );
-}
+            #{fieldRow.rank} of {fieldRow.total} documents you placed by hand, counted from the
+            one farthest from where the machine put it.
+          </p>
+        </PanelSection>
+      )}
 
-function Stat({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="kb-atlas-insp__stat">
-      <span>{label}</span>
-      <b>{children}</b>
+      {touchedBySessions && touchedBySessions.length > 0 && (
+        <PanelSection title="Sessions">
+          <ul className="kb-panel__list">
+            {touchedBySessions.map((s) => (
+              <li key={s.sessionId}>
+                <Link
+                  to={sessionTurnUrl(s.sessionId, null)}
+                  className="kb-panel__row kb-atlas-insp__session"
+                >
+                  <span
+                    className="kb-atlas-insp__swatch"
+                    style={{ background: s.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="kb-panel__name">{s.preview ?? s.sessionId.slice(0, 12)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </PanelSection>
+      )}
+
+      {(known || doc.backlinks != null) && (
+        <PanelFold title="Details" open={details} onOpen={setDetails} testId="atlas-details">
+          <ul className="kb-atlas-insp__facts">
+            {doc.word_count != null && <li>Words: {doc.word_count.toLocaleString()}</li>}
+            {doc.backlinks != null && <li>Links here: {doc.backlinks}</li>}
+            {known && <li>Inside: {inside.length > 0 ? inside.join(", ") : "text only"}</li>}
+          </ul>
+        </PanelFold>
+      )}
     </div>
   );
 }
 
-// W2.3b — true (embedding-space) neighbors for the selected dot, plus the
-// layout-stress badge (of these true neighbors, how many land far away in
-// the 2-D projection — Distill's "the map lies" lesson made concrete per
-// selection). Plain useQuery, key `["atlasSimilar", kb, id]` (documented in
-// queryClient.ts, NOT bridged — see that comment for why), `staleTime:
-// Infinity` inherited from the client default.
-//
-// Honest fallbacks: a 404/error (endpoint not live on this daemon — see
-// client.ts's WIRE CAVEAT) or an empty `neighbors` array (kb has no
-// embeddings yet) both render the same "not available yet" copy the v0.11
-// A1 comment used to carry as a code-only note; nothing crashes or looks
-// broken either way.
-function TrueNeighborsSection({
+const counted = (n: number | null | undefined, one: string): string | null =>
+  n ? `${n} ${one}${n === 1 ? "" : "s"}` : null;
+
+/// What the document holds besides text, in words.
+function whatIsInside(doc: DocSummary): string[] {
+  return [
+    counted(doc.svg_count, "drawing"),
+    counted(doc.code_block_count, "code block"),
+    counted(doc.table_count, "table"),
+    doc.has_canvas || doc.has_form || doc.has_animation || doc.has_details || doc.has_drag
+      ? "interactive parts"
+      : null,
+    doc.longread ? "a long read" : null,
+  ].filter((s): s is string => s !== null);
+}
+
+const NOT_READY = "Similar documents are not ready for this kb yet.";
+
+// Embedding-space neighbours, in the server's order. Plain useQuery under
+// `["atlasSimilar", kb, id]` (documented in queryClient.ts, not bridged),
+// `staleTime: Infinity`.
+function Similar({
   kb,
   docId,
   atlasPoints,
-  onSelectNeighbor,
+  onSelect,
 }: {
   kb: string;
   docId: string;
   atlasPoints: StressPoint[];
-  onSelectNeighbor: (id: string) => void;
+  onSelect: (id: string) => void;
 }) {
   const q = useQuery({
     queryKey: ["atlasSimilar", kb, docId] as const,
@@ -344,56 +370,54 @@ function TrueNeighborsSection({
     [docId, neighbors, atlasPoints],
   );
 
+  if (q.isPending) return <LoadingRows rows={3} label="Loading similar documents" />;
+  if (q.isError && !(q.error instanceof ApiError && q.error.status === 404)) {
+    return (
+      <StateCard
+        kind="degraded"
+        size="inline"
+        headingLevel={4}
+        title="Similar documents could not be loaded."
+        actions={[{ label: "Try again", onClick: () => void q.refetch() }]}
+      />
+    );
+  }
+  if (neighbors.length === 0) {
+    return <StateCard kind="empty" size="inline" headingLevel={4} title={NOT_READY} />;
+  }
   return (
     <>
-      <h4>Nearest neighbors</h4>
-      {q.isPending ? (
-        <p className="kb-atlas-insp__hint">loading…</p>
-      ) : neighbors.length === 0 ? (
-        <p className="kb-atlas-insp__hint">
-          {q.isError
-            ? "Nearest neighbors ride the kb's embedding space; this daemon doesn't have the endpoint live yet."
-            : "No embedding neighbors yet — recompute the atlas once this kb has vectors."}
-        </p>
-      ) : (
-        <>
-          <ul className="kb-atlas-insp__neighbors">
-            {neighbors.map((n) => {
-              const pct = Math.max(0, Math.min(1, n.cosine)) * 100;
-              return (
-                <li key={n.id}>
-                  <button
-                    type="button"
-                    className="kb-atlas-insp__neighbor"
-                    onClick={() => onSelectNeighbor(n.id)}
-                    title={`select ${n.title || n.id}`}
-                  >
-                    <span className="kb-atlas-insp__neighbor-title">
-                      {n.title || n.id}
-                    </span>
-                    <span className="kb-atlas-insp__neighbor-bar" aria-hidden>
-                      <span
-                        className="kb-atlas-insp__neighbor-fill"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </span>
-                    <span className="kb-atlas-insp__neighbor-val">
-                      {n.cosine.toFixed(3)}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {stress.total > 0 && (
-            <p
-              className="kb-atlas-insp__stress"
-              title="Distill's lesson (distill.pub on t-SNE/UMAP): a 2-D projection can never preserve every high-dimensional distance — some true neighbors will always land far apart on the map. That's a property of the projection, not a defect in this one."
+      <PanelRows
+        key={docId}
+        items={neighbors}
+        what="similar documents"
+        testId="atlas-similar"
+        row={(n) => (
+          <li key={n.id}>
+            <button
+              type="button"
+              className="kb-panel__row kb-atlas-insp__neighbor"
+              onClick={() => onSelect(n.id)}
+              title={`${n.title || n.id}, similarity ${n.cosine.toFixed(3)}`}
             >
-              {stress.farCount} of {stress.total} high-D neighbors are far in 2-D
-            </p>
-          )}
-        </>
+              <span className="kb-panel__name">{n.title || n.id}</span>
+              <span className="kb-atlas-insp__bar" aria-hidden="true">
+                <span
+                  className="kb-atlas-insp__fill"
+                  style={{ width: `${Math.max(0, Math.min(1, n.cosine)) * 100}%` }}
+                />
+              </span>
+            </button>
+          </li>
+        )}
+      />
+      {stress.total > 0 && (
+        <p
+          className="kb-panel__hint"
+          title="A flat map can never keep every distance: some documents that are close in meaning are drawn far apart (see distill.pub on t-SNE and UMAP). That is a property of the projection, not a fault of this one."
+        >
+          {stress.farCount} of {stress.total} of these are drawn far away on the map.
+        </p>
       )}
     </>
   );

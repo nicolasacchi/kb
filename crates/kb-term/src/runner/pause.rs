@@ -10,10 +10,10 @@
 //!    viewers nobody types through, so a key sent from the web long ago does
 //!    not veto), no client input inside the quiet window, the unit's CPU
 //!    growth under the ceiling, the pane's foreground command is the
-//!    harness (and the window has one pane), and the input line holds no
-//!    typed text. A guard that fails, or cannot be measured, answers a typed
-//!    `aborted:<guard>` error and CHANGES NOTHING. Fail closed: a field the
-//!    runner cannot read is a veto.
+//!    harness (and the window has one pane), and the input box is empty as a
+//!    whole ([`crate::runner::composer`]). A guard that fails, or cannot be
+//!    measured, answers a typed `aborted:<guard>` error and CHANGES NOTHING.
+//!    Fail closed: a field the runner cannot read is a veto.
 //! 2. **A record before the stop.** `exit.json` is created exclusively with
 //!    `state:"pausing"` BEFORE any key is sent. A terminal that oomd (or
 //!    anything else) kills first keeps the other writer's record: the first
@@ -178,7 +178,7 @@ pub fn check_guards(
     if guards.check_composer && tmux.composer_empty != Some(true) {
         return Err((
             PauseAbort::Composer,
-            "the input line holds text or could not be read".to_string(),
+            "the input box holds text or could not be read".to_string(),
         ));
     }
     if guards.check_cpu {
@@ -407,7 +407,7 @@ async fn guard_pass<S: Supervisor>(
     let viewers = runner.viewer_slots(id).await;
     let needs_tmux = guards.check_input || guards.check_foreground || guards.check_composer;
     let tmux = if needs_tmux {
-        memory::tmux_facts(runner, id).await
+        memory::tmux_facts(runner, id, Some(harness)).await
     } else {
         None
     };
@@ -509,6 +509,7 @@ pub async fn finish_lost<S: Supervisor>(runner: &Runner<S>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner::composer::tests as screens;
     use crate::runner::supervisor::fake::FakeSupervisor;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -800,11 +801,17 @@ exit 0
         }
     }
 
+    /// A screen of the tool, its last input `ago` seconds back and `command` in
+    /// the foreground.
+    fn facts_of(screen: &str, ago: i64, command: &str) -> String {
+        let (head, rows) = screen.split_once('\n').unwrap();
+        let cursor = head.splitn(3, '\t').nth(2).unwrap();
+        let at = i64::try_from(now_unix()).unwrap() - ago;
+        format!("{at}\t{command}\t{cursor}\n{rows}")
+    }
+
     fn quiet_facts() -> String {
-        // last input a day ago, claude in the foreground, one pane, cursor
-        // at column 4 of row 0 which is an empty prompt box.
-        let long_ago = i64::try_from(now_unix()).unwrap() - 86_400;
-        format!("{long_ago}\tclaude\t1\t4\t0\n│ > \n")
+        facts_of(screens::CLAUDE_EMPTY, 86_400, "claude")
     }
 
     fn args(guards: PauseGuards) -> PauseArgs {
@@ -929,23 +936,35 @@ exit 0
     /// no key, no record, no supervisor call, the socket is still there.
     #[tokio::test]
     async fn a_failed_guard_aborts_and_changes_nothing() {
-        let now = i64::try_from(now_unix()).unwrap();
+        let day = 86_400;
         let cases: Vec<(String, PauseGuards, &str)> = vec![
             // typed a minute ago
             (
-                format!("{}\tclaude\t1\t4\t0\n│ > \n", now - 60),
+                facts_of(screens::CLAUDE_EMPTY, 60, "claude"),
                 guards(),
                 "aborted:input",
             ),
             // a shell in the foreground
             (
-                format!("{}\tbash\t1\t4\t0\n│ > \n", now - 86_400),
+                facts_of(screens::CLAUDE_EMPTY, day, "bash"),
                 guards(),
                 "aborted:foreground",
             ),
-            // a draft in the input line
+            // a draft of two lines, the cursor on the empty last one
             (
-                format!("{}\tclaude\t1\t9\t0\n│ > hello\n", now - 86_400),
+                facts_of(screens::CLAUDE_TWO_LINES, day, "claude"),
+                guards(),
+                "aborted:composer",
+            ),
+            // a draft with the cursor before its first letter
+            (
+                facts_of(screens::CLAUDE_AT_START, day, "claude"),
+                guards(),
+                "aborted:composer",
+            ),
+            // a screen nobody knows
+            (
+                facts_of("0\tclaude\t1\t2\t0\n> \n", day, "claude"),
                 guards(),
                 "aborted:composer",
             ),

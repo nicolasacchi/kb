@@ -1,17 +1,15 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Icon } from "@kb/ui/icons";
+import { Menu } from "@kb/ui/Menu";
 import { MoreSheet } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../../hooks/useIsMobile";
-import { fetchList, type ListSummary } from "../../api/client";
-import { continueTarget, entryTrailHref } from "../../lib/listTrail";
+import type { ListSummary } from "../../api/client";
 
-// RL-track — one reading list on the /lists index: title (→ detail),
-// kb chip, clamped description, segmented progress bar, "3/7 read ·
-// ~38m left", pin/archive toggles, and Continue reading (jumps into the
-// first unread entry's trail).
+// RL-track — one reading list on the /lists index, as a row of two lines: title (the whole row leads to the list),
+// kb chip and "pinned"; then the progress bar and what is left. Pin and archive are behind "...". The one "Continue
+// reading" of the page is above the rows (ContinueCard).
 
 export function ListProgressBar({ list }: { list: ListSummary }) {
   const total = Math.max(1, list.entry_count);
@@ -35,10 +33,10 @@ export function ListProgressBar({ list }: { list: ListSummary }) {
 }
 
 export function listStatsLine(list: ListSummary): string {
-  const counts = `${list.read_count}/${list.entry_count} read`;
-  if (list.entry_count === 0) return "no documents yet";
-  if (list.remaining_minutes > 0)
-    return `${counts} · ~${list.remaining_minutes}m left`;
+  if (list.entry_count === 0) return "No documents yet";
+  if (list.read_count === list.entry_count) return "All read";
+  const counts = `${list.read_count} of ${list.entry_count} read`;
+  if (list.remaining_minutes > 0) return `${counts}, ${list.remaining_minutes} min left`;
   return counts;
 }
 
@@ -51,148 +49,75 @@ export default function ListCard({
   onPin: (l: ListSummary, pinned: boolean) => void;
   onArchive: (l: ListSummary, archived: boolean) => void;
 }) {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const isMobile = useIsMobile();
   const [moreOpen, setMoreOpen] = useState(false);
   const detailHref = `/lists/${encodeURIComponent(list.kb)}/${encodeURIComponent(list.id)}`;
-
-  // Continue reading — the index summary doesn't carry entries, so
-  // resolve the first unread target through the (cached) detail fetch.
-  const onContinue = async () => {
-    try {
-      const detail = await queryClient.fetchQuery({
-        queryKey: ["list", list.kb, list.id] as const,
-        queryFn: ({ signal }) => fetchList(list.kb, list.id, signal),
-      });
-      const target = continueTarget(detail.entries);
-      const href = target && entryTrailHref(list.kb, list.id, target);
-      navigate(href ?? detailHref);
-    } catch {
-      navigate(detailHref);
-    }
-  };
-
-  const empty = list.entry_count === 0;
-  const allRead = !empty && list.read_count === list.entry_count;
-
-  // PH2-TRIAGE-A - phone: Pin and More are 44 px icons (archive lives in the sheet) and Continue is one 44 px Play.
-  if (isMobile) {
-    const continueTitle = allRead ? "everything read" : "jump to the first unread entry";
-    return (
-      <article className="kb-list-card kb-list-card--phone" data-testid="list-card">
-        <header className="kb-list-card__head">
-          <Link className="kb-list-card__title" to={detailHref} title={list.title}>
-            {list.title}
-          </Link>
-          <span className="kb-list-card__kb">{list.kb}</span>
-          <span className="kb-list-card__spacer" />
-          <IconBtn
-            label={list.pinned ? "unpin" : "pin"}
-            icon={<Icon.Pin aria-hidden="true" />}
-            testId="list-card-pin"
-            className={`kb-triage-ibtn ${list.pinned ? "is-on" : ""}`}
-            aria-pressed={list.pinned}
-            onClick={() => onPin(list, !list.pinned)}
-          />
-          <IconBtn
-            label="more actions"
-            icon={<Icon.More aria-hidden="true" />}
-            testId="list-card-more"
-            className="kb-triage-ibtn"
-            aria-haspopup="dialog"
-            aria-expanded={moreOpen}
-            onClick={() => setMoreOpen(true)}
-          />
-          <MoreSheet
-            open={moreOpen}
-            onClose={() => setMoreOpen(false)}
-            title="list actions"
-            rows={[
-              {
-                icon: <Icon.Archive />,
-                label: list.archived ? "Unarchive" : "Archive",
-                testId: "list-card-archive",
-                pressed: list.archived,
-                onSelect: () => onArchive(list, !list.archived),
-              },
-            ]}
-          />
-        </header>
-        {list.description && <p className="kb-list-card__desc">{list.description}</p>}
-        {!empty && <ListProgressBar list={list} />}
-        <footer className="kb-list-card__foot">
-          <span className="kb-list-card__stats">{listStatsLine(list)}</span>
-          {empty ? (
-            <Link className="kb-list-card__continue kb-triage-wordbtn" to={detailHref}>
-              Add documents
-            </Link>
-          ) : (
-            <IconBtn
-              label="Continue reading"
-              icon={<Icon.Play aria-hidden="true" />}
-              testId="list-card-continue"
-              titleText={continueTitle}
-              className="kb-list-card__continue kb-triage-ibtn"
-              disabled={allRead}
-              onClick={() => void onContinue()}
-            />
-          )}
-        </footer>
-      </article>
-    );
-  }
+  const rows = [
+    {
+      id: "list-card-pin",
+      icon: <Icon.Pin />,
+      label: list.pinned ? "Unpin" : "Pin",
+      onSelect: () => onPin(list, !list.pinned),
+    },
+    {
+      id: "list-card-archive",
+      icon: <Icon.Archive />,
+      label: list.archived ? "Unarchive" : "Archive",
+      onSelect: () => onArchive(list, !list.archived),
+    },
+  ];
 
   return (
-    <article className="kb-list-card" data-testid="list-card">
+    <article className={`kb-list-card ${isMobile ? "kb-list-card--phone" : ""}`} data-testid="list-card">
       <header className="kb-list-card__head">
         <Link className="kb-list-card__title" to={detailHref} title={list.title}>
           {list.title}
         </Link>
         <span className="kb-list-card__kb">{list.kb}</span>
+        {list.pinned && <span className="kb-list-card__pinned">pinned</span>}
         <span className="kb-list-card__spacer" />
-        <button
-          type="button"
-          className={`kb-list-card__act ${list.pinned ? "is-on" : ""}`}
-          onClick={() => onPin(list, !list.pinned)}
-          aria-pressed={list.pinned}
-        >
-          {list.pinned ? "unpin" : "pin"}
-        </button>
-        <button
-          type="button"
-          className={`kb-list-card__act ${list.archived ? "is-on" : ""}`}
-          onClick={() => onArchive(list, !list.archived)}
-          aria-pressed={list.archived}
-        >
-          {list.archived ? "unarchive" : "archive"}
-        </button>
+        <span className="kb-list-card__menu">
+          {isMobile ? (
+            <>
+              <IconBtn
+                label="more actions"
+                icon={<Icon.More aria-hidden="true" />}
+                testId="list-card-more"
+                className="kb-triage-ibtn"
+                aria-haspopup="dialog"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen(true)}
+              />
+              <MoreSheet
+                open={moreOpen}
+                onClose={() => setMoreOpen(false)}
+                title="list actions"
+                rows={rows.map((r) => ({ icon: r.icon, label: r.label, testId: r.id, onSelect: r.onSelect }))}
+              />
+            </>
+          ) : (
+            <Menu
+              align="end"
+              trigger={{
+                label: "more actions",
+                testId: "list-card-more",
+                className: "kb-list-card__more",
+                icon: <Icon.More aria-hidden="true" />,
+              }}
+              items={rows.map((r) => ({
+                id: r.id,
+                label: r.label,
+                icon: r.icon,
+                attrs: { "data-testid": r.id },
+                onSelect: r.onSelect,
+              }))}
+            />
+          )}
+        </span>
       </header>
-      {list.description && (
-        <p className="kb-list-card__desc">{list.description}</p>
-      )}
-      {!empty && <ListProgressBar list={list} />}
       <footer className="kb-list-card__foot">
+        {list.entry_count > 0 && <ListProgressBar list={list} />}
         <span className="kb-list-card__stats">{listStatsLine(list)}</span>
-        {empty ? (
-          <Link className="kb-list-card__continue" to={detailHref}>
-            Add documents
-          </Link>
-        ) : (
-          <button
-            type="button"
-            className="kb-list-card__continue"
-            onClick={() => void onContinue()}
-            disabled={allRead}
-            title={
-              allRead
-                ? "everything read"
-                : "jump to the first unread entry"
-            }
-          >
-            Continue reading
-          </button>
-        )}
       </footer>
     </article>
   );

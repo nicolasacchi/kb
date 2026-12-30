@@ -1,0 +1,480 @@
+/* The side panel (SidePanel.tsx). Tokens only, and only names both apps declare. The rules on `.kb-panel` itself
+ * have no weight (`:where`), so what a page sets on its own class wins whatever the order of the sheets. */
+:where(.kb-panel) {
+  /* The three sizes a page may set. */
+  --panel-fs: var(--fs-sm);
+  --panel-fs-small: var(--fs-xs);
+  --panel-btn-h: auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  /* The page around it may be set in monospace. */
+  font-family: var(--font-sans);
+}
+.kb-panel[hidden] {
+  display: none;
+}
+
+/* The strip: the tablist, and one trailing control that is not a tab behind its own divider. */
+.kb-panel__strip {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  min-width: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.kb-panel__tabs {
+  display: flex;
+  flex: none;
+  gap: var(--pad-1);
+  padding: var(--pad-1);
+  border-bottom: 1px solid var(--rule);
+  /* Every tab is an icon (the open one also names itself), so all of them share the strip with no sideways
+   * scroll; a tab that still cannot fit shrinks instead of hiding. */
+  min-width: 0;
+}
+.kb-panel__strip > .kb-panel__tabs {
+  flex: 1 1 0;
+  border-bottom: 0;
+}
+.kb-panel__strip-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: var(--pad-1);
+  border-left: 1px solid var(--rule);
+}
+.kb-panel__tab,
+.kb-panel__strip-end > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  /* Icon-only tabs are narrow: 4 px sides keep seven of them inside a 280 px panel. */
+  padding: var(--pad-1);
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--panel-fs);
+  cursor: pointer;
+}
+.kb-panel__strip-end > button {
+  min-width: 24px;
+}
+.kb-panel__tab {
+  position: relative;
+  gap: var(--pad-1);
+}
+.kb-panel__tabs > .kb-panel__tab {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+}
+/* The open tab starts from its label's width and takes only an equal share of what is left, so the icon tabs keep
+ * their width beside the trailing control. */
+.kb-panel__tabs > .kb-panel__tab[aria-selected="true"] {
+  flex: 1 1 auto;
+  padding-inline: var(--pad-2);
+  border-color: var(--accent);
+}
+.kb-panel__tab-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.kb-panel__tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-panel__tab:hover,
+.kb-panel__strip-end > button:hover,
+.kb-panel__mini-btn:hover {
+  border-color: var(--accent);
+}
+/* The count sits on the control's corner, 4 px out of its border: a tab is little wider than its glyph, and there
+ * the count stays clear of it. The tint is mixed into the panel, not into transparent, because the count covers the
+ * tab's border. In web/ hub/runBadge.contrast.test.ts holds the shares to the run-state pill's and measures them
+ * per theme. */
+.kb-panel__badge {
+  --panel-count-tone: var(--warn);
+  position: absolute;
+  top: calc(var(--pad-1) * -1 - 1px);
+  right: calc(var(--pad-1) * -1 - 1px);
+  min-width: var(--pad-3);
+  padding: 0 var(--pad-1);
+  border: 1px solid color-mix(in srgb, var(--panel-count-tone) 35%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--panel-count-tone) 6%, var(--bg-panel));
+  color: color-mix(in srgb, var(--panel-count-tone) 25%, var(--ink));
+  font-size: var(--fs-xs);
+  line-height: 1;
+  text-align: center;
+}
+/* A count of what goes on by itself: calm. */
+.kb-panel__badge[data-tone="ok"] {
+  --panel-count-tone: var(--ok);
+}
+.kb-panel__badge[data-count]::after {
+  content: attr(data-count);
+}
+/* The dot takes the other upper corner: a tab may have both. */
+.kb-panel__mark {
+  position: absolute;
+  top: calc(var(--pad-1) * -1 + 1px);
+  left: calc(var(--pad-1) * -1 + 1px);
+  width: var(--pad-2);
+  height: var(--pad-2);
+  border-radius: var(--radius-pill);
+  background: var(--red);
+}
+.kb-panel__mark[data-tone="warn"] {
+  background: var(--warn);
+}
+/* Something new: the lower corner, clear of the count, in the accent. */
+.kb-panel__mark[data-tone="new"] {
+  top: auto;
+  left: auto;
+  right: -3px;
+  bottom: -3px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg-panel);
+  background: var(--accent);
+}
+/* The open tab's count and dot follow its name in flow (no overlap). */
+.kb-panel__badge--inline,
+.kb-panel__mark--inline {
+  position: static;
+  flex: none;
+}
+/* Eight tabs stand edge to edge. A closed one is its glyph, 24 px at the least, and has its card when it is pointed
+ * at. The open one is as wide as its name; after the name there is no room, so its count stands on its corner like
+ * the others', and every count ends at its own tab's edge. Beside a trailing control the strip is the container the
+ * tabs measure themselves against: at 300 px the open tab is its name alone. */
+.kb-panel__tabs:has(> :nth-child(8)) {
+  gap: 0;
+}
+.kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab {
+  min-width: 24px;
+}
+.kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab:not([aria-selected="true"], :hover) {
+  border-color: transparent;
+  background: transparent;
+}
+.kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab[aria-selected="true"] {
+  flex: 0 1 auto;
+}
+.kb-panel__tabs:has(> :nth-child(8)) .kb-panel__badge {
+  position: absolute;
+  right: -1px;
+  padding-inline: calc(var(--pad-1) / 2);
+}
+.kb-panel__tabs:has(> :nth-child(8)) .kb-panel__mark--inline {
+  position: absolute;
+}
+.kb-panel__strip:has(> .kb-panel__tabs > :nth-child(8)) {
+  container-type: inline-size;
+}
+@container (max-width: 320px) {
+  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) + .kb-panel__strip-end {
+    padding-inline: calc(var(--pad-1) / 2);
+  }
+  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) {
+    padding-inline: calc(var(--pad-1) / 2);
+  }
+  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab[aria-selected="true"] {
+    padding-inline: var(--pad-1);
+  }
+  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab[aria-selected="true"] > .kb-panel__tab-icon {
+    display: none;
+  }
+}
+/* Eight of a touch target's width are nearly as wide as a small phone. */
+@media (max-width: 399px) {
+  .kb-panel__tabs:has(> :nth-child(8)) {
+    padding-inline: 0;
+  }
+}
+
+/* The body: the one scroller. Positioned: a visually hidden element of a body is absolute, and its box is laid out
+ * from the nearest positioned ancestor. Outside this scroller it would make the page itself scrollable. */
+.kb-panel__body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--pad-3);
+  font-size: var(--panel-fs);
+}
+.kb-panel__body--fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+/* The closed panel: a 44 px strip. It takes the height it is given and scrolls inside it, so a short window never
+ * makes it stretch the row. No scrollbar: 44 px has no room for one (wheel, touch and focus still scroll it). */
+.kb-panel__mini {
+  position: relative;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-tight);
+}
+.kb-panel__mini-scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-1) 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.kb-panel__mini-scroll > * {
+  flex: none;
+}
+.kb-panel__mini-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+/* Hide is quiet in its box only: the glyph keeps the ink of an enabled control. It sits at the foot while there is
+ * room, and scrolls with the rest when there is not. */
+.kb-panel__mini-hide {
+  margin-top: auto;
+  background: transparent;
+  border-color: transparent;
+}
+.kb-panel__mini-tabs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  width: 100%;
+  padding-top: var(--pad-2);
+  border-top: 1px solid var(--rule);
+}
+
+/* A phone sheet's head row: the grip in the middle, the open tab's name (when it is given) at its left. */
+.kb-panel__handle {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: var(--pad-1) var(--pad-3);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--panel-fs);
+  cursor: pointer;
+}
+.kb-panel__handle-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-panel__grip {
+  grid-column: 2;
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--rule-hi);
+}
+
+/* What a body is made of. */
+.kb-panel__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-panel__body > :is(.kb-panel__section, .kb-panel__fold) + :is(.kb-panel__section, .kb-panel__fold) {
+  margin-top: var(--pad-3);
+}
+.kb-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--pad-2);
+}
+.kb-panel__action {
+  margin-left: auto;
+}
+.kb-panel__title {
+  margin: 0;
+  font-size: var(--panel-fs);
+  color: var(--ink);
+}
+.kb-panel__hint,
+.kb-panel__meta,
+.kb-panel__err {
+  margin: 0;
+  font-size: var(--panel-fs-small);
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
+.kb-panel__err {
+  color: var(--red);
+}
+.kb-panel__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-panel__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  min-width: 0;
+  font-size: var(--panel-fs);
+}
+.kb-panel__rowhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-panel__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-panel__btn {
+  min-height: var(--panel-btn-h);
+  padding: var(--pad-1) var(--pad-2);
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--panel-fs-small);
+  cursor: pointer;
+}
+.kb-panel__btn--quiet {
+  color: var(--ink-mute);
+}
+/* At most one in a tab. */
+.kb-panel__btn--main,
+.kb-panel__btn:hover:not(:disabled),
+.kb-panel__btn[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.kb-panel__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+a.kb-panel__btn,
+a.kb-panel__btn:hover {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.kb-panel__field {
+  min-width: 0;
+  padding: var(--pad-1) var(--pad-2);
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--panel-fs-small);
+}
+/* A browser sets a text area in monospace. */
+textarea.kb-panel__field {
+  font-family: inherit;
+}
+/* Beside a button the field takes the rest of the row. Not in a section: that is a column, where a basis is a
+ * height. */
+.kb-panel__tools > .kb-panel__field {
+  flex: 1 1 8rem;
+}
+.kb-panel__section > .kb-panel__field {
+  box-sizing: border-box;
+  width: 100%;
+}
+.kb-panel__fold {
+  min-width: 0;
+}
+.kb-panel__fold[open] > .kb-panel__summary {
+  margin-bottom: var(--pad-2);
+}
+.kb-panel__summary {
+  font-size: var(--panel-fs);
+  font-weight: 600;
+  line-height: 1.8;
+  cursor: pointer;
+}
+
+/* Under a finger. 16 px in a field: iOS zooms the page when a smaller one takes the focus. */
+@media (pointer: coarse) {
+  .kb-panel__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-panel__field {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  .kb-panel__summary {
+    line-height: var(--touch-min);
+  }
+}
+
+/* A visible focus ring on the frame's own controls, stronger than either app's general one. */
+.kb-panel__tabs > .kb-panel__tab:focus-visible,
+.kb-panel__strip-end > button:focus-visible,
+.kb-panel__body[tabindex]:focus-visible,
+button.kb-panel__mini-btn:focus-visible,
+button.kb-panel__handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* The open tab already wears an accent border, so an inset accent ring on it reads as no ring at all. Its ring
+ * stands off the border instead, with the strip showing between the two (ring and gap fit inside the strip's own
+ * padding, so the panel never clips it). */
+.kb-panel__tabs > .kb-panel__tab[aria-selected="true"]:focus-visible {
+  outline-offset: 1px;
+}
+.kb-panel__summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

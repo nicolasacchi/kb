@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { ListsTabs } from "../components/nav/SectionTabs";
-import { useSearchParams } from "react-router-dom";
+import LibraryBack from "../components/nav/LibraryBack";
+import { Link, useSearchParams } from "react-router-dom";
 import { useNotes } from "../hooks/useNotes";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useDocumentKb } from "../hooks/useDocumentKb";
@@ -11,18 +12,15 @@ import { LoadingRows } from "@kb/ui/LoadingRows";
 import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
-import NotesPanel, { NoteRow } from "../components/NotesPanel";
+import { NoteRow } from "../components/NotesPanel";
 import type { NoteSummary } from "../api/notes";
 import { toast } from "../lib/toast";
 
 // N-track — /notes. Free-standing notes / todo-lists across every kb,
-// grouped by kb → folder (the scope notepad pinned first). The list has the
+// grouped by kb → folder (the scope notepad pinned first). A kb's name is
+// said once, a folder's only when there is one. The list has the
 // whole width until a note is open; then it steps aside and the note gets the
 // wide column (interactive checkboxes + inline editor).
-
-function scopeName(folder: string): string {
-  return folder.length > 0 ? folder : "(root)";
-}
 
 /** The folders of one kb in the order they are drawn, which is also the order the arrows follow. */
 function sortedScopes(folders: Map<string, NoteSummary[]>): [string, NoteSummary[]][] {
@@ -127,6 +125,23 @@ export default function NotesRoute() {
       setCreating(false);
     }
   };
+  // `?new=1` (Add → New note) writes one note. The mark leaves the address
+  // first, so Back or a reload does not write a second one.
+  const wanted = params.get("new") === "1";
+  const newRef = useRef(false);
+  useEffect(() => {
+    if (!wanted) {
+      newRef.current = false;
+      return;
+    }
+    if (!activeKb || newRef.current) return;
+    newRef.current = true;
+    const next = new URLSearchParams(params);
+    next.delete("new");
+    setParams(next, { replace: true });
+    void newNote();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, activeKb]);
 
   const [focusKb, focusId] = focus ? focus.split(/:(.+)/) : [null, null];
 
@@ -186,11 +201,12 @@ export default function NotesRoute() {
 
   return (
     <div className="kb-page kb-notes" data-testid="notes-view">
+      <LibraryBack />
       <ListsTabs />
       {isMobile ? (
         <header className="kb-notes__head kb-notes__head--phone">
           <h1 className="kb-notes__title">Notes</h1>
-          <div className="kb-notes__filters" role="group" aria-label="status filter">
+          <div className="kb-notes__filters" role="group" aria-label="status filter" hidden={statuses.length === 0}>
             <button
               type="button"
               aria-pressed={statusFilter === null}
@@ -212,7 +228,7 @@ export default function NotesRoute() {
             ))}
           </div>
           <IconBtn
-            label={searchShown ? "close filter" : "filter notes"}
+            label={searchShown ? "close search" : "Search notes"}
             icon={searchShown ? <Icon.X aria-hidden="true" /> : <Icon.Search aria-hidden="true" />}
             testId="notes-filter-toggle"
             className="kb-triage-ibtn"
@@ -237,8 +253,8 @@ export default function NotesRoute() {
             <input
               type="search"
               className="kb-notes__search"
-              placeholder="filter notes…"
-              aria-label="filter notes"
+              placeholder="Search notes…"
+              aria-label="Search notes"
               value={text}
               autoFocus
               onChange={(e) => setText(e.target.value)}
@@ -248,7 +264,7 @@ export default function NotesRoute() {
       ) : (
         <header className="kb-notes__head">
           <h1 className="kb-notes__title">Notes</h1>
-          <div className="kb-notes__filters" role="group" aria-label="status filter">
+          <div className="kb-notes__filters" role="group" aria-label="status filter" hidden={statuses.length === 0}>
             <button
               type="button"
               aria-pressed={statusFilter === null}
@@ -272,8 +288,8 @@ export default function NotesRoute() {
           <input
             type="search"
             className="kb-notes__search"
-            placeholder="filter notes…"
-            aria-label="filter notes"
+            placeholder="Search notes…"
+            aria-label="Search notes"
             value={text}
             onChange={(e) => setText(e.target.value)}
           />
@@ -284,7 +300,7 @@ export default function NotesRoute() {
             disabled={!activeKb || creating}
             title={newScope ? `new note in ${newScope}` : "no kb"}
           >
-            + New note
+            New note
           </button>
         </header>
       )}
@@ -312,7 +328,7 @@ export default function NotesRoute() {
                 kind="empty"
                 icon={<Icon.Note />}
                 title="No note matches"
-                reason={`${notes.length} ${notes.length === 1 ? "note is" : "notes are"} hidden by the filter.`}
+                reason={`${notes.length} ${notes.length === 1 ? "note is" : "notes are"} hidden by the search.`}
                 actions={[
                   {
                     label: "Show all notes",
@@ -328,7 +344,7 @@ export default function NotesRoute() {
                 kind="empty"
                 icon={<Icon.Note />}
                 title="No notes yet"
-                reason={`Start one ${isMobile ? "with the plus above" : "with New note above"}, from the notes panel of a folder in the Library, or from the CLI.`}
+                reason={`A note is a short text of your own. Start one ${isMobile ? "with the plus above" : "with New note above"}.`}
                 cli="kb notes new"
               />
             ))}
@@ -337,7 +353,7 @@ export default function NotesRoute() {
               <h2 className="kb-notes__kb-head">{kb}</h2>
               {sortedScopes(folders).map(([folder, list]) => (
                 <div key={folder} className="kb-notes__scope">
-                  <h3 className="kb-notes__scope-head">{scopeName(folder)}</h3>
+                  {folder !== "" && <h3 className="kb-notes__scope-head">{folder}</h3>}
                   <ul className="kb-notes__list">
                     {list.map((n) => {
                       const key = `${n.kb}:${n.id}`;
@@ -357,14 +373,11 @@ export default function NotesRoute() {
               ))}
             </div>
           ))}
-          {!loading && !error && (
-            <NotesPanel
-              compact
-              kb={activeKb}
-              folder={activeFolder}
-              onOpenNote={open}
-              onNotepadCreated={(kb, id) => void openNew(kb, id)}
-            />
+          {/* The other notes: the private ones made on a document. Never a count of them (#6). */}
+          {!loading && (
+            <Link className="kb-notes__private" to="/review-notes">
+              Private notes on documents
+            </Link>
           )}
         </section>
 

@@ -15,7 +15,7 @@ const block = (q: string, n = 1): ConvFind => ({
   scope: "all",
   total_matches: n,
   truncated: false,
-  matches: [{ n: 3, id: "t-000000000001", field: "answer", excerpt: `…${q}…` }],
+  matches: [{ n: 3, id: "t-000000000001", field: "answer", excerpt: `…${q}…`, left_behind: false }],
 });
 
 let qc: QueryClient;

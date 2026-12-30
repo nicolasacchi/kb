@@ -170,7 +170,7 @@ export function ChangesRail(): ReactElement {
 
         <section className="kb-chgrail__section" data-testid="changes-files">
           <div className="kb-chgrail__head">
-            <h3 className="kb-chgrail__h">Files</h3>
+            <h3 className="kb-panel__title">Files</h3>
             <PageDoor sid={sid} />
           </div>
           {groups.length === 0 ? (
@@ -241,7 +241,7 @@ export function ChangesRail(): ReactElement {
 
         <section className="kb-chgrail__section" data-testid="changes-commits">
           <div className="kb-chgrail__head">
-            <h3 className="kb-chgrail__h">Commits</h3>
+            <h3 className="kb-panel__title">Commits</h3>
             <PageDoor sid={sid} />
           </div>
           {commits.length === 0 ? (

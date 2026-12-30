@@ -1,4 +1,4 @@
-// The agents of the session's workflows, below the strip of its subagents: one row per run, and
+// The agents of the session's workflows, below the strip of its other agents: one row per run, and
 // the run's agents behind a toggle. All of it is what the last capture says (names, counts, how
 // each ended), so nothing here is live and no transcript can be opened. Every string is a text node.
 
@@ -96,7 +96,7 @@ export function ConvWorkflowRuns({ workflows }: { workflows?: WorkflowAgents }):
   const phone = useContext(ConvPhoneContext);
   if (!workflows) return null;
   return (
-    <div className="kb-convsub" data-testid="convview-workflows" role="group" aria-label="Workflow agents">
+    <div className="kb-convsub" data-testid="convview-workflows" role="group" aria-label="Agents of workflows">
       <button
         type="button"
         className="kb-convsub__head"
@@ -107,7 +107,7 @@ export function ConvWorkflowRuns({ workflows }: { workflows?: WorkflowAgents }):
         onClick={() => setOpen((v) => !v)}
       >
         <ConvIcon name="chevron" phone={phone} />
-        <span className="kb-convsub__title">Workflow agents</span>
+        <span className="kb-convsub__title">Agents of workflows</span>
         <span className="kb-convsub__count">{workflows.totals.agents}</span>
       </button>
       {open ? (

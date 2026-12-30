@@ -1,24 +1,34 @@
-// CONVNEED — the needs-you banner of the open terminal. Derived from the shared
-// live-status query (blocked flag, tool, reason) and, only while blocked, the
-// shared Conversation query (the pending ask). No new fetch, route, stream or
-// poll; nothing is read from terminal bytes. Text is rendered as text nodes.
-// The banner is state, not an event: it unmounts the moment the session is no
-// longer blocked. On a phone (PHONEMIN) it starts as ONE compact line and may be
-// dismissed for that one ask (browser memory only); it is out of sight while the
-// conversation view or the More sheet is open (needsYou.css). DK-TERM-B: the desktop banner is
-// the same ONE line, drawn by the shared `Notice` ("Question - first line", Show,
-// Show in Conversation); Show opens the full card in flow below it. Desktop cannot
-// be dismissed. No xterm import.
+// CONVNEED / ASKBAR - the bar of the open terminal that says its agent waits. Derived from the shared live-status
+// query and, only while something is asked, the shared Conversation query (the pending question) and the shared
+// Dispatch reads (whether the board has it). No new route, stream or poll; nothing is read from terminal bytes.
+// Text is rendered as text nodes. The bar is state, not an event: it unmounts the moment nothing is asked.
+//
+// Computer: ONE line (the shared `Notice`; the whole text is its title) and one main button. "Go to the question"
+// gives the keyboard to the terminal, where the question is answered; while the Dispatch board has the question the
+// button opens the board. "Show in Conversation" stands beside it only while a capture holds the question. It cannot
+// be dismissed. Phone (PHONEMIN): one compact line; Show opens the whole text, Dismiss hides this one question
+// (browser memory only); it is out of sight while the conversation view or the More sheet is open (needsYou.css).
+//
+// It says no more than kb knows: a question that may have been answered is "May still be waiting for you", in a quiet
+// tone, and with no connection it only says when the question came. Every press asks first whether the question
+// still stands (`useAskJump`). No xterm import.
 
-import { useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
 import { Notice } from "@kb/ui/Notice";
+import type { LiveStatusRow } from "../../api/sessions";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useConversation } from "../../hooks/useConversation";
+import { useBoardAsk } from "../../hooks/useDispatch";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
+import { rowRequest } from "../../lib/liveRowWire";
+import { askFocus } from "../focusIntent";
 import { useTermRail } from "../rail/context";
+import { UNSURE_WORDS, moreWords, rowAsks } from "./askFacts";
+import { CHECKED_MS } from "./stillAsking";
 import { NEEDS_KIND_LABEL, askedByLine, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
+import { useAskJump } from "./useAskJump";
 import "./needsYou.css";
 
 export const FRESH_CAPTURE = "From the last capture";
@@ -44,7 +54,7 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
   return (
     <div className="kb-needs__main">
       <p className="kb-needs__label">
-        <span>{NEEDS_KIND_LABEL[needs.kind]}</span>
+        <span>{needs.unsure ? UNSURE_WORDS : NEEDS_KIND_LABEL[needs.kind]}</span>
         {needs.askedBy ? (
           <span className="kb-needs__tool" data-testid="needs-you-asker">
             {askedByLine(needs.askedBy, needs.tool)}
@@ -75,91 +85,213 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
   );
 }
 
-export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement | null {
-  // BINDFIX: a presumed (hinted) session never raises the banner: a guessed "needs you" is worse than none.
-  const { sid: railSid, presumed } = useTermRail();
-  const phone = usePhonePanel();
-  // The ask whose full card is open (phone); a different ask starts collapsed again.
+/** "14:05"; with the day before it when that is not today. */
+export function askedAt(sinceUnix: number | undefined, nowMs: number): string {
+  if (sinceUnix === undefined) return "It asked earlier.";
+  const at = new Date(sinceUnix * 1000);
+  const two = (n: number): string => String(n).padStart(2, "0");
+  const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  const today = new Date(nowMs).toDateString() === at.toDateString();
+  return `It asked at ${today ? "" : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} `}${time}.`;
+}
+
+/** Everything the one line says, for its title. */
+function wholeText(needs: NeedsYou): string {
+  return [
+    needs.unsure ? UNSURE_WORDS : NEEDS_KIND_LABEL[needs.kind],
+    ...(needs.askedBy ? [askedByLine(needs.askedBy, needs.tool)] : []),
+    needs.text,
+    ...(needs.options.length > 0 ? [needs.options.join(" / ")] : []),
+    ...(needs.more !== undefined ? [moreWords(needs.more)] : []),
+  ].join("\n");
+}
+
+function Line({ needs }: { needs: NeedsYou }): ReactElement {
+  const line = firstLine(needs.text);
+  return (
+    <>
+      <span className="kb-needs__line-kind">{needs.unsure ? UNSURE_WORDS : NEEDS_KIND_LABEL[needs.kind]}</span>
+      {needs.askedBy ? <span className="kb-needs__line-text"> · {askedByLine(needs.askedBy, needs.tool)}</span> : null}
+      {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
+    </>
+  );
+}
+
+/** "and 2 more": beside the line, so a long question does not cut it off. */
+function More({ needs }: { needs: NeedsYou }): ReactElement | null {
+  if (needs.more === undefined) return null;
+  return (
+    <span className="kb-needs__more" data-testid="needs-you-more">
+      {moreWords(needs.more)}
+    </span>
+  );
+}
+
+/** The bar's buttons. When they go while one of them has the focus, `onLost` runs once they are gone. */
+function Buttons({ onLost, children }: { onLost: () => void; children: ReactNode }): ReactElement {
+  const ref = useRef<HTMLSpanElement>(null);
+  const lost = useRef(onLost);
+  lost.current = onLost;
+  useLayoutEffect(() => {
+    const at = ref.current;
+    return () => {
+      if (at?.contains(document.activeElement)) queueMicrotask(() => lost.current());
+    };
+  }, []);
+  return (
+    <span ref={ref} className="kb-needs__acts">
+      {children}
+    </span>
+  );
+}
+
+interface AskingProps {
+  row: LiveStatusRow;
+  sid: string;
+  termId: string;
+  phone: boolean;
+  offline: boolean;
+  onJump: () => void;
+  onTerminal: (() => void) | undefined;
+  onLost: () => void;
+}
+
+function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }: AskingProps): ReactElement | null {
+  // The question whose whole text is open (phone); a different one starts collapsed again.
   const [openKey, setOpenKey] = useState<string | null>(null);
+  /**
+   * The question that a press found answered: it is off the page before its row says so. Not for long: a row that goes
+   * on asking is believed again, since the look at the screen can have been wrong.
+   */
+  const [goneKey, setGoneKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (goneKey === null) return;
+    const timer = window.setTimeout(() => setGoneKey(null), CHECKED_MS);
+    return () => window.clearTimeout(timer);
+  }, [goneKey]);
   const [, bump] = useState(0);
-  const sid = presumed ? undefined : railSid;
-  // SNOOZE: no banner while the bound session is snoozed; it returns on wake.
-  const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
-  const row = sid ? attentionRows.find((r) => r.session_id === sid) : undefined;
-  const blocked = row?.blocked === true;
-  const conv = useConversation(blocked ? sid : undefined);
-  const needs = deriveNeeds(blocked ? row : undefined, conv.data);
-  if (!needs) return null;
+  const conv = useConversation(sid);
+  const boardAct = useBoardAsk(sid, rowRequest(row)?.kind);
+  const needs = useMemo(() => deriveNeeds(row, conv.data), [row, conv.data]);
+  // The words may change while the question stays the same one (a capture brings its text): its block names it.
+  const askKey = `${row.blocked_since_unix ?? ""}|${row.request?.summary ?? row.request?.question ?? ""}`;
+  const jump = useAskJump({
+    termId,
+    sid,
+    boardAct,
+    phone,
+    toConversation: onJump,
+    onTerminal,
+    onAnswered: () => setGoneKey(askKey),
+  });
+  if (!needs || goneKey === askKey) return null;
+  const key = needsKey(needs, sid);
+  if (phone && dismissed.has(key)) return null;
   const common = {
     "aria-label": "Needs you",
     "data-testid": "needs-you",
     "data-kind": needs.kind,
     "data-source": needs.source,
   } as const;
-  const jump = (
-    <button type="button" className="kb-needs__jump" data-testid="needs-you-jump" onClick={onJump}>
-      Show in Conversation
-    </button>
-  );
-  if (!phone || !sid) {
-    const deskKey = needsKey(needs, sid ?? "");
-    const open = openKey === deskKey;
-    const deskLine = firstLine(needs.text);
-    return (
+  const doubt = offline ? "offline" : needs.unsure ? "unsure" : undefined;
+  const marks = doubt === undefined ? common : { ...common, "data-doubt": doubt };
+  if (offline) {
+    const said = `Not connected. ${askedAt(needs.sinceUnix, Date.now())}`;
+    return phone ? (
+      <section className="kb-needs kb-needs--phone" {...marks}>
+        <div className="kb-needs__bar">
+          <p className="kb-needs__line" role="status" data-testid="needs-you-line">
+            {said}
+          </p>
+        </div>
+      </section>
+    ) : (
       <div className="kb-needs-desk">
-        <Notice
-          tone="warn"
-          className="kb-needs-desk__strip"
-          attrs={{ ...common, "data-expanded": open ? "1" : "0" }}
-          actions={
-            <>
-              <button
-                type="button"
-                className="kb-needs__dbtn"
-                data-testid="needs-you-toggle"
-                aria-expanded={open}
-                onClick={() => setOpenKey(open ? null : deskKey)}
-              >
-                {open ? "Hide" : "Show"}
-              </button>
-              <button type="button" className="kb-needs__dbtn kb-needs__dbtn--go" data-testid="needs-you-jump" onClick={onJump}>
-                Show in Conversation
-              </button>
-            </>
-          }
-        >
-          <span data-testid="needs-you-line">
-            <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
-            {needs.askedBy ? <span className="kb-needs__line-text"> · {askedByLine(needs.askedBy, needs.tool)}</span> : null}
-            {deskLine ? <span className="kb-needs__line-text"> · {deskLine}</span> : null}
-          </span>
+        <Notice tone="info" className="kb-needs-desk__strip" attrs={marks}>
+          <span data-testid="needs-you-line">{said}</span>
         </Notice>
-        {open ? (
-          <section className="kb-needs kb-needs--card" aria-label="Needs you, details">
-            <Body needs={needs} />
-          </section>
-        ) : null}
       </div>
     );
   }
-  const key = needsKey(needs, sid);
-  if (dismissed.has(key)) return null;
+  const wait = jump.busy === null ? {} : { "aria-disabled": true };
+  const busyOn = (on: boolean): object => (on ? { ...wait, "aria-busy": true } : wait);
+  const onBoard = boardAct !== null;
+  // Only a capture has a turn to show, and only while the question is there to be found.
+  const captured = needs.source === "capture" && !onBoard && !needs.unsure;
+  const toBoard = (cls: string): ReactElement => (
+    <button
+      type="button"
+      className={cls}
+      data-testid="needs-you-dispatch"
+      {...busyOn(jump.busy === "board")}
+      onClick={(e) => jump.go(e, "board")}
+    >
+      Answer on Dispatch
+    </button>
+  );
+  const toTurn = (cls: string): ReactElement => (
+    <button
+      type="button"
+      className={cls}
+      data-testid="needs-you-jump"
+      {...busyOn(jump.busy === "conversation")}
+      onClick={(e) => jump.go(e, "conversation")}
+    >
+      Show in Conversation
+    </button>
+  );
+  if (!phone) {
+    return (
+      <div className="kb-needs-desk">
+        <Notice
+          tone={needs.unsure ? "info" : "warn"}
+          className="kb-needs-desk__strip"
+          attrs={{ ...marks, title: wholeText(needs) }}
+          actions={
+            <Buttons onLost={onLost}>
+              <More needs={needs} />
+              {captured ? toTurn("kb-needs__dbtn") : null}
+              {onBoard ? (
+                toBoard("kb-needs__dbtn kb-needs__dbtn--go")
+              ) : (
+                <button
+                  type="button"
+                  className="kb-needs__dbtn kb-needs__dbtn--go"
+                  data-testid="needs-you-go"
+                  {...busyOn(jump.busy === "terminal")}
+                  onClick={(e) => jump.go(e, "terminal")}
+                >
+                  {needs.unsure ? "Look at the terminal" : "Go to the question"}
+                </button>
+              )}
+            </Buttons>
+          }
+        >
+          <span data-testid="needs-you-line">
+            <Line needs={needs} />
+          </span>
+        </Notice>
+      </div>
+    );
+  }
   const expanded = openKey === key;
-  const line = firstLine(needs.text);
   return (
-    <section className="kb-needs kb-needs--phone" data-expanded={expanded ? "1" : "0"} {...common}>
+    <section className="kb-needs kb-needs--phone" data-expanded={expanded ? "1" : "0"} {...marks}>
       <div className="kb-needs__bar">
         <p className="kb-needs__line" data-testid="needs-you-line">
-          <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
-          {needs.askedBy ? <span className="kb-needs__line-text"> · {askedByLine(needs.askedBy, needs.tool)}</span> : null}
-          {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
+          <Line needs={needs} />
         </p>
+        <More needs={needs} />
         <button
           type="button"
           className="kb-needs__btn"
           data-testid="needs-you-toggle"
           aria-expanded={expanded}
-          onClick={() => setOpenKey(expanded ? null : key)}
+          {...(expanded ? {} : busyOn(jump.busy === "none"))}
+          onClick={(e) => {
+            if (expanded) setOpenKey(null);
+            else jump.go(e, "none", () => setOpenKey(key));
+          }}
         >
           {expanded ? "Hide" : "Show"}
         </button>
@@ -180,9 +312,47 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
       {expanded ? (
         <>
           <Body needs={needs} />
-          {jump}
+          {onBoard ? toBoard("kb-needs__jump") : null}
+          {captured ? toTurn("kb-needs__jump") : null}
         </>
       ) : null}
     </section>
+  );
+}
+
+/** `onJump` opens the Conversation tab on the turn that asks; `onTerminal` puts this terminal in front (a split's pane). */
+export function NeedsYouBanner({ onJump, onTerminal }: { onJump: () => void; onTerminal?: () => void }): ReactElement | null {
+  // BINDFIX: a presumed (hinted) session never raises the bar: a guessed "needs you" is worse than none.
+  const { termId, sid: railSid, presumed } = useTermRail();
+  const phone = usePhonePanel();
+  const sid = presumed ? undefined : railSid;
+  // SNOOZE: no bar while the bound session is snoozed; it returns on wake.
+  const { rows, error } = useLiveSessions();
+  const { attentionRows } = useSnoozedRows(rows);
+  const row = sid ? attentionRows.find((r) => r.session_id === sid) : undefined;
+  const here = useRef(true);
+  useLayoutEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  // The bar went from under the keyboard: what is typed next is for the terminal.
+  const onLost = (): void => {
+    if (here.current && !phone && document.activeElement === document.body) askFocus(termId);
+  };
+  if (sid === undefined || !rowAsks(row)) return null;
+  return (
+    <Asking
+      key={sid}
+      row={row}
+      sid={sid}
+      termId={termId}
+      phone={phone}
+      offline={error === true}
+      onJump={onJump}
+      onTerminal={onTerminal}
+      onLost={onLost}
+    />
   );
 }

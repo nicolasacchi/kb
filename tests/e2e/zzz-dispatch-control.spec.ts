@@ -8,7 +8,7 @@ import { e2ePort } from "./helpers";
 // DISP24 - the control surfaces of the Dispatch board end to end. A daemon of its own (port 4741) with
 // `[dispatch]` and `[terminal]` both on and a hand-seeded SYNTHETIC ledger: a pending send to one session and a
 // two-act chain. A live beat makes the target session known to the daemon, so its session page (the same banner
-// the terminal view mounts) and the Worklog Now band both render. The spec toggles Hands-off from the banner and
+// the terminal view mounts) renders. The spec toggles Hands-off from the banner and
 // counts the policy rows the ledger gained, then stops the chain from the board through its confirm dialog.
 //
 // A daemon of its own, not the shared one: the shared daemon runs with both tiers off. Named `zzz-` like the
@@ -129,7 +129,7 @@ path = "${source}"
     proc.kill("SIGTERM");
     throw new Error(`dispatch daemon on :${PORT} never came up`);
   }
-  // The target session is known to the daemon (a live beat), so its page and the Now band render.
+  // The target session is known to the daemon (a live beat), so its page renders.
   const r = await fetch(`${BASE}/api/sessions/beat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -173,12 +173,8 @@ test.describe("dispatch control", () => {
     expect(count("policy")).toBe(before + 2);
   });
 
-  test("the Now band marks the controlled session and links to the filtered board", async ({ page }) => {
-    await page.goto(`${BASE}/sessions`);
-    const chip = page.locator(`[data-testid="nowf-controlled"][href="/dispatch?session=${TARGET}"]`);
-    await expect(chip).toBeVisible();
-    await chip.click();
-    await expect(page).toHaveURL(new RegExp(`/dispatch\\?session=${TARGET}$`));
+  test("the board of one session lists the chain it is part of", async ({ page }) => {
+    await page.goto(`${BASE}/dispatch?session=${TARGET}`);
     await expect(page.getByTestId("dispatch-filter")).toContainText(`Session ${TARGET}`);
     // The chain this session is part of is listed (it is the sender of d-2 and the target of d-1).
     await expect(page.locator('[data-testid="dispatch-act"][data-act-id="d-2"]')).toBeVisible();

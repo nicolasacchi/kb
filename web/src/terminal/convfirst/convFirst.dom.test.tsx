@@ -47,8 +47,9 @@ vi.mock("../TerminalPanel.lazy", async () => {
 
 import TermPageRoute from "../../routes/termPage";
 import { resetConvTailBackoff } from "../../hooks/useConvTail";
+import { __resetAnswered } from "../../lib/answeredHere";
 import { toast } from "../../lib/toast";
-import { answered, kindOf } from "../attach/attach.testkit";
+import { answered, INPUT_BOX, kindOf } from "../attach/attach.testkit";
 import { attachFiles } from "../attach/attach";
 import { fetchTransport } from "../files/filesApi";
 import { resetRecent } from "../files/recentStore";
@@ -58,6 +59,7 @@ import { makeServer, mkTurn, stubView, type FakeServer } from "../convview/convT
 import { clearPool, openTerminals } from "../enginePool";
 import { __resetPageFullscreen, togglePageFullscreen } from "../pageFullscreen";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
+import { resetStillAskingForTests } from "../needs/stillAsking";
 import { getOpenAs, resetOpenAsForTest, setOpenAs } from "../openAs";
 import { CAPTION } from "../phone/planSend";
 import { SETTLE_MS } from "../pressGuards";
@@ -78,6 +80,8 @@ const wire = {
   sockets: 0,
   tail: { schema: "kb-conv-tail/1", available: false, reason: "tail-unavailable" } as Record<string, unknown>,
   prompt: null as null | { lines: string[]; token: string },
+  /** The screen while it shows no question. */
+  screen: "",
   /** Holds the answer to the conversation read. */
   gate: Promise.resolve() as Promise<void>,
 };
@@ -111,6 +115,7 @@ beforeEach(() => {
     sockets: 0,
     tail: { schema: "kb-conv-tail/1", available: false, reason: "tail-unavailable" },
     prompt: null,
+    screen: "",
     gate: Promise.resolve(),
   });
   const view = stubView(wire.srv);
@@ -129,7 +134,11 @@ beforeEach(() => {
       if (pathname === "/api/terms") return json({ terms: [wire.term] });
       if (pathname === "/api/sessions/live-status") return json({ sessions: wire.live });
       if (pathname.endsWith("/conversation/tail")) return json(wire.tail);
-      if (pathname.endsWith("/read")) return json({ text: wire.prompt?.lines.join("\n") ?? "", truncated: false, prompt: wire.prompt });
+      if (pathname.endsWith("/read")) {
+        // As the daemon: a read that finds the input box closes the question.
+        if (wire.prompt === null && wire.screen !== "") wire.live = wire.live.map((r) => ({ ...r, blocked: false }));
+        return json({ text: wire.prompt?.lines.join("\n") ?? wire.screen, truncated: false, prompt: wire.prompt });
+      }
       if (pathname.endsWith("/view")) {
         await wire.gate;
         return view(input) as unknown as Promise<Response>;
@@ -153,6 +162,8 @@ afterEach(() => {
   clearPool();
   resetUploads();
   resetRecent();
+  resetStillAskingForTests();
+  __resetAnswered();
   setUploadTransport(undefined);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -489,6 +500,7 @@ describe("agents open as conversations", () => {
       mkLive(SID, { harness: "claude", term: "t1", blocked: true, blocked_since_unix: 100, state: "working", request: { kind: "permission", tool: "Bash", summary: "cargo test" } }),
     ];
     wire.term = mkTerm("t1", { harness: "claude", session_id: SID, blocked: true });
+    wire.prompt = { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"], token: "tok-1" };
     await open();
     const err = vi.spyOn(toast, "err");
     await act(async () => void attachFiles("t1", [new File(["hi"], "n.txt", { type: "text/plain" })], { harness: "claude" }));
@@ -496,6 +508,76 @@ describe("agents open as conversations", () => {
     expect(sent("files")).toHaveLength(1);
     expect(sent("paste")).toEqual([]);
     expect(err).toHaveBeenCalledWith("Uploaded. The agent waits for your answer.", expect.objectContaining({ label: "Try again" }));
+  });
+
+  describe("a question whose answer the live row has not heard of", () => {
+    /** Claude: approved in the terminal, and its tool runs. The row says blocked, the screen has the input box. */
+    const old = (over: Partial<LiveStatusRow> = {}): void => {
+      wire.live = [
+        mkLive(SID, { harness: "claude", term: "t1", blocked: true, blocked_since_unix: 100, state: "working", request: { kind: "permission", tool: "Bash", summary: "cargo test" }, ...over }),
+      ];
+      wire.term = mkTerm("t1", { harness: "claude", session_id: SID, blocked: true });
+      wire.screen = INPUT_BOX.text;
+    };
+
+    it("a message goes, with its Enter", async () => {
+      old();
+      await open();
+      await say("and then the lint");
+      expect(sent("paste")).toEqual([expect.objectContaining({ text: "and then the lint", enter: true })]);
+      expect(composer().value).toBe("");
+    });
+
+    it("two presses of Enter send it once", async () => {
+      old();
+      await open();
+      fireEvent.change(composer(), { target: { value: "once" } });
+      fireEvent.keyDown(composer(), { key: "Enter" });
+      fireEvent.keyDown(composer(), { key: "Enter" });
+      await settle();
+      expect(sent("paste")).toHaveLength(1);
+    });
+
+    it("a file dropped on it is written on the prompt", async () => {
+      old();
+      await open();
+      const dataTransfer = fakeDt({ types: ["Files"], files: [new File(["hi"], "n.txt", { type: "text/plain" })] });
+      fireEvent.drop(screen.getByTestId("convpanel-view"), { dataTransfer });
+      await settle();
+      expect(sent("paste").map((b) => b?.text)).toEqual(["@/up/n.txt "]);
+    });
+
+    it("Stop stops the tool; on an open question it sends no Esc, which would refuse it", async () => {
+      old();
+      await open();
+      fireEvent.click(screen.getByTestId("convpanel-stop"));
+      await settle();
+      expect(sent("keys")).toEqual([{ keys: ["Esc"] }]);
+      cleanup();
+      resetStillAskingForTests();
+      wire.posts = [];
+      old({ blocked_since_unix: 101 });
+      wire.prompt = { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"], token: "tok-1" };
+      await open();
+      const stop = screen.getByTestId("convpanel-stop");
+      expect([stop.getAttribute("aria-disabled"), stop.getAttribute("title")]).toEqual(["true", "The agent waits for your answer"]);
+      fireEvent.click(stop);
+      await settle();
+      expect(sent("keys")).toEqual([]);
+    });
+
+    it("while kb is not sure, Stop works and gives no reason that may be false; the page says it is not sure", async () => {
+      old({ asks_unsure: true } as Partial<LiveStatusRow>);
+      // Nothing on the screen that says either way.
+      wire.screen = "";
+      await open();
+      const stop = screen.getByTestId("convpanel-stop");
+      expect([stop.getAttribute("aria-disabled"), stop.getAttribute("title")]).toEqual(["false", "Stop the agent"]);
+      expect(screen.getByTestId("convview-footer").textContent).toContain("May still be waiting for you");
+      fireEvent.click(stop);
+      await settle();
+      expect(sent("keys")).toEqual([{ keys: ["Esc"] }]);
+    });
   });
 
   it("the Stop button names no key", async () => {

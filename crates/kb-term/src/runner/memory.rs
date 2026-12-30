@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
-use crate::runner::{load, records, Runner};
+use crate::runner::{composer, load, records, Runner};
 use crate::wire::{
     HostMemory, MemoryFacts, MemoryReport, Psi, TermCgroup, TermMemory, TermTmuxFacts,
 };
@@ -277,41 +277,6 @@ pub fn row_facts(roots: &Roots, id: &str, pane_pid: Option<u32>) -> Option<Memor
     read_term_cgroup(&dir).map(|c| c.memory)
 }
 
-/// Glyphs that frame or lead an input line without being typed text.
-fn is_decoration(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '│' | '┃'
-                | '|'
-                | '>'
-                | '❯'
-                | '›'
-                | '»'
-                | '$'
-                | '╭'
-                | '╮'
-                | '╰'
-                | '╯'
-                | '┌'
-                | '┐'
-                | '└'
-                | '┘'
-                | '─'
-                | '▌'
-                | '▐'
-        )
-}
-
-/// Whether the input line holds no typed text: what stands LEFT of the
-/// cursor on its row, with frames and prompt glyphs removed, is empty. Text
-/// to the right of the cursor (a dim placeholder) does not count. Counting
-/// characters instead of cells reads at least as far as the cursor, so a
-/// wide character can only make this stricter, never hide a draft.
-pub fn composer_empty(line: &str, cursor_x: usize) -> bool {
-    line.chars().take(cursor_x).all(is_decoration)
-}
-
 /// The commands a harness's pane may show in the foreground: its own binary
 /// and the interpreters it runs under. An operator shell, a pager or a
 /// `tail -f` is none of these.
@@ -324,8 +289,9 @@ pub fn foreground_ok(harness: &str, command: &str) -> bool {
     own == Some(cmd) || matches!(cmd, "node" | "nodejs" | "bun" | "deno")
 }
 
-/// Parsed output of [`tmux_facts_argv`]: the facts line, then the screen.
-pub fn parse_tmux_facts(stdout: &str) -> TermTmuxFacts {
+/// Parsed output of [`tmux_facts_argv`]: the facts line, then the screen, which
+/// is read as `harness` draws it ([`composer::empty`]).
+pub fn parse_tmux_facts(stdout: &str, harness: Option<&str>) -> TermTmuxFacts {
     let mut lines = stdout.lines();
     let mut facts = TermTmuxFacts::default();
     let Some(head) = lines.next() else {
@@ -341,8 +307,8 @@ pub fn parse_tmux_facts(stdout: &str) -> TermTmuxFacts {
     let cursor_x: Option<usize> = parts[3].trim().parse().ok();
     let cursor_y: Option<usize> = parts[4].trim().parse().ok();
     let screen: Vec<&str> = lines.collect();
-    facts.composer_empty = match (cursor_x, cursor_y) {
-        (Some(x), Some(y)) => screen.get(y).map(|row| composer_empty(row, x)),
+    facts.composer_empty = match (harness, cursor_x, cursor_y) {
+        (Some(harness), Some(x), Some(y)) => composer::empty(harness, &screen, x, y),
         _ => None,
     };
     facts
@@ -350,7 +316,8 @@ pub fn parse_tmux_facts(stdout: &str) -> TermTmuxFacts {
 
 /// The one tmux command line that answers every tmux-derived fact: a
 /// TAB-separated facts line, then the visible screen (no `-J`, so rows keep
-/// their index).
+/// their index; `-e`, because a suggestion differs from typed text only in how
+/// it is drawn).
 pub fn tmux_facts_argv() -> Vec<&'static str> {
     vec![
         "display-message",
@@ -360,6 +327,7 @@ pub fn tmux_facts_argv() -> Vec<&'static str> {
         "#{session_activity}\t#{pane_current_command}\t#{window_panes}\t#{cursor_x}\t#{cursor_y}",
         ";",
         "capture-pane",
+        "-e",
         "-p",
         "-t",
         "kb",
@@ -368,14 +336,18 @@ pub fn tmux_facts_argv() -> Vec<&'static str> {
 
 /// Ask holder `id` for its tmux-derived facts: one process. `None` when the
 /// holder does not answer.
-pub async fn tmux_facts<S: Supervisor>(runner: &Runner<S>, id: &str) -> Option<TermTmuxFacts> {
+pub async fn tmux_facts<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    harness: Option<&str>,
+) -> Option<TermTmuxFacts> {
     let sock = runner.holder_socket(id);
     let out = runner
         .tmux
         .run(&sock, &tmux_facts_argv(), Some(Duration::from_secs(3)))
         .await
         .ok()?;
-    out.ok.then(|| parse_tmux_facts(&out.stdout))
+    out.ok.then(|| parse_tmux_facts(&out.stdout, harness))
 }
 
 /// The `memory` op: host memory plus one entry per live terminal.
@@ -418,7 +390,7 @@ pub async fn report<S: Supervisor>(
         }
         let wants_detail = detail_ids.is_some_and(|d| d.contains(&id));
         let tmux = if wants_detail {
-            tmux_facts(runner, &id).await
+            tmux_facts(runner, &id, harness.map(|h| h.as_str())).await
         } else {
             None
         };
@@ -674,20 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn the_input_line_is_empty_when_only_frames_and_prompts_stand_left_of_the_cursor() {
-        // Empty claude-style box, placeholder to the right of the cursor.
-        assert!(composer_empty("│ > Try \"fix the tests\"      │", 4));
-        assert!(composer_empty("╭──────────╮", 3));
-        assert!(composer_empty("", 0));
-        assert!(composer_empty("❯ ", 2));
-        // Typed text left of the cursor.
-        assert!(!composer_empty("│ > hello", 9));
-        assert!(!composer_empty("$ ls -la", 8));
-        // Text that stands right of the cursor is not a draft.
-        assert!(composer_empty("> placeholder", 2));
-    }
-
-    #[test]
     fn the_foreground_command_must_be_the_harness_or_its_runtime() {
         assert!(foreground_ok("claude", "claude"));
         assert!(foreground_ok("claude", "node"));
@@ -700,28 +658,23 @@ mod tests {
         assert!(!foreground_ok("nosuch", "claude"));
     }
 
+    /// What the screens themselves say is tested in [`composer`].
     #[test]
-    fn tmux_facts_split_the_head_line_and_pick_the_cursor_row() {
-        let out = "1700000000\tclaude\t1\t4\t2\nline zero\n  \n│ > \nbelow\n";
-        let f = parse_tmux_facts(out);
+    fn tmux_facts_split_the_head_line_from_the_screen() {
+        let parse = |out: &str| parse_tmux_facts(out, Some("claude"));
+        let f = parse("1700000000\tclaude\t1\t2\t2\nline zero\n────\n❯ \n────\nbelow\n");
         assert_eq!(f.last_input_unix, Some(1_700_000_000));
         assert_eq!(f.pane_command.as_deref(), Some("claude"));
         assert_eq!(f.panes, Some(1));
         assert_eq!(f.composer_empty, Some(true));
-        // The cursor row holds a draft.
-        let f = parse_tmux_facts("1700000000\tclaude\t1\t9\t0\n│ > hello\n");
-        assert_eq!(f.composer_empty, Some(false));
-        // A cursor row beyond the screen is unreadable, never "empty".
-        let f = parse_tmux_facts("1\tclaude\t1\t4\t9\nonly\n");
-        assert_eq!(f.composer_empty, None);
+        // A cursor that cannot be read is no cursor at the start.
+        let f = parse("1\tclaude\t1\t\t1\n────\n❯ \n────\n");
+        assert_eq!((f.panes, f.composer_empty), (Some(1), None));
         // Garbage in, nothing out.
-        assert_eq!(parse_tmux_facts(""), TermTmuxFacts::default());
-        assert_eq!(parse_tmux_facts("a\tb\n"), TermTmuxFacts::default());
+        assert_eq!(parse(""), TermTmuxFacts::default());
+        assert_eq!(parse("a\tb\n"), TermTmuxFacts::default());
         // Activity 0 is "never", not 1970.
-        assert_eq!(
-            parse_tmux_facts("0\tclaude\t1\t0\t0\n").last_input_unix,
-            None
-        );
+        assert_eq!(parse("0\tclaude\t1\t0\t0\n").last_input_unix, None);
     }
 
     #[test]
@@ -730,6 +683,10 @@ mod tests {
         assert_eq!(argv.iter().filter(|a| **a == ";").count(), 1);
         assert_eq!(argv.last(), Some(&"kb"));
         assert!(!argv.contains(&"-J"), "joined lines would shift the rows");
+        assert!(
+            argv.contains(&"-e"),
+            "a suggestion is told by how it is drawn"
+        );
     }
 
     /// The op over a fixture host: a live holder socket, a launch record, a

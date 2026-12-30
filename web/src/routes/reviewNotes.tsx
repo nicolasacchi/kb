@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useKbs } from "../hooks/useKbs";
 import { useReviewNotes } from "../hooks/useReviewNotes";
@@ -136,6 +136,10 @@ export default function ReviewNotesRoute() {
 
   return (
     <div className="rnotes" ref={pageRef}>
+      <Link className="kb-libback" to="/notes">
+        <Icon.ArrowLeft aria-hidden="true" />
+        Notes
+      </Link>
       <header className="rnotes__head">
         <h1 className="rnotes__title">
           Review notes

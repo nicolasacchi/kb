@@ -8,8 +8,9 @@
 // can be read (`keepsPictures`). Freshness is "as of the last capture", never live. All text is
 // rendered as text nodes. No xterm import.
 
-import { useEffect, useId, useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { PanelSection } from "@kb/ui/SidePanel";
 import { StateCard } from "@kb/ui/StateCard";
 import { SESSION_CARD_KEY, useSessionCard } from "../../hooks/useSessionCard";
 import { useIdentity } from "../../hooks/useArtifactHost";
@@ -23,7 +24,6 @@ import { useTermRail } from "../rail/context";
 export function PicturesSection({ mediaOptions }: { mediaOptions?: MediaCacheOptions } = {}): ReactElement {
   const { sid, presumed } = useTermRail();
   const qc = useQueryClient();
-  const hid = useId();
   const identity = useIdentity();
   const admitted = identity?.terminal_admitted === true;
   const { card, loading: cardLoading, error: cardError } = useSessionCard(sid ?? "");
@@ -89,10 +89,10 @@ export function PicturesSection({ mediaOptions }: { mediaOptions?: MediaCacheOpt
   } else {
     fresh = (
       <>
-        <p className="kb-filesrail__meta" data-testid="pics-fresh">
+        <p className="kb-panel__meta" data-testid="pics-fresh">
           {freshnessText(card.summary?.available ? card.summary.ended_at : null, now)}
         </p>
-        <p className="kb-filesrail__hint">{LIVE_CAPTURE_HINT}</p>
+        <p className="kb-panel__hint">{LIVE_CAPTURE_HINT}</p>
       </>
     );
     body =
@@ -105,13 +105,10 @@ export function PicturesSection({ mediaOptions }: { mediaOptions?: MediaCacheOpt
       );
   }
   return (
-    <section className="kb-filesrail__section" aria-labelledby={`${hid}-h`} data-testid="files-pictures">
-      <h3 className="kb-filesrail__h" id={`${hid}-h`}>
-        Pictures in the conversation
-      </h3>
-      {presumed ? <PresumedCaption className="kb-filesrail__hint" /> : null}
+    <PanelSection title="Pictures in the conversation" attrs={{ "data-testid": "files-pictures" }}>
+      {presumed ? <PresumedCaption className="kb-panel__hint" /> : null}
       {fresh}
       {body}
-    </section>
+    </PanelSection>
   );
 }

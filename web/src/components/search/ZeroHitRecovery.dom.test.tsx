@@ -15,13 +15,13 @@ vi.mock("../../api/client", async (importOriginal) => ({
   },
 }));
 
-function mount(noModel: boolean) {
+function mount(noModel: boolean, kb: string | null = "docs", filtered = false) {
   asked.length = 0;
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <ZeroHitRecovery q="pears" mode="keyword" scope="one" kb="docs" activeKb="docs" filters={{}} hasFilters={false} noModel={noModel} set={vi.fn()} setMany={vi.fn()} />
+        <ZeroHitRecovery q="pears" mode="keyword" kb={kb ?? undefined} filters={{ tags: ["pm"] }} hasFilters={filtered} noModel={noModel} set={vi.fn()} setMany={vi.fn()} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -32,17 +32,36 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
 describe("ZeroHitRecovery", () => {
-  it("neither tries nor offers the modes a kb without a model refuses", async () => {
+  it("neither tries nor offers the ways a corpus without a model refuses", async () => {
     mount(true);
-    await waitFor(() => expect(asked).toHaveLength(1));
-    expect(asked[0]).toMatchObject({ mode: "keyword", scope: "all" });
-    expect(screen.queryByText(/hybrid|semantic/)).toBeNull();
+    await settle();
+    expect(asked).toEqual([]);
+    expect(screen.queryByText(/meaning/i)).toBeNull();
   });
 
-  it("tries both where there is a model", async () => {
+  it("tries the other two ways where there is a model, in that corpus, and names them plainly", async () => {
     mount(false);
-    await waitFor(() => expect(asked).toHaveLength(3));
-    expect(asked.map((o) => o.mode).sort()).toEqual(["hybrid", "keyword", "semantic"]);
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked.map((o) => o.mode).sort()).toEqual(["hybrid", "semantic"]);
+    expect(asked.every((o) => o.scope === "one")).toBe(true);
+    expect(screen.getByText("Words and meaning")).toBeTruthy();
+    expect(screen.getByText("Meaning only")).toBeTruthy();
+  });
+
+  it("with filters in force it also tries without them", async () => {
+    mount(true, "docs", true);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    expect(asked[0]).toMatchObject({ mode: "keyword", scope: "one" });
+    expect(asked[0]).not.toHaveProperty("tags");
+    expect(screen.getByText("Without the filters")).toBeTruthy();
+  });
+
+  it("a search in every corpus is not tried again: it is the slow one", async () => {
+    mount(false, null, true);
+    await settle();
+    expect(asked).toEqual([]);
   });
 });

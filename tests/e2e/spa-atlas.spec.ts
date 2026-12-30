@@ -187,17 +187,16 @@ test.describe("map-home shell (W3.M-d)", () => {
   }) => {
     // A prominent placement would manufacture the very evidence the census
     // is supposed to measure, so the primary nav must NOT grow a map door:
-    // it stays exactly the five labelled doors.
+    // it stays exactly the labelled doors (five, four without terminals).
     await page.goto(`http://127.0.0.1:${PORT}/`);
     const doors = page
       .getByRole("navigation", { name: "Primary" })
       .getByRole("link");
     await expect(doors).toHaveText([
+      "Worklog",
       "Library",
       "Search",
       "Memory",
-      "Worklog",
-      "Lists",
     ]);
     await expect(page.getByRole("link", { name: /^map/i })).toHaveCount(0);
   });
@@ -218,8 +217,11 @@ test.describe("map-home shell (W3.M-d)", () => {
     // It is full-bleed: no card chrome, and the canvas is NOT holding the
     // 600/360 aspect ratio (safe only because lib/atlasFit.ts letterboxes).
     await expect(page.locator(".atlas--bleed")).toHaveCount(1);
+    // At this window size the free room is near that ratio by itself, so the rule is asked for, not the shape.
+    await expect(canvas).toHaveCSS("aspect-ratio", "auto");
     const box = (await canvas.boundingBox())!;
-    expect(box.height / box.width).not.toBeCloseTo(360 / 600, 1);
+    const place = (await page.locator(".map-shell__map").boundingBox())!;
+    expect(Math.abs(box.width - place.width)).toBeLessThanOrEqual(2);
     // The projection panel is present, ~340px, and honest about the empty
     // selection rather than showing a fake list.
     const panel = page.getByTestId("map-shell-panel");
@@ -229,8 +231,6 @@ test.describe("map-home shell (W3.M-d)", () => {
     expect(pbox.width).toBeLessThan(400);
     await expect(shell).toHaveAttribute("data-map-shell-selected", "0");
     await expect(panel.locator(".map-shell__rows")).toHaveCount(0);
-    // The filter rail steps aside for the shell (it owns the body width).
-    await expect(page.locator(".body--with-rail")).toHaveCount(0);
   });
 
   test("invariant #31: the shell does NOT become the reader's back-to-recent target", async ({
@@ -248,7 +248,7 @@ test.describe("map-home shell (W3.M-d)", () => {
         window.dispatchEvent(new PopStateEvent("popstate"));
       }, url);
     };
-    // A real LIST url first — this is what "back to recent" must return to.
+    // A real LIST url first — this is what the back arrow must return to.
     await page.goto(`http://127.0.0.1:${PORT}/?kb=canon&view=list&sort=title`);
     await expect(page.locator(".list-row").first()).toBeVisible();
     // …then the map shell, which must NOT overwrite that memory…

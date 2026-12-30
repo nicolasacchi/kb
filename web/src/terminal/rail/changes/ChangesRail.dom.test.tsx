@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import { ChecksSection } from "../../../routes/sessions";
+import { ChecksSection } from "../../../components/sessions/ChecksSection";
 import { ChangesRail } from "./ChangesRail";
 import { TermRailContext } from "../context";
 import { fileDiffOptions } from "./useFileDiff";

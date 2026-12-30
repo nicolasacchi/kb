@@ -2,7 +2,7 @@
 //! `GET /api/terms/{id}/agents/{agent}/tail` (AGENTS): who works for this
 //! terminal's session, and the turns of one of them.
 //!
-//! **The gate** is `gate::gate_read`, the FIRST statement of both handlers, as
+//! **The gate** is `gate::gate_read`, the FIRST statement of each handler, as
 //! for the live tail (`conv_tail`): the tier enabled, the intent header, no
 //! token callers, no loopback bypass. A refused or malformed request never
 //! dials the runner. There is no CLI verb, and neither the reader nor the guest
@@ -11,19 +11,22 @@
 //! **Binding.** The session is the live registry's VERIFIED one for this
 //! terminal, never the cwd hint and never a client value.
 //!
-//! **What a client may name.** The turns of an agent are the one read near the
-//! tail that takes a name from the client. A pair of run and agent is accepted
-//! only when the runner's listing for this terminal's verified session, made for
-//! this request or at most 2 s before, holds exactly that pair
-//! ([`Held::side_of`]). Anything else is 404 and no file is read for it. This is
+//! **What a client may name.** The turns of an agent and what `agents_about`
+//! says of one are the reads near the tail that take a name from the client. All
+//! of them go through [`named_agent`]: a pair of run and agent is accepted only
+//! when the runner's listing for this terminal's verified session, made for this
+//! request or at most 2 s before, holds exactly that pair ([`Held::side_of`]).
+//! Anything else is 404 and no file is read for it. This is
 //! kept out of `conv_tail::bound_tail`, which the guest tier calls: a guest gets
 //! the session's own turns and has no way to name an agent.
 //!
 //! **What leaves.** The runner answers file names and raw bytes; it interprets
 //! nothing. Transcripts and journals go through the secrets scrub before they are
-//! parsed. `agents_facts` keeps facts and short names only, and scrubs each text
-//! it keeps, whatever file it is from. Prompts, results and error
-//! texts are never on the list. The turns of one agent go through the live
+//! parsed. `agents_facts` keeps facts, short names and one sentence of an
+//! agent's answer or error, and scrubs each text it keeps, whatever file it is
+//! from. No request, no whole answer and no whole error is on the list: those
+//! are for one agent at a time (`agents_about`), behind the same gate and the
+//! same check of the name. The turns of one agent go through the live
 //! tail's own [`Entry`], with the same scrub and the same interpreter. Nothing
 //! is stored, no event is sent, and the log line has ids and counts.
 //!
@@ -49,7 +52,10 @@ use serde::Deserialize;
 use crate::middleware::Identity;
 use crate::routes::terms::{bad_request, no_store, not_found, runner_for};
 use crate::state::KbHandles;
-use crate::terminal::agents::{TermAgentTailAnswer, TermAgentsAnswer, TermAgentsReason};
+use crate::terminal::agents::{
+    TermAgentRef, TermAgentTailAnswer, TermAgentsAnswer, TermAgentsReason,
+};
+use crate::terminal::agents_about::About;
 use crate::terminal::agents_facts::{is_token, AgentFacts, Held, JournalFacts, RunFacts, Wanted};
 use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::conv_tail::{refresh, Source};
@@ -69,16 +75,18 @@ const UNKNOWN_OP_MARKER: &str = "unknown variant `fs_agents`";
 /// The files are listed at most this often per terminal.
 const MIN_LIST_INTERVAL: Duration = Duration::from_secs(2);
 /// Most bytes read after one listing.
-const READ_BUDGET: u64 = 8 * 1024 * 1024;
+pub(crate) const READ_BUDGET: u64 = 8 * 1024 * 1024;
 /// What one read costs at least, so that many small files are bounded too.
-const READ_COST_MIN: u64 = 64 * 1024;
+pub(crate) const READ_COST_MIN: u64 = 64 * 1024;
 /// How much is asked for when a file turns out to be another than the listed
 /// one: that answer is not used.
-const WINDOW_UNUSED: u64 = 1;
+pub(crate) const WINDOW_UNUSED: u64 = 1;
 /// How many terminals' facts are kept.
 const BOOK_CAPACITY: usize = 8;
 /// How many agents' turns are kept.
 const TAIL_CAPACITY: usize = 4;
+/// How many agents are kept as `agents_about` tells them.
+const ABOUT_CAPACITY: usize = 4;
 
 /// One terminal: its session, the last listing and what was read.
 #[derive(Default)]
@@ -92,49 +100,76 @@ struct Slot {
     failure: Option<TermAgentsReason>,
 }
 
-type SharedSlot = Arc<tokio::sync::Mutex<Slot>>;
+type Shared<T> = Arc<tokio::sync::Mutex<T>>;
+
+/// The values used last, by key. The lock of each makes the polls of one key
+/// wait for each other.
+struct Recent<T> {
+    /// Least recently used first.
+    slots: Mutex<VecDeque<(String, Shared<T>)>>,
+    capacity: usize,
+}
+
+impl<T: Default> Recent<T> {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            slots: Mutex::new(VecDeque::new()),
+            capacity,
+        }
+    }
+
+    /// The slot of `key`, marked as used last.
+    fn slot(&self, key: &str) -> Shared<T> {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let at = slots.iter().position(|(k, _)| k == key);
+        let slot = at
+            .and_then(|i| slots.remove(i))
+            .map(|(_, slot)| slot)
+            .unwrap_or_default();
+        slots.push_back((key.to_string(), slot.clone()));
+        while slots.len() > self.capacity {
+            slots.pop_front();
+        }
+        slot
+    }
+
+    fn len(&self) -> usize {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
 
 /// What is known of the agents of the terminals somebody looks at. In memory
 /// only.
 pub struct AgentsBook {
-    /// Least recently used first.
-    slots: Mutex<VecDeque<(String, SharedSlot)>>,
+    terms: Recent<Slot>,
     tails: ConvTailCache,
+    abouts: Recent<About>,
 }
 
 impl Default for AgentsBook {
     fn default() -> Self {
         Self {
-            slots: Mutex::new(VecDeque::new()),
+            terms: Recent::with_capacity(BOOK_CAPACITY),
             tails: ConvTailCache::with_capacity(TAIL_CAPACITY),
+            abouts: Recent::with_capacity(ABOUT_CAPACITY),
         }
     }
 }
 
 impl std::fmt::Debug for AgentsBook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner()).len();
         f.debug_struct("AgentsBook")
-            .field("slots", &slots)
+            .field("terms", &self.terms.len())
             .field("tails", &self.tails)
+            .field("abouts", &self.abouts.len())
             .finish()
     }
 }
 
 impl AgentsBook {
-    /// The slot of `term`, marked as used last. Its lock makes the polls of one
-    /// terminal wait for each other.
-    fn slot(&self, term: &str) -> SharedSlot {
-        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        let at = slots.iter().position(|(t, _)| t == term);
-        let slot = at
-            .and_then(|i| slots.remove(i))
-            .map_or_else(SharedSlot::default, |(_, slot)| slot);
-        slots.push_back((term.to_string(), slot.clone()));
-        while slots.len() > BOOK_CAPACITY {
-            slots.pop_front();
-        }
-        slot
+    /// What is known about one agent.
+    pub(crate) fn about(&self, key: &str) -> Shared<About> {
+        self.abouts.slot(key)
     }
 }
 
@@ -157,10 +192,10 @@ pub struct AgentTailQuery {
 }
 
 /// The session a terminal is bound to, as the live row names it.
-struct Bound {
-    harness: Harness,
-    sid: String,
-    cwd: String,
+pub(crate) struct Bound {
+    pub harness: Harness,
+    pub sid: String,
+    pub cwd: String,
 }
 
 /// The VERIFIED binding of `term`, or why it has no agents to show.
@@ -224,7 +259,7 @@ async fn agents_of(state: &Arc<KbHandles>, term: &str, asked: Option<&str>) -> T
         Ok(session) => session,
         Err((reason, sid)) => return TermAgentsAnswer::unavailable(reason, sid, now_unix),
     };
-    let slot = state.terminals.agents.slot(term);
+    let slot = state.terminals.agents.terms.slot(term);
     let mut slot = slot.lock().await;
     let runner = runner_for(state).await;
     list(&runner, &mut slot, &session).await;
@@ -473,37 +508,23 @@ pub async fn agent_tail(
     if let Err(e) = gate_read(&state, &headers, &identity).await {
         return e;
     }
-    if !is_valid_term_id(&id) {
-        return bad_request("invalid terminal id");
-    }
-    let Ok(Query(AgentTailQuery { run, cursor })) = query else {
-        return bad_request("invalid query");
-    };
-    if !is_agent_name(&agent) || !run.as_deref().is_none_or(is_token) {
-        return bad_request("invalid agent or run id");
-    }
-
-    let now_unix = chrono::Utc::now().timestamp();
-    let session = match bound(&state, &id, now_unix) {
-        Ok(session) => session,
-        Err((reason, sid)) => {
+    let query = query.ok().map(|Query(q)| (q.run, q.cursor));
+    let (named, cursor) = match named_agent(&state, id, agent, query).await {
+        Ok(named) => named,
+        Err(NoAgent::Refused(response)) => return *response,
+        Err(NoAgent::Unavailable { reason, sid, as_of }) => {
             let answer = TailAnswer::unavailable(tail_reason(reason), sid);
-            return respond_tail(&answer, now_unix);
-        }
-    };
-    let runner = runner_for(&state).await;
-    let side = match listed_agent(&state, &runner, &id, &session, run.as_deref(), &agent).await {
-        Ok(Some(side)) => side,
-        Ok(None) => return not_found("no such agent of this session"),
-        Err((reason, as_of)) => {
-            let answer = TailAnswer::unavailable(tail_reason(reason), Some(session.sid));
             return respond_tail(&answer, as_of);
         }
     };
-
-    // Neither a terminal id nor a run id has a slash in it.
-    let key = format!("{id}/{}/{agent}", run.as_deref().unwrap_or_default());
-    let slot = state.terminals.agents.tails.slot(&key);
+    let slot = state.terminals.agents.tails.slot(&named.key());
+    let Named {
+        term: id,
+        session,
+        runner,
+        side,
+        ..
+    } = named;
     let mut entry = slot.lock().await;
     let now = Instant::now();
     let omp = session.harness == Harness::Omp;
@@ -540,9 +561,154 @@ pub async fn agent_tail(
     respond_tail(&answer, entry.read_unix())
 }
 
+/// The agent that a client named, after every check that stands before a read.
+pub(crate) struct Named {
+    pub term: String,
+    pub run: Option<String>,
+    pub agent: String,
+    pub session: Bound,
+    pub runner: UnixRunner,
+    pub side: FsSide,
+    /// The file as it was listed.
+    pub inode: u64,
+    pub size: u64,
+}
+
+impl Named {
+    /// The key of what is kept of it. Neither a terminal id nor a run id has a
+    /// slash in it.
+    pub(crate) fn key(&self) -> String {
+        let run = self.run.as_deref().unwrap_or_default();
+        format!("{}/{run}/{}", self.term, self.agent)
+    }
+}
+
+/// Why a request that names an agent has no agent.
+pub(crate) enum NoAgent {
+    /// Malformed, or not in the listing.
+    Refused(Box<Response<Body>>),
+    /// An expected state, which is an answer.
+    Unavailable {
+        reason: TermAgentsReason,
+        sid: Option<String>,
+        as_of: i64,
+    },
+}
+
+/// The one way from a name in a request to an agent, for every route that takes
+/// one: the ids, the VERIFIED binding, the listing. The caller has gone through
+/// `gate_read` before. `query`: the run and what else the route takes, `None`
+/// when it is malformed.
+pub(crate) async fn named_agent<Q>(
+    state: &Arc<KbHandles>,
+    term: String,
+    agent: String,
+    query: Option<(Option<String>, Q)>,
+) -> Result<(Named, Q), NoAgent> {
+    let refused = |response: Response<Body>| Err(NoAgent::Refused(Box::new(response)));
+    if !is_valid_term_id(&term) {
+        return refused(bad_request("invalid terminal id"));
+    }
+    let Some((run, rest)) = query else {
+        return refused(bad_request("invalid query"));
+    };
+    if !is_agent_name(&agent) || !run.as_deref().is_none_or(is_token) {
+        return refused(bad_request("invalid agent or run id"));
+    }
+    let now_unix = chrono::Utc::now().timestamp();
+    let session = match bound(state, &term, now_unix) {
+        Ok(session) => session,
+        Err((reason, sid)) => {
+            return Err(NoAgent::Unavailable {
+                reason,
+                sid,
+                as_of: now_unix,
+            });
+        }
+    };
+    let runner = runner_for(state).await;
+    let listed = listed_agent(state, &runner, &term, &session, run.as_deref(), &agent).await;
+    let (side, inode, size) = match listed {
+        Ok(Some(found)) => found,
+        Ok(None) => return refused(not_found("no such agent of this session")),
+        Err((reason, as_of)) => {
+            return Err(NoAgent::Unavailable {
+                reason,
+                sid: Some(session.sid),
+                as_of,
+            });
+        }
+    };
+    let named = Named {
+        term,
+        run,
+        agent,
+        session,
+        runner,
+        side,
+        inode,
+        size,
+    };
+    Ok((named, rest))
+}
+
+/// What the journal of the agent's run says about whose results it works on.
+pub(crate) enum Quoted {
+    /// This, and it stays so.
+    Known(Vec<TermAgentRef>),
+    /// Nothing to say, at least until the journal grows.
+    Nothing,
+    /// More of the journal is still to be read.
+    Unread,
+}
+
+/// Read what is new in the journal of the agent's run, while `more` allows it,
+/// and look for the results in it that `request` quotes. Answers how far the
+/// journal is read, too.
+pub(crate) async fn quoted_results(
+    state: &KbHandles,
+    named: &Named,
+    request: &str,
+    operator: Option<&str>,
+    mut more: impl FnMut(u64) -> bool,
+) -> (Quoted, u64) {
+    let Some(run) = named.run.as_deref() else {
+        return (Quoted::Nothing, 0);
+    };
+    let slot = state.terminals.agents.terms.slot(&named.term);
+    let mut slot = slot.lock().await;
+    if slot.sid != named.session.sid {
+        // Another session took the terminal: the next poll sees it.
+        return (Quoted::Nothing, 0);
+    }
+    let held = &mut slot.held;
+    let wanted = Wanted::Journal(run.to_string());
+    let place = |held: &Held| held.journals.get(run).map(|r| (r.inode, r.offset));
+    let mut stuck = false;
+    while !stuck && held.journal_due(run) {
+        let before = place(held);
+        // Used up after one read, so that `more` is asked between two of them.
+        let mut one_read = 1;
+        let read = read_file(&named.runner, held, &named.session, &wanted, &mut one_read).await;
+        let got = place(held).map_or(0, |(_, to)| to);
+        let from = before.map_or(0, |(_, at)| at);
+        stuck = read.is_err() || place(held) == before;
+        if !more(got.saturating_sub(from)) {
+            break;
+        }
+    }
+    let offset = place(held).map_or(0, |(_, at)| at);
+    match held.quoted_in(run, &named.agent, request, operator) {
+        Some(refs) => (Quoted::Known(refs), offset),
+        None if held.journal_due(run) && !stuck => (Quoted::Unread, offset),
+        None => (Quoted::Nothing, offset),
+    }
+}
+
 /// The file of the agent a client named, when the current listing of this
-/// terminal's session holds exactly that pair of run and agent; `None` when it
-/// does not. The one check between a client's name and a read.
+/// terminal's session holds exactly that pair of run and agent, with its inode
+/// and size there; `None` when it does not. The one check between a client's
+/// name and a read.
 async fn listed_agent(
     state: &KbHandles,
     runner: &UnixRunner,
@@ -550,14 +716,16 @@ async fn listed_agent(
     session: &Bound,
     run: Option<&str>,
     agent: &str,
-) -> Result<Option<FsSide>, (TermAgentsReason, i64)> {
-    let slot = state.terminals.agents.slot(term);
+) -> Result<Option<(FsSide, u64, u64)>, (TermAgentsReason, i64)> {
+    let slot = state.terminals.agents.terms.slot(term);
     let mut slot = slot.lock().await;
     list(runner, &mut slot, session).await;
     if let Some(reason) = slot.failure {
         return Err((reason, slot.listed_unix));
     }
-    let Some(side) = slot.held.side_of(run, agent) else {
+    let held = &slot.held;
+    let listed = held.side_of(run, agent).zip(held.place_of(run, agent));
+    let Some((side, (inode, size))) = listed else {
         return Ok(None);
     };
     let key = (run.map(str::to_string), agent.to_string());
@@ -573,5 +741,5 @@ async fn listed_agent(
             return Err((TermAgentsReason::Unavailable, slot.listed_unix));
         }
     }
-    Ok((slot.held.is_agent(&key) == Some(true)).then_some(side))
+    Ok((slot.held.is_agent(&key) == Some(true)).then_some((side, inode, size)))
 }

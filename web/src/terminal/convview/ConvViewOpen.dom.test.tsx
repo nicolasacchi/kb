@@ -87,13 +87,13 @@ function mount(qc: QueryClient) {
 }
 
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
-// SUBAG: the subagent strip's own `/view?fields=subagents` read carries no turns; it is pinned apart below.
+// SUBAG: the read of the captured agents (`/view?fields=subagents`) carries no turns; it is pinned apart below.
 const views = (rig: Rig): URLSearchParams[] =>
   rig.log
     .filter((c) => c.includes("/view"))
     .map((c) => new URL(c, "http://x").searchParams)
     .filter((q) => q.get("fields") !== "subagents");
-/** SUBAG: the strip's two reads (the sidecar rows and the session card). */
+/** SUBAG: the two reads for the captured agents (the sidecar rows and the session card). */
 const stripReads = (rig: Rig): string[] =>
   rig.log.filter((c) => c.includes("fields=subagents") || c.split("?")[0].endsWith("/card"));
 const refsCalls = (rig: Rig): string[] => rig.log.filter((c) => /\/(files|commits)$/.test(c.split("?")[0]));
@@ -124,11 +124,11 @@ describe("opening the view", () => {
 
     await act(async () => rig.releaseView());
     await waitFor(() => expect(turnNodes(r.container)).toHaveLength(OPEN_TURNS));
-    // SUBAG: the strip's reads start once the first window is in hand, one each.
-    await waitFor(() => expect(stripReads(rig)).toHaveLength(2));
+    // AGENTVIEW: the agents of the last save are in the Agents tab. The view reads nothing for them, and has no list.
     expect(r.container.querySelector('[data-testid="convview-subagents"]')).toBeNull();
     // Still one /view request: no older window, no turns=all, no range.
     expect(views(rig)).toHaveLength(1);
+    expect(stripReads(rig)).toEqual([]);
     expect(r.container.querySelector('[data-testid="convview-caption"]')?.textContent).toContain(`last ${OPEN_TURNS} of 400`);
     expect(r.container.querySelector('[data-testid="convview-load-earlier"]')).not.toBeNull();
   });

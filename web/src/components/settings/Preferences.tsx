@@ -22,7 +22,7 @@ const THEMES: Theme[] = ["light", "dark", "system"];
 // evidence-gated promotion (see `Home` in api/prefs.ts for the flip
 // criterion), so this control is the deliberate opt-in, not a suggestion.
 const HOMES: { value: Home; label: string; hint: string }[] = [
-  { value: "grid", label: "grid", hint: "the artifact grid (default)" },
+  { value: "grid", label: "list", hint: "the documents, Continue reading first (default)" },
   {
     value: "map",
     label: "map",
@@ -140,21 +140,6 @@ export default function Preferences() {
           is also reachable any time as <code>/?shell=map</code>, and the
           local-only feature census (the <code>census</code> tab) is what
           decides whether it is ever promoted to the default.
-        </p>
-        <div className="settings__field">
-          <label className="settings__label" htmlFor="pinch-zoom">
-            Pinch to change Library view
-          </label>
-          <input
-            id="pinch-zoom"
-            type="checkbox"
-            checked={prefs.pinchZoom !== false}
-            onChange={(e) => setPrefs({ ...prefs, pinchZoom: e.target.checked })}
-          />
-        </div>
-        <p className="settings__hint">
-          Ctrl-wheel or a trackpad pinch over the Library steps Atlas, Index and
-          Shelf. Off leaves pinch to the browser; <code>-</code> and <code>=</code> still work.
         </p>
         {kbs.length > 0 && (
           <>

@@ -78,6 +78,7 @@ use serde_json::Value;
 
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
 use crate::dispatch_rules as drules;
+use crate::live_asks::{AskKey, AskWhich, OpenAsk};
 use crate::middleware::Identity;
 use crate::routes::dispatch_claim::{
     agent, open_ledger, preflight, rate_check, rate_check_where, ADMIT_SEAM,
@@ -372,6 +373,15 @@ pub(crate) fn rule_tool(tool: &str) -> &str {
 // The store (memory only)
 // ---------------------------------------------------------------------------
 
+/// The hook asks again at most every five seconds: a decision older than this
+/// has nobody that waits for it.
+const HANDS_OVER_SECS: i64 = 10;
+/// The hook that reports a question and the one that holds it start together.
+const REPORT_SECS: i64 = 10;
+/// The hook asks again at most every five seconds, and one request may take
+/// three: one that was silent for longer waits no more.
+const HOOK_SILENT_SECS: i64 = 10;
+
 #[derive(Clone, PartialEq, Eq)]
 enum Decision {
     Allow,
@@ -385,6 +395,9 @@ struct PermEntry {
     /// only then does "no longer blocked" mean the human answered.
     seen_blocked: bool,
     decision: Option<Decision>,
+    /// When the operator decided. `None` for a standing rule: the hook has that
+    /// answer already.
+    decided_at: Option<i64>,
     /// The decision has been handed to the hook (the `delivered` row).
     delivered: bool,
     args_len: usize,
@@ -396,6 +409,10 @@ struct PermEntry {
     /// ASKTODO: the subagent that asked, for the card. Memory only: never a
     /// ledger field, never part of what a rule or a decision matches.
     asked_by: Option<String>,
+    /// Finds the question of this request among the ones its session asks.
+    ask: AskKey,
+    /// When its hook last asked.
+    polled: i64,
 }
 
 impl std::fmt::Debug for PermEntry {
@@ -457,10 +474,66 @@ impl PermStore {
         self.lock().get(id).is_some_and(|e| e.seen_blocked)
     }
 
-    fn set_decision(&self, id: &str, d: Decision) {
+    fn set_decision(&self, id: &str, d: Decision, now: i64) {
         if let Some(e) = self.lock().get_mut(id) {
             e.decision = Some(d);
+            e.decided_at = Some(now);
         }
+    }
+
+    /// Whether the operator's decision on a request of `sid` is on its way to
+    /// the hook that asked. A hook that never comes for it is not waited for.
+    pub(crate) fn hands_over(&self, sid: &str, now: i64) -> bool {
+        self.lock().values().any(|e| {
+            e.session_id == sid
+                && !e.delivered
+                && e.decided_at.is_some_and(|at| now - at < HANDS_OVER_SECS)
+        })
+    }
+
+    fn mark_polled(&self, id: &str, now: i64) {
+        if let Some(e) = self.lock().get_mut(id) {
+            e.polled = now;
+        }
+    }
+
+    /// Whether a hook still waits for the answer to the question `q` of `sid`.
+    /// That of a background agent runs before its dialog is drawn.
+    pub(crate) fn waits_for(&self, sid: &str, q: &OpenAsk, now: i64) -> bool {
+        self.lock().values().any(|e| {
+            e.session_id == sid
+                && !e.delivered
+                && now - e.polled < HOOK_SILENT_SECS
+                && e.ask.is_of(q)
+        })
+    }
+
+    /// A request of `sid` for the Bash command `cmd` whose hook asked at `now`.
+    #[cfg(test)]
+    pub(crate) fn put_waiting(&self, id: &str, sid: &str, cmd: &str, now: i64) {
+        let entry = PermEntry {
+            session_id: sid.to_string(),
+            created: now,
+            seen_blocked: true,
+            decision: None,
+            decided_at: None,
+            delivered: false,
+            args_len: cmd.len(),
+            args: cmd.to_string(),
+            marks: Marks::default(),
+            asked_by: None,
+            ask: AskKey {
+                call: None,
+                tool: "Bash".to_string(),
+                args: Some(cmd.to_string()),
+            },
+            polled: now,
+        };
+        self.put(id, entry);
+    }
+
+    fn ask_of(&self, id: &str) -> Option<AskKey> {
+        self.lock().get(id).map(|e| e.ask.clone())
     }
 
     fn decision(&self, id: &str) -> Option<Decision> {
@@ -475,6 +548,12 @@ impl PermStore {
 
     fn delivered(&self, id: &str) -> bool {
         self.lock().get(id).is_some_and(|e| e.delivered)
+    }
+
+    /// Whether the beat that reports the question of `id` may still come.
+    fn is_young(&self, id: &str, now: i64) -> bool {
+        let g = self.lock();
+        g.get(id).is_some_and(|e| now - e.created < REPORT_SECS)
     }
 
     fn args_of(&self, id: &str) -> Option<String> {
@@ -691,14 +770,26 @@ fn is_pending(rows: &[Row], r: &Row) -> bool {
     state_of(rows, r) == Some(DerivedState::PendingOperator)
 }
 
-/// The registry's view of `sid`: `(blocked, harness, cwd)`.
-fn registry_view(state: &KbHandles, sid: &str, now: i64) -> Option<(bool, String, Option<String>)> {
-    state
+/// The registry's view of `sid`: `(harness, cwd)`.
+fn registry_view(state: &KbHandles, sid: &str) -> Option<(String, Option<String>)> {
+    let row = state.live_registry.row_of(sid)?;
+    Some((row.harness, row.cwd))
+}
+
+/// Whether the question that `ask` is about is open now; `None` when nothing is
+/// known of the session.
+fn is_asked(state: &KbHandles, sid: &str, ask: &AskKey) -> Option<bool> {
+    let row = state.live_registry.row_of(sid)?;
+    Some(row.asks.open().iter().any(|q| ask.is_of(q)))
+}
+
+/// The daemon knows the answer of that question before any beat does.
+fn close_question_of(state: &KbHandles, sid: &str, ask: AskKey) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let closed = state
         .live_registry
-        .snapshot(now)
-        .into_iter()
-        .find(|(row, _, _)| row.session_id == sid)
-        .map(|(row, _, _)| (row.blocked, row.harness, row.cwd))
+        .close_questions(sid, &AskWhich::Of(ask), i64::MAX, now_ms);
+    crate::routes::sessions::emit_asks(state, closed.as_ref());
 }
 
 fn cwd_base(cwd: Option<&str>) -> String {
@@ -754,6 +845,10 @@ struct PermBody {
     /// newer hook still gets its card there.
     #[serde(skip)]
     asked_by: Option<String>,
+    /// From the `call` query parameter, for the same reason: the name of the
+    /// call that asks, as the `blocked` beat of the same question gives it.
+    #[serde(skip)]
+    call: Option<String>,
 }
 
 /// `202` body of a request.
@@ -898,6 +993,7 @@ async fn close_hook_left(
         svc.drop_pending(perm.seq);
     }
     state.dispatch_start.perms.forget(&perm.id);
+    state.terminals.asks.opens(&perm.from.id);
     close_proposals(state, ledger, rows, &perm.id, now).await;
 }
 
@@ -1007,6 +1103,7 @@ pub async fn post(
         Err(_) => return bad_request("malformed permission request body"),
     };
     parsed.asked_by = q.get("asked_by").and_then(|n| asker_name(n));
+    parsed.call = crate::routes::sessions::ask_call(q.get("call").map(String::as_str));
     post_core(&state, &NoRules, parsed, chrono::Utc::now().timestamp()).await
 }
 
@@ -1122,14 +1219,14 @@ async fn post_core(
     if let Err(e) = rate_check_where(&rows, &actor, before, now, |r| !is_perm(r)) {
         return e;
     }
-    let view = registry_view(state, &sid, now);
+    let view = registry_view(state, &sid);
     let harness = view
         .as_ref()
-        .map(|v| v.1.clone())
+        .map(|v| v.0.clone())
         .filter(|h| !h.is_empty())
         .or_else(|| req.harness.clone())
         .unwrap_or_else(|| "claude".to_string());
-    let project = cwd_base(view.as_ref().and_then(|v| v.2.as_deref()));
+    let project = cwd_base(view.as_ref().and_then(|v| v.1.as_deref()));
     // The seam: a standing rule is consulted BEFORE anything is queued, on
     // the RAW argument (never the scrubbed text).
     let hit = rules.verdict(
@@ -1188,21 +1285,32 @@ async fn post_core(
         Some(h) => decide_by_rule(state, &ledger, &perm, h, now).await,
         None => None,
     };
+    let ask = AskKey {
+        call: req.call,
+        tool: tool.clone(),
+        // A text the card changed cannot be compared with the reported one.
+        args: (!marks.redacted && !marks.invisible).then(|| args.clone()),
+    };
     state.dispatch_start.perms.put(
         &perm.id,
         PermEntry {
             session_id: sid.clone(),
             created: now,
-            seen_blocked: view.as_ref().is_some_and(|v| v.0),
+            seen_blocked: is_asked(state, &sid, &ask) == Some(true),
             decision: by_rule.clone(),
+            decided_at: None,
             delivered: false,
             args_len: args.len(),
             args: args.clone(),
             marks,
             asked_by: req.asked_by,
+            ask: ask.clone(),
+            polled: now,
         },
     );
-    if by_rule.is_none() {
+    if by_rule.is_some() {
+        close_question_of(state, &sid, ask);
+    } else {
         spawn_expiry(
             state,
             perm.id.clone(),
@@ -1210,8 +1318,16 @@ async fn post_core(
         );
         svc.track_pending(perm.seq, perm.at);
     }
-    // A newer request of the same session replaces every older one still
-    // waiting: the dialog for those is gone.
+    // A newer request of the same session replaces an older one still waiting,
+    // unless that question is open too: subagents ask side by side. The report
+    // of one that names its call may be on its way.
+    let perms = &state.dispatch_start.perms;
+    let still_asked = |id: &str| {
+        perms.ask_of(id).is_some_and(|ask| {
+            is_asked(state, &sid, &ask) == Some(true)
+                || (ask.call.is_some() && !perms.seen_blocked(id) && perms.is_young(id, now))
+        })
+    };
     for old in rows.iter().filter(|r| {
         is_perm(r)
             && r.from.id == sid
@@ -1219,6 +1335,7 @@ async fn post_core(
                 state_of(&rows, r),
                 Some(DerivedState::PendingOperator | DerivedState::Queued)
             )
+            && !still_asked(&r.id)
     }) {
         close_natively(state, &ledger, &rows, old, now).await;
     }
@@ -1337,9 +1454,11 @@ async fn settle(state: &Arc<KbHandles>, id: &str, sid: &str, final_poll: bool) -
                 close_proposals(state, &ledger, &rows, &id, now).await;
                 return poll("gone", None);
             }
-            match registry_view(state, &sid, now) {
-                Some((true, _, _)) => perms.mark_blocked(&id),
-                Some((false, _, _)) if perms.seen_blocked(&id) => {
+            // This question, not the session: another one may be open.
+            let ask = perms.ask_of(&id);
+            match ask.and_then(|ask| is_asked(state, &sid, &ask)) {
+                Some(true) => perms.mark_blocked(&id),
+                Some(false) if perms.seen_blocked(&id) => {
                     close_natively(state, &ledger, &rows, &perm, now).await;
                     return poll("gone", None);
                 }
@@ -1349,6 +1468,7 @@ async fn settle(state: &Arc<KbHandles>, id: &str, sid: &str, final_poll: bool) -
                 close_hook_left(state, &ledger, &rows, &perm, "hook-timeout", now).await;
                 return poll("gone", None);
             }
+            perms.mark_polled(&id, now);
             poll("pending", None)
         }
         Some(DerivedState::Queued | DerivedState::Delivered | DerivedState::Seen) => {
@@ -1371,6 +1491,9 @@ async fn settle(state: &Arc<KbHandles>, id: &str, sid: &str, final_poll: bool) -
                 .await
             {
                 perms.mark_delivered(&id);
+                if let Some(ask) = perms.ask_of(&id) {
+                    close_question_of(state, &sid, ask);
+                }
                 AuditCtx::from_row(&perm).emit("perm-allow-delivered");
             }
             poll("allow", None)
@@ -1380,7 +1503,12 @@ async fn settle(state: &Arc<KbHandles>, id: &str, sid: &str, final_poll: bool) -
                 Some(Decision::Deny(m)) if !m.is_empty() => Some(m),
                 _ => None,
             };
-            perms.mark_delivered(&id);
+            if !perms.delivered(&id) {
+                perms.mark_delivered(&id);
+                if let Some(ask) = perms.ask_of(&id) {
+                    close_question_of(state, &sid, ask);
+                }
+            }
             poll("deny", message)
         }
         _ => poll("gone", None),
@@ -1544,6 +1672,7 @@ pub async fn decision(
         } else {
             Decision::Deny(message.unwrap_or_default())
         },
+        now,
     );
     if let Some(svc) = state.dispatch_start.current() {
         svc.drop_pending(perm.seq);
@@ -2051,11 +2180,14 @@ mod tests {
                 created: 1,
                 seen_blocked: false,
                 decision: Some(Decision::Deny("SECRET-MESSAGE".into())),
+                decided_at: None,
                 delivered: false,
                 args_len: 4,
                 args: String::new(),
                 marks: Marks::default(),
                 asked_by: None,
+                ask: AskKey::default(),
+                polled: 0,
             },
         );
         let entry = format!("{:?}", st.lock().get("d-1").unwrap());
@@ -2077,16 +2209,49 @@ mod tests {
                     created: 100,
                     seen_blocked: false,
                     decision: None,
+                    decided_at: None,
                     delivered: false,
                     args_len: 0,
                     args: String::new(),
                     marks: Marks::default(),
                     asked_by: None,
+                    ask: AskKey::default(),
+                    polled: 0,
                 },
             );
         }
         assert!(!st.room(100));
         assert!(st.room(100 + ENTRY_TTL_SECS), "old entries leave");
+    }
+
+    /// Between his tap and the next poll of the hook the card is his answer, not
+    /// a dialog a key may go to.
+    #[test]
+    fn a_decision_is_on_its_way_until_the_hook_took_it() {
+        let st = PermStore::default();
+        let entry = |by_rule: bool| PermEntry {
+            session_id: "s".into(),
+            created: 100,
+            seen_blocked: true,
+            decision: by_rule.then_some(Decision::Allow),
+            decided_at: None,
+            delivered: false,
+            args_len: 0,
+            args: String::new(),
+            marks: Marks::default(),
+            asked_by: None,
+            ask: AskKey::default(),
+            polled: 0,
+        };
+        st.put("d-1", entry(false));
+        st.put("d-2", entry(true));
+        assert!(!st.hands_over("s", 100), "nobody tapped");
+        st.set_decision("d-1", Decision::Allow, 100);
+        assert!(st.hands_over("s", 100 + HANDS_OVER_SECS - 1));
+        assert!(!st.hands_over("other", 100));
+        assert!(!st.hands_over("s", 100 + HANDS_OVER_SECS), "no hook came");
+        st.mark_delivered("d-1");
+        assert!(!st.hands_over("s", 101));
     }
 
     // ---- the seam, before the append -----------------------------------
@@ -2150,6 +2315,7 @@ mod tests {
             harness: None,
             truncated: false,
             asked_by: None,
+            call: None,
         }
     }
 

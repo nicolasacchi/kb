@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// TOUCHUP1: the rail tab strip's accessible names carry the pending count on every
-// tab that has one, and the selected tab's badge sits in flow after its label.
+// TOUCHUP1: the rail tab strip's accessible names carry the count on every
+// tab that has one, and the count sits on the tab itself, selected or not.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TermShell } from "./TermShell";
@@ -52,18 +52,31 @@ describe("rail tab names and badges", () => {
     expect(screen.getByTestId("term-tab-changes").getAttribute("aria-label")).toBeNull();
   });
 
-  it("the selected tab's badge follows its label in flow; an unselected tab's badge stays on the icon", () => {
+  it("the count is the tab's own, outside the glyph and the name, selected or not", () => {
     registerRailTab({ id: "board", label: "Board", useBadge: () => 1, node: <div /> });
     render(shell());
     const board = screen.getByTestId("term-tab-board");
-    expect(board.querySelector(".kb-termshell__tab-icon .kb-termshell__badge")).not.toBeNull();
+    expect(board.querySelector(".kb-panel__tab-icon .kb-panel__badge")).not.toBeNull();
     fireEvent.click(board);
-    const label = board.querySelector(".kb-termshell__tab-label") as HTMLElement;
-    const badge = board.querySelector(".kb-termshell__badge") as HTMLElement;
-    expect(badge.closest(".kb-termshell__tab-icon")).toBeNull();
-    expect(badge.classList.contains("kb-termshell__badge--inline")).toBe(true);
+    const label = board.querySelector(".kb-panel__tab-label") as HTMLElement;
+    const badge = board.querySelector(".kb-panel__badge") as HTMLElement;
+    expect(badge.closest(".kb-panel__tab-icon")).toBeNull();
+    expect(badge.classList.contains("kb-panel__badge--inline")).toBe(true);
     expect(label.nextElementSibling).toBe(badge);
     expect(badge.getAttribute("aria-label")).toBe("1 pending");
+    expect(badge.getAttribute("data-tone")).toBe("warn");
+  });
+
+  it("a count of what runs is named 'N running' and takes the working tone, on the strip and on the mini strip", () => {
+    registerRailTab({ id: "agents", label: "Agents", useBadge: () => 3, badgeKind: "running", node: <div /> });
+    render(shell());
+    const agents = screen.getByRole("tab", { name: "Agents, 3 running" });
+    const badge = agents.querySelector(".kb-panel__badge") as HTMLElement;
+    expect(badge.getAttribute("data-tone")).toBe("ok");
+    expect(badge.getAttribute("aria-label")).toBe("3 running");
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    expect(screen.getByRole("button", { name: "Open Agents, 3 running" })).toBe(screen.getByTestId("mini-tab-agents"));
+    expect(screen.getByTestId("mini-badge-agents").getAttribute("data-tone")).toBe("ok");
   });
 
   it("the mini strip names each tab 'Open Label' with the same count, and the tab it opens carries that count", () => {
@@ -71,7 +84,7 @@ describe("rail tab names and badges", () => {
     registerRailTab({ id: "files", label: "Files", badge: 2, node: <div /> });
     render(shell());
     // The shrink control is never one of the tabs: the strip's names are unchanged with it present.
-    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    expect(screen.getAllByRole("tab")).toHaveLength(8);
     fireEvent.click(screen.getByTestId("term-rail-shrink"));
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.getByRole("button", { name: "Open Board, 1 pending" })).toBe(screen.getByTestId("mini-tab-board"));
@@ -81,6 +94,6 @@ describe("rail tab names and badges", () => {
     const files = screen.getByTestId("term-tab-files");
     expect(files.getAttribute("aria-selected")).toBe("true");
     expect(files.getAttribute("aria-label")).toBe("Files, 2 pending");
-    expect(files.querySelector(".kb-termshell__badge--inline")?.textContent).toBe("2");
+    expect(files.querySelector(".kb-panel__badge--inline")?.textContent).toBe("2");
   });
 });

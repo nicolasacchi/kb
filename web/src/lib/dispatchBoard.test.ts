@@ -4,18 +4,21 @@ import {
   MAX_INDENT,
   bannerActs,
   boardHref,
+  boardAsk,
   boardHolds,
   buildBoardFilter,
   chainStoppable,
   chainSummaries,
   controlledSessions,
   filterActs,
+  handOverEnds,
   isExpiredLocally,
   isPending,
   leftText,
   pendingCount,
   secondsLeft,
   parseBoardFilter,
+  permHeld,
   resumeCostText,
   stopChainConfirmBody,
   mergeActs,
@@ -258,6 +261,48 @@ describe("DISP24 controlled sessions and banner acts", () => {
     // Answered, or an agent's proposal about somebody else's request: not its own wait.
     expect(boardHolds([{ ...request, state: "replied" }], "s-a")).toBe(false);
     expect(boardHolds([{ ...request, parent: "d-9" }], "s-a")).toBe(false);
+  });
+
+  it("a decided request that did not reach its session is held still; the act to open is one that can be answered now", () => {
+    const from = (id: string) => ({ label: "claimed" as const, kind: "session" as const, id, harness: "claude", strength: "claimed" });
+    const answers = { tool: "Bash", args_sha: "x", args_scrubbed: "cargo test" };
+    const request = act(2, { kind: "answer", state: "pending-operator", actor: from("s-a"), to: undefined, answers });
+    const decided = { ...request, state: "queued" };
+    expect(boardHolds([decided], "s-a")).toBe(true);
+    expect([...permHeld([decided])]).toEqual(["s-a"]);
+    expect([...permHeld([{ ...request, state: "delivered" }, act(1, { state: "queued" })])]).toEqual([]);
+    expect(boardAsk([request], "s-a")).toBe("d-2");
+    // Decided, or a message on its way: nothing to answer there.
+    expect(boardAsk([decided], "s-a")).toBeNull();
+    expect(boardAsk([act(1, { state: "queued" })], "s-target")).toBeNull();
+    expect(boardAsk([{ ...request, parent: "d-9" }], "s-a")).toBeNull();
+    const question = { questions: [{ header: "", question: "Which?", options: ["a"] }] };
+    const asked = act(3, { kind: "ask", state: "queued", actor: from("s-a"), question });
+    expect(boardAsk([asked], "s-a")).toBe("d-3");
+    expect(boardAsk([asked], "s-b")).toBeNull();
+    expect(boardAsk([{ ...asked, state: "replied" }], "s-a")).toBeNull();
+    // A card that an earlier question left behind is not where this one is answered.
+    expect(boardAsk([asked], "s-a", "permission")).toBeNull();
+    expect(boardAsk([asked, request], "s-a", "permission")).toBe("d-2");
+    expect(boardAsk([request], "s-a", "question")).toBeNull();
+    expect(boardAsk([request], "s-a", "plan")).toBe("d-2");
+    expect(boardAsk([asked], "s-a", "question")).toBe("d-3");
+  });
+
+  it("a decision that no hook came for holds its session no longer: the next question can be answered", () => {
+    const decided = act(2, {
+      kind: "answer",
+      state: "queued",
+      state_at: 100,
+      to: { session_id: "s-a", harness: "claude", cwd_basename: "" },
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed: "cargo test" },
+    });
+    expect(handOverEnds(decided)).toBe(110_000);
+    expect([boardHolds([decided], "s-a", 109_000), boardHolds([decided], "s-a", 110_000)]).toEqual([true, false]);
+    expect([permHeld([decided], 109_000).has("s-a"), permHeld([decided], 110_000).has("s-a")]).toEqual([true, false]);
+    // A message on its way has no such limit, nor has a request that waits for the operator.
+    expect(boardHolds([act(1, { state: "queued", state_at: 100 })], "s-target", 999_000)).toBe(true);
+    expect(boardHolds([{ ...decided, state: "pending-operator" }], "s-a", 999_000)).toBe(true);
   });
 
   it("lists in-flight acts addressed to the session, newest first, never another session's", () => {

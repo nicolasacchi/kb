@@ -63,7 +63,7 @@ const session = (id: string, o: Partial<TermSearchPastSession> = {}): TermSearch
   harness: "codex",
   ended_unix: Math.floor(Date.now() / 1000) - 3 * 86_400,
   open_term: null,
-  lines: [{ turn: "t-0a1b2c3d4e5f", role: "user", text: "the needle" }],
+  lines: [{ turn: "t-0a1b2c3d4e5f", role: "user", text: "the needle", left_behind: false }],
   ...o,
 });
 const past = (sessions: TermSearchPastSession[], o: Partial<TermSearchPastReply> = {}): TermSearchPastReply => ({
@@ -103,11 +103,11 @@ function Where() {
   return <div data-testid="where">{JSON.stringify([l.pathname, l.search, l.state])}</div>;
 }
 
-function mount(rows = ROWS, url = "/terminals") {
+function mount(rows = ROWS, url = "/terminals", busy?: ReadonlyMap<string, "outside" | "inside">) {
   return render(
     <MemoryRouter initialEntries={[url]}>
       <Routes>
-        <Route path="/terminals" element={<HubSearch rows={rows} />} />
+        <Route path="/terminals" element={<HubSearch rows={rows} busy={busy} />} />
         <Route path="/terminals/:id" element={<Where />} />
       </Routes>
     </MemoryRouter>,
@@ -317,9 +317,9 @@ describe("the past conversations under the terminals", () => {
       past([
         session("s1", {
           lines: [
-            { turn: "t-0a1b2c3d4e5f", role: "user", text: "<b>the needle</b>" },
-            { turn: "t-111111111111", role: "assistant", text: "Needle found" },
-            { turn: null, role: "tool", text: "no such text" },
+            { turn: "t-0a1b2c3d4e5f", role: "user", text: "<b>the needle</b>", left_behind: false },
+            { turn: "t-111111111111", role: "assistant", text: "Needle found", left_behind: true },
+            { turn: null, role: "tool", text: "no such text", left_behind: false },
           ],
         }),
         session("s2", { project: null, ended_unix: 0 }),
@@ -335,12 +335,12 @@ describe("the past conversations under the terminals", () => {
       "/sessions/s1#t-111111111111",
       "/sessions/s1",
     ]);
-    expect(lines.map((l) => l.textContent)).toEqual(["<b>the needle</b> you", "Needle found agent", "no such text tool"]);
+    expect(lines.map((l) => l.textContent)).toEqual(["<b>the needle</b> you", "Needle found agent · left behind", "no such text tool"]);
     expect([...one.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["needle", "Needle"]);
     expect(one.querySelector("b")).toBeNull();
   });
 
-  it("Resume opens the launcher with the session and keeps the filter; an open one leads to its terminal instead", async () => {
+  it("Go on opens the launcher with the session and keeps the filter; an open one leads to its terminal instead", async () => {
     const rows = joinHub(
       [
         term("t1", { label: "first" }),
@@ -369,14 +369,14 @@ describe("the past conversations under the terminals", () => {
       return [s.dataset.session, door?.textContent, door?.getAttribute("href")];
     });
     expect(doors).toEqual([
-      ["gone", "Resume", "/terminals?harness=omp&launch=1&resume=gone"],
+      ["gone", "Go on", "/terminals?harness=omp&launch=1&resume=gone"],
       ["runs", "Open in first", "/terminals/t1"],
       ["opened-since", "Open in second", "/terminals/t2"],
-      ["ended-since", "Resume", "/terminals?harness=omp&launch=1&resume=ended-since"],
+      ["ended-since", "Go on", "/terminals?harness=omp&launch=1&resume=ended-since"],
       ["not-listed", "Open in t9", "/terminals/t9"],
       ["-no token", undefined, undefined],
     ]);
-    expect(screen.getByRole("link", { name: "Resume about gone" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go on with about gone" })).toBeTruthy();
     // One that runs has not ended.
     expect(screen.getAllByTestId("hub-past-facts")[1].textContent).toBe("alpha · Codex");
     fireEvent.click(screen.getByText("Open in first"));
@@ -415,6 +415,19 @@ describe("the past conversations under the terminals", () => {
     await answer(200, FOUND);
     expect(note()).toBe("Found in 2 terminals.");
     expect(screen.getAllByTestId("hub-search-hit")).toHaveLength(3);
+  });
+
+  it("one that runs elsewhere says so, and offers no second copy", async () => {
+    mount(ROWS, "/terminals", new Map([["out", "outside"], ["help", "inside"]]));
+    type("needle");
+    enter();
+    await answerPast(200, past([session("out"), session("help"), session("gone")]));
+    const [out, help, gone] = screen.getAllByTestId("hub-past-session").map((s) => within(s));
+    expect(out.getByTestId("running-elsewhere").textContent).toBe("running outside kb");
+    expect(help.getByTestId("running-elsewhere").textContent).toBe("running inside a terminal");
+    expect(out.queryByTestId("hub-past-resume")).toBeNull();
+    expect(out.getByTestId("hub-past-facts").textContent).toBe("alpha · Codex");
+    expect(gone.getByTestId("hub-past-resume")).toBeTruthy();
   });
 
   it("one that was not read says so and can still be opened and resumed", async () => {

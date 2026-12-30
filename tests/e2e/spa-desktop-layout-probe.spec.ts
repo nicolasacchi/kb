@@ -74,16 +74,14 @@ const CHIPS: Record<string, Region> = {
   "daemon banner": { sel: ".kb-daemon-down" },
   "new-build banner": { sel: '[data-testid="new-build-notice"]' },
 };
-const VIEWBAR: Record<string, Region> = {
-  "view bar": { sel: "[data-kb-viewbar]" },
-  "view bar controls": { sel: "[data-kb-viewbar] button, [data-kb-viewbar] select", all: true },
-};
+// The Library's own head (LIBFIRST). Its rows of before (a ViewBar, a filter rail, the cards beside it) were dropped
+// from the caps with the parts they measured; these start uncapped (a cap row needs a baseline row).
 const GALLERY: Record<string, Region> = {
-  ...VIEWBAR,
-  "gallery header": { sel: ".gallery__header" },
-  "gallery controls": { sel: ".gallery__controls" },
+  "library head": { sel: ".kb-lib__head", must: true },
+  "library tools": { sel: ".kb-lib__tools" },
+  "library add": { sel: ".kb-lib__add" },
+  "first document": { sel: ".kb-lib__row" },
   "first card": { sel: ".kb-card" },
-  rail: { sel: ".kb-side" },
 };
 const READER: Record<string, Region> = {
   "context bar": { sel: ".kb-ctxbar" },
@@ -120,7 +118,7 @@ const TERM_HUB: Record<string, Region> = {
 const TERM_PAGE: Record<string, Region> = {
   "shell bar": { sel: ".kb-termshell__bar" },
   "shell head": { sel: ".kb-termshell__head" },
-  "shell tabs": { sel: ".kb-termshell__tabs" },
+  "shell tabs": { sel: ".kb-panel__tabs" },
   // DK-TERM-A: the title bar (the old `panel title bar` row measured a 1x1 status line and is gone from the caps).
   "title bar": { sel: '[data-testid="kb-term-bar"]' },
   "xterm view": { sel: "[data-kb-term]", must: true },
@@ -131,7 +129,7 @@ const TERM_PAGE: Record<string, Region> = {
   // TERMUI: the rail's marks (one per terminal), and the right rail's strip: the tablist plus "Shrink panels".
   // New regions: uncapped, printed for the record.
   "hub rail marks": { sel: '[data-testid="hub-rail-mark"]', all: true },
-  "rail strip": { sel: ".kb-termshell__strip" },
+  "rail strip": { sel: ".kb-panel__strip" },
   "rail shrink": { sel: '[data-testid="term-rail-shrink"]' },
 };
 
@@ -142,12 +140,11 @@ const goto = (path: string, ready: string) => async (page: Page): Promise<void> 
 const CHROME = ".kb-head";
 
 /**
- * The Library's settle (DK-LIB-A): the bar's count text is its last late-arriving piece (the match count rides the
- * docs query), so wait for it, then for every region's box to hold still across animation frames. Replaces the
+ * The Library's settle: the count under its title is its last late-arriving piece (it rides the docs query), so wait for it, then for every region's box to hold still across animation frames. Replaces the
  * fixed 300 ms sleep that sometimes measured the bar before the count had widened it (the flaky 'folder view bar').
  */
 const libraryReady = (regions: Record<string, Region>) => async (page: Page): Promise<void> => {
-  await expect(page.locator(".kb-gallery-viewbar .kb-viewbar__count")).toHaveText(/\d/, { timeout: 20_000 });
+  await expect(page.locator(".kb-pagehead__meta")).toHaveText(/\d/, { timeout: 20_000 });
   await layoutStable(page, regions);
 };
 
@@ -197,7 +194,7 @@ test.describe("desk-probe self-test (pure, no browser)", () => {
 // ---------------------------------------------------------------- Library
 
 for (const [name, qs, ready, extra] of [
-  ["home-grid", "/?kb=canon", ".kb-card", { "first card": { sel: ".kb-card", must: true }, "view bar": { sel: "[data-kb-viewbar]", must: true } }],
+  ["home-grid", "/?kb=canon&view=grid", ".kb-card", { "first card": { sel: ".kb-card", must: true } }],
   ["folder", "/?kb=canon&folder=pm", ".kb-head", { "folder header": { sel: ".gallery-crumbs" } }],
   [
     "list",
@@ -222,19 +219,21 @@ for (const [name, qs, ready, extra] of [
 test("library: many-tag corpus (60 tags)", async ({ page }) => {
   await quiet(page);
   await seedManyTags(page, 60);
-  // "rail tags" is the rail's tag rows (they are role=button divs, so the old `.kb-side button` never matched them: it
-  // measured the folder and date buttons). DK-LIB-A gave the rail Disclosure heads, new full-width buttons, so the rows
-  // are named for what they are and the section heads get a region of their own; the old caps rows for "rail tags" were
-  // dropped in the same commit (their meaning changed), the new rows start uncapped.
   const regions = {
     ...SPINE,
     ...GALLERY,
-    "rail tags": { sel: ".kb-side .kb-side__row", all: true },
-    "rail section heads": { sel: ".kb-side .kb-disclosure__head", all: true },
+    "filter panel": { sel: ".kb-lib__panel" },
+    "filter tags": { sel: ".kb-side .kb-side__row", all: true },
+    "filter section heads": { sel: ".kb-side .kb-disclosure__head", all: true },
   };
   await probeSurface(page, test.info(), {
     surface: "many-tags",
-    open: goto("/?kb=canon", ".kb-card"),
+    open: async (p) => {
+      await goto("/?kb=canon", ".kb-lib__row")(p);
+      await p.getByRole("button", { name: "Filter", exact: true }).click();
+      const tags = p.locator(".kb-side .kb-disclosure__head", { hasText: "Tags" }).first();
+      if ((await tags.getAttribute("aria-expanded")) !== "true") await tags.click();
+    },
     settle: libraryReady(regions),
     regions,
     controlsRoot: CHROME,
@@ -246,15 +245,8 @@ test("search", async ({ page }) => {
   await probeSurface(page, test.info(), {
     surface: "search",
     open: goto("/search?q=canon&kb=canon", ".kb-search"),
-    regions: {
-      ...SPINE,
-      ...VIEWBAR,
-      "search page": { sel: ".kb-search" },
-      "search top bar": { sel: ".kb-search__topbar" },
-      "filters button": { sel: ".kb-search__filters-btn" },
-      "meta line": { sel: ".kb-search__meta" },
-      "first result": { sel: ".kb-search-card" },
-    },
+    // The page's own regions start uncapped, like the Library's: the rows of before measured parts that are gone.
+    regions: { ...SPINE, "search page": { sel: ".kb-search", must: true }, "search tools": { sel: ".kb-lib__tools" } },
     controlsRoot: CHROME,
   });
 });
@@ -322,15 +314,9 @@ test("sessions", async ({ page }) => {
   await quiet(page);
   await probeSurface(page, test.info(), {
     surface: "sessions",
-    open: goto("/sessions", '[data-testid="sessions-view"]'),
-    regions: {
-      ...SPINE,
-      header: { sel: ".kb-ses__head" },
-      "view bar": { sel: ".kb-ses__viewbar" },
-      "search field": { sel: ".kb-ses__search" },
-      "presence strip": { sel: ".kb-ses__presence-strip" },
-      "first content row": { sel: ".kb-ses__buckets [data-session-id], .kb-ses__buckets li, .kb-ses__row" },
-    },
+    open: goto("/sessions", '[data-testid="worklog-view"]'),
+    // What the page itself may take is held by spa-worklog.spec.ts, over days that do not change.
+    regions: SPINE,
     controlsRoot: CHROME,
   });
 });
@@ -383,7 +369,6 @@ test("notes (non-owned regression row)", async ({ page }) => {
       ...SPINE,
       page: { sel: '[data-testid="notes-view"]', must: true },
       head: { sel: ".kb-notes__head" },
-      filters: { sel: ".kb-notes__filters" },
       search: { sel: ".kb-notes__search" },
     },
     controlsRoot: CHROME,
@@ -398,7 +383,8 @@ test("spine: four chips and a 44-character identity", async ({ page }) => {
   await probeSurface(page, test.info(), {
     surface: "spine-chips",
     open: async (p) => {
-      await goto("/?kb=canon", ".kb-head")(p);
+      // Not the Library: its bar has no central field, so it is not the crowded one.
+      await goto("/notes", ".kb-head")(p);
       await expectAllChips(p);
       await expect(p.locator("[data-kb-identity]")).toHaveText(LONG_USER);
     },
@@ -416,7 +402,7 @@ test("spine: four chips, long identity and both banners (document must fit)", as
       surface: "spine-banners",
       open: async (p) => {
         if (shown) return; // the page and its banners persist across the two viewports
-        await goto("/?kb=canon&sse=direct", ".kb-head")(p);
+        await goto("/notes?sse=direct", ".kb-head")(p);
         await expectAllChips(p);
         await withBanners(p, context, ident);
         shown = true;
@@ -571,7 +557,7 @@ test("terminal page", async ({ page }) => {
 
 const run = (): Row[] => loadRun();
 const MUST: [string, string[]][] = [
-  ["home-grid", ["spine", "view bar", "first card"]],
+  ["home-grid", ["spine", "library head", "first card"]],
   ["reader", ["spine", "reader rail"]],
   ["reader-comments", ["spine", "reader rail"]],
   ["notes", ["spine", "page"]],
@@ -686,7 +672,8 @@ test("the Spine search launcher is no narrower than the baseline (DKSHELLA)", ()
   // Caps are upper bounds, so a launcher that shrank would pass them; this is the floor.
   const baseline = readRowSet(BASELINE_PATH);
   let compared = 0;
-  for (const surface of ["folder", "spine-chips"]) {
+  // The Library has a field on the page and no launcher; the pages beside it do.
+  for (const surface of ["notes", "reader", "spine-chips"]) {
     for (const b of rowsOf(baseline, surface).filter((r) => r.region === "spine search" && r.box)) {
       const g = run().find((r) => r.surface === surface && r.size === b.size && r.region === "spine search");
       expect(g?.box, `${surface} ${b.size} spine search present`).toBeTruthy();
@@ -694,7 +681,7 @@ test("the Spine search launcher is no narrower than the baseline (DKSHELLA)", ()
       compared += 1;
     }
   }
-  expect(compared).toBeGreaterThanOrEqual(4);
+  expect(compared).toBe(6);
 });
 
 test("every row is at or under its cap", () => {
@@ -704,8 +691,12 @@ test("every row is at or under its cap", () => {
   // surface measured, 560px); and on the two chip surfaces at 1280 the baseline measured the doors and the
   // switcher AFTER the old `:has(.kb-waiting--blocked)` squeeze, so they are held to the widths the quiet
   // surfaces already cap (switcher 517px, each door 87px).
+  const rows = run();
   const BOUND_W = (r: Row): number | null => {
     if (r.region === "spine search") return 560;
+    // The document's title takes the room that the bar has left, so its parts are held to the bar itself. What the
+    // buttons take is still capped on its own ("context bar buttons").
+    if (r.region === "context bar children") return rows.find((x) => x.surface === r.surface && x.size === r.size && x.region === "context bar")?.box?.w ?? null;
     // These pages are about no corpus: the pill says "Corpora", two letters more than the measured "canon".
     if (r.region === "spine switcher" && /^(sessions|slates|slate-board)$/.test(r.surface)) return 531;
     if (/^spine-(chips|banners)$/.test(r.surface) && r.size === "1280x720") {
@@ -723,7 +714,7 @@ test("every row is at or under its cap", () => {
       return { ...r, box: r.box && { ...r.box, w }, boxes: r.boxes?.map((b) => ({ ...b, w })) };
     }),
   };
-  expect(assertCaps(run(), lifted)).toEqual([]);
+  expect(assertCaps(rows, lifted)).toEqual([]);
 });
 
 test("desktop probe aggregate", async ({}, info) => {

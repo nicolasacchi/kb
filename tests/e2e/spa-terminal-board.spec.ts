@@ -85,8 +85,8 @@ test.describe("RAILBOARD Board tab", () => {
 
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const tab = page.locator('[data-testid="term-tab-board"]');
-    await expect(tab.locator(".kb-termshell__badge")).toHaveText("1", { timeout: 20_000 });
-    await expect(page.locator('[data-testid="term-tab-conversation"] .kb-termshell__badge')).toHaveCount(0);
+    await expect(tab.locator(".kb-panel__badge")).toHaveText("1", { timeout: 20_000 });
+    await expect(page.locator('[data-testid="term-tab-conversation"] .kb-panel__badge')).toHaveCount(0);
     await tab.click();
 
     const asks = page.locator('[data-testid="board-ask"]');
@@ -104,6 +104,6 @@ test.describe("RAILBOARD Board tab", () => {
       { kind: "answer", line: "synthetic answer", re: 4, prov: { harness: "spa", origin: "human" } },
     ]);
     await expect(asks.nth(1)).toHaveAttribute("data-open", "0");
-    await expect(tab.locator(".kb-termshell__badge")).toHaveCount(0);
+    await expect(tab.locator(".kb-panel__badge")).toHaveCount(0);
   });
 });

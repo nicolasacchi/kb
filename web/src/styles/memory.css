@@ -1,0 +1,419 @@
+/* The Memory page (routes/memory.tsx): the question to answer, the rows, the small windows behind "...", and "How
+ * memory works". One column like the Terminals page. Tokens only; the phone's own rules are in phone/triage.css. */
+:where(.kb-mempage, .kb-memdlg) :is(button, input) {
+  font-family: inherit;
+}
+.kb-mempage {
+  /* What a row comes to: the placeholder rows and the virtualizer's guess (ROW_PX) take the same. */
+  --memrow-h: 52px;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: var(--pad-3);
+}
+.kb-mempage__search {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  margin-bottom: var(--pad-2);
+  padding: 0 var(--pad-2h);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+.kb-mempage__count,
+.kb-mempage__note,
+.kb-mempage__lens {
+  margin: var(--pad-2) 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-mempage__lens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--pad-1) var(--pad-3);
+}
+.kb-mempage__lens > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-mempage__lens b {
+  color: var(--ink);
+}
+/* A word that does something, among other words. */
+.kb-mempage__more,
+.kb-memchk__both {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-soft);
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.kb-mempage__more[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+.kb-mempage__tick {
+  display: inline-flex;
+  width: 14px;
+}
+
+/* One question. */
+.kb-memchk {
+  margin-bottom: var(--pad-4);
+}
+.kb-memchk__count {
+  margin: 0 0 var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  outline: none;
+}
+.kb-memchk__card {
+  padding: var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-memchk__title {
+  margin: 0 0 var(--pad-1);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.kb-memchk__name {
+  display: block;
+  margin: 0 0 var(--pad-2);
+  color: var(--ink);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+.kb-memchk__pair {
+  display: grid;
+  gap: var(--pad-1);
+  margin: 0 0 var(--pad-2);
+  padding: 0;
+  list-style: none;
+}
+.kb-memchk__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--pad-2);
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.kb-memchk__fate {
+  flex: none;
+  min-width: 7.5em;
+  color: var(--ink);
+  font-weight: 600;
+}
+.kb-memchk__link {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-memchk__facts,
+.kb-memchk__why {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-memchk__facts {
+  overflow-wrap: anywhere;
+}
+.kb-memchk__why {
+  margin: 0 0 var(--pad-2);
+  overflow-wrap: anywhere;
+}
+.kb-memchk__why[data-loses] {
+  color: var(--warn);
+  font-weight: 600;
+}
+.kb-memchk__sum {
+  flex: 1 0 100%;
+  margin: var(--pad-1) 0 var(--pad-2);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-memchk__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  margin-top: var(--pad-2h);
+}
+.kb-memchk__yes,
+.kb-memchk__no {
+  min-height: 36px;
+  padding: 0 var(--pad-4);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-memchk__yes {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+.kb-memchk__yes:disabled,
+.kb-memchk__no:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The rows: a name, a line of facts, and "...". The name's link covers the whole row. */
+.kb-memlist {
+  position: relative;
+}
+.kb-memlist__vrow {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.kb-memrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  height: var(--memrow-h);
+  padding: 0 var(--pad-1) 0 var(--pad-2);
+  border-bottom: 1px solid var(--rule);
+}
+.kb-memrow:hover {
+  background: var(--bg-card-hi);
+}
+.kb-memrow__text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-memrow__title,
+.kb-memrow__facts {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-memrow__title {
+  color: var(--ink);
+  font-size: var(--fs-md);
+  text-decoration: none;
+}
+.kb-memrow__title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.kb-memrow__title:focus-visible {
+  outline: none;
+}
+.kb-memrow__title:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-memrow__facts {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+/* Over the link that covers the row. */
+.kb-memrow__acts {
+  position: relative;
+  flex: none;
+}
+.kb-memrow__more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-memrow__more:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+
+/* The memories by project. */
+.kb-memgrp {
+  margin-bottom: var(--pad-4);
+}
+.kb-memgrp__name {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.kb-memgrp > .kb-mempage__more {
+  display: inline-flex;
+  align-items: center;
+  margin: var(--pad-2) var(--pad-2) 0;
+}
+.kb-memgrp__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-1);
+}
+.kb-memgrp__chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 24px;
+  padding: 0 var(--pad-2h);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kb-memgrp__chip:hover {
+  color: var(--ink);
+}
+.kb-memgrp__chip.is-on {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  color: var(--ink);
+}
+
+/* The windows behind "...". */
+.kb-memdlg {
+  box-sizing: border-box;
+  width: calc(100vw - 2 * var(--pad-3));
+  max-width: 26rem;
+  padding: var(--pad-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  color: var(--ink);
+}
+.kb-memdlg::backdrop {
+  background: var(--backdrop);
+}
+.kb-memdlg h2 {
+  margin: 0;
+  font-size: var(--fs-title);
+}
+.kb-memdlg__name,
+.kb-memdlg__hint {
+  margin: var(--pad-1) 0 var(--pad-2h);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-memdlg__row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: 32px;
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-memdlg__list {
+  max-height: 40vh;
+  margin-left: var(--pad-4);
+  overflow-y: auto;
+}
+.kb-memdlg__range {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-3);
+}
+.kb-memdlg__range input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-memdlg__error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+.kb-memdlg__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--pad-2);
+  margin-top: var(--pad-3);
+}
+
+/* How memory works. */
+.kb-memhow__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  margin-bottom: var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-memhow__policy {
+  margin: var(--pad-4) 0 0;
+  padding: 0;
+  border: 0;
+}
+.kb-mem__simulator h2,
+.kb-memhow__policy > legend {
+  margin: 0 0 var(--pad-1);
+  padding: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.kb-memhow__choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  padding: var(--pad-2) 0;
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-memhow__what {
+  display: block;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-mem__simulator-hint,
+.kb-mem__simulator-loading,
+.kb-mem__simulator-empty {
+  margin: 0 0 var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-mem__simulator-error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+.kb-mem__simulator-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 72px;
+  padding: var(--pad-2) var(--pad-2h);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-md);
+  resize: vertical;
+}
+.kb-mem__simulator-block {
+  margin: var(--pad-2) 0 0;
+  padding: var(--pad-2h);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

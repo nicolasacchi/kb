@@ -35,7 +35,7 @@ export function blockedLane(out?: KbBlockedOut): InboxLaneRow | null {
   }
   const base = out.kb_public_url.replace(/\/+$/, "");
   const row: InboxLaneRow = { lane: "kb-blocked", count: n, label };
-  if (base) row.href = `${base}/sessions#kb-now-blocked`;
+  if (base) row.href = `${base}/sessions#running-elsewhere`;
   return row;
 }
 

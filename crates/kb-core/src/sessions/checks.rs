@@ -862,6 +862,153 @@ fn is_errexit(toks: &[String]) -> bool {
     false
 }
 
+/// Programs that only read and print, whatever their arguments are.
+const READERS: [&str; 15] = [
+    "cat", "head", "tail", "nl", "wc", "ls", "stat", "file", "grep", "jq", "cd", "pwd", "echo",
+    "true", "tree",
+];
+/// The parts of git that only read.
+const GIT_READERS: [&str; 8] = [
+    "log",
+    "show",
+    "diff",
+    "status",
+    "blame",
+    "grep",
+    "ls-files",
+    "rev-parse",
+];
+/// `git branch` with one of these still only lists.
+const BRANCH_LISTS: [&str; 7] = ["--show-current", "--list", "-a", "-r", "-v", "-vv", "--all"];
+
+/// Whether every part of a command only looks at things: a CLOSED list of
+/// readers, none of them writing to a file and none with another command inside
+/// it. Anything this does not know is no reader.
+pub fn only_looks(cmd: &str) -> bool {
+    let segs = split_command(cmd);
+    let looks = |seg: &str| !writes_or_nests(seg) && is_reader(&strip_wrappers(seg));
+    !segs.is_empty() && segs.iter().all(|(seg, _)| looks(seg))
+}
+
+/// How many words `git` and its own options (`-C <dir>`, `-c <x>`,
+/// `--no-pager`) are; `None` when this is not git.
+pub(crate) fn git_words(toks: &[String]) -> Option<usize> {
+    if toks.first().map(String::as_str) != Some("git") {
+        return None;
+    }
+    let mut at = 1;
+    while let Some(t) = toks.get(at) {
+        at += match t.as_str() {
+            "-C" | "-c" => 2,
+            "--no-pager" => 1,
+            _ => break,
+        };
+    }
+    Some(at)
+}
+
+fn is_reader(toks: &[String]) -> bool {
+    let Some(first) = toks.first().map(String::as_str) else {
+        return false;
+    };
+    let args = &toks[1..];
+    // One of the letters of a short option: `-n`, `-nE`, `-i.bak`.
+    let short = |t: &str, letter: char| {
+        let letters = t.strip_prefix('-').filter(|r| !r.starts_with('-'));
+        letters.is_some_and(|r| {
+            r.chars()
+                .take_while(char::is_ascii_alphabetic)
+                .any(|c| c == letter)
+        })
+    };
+    match first {
+        "sed" => {
+            let quiet = |t: &String| short(t, 'n') || t == "--quiet" || t == "--silent";
+            let in_place = |t: &String| short(t, 'i') || t.starts_with("--in-place");
+            args.iter().any(quiet) && !args.iter().any(in_place)
+        }
+        "find" => !args.iter().any(|t| {
+            ["-exec", "-ok", "-delete", "-fprint", "-fls"]
+                .iter()
+                .any(|bad| t.starts_with(bad))
+        }),
+        "rg" => !args.iter().any(|t| t == "--pre" || t.starts_with("--pre=")),
+        // The one reader above that can write its output to a file by itself.
+        "tree" => !args.iter().any(|t| t.starts_with("-o")),
+        "git" => {
+            let Some(at) = git_words(toks) else {
+                return false;
+            };
+            let rest = toks.get(at + 1..).unwrap_or_default();
+            if rest
+                .iter()
+                .any(|t| t == "--output" || t.starts_with("--output="))
+            {
+                return false;
+            }
+            match toks.get(at).map(String::as_str) {
+                Some("branch") => rest.iter().all(|t| BRANCH_LISTS.contains(&t.as_str())),
+                Some(sub) => GIT_READERS.contains(&sub),
+                None => false,
+            }
+        }
+        _ => READERS.contains(&first),
+    }
+}
+
+/// Whether a part of a command writes to a file or has another command inside
+/// it: a redirection other than to `/dev/null` or between descriptors, a
+/// here-document, a command or process substitution.
+fn writes_or_nests(seg: &str) -> bool {
+    let chars: Vec<char> = seg.chars().collect();
+    let at = |i: usize| chars.get(i).copied().unwrap_or(' ');
+    let (mut single, mut double) = (false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if single {
+            single = c != '\'';
+            i += 1;
+            continue;
+        }
+        match c {
+            '\\' => i += 1,
+            '`' => return true,
+            '$' if at(i + 1) == '(' => return true,
+            '"' => double = !double,
+            '\'' if !double => single = true,
+            '<' if !double && matches!(at(i + 1), '<' | '(') => return true,
+            '>' if !double => {
+                if at(i + 1) == '(' {
+                    return true;
+                }
+                let mut k = i + 1;
+                while matches!(at(k), '>' | '|') && k < chars.len() {
+                    k += 1;
+                }
+                if at(k) == '&' && (at(k + 1).is_ascii_digit() || at(k + 1) == '-') {
+                    i = k + 1;
+                } else {
+                    while k < chars.len() && matches!(chars[k], ' ' | '\t' | '&') {
+                        k += 1;
+                    }
+                    let word: String = chars[k..]
+                        .iter()
+                        .take_while(|c| !c.is_whitespace() && !";|&()<>".contains(**c))
+                        .collect();
+                    if word != "/dev/null" {
+                        return true;
+                    }
+                    i = k;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 fn secret_assign_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
@@ -1235,6 +1382,26 @@ pub struct CheckRun {
     pub notification: Option<Notification>,
 }
 
+impl CheckRun {
+    /// A run that has just been started.
+    pub(crate) fn started(seq: u32, at: Option<i64>, id: Option<String>, c: Classified) -> Self {
+        Self {
+            seq,
+            at,
+            tool_use_id: id,
+            runners: c.runners,
+            label: c.label,
+            cmd: c.cmd,
+            pass_attributable: c.pass_attributable,
+            fail_attributable: c.fail_attributable,
+            why: c.why,
+            result: None,
+            background_task_id: None,
+            notification: None,
+        }
+    }
+}
+
 /// One counted edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditRec {
@@ -1331,6 +1498,11 @@ fn calls(block: &Value, gh: &Regex) -> bool {
         .any(|text| gh.is_match(text))
 }
 
+/// Whether a tool call runs `gh pr create`.
+pub(crate) fn creates_pull(block: &Value) -> bool {
+    calls(block, re_pr_create())
+}
+
 /// The pull request that `gh pr view --json state,url` says is merged. A text
 /// that names several does not say which of them it is.
 fn merged_pull(text: &str) -> Option<OpenedPull> {
@@ -1351,7 +1523,7 @@ fn merged_pull(text: &str) -> Option<OpenedPull> {
 /// The pull requests a `gh pr create` reports in its output. It prints the
 /// address on a line of its own; what else was run with it may name others in
 /// its text, so an address inside a line counts only when it is the only one.
-fn opened_pulls(text: &str) -> Vec<OpenedPull> {
+pub(crate) fn opened_pulls(text: &str) -> Vec<OpenedPull> {
     let find = |s: &str| -> Vec<OpenedPull> {
         let mut found: Vec<OpenedPull> = Vec::new();
         for c in re_pull_url().captures_iter(s) {
@@ -1407,6 +1579,67 @@ fn tag_text<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
     Some(s[a..b].trim())
 }
 
+/// What a `tool_result` block says about the check run it belongs to.
+/// `event_tul`: the record's `toolUseResult`, when the record has one result.
+pub(crate) fn result_info(
+    runners: &[Runner],
+    block: &Value,
+    event_tul: Option<&Value>,
+) -> ResultInfo {
+    let text = super::tool_result_text(block);
+    let interrupted = event_tul
+        .and_then(|t| t.get("interrupted"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    ResultInfo {
+        is_error: block
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        exit_claude: parse_code(re_exit_claude(), &text),
+        exit_codex: parse_code(re_exit_codex(), &text),
+        exit_reported: reported_exit(block),
+        interrupted,
+        out: output_verdict(runners, &text),
+    }
+}
+
+/// The background task a Claude command went on as.
+pub(crate) fn background_task(event_tul: Option<&Value>) -> Option<String> {
+    let id = event_tul?.get("backgroundTaskId")?.as_str()?;
+    Some(id.to_string())
+}
+
+/// One `<task-notification>`: how a background task ended, and which one.
+pub(crate) struct TaskNote<'a> {
+    pub(crate) note: Notification,
+    pub(crate) tool_use_id: Option<&'a str>,
+    pub(crate) task_id: Option<&'a str>,
+}
+
+/// The task notifications in a user message that say how a task ended.
+pub(crate) fn task_notes(text: &str) -> Vec<TaskNote<'_>> {
+    let mut notes = Vec::new();
+    for chunk in text.split("<task-notification>").skip(1) {
+        let chunk = chunk.split("</task-notification>").next().unwrap_or(chunk);
+        let status = tag_text(chunk, "status").unwrap_or("");
+        let summary = tag_text(chunk, "summary").unwrap_or("");
+        let code = parse_code(re_exit_summary(), summary);
+        let note = match status {
+            "completed" => Notification::Completed(code),
+            "failed" => Notification::Failed(code),
+            "killed" | "stopped" => Notification::Stopped,
+            _ => continue,
+        };
+        notes.push(TaskNote {
+            note,
+            tool_use_id: tag_text(chunk, "tool-use-id").filter(|s| !s.is_empty()),
+            task_id: tag_text(chunk, "task-id").filter(|s| !s.is_empty()),
+        });
+    }
+    notes
+}
+
 impl Tracker {
     pub fn new() -> Self {
         Self::default()
@@ -1435,20 +1668,7 @@ impl Tracker {
                 };
                 let id = block.get("id").and_then(Value::as_str).map(str::to_string);
                 if let Some(c) = classify_command(cmd) {
-                    self.runs.push(CheckRun {
-                        seq,
-                        at,
-                        tool_use_id: id,
-                        runners: c.runners,
-                        label: c.label,
-                        cmd: c.cmd,
-                        pass_attributable: c.pass_attributable,
-                        fail_attributable: c.fail_attributable,
-                        why: c.why,
-                        result: None,
-                        background_task_id: None,
-                        notification: None,
-                    });
+                    self.runs.push(CheckRun::started(seq, at, id, c));
                     pend.run = Some(self.runs.len() - 1);
                 }
                 if super::git_action_of(cmd).iter().any(|(k, _)| k == "push") {
@@ -1544,43 +1764,15 @@ impl Tracker {
             }
         }
         if let Some(r) = p.run {
-            let text = super::tool_result_text(b);
-            let interrupted = event_tul
-                .and_then(|t| t.get("interrupted"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let bg = event_tul
-                .and_then(|t| t.get("backgroundTaskId"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
             let run = &mut self.runs[r];
-            let out = output_verdict(&run.runners, &text);
-            run.result = Some(ResultInfo {
-                is_error,
-                exit_claude: parse_code(re_exit_claude(), &text),
-                exit_codex: parse_code(re_exit_codex(), &text),
-                exit_reported: reported_exit(b),
-                interrupted,
-                out,
-            });
-            run.background_task_id = bg;
+            run.result = Some(result_info(&run.runners, b, event_tul));
+            run.background_task_id = background_task(event_tul);
         }
     }
 
     fn apply_notifications(&mut self, text: &str) {
-        for chunk in text.split("<task-notification>").skip(1) {
-            let chunk = chunk.split("</task-notification>").next().unwrap_or(chunk);
-            let status = tag_text(chunk, "status").unwrap_or("");
-            let summary = tag_text(chunk, "summary").unwrap_or("");
-            let code = parse_code(re_exit_summary(), summary);
-            let note = match status {
-                "completed" => Notification::Completed(code),
-                "failed" => Notification::Failed(code),
-                "killed" | "stopped" => Notification::Stopped,
-                _ => continue,
-            };
-            let by_id = tag_text(chunk, "tool-use-id").filter(|s| !s.is_empty());
-            let by_task = tag_text(chunk, "task-id").filter(|s| !s.is_empty());
+        for told in task_notes(text) {
+            let (by_id, by_task) = (told.tool_use_id, told.task_id);
             let idx = by_id
                 .and_then(|id| {
                     self.runs
@@ -1595,7 +1787,7 @@ impl Tracker {
                     })
                 });
             if let Some(i) = idx {
-                self.runs[i].notification = Some(note);
+                self.runs[i].notification = Some(told.note);
             }
         }
     }
@@ -2286,6 +2478,77 @@ mod tests {
         );
         let dup = classify_command("cargo test && cargo test").unwrap();
         assert_eq!(dup.runners.len(), 2);
+    }
+
+    #[test]
+    fn only_looks_golden() {
+        for cmd in [
+            "cat a.rs",
+            "head -5 a | tail -2",
+            "sed -n '1,40p' src/a.rs",
+            "sed -nE 's/a/b/p' x",
+            "wc -l a; nl b; ls -la",
+            "find . -name '*.rs' -type f",
+            "tree -L 2",
+            "stat a && file b",
+            "grep -rn 'a > b' src",
+            "rg --pretty 'x|y' src 2>&1 | head",
+            "jq .a x.json",
+            "cd /work/demo && pwd",
+            "echo done",
+            "cat a >/dev/null",
+            "cat a > /dev/null 2>&1",
+            "ls x 2>/dev/null || true",
+            "git log -n 3",
+            "git -C /work/demo diff --stat",
+            "git -c core.pager=cat --no-pager show HEAD",
+            "git status --short && git blame a.rs",
+            "git grep -n x; git ls-files; git rev-parse HEAD",
+            "git branch",
+            "git branch --show-current",
+            "FOO=1 timeout 5 cat a",
+            "rg '$(x)' a",
+        ] {
+            assert!(only_looks(cmd), "{cmd}");
+        }
+        for cmd in [
+            "",
+            "FOO=1",
+            "cat a > b",
+            "cat a >> b",
+            "cat a >b",
+            "echo x >| b",
+            "cat a &> b",
+            "cat <<'EOF'\nx\nEOF",
+            "cat > a <<EOF\nx\nEOF",
+            "echo $(rm a)",
+            "echo \"$(rm a)\"",
+            "echo `rm a`",
+            "cat <(rm a)",
+            "sed -i 's/a/b/' x",
+            "sed -n -i.bak p x",
+            "sed -ni p x",
+            "sed 's/a/b/' x",
+            "find . -delete",
+            "find . -exec rm {} +",
+            "find . -execdir rm {} +",
+            "find . -okdir rm {} +",
+            "find . -fprint0 x",
+            "rg --pre cat x",
+            "rg --pre=cat x",
+            "tree -o x",
+            "git diff --output=x",
+            "git log --output x",
+            "git commit -m x",
+            "git branch new",
+            "git branch -D old",
+            "git",
+            "python3 x.py",
+            "ls && make",
+            "ls | xargs rm",
+        ] {
+            assert!(!only_looks(cmd), "{cmd}");
+        }
     }
 
     fn attr(cmd: &str) -> (bool, bool, Option<Why>) {

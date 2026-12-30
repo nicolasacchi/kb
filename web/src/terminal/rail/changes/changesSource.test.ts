@@ -27,9 +27,9 @@ describe("RAILCHANGES sources", () => {
     expect(text.match(/setInterval\(/g)?.length).toBe(1);
     expect(text).toContain("setNow(Date.now())");
   });
-  it("ChecksSection is reached only through a lazy import of the session page module", () => {
+  it("ChecksSection is reached only through a lazy import", () => {
     const text = nodeFs.readFileSync(here("./ChecksLazy.tsx"), "utf8");
-    expect(text).toContain('import("../../../routes/sessions")');
-    expect(text).not.toMatch(/^import .*routes\/sessions/m);
+    expect(text).toContain('import("../../../components/sessions/ChecksSection")');
+    expect(text).not.toMatch(/^import .*sessions\/ChecksSection/m);
   });
 });

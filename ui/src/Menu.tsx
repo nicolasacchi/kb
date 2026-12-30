@@ -31,6 +31,8 @@ export type MenuEntry = {
   disabled?: boolean;
   /** Why the item is disabled; drawn as a visible caption. */
   reason?: string;
+  /** What choosing it means, drawn as the same caption under an item that can be chosen. */
+  hint?: string;
   attrs?: Record<string, string>;
   className?: string;
 };
@@ -254,6 +256,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
                 </div>
               );
             if (!isEntry(it)) return null;
+            const caption = it.disabled ? it.reason : it.hint;
             return (
               <div key={it.id} role="none" className="kb-menu__row">
                 <button
@@ -263,7 +266,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
                   data-kb-menu-item=""
                   className={`kb-menu__item${it.tone === "danger" ? " kb-menu__item--danger" : ""}${it.className ? ` ${it.className}` : ""}`}
                   disabled={it.disabled}
-                  aria-describedby={it.disabled && it.reason ? `${surfaceId}-${it.id}-reason` : undefined}
+                  aria-describedby={caption ? `${surfaceId}-${it.id}-reason` : undefined}
                   {...it.attrs}
                   onClick={(e) => {
                     choose(e.detail > 0);
@@ -274,7 +277,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
                   <span className="kb-menu__label">{it.label}</span>
                   {it.keys ? <Keycap text={it.keys} /> : null}
                 </button>
-                {it.disabled && it.reason ? <span id={`${surfaceId}-${it.id}-reason`} className="kb-menu__reason">{it.reason}</span> : null}
+                {caption ? <span id={`${surfaceId}-${it.id}-reason`} className="kb-menu__reason">{caption}</span> : null}
               </div>
             );
           })}

@@ -80,23 +80,42 @@ describe("ContextBar desktop bar (DK-READER)", () => {
     const { container } = bar();
     const back = container.querySelector<HTMLElement>(".kb-ctxbar__back")!;
     expect(back.tagName).toBe("BUTTON");
-    expect(back.getAttribute("aria-label")).toBe("back to recent");
-    expect(back.getAttribute("title")).toBe("Back to recent (Esc)");
+    expect(back.getAttribute("aria-label")).toBe("Back to Library");
+    expect(back.getAttribute("title")).toBe("Back to Library");
     expect(back.textContent).toBe("");
     expect(back.textContent).not.toContain("\u2190");
     expect(back.className).toContain("kb-ibtn");
     expect(iconOf(back)).toBe(svg(<Icon.ArrowLeft aria-hidden="true" />));
   });
 
-  it("previous and next are icon-only buttons whose tooltips carry j and k", () => {
-    const { container } = bar({ onPrev: () => {}, onNext: () => {}, position: 2, total: 9 });
-    const prev = container.querySelector<HTMLElement>('[aria-label="previous artifact"]')!;
-    const next = container.querySelector<HTMLElement>('[aria-label="next artifact"]')!;
-    expect(prev.textContent).toBe("");
-    expect(next.textContent).toBe("");
-    expect(prev.getAttribute("title")).toBe("previous artifact (j)");
-    expect(next.getAttribute("title")).toBe("next artifact (k)");
-    expect(container.querySelector(".kb-ctxbar__pos")?.textContent).toBe("#002 of 9");
+  it("shows the title of the document, with the file name as its tooltip", () => {
+    const { container } = bar({ title: "Backup plan", filename: "note-7.md" });
+    const name = container.querySelector<HTMLElement>(".kb-ctxbar__crumb b")!;
+    expect(name.textContent).toBe("Backup plan");
+    expect(name.getAttribute("title")).toBe("note-7.md");
+    cleanup();
+    expect(bar({ title: "", filename: "note-7.md" }).container.querySelector(".kb-ctxbar__crumb b")?.textContent).toBe("note-7.md");
+  });
+
+  it("the neighbours of the folder are the first rows of More, with their keys and where you are", () => {
+    const onPrev = vi.fn();
+    const onNext = vi.fn();
+    const { container } = bar({ onPrev, onNext, position: 2, total: 9 });
+    expect(acts(container)).not.toContain("next");
+    const open = () => fireEvent.click(container.querySelector('[data-kb-act="more"]')!);
+    const row = (a: string) => container.querySelector<HTMLElement>(`[role="menu"] [data-kb-act="${a}"]`)!;
+    open();
+    expect(acts(container.querySelector('[role="menu"]')!).slice(0, 2)).toEqual(["next", "prev"]);
+    expect(container.querySelector('[role="menu"]')!.textContent).toContain("2 of 9 in this folder");
+    expect(row("next").textContent).toContain("Next in this folder");
+    expect(row("next").querySelector(".kb-keycap")?.textContent).toBe("]");
+    expect(row("prev").textContent).toContain("Previous in this folder");
+    expect(row("prev").querySelector(".kb-keycap")?.textContent).toBe("[");
+    fireEvent.click(row("next"));
+    open();
+    fireEvent.click(row("prev"));
+    expect(onNext).toHaveBeenCalledTimes(1);
+    expect(onPrev).toHaveBeenCalledTimes(1);
   });
 
   it("annotate is a pressed-state icon button and the list button is an icon", () => {
@@ -430,8 +449,6 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
     expect(barEl.querySelector(".kb-ctxbar__title")!.textContent).toBe("T");
     for (const gone of [
       ".kb-ctxbar__crumb",
-      ".kb-ctxbar__pos",
-      ".kb-ctxbar__nav",
       '[data-kb-act="share"]',
       '[data-kb-act="add-to-list"]',
       '[data-kb-act="annotate"]',
@@ -468,7 +485,7 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
   it("the back control keeps its class and name", () => {
     const { container } = phoneBar();
     const back = container.querySelector(".kb-ctxbar__back")!;
-    expect(back.getAttribute("aria-label")).toBe("back to recent");
+    expect(back.getAttribute("aria-label")).toBe("Back to Library");
   });
 
   it("the full screen icon calls onFullscreen", () => {
@@ -484,8 +501,8 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
     expect(container.querySelector('[role="menu"]')).toBeNull();
     const got = acts(sheet(container));
     expect(got).toEqual([
-      "prev",
       "next",
+      "prev",
       "annotate",
       "reading",
       "add-to-list",
@@ -554,9 +571,11 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
     expect(captions.filter((c) => (c ?? "").length < 2)).toEqual([]);
   });
 
-  it("prev/next carry the position caption", () => {
+  it("prev/next say what they are and where you are", () => {
     const { container } = phoneBar();
     openMore(container);
+    expect(row(container, "next").textContent).toContain("Next in this folder");
+    expect(row(container, "prev").textContent).toContain("Previous in this folder");
     expect(row(container, "prev").textContent).toContain("3 of 40");
     expect(row(container, "next").textContent).toContain("3 of 40");
   });

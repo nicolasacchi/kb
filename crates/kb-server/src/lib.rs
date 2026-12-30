@@ -15,6 +15,7 @@ pub mod dispatch_rules;
 pub mod dispatch_slash;
 pub mod embed_cache;
 pub mod guest_runtime;
+pub mod live_asks;
 pub mod live_registry;
 pub mod live_tail_cache;
 pub mod mdns;
@@ -603,6 +604,7 @@ pub async fn serve_with_paths(
     // joined in `teardown_tasks` (#13); one cut off on its way out is never
     // sent again.
     tasks.push(terminal::when_done::spawn_task(handles.clone()));
+    tasks.push(terminal::asks::spawn_task(handles.clone()));
     // The saved launches with a timer. Watches the shutdown signal and is joined
     // in `teardown_tasks` (#13); one cut off on its way out is told as such by the
     // next daemon.
@@ -2129,6 +2131,7 @@ async fn serve_fixture(
     drop(routes::guest::spawn_tasks(handles.clone()));
     drop(terminal::pause_tick::spawn_tasks(handles.clone()));
     drop(terminal::when_done::spawn_task(handles.clone()));
+    drop(terminal::asks::spawn_task(handles.clone()));
     drop(terminal::timers::spawn_task(handles.clone()));
     drop(terminal::idea_queue::spawn_task(handles.clone()));
     let app = build_router(handles.clone());

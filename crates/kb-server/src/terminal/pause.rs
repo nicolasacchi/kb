@@ -1089,11 +1089,15 @@ pub(crate) async fn do_resume(
         ));
     }
     // Two programs on one session would write over each other.
-    let open_in = r
-        .resume_sid
-        .as_deref()
-        .and_then(|sid| state.live_registry.term_for_session(sid, now_unix()));
-    if open_in.is_some_and(|term| term != id) {
+    let runs_elsewhere = r.resume_sid.as_deref().is_some_and(|sid| {
+        let now = now_unix();
+        let term = state.live_registry.term_for_session(sid, now);
+        term.map_or_else(
+            || state.live_registry.running_outside(now).contains(sid),
+            |term| term != id,
+        )
+    });
+    if runs_elsewhere {
         let why = TermResumeUnavailable::AlreadyOpen;
         return Err(ResumeFail::Unavailable(why.as_str()));
     }

@@ -9,17 +9,15 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
-import type { LiveStatusRow } from "../../api/sessions";
-import { readTermScreen } from "../../api/terms";
-import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
 import { toast } from "../../lib/toast";
+import { agentAsks } from "../agentAsks";
 import { composerOf } from "../composeHere";
 import { displayName } from "../files/displayName";
 import { singleLine } from "../files/filesApi";
 import { enqueueFiles } from "../files/uploadRunner";
-import { agentName, harnessCaps, unblocksLate } from "../harnessCaps";
+import { agentName, harnessCaps } from "../harnessCaps";
 import { DriveError, sendText } from "../phone/driveApi";
-import { atInputBox, canPaste, planPastes, tooLargeAsPicture } from "./promptRef";
+import { canPaste, planPastes, tooLargeAsPicture } from "./promptRef";
 
 export interface AttachOptions {
   harness: string;
@@ -56,28 +54,8 @@ const touchesNow = (termId: string): boolean => prompts.get(termId)?.() ?? false
 
 // ---- the agent's question ----
 
+export { agentAsks };
 export const AGENT_ASKS = "The agent waits for your answer.";
-/** A screen that takes longer counts as not read. */
-const SCREEN_WAIT_MS = 5000;
-
-/**
- * The agent of the terminal asks something now. Its live row says so, read from the rows the page keeps, whether or
- * not anybody renders them. A row that says blocked can be old where the agent does not report the answer (Claude:
- * a refused permission stays blocked until the next message, an approved one until its tool has ended). There the
- * screen decides: with the input box on it and no question, nothing is asked. A screen that is not read, or shows
- * neither, leaves it at what the row says.
- */
-export async function agentAsks(qc: QueryClient | undefined, termId: string): Promise<boolean> {
-  const row = qc?.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.term === termId);
-  if (row?.blocked !== true) return false;
-  if (!unblocksLate(row.harness)) return true;
-  try {
-    const seen = await readTermScreen(termId, AbortSignal.timeout(SCREEN_WAIT_MS));
-    return seen.prompt !== undefined || seen.promptCut === true || !atInputBox(seen.text);
-  } catch {
-    return true;
-  }
-}
 
 // ---- the words ----
 
@@ -148,7 +126,7 @@ export async function writeRefs<T extends WrittenFile>(
       });
     };
     // Asked before every paste: a question may come up between two. Without its terminal the conversation knows;
-    // otherwise the terminal's live row does, and its screen where the row can be old.
+    // otherwise the daemon is asked.
     const composer = composerOf(termId);
     const refused = composer !== null ? composer.refuses() : (await agentAsks(opts.qc, termId)) ? AGENT_ASKS : null;
     if (refused !== null) {

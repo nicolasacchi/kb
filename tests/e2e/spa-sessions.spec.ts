@@ -1,25 +1,11 @@
 import { test, expect } from "./test";
 import { appendFileSync, writeFileSync, unlinkSync } from "node:fs";
-import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { join } from "node:path";
-import {
-  PORT,
-  armTypingProbe,
-  escapeIn,
-  hasRealCloseWatcher,
-  installCloseWatcherStub,
-} from "./helpers";
+import { PORT } from "./helpers";
 
-// v0.14 T6 — /sessions view round-trip.
-//
-// Shape:
-// 1. Seed a memory-session artifact via the daemon's
-//    /api/kb/mem/artifacts route (POST + body_html carrying a JSONL
-//    `<pre>` so the indexer's session-enrichment hook fires).
-// 2. Wait for /api/sessions to surface the row.
-// 3. /sessions renders the row in a day-bucket section + the
-//    Header's "Sessions" tab lights up + g s hotkey navigates here.
-// 4. Selecting the row populates the right rail's inspector.
+// The saved sessions, end to end: a capture posted to the daemon is parsed and joined, and its own page
+// (`/sessions/:sid`) shows what the parser read. The list of them is the Worklog (spa-worklog.spec.ts); the reader's
+// side of a capture (context card, `?turn=`, follow mode) is here too.
 
 const SESSION_ID = "spec-sess-abc";
 const SESSION_TS = "20260524T100000Z";
@@ -38,77 +24,41 @@ function seedTranscriptBody(): string {
 }
 
 test.describe("/sessions view", () => {
-  test("seed via POST, surface in list, render inspector, hotkey navigates", async ({
+  test("a posted capture has its page, an old list link leads to it, and g s opens the Worklog", async ({
     page,
   }) => {
     const base = `http://127.0.0.1:${PORT}`;
-
-    // 1. Seed: POST a memory-session memory artifact. The artifacts
-    // route renders the wrapper HTML; we pass body_html so the
-    // `<pre>` JSONL lands verbatim. The route also writes <meta
-    // name="kb-session"> when session_id is provided, so the parser
-    // pulls the id from the meta rather than the filename.
-    const seed = await page.request.post(
-      `${base}/api/kb/mem/artifacts`,
-      {
-        data: {
-          title: SESSION_TITLE,
-          body_html: seedTranscriptBody(),
-          category: "memory-session",
-          session_id: SESSION_ID,
-        },
+    // The artifacts route renders the wrapper; `body_html` carries the JSONL `<pre>` as it is, and `session_id`
+    // becomes the capture's own meta.
+    const seed = await page.request.post(`${base}/api/kb/mem/artifacts`, {
+      data: {
+        title: SESSION_TITLE,
+        body_html: seedTranscriptBody(),
+        category: "memory-session",
+        session_id: SESSION_ID,
       },
-    );
+    });
     expect(seed.ok()).toBeTruthy();
+    await waitForSourceRelative(page, base, SESSION_ID);
 
-    // 2. Wait for the daemon's /api/sessions to see the row.
-    let surfaced: { session_id: string }[] = [];
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const body = (await r.json()) as { sessions: { session_id: string }[] };
-        surfaced = body.sessions;
-        if (surfaced.some((s) => s.session_id === SESSION_ID)) break;
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(
-      surfaced.some((s) => s.session_id === SESSION_ID),
-      "seeded session must appear in /api/sessions",
-    ).toBeTruthy();
+    // `/sessions?focus=` opened a session beside the old list; it leads to the session's page now.
+    await page.goto(`${base}/sessions?focus=${SESSION_ID}`);
+    await expect(page).toHaveURL(new RegExp(`/sessions/${SESSION_ID}$`));
+    const sp = page.locator('[data-testid="session-page"]');
+    await expect(sp).toBeVisible();
+    // The first words of a person are its name, not the caveat before them.
+    await expect(sp.locator("h1")).toContainText("hello from the playwright spec");
+    await expect(page.locator('[data-testid="header-sessions-tab"]')).toHaveAttribute("aria-current", "page");
 
-    // 3. /sessions renders the row + day bucket.
-    await page.goto(`${base}/sessions`);
-    await expect(page.locator('[data-testid="sessions-view"]')).toBeVisible();
-    const row = page.locator(`[data-session-id="${SESSION_ID}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    // The first-user-prompt preview reads through the row.
-    await expect(row).toContainText("hello from the playwright spec");
-
-    // 4. Header tab is highlighted on this route.
-    await expect(
-      page.locator('[data-testid="header-sessions-tab"]'),
-    ).toHaveAttribute("aria-current", "page");
-
-    // 5. Click the row → inspector populates the right rail.
-    await row.locator(".kb-ses__row-btn").click();
-    await expect(page.locator(".kb-ses__inspector")).toBeVisible();
-    await expect(page.locator(".kb-ses__inspector")).toContainText(SESSION_ID);
-
-    // 6. Hotkey: from /, `g s` should navigate to /sessions. Hop to
-    // gallery first, then chord. (HotkeyRoot binds `g s` to /sessions
-    // and rebound Settings to `g ,` in S5.)
     await page.goto(`${base}/`);
     await page.keyboard.press("g");
     await page.keyboard.press("s");
     await expect(page).toHaveURL(/\/sessions(\?|$)/);
+    await expect(page.locator('[data-testid="worklog-view"]')).toBeVisible();
   });
 
-  // P0–P7 — a rich transcript exercises the full feature surface: readable
-  // name (A2), folder facet (A1), file manifest (A4/A6), decisions (S9),
-  // commits (P5), resume (S10), search (P6), and the threads view (P7).
-  test("rich transcript drives identity, manifest, decisions, commits, resume, search, threads", async ({
+  // A rich transcript: the readable name, the files, the decisions, the commits and the ways to take it elsewhere.
+  test("a rich transcript fills the session's page: name, files, decisions, commits, resume, bundle", async ({
     page,
   }) => {
     const base = `http://127.0.0.1:${PORT}`;
@@ -130,7 +80,7 @@ test.describe("/sessions view", () => {
     });
     expect(seed.ok()).toBeTruthy();
 
-    // Wait for enrichment (folder cwd persisted ⇒ the folders facet has it).
+    // Wait for enrichment.
     const deadline = Date.now() + 15_000;
     let ready = false;
     while (Date.now() < deadline) {
@@ -148,72 +98,51 @@ test.describe("/sessions view", () => {
     }
     expect(ready, "decisions must be persisted").toBeTruthy();
 
-    // A1/A2 — two-line row with the readable name + folder facet present.
-    await page.goto(`${base}/sessions`);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    await expect(row).toContainText("build the widget feature");
-    await expect(row).toContainText("widget"); // folder badge
-    await expect(
-      page.locator('[data-testid="sessions-folder-filter"]'),
-    ).toBeVisible();
+    await page.goto(`${base}/sessions/${sid}`);
+    const sp = page.locator('[data-testid="session-page"]');
+    await expect(sp).toBeVisible({ timeout: 10_000 });
+    await expect(sp.locator("h1")).toContainText("build the widget feature");
+    await expect(page.locator('[data-testid="session-sec-files"]')).toContainText("main.rs");
+    const decisions = page.locator('[data-testid="session-sec-decisions"]');
+    await expect(decisions).toContainText("Which approach?");
+    await expect(decisions).toContainText("Option B");
+    await expect(page.locator('[data-testid="session-sec-commits"]')).toContainText("beadf00d");
 
-    // Inspector — manifest (A4), decisions (S9), commits (P5), resume (S10).
-    await row.locator(".kb-ses__row-btn").click();
-    const insp = page.locator(".kb-ses__inspector");
-    await expect(insp).toContainText("Files touched");
-    await expect(insp).toContainText("main.rs");
-    await expect(insp).toContainText("Decisions");
-    await expect(insp).toContainText("Which approach?");
-    await expect(insp).toContainText("Option B");
-    await expect(insp).toContainText("Commits");
-    await expect(insp).toContainText("beadf00d");
-    await expect(insp).toContainText("Resume context");
-    await expect(insp.locator('[data-testid="session-resume-copy"]')).toBeVisible();
-
-    // SP4 — the "bundle" button downloads a portable .kbsession.zip for
-    // cross-machine `claude -r` resume (the daemon export route).
-    const bundleBtn = insp.locator('[data-testid="session-download-bundle"]');
-    await expect(bundleBtn).toBeVisible();
+    // The resume command and the bundle for another computer are behind "...".
+    await page.locator('[data-testid="session-more"]').click();
+    await expect(page.locator('[data-testid="session-copy-resume"]')).toBeVisible();
     const dlPromise = page.waitForEvent("download");
-    await bundleBtn.click();
-    const dl = await dlPromise;
-    expect(dl.suggestedFilename()).toBe(`${sid}.kbsession.zip`);
+    await page.locator('[data-testid="session-download-bundle"]').click();
+    expect((await dlPromise).suggestedFilename()).toBe(`${sid}.kbsession.zip`);
+  });
 
-    // P6 — keyword search narrows to the seeded session.
-    await page.locator('[data-testid="sessions-search"]').fill("widget");
-    await expect(page.locator(`[data-session-id="${sid}"]`)).toBeVisible({
-      timeout: 10_000,
-    });
-    await page.locator('[data-testid="sessions-search"]').fill("");
+  // Invariant #25: a transcript has no reading progress, so its entry in a list has a mark and not a button.
+  test("a session in a reading list has a mark of its own, not a read state to change", async ({ page }) => {
+    const base = `http://127.0.0.1:${PORT}`;
+    const sid = "spec-listed-001";
+    await seedClosedSession(page, base, sid, { prompt: "keep this one in a list", closing: "Kept." });
+    await waitForSourceRelative(page, base, sid);
+    const of = await page.request.get(`${base}/api/sessions/${sid}`);
+    const { artifact_id } = (await of.json()) as { artifact_id: string };
+    const created = await page.request.post(`${base}/api/kb/mem/lists`, { data: { title: "sessions to keep" } });
+    expect(created.ok()).toBeTruthy();
+    const { id: listId } = (await created.json()) as { id: string };
+    const added = await page.request.post(`${base}/api/kb/mem/lists/${listId}/entries`, { data: { artifact_id } });
+    expect(added.ok()).toBeTruthy();
 
-    // P7 — the threads view toggle renders a thread for this session.
-    await page.locator('[data-testid="sessions-view-threads"]').click();
-    await expect(page).toHaveURL(/view=threads/);
-    await expect(
-      page.locator('[data-testid="session-thread"]').first(),
-    ).toBeVisible({ timeout: 10_000 });
-
-    // P8 — "save as list" materialises the thread into an editable list and
-    // navigates to it; the session entry there carries a neutral, NON-clickable
-    // read-state marker (invariant #25 — transcripts have no read progress).
-    await page
-      .locator('[data-testid="thread-save-as-list"]')
-      .first()
-      .click();
-    await expect(page).toHaveURL(/\/lists\/[^/]+\/[^/]+/, { timeout: 10_000 });
+    await page.goto(`${base}/lists/mem/${listId}`);
     const entry = page.locator('[data-testid="list-entry"]').first();
     await expect(entry).toBeVisible({ timeout: 10_000 });
-    // The session dot is a <span> (not a <button>) — read-state suppressed.
     await expect(entry.locator(".kb-listd__dot.is-session")).toBeVisible();
     await expect(entry.locator("button.kb-listd__dot")).toHaveCount(0);
   });
 
+
   // The `?kb=<corpus>` gallery renders session transcripts as session-aware
   // cards (readable prompt + folder + counts, not the timestamped filename),
-  // shows the first-class sessions landing strip, and the transcript reader
+  // has the door to the Worklog above it, and the transcript reader
   // links back into /sessions.
-  test("gallery renders session-aware cards, landing strip, and transcript backlink", async ({
+  test("gallery renders session-aware cards, a door to the Worklog, and transcript backlink", async ({
     page,
   }) => {
     const base = `http://127.0.0.1:${PORT}`;
@@ -256,7 +185,7 @@ test.describe("/sessions view", () => {
     expect(ready, "seeded session must be indexed").toBeTruthy();
 
     // The gallery grid for the mem corpus.
-    await page.goto(`${base}/?kb=mem`);
+    await page.goto(`${base}/?kb=mem&view=grid`);
 
     // The session-aware card: readable prompt heading (NOT the timestamped
     // filename), the working-folder badge, a counts strip, and the SESSION tag.
@@ -272,24 +201,20 @@ test.describe("/sessions view", () => {
       "Session transcript",
     );
 
-    // OL L3 -- the sessions landing strip became a row in the Front Page's
-    // continuing-coverage column; it still jumps to the worklog.
-    const strip = page.getByTestId("frontpage-worklog");
-    await expect(strip).toBeVisible();
-    await expect(strip).toContainText("Session worklog");
-    await strip.click();
-    await expect(page).toHaveURL(/\/sessions\?kb=mem/, { timeout: 10_000 });
+    // From there the Worklog is one door away.
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Worklog" }).click();
+    await expect(page).toHaveURL(/\/sessions(\?|$)/, { timeout: 10_000 });
 
-    // W3.E/S3 — the transcript reader links back into /sessions via the
-    // SessionContextCard's "worklog →" action (the by-artifact join,
+    // W3.E/S3 — the transcript reader links to the session's page via the
+    // SessionContextCard's "session →" action (the by-artifact join,
     // #11's canonical sqlite lookup — replaces the deleted filename-regex
     // `SessionSelfLink`). Visible above the iframe with no rail interaction.
     await page.goto(`${base}/a/mem/${filename}`);
     const card = page.locator('[data-testid="session-context-card"]');
     await expect(card).toBeVisible({ timeout: 10_000 });
-    const backlink = card.locator('[data-testid="session-context-worklog"]');
+    const backlink = card.locator('[data-testid="session-context-page"]');
     await expect(backlink).toBeVisible({ timeout: 10_000 });
-    await expect(backlink).toHaveAttribute("href", /focus=spec-gallery-001/);
+    await expect(backlink).toHaveAttribute("href", "/sessions/spec-gallery-001");
 
     // Don't leave the synthetic transcript behind for sibling specs.
     try {
@@ -346,7 +271,7 @@ async function waitForSourceRelative(
 }
 
 test.describe("W3.E/S3 — SessionContextCard on a capture", () => {
-  test("renders above the iframe with outcome, worklog, and replay links", async ({
+  test("renders above the iframe with outcome, session page, and replay links", async ({
     page,
   }) => {
     const base = `http://127.0.0.1:${PORT}`;
@@ -366,8 +291,8 @@ test.describe("W3.E/S3 — SessionContextCard on a capture", () => {
       "Done — the context card ships above the iframe.",
     );
     await expect(
-      card.locator('[data-testid="session-context-worklog"]'),
-    ).toHaveAttribute("href", new RegExp(`focus=${sid}`));
+      card.locator('[data-testid="session-context-page"]'),
+    ).toHaveAttribute("href", `/sessions/${sid}`);
     await expect(
       card.locator('[data-testid="session-context-replay"]'),
     ).toHaveAttribute("href", new RegExp(`/replay/mem/${sid}`));
@@ -599,281 +524,6 @@ test.describe("W6 — comment on this turn (moonshots M2)", () => {
     await expect(panel).toBeVisible({ timeout: 10_000 });
     const compose = panel.locator(".cp__compose");
     await expect(compose).toBeVisible({ timeout: 10_000 });
-  });
-});
-
-test.describe("W3.D/S2 — mobile sessions bottom sheet", () => {
-  test("row tap opens the sheet as ?focus=; ✕ and scrim dismiss it", async ({
-    page,
-  }) => {
-    // ≤860px — the unified mobile breakpoint (#31/useIsMobile.ts).
-    await page.setViewportSize({ width: 390, height: 844 });
-    const base = `http://127.0.0.1:${PORT}`;
-    const sid = "spec-mobsheet-001";
-    await seedClosedSession(page, base, sid, {
-      prompt: "open the mobile sheet",
-      closing: "Done.",
-    });
-
-    // Wait for /api/sessions to surface the row (list-page fetch, not the
-    // by-artifact join used above).
-    const deadline = Date.now() + 15_000;
-    let surfaced = false;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const b = (await r.json()) as { sessions: { session_id: string }[] };
-        if (b.sessions.some((s) => s.session_id === sid)) {
-          surfaced = true;
-          break;
-        }
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(surfaced, "seeded session must surface in /api/sessions").toBeTruthy();
-
-    await page.goto(`${base}/sessions`);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    // S2 — the desktop rail column is NOT in the DOM at all on mobile
-    // (`{!isMobile && <aside className="kb-ses__rail">}`).
-    await expect(page.locator(".kb-ses__rail")).toHaveCount(0);
-
-    await row.locator(".kb-ses__row-btn").click();
-    await expect(page).toHaveURL(new RegExp(`focus=${sid}`));
-    const sheet = page.locator(".kb-ses__inspector--sheet");
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    // The inspector shows the server's `resume` for this Claude capture — the
-    // most reliable "this is the right session's sheet" signal (title/outcome
-    // placement inside the sheet isn't pinned by this spec).
-    await expect(sheet).toContainText(`claude -r ${sid}`);
-    const scrim = page.locator(".kb-sheet-scrim");
-    await expect(scrim).toBeVisible();
-
-    // ✕ dismisses — URL loses ?focus=, sheet unmounts.
-    await page.locator('[data-testid="session-sheet-close"]').click();
-    await expect(sheet).toHaveCount(0);
-    await expect(page).not.toHaveURL(/focus=/);
-
-    // Re-open, dismiss via scrim tap.
-    await row.locator(".kb-ses__row-btn").click();
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await scrim.click({ position: { x: 5, y: 5 } });
-    await expect(sheet).toHaveCount(0);
-
-    // Re-open, dismiss via Esc.
-    await row.locator(".kb-ses__row-btn").click();
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await page.keyboard.press("Escape");
-    await expect(sheet).toHaveCount(0);
-    await expect(page).not.toHaveURL(/focus=/);
-  });
-
-  test("the platform close request dismisses the sheet with no history entry (AH4)", async ({
-    page,
-  }) => {
-    await installCloseWatcherStub(page);
-    await page.setViewportSize({ width: 390, height: 844 });
-    const base = `http://127.0.0.1:${PORT}`;
-    const sid = "spec-mobsheet-ah4";
-    await seedClosedSession(page, base, sid, {
-      prompt: "close request sheet",
-      closing: "Done.",
-    });
-    const deadline = Date.now() + 15_000;
-    let surfaced = false;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const b = (await r.json()) as { sessions: { session_id: string }[] };
-        if (b.sessions.some((s) => s.session_id === sid)) {
-          surfaced = true;
-          break;
-        }
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(surfaced, "seeded session must surface in /api/sessions").toBeTruthy();
-
-    await page.goto(`${base}/sessions`);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    const made = () =>
-      page.evaluate(() => (window as unknown as { __cw: { made: number } }).__cw.made);
-    const liveCount = () =>
-      page.evaluate(() => (window as unknown as { __cw: { live: number } }).__cw.live);
-    expect(await made()).toBe(0);
-    const len = await page.evaluate(() => history.length);
-
-    await row.locator(".kb-ses__row-btn").click();
-    await expect(page).toHaveURL(new RegExp(`focus=${sid}`));
-    const sheet = page.locator(".kb-ses__inspector--sheet");
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    expect(await liveCount()).toBe(1);
-
-    await page.evaluate(() =>
-      (
-        window as unknown as { __cw: { instances: { requestClose(): void }[] } }
-      ).__cw.instances.at(-1)!.requestClose(),
-    );
-    await expect(sheet).toHaveCount(0);
-    await expect(page).not.toHaveURL(/focus=/);
-    expect(await liveCount()).toBe(0);
-    expect(await page.evaluate(() => history.length)).toBe(len);
-  });
-
-  // AH4 spec item 2 on the REAL CloseWatcher (no stub): an Esc typed in an
-  // INPUT, TEXTAREA or contentEditable inside the open sheet reaches the
-  // platform close request, and only the call site's `ignoreEscape` keeps the
-  // sheet (and `?focus=`) in place. Fails if sessions.tsx drops it.
-  test("a typed Esc inside the open sheet never dismisses it on the real close request (AH4)", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const base = `http://127.0.0.1:${PORT}`;
-    const sid = "spec-mobsheet-ah4-typing";
-    await seedClosedSession(page, base, sid, {
-      prompt: "typed escape in the sheet",
-      closing: "Done.",
-    });
-    const deadline = Date.now() + 15_000;
-    let surfaced = false;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const b = (await r.json()) as { sessions: { session_id: string }[] };
-        if (b.sessions.some((s) => s.session_id === sid)) {
-          surfaced = true;
-          break;
-        }
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(surfaced, "seeded session must surface in /api/sessions").toBeTruthy();
-
-    await page.goto(`${base}/sessions`);
-    expect(await hasRealCloseWatcher(page), "Playwright Chromium ships CloseWatcher").toBe(true);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    await row.locator(".kb-ses__row-btn").click();
-    const sheet = page.locator(".kb-ses__inspector--sheet");
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    // The sheet's content has loaded before the probe is appended into it.
-    await expect(sheet).toContainText(`claude -r ${sid}`);
-    await armTypingProbe(page, ".kb-ses__inspector--sheet");
-
-    for (const kind of ["textarea", "input", "editable"]) {
-      const prevented = await escapeIn(page, `[data-ah4-typing="${kind}"]`);
-      expect(prevented, `${kind}: the Esc reached the close request`).toBe(false);
-      await expect(sheet, `${kind}: the sheet stays open`).toBeVisible();
-      await expect(page).toHaveURL(new RegExp(`focus=${sid}`));
-    }
-
-    // A bare Esc on a non-typing target still dismisses (the existing Esc effect).
-    await escapeIn(page, "[data-ah4-plain]");
-    await expect(sheet).toHaveCount(0);
-    await expect(page).not.toHaveURL(/focus=/);
-  });
-
-  test("a shared /sessions?focus= link opens straight into the sheet", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const base = `http://127.0.0.1:${PORT}`;
-    const sid = "spec-mobsheet-002";
-    await seedClosedSession(page, base, sid, {
-      prompt: "deep link into the sheet",
-      closing: "Done.",
-    });
-    const deadline = Date.now() + 15_000;
-    let surfaced = false;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const b = (await r.json()) as { sessions: { session_id: string }[] };
-        if (b.sessions.some((s) => s.session_id === sid)) {
-          surfaced = true;
-          break;
-        }
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(surfaced).toBeTruthy();
-
-    // URL truth (#23 ethos): the sheet IS `?focus=` presence, no separate
-    // "is open" state — a direct deep link must open it with zero taps.
-    await page.goto(`${base}/sessions?focus=${sid}`);
-    await expect(
-      page.locator(".kb-ses__inspector--sheet"),
-    ).toBeVisible({ timeout: 10_000 });
-  });
-});
-
-test.describe("W3.C — projects home + husk triage", () => {
-  test("the project pill opens the projects home; a project card scopes the list", async ({
-    page,
-  }) => {
-    const base = `http://127.0.0.1:${PORT}`;
-    const sid = "spec-projhome-001";
-    await seedClosedSession(page, base, sid, {
-      prompt: "build the projects home",
-      closing: "Shipped.",
-      cwd: "/proj/projhome",
-    });
-    const deadline = Date.now() + 15_000;
-    let surfaced = false;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const b = (await r.json()) as { sessions: { session_id: string }[] };
-        if (b.sessions.some((s) => s.session_id === sid)) {
-          surfaced = true;
-          break;
-        }
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(surfaced).toBeTruthy();
-
-    await page.goto(`${base}/sessions`);
-    await page.locator('[data-testid="sessions-project-pill"]').click();
-    await expect(page).toHaveURL(/view=projects/);
-    const cards = page.locator('[data-testid="session-project-card"]');
-    await expect(cards.first()).toBeVisible({ timeout: 10_000 });
-
-    // Clicking a card scopes ?project= and returns to list view.
-    const target = cards.filter({ hasText: "projhome" }).first();
-    if (await target.count()) {
-      await target.click();
-      await expect(page).toHaveURL(/project=/);
-      await expect(page).not.toHaveURL(/view=projects/);
-    }
-  });
-
-  test("hide-trivial defaults OFF; toggling it narrows the list", async ({
-    page,
-  }) => {
-    const base = `http://127.0.0.1:${PORT}`;
-    await page.goto(`${base}/sessions`);
-    const toggle = page.locator('[data-testid="sessions-hide-trivial"]');
-    await expect(toggle).toBeVisible();
-    // W3.C build-order decision: hide-trivial starts UNCHECKED (every
-    // session shown by default, including trivial husks — never hidden by
-    // omission; see the W3 build report for the deviation from the design
-    // doc's "hide by default" recommendation).
-    // OL R4 — the toggle is a ViewBar button, so the state is aria-pressed.
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
-    // DEP-RR7 — plain `.click()` + a polling `toBeChecked()` assertion, not
-    // `.check()`: `.check()` verifies the post-click state with a single
-    // immediate read (no retry), and under `v7_startTransition` (main.tsx)
-    // the `checked` prop — driven by this route's `setParams`-backed
-    // `hideTrivial`, not local state — now commits through a deferred React
-    // transition rather than synchronously inside the click. The click
-    // itself and the resulting navigation are correct (verified pressed
-    // AND the URL both land); only `.check()`'s one-shot verify races it.
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-pressed", "true");
-    await expect(page).toHaveURL(/substance=routine%2Csubstantive|substance=routine,substantive/);
   });
 });
 
@@ -1329,7 +979,7 @@ test.describe("W7 (R15/LF-1/LF-2) — follow mode, Tier-0 surfaces", () => {
 });
 
 test.describe("MI-W4.2c — 'Memories recalled' (the pull side of 'Memories produced')", () => {
-  test("a kb-recall hook injection in the transcript surfaces in the inspector", async ({
+  test("a kb-recall hook injection in the transcript is on the session's page", async ({
     page,
   }) => {
     const base = `http://127.0.0.1:${PORT}`;
@@ -1367,28 +1017,17 @@ test.describe("MI-W4.2c — 'Memories recalled' (the pull side of 'Memories prod
     }
     expect(ready, "the memory_recalls ledger must land").toBeTruthy();
 
-    await page.goto(`${base}/sessions`);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    await row.locator(".kb-ses__row-btn").click();
-
-    const insp = page.locator(".kb-ses__inspector");
-    await expect(insp).toContainText("Memories recalled");
-    // The injected line names a literal id ("aaaaaaaaaaaa") that won't
-    // match any REAL memory's content-hashed id in this corpus, so the
-    // row falls back to rendering the bare id (title unresolved) — this
-    // is itself the contract under test (`fetchSessionRecalls`' doc
-    // comment: the ledger ROW survives even when the memory doesn't).
-    await expect(
-      insp.locator('[data-testid="session-recalls-list"] li').first(),
-    ).toContainText("aaaaaaaaaaaa", { timeout: 10_000 });
+    await page.goto(`${base}/sessions/${sid}`);
+    const memory = page.locator('[data-testid="session-sec-memory"]');
+    await expect(memory.locator('[data-testid="session-memory-recalled-total"]')).toHaveText("1 recalled", { timeout: 10_000 });
+    // The injected line names an id no memory of this corpus has: the row of the ledger stays, by its id.
+    await expect(memory).toContainText("aaaaaaaaaaaa");
   });
 
-  // OL IDEA3 — the session evidence card: a session that edited a file and
-  // then ran `cargo test` says so on its worklog row, and the inspector's
-  // Checks section names the command. (No `<`, `>` or `&` anywhere in the
-  // transcript: it rides inside a `<pre>`.)
-  test("a session that ran its tests after its last edit says so, row and inspector", async ({
+  // OL IDEA3 — a session that edited a file and then ran `cargo test` says so
+  // on its page, and the Checks section names the command. (No `<`, `>` or `&`
+  // anywhere in the transcript: it rides inside a `<pre>`.)
+  test("a session that ran its tests after its last edit says so on its page", async ({
     page,
   }) => {
     const base = `http://127.0.0.1:${PORT}`;
@@ -1424,112 +1063,10 @@ test.describe("MI-W4.2c — 'Memories recalled' (the pull side of 'Memories prod
     }
     expect(verdict, "the evidence verdict must be derived").toBe("verified");
 
-    await page.goto(`${base}/sessions`);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 10_000 });
-    await expect(row.locator('[data-testid="session-row-evidence"]')).toHaveText(
-      "cargo test passed after the last edit",
-    );
-
-    await row.locator(".kb-ses__row-btn").click();
+    await page.goto(`${base}/sessions/${sid}`);
     const checks = page.locator('[data-testid="session-checks"]');
     await expect(checks).toBeVisible({ timeout: 10_000 });
+    await expect(checks.locator('[data-testid="session-checks-phrase"]')).toHaveText("cargo test passed after the last edit");
     await expect(checks).toContainText("cargo test -p widget");
-  });
-});
-
-
-// DK-SESS-A - the desktop list chrome and rail, at 1280x720.
-test.describe("DK-SESS-A - desktop /sessions chrome", () => {
-  test("one head row, one view bar, one meta line; the cursor row has the accent bar; the rail clamps", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    const base = `http://127.0.0.1:${PORT}`;
-    const sid = "spec-dksessa-list-0001";
-    const seed = await page.request.post(`${base}/api/kb/mem/artifacts`, {
-      data: {
-        title: `Session transcript 20260524T100100Z`,
-        body_html: seedTranscriptBody(),
-        category: "memory-session",
-        session_id: sid,
-      },
-    });
-    expect(seed.ok()).toBeTruthy();
-
-    const deadline = Date.now() + 15_000;
-    let surfaced = false;
-    while (Date.now() < deadline) {
-      const r = await page.request.get(`${base}/api/sessions`);
-      if (r.ok()) {
-        const b = (await r.json()) as { sessions: { session_id: string }[] };
-        if (b.sessions.some((s) => s.session_id === sid)) {
-          surfaced = true;
-          break;
-        }
-      }
-      await new Promise((rs) => setTimeout(rs, 200));
-    }
-    expect(surfaced, "seeded session must surface in /api/sessions").toBeTruthy();
-
-    await page.goto(`${base}/sessions`);
-    const row = page.locator(`[data-session-id="${sid}"]`);
-    await expect(row).toBeVisible({ timeout: 15_000 });
-
-    // One head row: the title, the pill and the Worklog tabs share a line.
-    await expect(async () => {
-      const { h1, pill, tabs } = await boxesOf(page, {
-        h1: ".kb-ses__head h1",
-        pill: '[data-testid="sessions-project-pill"]',
-        tabs: ".kb-ses__head nav.kb-sectiontabs",
-      });
-      expect(Math.abs((pill.y + pill.height / 2) - (h1.y + h1.height / 2))).toBeLessThan(h1.height);
-      expect(Math.abs((tabs.y + tabs.height / 2) - (h1.y + h1.height / 2))).toBeLessThan(h1.height);
-    }).toPass(SETTLE);
-
-    // One bar, one meta line, in that order, the meta line holding the count.
-    await expect(page.locator("[data-kb-viewbar]")).toHaveCount(1);
-    await expect(page.locator(".kb-ses__metaline")).toHaveCount(1);
-    await expect(page.locator('[data-testid="sessions-meta-line"] [data-testid="sessions-count"]')).toContainText("session");
-    await expect(async () => {
-      const { bar, meta } = await boxesOf(page, { bar: ".kb-ses__viewbar", meta: ".kb-ses__metaline" });
-      expect(meta.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
-    }).toPass(SETTLE);
-
-    // Selecting the row marks it with a 2px accent bar and opens the rail at its clamped width.
-    await row.locator(".kb-ses__row-btn").click();
-    await expect(row).toHaveClass(/is-selected/);
-    await expect(row).toHaveCSS("box-shadow", /inset/);
-    const rail = await page.locator(".kb-ses__rail").boundingBox();
-    expect(rail!.width).toBeGreaterThanOrEqual(319);
-    expect(rail!.width).toBeLessThanOrEqual(441);
-
-    // Follow reveal, against the real stylesheet. A live-presence row cannot be seeded here, so the same link the
-    // live row renders is appended to a row, and the cascade is what is under test: hidden at rest, revealed by
-    // keyboard focus (Tab, no mouse) and on the cursor row, and never removed from the tab order.
-    await page.mouse.move(0, 0);
-    await page.evaluate((id) => {
-      const r = document.querySelector(`[data-session-id="${id}"]`)!;
-      const a = document.createElement("a");
-      a.className = "kb-ses__row-presence-link kb-ses__row-follow";
-      a.setAttribute("href", "#follow");
-      a.setAttribute("aria-label", "follow live session");
-      r.appendChild(a);
-      (document.activeElement as HTMLElement | null)?.blur();
-    }, sid);
-    const follow = row.locator(".kb-ses__row-follow");
-    // The row is the cursor row (clicked above), so it is revealed by .is-selected; drop that to test focus alone.
-    await page.evaluate((id) => document.querySelector(`[data-session-id="${id}"]`)!.classList.remove("is-selected"), sid);
-    await expect(follow).toHaveCSS("opacity", "0");
-    await row.locator(".kb-ses__row-btn").focus();
-    await expect(follow).toHaveCSS("opacity", "1");
-    await page.keyboard.press("Tab");
-    await expect(follow).toBeFocused();
-    await expect(follow).toHaveCSS("opacity", "1");
-    await page.evaluate((id) => {
-      (document.activeElement as HTMLElement).blur();
-      document.querySelector(`[data-session-id="${id}"]`)!.classList.add("is-selected");
-    }, sid);
-    await expect(follow).toHaveCSS("opacity", "1");
   });
 });

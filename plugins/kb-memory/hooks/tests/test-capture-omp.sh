@@ -84,11 +84,16 @@ fi
 
 body="$(sed -n '/<pre>/,/<\/pre>/p' "$out" | sed '1d;$s|</pre>$||')"
 
-# Leaf chain: the abandoned branch (b1) must never appear; main chain does.
-if printf '%s\n' "$body" | grep -q 'ABANDONED BRANCH LINE'; then
-  bad "abandoned branch entry leaked into the capture (leaf-chain filter broken)"
+# WAYS-LEFT: the branch that was left (b1) is kept in its place and marked with
+# the row it parted from; no line of the live chain carries a mark.
+left_line="$(printf '%s\n' "$body" | grep 'ABANDONED BRANCH LINE')"
+if [ "$(printf '%s\n' "$body" | grep -c '"leftBehind":')" = 1 ] \
+  && printf '%s' "$left_line" | jq -e '.type == "user" or .type == "assistant"' >/dev/null 2>&1 \
+  && printf '%s' "$left_line" | jq -e --arg p "$(jq -r 'select(.type == "message") | select(tostring | contains("ABANDONED BRANCH LINE")) | .parentId' "$SESSION" 2>/dev/null)" \
+    '.leftBehind.after | startswith($p)' >/dev/null 2>&1; then
+  ok "the message of the left branch is kept and names the row where it parted"
 else
-  ok "abandoned branch entry excluded by leaf-chain resolution"
+  bad "left branch wrong: $left_line"
 fi
 if printf '%s\n' "$body" | grep -q '"type":"title"'; then
   bad "fixed-width title slot leaked into the capture"
@@ -758,8 +763,8 @@ else
   bad "duplicate responseId not deduped: $(sx_line dup)"
 fi
 sx_dedup="$(printf '%s\n' "$sx_body" | jq -s '[.[] | .message.harness_usage?.output // empty] | add')"
-sx_naive="$(printf '%s\n' "$sx_body" | jq -s '[.[] | select(.type == "assistant") | .message.usage.output_tokens // 0] | add')"
-# deduped = R1 50 + R5(R6) 7 = 57 ; naive legacy sum = 50+50+5+1?no (abandoned excluded)+0+7 = 112
+sx_naive="$(printf '%s\n' "$sx_body" | jq -s '[.[] | select(.type == "assistant" and (has("leftBehind") | not)) | .message.usage.output_tokens // 0] | add')"
+# deduped = R1 50 + R5(R6) 7 = 57 ; naive legacy sum over the live lines = 50+50+5+0+7 = 112
 if [ "$sx_dedup" = "57" ] && [ "$sx_naive" = "112" ] && [ "$sx_dedup" != "$sx_naive" ]; then
   ok "sum of harness_usage.output is the deduped total (57), a naive per-line sum differs (112)"
 else
@@ -778,7 +783,7 @@ else
   bad "junk line wrong: $(sx_line junk)"
 fi
 if [ "$(sxq 'live R6' '.message.harness_usage.response_id')" = "R6" ] \
-  && ! printf '%s\n' "$sx_body" | grep -q '"text":"abandoned"'; then
+  && sx_line abandoned | jq -e 'has("leftBehind") and (.message | has("harness_usage") | not)' >/dev/null 2>&1; then
   ok "abandoned-branch duplicate responseId does not suppress the live entry"
 else
   bad "leaf-chain-only dedupe broken: $(sx_line 'live R6')"
@@ -1268,6 +1273,86 @@ if rc_is rc_error '.is_error == true and .harness_exit == 2 and .content[0].text
   ok "a failed bash result is cut at 16384 chars too and keeps is_error and harness_exit"
 else
   bad "failed result cut wrong: length $(rc_len rc_error)"
+fi
+
+echo
+echo "== WAYS-LEFT: messages of a branch that was left =="
+# m <id> <parent|null> <user|assistant> <text> : one omp message row
+wl_m() {
+  local p="\"$2\""; [ "$2" = null ] && p=null
+  printf '{"type":"message","id":"%s","parentId":%s,"timestamp":"2026-12-28T10:00:00.000Z","message":{"role":"%s","content":[{"type":"text","text":"%s"}]%s}}\n' "$1" "$p" "$3" "$4" "${5:-}"
+}
+WL_SID=0abc0001-1111-4222-8333-444444444444
+WL_T="-1111-4222-8333-444444444444"
+wl_head() { printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-12-28T10:00:00.000Z","cwd":"/tmp/wl"}\n' "$WL_SID"; }
+# the capture of the session file on stdin, line by line
+wl_body() {
+  rm -f "$KB_SESSIONS_DIR"/session-*.html
+  cat >"$TMPROOT/wl.jsonl"
+  "$CAPTURE" "$TMPROOT/wl.jsonl" >/dev/null 2>&1
+  sed -n '/<pre>/,/<\/pre>/p' "$(find "$KB_SESSIONS_DIR" -name 'session-*.html' | head -1)" | sed '1s/.*<pre>//;$s|</pre>.*$||'
+}
+wl_live_a() { wl_m 0a000001 null user one; wl_m 0a000002 0a000001 assistant "answer one"; }
+wl_left() {
+  wl_m 0b000001 0a000002 user "left ask"
+  wl_m 0b000002 0b000001 assistant "left answer" ',"responseId":"r-left","usage":{"input":3,"output":4}'
+  printf '{"type":"custom","customType":"kb.recall","id":"0b000003","parentId":"0b000002","timestamp":"2026-12-28T10:00:00.000Z","data":{"markers":[{"kb":"k","id":"aaaaaaaaaaaa"}]}}\n'
+  wl_m 0b000004 0b000003 user "left last"
+}
+wl_live_b() { wl_m 0c000001 0a000002 user two; wl_m 0c000002 0c000001 assistant "answer two"; }
+{ wl_head; wl_live_a; wl_live_b; } | wl_body >"$TMPROOT/wl.plain"
+{ wl_head; wl_live_a; wl_left; wl_live_b; } | wl_body >"$TMPROOT/wl.forked"
+if [ "$(grep -c "\"uuid\":" "$TMPROOT/wl.plain")" = 4 ] && grep -v '"leftBehind":' "$TMPROOT/wl.forked" | cmp -s - "$TMPROOT/wl.plain"; then
+  ok "the lines of the live chain are byte for byte those of the session without the left branch"
+else
+  bad "live lines changed: $(grep -v '"leftBehind":' "$TMPROOT/wl.forked" | diff - "$TMPROOT/wl.plain" | head -5)"
+fi
+if [ "$(jq -r '.uuid // .type' "$TMPROOT/wl.forked" | tr '\n' ' ')" = "adapter-meta 0a000001$WL_T 0a000002$WL_T 0b000001$WL_T 0b000002$WL_T 0b000004$WL_T 0c000001$WL_T 0c000002$WL_T " ] \
+  && [ "$(jq -r 'select(has("leftBehind")) | .leftBehind.after' "$TMPROOT/wl.forked" | sort -u)" = "0a000002$WL_T" ]; then
+  ok "left messages stand where the file has them, with the same kind of uuid and the row where they parted; a left recall record is no line"
+else
+  bad "left lines wrong: $(jq -c '[.uuid, .leftBehind]' "$TMPROOT/wl.forked" | tr '\n' ' ')"
+fi
+if [ "$(jq -r 'select(.message.harness_usage.response_id == "r-left") | .message.usage.output_tokens' "$TMPROOT/wl.forked")" = 4 ]; then
+  ok "the usage of a left answer is kept"
+else
+  bad "usage of the left answer is missing"
+fi
+# A branch_summary is the text of its place, not a message.
+{
+  wl_head; wl_live_a; wl_left
+  printf '{"type":"branch_summary","id":"0d000001","parentId":"0a000002","timestamp":"2026-12-28T10:00:00.000Z","fromId":"0b000004","summary":"tried the other way"}\n'
+  wl_m 0d000002 0d000001 user two
+} | wl_body >"$TMPROOT/wl.sum"
+if [ "$(jq -c 'select(.subtype == "branch_summary") | [.type, .content, has("message")]' "$TMPROOT/wl.sum")" = '["system","tried the other way",false]' ]; then
+  ok "a branch_summary becomes the text of that place, not a message"
+else
+  bad "branch_summary wrong: $(grep branch_summary "$TMPROOT/wl.sum")"
+fi
+# /clear still hides everything before it, left branches too; one after it is kept.
+{
+  wl_head; wl_live_a; wl_left; wl_live_b
+  printf '{"type":"reset_boundary","id":"0e000001","parentId":"0c000002","timestamp":"2026-12-28T10:00:00.000Z"}\n'
+  wl_m 0e000002 0e000001 user "after clear"; wl_m 0e000003 0e000002 user "left after clear"; wl_m 0e000004 0e000002 user "end"
+} | wl_body >"$TMPROOT/wl.clear"
+if [ "$(jq -r 'select(.message) | .message.content[0].text + (if has("leftBehind") then " (left)" else "" end)' "$TMPROOT/wl.clear" | tr '\n' ',')" = "after clear,left after clear (left),end," ]; then
+  ok "/clear cuts the left branches before it as well"
+else
+  bad "/clear: $(jq -r '.message.content[0].text // empty' "$TMPROOT/wl.clear" | tr '\n' ',')"
+fi
+# A chain with a missing parent says nothing about the rows beside it.
+{ wl_head; wl_m 0a000001 null user one; wl_m 0c000001 0a00ffff user two; } | wl_body >"$TMPROOT/wl.broken"
+if ! grep -q leftBehind "$TMPROOT/wl.broken" && [ "$(jq -r '.message.content[0].text // empty' "$TMPROOT/wl.broken")" = two ]; then
+  ok "no message is called left behind when the chain cannot be followed to its start"
+else
+  bad "broken chain: $(cat "$TMPROOT/wl.broken")"
+fi
+# omp writes a late record that names the row it is really at.
+{ wl_head; wl_live_a; wl_live_b; printf '{"type":"model_usage","id":"0f000001","parentId":"0a000001","activeLeafId":"0c000002","timestamp":"2026-12-28T10:00:00.000Z"}\n'; } | wl_body >"$TMPROOT/wl.late"
+if cmp -s "$TMPROOT/wl.late" "$TMPROOT/wl.plain"; then
+  ok "a late record that names the current row leaves the conversation as it is"
+else
+  bad "late record: $(jq -c '[.uuid, .leftBehind]' "$TMPROOT/wl.late" | tr '\n' ' ')"
 fi
 
 echo

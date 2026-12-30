@@ -117,7 +117,7 @@ test.describe("Home - blocked on you (OL IDEA1)", () => {
     const link = first.locator("[data-kbc-home-inbox-lane]");
     await expect(link).toHaveAttribute("data-kbc-home-inbox-lane", "kb-blocked", { timeout: 10_000 });
     await expect(link).toHaveText("1 session blocked on you \u00b7 demo \u00b7 permission: Bash");
-    await expect(link).toHaveAttribute("href", "https://kb.example.com/sessions#kb-now-blocked");
+    await expect(link).toHaveAttribute("href", "https://kb.example.com/sessions#running-elsewhere");
     await expect(link).toHaveAttribute("target", "_blank");
   });
 

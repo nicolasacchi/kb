@@ -116,7 +116,7 @@ for (const size of SIZES) {
 
     test("versions: no title, a 44 px head within its cap, 44 px controls, a 16 px date input", async ({ page }) => {
       await openDock(page, size, "dock-versions");
-      await expect(page.locator(".versions-panel .vp__title")).toHaveCount(0);
+      await expect(page.locator(".versions-panel .vp__head")).not.toContainText("Versions");
       const head = await page.locator(".versions-panel .vp__head").evaluate((e) => e.getBoundingClientRect().height);
       const cap = capOf("reader-versions", size, "versions head");
       expect(cap, "versions head cap exists").not.toBeNull();

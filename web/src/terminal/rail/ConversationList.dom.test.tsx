@@ -42,7 +42,7 @@ const virtual: VirtualOverrides = {
   },
 };
 
-function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null, line: { id: string; text: string } | null = null, newestFirst = false) {
+function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null, line: { id: string; text: string } | null = null, newestFirst = false, pendingId: string | null = null) {
   return (
     <ConversationList termId="t1"
       ref={ref}
@@ -52,6 +52,7 @@ function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null
       mine={false}
       matches={NONE}
       current={current}
+      pendingId={pendingId}
       line={line}
       newestFirst={newestFirst}
       virtualOptions={virtual}
@@ -121,13 +122,23 @@ describe("ConversationList windowing", () => {
       asks: [{ kind: "ask", q: "Which one?", options: [], answer: null, pending: true }],
     });
     const ref = createRef<ConvListHandle>();
-    const { container } = render(list(rows, ref));
+    const { container } = render(list(rows, ref, null, null, false, rows[1500].id));
     const sel = `[data-turn="${rows[1500].id}"]`;
     expect(container.querySelector(sel)).toBeNull();
     ref.current?.focusRow(rows[1500].id);
     await waitFor(() => expect(container.querySelector(sel)).not.toBeNull(), { timeout: 3000 });
     await waitFor(() => expect(document.activeElement?.getAttribute("data-turn")).toBe(rows[1500].id), { timeout: 3000 });
     expect(container.querySelector(`${sel} [data-pending="true"]`)).not.toBeNull();
+  });
+
+  it("only the turn that is asked now is marked Pending, whatever the capture left open", () => {
+    const open = [{ kind: "ask", q: "Which one?", options: [], answer: null, pending: true }];
+    const rows = [mkRow(1, 1, { asks: open }), mkRow(2, 2, { asks: open })];
+    const { container, rerender } = render(list(rows, undefined, null, null, false, rows[1].id));
+    const marked = () => Array.from(container.querySelectorAll('[data-pending="true"]')).map((el) => el.closest("[data-turn]")?.getAttribute("data-turn"));
+    expect(marked()).toEqual([rows[1].id]);
+    rerender(list(rows));
+    expect(marked()).toEqual([]);
   });
 
   it("focusRow on an unknown id does nothing", () => {

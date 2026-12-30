@@ -788,6 +788,8 @@ struct FakeHost {
     /// `show MainPID` answer: None = systemctl unavailable.
     main_pid: Option<(bool, String)>,
     enabled: Option<String>,
+    /// What `show-environment` prints.
+    block: Option<String>,
     procs: Vec<(u32, String, Option<u32>)>,
     uid: Option<u32>,
     environ: std::collections::HashMap<u32, Vec<u8>>,
@@ -803,6 +805,7 @@ impl doctor::HostProbe for FakeHost {
                 .clone()
                 .map(|(ok, out)| (ok, out, String::new())),
             Some("is-enabled") => self.enabled.clone().map(|o| (true, o, String::new())),
+            Some("show-environment") => self.block.clone().map(|o| (true, o, String::new())),
             _ => None,
         }
     }
@@ -1014,4 +1017,42 @@ fn doctor_probe_source_is_named_in_the_detail() {
     let skip = doctor::decide_harness("omp", None, None, false);
     let c = doctor::with_probe_source(skip, doctor::ProbeSource::Shell);
     assert!(!c.detail.contains("probed via"), "{}", c.detail);
+}
+
+/// The row says that there is a desk and where it was found, in names only.
+/// Every path is the test's own: the desk of the machine that runs it is not
+/// looked at, because the runner's environment has the runtime dir.
+#[test]
+fn doctor_says_where_the_desk_was_found_and_never_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland-1");
+    let runtime = format!("XDG_RUNTIME_DIR={}\0", dir.path().display());
+    let host = |block: Option<&str>, environ: &str| FakeHost {
+        main_pid: Some((true, "7\n".into())),
+        block: block.map(str::to_string),
+        environ: [(7, environ.as_bytes().to_vec())].into(),
+        ..FakeHost::default()
+    };
+    let named = "API_TOKEN=synthetic-secret\nWAYLAND_DISPLAY=wayland-1\n";
+
+    let none = doctor::desktop_check(&host(Some(named), &runtime));
+    assert_eq!(none.status, CheckStatus::Skip, "nothing listens there");
+
+    let _open = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    for (block, source) in [
+        (Some(named), "the systemd user manager"),
+        (None, "XDG_RUNTIME_DIR"),
+    ] {
+        let found = doctor::desktop_check(&host(block, &runtime));
+        assert_eq!(found.status, CheckStatus::Pass);
+        assert!(found.detail.contains(source), "{}", found.detail);
+        assert!(found.detail.contains("WAYLAND_DISPLAY"));
+        for value in ["wayland-1", "synthetic-secret", "API_TOKEN"] {
+            assert!(!found.detail.contains(value), "{}", found.detail);
+        }
+    }
+    let off = format!("{runtime}KB_TERM_DESKTOP_WINDOWS=off\0");
+    let off = doctor::desktop_check(&host(Some(named), &off));
+    assert_eq!(off.status, CheckStatus::Skip);
+    assert!(off.detail.contains("switched off"));
 }

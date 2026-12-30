@@ -3,7 +3,7 @@
    replay chunk instead of the initial bundle. Tokens only (see
    styles/tokens.css) — no literal colours. */
 
-/* Fills the RailShell `.view` cell (itself `height: 100%`), so the rail and
+/* Fills the PageShell `.view` cell (itself `height: 100%`), so the rail and
    the stage each own their own scroller instead of the whole page scrolling.
    The cell has no padding, so the page brings its own. */
 .kb-replay {

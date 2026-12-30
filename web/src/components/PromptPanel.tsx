@@ -1,24 +1,18 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPrompt, lookupArtifact } from "../api/client";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { diffLines, type PromptDiffLine } from "../lib/promptDiff";
 import { toast } from "../lib/toast";
 
-// W2.11 — the generation prompt as first-class content, living at the head
-// of the Story tab (see BiographyTab.tsx, which renders this in place of
-// its old "deferred" placeholder). ONE home per invariant #30: this is a
-// section inside the existing `story` inspector sub-tab, not a new rail
-// icon — it therefore also appears for free inside the merged "all" tab
-// (PreviewInspector's `show(tab) = tab === t || tab === "all"`).
+// The request a document was made from (its `<template id="kb-prompt">`). The
+// Sessions tab mounts it only while its part, "The first request", is open.
 //
-// Query key `["prompt", kb, id]`, staleTime Infinity, no bridge wiring
-// (queryClient.ts documents why: prompts only change on reindex, and this
-// phase deliberately doesn't wire a new bridge invalidation for that rare
-// case — see the key-contract comment there).
+// Query key `["prompt", kb, id]`, staleTime Infinity, no bridge wiring: it only
+// changes on reindex (queryClient.ts has the reasons).
 //
-// `stripped: true` (a strip-configured corpus refusing a non-loopback
-// reader) always renders as an honest inline sentence — never an error
-// state, never a blank collapse.
+// `stripped: true` (the corpus keeps it from a reader who is not on this
+// machine) is said in a sentence: it is no error.
 
 // Mirrors `kb_core::parser::PROMPT_MAX_BYTES` — display-only (the daemon
 // already applied this cap at index time; this is just so the byte count
@@ -37,14 +31,13 @@ export default function PromptPanel({
   kb: string;
   artifactId: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareQuery, setCompareQuery] = useState("");
   const [compareTargetId, setCompareTargetId] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isError, refetch } = useQuery({
     queryKey: ["prompt", kb, artifactId],
     queryFn: ({ signal }) => fetchPrompt(kb, artifactId, signal),
     staleTime: Infinity,
@@ -60,17 +53,21 @@ export default function PromptPanel({
     staleTime: Infinity,
   });
 
-  if (isLoading) return null;
-  if (!data) return null;
-
-  if (data.stripped) {
+  if (isError) {
     return (
-      <p className="kb-promptpanel__withheld">
-        prompt withheld on this corpus for non-local readers
-      </p>
+      <div className="kb-panel__tools" role="alert">
+        <span className="kb-panel__err">The request could not be loaded.</span>
+        <button type="button" className="kb-panel__btn" onClick={() => void refetch()}>
+          Try again
+        </button>
+      </div>
     );
   }
-  if (!data.prompt) return null;
+  if (!data) return <LoadingRows rows={3} rowHeight="20px" label="Loading the request" />;
+  if (data.stripped) {
+    return <p className="kb-panel__hint">It is only shown on the machine kb runs on.</p>;
+  }
+  if (!data.prompt) return <p className="kb-panel__hint">This document does not carry one.</p>;
 
   const promptText = data.prompt;
 
@@ -116,103 +113,88 @@ export default function PromptPanel({
 
   return (
     <div className="kb-promptpanel">
-      <button
-        type="button"
-        className="kb-promptpanel__toggle"
-        data-kb-act="prompt-toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <span aria-hidden>{expanded ? "▾" : "▸"}</span> prompt ·{" "}
-        {data.size_bytes} / {PROMPT_CAP_BYTES} bytes
-      </button>
-      {expanded && (
-        <div className="kb-promptpanel__body">
-          <pre className="kb-promptpanel__text">{promptText}</pre>
-          <div className="kb-promptpanel__actions">
+      <p className="kb-panel__meta">
+        {data.size_bytes} of {PROMPT_CAP_BYTES} bytes
+      </p>
+      <pre className="kb-promptpanel__text">{promptText}</pre>
+      <div className="kb-panel__tools">
+        <button type="button" className="kb-panel__btn" data-kb-act="prompt-copy-template" onClick={onCopyAsTemplate}>
+          Copy as template
+        </button>
+        <button
+          type="button"
+          className="kb-panel__btn"
+          data-kb-act="prompt-compare"
+          aria-expanded={compareOpen}
+          onClick={() => setCompareOpen((v) => !v)}
+        >
+          Compare
+        </button>
+      </div>
+      {compareOpen && (
+        <div className="kb-promptpanel__compare">
+          <div className="kb-panel__tools">
+            <input
+              type="text"
+              className="kb-panel__field"
+              placeholder="id or path of another document"
+              value={compareQuery}
+              onChange={(e) => setCompareQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void onCompareSubmit();
+              }}
+            />
             <button
               type="button"
-              className="kb-promptpanel__act"
-              data-kb-act="prompt-copy-template"
-              onClick={onCopyAsTemplate}
+              className="kb-panel__btn"
+              data-kb-act="prompt-compare-go"
+              disabled={resolving || !compareQuery.trim()}
+              onClick={() => void onCompareSubmit()}
             >
-              copy as template
-            </button>
-            <button
-              type="button"
-              className="kb-promptpanel__act"
-              data-kb-act="prompt-compare"
-              onClick={() => setCompareOpen((v) => !v)}
-            >
-              compare…
+              Compare
             </button>
           </div>
-          {compareOpen && (
-            <div className="kb-promptpanel__compare">
-              <div className="kb-promptpanel__comparerow">
-                <input
-                  type="text"
-                  className="kb-promptpanel__compareinput"
-                  placeholder="artifact id or source-rel path"
-                  value={compareQuery}
-                  onChange={(e) => setCompareQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void onCompareSubmit();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="kb-promptpanel__act"
-                  data-kb-act="prompt-compare-go"
-                  disabled={resolving || !compareQuery.trim()}
-                  onClick={() => void onCompareSubmit()}
-                >
-                  compare
-                </button>
+          {resolving && <div className="kb-panel__hint">resolving…</div>}
+          {resolveError && (
+            <div className="kb-panel__err">{resolveError}</div>
+          )}
+          {compareTargetId && cmp.isLoading && (
+            <div className="kb-panel__hint">fetching…</div>
+          )}
+          {compareTargetId && !cmp.isLoading && cmp.data?.stripped && (
+            <div className="kb-panel__err">
+              {compareTargetId}'s prompt is withheld on this corpus for
+              non-local readers
+            </div>
+          )}
+          {compareTargetId &&
+            !cmp.isLoading &&
+            cmp.data &&
+            !cmp.data.stripped &&
+            !cmp.data.prompt && (
+              <div className="kb-panel__hint">
+                {compareTargetId} has no stored prompt
               </div>
-              {resolving && <div className="kb-pinsp__hint">resolving…</div>}
-              {resolveError && (
-                <div className="kb-promptpanel__err">{resolveError}</div>
-              )}
-              {compareTargetId && cmp.isLoading && (
-                <div className="kb-pinsp__hint">fetching…</div>
-              )}
-              {compareTargetId && !cmp.isLoading && cmp.data?.stripped && (
-                <div className="kb-promptpanel__err">
-                  {compareTargetId}'s prompt is withheld on this corpus for
-                  non-local readers
+            )}
+          {diff && (
+            <div className="kb-promptpanel__diff">
+              {diff.map((ln, i) => (
+                <div
+                  key={i}
+                  className={`kb-promptpanel__diffline kb-promptpanel__diffline--${ln.tag}`}
+                >
+                  <span className="kb-promptpanel__diffsign" aria-hidden>
+                    {ln.tag === "insert"
+                      ? "+"
+                      : ln.tag === "delete"
+                        ? "-"
+                        : " "}
+                  </span>
+                  <span className="kb-promptpanel__difftext">
+                    {ln.text}
+                  </span>
                 </div>
-              )}
-              {compareTargetId &&
-                !cmp.isLoading &&
-                cmp.data &&
-                !cmp.data.stripped &&
-                !cmp.data.prompt && (
-                  <div className="kb-pinsp__hint">
-                    {compareTargetId} has no stored prompt
-                  </div>
-                )}
-              {diff && (
-                <div className="kb-promptpanel__diff">
-                  {diff.map((ln, i) => (
-                    <div
-                      key={i}
-                      className={`kb-promptpanel__diffline kb-promptpanel__diffline--${ln.tag}`}
-                    >
-                      <span className="kb-promptpanel__diffsign" aria-hidden>
-                        {ln.tag === "insert"
-                          ? "+"
-                          : ln.tag === "delete"
-                            ? "-"
-                            : " "}
-                      </span>
-                      <span className="kb-promptpanel__difftext">
-                        {ln.text}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              ))}
             </div>
           )}
         </div>

@@ -477,8 +477,12 @@ test.describe("Two terminals side by side", () => {
     await openConversation(page);
     const agent = "a0000000000000001";
     const larger = pane(page, "kb1").getByTestId("agent-large");
+    // The panels are the active pane's: the line of this one makes it active and opens its tab.
     await pane(page, "kb1").getByTestId("agents-line").click();
-    await pane(page, "kb1").locator(`[data-testid="agent-row"][data-agent="${agent}"]`).getByTestId("agent-larger").click();
+    await expectActive(page, "kb1");
+    await expect(page.locator('[data-testid="term-tab-agents"]')).toHaveAttribute("aria-selected", "true");
+    await page.locator(`[data-testid="agents-tab"] [data-testid="agent-row"][data-agent="${agent}"]`).getByTestId("agent-open").click();
+    await page.getByTestId("agent-larger").click();
     await expect(page).toHaveURL(url(`kb1?beside=kb2&agent=kb1/wf_00000001-aaa/${agent}`));
     await expect(larger).toBeVisible();
     const { sockets } = t.tap.kb2;

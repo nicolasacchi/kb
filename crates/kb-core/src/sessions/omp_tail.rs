@@ -26,6 +26,9 @@
 //!   resolves a whole file: a backward walk from the leaf over the entries of
 //!   the chunk, cut after the last `reset_boundary` (`/clear`). The window
 //!   may start mid-file; the walk stops where the window does.
+//!   What stands beside that branch was left behind when the conversation went
+//!   back (WAYS-LEFT). It keeps its place, and each of its lines names the row
+//!   where it parted (`leftBehind`), exactly as in the capture.
 //! * Every later entry must name the current leaf as its `parentId`. One that
 //!   does not (a rewind, a fork point, a re-answered question) ends the
 //!   chunk with `reset: true`, and so does a `/clear` boundary once lines
@@ -121,6 +124,18 @@ pub struct OmpTailChunk {
     pub reset: bool,
 }
 
+/// WAYS-LEFT: a go-back that omp has not written down. omp moves its leaf in
+/// memory and writes nothing until the next message, so only its own process
+/// can say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WentBack {
+    /// The entry the conversation stands at now; `None`: before the first.
+    pub leaf: Option<String>,
+    /// The newest entry of the file at that moment. Once the file holds a newer
+    /// one, that one says where the conversation stands.
+    pub last: String,
+}
+
 /// The incremental omp-to-Claude line translator of one session.
 pub struct OmpTailTranslator {
     sid: String,
@@ -141,6 +156,8 @@ pub struct OmpTailTranslator {
     last_answer_ms: Option<i64>,
     /// A line was emitted since the last fresh start.
     emitted: bool,
+    /// The go-back the file does not tell yet. Survives a fresh start.
+    went_back: Option<WentBack>,
 }
 
 /// The four fields that place an entry in the tree.
@@ -167,6 +184,9 @@ where
 /// One tree entry of a chunk: its place in the tree and its source line.
 struct Ent<'a> {
     line: &'a str,
+    /// The first row of the file, which names the session. It is no entry of
+    /// the tree; it says that a window starts at the top.
+    header: bool,
     kind: String,
     id: String,
     parent: Option<String>,
@@ -184,7 +204,7 @@ impl<'a> Ent<'a> {
         }
         let head: Head = serde_json::from_str(line).ok()?;
         let kind = head.kind.as_str().unwrap_or("");
-        if kind == "title" || kind == "session" {
+        if kind == "title" {
             return None;
         }
         let id = head.id.as_str()?.to_string();
@@ -192,6 +212,7 @@ impl<'a> Ent<'a> {
         let active = head.active_leaf.map(|v| v.as_str().map(str::to_string));
         Some(Self {
             line,
+            header: kind == "session",
             kind: kind.to_string(),
             id,
             parent,
@@ -224,9 +245,8 @@ fn resolve_leaf(ents: &[Ent<'_>], last: &Ent<'_>) -> Option<String> {
 }
 
 /// The capture's leaf chain, as indices into `ents` in file order: a backward
-/// walk from the leaf (the first backward match of an id wins), cut after
-/// the last `reset_boundary`.
-fn live_chain(ents: &[Ent<'_>], leaf: Option<&str>) -> Vec<usize> {
+/// walk from the leaf (the first backward match of an id wins).
+fn leaf_chain(ents: &[Ent<'_>], leaf: Option<&str>) -> Vec<usize> {
     let Some(leaf) = leaf else {
         return Vec::new();
     };
@@ -246,12 +266,34 @@ fn live_chain(ents: &[Ent<'_>], leaf: Option<&str>) -> Vec<usize> {
         }
     }
     chain.reverse();
-    let is_reset = |i: &usize| ents.get(*i).is_some_and(|e| e.kind == "reset_boundary");
-    let boundary = chain.iter().rposition(is_reset);
-    match boundary {
-        Some(p) => chain.split_off(p + 1),
-        None => chain,
+    chain
+}
+
+/// WAYS-LEFT: the entries beside the live branch, each with the id its branch
+/// parted from, as the capture marks them (`lmark` in its program). `live` is
+/// the live branch after the last `/clear`, `from` the first entry to look at.
+fn left_beside(ents: &[Ent<'_>], live: &[usize], from: usize) -> Vec<(usize, Option<String>)> {
+    let mut left = Vec::new();
+    let mut live = live.iter().copied().peekable();
+    let mut prev: Option<&str> = None;
+    let mut after: Option<String> = None;
+    for (i, e) in ents.iter().enumerate().skip(from) {
+        if live.next_if_eq(&i).is_some() {
+            prev = None;
+            after = None;
+            continue;
+        }
+        // A late record that names another entry as the leaf is on no branch.
+        if matches!(&e.active, Some(Some(leaf)) if *leaf != e.id) {
+            continue;
+        }
+        if prev.is_none() || e.parent.as_deref() != prev {
+            after.clone_from(&e.parent);
+        }
+        prev = Some(&e.id);
+        left.push((i, after.clone()));
     }
+    left
 }
 
 impl OmpTailTranslator {
@@ -271,7 +313,14 @@ impl OmpTailTranslator {
             response_order: VecDeque::new(),
             last_answer_ms: None,
             emitted: false,
+            went_back: None,
         }
+    }
+
+    /// The same, told of a go-back that is not in the file.
+    pub fn told(mut self, went_back: Option<WentBack>) -> Self {
+        self.went_back = went_back;
+        self
     }
 
     /// When omp began the newest answer translated so far, in epoch
@@ -290,10 +339,12 @@ impl OmpTailTranslator {
             self.first_chunk(raw_lines, &mut out.lines);
             return out;
         }
+        let mut newest = None;
         for line in raw_lines.lines() {
-            let Some(ent) = Ent::parse(line) else {
+            let Some(ent) = Ent::parse(line).filter(|e| !e.header) else {
                 continue;
             };
+            newest = Some(ent.id.clone());
             if ent.off_branch() {
                 continue;
             }
@@ -307,23 +358,104 @@ impl OmpTailTranslator {
             self.apply(&ent, &mut out.lines);
             self.leaf = Some(ent.id);
         }
+        // The entry a go-back was made after has only now reached the file.
+        let told = self.went_back.as_ref();
+        if !out.reset
+            && told.is_some_and(|w| newest.as_ref() == Some(&w.last) && w.leaf != self.leaf)
+        {
+            self.forget();
+            out.reset = true;
+        }
         out
     }
 
     /// The first chunk of a fresh translator: resolve the live branch inside
-    /// it and translate that branch only.
+    /// it and translate it, and what stands beside it with its mark.
     fn first_chunk(&mut self, raw: &str, out: &mut String) {
-        let ents: Vec<Ent<'_>> = raw.lines().filter_map(Ent::parse).collect();
+        let all: Vec<Ent<'_>> = raw.lines().filter_map(Ent::parse).collect();
+        let (header, ents): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.header);
         let Some(last) = ents.last() else {
             return;
         };
         self.started = true;
         self.leaf = resolve_leaf(&ents, last);
-        for i in live_chain(&ents, self.leaf.as_deref()) {
-            if let Some(ent) = ents.get(i) {
-                self.apply(ent, out);
+        // An entry that is nowhere in a whole file is none of this session.
+        let here = |leaf: &String| header.is_empty() || ents.iter().any(|e| e.id == *leaf);
+        let told = self.went_back.as_ref().filter(|w| w.last == last.id);
+        let told = told.filter(|w| w.leaf.as_ref().is_none_or(here));
+        if let Some(w) = told {
+            self.leaf.clone_from(&w.leaf);
+        }
+        let told = told.is_some();
+        let chain = leaf_chain(&ents, self.leaf.as_deref());
+        let is_clear = |i: &usize| ents.get(*i).is_some_and(|e| e.kind == "reset_boundary");
+        let clear = chain.iter().rposition(is_clear);
+        let live = chain.get(clear.map_or(0, |p| p + 1)..).unwrap_or_default();
+        // At the top of the file the branch must reach the first entry. If a
+        // parent is missing there, nothing is known about what stands beside it.
+        let root = chain.first().and_then(|i| ents.get(*i));
+        let whole = root.map_or(told, |r| match (&r.parent, header.first()) {
+            (Some(parent), Some(session)) => *parent == session.id,
+            _ => true,
+        });
+        let from = clear.and_then(|p| chain.get(p)).map_or(0, |i| i + 1);
+        let left = if whole {
+            left_beside(&ents, live, from)
+        } else {
+            Vec::new()
+        };
+
+        let mut lines: Vec<(usize, String)> = Vec::new();
+        for i in live {
+            if let Some(ent) = ents.get(*i) {
+                let mut text = String::new();
+                self.apply(ent, &mut text);
+                lines.push((*i, text));
             }
         }
+        if !left.is_empty() {
+            // The left entries have tool intents of their own, and an answer
+            // that is on both sides is counted on the live one.
+            let mut side = Self::new(&self.sid, &self.cwd);
+            side.model.clone_from(&self.model);
+            side.responses.clone_from(&self.responses);
+            side.response_order.clone_from(&self.response_order);
+            for (i, after) in left {
+                if let Some(ent) = ents.get(i) {
+                    lines.push((i, side.left_line(ent, after)));
+                }
+            }
+            self.emitted |= side.emitted;
+            lines.sort_by_key(|(i, _)| *i);
+        }
+        for (_, text) in lines {
+            out.push_str(&text);
+        }
+    }
+
+    /// The line of an entry that was left behind: as [`Self::apply`] writes it,
+    /// with its mark. Only messages have one; what kb or omp noted beside them
+    /// is of no use there.
+    fn left_line(&mut self, ent: &Ent<'_>, after: Option<String>) -> String {
+        let Ok(entry) = serde_json::from_str::<Value>(ent.line) else {
+            return String::new();
+        };
+        let event = match ent.kind.as_str() {
+            "message" => self.message(&entry, &ent.id),
+            "compaction" => Some(self.compaction(&entry, &ent.id)),
+            "custom" if entry["customType"] == "tool_execution_start" => {
+                self.note_intent(entry.get("data"));
+                None
+            }
+            _ => None,
+        };
+        let Some(mut event) = event else {
+            return String::new();
+        };
+        let after = after.map(|id| self.line_uuid(&id).unwrap_or(id));
+        put(&mut event, "leftBehind", one("after", Value::from(after)));
+        self.emitted = true;
+        format!("{}\n", Value::Object(event))
     }
 
     /// Forget everything the live part of the branch taught (a `/clear`).
@@ -351,7 +483,10 @@ impl OmpTailTranslator {
             self.forget_live();
             return;
         }
-        if !matches!(kind, "message" | "compaction" | "custom" | "model_change") {
+        if !matches!(
+            kind,
+            "message" | "compaction" | "custom" | "model_change" | "branch_summary"
+        ) {
             return;
         }
         let Ok(entry) = serde_json::from_str::<Value>(ent.line) else {
@@ -361,6 +496,7 @@ impl OmpTailTranslator {
             "message" => self.message(&entry, &ent.id),
             "compaction" => Some(self.compaction(&entry, &ent.id)),
             "custom" => self.custom(&entry, &ent.id),
+            "branch_summary" => self.branch_summary(&entry, &ent.id),
             _ => {
                 self.model = field(&entry, "model").cloned();
                 None
@@ -632,6 +768,23 @@ impl OmpTailTranslator {
             put(&mut ev, "uuid", Value::String(uuid));
         }
         ev
+    }
+
+    /// What omp wrote about a branch that was left, when its setting for that
+    /// is on: the text of the place, not a message.
+    fn branch_summary(&self, entry: &Value, id: &str) -> Option<Map<String, Value>> {
+        let text = entry.get("summary").and_then(Value::as_str)?;
+        let text = cut(text, COMPACTION_CHARS);
+        if text.is_empty() {
+            return None;
+        }
+        let mut ev = self.event(entry_ts(entry), "system");
+        put(&mut ev, "subtype", Value::from("branch_summary"));
+        put(&mut ev, "content", Value::from(text));
+        if let Some(uuid) = self.line_uuid(id) {
+            put(&mut ev, "uuid", Value::String(uuid));
+        }
+        Some(ev)
     }
 
     /// A `custom` entry: a tool intent to remember, or kb's own recall record
@@ -1967,10 +2120,13 @@ mod tests {
             entry(13, Some(12), "custom", exit),
         ]
         .concat();
-        // One push, and one push per line: the same single line, no reset.
+        // One push, and one push per line: the same lines, no reset. The
+        // summary of a branch is the text of its place, no message.
         let whole = run(&doc);
-        assert_eq!(whole.len(), 1);
-        assert_eq!(whole[0]["uuid"], uuid(9));
+        assert_eq!(whole.len(), 2);
+        assert_eq!(whole[0]["subtype"], "branch_summary");
+        assert_eq!(whole[0]["content"], "s");
+        assert_eq!(whole[1]["uuid"], uuid(9));
         let mut t = OmpTailTranslator::new(SID, CWD);
         let mut lines = String::new();
         for line in doc.split_inclusive('\n') {
@@ -2013,19 +2169,121 @@ mod tests {
         let chunk = t.push(&switch);
         assert!(chunk.reset);
         assert!(chunk.lines.is_empty(), "nothing after the switch point");
-        // The fresh window still holds the abandoned entry: it is skipped by
-        // the backward walk, with no second reset.
+        // The fresh window still holds the abandoned entry: it keeps its place
+        // and says where it parted, with no second reset.
         let chunk = t.push(&[before, switch].concat());
         assert!(!chunk.reset);
-        let ids: Vec<Value> = parse(&chunk.lines)
+        let lines = parse(&chunk.lines);
+        let ids: Vec<Value> = lines.iter().map(|l| l["uuid"].clone()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5].map(uuid));
+        let left: Vec<bool> = lines
             .iter()
-            .map(|l| l["uuid"].clone())
+            .map(|l| l.get("leftBehind").is_some())
             .collect();
-        assert_eq!(ids, vec![uuid(1), uuid(2), uuid(4), uuid(5)]);
+        assert_eq!(left, [false, false, true, false, false]);
+        assert_eq!(lines[2]["leftBehind"]["after"], uuid(2));
         // And the new branch extends normally.
         let chunk = t.push(&user(6, Some(5), "q3"));
         assert!(!chunk.reset);
         assert_eq!(parse(&chunk.lines).len(), 1);
+    }
+
+    #[test]
+    fn a_go_back_that_is_not_in_the_file_is_told_and_ends_with_the_next_entry() {
+        let doc = [
+            header(),
+            user(1, None, "q1"),
+            says(2, Some(1), "a1"),
+            user(3, Some(2), "another way"),
+            says(4, Some(3), "a2"),
+        ]
+        .concat();
+        let left = |lines: &str| -> Vec<bool> {
+            let lines = parse(lines);
+            lines
+                .iter()
+                .map(|l| l.get("leftBehind").is_some())
+                .collect()
+        };
+        let at = |leaf: Option<u32>, last: u32| {
+            let back = WentBack {
+                leaf: leaf.map(id),
+                last: id(last),
+            };
+            OmpTailTranslator::new(SID, CWD).told(Some(back))
+        };
+        let mut t = at(Some(2), 4);
+        assert_eq!(left(&t.push(&doc).lines), [false, false, true, true]);
+        // The next message hangs off the place it went back to.
+        let chunk = t.push(&user(5, Some(2), "q3"));
+        assert!(!chunk.reset);
+        assert_eq!(left(&chunk.lines), [false]);
+        // Before the first message everything was left.
+        assert_eq!(left(&at(None, 4).push(&doc).lines), [true; 4]);
+        // The file went on since: it speaks for itself.
+        let on = [doc.clone(), user(5, Some(4), "q3")].concat();
+        assert_eq!(left(&at(Some(2), 4).push(&on).lines), [false; 5]);
+        // A place this session does not have.
+        assert_eq!(left(&at(Some(77), 4).push(&doc).lines), [false; 4]);
+        // Told before the last entry was written: read again once it is there.
+        let (early, late) = doc.split_at(doc.len() - says(4, Some(3), "a2").len());
+        let mut t = at(Some(2), 4);
+        assert_eq!(left(&t.push(early).lines), [false; 3]);
+        assert!(t.push(late).reset);
+        assert_eq!(left(&t.push(&doc).lines), [false, false, true, true]);
+    }
+
+    #[test]
+    fn a_left_branch_counts_a_shared_answer_once_and_knows_its_own_intents() {
+        let told = |n: u32, parent: Option<u32>| {
+            let answer = json!({
+                "role": "assistant", "content": [{"type": "text", "text": "a"}],
+                "usage": {"input": 3, "output": 2, "cacheRead": 4}, "responseId": "resp_1",
+            });
+            message(n, parent, answer)
+        };
+        let doc = [
+            header(),
+            user(1, None, "q"),
+            // Left: an answer, a call with its intent, its result.
+            told(2, Some(1)),
+            calls(3, Some(2), "c1", "bash"),
+            start(4, Some(3), "c1", "Looking"),
+            result(5, Some(4), "c1", "bash", json!({})),
+            // Live: the same answer, and the same call without an intent.
+            told(6, Some(1)),
+            calls(7, Some(6), "c1", "bash"),
+            result(8, Some(7), "c1", "bash", json!({})),
+        ]
+        .concat();
+        let lines = run(&doc);
+        let left: Vec<&Value> = lines
+            .iter()
+            .filter(|l| l.get("leftBehind").is_some())
+            .collect();
+        assert_eq!(left.len(), 3);
+        assert!(left.iter().all(|l| l["leftBehind"]["after"] == uuid(1)));
+        assert!(left[0]["message"].get("harness_usage").is_none());
+        assert_eq!(result_text_of(left[2]), "[intent] Looking\nok");
+        assert!(lines[4]["message"].get("harness_usage").is_some());
+        assert_eq!(result_text_of(&lines[6]), "ok");
+    }
+
+    #[test]
+    fn a_file_with_a_missing_parent_marks_nothing_and_keeps_the_branch_alone() {
+        let rows = [
+            user(1, None, "q"),
+            user(3, Some(2), "after the hole"),
+            says(4, Some(3), "a"),
+        ]
+        .concat();
+        let whole = run(&[header(), rows.clone()].concat());
+        assert_eq!(whole.len(), 2);
+        assert_eq!(whole[0]["uuid"], uuid(3));
+        // A window from the middle of the file: the parent is before it.
+        let window = run(&rows);
+        assert_eq!(window.len(), 3);
+        assert!(window[0].get("leftBehind").is_some());
     }
 
     #[test]

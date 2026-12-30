@@ -6,6 +6,7 @@ import type { Holder } from "./Holder";
 import type { LiveState } from "./LiveState";
 import type { LiveStatusInfo } from "./LiveStatusInfo";
 import type { NameSource } from "./NameSource";
+import type { RunPlace } from "./RunPlace";
 import type { StateSource } from "./StateSource";
 import type { ToldLine } from "./ToldLine";
 
@@ -25,9 +26,9 @@ export type LiveStatusRow = { session_id: string, harness: string, holder: Holde
 /**
  * [`map_event`]'s holder mapping keeps `blocked` a flag on
  * `Holder::Agent` rather than a new `LiveState` variant. It feeds the
- * "Needs you" lane: a sticky flag on a working/stalled agent row, set
- * by a `blocked` beat, kept by `tool` beats and cleared by any other
- * event (OL IDEA1). Tier-0 rows are never blocked.
+ * "Needs you" lane: at least one question of this session is open now
+ * (`crate::live_asks`). The fields below tell of the one that is shown.
+ * Never on a session that is presumed ended, nor on a Tier-0 row.
  */
 blocked: boolean, detail_reason?: string, 
 /**
@@ -36,9 +37,23 @@ blocked: boolean, detail_reason?: string,
  */
 blocked_tool?: string, 
 /**
- * Unix seconds of the beat that raised the block. Blocked rows only.
+ * Unix seconds of the beat that raised the shown question; it stays for
+ * the life of that question. Blocked rows only.
  */
 blocked_since_unix?: number, 
+/**
+ * `true` when kb cannot see whether that question still waits. Blocked
+ * rows only.
+ */
+asks_unsure?: boolean, 
+/**
+ * How many more questions of this session are open. Blocked rows only.
+ */
+asks_more?: number, 
+/**
+ * `true` when a person stopped the last turn and nothing began since.
+ */
+stopped?: boolean, 
 /**
  * The most recent tool this session STARTED that kb heard about (a
  * name-only label, never arguments). Started is not running. Quiet
@@ -61,6 +76,15 @@ background?: BackgroundCounts,
  * still needs the SPA-only gate (Origin + intent header + single-use ticket).
  */
 term?: string, 
+/**
+ * Where the session runs, seen from kb's own terminals: `terminal` is the
+ * bound row, `inside` says it runs in one of them but is not its program
+ * (a helper), `outside` says it runs in none. Absent = not known: a
+ * capture row, an ended one, `[terminal]` off, a claim younger than 20 s,
+ * or a harness whose beats never name a terminal. Display only. It names
+ * no terminal and no path, so it passes the non-loopback scrub.
+ */
+place?: RunPlace, 
 /**
  * STATREG: the typed status a `status` beat merged into this hook row
  * (model, context %, cost, permission mode, branch). Separate from the

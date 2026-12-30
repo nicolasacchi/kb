@@ -491,7 +491,7 @@
 }
 
 /* DK-TERM-B: the desktop filter row. Four icon tabs in EQUAL cells (a grid of 1fr columns, so no tab ever
-   grows when it is selected), Mine as a User icon, search as before; one row at the 280 px rail minimum.
+   grows when it is selected), Mine as a User icon, search as before; one row at the 300 px rail minimum.
    The selected tab names itself under its icon, and its width never depends on it.
    Classes are emitted by the desktop branch only; the phone tabs above are untouched. */
 .kb-convrail__filters--cells {
@@ -514,7 +514,7 @@
 }
 /* The name line is laid out in EVERY cell (visibility, not display), so selecting a tab changes neither
    its width nor the row height; only the selected cell paints it. A cell is about 54 to 67 px wide in the
-   280 to 360 px rail, so a long name ellipsizes rather than widening the cell. */
+   300 to 360 px rail, so a long name ellipsizes rather than widening the cell. */
 .kb-convrail__tab--cell .kb-convrail__tabname {
   display: block;
   max-width: 100%;

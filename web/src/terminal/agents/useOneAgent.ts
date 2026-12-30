@@ -1,14 +1,15 @@
-// AGENTLARGE - the agent an address names, looked up in the list of its terminal: the poll of the list itself, and
-// for an older run the read of that run. Used by the large view and by the phone's page.
+// AGENTLARGE, AGENTVIEW - one agent by its name, looked up in the list of its terminal: the poll of the list itself, and
+// for an older run the read of that run. Used by the Agents tab, the large view and the phone's page.
 
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import type { TermAgent } from "../../api/generated/TermAgent";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useNowTick } from "../../hooks/useNowTick";
 import { useTermAgentRun, useTermAgents } from "../../hooks/useTermAgents";
 import { isWorkingRow } from "../convview/convState";
 import { isAgent, type AgentRef } from "./agentLarge";
-import { AgentOrder, clockOf, groupAgents, type AgentRow } from "./agentsModel";
+import { clockOf, groupAgents, type AgentRow } from "./agentsModel";
+import { agentsOrder } from "./agentsTab";
 
 export interface OneAgent {
   /** As it is now, or as it was last seen; null while it was never seen. */
@@ -24,6 +25,8 @@ export interface OneAgent {
   group: readonly AgentRow[];
   asOf: number;
   now: number;
+  /** The name of an agent of the list, for "started by". */
+  labelOf(id: string): string;
 }
 
 /** `sid`: the terminal's verified session; absent while there is none. */
@@ -32,7 +35,8 @@ export function useOneAgent(a: AgentRef, sid: string | undefined): OneAgent {
   const working = isWorkingRow(rows.find((r) => r.session_id === sid));
   const { answer, failed, receivedAt } = useTermAgents(a.termId, sid, { working, list: true });
   const nowMs = useNowTick(5_000);
-  const [order] = useState(() => new AgentOrder());
+  // The order and the keys are the tab's: there and here an agent is the same row, under the same key.
+  const order = agentsOrder(a.termId, sid ?? "");
   const seen = useRef<{ a: AgentRef; row: AgentRow } | null>(null);
   const listed = a.run === undefined ? undefined : answer?.runs.find((r) => r.id === a.run);
   // The list has no agents for a run that a newer one followed.
@@ -59,5 +63,7 @@ export function useOneAgent(a: AgentRef, sid: string | undefined): OneAgent {
   const last = useRef({ asOf: 0, receivedAt: 0 });
   if (answer !== null) last.current = { asOf: answer.as_of_unix, receivedAt };
   const { asOf } = last.current;
-  return { row: seen.current?.row ?? null, found, group, asOf, now: clockOf(asOf, last.current.receivedAt, nowMs) };
+  const all = [...agents, ...(answer?.direct ?? [])];
+  const labelOf = (id: string): string => all.find((x) => x.id === id || x.earlier_ids.includes(id))?.label ?? "another agent";
+  return { row: seen.current?.row ?? null, found, group, asOf, now: clockOf(asOf, last.current.receivedAt, nowMs), labelOf };
 }

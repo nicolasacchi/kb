@@ -52,7 +52,7 @@ export function OmpChecklist({ termId, sid, row }: { termId: string; sid: string
   return (
     <section className="kb-nowrail__section" data-testid="now-sec-checklist" aria-label="Checklist">
       <header className="kb-nowrail__sechead">
-        <h3 className="kb-nowrail__h">Checklist</h3>
+        <h3 className="kb-panel__title">Checklist</h3>
       </header>
       <p className="kb-nowrail__lead" data-testid="now-checklist" dir="auto">
         {checklistLine(list)}

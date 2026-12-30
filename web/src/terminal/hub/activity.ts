@@ -8,6 +8,7 @@
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { awaitsAgents, isResuming } from "../../lib/liveSessionLanes";
+import { UNSURE_COPY, askFacts } from "../asks";
 import { askedByLine, requestLine } from "../needs/needsYou";
 import { endedLine, exitText } from "../pause/pauseModel";
 import type { RunState, TermActivity } from "./runState";
@@ -56,22 +57,13 @@ function exitLine(code: number | null): string {
   return said.charAt(0).toUpperCase() + said.slice(1);
 }
 
-function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null, nowMs: number): Headline {
+/** The runs a session has by itself: the other two are facts of a terminal. */
+type LiveRun = Exclude<RunState, "starting" | "ended">;
+
+function liveHeadline(live: LiveStatusRow | null, run: LiveRun, tool: string | null): Headline {
   switch (run) {
-    case "ended": {
-      // The daemon marks every row with `ended` stale: the fact says what happened, `stale` says nothing more.
-      if (term.ended !== undefined) {
-        const said = endedLine(term, nowMs);
-        if (said !== null) return { headline: said, source: "state" };
-        return { headline: exitLine(finite(term.exit_code) ?? finite(term.ended.exit_status)), source: "exit" };
-      }
-      // Shown as ended because its holder does not answer: the pane may still be alive, so no exit to report.
-      if (!term.pane_dead && term.stale) {
-        return { headline: isUnplaced(term) ? NOTHING_KNOWN_LINE : NOT_ANSWERING_LINE, source: "state" };
-      }
-      return { headline: exitLine(finite(term.exit_code)), source: "exit" };
-    }
     case "needs": {
+      if (askFacts(live).unsure) return { headline: UNSURE_COPY, source: "request" };
       const blockedTool = line(live?.blocked_tool);
       const what =
         requestLine(live?.request) ??
@@ -98,8 +90,38 @@ function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, to
       if (last !== null) return { headline: last, source: "last_line" };
       return { headline: live?.state === "waiting" ? "Waiting for your next prompt" : "Idle", source: "state" };
     }
+  }
+}
+
+/**
+ * The line of a session that is in no terminal of kb, and the unix seconds its state began: the same words a
+ * terminal's row says for it.
+ */
+export function describeLive(live: LiveStatusRow, run: LiveRun): { headline: string; since: number | null } {
+  const { headline } = liveHeadline(live, run, line(live.last_tool));
+  const asked = run === "needs" ? finite(live.blocked_since_unix) : null;
+  return { headline, since: asked ?? finite(live.since_unix) };
+}
+
+function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null, nowMs: number): Headline {
+  switch (run) {
+    case "ended": {
+      // The daemon marks every row with `ended` stale: the fact says what happened, `stale` says nothing more.
+      if (term.ended !== undefined) {
+        const said = endedLine(term, nowMs);
+        if (said !== null) return { headline: said, source: "state" };
+        return { headline: exitLine(finite(term.exit_code) ?? finite(term.ended.exit_status)), source: "exit" };
+      }
+      // Shown as ended because its holder does not answer: the pane may still be alive, so no exit to report.
+      if (!term.pane_dead && term.stale) {
+        return { headline: isUnplaced(term) ? NOTHING_KNOWN_LINE : NOT_ANSWERING_LINE, source: "state" };
+      }
+      return { headline: exitLine(finite(term.exit_code)), source: "exit" };
+    }
     case "starting":
       return { headline: "Waiting for the session to report in", source: "state" };
+    default:
+      return liveHeadline(live, run, tool);
   }
 }
 

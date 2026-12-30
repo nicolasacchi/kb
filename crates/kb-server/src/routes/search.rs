@@ -5,7 +5,7 @@
 //! missing `embedding_model`), semantic/hybrid return 400.
 
 use crate::middleware::error_to_problem_json;
-use crate::state::KbHandles;
+use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
     extract::{Extension, Path, Query, State},
@@ -13,6 +13,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use kb_core::config::CorpusKind;
 use kb_core::storage::lance::RowFilter;
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,14 @@ pub struct Params {
     /// absent means no cap. `scope=one` does not swallow, so this only
     /// bounds the federated fan-out.
     pub deadline_ms: Option<u64>,
+    /// `scope=all` only: ask just the corpora that hold one of these kinds
+    /// (csv of `documents|files|memory|sessions`; another word → 400). The
+    /// choice is made before the fan-out, so a corpus of another kind costs
+    /// nothing, takes no place in the page and is not a `degraded` one.
+    pub holds: Option<String>,
+    /// `scope=all` only: corpora to leave out by name (csv). The search page
+    /// has asked the corpus it is in already.
+    pub except: Option<String>,
 }
 
 fn default_mode() -> String {
@@ -1403,6 +1412,20 @@ pub(crate) fn federation_excluded<'a>(
     Some(name)
 }
 
+/// `holds=` as the kinds it names, or the first word that names none.
+fn parse_holds(s: Option<&str>) -> Result<Vec<CorpusKind>, String> {
+    split_csv(s)
+        .into_iter()
+        .map(|word| match word.as_str() {
+            "documents" => Ok(CorpusKind::Documents),
+            "files" => Ok(CorpusKind::Files),
+            "memory" => Ok(CorpusKind::Memory),
+            "sessions" => Ok(CorpusKind::Sessions),
+            _ => Err(word),
+        })
+        .collect()
+}
+
 /// SQ3 — federated search across every kb on the daemon (`scope=all`).
 /// Mirrors the memory-recall fan-out: per-corpus over-fetch, embed once
 /// per model via the shared cache, keyword fallback for embedder-less
@@ -1420,11 +1443,25 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // FILESIDX — the terminal files corpus is left out of a federated read
     // unless the request names it (or `[terminal.files] federated`). Read
     // once, clone, drop the guard before any fan-out await (#15).
-    let excluded: Option<String> = {
+    let files_kb: Option<String> = {
         let cfg = state.config.read().await;
         federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
     };
-    let excluded = excluded.as_deref();
+    let holds = match parse_holds(params.holds.as_deref()) {
+        Ok(kinds) => kinds,
+        Err(word) => {
+            return error_to_problem_json(&kb_core::Error::BadRequest(format!(
+                "unsupported holds {word:?}; expected any of: documents, files, memory, sessions"
+            )));
+        }
+    };
+    let except = split_csv(params.except.as_deref());
+    // Every corpus the request does not want, by its own words or by default.
+    let asked = |name: &KbName, ctx: &KbContext| {
+        files_kb.as_deref() != Some(name.as_str())
+            && !except.iter().any(|e| e == name.as_str())
+            && (holds.is_empty() || holds.contains(&ctx.kind))
+    };
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).min(SEARCH_MAX_LIMIT);
     // Track F — opt-in rich hit payload (the full search page); same flag
     // as the single-kb path so federated cards carry the same metadata.
@@ -1492,9 +1529,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     }) {
         let degraded = state
             .kbs
-            .keys()
-            .filter(|name| Some(name.as_str()) != excluded)
-            .map(|name| {
+            .iter()
+            .filter(|(name, ctx)| asked(name, ctx))
+            .map(|(name, _)| {
                 crate::routes::context::degraded_of(
                     name.as_str(),
                     "search",
@@ -1519,7 +1556,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             state
                 .kbs
                 .iter()
-                .filter(|(name, _)| Some(name.as_str()) != excluded)
+                .filter(|(name, ctx)| asked(name, ctx))
                 .collect(),
             filters.row_filter(),
             deadline,
@@ -2551,7 +2588,19 @@ mod tests {
             list: None,
             detail: None,
             deadline_ms: None,
+            holds: None,
+            except: None,
         }
+    }
+
+    #[test]
+    fn holds_names_kinds_and_refuses_another_word() {
+        assert_eq!(parse_holds(None), Ok(vec![]));
+        assert_eq!(
+            parse_holds(Some("documents, files")),
+            Ok(vec![CorpusKind::Documents, CorpusKind::Files])
+        );
+        assert_eq!(parse_holds(Some("memory,notes")), Err("notes".to_string()));
     }
 
     #[test]

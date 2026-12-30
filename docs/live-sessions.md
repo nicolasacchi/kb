@@ -89,23 +89,22 @@ truly live. `kb sessions status --local` bypasses all of this: it reads
 each harness's own files directly, regardless of whether any beat hook
 is wired.
 
-### Opening a live session from the Now band
+### Opening a live session on the web
 
-Every Now band row's title links to the session's page (`/sessions/<id>`), and
-the page works before the session's first capture exists: a session the daemon
+The Terminals page lists the live sessions: those in a terminal of kb as that
+terminal's row, the others under **Running elsewhere**. A caller without terminals
+has them at the top of the Worklog, under **Running now**. A row of these lists
+links to the session's page (`/sessions/<id>`), and the page works before the session's first capture exists: a session the daemon
 knows only from beats answers a live-only card (`capture_pending`), shown as
-the header, the live state, a note that the transcript lands at the end of the
-first turn, and the resume command. A row bound to a kb-term terminal also
-carries an "Open terminal" link, shown only when the terminal tier is admitted
-for you, that lands on the page's Terminal section (opened and scrolled to). The
-page turns into the full card by itself once the first capture lands. See
+the title, one button (**Open terminal** or **Go on**), the live state and a note
+that the transcript lands at the end of the first turn; the resume command is
+behind "...". The page turns into the full card by itself once the first capture lands. See
 [kb-term.md](kb-term.md#open-it-on-the-web).
 
 ### `last:` — what the session last started
 
 A quiet agent-held row can name the last tool it started: `stalled? · last:
-Bash 38m` in the table, `last: Bash · 38m` beside the `stalled?` marker in the
-Now band. It appears only on `stalled` and `presumed_ended` rows, and on a
+Bash 38m` in the table of `kb sessions status`. It appears only on `stalled` and `presumed_ended` rows, and on a
 `working` row once it has been silent for 5 minutes (`TOOL_EVIDENCE_QUIET_SECS`);
 never on a waiting, cold or finished row, and never on a capture-derived
 (Tier-0) row. It is **name only**: an MCP tool shows as `mcp`, and a name that
@@ -137,7 +136,7 @@ background tasks; `kb-beat.sh` turns that into counts on the `turn_end` beat
 (`detail.background`: `agent` for subagents, workflows and teammates, `shell`,
 and `other`), never a task id, description or command. A `waiting` row whose
 `background.agent` is above zero moves out of WAITING ON YOU into its own
-RESUMING ON THEIR OWN lane (the Now band, and `kb sessions status`), reads
+RESUMING ON THEIR OWN lane of `kb sessions status`, reads
 `2 agents running · resumes on its own`, and is not counted by the header
 chip. `cold` rows never resume.
 
@@ -193,6 +192,31 @@ session's throttled heartbeat (no tool name, no path), so a long run does not re
 `stalled?`. This happens only inside an open turn with no question open: a session
 that waits for you stays waiting.
 
+### Going back in the same conversation
+
+When you go back to an earlier message (Esc Esc), the session stays the same and what
+came after that message is left behind. kb keeps it, in both tools:
+
+- In the Conversation view it is one folded line at its place: "Here the conversation
+  went back. 3 messages were left behind." **Show** opens them there, **Hide** folds
+  them again. The newer line of the conversation goes on below.
+- Find, and the search over past conversations, still find text in these messages. The
+  result says `left behind`.
+- Recall and search by meaning do not return them: they are not what the conversation
+  came to.
+- The tokens were spent, so usage counts them.
+
+**When the line appears.** In Claude Code with your next message: until then Claude Code
+writes nothing about it. In omp at once, when kb's omp extension runs in a kb terminal;
+else with the next message too. After a restart of the kb daemon it is the next message
+again. Going back does not change your files, and kb writes nothing into the session's
+own file.
+
+**Older omp captures** hold the last line of the conversation alone. A session that goes
+on is captured again with everything. For the others run
+`plugins/kb-memory/hooks/kb-omp-left.sh` once: it lists the omp sessions that have
+messages left behind and changes nothing; `--apply` captures those again.
+
 ## After a restart of the daemon
 
 Who holds the ball is kept in memory only, so a daemon that restarts knows no
@@ -241,10 +265,10 @@ changed; repeating an identical status emits nothing. An `end` beat clears it.
 
 A `blocked` beat may carry `detail.request`: `{kind: "permission"|"question"|"plan",
 tool?, summary?, question?, options?}` (summary at most 120 characters, question
-240, up to four options of 80). A later `blocked` beat without one keeps it until
-the unblock, so a generic Notification beat does not erase what a tool-specific
-beat said; `tool` beats keep it, and the unblock, `end` or any other event clears
-it. Harnesses that cannot supply the text (Claude permission prompts) send kind
+240, up to four options of 80). It belongs to its question and goes with it, see
+[Blocked on you](#blocked-on-you): a later `blocked` beat without one only confirms
+the question, so a generic Notification beat does not erase what a tool-specific
+beat said. Harnesses that cannot supply the text (Claude permission prompts) send kind
 and tool only. When a Claude subagent asks for a permission, the request also
 has `asked_by` (at most 64 characters): the subagent's `agent_type`, which is its
 agent name and not the label it was launched with. The web terminal and the Now
@@ -463,8 +487,9 @@ landed, as a Tier-0 `presumed` row in the daemon-backed default.
 ## Blocked on you
 
 An agent that is stopped on a permission prompt or a question still holds
-the turn, so the state stays `working` (or `stalled`); what changes is a
-sticky `blocked` flag on that row. It is a presentation, not a seventh
+the turn, so the state stays `working` (or `stalled`); what changes is the
+`blocked` flag on that row. It means that at least one question of the session is
+open now. It is a presentation, not a seventh
 state: the Sessions page lists those rows first under **Needs you**, the
 header chip leads with `N blocked`, `kb sessions status` marks the row
 `needs you: permission: <tool>`, kb-code's Home puts a line for it first in
@@ -491,42 +516,78 @@ characters; `detail.tool` is parsed only from the canonical
 `Claude needs your permission to use <Tool>` text and only when it is a plain
 tool name.
 
-**Effects on the flag.** `blocked` sets it (and stamps when). A `tool`
-heartbeat keeps it, so a parallel subagent's `PostToolUse` cannot silently
-clear a prompt nobody answered. `start`, `prompt`, `unblocked`, `turn_end`
-and `end` clear it.
+**When a question begins.** With a `blocked` beat, and never by anything else. The
+daemon keeps every open question of a session (at most eight), each with one start
+time for its whole life; the row shows one of them, the one the screen shows or else
+the oldest, and says how many more there are (`asks_more`). A later notification of the same
+question confirms it and does not start it again. A `tool` heartbeat changes
+nothing, so a parallel subagent's work cannot clear a prompt nobody answered.
 
-**The inferred unblock.** Claude Code has no hook between "permission
-granted" and the tool finishing. When a block is raised the hook records
-which agent (`agent_id`, empty for the main thread) it belongs to in a small
-per-session marker; the throttle emits `unblocked` on the first
-`PostToolUse` from that same agent. That beat bypasses the 180 s interval
-gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
+**When a question ends.** With the first of these, and the pages hear of it at once:
 
-| Harness | How a block is raised and cleared |
+| What ends it | Which question |
 |---|---|
-| Claude Code | `Notification` (table above); cleared by the inferred `unblocked`, a prompt, or turn end. |
+| `unblocked` with `detail.scope: "call"` | the one of that call (`detail.call`, `detail.agent`) |
+| `unblocked` with `detail.scope: "agent"` | every one of that agent |
+| `unblocked` without a scope | all of the session |
+| `prompt`, `turn_end` | those of the main thread, and of a background agent too, unless the session is in a kb terminal whose screen can close it |
+| `start`, `end`, the end of its kb terminal | all |
+| your answer on the Dispatch board, or a standing rule | the one it answers, as soon as the hook has the answer |
+| the screen of its kb terminal (Claude Code) | the one whose prompt is gone |
+
+**The screen of a kb terminal.** Claude Code has no hook between "permission
+granted" and the end of the tool, and none at all when nothing ran. So while a
+Claude session in a [verified kb terminal](kb-term.md#binding-a-terminal-to-a-session)
+asks, the daemon looks at that screen: every second (every 3 s once the question is
+ten minutes old), and shortly after somebody typed there through kb. An answer is
+known within about 2 s, wherever it was given: a button of kb, a keyboard, a phone,
+another device, or a terminal on the host. Only a proof closes the question: the box
+one types in is the last thing on the screen and no prompt is there, in two reads at
+least 300 ms apart. A cut prompt is still a question. A question whose prompt kb never
+saw also stays while somebody types there through kb and while its card waits on the
+Dispatch board: Claude Code may not have drawn it yet. The screen raises no question
+and does not change the state, and nothing of it is kept, logged or sent. While
+nobody asks, no screen is read. For omp none is ever read: it reports every answer.
+
+**When kb is not sure.** A screen that shows neither a prompt nor the input box for
+3 s (the transcript view, an editor), one that cannot be read, and a question of a
+Claude Code, codex or Grok session outside a kb terminal after 30 s: the row keeps
+the question and says `asks_unsure`, which the pages show as "May still be waiting
+for you". It is sure again with the next look that sees something.
+
+**Order.** The hooks send `at_ms`, the time they started. A `blocked` beat that
+arrives after the end of its own call is recognised by it, for 10 s, and asks
+nothing.
+
+**A turn you stopped.** `turn_end` with `detail.stopped: true` (Esc) sets `stopped` on
+the row until the next start, prompt, tool or question. It is not work that is done:
+no "finished" goes to a device, a message marked "Send when done" waits for the
+end of the next turn, and a held dispatch message stays held, except the one whose
+own interrupt stopped the turn.
+
+| Harness | How a question is raised and ends |
+|---|---|
+| Claude Code | Raised by its hooks (table above); ends by all the ways of the table above. |
 | omp | Explicit events for three kinds of block: `tool_approval_requested` / `tool_approval_resolved`; the `ask` form (`detail.tool: "ask"`, cleared by that call's `tool_result`; `KB_BEAT_ASK=0` turns this one off; the beat names the first question of the form only, and Up, Down and Enter answer each question and the Submit at its end from the web app: Enter takes the marked option, digits do nothing, and omp has no other way to answer it from outside); and plan review (`detail.tool: "plan_review"`, cleared by `plan_review_resolved`). They share one open-block set per session, and `unblocked` goes out when the last one closes; a subagent never touches it, and a session stop or shutdown drops it without a beat, except that a session stop keeps an open plan review: the session stays blocked until the review is answered, even if a turn starts and ends meanwhile. No plan text or form input is ever read. The operator can answer a plan review from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice (the option is disabled or not offered for that plan), nothing happens in omp and the review stays open at the terminal, although the card is gone. |
 | opencode | Only if its README plugin snippet is applied. |
-| codex | `PermissionRequest` hook raises it; cleared by the inferred `unblocked` (the next `PostToolUse`), a prompt, or turn end. Needs the hook entries in `~/.codex/hooks.json` (README). |
-| Grok | A `permission_prompt` Notification raises it; cleared like Claude. Needs a hook file the operator adds (README); grok has no grant event. |
+| codex | `PermissionRequest` hook raises it; ends with the `unblocked` of the next `PostToolUse`, a prompt, or turn end; its screen is not read. Needs the hook entries in `~/.codex/hooks.json` (README). |
+| Grok | A `permission_prompt` Notification raises it; ends by the same beats as for Claude; its screen is not read. Needs a hook file the operator adds (README); grok has no grant event. |
 
 **Honest gaps.**
 
-- An approved long tool keeps "Needs you" until it finishes, because no hook
-  fires in between; the row shows since when.
-- Parallel tool calls on the same agent can clear a block that is still
-  pending: the inferred unblock fires on the first PostToolUse from that
-  agent, even if another tool is still waiting on its prompt.
-- A denied prompt clears at your next prompt or at turn end.
-- The "honest gaps" above describe the harnesses that infer the unblock
-  (Claude Code, codex, Grok). omp and opencode report the answer
-  explicitly, so a denied prompt clears at once there. Files changed through a
-  shell command are invisible on every harness.
-- A prompt you answer within about 6 seconds never notifies, so it never
-  blocks.
-- A subagent prompt whose Notification carries no `agent_id` clears only when
-  the subagent returns or the turn ends.
+- Outside a kb terminal nothing tells of your answer before the tool has ended.
+  Claude Code, codex and Grok keep "Needs you" until then, and after 30 s the row says
+  that kb is not sure. A denied prompt ends there at your next prompt or at turn end.
+- In a kb terminal the same holds for codex and Grok: kb knows the look of the
+  prompts of Claude Code only.
+- An answer is known about 2 s after it, not at once: that is how long two looks
+  take. While a view covers the whole screen of the terminal (the transcript,
+  an editor) kb cannot see it and says that it is not sure.
+- With an older hook, which names no call, two questions that one agent asks at the
+  same time are one for kb: it shows the newer.
+- A prompt you answer within about 6 seconds may never notify, so it may never
+  show.
+- Files changed through a shell command are invisible on every harness.
 - A daemon restart loses the flag until the next prompt (the registry is in
   memory; Tier-0 rows are never blocked). omp says it again by itself, see
   [After a restart of the daemon](#after-a-restart-of-the-daemon).
@@ -540,8 +601,6 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
   every five minutes. A session resumed meanwhile in another terminal or
   outside kb is not touched, and a later beat makes the row live again. A
   session outside a kb terminal still waits out the eight hours.
-- A second prompt while a missed unblock still holds the flag is not
-  re-announced (`session.state` fires on a change of `(state, blocked)` or of the pending request).
 
 ## Notification, without writing daemon code
 
@@ -549,7 +608,7 @@ kb has one sanctioned outbound path — the `[webhooks]` event→URL bridge
 (see [`configuration.md` → `[webhooks]`](configuration.md#webhooks)) —
 and one machine-readable event stream (`kb events --follow`). The
 `session.state` SSE kind (fires **only on a change of the derived
-view `(state, blocked)` or of the pending request's fingerprint**, never per beat) is what either path subscribes to. No new outbound code
+view `(state, blocked)`, of the pending request's fingerprint or of the open questions**, never per beat) is what either path subscribes to. No new outbound code
 was written for this: both routes below are configuration, or a small
 example script, never a daemon change — kb's own recorded posture is
 "no push mechanics in the daemon" (see README → Non-goals), and building
@@ -557,8 +616,11 @@ an ntfy client into kb would cross it.
 
 The payload on `session.state` is deliberately small:
 `{session_id, harness, state, holder, project, since_unix, blocked,
-blocked_tool?, request_kind?, agents_working?, resent?}` — `blocked_tool` is a validated tool-name token and appears
-only while blocked; `resent: true` marks what a session said again after a
+blocked_tool?, request_kind?, agents_working?, asked_unix?, asks_unsure?, stopped?, resent?}` —
+`blocked_tool` is a validated tool-name token and appears only while blocked;
+`asked_unix`, also only while blocked, is when the shown question was asked, the same in
+every event about it; `asks_unsure: true` says that kb cannot see whether it still waits;
+`stopped: true` that you stopped the turn; `resent: true` marks what a session said again after a
 restart of the daemon (the `[webhooks]` bridge leaves such an event out; a script
 on the event stream should too); `request_kind` is the closed word `permission|question|plan`
 and never any request text. There is **no** `title`/`last_line`/`detail_reason`
@@ -566,11 +628,12 @@ and never any request text. There is **no** `title`/`last_line`/`detail_reason`
 fires on a change of `(state, blocked)`, so becoming blocked or unblocked
 is its own event even though the state stays `working`. It also fires when
 the session told you something (`kb tell`, nothing in the payload says so) and when
-only the pending request changes on an already-blocked row, so a second
+only the pending request or the shown question changes on an already-blocked row, so a second
 `blocked` frame can follow the first: a webhook or ntfy consumer should
-de-duplicate on `blocked` (or on `session_id` plus `request_kind`). Because it fires
-only when a beat arrives or the session's kb terminal ends, its `state` is only
-ever `working`, `waiting` or `finished` (see the note under Path B).
+de-duplicate on `session_id` plus `asked_unix`. Because it fires
+only when a beat arrives, a question ends or the session's kb terminal ends, its `state` is only
+`working`, `waiting` or `finished`, but for the end of a question, which tells the
+state as it stands then (see the note under Path B).
 
 This example assumes you already run delivery infrastructure such as ntfy
 (`https://ntfy.example.com`, default access `deny-all` — publishing needs a
@@ -672,8 +735,9 @@ prompt, as the script above does).
 
 **This stream cannot tell you that a session outside a kb terminal silently
 died.** `session.state` fires only when a beat arrives, or with `finished` when
-the kb terminal the session is bound to ends, so its `state` is only ever
-`working`, `waiting` or `finished`. Silence escalation (`stalled` after 45 min, `cold` and
+the kb terminal the session is bound to ends, so its `state` is
+`working`, `waiting` or `finished`; when the daemon itself finds that a question is
+over it can be the `stalled` or `cold` of that moment. Silence escalation (`stalled` after 45 min, `cold` and
 `presumed_ended` after 8h) is computed when you read
 `GET /api/sessions/live-status` or run `kb sessions status`, and no event
 is emitted when it happens, so a filter on `.payload.state == "presumed_ended"`

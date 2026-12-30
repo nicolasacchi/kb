@@ -45,7 +45,7 @@ pub struct ReplaceBody {
     derive(ts_rs::TS),
     ts(export, rename = "MemoryLinks")
 )]
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LinksResponse {
     /// True when the `*` sentinel row is present.
     pub global: bool,

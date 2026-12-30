@@ -219,8 +219,6 @@ async function gotoArtifact(page: Page, sourceRel: string) {
   await expect(
     page.getByRole("navigation", { name: "artifact context" }),
   ).toBeVisible();
-  // Focus the Folder tab so the move control is not buried under stacked
-  // About sections.
   const folderTab = page.locator('[data-kb-itab="folder"]');
   if (await folderTab.count()) {
     await folderTab.click();
@@ -312,9 +310,11 @@ test.describe("spa v0.33 Z — exact-folder · folder note · list prune · move
     await expect(cardA).toBeVisible({ timeout: 15_000 });
     await expect(cardB).toBeVisible({ timeout: 15_000 });
 
-    const toggle = page.locator('[data-kb-act="folder-exact"]');
-    await expect(toggle).toBeVisible();
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    // It is a choice in the Library's own menu, which closes when it is taken.
+    const toggle = page.locator('[role="menu"] [data-kb-act="folder-exact"]');
+    const more = page.locator(".kb-lib__head").getByRole("button", { name: "More", exact: true });
+    await more.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
 
     await toggle.click();
 
@@ -324,10 +324,11 @@ test.describe("spa v0.33 Z — exact-folder · folder note · list prune · move
         return u.searchParams.get("folder_exact");
       }, { timeout: 10_000 })
       .toBe("1");
-    await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(cardA).toBeVisible();
     await expect(cardB).toHaveCount(0);
 
+    await more.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
     await toggle.click();
     await expect
       .poll(() => {
@@ -335,9 +336,10 @@ test.describe("spa v0.33 Z — exact-folder · folder note · list prune · move
         return u.searchParams.get("folder_exact");
       }, { timeout: 10_000 })
       .toBeNull();
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await expect(cardA).toBeVisible();
     await expect(cardB).toBeVisible();
+    await more.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 
   test("first_indexed (API): reindex keeps first_indexed_unix stable", async ({
@@ -441,6 +443,8 @@ test.describe("spa v0.33 Z — exact-folder · folder note · list prune · move
       timeout: 15_000,
     });
 
+    // The rare verbs are in the "..." of the head.
+    await page.getByTestId("listd-more").click();
     const pruneBtn = page.locator('[data-kb-act="list-prune"]');
     await expect(pruneBtn).toBeVisible();
     await expect(pruneBtn).toContainText(/1 missing|Clean up 1/i);

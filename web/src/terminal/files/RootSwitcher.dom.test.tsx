@@ -74,12 +74,12 @@ describe("Location switcher", () => {
     await waitFor(() => screen.getByText("a.txt"));
     await waitFor(() => expect((screen.getByTestId("files-refresh") as HTMLButtonElement).disabled).toBe(false));
     const group = screen.getByRole("group", { name: "Location" });
-    expect(group.className).toBe("kb-filesrail__tools");
+    expect(group.className).toBe("kb-panel__tools");
     expect(group.getAttribute("data-testid")).toBeNull();
     expect(group.innerHTML).toBe(
-      '<button type="button" class="kb-filesrail__btn" data-testid="files-root-cwd" aria-pressed="true">Project folder</button>' +
-        '<button type="button" class="kb-filesrail__btn" data-testid="files-root-up" aria-pressed="false">Attached here</button>' +
-        '<button type="button" class="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh">Refresh</button>',
+      '<button type="button" class="kb-panel__btn" data-testid="files-root-cwd" aria-pressed="true">Project folder</button>' +
+        '<button type="button" class="kb-panel__btn" data-testid="files-root-up" aria-pressed="false">Attached here</button>' +
+        '<button type="button" class="kb-panel__btn kb-panel__btn--quiet" data-testid="files-refresh">Refresh</button>',
     );
   });
 

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { rowName, rowRequest } from "./liveRowWire";
-import { DEFAULT_NOW_VIEW, getNowView, NOW_VIEW_KEY, setNowView } from "./nowViewPref";
 import type { LiveStatusRow } from "../api/sessions";
 
 const base = {
@@ -42,32 +41,5 @@ describe("rowName", () => {
       text: "p · 1234",
       fallback: true,
     });
-  });
-});
-
-describe("nowViewPref", () => {
-  const mem = () => {
-    const m = new Map<string, string>();
-    return {
-      m,
-      getItem: (k: string) => m.get(k) ?? null,
-      setItem: (k: string, v: string) => void m.set(k, v),
-      removeItem: (k: string) => void m.delete(k),
-    };
-  };
-  it("defaults to folder, stores only the non-default choice", () => {
-    const s = mem();
-    expect(getNowView(s)).toBe(DEFAULT_NOW_VIEW);
-    setNowView("state", s);
-    expect(s.m.get(NOW_VIEW_KEY)).toBe("state");
-    expect(getNowView(s)).toBe("state");
-    setNowView("folder", s);
-    expect(s.m.has(NOW_VIEW_KEY)).toBe(false);
-  });
-  it("degrades to the default when storage is missing or throws", () => {
-    expect(getNowView(null)).toBe("folder");
-    const bad = { getItem: () => { throw new Error("x"); }, setItem: () => { throw new Error("x"); }, removeItem: () => {} };
-    expect(getNowView(bad)).toBe("folder");
-    expect(() => setNowView("state", bad)).not.toThrow();
   });
 });

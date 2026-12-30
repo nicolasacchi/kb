@@ -109,9 +109,8 @@ test.describe("CMDKEYS quick replies from the catalogue", () => {
     await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
     await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, harness: "claude" });
     await page.goto(`${BASE}/sessions/${SID}`);
-    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator("[data-kb-term-viewport]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     await expect(page.locator('[data-testid="kb-drive"]')).toBeVisible();
   }

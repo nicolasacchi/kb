@@ -1,66 +1,42 @@
 import { Fragment } from "react";
 import { Icon } from "@kb/ui/icons";
 
-// FolderBreadcrumb — renders the active folder path as a clickable trail:
-// `recent › ideas › jira-to-github-projects`. `recent` clears the folder
-// filter; each ancestor segment jumps to that folder; the last segment is the
-// current location (not a link).
-//
-// Two homes: the phone's page header (the unicode ` › ` separator, unchanged)
-// and, on desktop (DK-LIB-A), the Library ViewBar's lead (`bar`), where the
-// separators are `Chevron` icons and the trail is one nav landmark that
-// ellipsizes before it can wrap the bar.
+// The path of the open folder: `All folders > ideas > jira-to-github-projects`. The first clears the folder, each
+// folder before the last opens that folder; the last is where you are, not a link.
 
 type Props = {
   /// Active folder path, e.g. "ideas/jira-to-github-projects".
   path: string;
   /// Navigate to `folder`, or `null` to clear the folder filter.
   onNavigate: (folder: string | null) => void;
-  /// Desktop ViewBar lead: icon separators inside a `nav`.
-  bar?: boolean;
 };
 
-export default function FolderBreadcrumb({ path, onNavigate, bar }: Props) {
+export default function FolderBreadcrumb({ path, onNavigate }: Props) {
   const segments = path.split("/").filter(Boolean);
-  const sep = (key: string) =>
-    bar ? (
-      <span key={key} className="gallery-crumb-sep" aria-hidden="true">
-        <Icon.Chevron />
-      </span>
-    ) : (
-      <span key={key} className="gallery-crumb-sep" aria-hidden="true">
-        {" › "}
-      </span>
-    );
-  const trail = (
-    <>
+  return (
+    <nav className="gallery-crumbs" aria-label="folder">
       <button type="button" className="gallery-crumb" onClick={() => onNavigate(null)}>
-        recent
+        All folders
       </button>
       {segments.map((seg, i) => {
-        const isLast = i === segments.length - 1;
-        const cumulative = segments.slice(0, i + 1).join("/");
+        const here = segments.slice(0, i + 1).join("/");
         return (
-          <Fragment key={cumulative}>
-            {sep(`s-${cumulative}`)}
-            {isLast ? (
-              <span className="gallery-h1-accent" {...(bar ? { title: path } : {})}>
+          <Fragment key={here}>
+            <span className="gallery-crumb-sep" aria-hidden="true">
+              <Icon.Chevron />
+            </span>
+            {i === segments.length - 1 ? (
+              <span className="gallery-h1-accent" title={path} aria-current="page">
                 {seg}
               </span>
             ) : (
-              <button type="button" className="gallery-crumb" onClick={() => onNavigate(cumulative)}>
+              <button type="button" className="gallery-crumb" onClick={() => onNavigate(here)}>
                 {seg}
               </button>
             )}
           </Fragment>
         );
       })}
-    </>
-  );
-  if (!bar) return trail;
-  return (
-    <nav className="gallery-crumbs" aria-label="folder">
-      {trail}
     </nav>
   );
 }

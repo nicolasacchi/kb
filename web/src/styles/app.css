@@ -80,10 +80,6 @@ select:focus-visible,
   overflow: hidden;
   min-height: 0;
 }
-.body--with-rail {
-  display: grid;
-  grid-template-columns: var(--rail-w) 1fr;
-}
 .body--full {
   display: block;
   height: 100%;
@@ -551,13 +547,6 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   gap: var(--pad-3);
-}
-.gallery__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--pad-3);
-  flex-wrap: wrap;
 }
 .gallery__views {
   display: inline-flex;
@@ -1252,7 +1241,6 @@ select:focus-visible,
 .detail__removed-link:hover {
   text-decoration: underline;
 }
-
 
 /* G5 — reading-progress chip. Shared between gallery Card and the
    sibling popover; `--compact` shrinks the bar for popover rows. */
@@ -3349,17 +3337,16 @@ select:focus-visible,
   font-size: var(--fs-xs);
 }
 
-/* Comments panel (B2) — right-side 360px column on the detail view.
- * Becomes a column in the detail layout when annotate mode is on
- * (.detail--with-panel grid template). Self-contained; the rest of
- * the app keeps working when this is unmounted. */
-.comments-panel {
+/* Comments and Versions, two tabs of the panel beside the document
+   (PreviewInspector.tsx). Each fills the panel's body and scrolls inside
+   itself; ground, frame and typeface are the panel's. */
+.comments-panel,
+.versions-panel {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  width: 360px;
-  height: 100%;
-  background: var(--bg-panel);
-  border-left: 1px solid var(--rule);
+  width: 100%;
+  min-height: 0;
   font-size: var(--fs-sm);
   overflow: hidden;
 }
@@ -3368,9 +3355,8 @@ select:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: var(--pad-2);
-  padding: 6px var(--pad-3);
+  padding: var(--pad-1) var(--pad-2);
   border-bottom: 1px solid var(--rule);
-  background: var(--bg);
 }
 .cp__filter {
   display: inline-flex;
@@ -3379,54 +3365,26 @@ select:focus-visible,
   overflow: hidden;
 }
 .cp__filter-btn {
-  background: var(--bg);
+  background: transparent;
   border: none;
   padding: 2px 8px;
   cursor: pointer;
   font: inherit;
   font-size: var(--fs-xs);
   color: var(--ink-mute);
-  text-transform: lowercase;
 }
 .cp__filter-btn:not(:first-child) {
   border-left: 1px solid var(--rule);
 }
 .cp__filter-btn.is-active {
-  background: var(--accent);
-  color: var(--bg);
-}
-.cp__annot {
-  background: var(--bg);
-  border: 1px solid var(--rule);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-xs);
+  background: var(--accent-bg);
   color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
-.cp__annot.is-active {
-  background: var(--accent);
-  color: var(--bg);
-  border-color: var(--accent);
-}
-/* W2.13 — errata-slip toggle. Same pill grammar as .cp__annot (it sits right
-   beside it in cp__head-actions); the sheet itself lives outside this panel
-   entirely — see .errata-sheet near .detail__error below. */
+.cp__annot,
 .cp__errata {
-  background: var(--bg);
-  border: 1px solid var(--rule);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  cursor: pointer;
   font: inherit;
   font-size: var(--fs-xs);
-  color: var(--ink);
-}
-.cp__errata.is-active {
-  background: var(--accent);
-  color: var(--bg);
-  border-color: var(--accent);
 }
 .cp__head-actions {
   display: inline-flex;
@@ -3453,9 +3411,8 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: var(--pad-2) var(--pad-3);
+  padding: var(--pad-2);
   border-bottom: 1px solid var(--rule);
-  background: var(--bg);
 }
 .cp__file-scope-input {
   width: 100%;
@@ -3469,18 +3426,39 @@ select:focus-visible,
   background: var(--bg);
   color: var(--ink);
 }
-.cp__file-scope-btn {
-  align-self: flex-end;
-  background: var(--accent);
-  color: var(--bg);
-  border: none;
-  padding: 4px 10px;
+/* The plain button of these two panels; the accent border is on the one that sends. */
+.cp__file-scope-btn,
+.cp__compose-add,
+.cp__compose-cancel,
+.cp__reply-send,
+.cp__tags-save,
+.cp__tags-cancel,
+.cp__empty-act,
+.cp__unsent {
+  padding: 2px var(--pad-2);
+  background: var(--bg-card);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  color: var(--ink);
   font: inherit;
   font-size: var(--fs-xs);
+  cursor: pointer;
 }
-.cp__file-scope-btn:disabled {
+.cp__file-scope-btn,
+.cp__compose-add,
+.cp__reply-send,
+.cp__tags-save,
+.cp__empty-act:hover,
+.cp__unsent:hover {
+  border-color: var(--accent);
+}
+.cp__file-scope-btn,
+.cp__reply-send {
+  align-self: flex-end;
+}
+.cp__file-scope-btn:disabled,
+.cp__compose-add:disabled,
+.cp__reply-send:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -3491,43 +3469,18 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: var(--pad-2) var(--pad-3);
+  padding: var(--pad-2);
   border-bottom: 1px solid var(--rule);
   background: var(--accent-bg);
 }
 .cp__compose-label {
   font-size: var(--fs-xs);
   color: var(--ink-mute);
-  font-family: var(--font-mono);
 }
 .cp__compose-actions {
   display: flex;
   gap: 6px;
   justify-content: flex-end;
-}
-.cp__compose-cancel {
-  background: var(--bg);
-  border: 1px solid var(--rule);
-  color: var(--ink);
-  padding: 4px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-xs);
-}
-.cp__compose-add {
-  background: var(--accent);
-  color: var(--bg);
-  border: none;
-  padding: 4px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-xs);
-}
-.cp__compose-add:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 .cp__list {
   flex: 1;
@@ -3549,18 +3502,6 @@ select:focus-visible,
 .cp__unsent {
   margin-top: var(--pad-2);
   min-height: var(--ctl-h);
-  padding: 0 var(--pad-2);
-  background: var(--bg);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-xs);
-  cursor: pointer;
-}
-.cp__empty-act:hover,
-.cp__unsent:hover {
-  border-color: var(--accent);
 }
 .cp__pending {
   padding: var(--pad-3);
@@ -3587,17 +3528,16 @@ select:focus-visible,
 .cp__group-h {
   margin: 0 0 6px;
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-weight: 600;
   color: var(--ink-mute);
   padding: 0 4px;
 }
 .cp__row {
-  background: var(--bg);
+  background: var(--bg-card);
   border: 1px solid var(--rule);
-  border-radius: var(--radius-md);
-  padding: 8px 10px;
-  margin-bottom: 6px;
+  border-radius: var(--radius-sm);
+  padding: var(--pad-1) var(--pad-2);
+  margin-bottom: var(--pad-2);
 }
 .cp__row--resolved {
   opacity: 0.7;
@@ -3612,7 +3552,7 @@ select:focus-visible,
      artifact text. Soft orange tint so it's discoverable without
      dominating the panel. */
   border-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 5%, var(--bg));
+  background: color-mix(in srgb, var(--warn) 5%, var(--bg-card));
 }
 .cp__row-stale {
   margin-left: 6px;
@@ -3622,8 +3562,6 @@ select:focus-visible,
   color: var(--bg);
   font-size: var(--fs-xs);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .cp__row-meta {
   display: flex;
@@ -3644,7 +3582,6 @@ select:focus-visible,
 }
 .cp__row-anchor {
   margin-left: auto;
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
 }
 .cp__row-body {
@@ -3811,7 +3748,6 @@ select:focus-visible,
   border-radius: 3px;
   background: var(--bg-panel);
   color: var(--ink-mute);
-  font-family: var(--font-mono);
 }
 /* The row-action buttons carrying the tag editor / note toggle, pressed. */
 .cp__row-actions button.is-active {
@@ -3835,22 +3771,6 @@ select:focus-visible,
   padding: 2px 6px;
   font: inherit;
   font-size: var(--fs-xs);
-  font-family: var(--font-mono);
-}
-.cp__tags-save,
-.cp__tags-cancel {
-  background: var(--bg);
-  border: 1px solid var(--rule);
-  color: var(--ink-mute);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-xs);
-  padding: 2px 8px;
-}
-.cp__tags-save {
-  color: var(--accent);
-  border-color: var(--accent);
 }
 .cp__tags-save:disabled,
 .cp__tags-cancel:disabled {
@@ -3888,8 +3808,8 @@ select:focus-visible,
   font: inherit;
   font-size: var(--fs-xs);
 }
-/* R3 — quick-response buttons (canned + Claude-authored choices). Pill
-   shape distinguishes them from the square row-action buttons. */
+/* R3 — quick-response buttons (canned + Claude-authored choices). They
+   have a frame; the row actions below them have none. */
 .cp__quick {
   display: flex;
   gap: 4px;
@@ -3897,19 +3817,18 @@ select:focus-visible,
   margin-top: 6px;
 }
 .cp__quick-btn {
-  background: var(--accent-bg);
-  border: 1px solid var(--accent);
+  background: var(--bg-card);
+  border: 1px solid var(--rule-hi);
   color: var(--ink);
-  padding: 2px 9px;
-  border-radius: var(--radius-pill);
+  padding: 2px var(--pad-2);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font: inherit;
   font-size: var(--fs-xs);
   line-height: 1.5;
 }
 .cp__quick-btn:hover {
-  background: var(--accent);
-  color: var(--bg);
+  border-color: var(--accent);
 }
 .cp__quick-btn--resolve {
   border-style: dashed;
@@ -3946,8 +3865,8 @@ select:focus-visible,
   border-left: 1px solid var(--rule);
 }
 .cp__author-btn.is-active {
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--accent-bg);
+  color: var(--ink);
 }
 .cp__reply-input {
   width: 100%;
@@ -3960,28 +3879,6 @@ select:focus-visible,
   border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--ink);
-}
-.cp__reply-send {
-  align-self: flex-end;
-  background: var(--accent);
-  color: var(--bg);
-  border: none;
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-xs);
-}
-.cp__reply-send:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.cp__foot {
-  border-top: 1px solid var(--rule);
-  padding: 6px var(--pad-3);
-  display: flex;
-  justify-content: flex-end;
-  background: var(--bg);
 }
 .cp__export-btn {
   background: var(--bg);
@@ -4034,8 +3931,6 @@ select:focus-visible,
 .cp__export-sec h4 {
   margin: 0 0 6px;
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--ink-mute);
 }
 .cp__export-pre {
@@ -4253,58 +4148,26 @@ select:focus-visible,
   cursor: not-allowed;
 }
 
-/* Reader dock: the right column. v0.21 — bare column chrome only; the icon rail
- * (inspector sub-tabs + comments/versions) + body switching now live on
- * PreviewInspector (.kb-pinsp), the persistent shell (invariant #30). The
- * active panel — inspector sections or the CommentsPanel/VersionsPanel slot —
- * fills below the rail. */
+/* The column beside the document: the panel is a box in it, like the one beside a terminal (invariant #30). */
 .kb-dock {
   display: flex;
   flex-direction: column;
-  min-height: 0;
   height: 100%;
-  border-left: 1px solid var(--rule);
-  background: var(--bg-panel);
-  overflow: hidden;
+  min-height: 0;
+  padding: var(--pad-2);
+  background: var(--bg);
 }
-.kb-dock > .comments-panel,
-.kb-dock > .versions-panel,
 .kb-dock > .kb-pinsp {
-  width: 100%;
   flex: 1 1 auto;
-  min-height: 0;
-  border-left: 0;
-}
-/* v0.21 — the merged rail: PreviewInspector is the persistent shell, so when a
-   panel is selected its CommentsPanel/VersionsPanel renders as a child of
-   .kb-pinsp (below the rail) instead of a direct .kb-dock child. Fill the body
-   area + scroll internally (no double scroll). */
-.kb-pinsp > .comments-panel,
-.kb-pinsp > .versions-panel {
-  width: 100%;
-  flex: 1 1 auto;
-  min-height: 0;
-  border-left: 0;
 }
 
-/* Detail view, with comments panel */
-.detail--with-panel {
+/* The document with the panel beside it: one column for every tab, so nothing moves when one is opened. */
+.detail--with-panel,
+.detail--with-inspector,
+.detail--with-versions {
   display: grid;
   grid-template-columns: 1fr 360px;
   height: 100%;
-}
-/* v0.10 P2 — Detail view with the PreviewInspector rail. v0.21 — 360px to match
-   the comments/versions column so the merged rail doesn't reflow when you switch
-   between the inspector and a panel. */
-.detail--with-inspector {
-  display: grid;
-  grid-template-columns: 1fr 360px;
-  height: 100%;
-}
-/* v0.13.2 — when the inspector is collapsed, shrink its column to a
- * 32px vertical strip so the iframe gets the full width back. */
-.detail--with-inspector:has(.kb-pinsp--collapsed) {
-  grid-template-columns: 1fr 32px;
 }
 
 /* W3.P-b — the two-pane artifact COMPARE split (`?pane2=`).
@@ -4467,6 +4330,24 @@ select:focus-visible,
   flex-direction: column;
   gap: var(--pad-3);
 }
+/* Add → New note: a note is the only thing here that is not a file. */
+.capture-sheet__note {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-2);
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.capture-sheet__note:hover {
+  border-color: var(--accent);
+}
 .capture-sheet__drop {
   border: 1px dashed var(--rule);
   border-radius: var(--radius-md);
@@ -4584,25 +4465,6 @@ select:focus-visible,
   font-size: var(--fs-sm);
   color: var(--ink);
   cursor: pointer;
-}
-
-/* W2.8 — Sidebar's "Drafts (N)" chip (Sidebar.tsx lives in components/
- * chrome/, but its stylesheet is chrome.css, which this phase doesn't own —
- * a distinct class name here avoids any collision). Mirrors the existing
- * `.kb-side__memlink` block-link treatment (chrome.css) so it sits in the
- * rail's rhythm without a rule outside this file. */
-.kb-side__draftlink {
-  display: block;
-  padding: 4px 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  text-decoration: none;
-  border-radius: var(--radius-sm);
-}
-.kb-side__draftlink:hover {
-  background: var(--bg-panel);
-  color: var(--ink);
 }
 
 /* === CE — daemon config editor (Settings › Config tab) === */
@@ -4854,80 +4716,41 @@ select:focus-visible,
   min-width: 0;
 }
 .map-shell__panel {
+  --panel-fs: var(--fs-md);
+  --panel-fs-small: var(--fs-sm);
+  --panel-btn-h: 32px;
+  margin: var(--pad-2);
+}
+.map-shell__body {
   display: flex;
   flex-direction: column;
-  gap: var(--pad-2);
-  padding: var(--pad-3);
-  border-left: 1px solid var(--rule);
-  background: var(--bg-panel);
-  overflow: auto;
-  min-height: 0;
+  gap: var(--pad-3);
+  color: var(--ink);
 }
-.map-shell__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--pad-2);
+/* A flex child of the scroller keeps its own height. */
+.map-shell__body > * {
+  flex: none;
 }
-.map-shell__lab {
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-mute);
-}
-.map-shell__count {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  font-variant-numeric: tabular-nums;
-}
-.map-shell__hint {
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  color: var(--ink-mute);
-}
-.map-shell__hint p {
-  margin: 0 0 var(--pad-2);
-}
-.map-shell__hint-alt {
-  font-size: var(--fs-xs);
-}
-.map-shell__link {
-  color: var(--accent);
-}
-.map-shell__rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow: auto;
-  min-height: 0;
+.map-shell__slot:empty,
+.map-shell__slot:not(:empty) ~ .map-shell__none {
+  display: none;
 }
 .map-shell__row-link {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
   color: var(--ink);
   text-decoration: none;
 }
 .map-shell__row-link:hover {
-  background: var(--bg);
+  border-color: var(--accent);
 }
-.map-shell__row-title {
-  font-size: var(--fs-sm);
-  line-height: 1.3;
+/* The one scroller holds up to 200 cards: the set's actions stay in reach, at the foot also of a short list. The
+ * "add to list" menu opens upwards, as wide as the bar: over a short list it would be cut off otherwise. */
+.map-shell__body > .atlas-workingset {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
 }
-.map-shell__row-meta {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.map-shell__more {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
+.map-shell__body .atlas-workingset__add {
+  position: static;
 }
 
 /* The atlas rendered INSIDE the shell: no card chrome, and the canvas fills

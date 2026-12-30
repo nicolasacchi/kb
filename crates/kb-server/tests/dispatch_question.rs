@@ -699,3 +699,34 @@ async fn only_dispatch_ops_ever_writes_an_approve_row() {
         );
     }
 }
+
+/// The hook of `AskUserQuestion` hands the answer over, and the dialog never
+/// opens: nothing waits for the operator any more.
+#[tokio::test]
+async fn an_answer_that_is_handed_over_ends_the_question_of_the_session() {
+    let s = boot(on()).await;
+    let beat = json!({
+        "v": 1, "session_id": "sess-1", "harness": "claude", "event": "blocked",
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": "/work/proj", "pid": 7777,
+        "detail": {"tool": "AskUserQuestion",
+                   "request": {"kind": "question", "tool": "AskUserQuestion",
+                               "question": "Pick a color?", "options": ["Red", "Green"]}},
+    });
+    let req = reqwest::Client::new()
+        .post(format!("http://{}/api/sessions/beat", s.addr))
+        .json(&beat);
+    assert_eq!(send(req).await.0, 200);
+    let blocked = || async {
+        let url = format!("http://{}/api/sessions/live-status", s.addr);
+        let (_, v, _) = send(reqwest::Client::new().get(url)).await;
+        v["sessions"][0]["blocked"].clone()
+    };
+    let (_, v) = record(s.addr, "sess-1", &one_question()).await;
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(answer(s.addr, &id, &["Green"], None).await.0, 202);
+    assert_eq!(blocked().await, true, "the hook has not asked for it yet");
+    let (_, p) = poll(s.addr, &id, "sess-1").await;
+    assert_eq!(p["state"], "answered", "{p}");
+    assert_eq!(blocked().await, false);
+}

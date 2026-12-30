@@ -364,9 +364,8 @@ test.describe("panel decoupling + bidirectional link", () => {
     await expect(pen).toHaveAttribute("aria-pressed", "false");
     await expect(panel).toBeVisible();
 
-    // Closing the panel hides it AND disarms the pencil. v0.22 — the panel's
-    // own ✕ is gone; the rail's comments icon toggles it closed.
-    await cmToggle.click();
+    // Another tab puts the comments away AND disarms the pencil.
+    await page.locator('[data-kb-itab="all"]').click();
     await expect(panel).toHaveCount(0);
     await expect(pen).toHaveAttribute("aria-pressed", "false");
     // U2 — the comments entry is the dock pill (role=tab): aria-selected, not
@@ -401,7 +400,7 @@ test.describe("panel decoupling + bidirectional link", () => {
     const panel = page.getByRole("complementary", { name: "comments" });
     await cmToggle.click();
     await expect(panel).toBeVisible();
-    await cmToggle.click();
+    await page.locator('[data-kb-itab="all"]').click();
     await expect(panel).toHaveCount(0);
     await cmToggle.click();
     await expect(panel).toBeVisible();
@@ -483,9 +482,8 @@ test.describe("panel decoupling + bidirectional link", () => {
     const icon = frame.locator(`.kb-annot-icon[title*="${body}"]`);
     await expect(icon.first()).toBeAttached({ timeout: 5_000 });
 
-    // Close the panel; the pencil disarms too. v0.22 — closed via the rail's
-    // comments icon (the panel's own ✕ is gone).
-    await page.locator('[data-kb-act="dock-comments"]').click();
+    // Another tab puts the comments away; the pencil disarms too.
+    await page.locator('[data-kb-itab="all"]').click();
     await expect(panel).toHaveCount(0);
     const pen = page.locator('[data-kb-act="annotate"]');
     await expect(pen).toHaveAttribute("aria-pressed", "false");

@@ -7,7 +7,11 @@
 // replaced capture reuses ordinals with new ids / a smaller total).
 
 import type { Turn } from "../../api/generated/Turn";
+import type { SessionTurns } from "../../api/sessions";
 import { jsonEqual, sameItem } from "./leanTurn";
+
+/** What the conversation went back from: the turns, and what the agent wrote about them. */
+export type LeftBehind = NonNullable<SessionTurns["left"]>;
 
 export interface TurnWindow {
   /** Lowest ordinal the window covers (the REQUESTED bound when known). */
@@ -22,12 +26,24 @@ export interface ConvTurnsValue {
   total: number;
   captureGen: string;
   windows: TurnWindow[];
+  /** What the conversation left behind, of the whole session. Absent = nothing. */
+  left?: LeftBehind;
 }
 
 export interface TurnsTail {
   total: number;
   captureGen: string;
   turns: Turn[];
+  left?: LeftBehind;
+}
+
+export const NOTHING_LEFT: LeftBehind = { ids: [], notes: [] };
+
+/** The newest answer names every left turn of the session; only the notes come with the turns they are about. */
+function mergeLeft(held: LeftBehind | undefined, next: LeftBehind | undefined): { left?: LeftBehind } {
+  if (next === undefined || next.ids.length === 0) return {};
+  const told = new Set(next.notes.map((n) => n.turn_id));
+  return { left: { ids: next.ids, notes: [...(held?.notes ?? []).filter((n) => !told.has(n.turn_id)), ...next.notes] } };
 }
 
 const byOrdinal = (a: Turn, b: Turn) => a.ordinal - b.ordinal;
@@ -134,17 +150,23 @@ export function mergeTurns(prev: ConvTurnsValue | undefined, tail: TurnsTail): C
   const keep = !!prev && tail.total >= prev.total && sameTranscript(prev.windows, tail.turns);
   const tailWindow = windowOf(keep && prev ? reuseHeld(prev.windows, tail.turns) : tail.turns);
   const windows = keep && prev ? normalizeWindows([...prev.windows, tailWindow]) : tail.turns.length ? [tailWindow] : [];
-  return { total: tail.total, captureGen: tail.captureGen, windows };
+  return { total: tail.total, captureGen: tail.captureGen, windows, ...mergeLeft(keep ? prev?.left : undefined, tail.left) };
 }
 
-/** Add a fetched window (older page, gap fill, load-all) to a held value; used under `setQueryData`. */
+/**
+ * Add a fetched window (older page, gap fill, load-all) to a held value; used under `setQueryData`.
+ * Without `left` the answer did not speak of what was left behind, and what is held of it stays.
+ */
 export function addWindow(
   prev: ConvTurnsValue,
   turns: Turn[],
   bounds?: { from?: number; to?: number },
+  left?: LeftBehind,
 ): ConvTurnsValue {
+  const { left: held, ...rest } = prev;
   return {
-    ...prev,
+    ...rest,
+    ...(left === undefined ? (held ? { left: held } : {}) : mergeLeft(held, left)),
     windows: normalizeWindows([...prev.windows, windowOf(reuseHeld(prev.windows, turns), bounds)]),
   };
 }

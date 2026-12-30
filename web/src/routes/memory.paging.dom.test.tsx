@@ -23,6 +23,7 @@ vi.mock("../api/client", async (importOriginal) => {
     fetchMemoryPolicy: vi.fn(async () => ({ policy: "balanced" as const, drop_threshold: 0.15 })),
     fetchMemoryTriage: vi.fn(async () => ({
       items: [],
+      total: 0,
       scanned: 400,
       high_salience_threshold: 0.7,
       dormant_days: 60,
@@ -31,7 +32,7 @@ vi.mock("../api/client", async (importOriginal) => {
 });
 
 const TOTAL = 320;
-const ROW = 120;
+const ROW = 52;
 const ALL: RecallHit[] = Array.from({ length: TOTAL }, (_, i) => ({
   id: `id-${i}`,
   kb: "mem",
@@ -48,26 +49,36 @@ const ALL: RecallHit[] = Array.from({ length: TOTAL }, (_, i) => ({
   recall_weekly: [],
 }));
 
+/** The page as a list of all, one under the other. */
+const LIST = "/memory?scope=global";
 const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-const page = (client = newClient(), at = "/memory") =>
+const page = (client = newClient(), at = LIST) =>
   render(
     <QueryClientProvider client={client}>
       <ConfirmProvider>
         <MemoryRouter initialEntries={[at]}>
-          <Memory />
+          <main id="main">
+            <section className="view">
+              <Memory />
+            </section>
+          </main>
         </MemoryRouter>
       </ConfirmProvider>
     </QueryClientProvider>,
   );
 
-const column = () => document.querySelector<HTMLElement>(".kb-mem__main")!;
+// The page itself scrolls, as in the app shell.
+const column = () => document.querySelector<HTMLElement>("#main > .view")!;
 const scrollTo = (y: number) => {
   column().scrollTop = y;
   fireEvent.scroll(column());
 };
-const loaded = (n: number) =>
-  waitFor(() => expect(screen.getByTestId("memory-count").textContent).toBe(`${n} of ${TOTAL} memories`));
 const asked = () => vi.mocked(fetchMemoryList).mock.calls.map(([o]) => o.cursor);
+/** `n` memories are here: as many pages were answered, and the button below offers the next one. */
+const loaded = async (n: number) => {
+  await waitFor(() => expect(asked()).toHaveLength(n / 50));
+  await waitFor(() => expect(screen.getByTestId("memory-more-rows").textContent).toBe("Show more memories"));
+};
 
 beforeEach(() => {
   installMemStorage();
@@ -83,11 +94,11 @@ beforeEach(() => {
     };
   });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  // jsdom lays nothing out: the list's column is 800 px tall, each row 120, and the list moves up as it is scrolled.
+  // jsdom lays nothing out: the page is 800 px tall, each row 52, and the list moves up as it is scrolled.
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(ROW);
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    return new DOMRect(0, this.classList.contains("kb-mem__rows") ? -column().scrollTop : 0, 0, 0);
+    return new DOMRect(0, this.classList.contains("kb-memlist") ? -column().scrollTop : 0, 0, 0);
   });
 });
 afterEach(() => {
@@ -119,9 +130,9 @@ describe("Memory: page after page", () => {
     expect(screen.queryByText("Fact 0")).not.toBeNull();
     expect(screen.queryByText("Fact 40")).toBeNull();
 
-    scrollTo(20 * ROW);
+    scrollTo(12 * ROW);
     expect(asked()).toEqual([null]);
-    expect(screen.queryByText("Fact 20")).not.toBeNull();
+    expect(screen.queryByText("Fact 12")).not.toBeNull();
     expect(screen.queryByText("Fact 0")).toBeNull();
 
     scrollTo(32 * ROW);
@@ -138,16 +149,16 @@ describe("Memory: page after page", () => {
     await loaded(100);
     scrollTo(82 * ROW);
     await loaded(150);
-    const left = 120 * ROW + 40;
+    const left = 110 * ROW + 40;
     scrollTo(left);
-    expect(screen.queryByText("Fact 120")).not.toBeNull();
+    expect(screen.queryByText("Fact 110")).not.toBeNull();
     first.unmount();
     expect(asked()).toHaveLength(3);
 
     const back = page(client);
     expect(column().scrollTop).toBe(left);
     fireEvent.scroll(column());
-    expect(screen.queryByText("Fact 120")).not.toBeNull();
+    expect(screen.queryByText("Fact 110")).not.toBeNull();
     expect(asked()).toHaveLength(3);
     back.unmount();
 
@@ -163,10 +174,10 @@ describe("Memory: page after page", () => {
     page();
     await loaded(50);
     scrollTo(10 * ROW);
-    fireEvent.click(screen.getByTestId("memory-sort"));
-    fireEvent.click(screen.getByTestId("memory-sort-newest"));
+    fireEvent.click(screen.getByTestId("memory-menu"));
+    fireEvent.click(screen.getByTestId("memory-sort-strongest"));
     expect(column().scrollTop).toBe(0);
-    await waitFor(() => expect(vi.mocked(fetchMemoryList).mock.lastCall?.[0]).toMatchObject({ sort: "newest", cursor: null }));
+    await waitFor(() => expect(vi.mocked(fetchMemoryList).mock.lastCall?.[0]).toMatchObject({ sort: "strongest", cursor: null }));
   });
 
   it("a page that fails keeps the rows, is not asked for again by itself, and comes with the button", async () => {
@@ -179,19 +190,11 @@ describe("Memory: page after page", () => {
     expect(asked()).toEqual([null, "50"]);
     expect(screen.queryByText("Fact 33")).not.toBeNull();
 
+    // The same page once more, because of the button, and then nothing by itself.
     fireEvent.click(screen.getByTestId("memory-more-rows"));
-    await loaded(100);
+    await waitFor(() => expect(screen.getByTestId("memory-more-rows").textContent).toBe("Show more memories"));
+    expect(asked()).toEqual([null, "50", "50"]);
     expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("after a jump to the tools under the list its end loads nothing, until the button is pressed", async () => {
-    page();
-    await loaded(50);
-    fireEvent.click(await screen.findByRole("button", { name: "Hygiene queue" }));
-    scrollTo(45 * ROW);
-    expect(asked()).toEqual([null]);
-    fireEvent.click(screen.getByTestId("memory-more-rows"));
-    await loaded(100);
   });
 
   it("End takes the keyboard to the last loaded row, which was not drawn", async () => {

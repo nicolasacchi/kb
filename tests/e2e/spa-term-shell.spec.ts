@@ -22,7 +22,7 @@ async function admit(page: Page): Promise<void> {
 }
 
 const VIEW = "[data-kb-term]";
-const RAIL_TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
+const RAIL_TABS = ["now", "conversation", "agents", "changes", "files", "knowledge", "board", "commands"] as const;
 
 /** One synthetic live-status row for the fixture terminal (bound by session id, named by `term`). */
 async function mockLive(page: Page, extra: Record<string, unknown> = {}): Promise<void> {
@@ -86,9 +86,9 @@ test.describe("BSHELL /terminals/:id", () => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
     await page.goto(`${BASE}/sessions/${SID}`);
-    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(VIEW)).toHaveCount(0);
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
     await expectLive(page);
   });
@@ -132,11 +132,11 @@ test.describe("BSHELL /terminals/:id", () => {
     await expect(mini).toHaveCount(0);
     const openWidth = await paneWidth();
 
-    // Shrink is a control beside the tablist, never an eighth tab.
+    // Shrink is a control beside the tablist, never a ninth tab.
     await expect(shrink).toHaveAttribute("aria-label", "Shrink panels");
-    await expect(page.locator('.kb-termshell__strip > [role="tablist"]')).toHaveCount(1);
+    await expect(page.locator('.kb-panel__strip > [role="tablist"]')).toHaveCount(1);
     await expect(page.locator('[role="tablist"] [data-testid="term-rail-shrink"]')).toHaveCount(0);
-    await expect(page.getByRole("tablist").getByRole("tab")).toHaveCount(7);
+    await expect(page.getByRole("tablist").getByRole("tab")).toHaveCount(RAIL_TABS.length);
     await shrink.click();
     await expect(shell).toHaveAttribute("data-rail", "mini");
     await expect(mini).toBeVisible();
@@ -293,7 +293,7 @@ test.describe("BSHELL /terminals/:id", () => {
   // Only the panel scrolls. A visually hidden element of a tab body is absolute: laid out from outside the
   // panel it stands below the window, the page itself scrolls, and opening the terminal scrolls the banner
   // under the app bar.
-  test("(i) a Now tab taller than the window leaves the page still, and the banner's Show button can be pressed", async ({ page }) => {
+  test("(i) a Now tab taller than the window leaves the page still, and the banner's button can be pressed", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 520 });
     await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-tab", "now"));
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
@@ -306,7 +306,7 @@ test.describe("BSHELL /terminals/:id", () => {
     });
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expectLive(page);
-    const show = page.locator('[data-testid="needs-you-toggle"]');
+    const show = page.locator('[data-testid="needs-you-go"]');
     await expect(show).toBeVisible({ timeout: 25_000 });
     const panel = page.getByRole("tabpanel");
     await expect(panel.locator('[data-testid="now-sec-stats"]')).toBeAttached({ timeout: 25_000 });
@@ -335,7 +335,7 @@ test.describe("BSHELL /terminals/:id", () => {
       const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return hit !== null && el.contains(hit) ? "the button" : `${hit?.tagName}.${hit?.getAttribute("class")}`;
     });
-    expect(atShow, "what is at the middle of the banner's Show button").toBe("the button");
+    expect(atShow, "what is at the middle of the banner's button").toBe("the button");
   });
 
   test("an unknown terminal id shows the not-found card with a way back", async ({ page }) => {
@@ -654,7 +654,7 @@ test.describe("BSTATE terminal state overlays", () => {
     await expectLive(page);
     await expect(page.getByRole("region", { name: /terminal/ }).first()).toBeVisible();
     const list = page.getByRole("tablist");
-    await expect(list.getByRole("tab")).toHaveCount(7);
+    await expect(list.getByRole("tab")).toHaveCount(RAIL_TABS.length);
     await expect(list.locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
     const active = list.locator('[role="tab"][aria-selected="true"]');
     await active.focus();

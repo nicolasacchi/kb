@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { PanelSection } from "@kb/ui/SidePanel";
 import { artifactHref } from "../lib/artifactHref";
 import { codeReaderUrl, codeSearchUrl } from "../lib/codeLensUrl";
 import { relativeAge } from "../lib/time";
@@ -10,18 +11,9 @@ import type {
   ResolvedCodeRef,
 } from "../api/doclens";
 
-// DCB W1.D — the Code section inside PreviewInspector's Links tab. Own
-// `<h4>Code · N</h4>` heading (NOT folded into `itabBadge("links")` —
-// 13-w1d-kb-spa.md §3.1: a rail-icon badge is one number per icon, and
-// "8 links + 4 code refs" collapsed into "12" is uninterpretable at a
-// glance; the in-body `<h4>` count is the established precedent for a
-// third, semantically distinct count — Outlinks/Backlinks/Sessions/Commits
-// all do this already).
-//
-// Purely presentational — the fetch plumbing (useCodeRefs/
-// useDocLensScorecard/useDocLens/useSetDocLensPin) lives in
-// PreviewInspector.tsx (called unconditionally, Rules of Hooks); this
-// component receives the resolved query objects + a `pickRepo` callback.
+// DCB W1.D — the Code part of the reader panel's Links tab: what the document
+// cites, and what kb-code can confirm of it. It only draws: `useDocCode` asks,
+// in the panel's shell, and hands the queries down.
 
 const AMBIGUITY_INLINE_MAX = 3;
 
@@ -138,14 +130,14 @@ export default function CodeRefsSection({
     crossErr,
   });
   return (
-    <>
-      <h4 className="kb-pinsp__coderef-head">
-        <span>Code{neverScanned ? "" : ` · ${refCount}`}</span>
-        {trimmedCodeUrl && (
-          <span className="kb-pinsp__coderef-head-acts">
+    <PanelSection
+      title={<span className="kb-pinsp__coderef-head">Code{neverScanned ? "" : ` · ${refCount}`}</span>}
+      action={
+        trimmedCodeUrl && (
+          <span className="kb-panel__tools">
             <button
               type="button"
-              className="kb-pinsp__coderef-refresh"
+              className="kb-panel__btn kb-panel__btn--quiet"
               onClick={() => void scorecardQuery.refetch()}
               title="re-scan checkouts"
               aria-label="re-scan checkouts"
@@ -160,7 +152,7 @@ export default function CodeRefsSection({
                 even in degrade states 2/3/5 — a kb-code unreachable from
                 THIS origin may still be reachable in a new tab. */}
             <a
-              className="kb-pinsp__coderef-lens-link"
+              className="kb-panel__btn kb-panel__btn--quiet kb-pinsp__coderef-lens-link"
               href={`${trimmedCodeUrl}/~lens/${encodeURIComponent(kb)}/${encodeURIComponent(docId)}`}
               target="_blank"
               rel="noopener noreferrer"
@@ -169,11 +161,12 @@ export default function CodeRefsSection({
               Open as lens <Icon.External aria-hidden />
             </a>
           </span>
-        )}
-      </h4>
+        )
+      }
+    >
       {fresh && (
         <div
-          className={`kb-pinsp__coderef-fresh${
+          className={`kb-panel__meta kb-pinsp__coderef-fresh${
             fresh.drifted != null && fresh.drifted > 0 ? " is-drifted" : ""
           }`}
           data-kb-coderef-fresh={fresh.kind}
@@ -183,25 +176,25 @@ export default function CodeRefsSection({
         </div>
       )}
       {!neverScanned && caption && (
-        <div className="kb-pinsp__coderef-truncated">{caption}</div>
+        <div className="kb-panel__meta">{caption}</div>
       )}
 
       {neverScanned ? (
         // CT-E3 — the status FACT lives on the freshness line above ("code
         // refs never scanned"); this hint is the remedy only, so the two
         // never say the same thing twice.
-        <div className="kb-pinsp__hint">
+        <div className="kb-panel__hint">
           Run <code>kb reindex --kb {kb}</code> to populate code references.
         </div>
       ) : !codeUrl ? (
-        <div className="kb-pinsp__hint">
+        <div className="kb-panel__hint">
           Not linked to a code repo — set <code>code_url</code> on this kb to
           enable jump links.
         </div>
       ) : (
         <>
           {scorecardErrMsg ? (
-            <div className="kb-pinsp__hint">{scorecardErrMsg}</div>
+            <div className="kb-panel__hint">{scorecardErrMsg}</div>
           ) : scorecardQuery.data ? (
             <ScorecardPicker
               data={scorecardQuery.data}
@@ -212,7 +205,7 @@ export default function CodeRefsSection({
 
           {repoParam &&
             (lensErrMsg ? (
-              <div className="kb-pinsp__hint">{lensErrMsg}</div>
+              <div className="kb-panel__hint">{lensErrMsg}</div>
             ) : docLensQuery.data ? (
               <TieredRows
                 kb={kb}
@@ -224,7 +217,7 @@ export default function CodeRefsSection({
             ) : null)}
         </>
       )}
-    </>
+    </PanelSection>
   );
 }
 
@@ -242,12 +235,12 @@ function ScorecardPicker({
   // able from "still loading" or a rendering bug. Say so instead.
   if (data.repos.length === 0) {
     return (
-      <div className="kb-pinsp__hint">kb-code has no checkouts configured</div>
+      <div className="kb-panel__hint">kb-code has no checkouts configured</div>
     );
   }
   return (
     <div
-      className="kb-pinsp__coderef-scorecard"
+      className="kb-panel__tools kb-pinsp__coderef-scorecard"
       role="tablist"
       aria-label="choose a checkout"
     >
@@ -264,7 +257,7 @@ function ScorecardPicker({
             aria-selected={repoParam === r.name}
             disabled={r.state === "indexing"}
             aria-label={notReady ? `${r.name}: ${reasonLabel}` : undefined}
-            className={`kb-pinsp__coderef-repo${repoParam === r.name ? " is-on" : ""}${r.dirty ? " is-dirty" : ""}`}
+            className={`kb-panel__btn kb-pinsp__coderef-repo${repoParam === r.name ? " is-on" : ""}${r.dirty ? " is-dirty" : ""}`}
             onClick={() => onPickRepo(r.name)}
             title={
               notReady
@@ -363,11 +356,11 @@ function TieredRows({
           resolved against uncommitted working tree @ {shortSha}
         </div>
       )}
-      <div className="kb-pinsp__coderef-resolved">
+      <div className="kb-panel__meta">
         resolved {relativeAge(lens.resolved_unix)} @ {shortSha}
         <button
           type="button"
-          className="kb-pinsp__coderef-refresh"
+          className="kb-panel__btn kb-panel__btn--quiet"
           onClick={onRefresh}
           title="refresh this checkout's lens"
           aria-label="refresh this checkout's lens"
@@ -378,24 +371,24 @@ function TieredRows({
       {groups.map((g) => (
         <div key={g.key ?? "__ungrouped__"}>
           {g.key === null ? (
-            <h5 className="kb-pinsp__coderef-group">
+            <h4 className="kb-pinsp__coderef-group">
               {/* W1.D.R #6 — `lens.ungrouped_count` under-counts a
                   dangling-FK bucket (rows whose `group` names a key
                   `groups[]` doesn't carry); the rendered length is the
                   honest floor. */}
               {g.label} · {Math.max(lens.ungrouped_count, g.refs.length)}
-            </h5>
+            </h4>
           ) : g.anchor ? (
-            <h5 className="kb-pinsp__coderef-group">
+            <h4 className="kb-pinsp__coderef-group">
               <Link
                 to={artifactHref(kb, docPath, { sec: g.anchor })}
                 title={`jump to §${g.label} in this doc`}
               >
                 {g.label}
               </Link>
-            </h5>
+            </h4>
           ) : (
-            <h5 className="kb-pinsp__coderef-group">{g.label}</h5>
+            <h4 className="kb-pinsp__coderef-group">{g.label}</h4>
           )}
           {g.refs.map((r) => (
             <RefRow key={r.ordinal} codeUrl={codeUrl} repo={lens.repo.name} r={r} />
@@ -473,7 +466,7 @@ function RefRow({
       return (
         <div className="kb-pinsp__coderef-row is-absent">
           <span>{r.raw}</span>
-          {r.note && <span className="kb-pinsp__coderef-note">{r.note}</span>}
+          {r.note && <span className="kb-panel__meta">{r.note}</span>}
         </div>
       );
     }
@@ -497,7 +490,7 @@ function RefRow({
     return (
       <div className="kb-pinsp__coderef-row is-external">
         <span>{r.raw}</span>
-        <span className="kb-pinsp__coderef-external-tag">external</span>
+        <span className="kb-panel__meta">external</span>
       </div>
     );
   }
@@ -580,7 +573,7 @@ function RefRow({
             search <Icon.External aria-hidden />
           </a>
         )}
-        {r.note && <span className="kb-pinsp__coderef-note">{r.note}</span>}
+        {r.note && <span className="kb-panel__meta">{r.note}</span>}
       </div>
     );
   }
@@ -641,7 +634,7 @@ function RefRow({
           ))}
         </ul>
         {r.symbol_hit_count > r.symbol_hits.length && (
-          <span className="kb-pinsp__coderef-note">
+          <span className="kb-panel__meta">
             {r.symbol_hit_count} matches
           </span>
         )}
@@ -654,7 +647,7 @@ function RefRow({
   return (
     <div className="kb-pinsp__coderef-row is-absent">
       <span>{r.raw}</span>
-      {r.note && <span className="kb-pinsp__coderef-note">{r.note}</span>}
+      {r.note && <span className="kb-panel__meta">{r.note}</span>}
     </div>
   );
 }

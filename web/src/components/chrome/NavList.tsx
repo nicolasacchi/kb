@@ -4,13 +4,14 @@ import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
 import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
-import { needsAttentionText, withKb } from "../../lib/navItems";
+import { matchActiveNavItem, needsAttentionText, withKb } from "../../lib/navItems";
 import { useNavItems } from "../../hooks/useNavState";
 import { useNavKb } from "../../hooks/useDocumentKb";
 import { useAnchors } from "../../hooks/useAnchors";
 import { useInbox } from "../../hooks/useInbox";
 import { useSlatesAttention } from "../../hooks/useSlates";
 import { useIdentity } from "../../hooks/useArtifactHost";
+import { questionsText } from "../../terminal/hub/boards";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useDesk } from "../../hooks/useDesk";
@@ -81,6 +82,8 @@ export default function NavList({
   // flashing a `0` between mount and the first response: the hook returns 0
   // while loading and 0 when nothing waits, and `> 0` treats both the same.
   const slateAttention = useSlatesAttention();
+  // On the door that leads to the boards, whichever that is for this caller.
+  const boardsDoor = matchActiveNavItem("/slates", navItems)?.id;
   const identity = useIdentity();
   const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
   const waiting = waitingCount(attentionRows);
@@ -120,9 +123,10 @@ export default function NavList({
           {`Signed in as ${identity.user}`}
         </div>
       )}
-      {(blocked > 0 || waiting > 0) && (
+      {/* ELSEWHERE: with terminals this number stands on the Terminals row below, once. */}
+      {identity?.terminal_admitted !== true && (blocked > 0 || waiting > 0) && (
         <Link
-          to={blocked > 0 ? "/sessions#kb-now-blocked" : "/sessions#kb-now-waiting"}
+          to="/sessions#running-elsewhere"
           className="kb-navlist__row kb-navlist__row--waiting"
           data-testid="navlist-waiting"
           onClick={onNavigate}
@@ -155,9 +159,21 @@ export default function NavList({
               <item.Glyph />
             </span>
             <span className="kb-navlist__label">{item.label}</span>
-            {item.id === "worklog" && slateAttention > 0 ? (
+            {item.badge > 0 && (
               <>
-                <span className="kb-navlist__sr">{`, ${slateAttention} question${slateAttention === 1 ? "" : "s"} for you`}</span>
+                <span className="kb-navlist__sr">{`, ${needsAttentionText(item.badge)}`}</span>
+                <span
+                  className="kb-navlist__badge kb-navlist__badge--door"
+                  data-testid={`navlist-badge-${item.id}`}
+                  aria-hidden="true"
+                >
+                  {item.badge}
+                </span>
+              </>
+            )}
+            {item.id === boardsDoor && slateAttention > 0 && (
+              <>
+                <span className="kb-navlist__sr">{`, ${questionsText(slateAttention)}`}</span>
                 <span
                   className="kb-navlist__badge kb-navlist__badge--slate"
                   data-testid="navlist-badge-slates"
@@ -166,19 +182,6 @@ export default function NavList({
                   {slateAttention}
                 </span>
               </>
-            ) : (
-              item.badge > 0 && (
-                <>
-                  <span className="kb-navlist__sr">{`, ${needsAttentionText(item.badge)}`}</span>
-                  <span
-                    className="kb-navlist__badge kb-navlist__badge--door"
-                    data-testid={`navlist-badge-${item.id}`}
-                    aria-hidden="true"
-                  >
-                    {item.badge}
-                  </span>
-                </>
-              )
             )}
           </Link>
         );

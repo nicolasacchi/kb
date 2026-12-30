@@ -62,6 +62,8 @@ vi.mock("./ProvenanceChip", () => ({
   default: () => <span data-testid="stub-provenance-chip" />,
 }));
 
+vi.mock("./LineageViewer", () => ({ default: () => <span data-testid="stub-lineage" /> }));
+
 /// A loose UseQueryResult stand-in: only the fields ProvenanceThread reads
 /// (`data`/`isError`/`error`/`refetch`), cast wide so one helper serves
 /// every mocked query hook.
@@ -653,6 +655,29 @@ describe("ProvenanceThread — CT-B6 dossier", () => {
     expect(screen.getByTestId("provenance-superseded").textContent).toContain(
       "superseded by Corrected fact",
     );
+  });
+
+  it("currency: older and newer versions open in place, and only where there are some", async () => {
+    renderThread("sid-123", undefined, { ...HIT, session_id: "sid-123" });
+    expect(screen.queryByTestId("provenance-versions")).toBeNull();
+    cleanup();
+
+    vi.mocked(useMemoryLineage).mockReturnValue(
+      q({
+        data: {
+          id: HIT.id,
+          start: { id: HIT.id, title: HIT.title, forgotten: false, pinned: false },
+          supersedes_chain: [{ id: "older1", title: "First try", forgotten: true, pinned: false }],
+          superseded_by_chain: [],
+        },
+      }),
+    );
+    renderThread("sid-123", undefined, { ...HIT, session_id: "sid-123" });
+    const versions = screen.getByTestId("provenance-versions") as HTMLDetailsElement;
+    expect(within(versions).queryByTestId("stub-lineage")).toBeNull();
+    versions.open = true;
+    fireEvent(versions, new Event("toggle"));
+    expect(await within(versions).findByTestId("stub-lineage")).toBeTruthy();
   });
 
   it("currency: an open flag renders its warning line", () => {

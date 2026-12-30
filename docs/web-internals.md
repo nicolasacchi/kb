@@ -34,33 +34,37 @@ else comes from the daemon over HTTP + SSE.
 
 | Component | Renders | Key props |
 |---|---|---|
-| `chrome/Header` | The one 44px `@kb/ui/Spine`: corpus pill (its list is `chrome/CorpusPicker`), six doors (`lib/navItems.ts`; Terminals only when the caller is admitted), search button, chips, theme, Settings and `chrome/DaemonStatus` (the status dot + popover that replaced the footer status bar). Mobile: `chrome/NavSheet` on `@kb/ui/Sheet`. | `onOpenCmdk` |
-| `chrome/Sidebar` | Gallery sidebar filters: tags, folders, capabilities, date range, index-only. Reads URL params. | (reads URL/daemon) |
+| `chrome/Header` | The one 44px `@kb/ui/Spine`: corpus pill (its list is `chrome/CorpusPicker`), five doors (`lib/navItems.ts`; Terminals only when the caller is admitted), search button, chips, theme, Settings and `chrome/DaemonStatus` (the status dot + popover that replaced the footer status bar). Mobile: `chrome/NavSheet` on `@kb/ui/Sheet`. | `onOpenCmdk` |
+| `library/LibraryHead` | The top of the Library: name and count, Add, Search documents, folders, Filter, View, the page's `...`. | `kb`, `meta`, `phone`, `lists`, `filters`, `actions` |
+| `library/FilterPanel` | The filters behind the Filter button: folder, tags, read, date, more. Reads URL params. | (reads URL/daemon) |
+| `library/ViewPanel` | View, order, By folder, Compact rows. | `density`, `onDensity`, `onDone` |
+| `library/ContinueReading` | Up to three begun documents, in room kept from the last visit. | `rows`, `pending`, `kb` |
+| `library/DocGroups` / `library/DocList` | The documents as one box per folder (`lib/docGroups.ts`), or as one virtualized list. Both draw `library/DocRow`. | `groups` / `docs`, `kb`, `since` |
 | `Cmdk` | ⌘K search modal; hybrid/keyword/semantic; navigates to detail on Enter. Offers "Go to corpus NAME" for the start of a name. | `kb?`, `onClose` |
-| `Card` | Shelf card: serif title, two-line excerpt, at most two tags, one meta line, 2px progress bar. | `doc`, `kb`, `progress?` |
+| `Card` | Card of the Cards view: serif title, two-line excerpt, at most two tags, one meta line, 2px progress bar. | `doc`, `kb`, `progress?` |
 | `ListRow` | Compact list row (id-chip, title, folder, category). | `doc`, `kb` |
 | `VirtualGrid` | Window-virtualized card grid; computes columns from width; `onEnd` paginates. | `docs`, `kb`, `progress`, `onEnd?`, `hasMore?` |
 | `VirtualList` | Window-virtualized list of `ListRow`. | `docs`, `kb`, `onEnd?`, `hasMore?` |
 | `GallerySection` | One folder bucket (header + nested grid/list) in grouped view. | `folder`, `docs`, `kb`, `view`, `progress?` |
-| `FrontPage` | Featured landing block (hand-authored `index.html`) above the grid. | `docs`, `kb` |
+| `FrontPage` | The newspaper of `?view=press`. | `kb`, `kbs`, `rows`, `total`, `hasMore`, `loading` |
 | `AtlasView` | Canvas 2-D scatter of `atlas_x/y/cluster` + edges; pan/zoom; hover title. | `docs`, `kb`, `onNavigate?` |
 | `HistoryTimeline` | Chronological opens/searches/comments, grouped by day. | (reads daemon) |
-| `FolderTree` | Recursive expandable folder picker for `chrome/Sidebar`. | `nodes`, `active`, `onSelect` |
-| `FolderBreadcrumb` | `recent › a › b` trail; click to refilter. | `path`, `onNavigate` |
-| `SortControl` | Sort-key dropdown (recent/indexed/created/title/words) + direction. | `sort`, `dir`, `onSort` |
-| `GroupControl` | Flat vs folder-grouped toggle. | `group`, `onGroup` |
+| `FolderTree` | Recursive expandable folder picker for `library/FilterPanel`. | `nodes`, `active`, `onSelect` |
+| `FolderBreadcrumb` | `All folders › a › b`, the path of the open folder; click to go up. | `path`, `onNavigate` |
 | `CapabilityGlyphs` | Up to 4 capability glyphs (code/table/svg/interactive/longread). Also exports `glyphsFor(doc)`. | `doc` |
 | `TagPill` | Monospace tag pill; `accent` uses the tag color. | `tag`, `accent?` |
 | `ReadingChip` | Progress bar + % (or green ✓ when done). | `pct`, `isDone`, `compact?` |
 | `chrome/ContextBar` | Detail-view chrome row: back chip · breadcrumb · four visible actions (annotate while reviewing, add to list, share, More); the More menu (`data-kb-act="more"`) holds anchor, copy-link, split, folio, fullscreen, bare and exclude. Retired the v0.6 `FloatingPill` at v0.12 X1 finish. | `kb`, `id`, `title`, `folder`, `filename`, `isIndex`, `sourceRelative`, `position`, `total`, `onPrev`, `onNext`, `reviewActive`, `annotateMode`, `onToggleAnnotate`, `commentCount`, `inspectorOpen`, `onToggleInspector`, `onFullscreen`, `onOpenComments`, `bareUrl`, `folio`, `onToggleFolio`, `reading`, `splitMode`, `onSplit`, `flow` |
-| `PreviewInspector` | The reader's right dock (360px, `reader/DockGrip` changes it): passport · reading line · tags · category · capabilities · neighbors · folder · backlinks. One rail: comments and versions are panels inside it. | `kb`, `doc`, `progress?` |
+| `PreviewInspector` | The panel beside a document (360px, `reader/DockGrip` changes it), on the shared frame `@kb/ui/SidePanel`. The shell keeps what outlives a tab; the bodies are `inspector/{About,Links,Folder,Sessions}Tab`, and Comments and Versions come from the route as `panelSlot`. On a phone the same component is the reader's sheet (`asSheet`). | `kb`, `doc`, `panelMode`, `panelSlot?` |
 | `TocSpy` | Right-edge TOC mini-spy beside the iframe (a thin rail when the page's box is under 860px); subscribes to `kb:toc` + `kb:section` postMessages from the runtime and posts `kb:scroll-to-id` back on click. Active row gets the 2px accent border-left. | `iframeRef`, `hostSuffix` |
-| `AtlasInspector` | 320px right-rail on Atlas (view=atlas): selected-node card · stat list · tag chips · preview / open / ⚓ action row. | `kb`, `doc?`, `onClear` |
+| `AtlasInspector` | Details of the chosen atlas dot in the shared side panel's look (`@kb/ui/SidePanel`): column beside the map, slot in the map-home panel (`inSlot`), bottom sheet on a phone. | `kb`, `doc?`, `onClear`, `inSlot?` |
 | `CommentsPanel` | 360px review panel: file/chapter/section/selection comments, replies, open/resolved filter. | see below |
 | `AnnotatorBridge` | Parent↔iframe postMessage relay for the in-page annotator (origin-validated). `forwardRef`. | see below |
 | `StatusPill` | Bottom-right aggregated status across daemons; not mounted anywhere; the phone menu sheet shows `DaemonDetail` and desktop uses `chrome/DaemonStatus`. | (reads SSE) |
 | `DaemonDetail` | Per-daemon rows and fleet metrics, shared by the `chrome/DaemonStatus` popover and `StatusPill`. | (reads SSE) |
-| `search/SearchViewBar` | The `/search` control row: mode, scope, results (limit), sort; one muted caption when the kb has no embedding model. | see `lib/searchControls.ts` |
+| `search/SearchInput` | The field of `/search`; writes `q` after a short pause, at once on Enter. | `value`, `onChange`, `onEnter`, `onDown`, `phone` |
+| `search/FoundPart` | One group of `/search`: heading, rows, what did not answer, the way to more. The order and the rule that nothing moves are in `routes/search.tsx`, the kinds in `lib/searchParts.ts`. | `title`, `count`, `failed`, `missing`, `busy`, `onRetry`, `foot` |
+| `search/SearchFilter` | What the Filter button of `/search` holds; the address is read once in `lib/searchFilters.ts`. | `kb`, `params`, `mode`, `noModel`, `sort`, `set`, `setMany` |
 | `DaemonsManager` | Settings UI to add/remove daemon URLs; pings `/api/identity` before adding. | (reads/writes localStorage) |
 | `@kb/ui/icons` | The shared SVG icon set (`ui/src/`). | — |
 
@@ -81,6 +85,7 @@ else comes from the daemon over HTTP + SSE.
 |---|---|---|
 | `useDocs` | `(kb, query: DocsQueryParams, pageSize=200) → {rows, total, isLoading, hasMore, error, loadMore, refresh}` | `GET /docs` (paged, debounced, AbortController) |
 | `useSearch` | `(q, mode, kb?) → {hits, ms, embedMs, cacheHit, loading, error}` | `GET /search` (150ms debounce) |
+| `useWideSearch` | `({q, entered, documents, conversations, memories, except, …}) → a part each: {state, rows, missing, retry}` | `GET /search?scope=all&holds=…&except=…`, `GET /sessions/recollect` (after a 600 ms pause or Enter; not invalidated by SSE) |
 | `useReview` | `(kb, artifactId) → {file, loading, error, staleCommentIds, …}` — one mutation per action (`addComment`, `resolveComment`, `editComment`, …) plus `setVerdict` | `GET/POST /review/{id}` + `comments.updated`, `comment.anchor_stale/_resolved` SSE |
 | `useReadingProgress` | `(kb?) → Map<id, {pct, isDone}>` — the furthest point and the state as the daemon answers them (`read_pct`, `read_state` on the caller's own open rows), never computed from the newest visit's scroll | `fetchHistory({kind:"open"})` + `history.recorded` SSE |
 | `useReadMark` | `(kb, id, live) → {state, mark, toggle} \| null` — the read state of the open document and the one action on it; also binds `x`. Key `["readingProgress", kb, "doc", id]`. A mark is undone from its toast | `GET …/artifacts/{id}/reading?lite=true`, `PUT …/artifacts/{id}/mark` |
@@ -92,9 +97,9 @@ else comes from the daemon over HTTP + SSE.
 | `useUrl` | `() → {params: URLSearchParams, set(key, value\|null), navigate}` | React Router (URL state) |
 | `useDocumentTitle` | `(title, opts?: {bare?: boolean}) → void` — the only writer of `document.title` (the Terminals hub and the terminal page route through it too). Sets `<title> · kb` (`kb` alone for an empty title); `{bare: true}` uses the title verbatim with no ` · kb` suffix (the terminal page's `<name> · <harness> — terminal` when the terminal has an automatic name, else `<harness> · <dir> — terminal`). Prefixed `(n) ` when the attention count is above zero. The count is `setAttentionCount` (sessions blocked on the operator, from live-status) plus `setExtraAttention` (terminals that finished a turn and were not opened since, from the terminal notify host); the same total drives the installed-app badge where the Badging API exists. Restores `kb` on unmount. | — |
 | `usePillState` | `() → {side, collapsed, toggleSide, toggleCollapsed}` — no caller now | localStorage `kb:pill` |
-| `useSlates` | `() → {slates, attention, updatedAt, loading, error, retry}` — the list, the nav chip and the Now band share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number: the questions addressed to the operator. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
+| `useSlates` | `() → {slates, attention, updatedAt, loading, error, retry}` — the list, the boards and what asks for an answer share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number: the questions addressed to the operator. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
 | `useSlateBoard` | `(slug, topic?) → {board, loading, error}` — key `["slate", slug]` (`["slate", slug, topic]` when filtered), `staleTime: Infinity`. | `GET /api/slates/{slug}?view=board` |
-| `useSlateHistory` | `(slug, enabled) → {rows, loading, error}` — key `["slate", slug, "history"]`; `enabled` only while the drawer is open. | `GET /api/slates/{slug}/history` |
+| `useSlateHistory` | `(slug, enabled) → {rows, loading, error, retry}` — key `["slate", slug, "history"]`; `enabled` only while the drawer is open. | `GET /api/slates/{slug}/history` |
 | `useSlatePost` | `(slug, {confirm, toastErr, toastInfo, onOpenHistory}) → (body, ctx?) => Promise<AppendResponse\|null>` — the ONE write, with the 409 friction (`slate-taken` → "post anyway" toast; `slate-live-author` → confirm + resend with `anyway`, except a supersede on a live take, which has no escape) and the `displaced`/`nudge` toasts. | `POST /api/slates/{slug}/posts` |
 
 Most hooks use TanStack Query, invalidated by the SSE bridge in
@@ -193,7 +198,7 @@ core; the worker advances cursors, tabs mirror `kb:lid:<url>`.
 | `/anchors` | `AnchorsRoute` (`anchors.tsx`) | `useStaleAnchors`, grouped by (kb, artifact). `/stale-anchors` redirects to `?filter=stale`. |
 | `/slates` | `SlatesRoute` (`slates.tsx`) | `useSlates`, ranked by `attentionCount`, closed last. |
 | `/slates/:slug` | `SlateBoardRoute` (`slateBoard.tsx`) | NOW band + five `role="region"` columns + swimlanes; `?topic=`/`?history=1` are the only state (URL, never a second home). Owns its OWN window keydown listener for `j/k/Enter/m/x/e/p/c/t/h` — registered `scope: "slates"` (doc-only) in `lib/keymap.ts`, NOT dispatched by `HotkeyRoot`, because a global `j`/`k`/`m`/`p` would also fire `useRovingCursor` and the marks handler. `g b` (global) opens `/slates`. |
-| `/day` | `DayRoute` (`day.tsx`) | `useDay` (`["changes","day",since,until]`, reached by the `["changes"]` invalidation, also finite-stale) + `useDayPlan` (`["term","who-used","day",since,until]`, admitted callers only). Every rule and word is in `lib/day.ts`: the two ends of a local day (23 to 25 hours, never `+ 86400`), the sums, the Markdown. `components/day/DayCard.tsx` draws one project; whether a card starts open is decided when it first shows, so a later answer never unfolds one. Owns a window keydown listener for `[` and `]` (scope `day` in `lib/keymap.ts`). |
+| `/sessions`, `/day` | `WorklogRoute` (`worklog.tsx`) | An address of an earlier page is read by `movedAddress` (`lib/sessionsUrl.ts`) and replaced; `sessionsUrl` is the one builder. `useDay` (`["changes","day",since,until,project]`, reached by the `["changes"]` invalidation, also finite-stale) reads all projects once and a chosen one is taken from that answer; only a project the answer was cut before is asked for by name. `useDayPlan` (`["term","who-used","day",since,until]`) is for one day and admitted callers. Every rule and word is in `lib/day.ts`: the two ends of a local day (23 to 25 hours, never `+ 86400`), the sums, the Markdown. `components/worklog/WorklogGroup.tsx` draws one project, `WorklogAside.tsx` what is said of now, `useWorklogSearch.ts` + `WorklogFound.tsx` the search (its words and answer live in module memory by history entry, never in an address, a cache or storage). `useRowRoving` gives the rows one Tab stop; one window listener owns `[` and `]` (scope `sessions` in `lib/keymap.ts`). For a caller without terminals `ElsewhereGroup` stands on top with the id `running-elsewhere`. |
 | `/guests` | `GuestsRoute` (`guests.tsx`) | Only linked when `useIdentity()?.guest?.enabled`; `useGuest` (`["guest","overview"]`, SSE `guest.updated`, 30 s poll, re-read on entry and on window focus; a failed re-read keeps the board on screen and says so) + `useGuestFeed` (`["guestlog",…]`, `useInfiniteQuery`, deliberately outside `["guest"]`: no `guest.updated` event and no timer re-reads it, only the bridge's whole-cache invalidation after a gap in the event stream or a daemon restart does) + `useGuestActions` (pause/resume, invalidates `["guest"]`; the two verbs of one subject are one busy slot, and a Resume that replaces a Pause stays disabled for a second). Cards keep the order they had when the page opened. Guest text goes through `GuestText` (`cleanText`), never Markdown. **GSPA2 (drops):** `useGuestPendingDrops` / `useGuestDropDetail` / `useGuestDecidedDrops` (`useGuestDrops.ts`) live under `["guest","drops",…]` so `guest.updated` refreshes them; reads carry `X-Kb-Intent: guest`. Nothing moves under the pointer: `DropsWaiting` keeps an append-only id order for the visit (`keepDropOrder`), `DropPanel` keeps the first answer of the open drop and shows "This drop changed" with a Reload control when the hash differs, `DropsDecided` freezes its list with `mergeFrozen` and counts newer ones. Mutations ride `useGuestActions.run` with the subjects `promote:<id>` (Reject uses it too: one slot per drop, so a Reject and a Promote of the same drop never run together) and `restore:<id>`; the guard is an in-flight ref, not the disabled button, so two taps in one frame send one request. What a row says follows the daemon's list (`standingMarks`): the "rejected" line in Waiting and the "waiting for you again" line in Decided stand until the list has been seen without the drop, and are forgotten once it holds the drop again. Decided reads further pages by itself (at most five) while the pages so far hold no decided drop. Server sentences go through `cleanText` in `guestRefusalCaption` and the hooks. The Preview is the only Markdown render, in `components/guests/preview/` (`PreviewPane` refuses a text over 64 KiB, 2,000 lines or 200 nesting markers on a line, and catches a renderer that throws; `keepNeededProperties` drops every element property that is not `href`, `src`, `alt`, `checked`, `type` or `align`), and the doors and the `/inbox` section read only `pending_drops` from the overview (`useGuestPendingCount`), mounted only with the tier on. |
 
 ## Conventions
@@ -257,14 +262,16 @@ stored in this browser, unencrypted: phone composer drafts
 bookmarks (`kb-term-conv-notes:<sid>`, `kb-term-conv-bookmarks:<sid>`).
 The same holds for unsent comments and answers and for the slate composer's text
 (`kb-draft/1:…`, dropped after seven days). `kb:inbox:seen` is the time of the
-newest comment the inbox has shown.
+newest comment the inbox has shown. `kb:nav.terminals` says whether the menu
+had the Terminals door the last time, and `kb:lists.last` holds the two ids of
+the reading list used last.
 `kb-term-conv-order` is the order of the terminal's Conversation tab (`oldest`;
 absent, the newest turn is on top).
 Comments and history live on the daemon. The key list here is not complete.
 
 ## Where things connect
 
-- New gallery filter → add the param in `useUrl` usage + `chrome/Sidebar`,
+- New gallery filter → add the param in `useUrl` usage + `library/FilterPanel`, name it in `library/ActiveFilters`,
   thread it into `DocsQueryParams`/`fetchDocsPage`.
 - New artifact field → extend `DocSummary` (`client.ts`) and, if
   derivable client-side, `derive.ts`.

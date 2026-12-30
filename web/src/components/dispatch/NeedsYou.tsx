@@ -413,7 +413,7 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAll
   return (
     <section className="kb-dispatch__needs" aria-labelledby="kb-dispatch-needs-h" data-testid="dispatch-needs">
       <h2 id="kb-dispatch-needs-h" className="kb-dispatch__h2">
-        Needs you <span className="kb-dispatch__count">{acts.length}</span>
+        Needs you <span className="kb-dispatch__count">{acts.length + (keys?.length ?? 0)}</span>
       </h2>
       {acts.length === 0 && (keys?.length ?? 0) === 0 ? (
         <p className="kb-dispatch__quiet" data-testid="dispatch-needs-empty">

@@ -70,17 +70,17 @@ test.describe("TOUCHUP1 geometry", () => {
     );
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const tab = page.locator(id("term-tab-board"));
-    await expect(tab.locator(".kb-termshell__badge")).toHaveText("1", { timeout: 20_000 });
+    await expect(tab.locator(".kb-panel__badge")).toHaveText("1", { timeout: 20_000 });
     // Unselected: the name carries the count.
     await expect(tab).toHaveAccessibleName("Board, 1 pending");
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
     await expect(tab).toHaveAccessibleName("Board, 1 pending");
     await expect(async () => {
-      const { label: l, badge: b } = await boxesOf(tab, { label: ".kb-termshell__tab-label", badge: ".kb-termshell__badge" });
-      const apart = b.x >= l.x + l.width - 0.5 || b.x + b.width <= l.x + 0.5 || b.y >= l.y + l.height - 0.5 || b.y + b.height <= l.y + 0.5;
-      expect(apart, `badge ${JSON.stringify(b)} must not intersect label ${JSON.stringify(l)}`).toBe(true);
-      expect(b.x, "badge follows the label").toBeGreaterThanOrEqual(l.x + l.width - 0.5);
+      // The count is on the tab's upper corner, as on an unselected one: over no letter of the name, and not on the next tab.
+      const { label: l, badge: b, t } = await boxesOf(tab, { label: ".kb-panel__tab-label", badge: ".kb-panel__badge", t: ":scope" });
+      expect(b.y + b.height, `badge ${JSON.stringify(b)} above the letters of ${JSON.stringify(l)}`).toBeLessThanOrEqual(l.y + l.height / 3 + 1);
+      expect(b.x + b.width, "badge ends with its tab").toBeLessThanOrEqual(t.x + t.width + 0.5);
     }).toPass(SETTLE);
   });
 

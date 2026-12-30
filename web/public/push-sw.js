@@ -103,11 +103,13 @@ async function show(event) {
     tag: told !== null ? `kb-told-${term}-${told}` : term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
     renotify: true,
     icon: "/icon-192.png",
-    data: { term, review },
+    // What the page needs to know of a tap, and to take the notice of a question away when it was answered: which kind
+    // it is and when it came (not every browser tells the time of a notice).
+    data: { term, review, ...(m && ["asks", "finished"].includes(m.kind) ? { kind: m.kind, at: Date.now() } : {}) },
   });
 }
 
-async function open(term, review) {
+async function open(term, review, kind) {
   const path = term ? `/terminals/${encodeURIComponent(term)}` : review ? "/terminals/_review" : "/terminals";
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const at = (p) => new URL(p.url).pathname;
@@ -116,7 +118,7 @@ async function open(term, review) {
   // The page goes there itself (NotifyHost), so drafts and open terminals stay.
   const page = pages.find((p) => at(p).startsWith("/terminals"));
   if (page) {
-    page.postMessage({ type: "kb-open-terminal", term, ...(review ? { review } : {}) });
+    page.postMessage({ type: "kb-open-terminal", term, ...(review ? { review } : {}), ...(kind === "asks" ? { kind } : {}) });
     return void (await page.focus());
   }
   await self.clients.openWindow(path);
@@ -126,5 +128,5 @@ self.addEventListener("push", (event) => event.waitUntil(show(event)));
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const to = event.notification.data || {};
-  event.waitUntil(open(to.term || null, to.review === true));
+  event.waitUntil(open(to.term || null, to.review === true, to.kind));
 });

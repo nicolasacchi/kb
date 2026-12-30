@@ -36,7 +36,7 @@ export function NowQueueSeam(): ReactElement {
   return (
     <section className="kb-nowrail__section kb-nowq" data-testid="now-queue" data-seam="pqui" aria-label="Prompt queue">
       <header className="kb-nowrail__sechead">
-        <h3 className="kb-nowrail__h">Prompt queue</h3>
+        <h3 className="kb-panel__title">Prompt queue</h3>
         <span className="kb-nowrail__fresh" data-testid="now-fresh-queue">
           synced by the daemon
         </span>

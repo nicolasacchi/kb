@@ -7,10 +7,18 @@
 //! exactly ONE walker, [`live_order`]; [`chain_verdicts`] is the view's
 //! question asked of it ("which records did the conversation leave behind?"),
 //! never a second walk.
+//!
+//! WAYS-LEFT: an omp capture has no `parentUuid`. Its adapter saw the whole tree
+//! and says itself what was left behind: a line of a left branch carries
+//! `leftBehind`, and in a session stored in parts the open part names the left
+//! lines of the parts before it (`{"type":"left-behind","ids":[…]}`). Those
+//! marks answer the same question here ([`marked`]).
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 pub(crate) fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
@@ -33,13 +41,17 @@ pub(crate) fn is_conversation_type(v: &Value) -> bool {
     matches!(type_of(v), "user" | "assistant")
 }
 
+/// The note [`live_order`] leaves when a parent is not in the transcript.
+const MISSING_PARENT: &str =
+    "parentUuid chain broken (parent record missing); earlier records not recovered";
+
 /// Indices of `records` in chronological order of the live conversation.
 ///
 /// With uuids and a parent link on user/assistant records: the parentUuid chain
 /// from the leaf, continued across `compact_boundary` through
 /// `logicalParentUuid`. Without a parent link (kb's omp captures, which carry a
 /// `uuid` per line for the live tail's join but no `parentUuid` key): every
-/// record in file order.
+/// record in file order that is not marked as left behind.
 ///
 /// Compaction: a boundary's `logicalParentUuid` is followed as-is when it names
 /// a record written before the boundary (every normal boundary). Current
@@ -47,6 +59,10 @@ pub(crate) fn is_conversation_type(v: &Value) -> bool {
 /// the boundary and chained back to it; there the walk continues from the last
 /// chain record written before the boundary. A boundary with nothing before it
 /// ends the walk, and the callers' first-record check then declines to trust it.
+/// A summary of a PART of the conversation ("Summarize from here", "Summarize up
+/// to here") names the last record before that part or the last one in it; what
+/// stands between that and the boundary was summarized or kept, never left
+/// behind, so the walk continues from the last record before the boundary too.
 pub(crate) fn live_order(records: &[Value], notes: &mut Vec<String>) -> Vec<usize> {
     // OMPTAIL - a uuid alone does not make a chain: only a record that carries
     // the `parentUuid` key (null on the first record of a Claude transcript) does.
@@ -54,8 +70,9 @@ pub(crate) fn live_order(records: &[Value], notes: &mut Vec<String>) -> Vec<usiz
         is_conversation_type(r) && str_of(r, "uuid").is_some() && r.get("parentUuid").is_some()
     });
     if !chained {
+        let left = marked(records).unwrap_or_default();
         return (0..records.len())
-            .filter(|&i| is_conversation_type(&records[i]))
+            .filter(|&i| is_conversation_type(&records[i]) && !left.contains(&i))
             .collect();
     }
 
@@ -93,11 +110,7 @@ pub(crate) fn live_order(records: &[Value], notes: &mut Vec<String>) -> Vec<usiz
             Some(p) => {
                 let n = by_uuid.get(p).copied();
                 if n.is_none() {
-                    notes.push(
-                        "parentUuid chain broken (parent record missing); earlier records not \
-                         recovered"
-                            .to_string(),
-                    );
+                    notes.push(MISSING_PARENT.to_string());
                 }
                 n
             }
@@ -113,6 +126,11 @@ pub(crate) fn live_order(records: &[Value], notes: &mut Vec<String>) -> Vec<usiz
                     // what precedes the boundary in the file.
                     Some(t) if t > cur && reaches(records, &by_uuid, t, cur) => {
                         pre_boundary_leaf(records, cur)
+                    }
+                    Some(t) if t < cur && summarizes_a_part(records, cur) => {
+                        pre_boundary_leaf(records, cur)
+                            .filter(|&p| reaches(records, &by_uuid, p, t))
+                            .or(target)
                     }
                     other => other,
                 }
@@ -155,6 +173,96 @@ fn pre_boundary_leaf(records: &[Value], boundary: usize) -> Option<usize> {
         .rposition(|r| is_chain_type(r) && !flag(r, "isSidechain") && str_of(r, "uuid").is_some())
 }
 
+/// Whether the person asked for the summary that follows the boundary at
+/// `boundary`, for a part of the conversation: only such a summary says what it
+/// is about (`summarizeMetadata`).
+fn summarizes_a_part(records: &[Value], boundary: usize) -> bool {
+    records[boundary + 1..]
+        .iter()
+        .find(|r| flag(r, "isCompactSummary"))
+        .is_some_and(|r| r.get("summarizeMetadata").is_some_and(Value::is_object))
+}
+
+/// Whether a record that answers no tool is what a person typed.
+fn is_prompt(r: &Value) -> bool {
+    type_of(r) == "user" && !flag(r, "isMeta") && !flag(r, "isCompactSummary")
+}
+
+/// The records an adapter marked as left behind (WAYS-LEFT); `None` when it
+/// marked nothing. The newest `left-behind` row speaks for every record before
+/// it, whatever mark that carries: a part that is closed is not written again
+/// when the person goes back to a branch they had left.
+fn marked(records: &[Value]) -> Option<HashSet<usize>> {
+    let row = records.iter().rposition(|r| type_of(r) == "left-behind");
+    if row.is_none() && !records.iter().any(|r| r.get("leftBehind").is_some()) {
+        return None;
+    }
+    let ids: HashSet<&str> = row
+        .and_then(|i| records[i].get("ids").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let left = records.iter().enumerate().filter(|(i, r)| {
+        if row.is_some_and(|row| *i < row) {
+            str_of(r, "uuid").is_some_and(|u| ids.contains(u))
+        } else {
+            r.get("leftBehind").is_some()
+        }
+    });
+    Some(left.map(|(i, _)| i).collect())
+}
+
+/// The keys of a record this module reads. A transcript is large and its text
+/// is not needed here, so the rest is skipped and never built.
+const CHAIN_KEYS: [&str; 12] = [
+    "type",
+    "uuid",
+    "parentUuid",
+    "logicalParentUuid",
+    "leafUuid",
+    "isSidechain",
+    "isMeta",
+    "isCompactSummary",
+    "summarizeMetadata",
+    "leftBehind",
+    "ids",
+    "segmentIdx",
+];
+
+/// One record with only [`CHAIN_KEYS`].
+struct Slim(Value);
+
+impl<'de> Deserialize<'de> for Slim {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Slim;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a transcript record")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Slim, A::Error> {
+                let mut out = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if CHAIN_KEYS.contains(&key.as_str()) {
+                        out.insert(key, map.next_value()?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(Slim(Value::Object(out)))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// Whether a transcript line holds the answer of a tool. Inside a JSON string
+/// every quote is escaped, so a text that only speaks of one does not match.
+fn answers_a_tool(line: &str) -> bool {
+    line.contains(r#""type":"tool_result""#) || line.contains(r#""type": "tool_result""#)
+}
+
 /// Where one chain record sits relative to the live conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -163,7 +271,8 @@ pub(crate) enum Verdict {
     /// A branch the conversation left: off the chain and written BEFORE the
     /// leaf in file order.
     Off,
-    /// Off the chain but written AFTER the leaf. Not an abandoned branch: it
+    /// Beside the chain with no prompt of a person above it, or off the chain
+    /// but written AFTER the leaf. The latter is not an abandoned branch: it
     /// is the tail written after `last-prompt` last named a leaf (a live or
     /// resumed capture), so the honest answer is "unknown", never "rewound".
     Unknown,
@@ -184,7 +293,7 @@ pub(crate) struct ChainVerdicts {
 /// sidechain records) are absent.
 ///
 /// `None` (no mark, never a guess) when the chain cannot be trusted:
-/// - the transcript carries no uuids (omp captures, hand-built fixtures);
+/// - the transcript carries no uuids (hand-built fixtures);
 /// - no leaf resolves;
 /// - [`live_order`] noted a cycle or a missing parent, so earlier records were
 ///   not recovered and "not on the chain" would not mean "rewound" (a boundary
@@ -197,18 +306,137 @@ pub(crate) struct ChainVerdicts {
 ///
 /// A uuid that appears on the chain is on it wherever else it is repeated
 /// (re-delivered lines).
+///
+/// A continuation part of a session stored in parts (adapter-meta `segmentIdx`
+/// of 2 or more) starts in the middle, so its first record names a parent that
+/// is in the part before it: that alone does not make its chain untrusted.
+///
+/// Not every record off a Claude chain was left: the answers of calls that ran
+/// side by side hang beside it. A branch is left by going back to a prompt, so
+/// it starts with one, and everything below that prompt is left with it. What
+/// else is off the chain is unknown, for the view and the index alike.
+///
+/// WAYS-LEFT: with an adapter's own marks ([`marked`]) those decide, and only a
+/// message has a verdict: what else stands between messages is on no branch.
 pub(crate) fn chain_verdicts(jsonl: &str) -> Option<ChainVerdicts> {
-    let mut records: Vec<Value> = Vec::new();
-    let mut line_of: Vec<u32> = Vec::new();
-    for (idx, line) in jsonl.lines().enumerate() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
+    verdicts(&read_slim(jsonl))
+}
+
+/// The records of a transcript, slim, each with its line number and whether it
+/// answers a tool.
+#[derive(Default)]
+struct SlimDoc {
+    records: Vec<Value>,
+    line_of: Vec<u32>,
+    answers: Vec<bool>,
+    /// How many lines were read, the ones that are no record included.
+    lines: u32,
+    /// The first line is not the first of the session.
+    from_the_middle: bool,
+}
+
+impl SlimDoc {
+    /// Read on: `jsonl` follows what was read before.
+    fn push(&mut self, jsonl: &str) {
+        for line in jsonl.lines() {
+            let at = self.lines;
+            self.lines += 1;
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Ok(Slim(v)) = serde_json::from_str::<Slim>(t) {
+                self.records.push(v);
+                self.line_of.push(at);
+                self.answers.push(answers_a_tool(t));
+            }
         }
-        if let Ok(v) = serde_json::from_str::<Value>(t) {
-            records.push(v);
-            line_of.push(idx as u32);
+    }
+}
+
+fn read_slim(jsonl: &str) -> SlimDoc {
+    let mut doc = SlimDoc::default();
+    doc.push(jsonl);
+    doc
+}
+
+/// The records of a transcript that is read bit by bit (the live tail), and what
+/// they say about a branch that was left.
+#[derive(Default)]
+pub(crate) struct ChainLog {
+    doc: SlimDoc,
+    full: bool,
+}
+
+/// A longer window answers nothing more: what is not known is not marked, and
+/// the next capture says it.
+const LOG_RECORDS: usize = 20_000;
+
+impl ChainLog {
+    pub(crate) fn push(&mut self, jsonl: &str) {
+        if self.full {
+            return;
         }
+        self.doc.push(jsonl);
+        if self.doc.records.len() > LOG_RECORDS {
+            self.full = true;
+            self.doc = SlimDoc::default();
+        }
+    }
+
+    /// The window starts in the middle of the session.
+    pub(crate) fn starts_in_the_middle(&mut self) {
+        self.doc.from_the_middle = true;
+    }
+
+    /// As [`chain_verdicts`], over all that was read.
+    pub(crate) fn verdicts(&self) -> Option<ChainVerdicts> {
+        verdicts(&self.doc)
+    }
+}
+
+/// The lines of the messages the conversation left behind (0-based), with all
+/// that belongs to them. Empty when nothing was, or when that cannot be known.
+/// [`chain_verdicts`] asked for the lines, so an index and a view of one capture
+/// agree.
+pub(crate) fn left_behind_lines(jsonl: &str) -> HashSet<u32> {
+    // Without one of these keys there is no chain and no mark to read.
+    if !["\"parentUuid\"", "\"leftBehind\"", "\"left-behind\""]
+        .iter()
+        .any(|key| jsonl.contains(key))
+    {
+        return HashSet::new();
+    }
+    let doc = read_slim(jsonl);
+    if let Some(left) = marked(&doc.records) {
+        return left.into_iter().map(|i| doc.line_of[i]).collect();
+    }
+    let by_line = verdicts(&doc).unwrap_or_default().by_line.into_iter();
+    by_line
+        .filter(|(_, v)| *v == Verdict::Off)
+        .map(|(line, _)| line)
+        .collect()
+}
+
+fn verdicts(doc: &SlimDoc) -> Option<ChainVerdicts> {
+    let (records, line_of) = (&doc.records, &doc.line_of);
+    if let Some(left) = marked(records) {
+        let mut out = ChainVerdicts::default();
+        for (i, r) in records.iter().enumerate() {
+            if !is_conversation_type(r) {
+                continue;
+            }
+            let v = if left.contains(&i) {
+                Verdict::Off
+            } else {
+                Verdict::On
+            };
+            out.by_line.insert(line_of[i], v);
+            if let Some(u) = str_of(r, "uuid") {
+                out.by_uuid.entry(u.to_string()).or_insert(v);
+            }
+        }
+        return Some(out);
     }
     if !records
         .iter()
@@ -217,7 +445,15 @@ pub(crate) fn chain_verdicts(jsonl: &str) -> Option<ChainVerdicts> {
         return None;
     }
     let mut notes: Vec<String> = Vec::new();
-    let order = live_order(&records, &mut notes);
+    let order = live_order(records, &mut notes);
+    let continued = records
+        .iter()
+        .find(|r| type_of(r) == "adapter-meta")
+        .and_then(|r| r.get("segmentIdx").and_then(Value::as_i64))
+        .is_some_and(|idx| idx >= 2);
+    if continued || doc.from_the_middle {
+        notes.retain(|n| n != MISSING_PARENT);
+    }
     if !notes.is_empty() || order.is_empty() {
         return None;
     }
@@ -240,19 +476,40 @@ pub(crate) fn chain_verdicts(jsonl: &str) -> Option<ChainVerdicts> {
         }
     }
     let mut out = ChainVerdicts::default();
+    // The records of the branches that were left, so far; and the others beside
+    // the chain, each with its line and its parent.
+    let mut below: HashSet<&str> = HashSet::new();
+    let mut beside: HashMap<&str, (u32, Option<&str>)> = HashMap::new();
     for (i, r) in records.iter().enumerate() {
         if !is_chain_type(r) || flag(r, "isSidechain") {
             continue;
         }
         let Some(u) = str_of(r, "uuid") else { continue };
+        let line = line_of[i];
+        let parent = str_of(r, "parentUuid").or_else(|| str_of(r, "logicalParentUuid"));
         let v = if on_chain.contains(u) {
             Verdict::On
-        } else if i < leaf {
+        } else if i >= leaf {
+            Verdict::Unknown
+        } else if parent.is_some_and(|p| below.contains(p)) {
+            below.insert(u);
+            Verdict::Off
+        } else if is_prompt(r) && !doc.answers[i] {
+            below.insert(u);
+            // What stands between the chain and the prompt was left with it.
+            let mut up = parent;
+            while let Some((p, (at, next))) = up.and_then(|p| beside.remove_entry(p)) {
+                below.insert(p);
+                out.by_line.insert(at, Verdict::Off);
+                out.by_uuid.insert(p.to_string(), Verdict::Off);
+                up = next;
+            }
             Verdict::Off
         } else {
+            beside.insert(u, (line, parent));
             Verdict::Unknown
         };
-        out.by_line.insert(line_of[i], v);
+        out.by_line.insert(line, v);
         out.by_uuid.entry(u.to_string()).or_insert(v);
     }
     Some(out)
@@ -304,6 +561,196 @@ mod tests {
         let mut notes = Vec::new();
         assert_eq!(live_order(&records, &mut notes), vec![0, 1, 2, 3]);
         assert!(notes.is_empty());
+    }
+
+    /// A line of an omp capture; `left` = it carries the mark of a left branch.
+    fn omp(ty: &str, uuid: &str, left: bool) -> String {
+        let mark = if left {
+            r#","leftBehind":{"after":"a1"}"#
+        } else {
+            ""
+        };
+        format!(
+            r#"{{"type":"{ty}","message":{{"role":"{ty}","content":"x"}},"uuid":"{uuid}"{mark}}}"#
+        )
+    }
+
+    fn sorted(lines: HashSet<u32>) -> Vec<u32> {
+        let mut v: Vec<u32> = lines.into_iter().collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn the_marks_of_an_omp_capture_say_what_was_left() {
+        let d = doc(&[
+            r#"{"type":"adapter-meta","harness":"omp"}"#.to_string(),
+            omp("user", "u1", false),
+            omp("assistant", "a1", false),
+            omp("user", "b1", true),
+            omp("assistant", "b2", true),
+            omp("user", "u2", false),
+        ]);
+        let mut v = off_lines(&d).expect("marked");
+        v.sort();
+        assert_eq!(v, vec![3, 4]);
+        assert_eq!(sorted(left_behind_lines(&d)), vec![3, 4]);
+        let records: Vec<Value> = d
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let mut notes = Vec::new();
+        assert_eq!(live_order(&records, &mut notes), vec![1, 2, 5]);
+    }
+
+    #[test]
+    fn the_newest_left_behind_row_speaks_for_every_line_before_it() {
+        // Part 1 was closed with u2 live and b1 left; then the person went back
+        // to b1. The open part says so, and its own lines carry their marks.
+        let d = doc(&[
+            omp("user", "u1", false),
+            omp("user", "b1", true),
+            omp("user", "u2", false),
+            r#"{"type":"left-behind","ids":["u2"]}"#.to_string(),
+            omp("user", "u3", true),
+            omp("user", "b2", false),
+        ]);
+        assert_eq!(sorted(left_behind_lines(&d)), vec![2, 4]);
+        // A row that names nothing takes the marks before it back.
+        let d = doc(&[
+            omp("user", "b1", true),
+            r#"{"type":"left-behind","ids":[]}"#.to_string(),
+        ]);
+        assert!(left_behind_lines(&d).is_empty());
+    }
+
+    #[test]
+    fn the_answers_of_parallel_calls_are_not_left_behind() {
+        // a1 and a2 are two calls of one answer; r1 hangs beside the chain.
+        let result = |uuid: &str, parent: &str| {
+            format!(
+                r#"{{"type":"user","uuid":"{uuid}","parentUuid":"{parent}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t"}}]}}}}"#
+            )
+        };
+        let d = doc(&[
+            rec("user", "u1", None),
+            rec("assistant", "a1", Some("u1")),
+            rec("assistant", "a2", Some("a1")),
+            result("r1", "a1"),
+            result("r2", "a2"),
+            rec("assistant", "a3", Some("r2")),
+            rec("user", "old", Some("a3")),
+            rec("assistant", "old-a", Some("old")),
+            result("old-r", "old-a"),
+            rec("user", "new", Some("a3")),
+        ]);
+        assert_eq!(sorted(left_behind_lines(&d)), vec![6, 7, 8]);
+    }
+
+    #[test]
+    fn an_answer_beside_the_chain_without_a_prompt_is_no_go_back() {
+        // Nobody goes back to an answer in Claude Code: a1 stands beside the
+        // chain for another reason, and nothing says the person left it.
+        let d = doc(&[
+            rec("user", "u1", None),
+            rec("assistant", "a1", Some("u1")),
+            rec("assistant", "a2", Some("u1")),
+            rec("user", "u2", Some("a2")),
+        ]);
+        let found = chain_verdicts(&d).expect("trusted");
+        assert_eq!(found.by_line.get(&1), Some(&Verdict::Unknown));
+        assert!(off_lines(&d).unwrap().is_empty());
+        assert!(left_behind_lines(&d).is_empty());
+        // With a prompt under it the person went on from there, and left both.
+        let meta = r#"{"type":"user","uuid":"m1","parentUuid":"a1","isMeta":true,"message":{"role":"user","content":"x"}}"#;
+        let d = doc(&[
+            rec("user", "u1", None),
+            rec("assistant", "a1", Some("u1")),
+            meta.to_string(),
+            rec("user", "old", Some("m1")),
+            rec("assistant", "a2", Some("u1")),
+            rec("user", "u2", Some("a2")),
+        ]);
+        assert_eq!(sorted(left_behind_lines(&d)), vec![1, 2, 3]);
+        let mut off = off_lines(&d).unwrap();
+        off.sort();
+        assert_eq!(off, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_summary_of_a_part_leaves_nothing_behind() {
+        let boundary = |target: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"{target}"}}"#
+            )
+        };
+        let summary = |how: &str| {
+            format!(
+                r#"{{"type":"user","uuid":"s1","parentUuid":"cb","isCompactSummary":true,"message":{{"role":"user","content":"summary"}}{how}}}"#
+            )
+        };
+        let file = |target: &str, how: &str| {
+            doc(&[
+                rec("user", "u1", None),
+                rec("assistant", "a1", Some("u1")),
+                rec("user", "u2", Some("a1")),
+                rec("assistant", "a2", Some("u2")),
+                boundary(target),
+                summary(how),
+                rec("user", "u3", Some("s1")),
+                rec("assistant", "a3", Some("u3")),
+            ])
+        };
+        // "From here" names the last record that was kept, "up to here" the last
+        // that was summarized: a1 in both, and u2 and a2 were not left.
+        for direction in ["from", "up_to"] {
+            let how = format!(r#","summarizeMetadata":{{"direction":"{direction}"}}"#);
+            let d = file("a1", &how);
+            assert!(off_lines(&d).expect("trusted").is_empty(), "{direction}");
+            assert!(left_behind_lines(&d).is_empty(), "{direction}");
+            let (ids, _) = live_ids(&d);
+            assert_eq!(ids, strs(&["u1", "a1", "u2", "a2", "cb", "s1", "u3", "a3"]));
+        }
+        // Went back to u2 and compacted there, all of it: u2 was left.
+        let mut off = off_lines(&file("a1", "")).expect("trusted");
+        off.sort();
+        assert_eq!(off, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_continuation_part_starts_in_the_middle_and_is_still_trusted() {
+        let lines = [
+            rec("user", "u1", Some("in-part-1")),
+            rec("user", "old", Some("u1")),
+            rec("user", "new", Some("u1")),
+        ];
+        assert!(left_behind_lines(&doc(&lines)).is_empty());
+        let mut part = vec![r#"{"type":"adapter-meta","segmentIdx":2}"#.to_string()];
+        part.extend(lines);
+        assert_eq!(sorted(left_behind_lines(&doc(&part))), vec![2]);
+    }
+
+    #[test]
+    fn a_log_read_bit_by_bit_says_what_the_whole_says() {
+        let lines = [
+            rec("user", "u1", Some("before")),
+            rec("user", "old", Some("u1")),
+            rec("user", "new", Some("u1")),
+        ];
+        let mut log = ChainLog::default();
+        log.starts_in_the_middle();
+        for line in &lines {
+            log.push(&format!("{line}\n"));
+        }
+        let found = log.verdicts().expect("trusted").by_line;
+        assert_eq!(found.get(&1), Some(&Verdict::Off));
+        assert_eq!(found.get(&2), Some(&Verdict::On));
+        // Too long to be kept: nothing is said, never a guess.
+        for n in 0..=LOG_RECORDS {
+            log.push(&rec("user", &format!("n{n}"), Some("new")));
+        }
+        assert!(log.verdicts().is_none());
+        assert!(log.doc.records.is_empty());
     }
 
     #[test]

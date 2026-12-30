@@ -7,7 +7,7 @@
 // component coverage without mounting the whole Header (workspace
 // selector, identity chip, saved queries, …).
 //
-// Reads the SAME cached `useLiveSessions()` query the /sessions Now band
+// Reads the SAME cached `useLiveSessions()` query the lists of what runs
 // reads (`["sessions","live"]`, invariant #23's fifth documented exception)
 // — mounting this chip does not add a second poll/connection (#24); it's
 // one more consumer of one shared cache entry.
@@ -15,21 +15,27 @@
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { iconBtnClass } from "@kb/ui/IconBtn";
+import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { blockedCount, waitingCount } from "../../lib/liveSessionLanes";
 
 export default function WaitingChip() {
   // SNOOZE: a snoozed session leaves the chip until it wakes.
+  // These hooks run for every caller, also one that sees no chip: this is the one part of the page that is always
+  // there, and its read keeps the shared live-status answer fresh for the menu's count and the number in the tab title.
   const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
+  const terminals = useIdentity()?.terminal_admitted === true;
   const count = waitingCount(attentionRows);
   const blocked = blockedCount(attentionRows);
+  // ELSEWHERE: with terminals the number stands on the Terminals door, once.
+  if (terminals) return null;
   // Zero cost when quiet: no element at all, so the chip never reserves
   // layout space it isn't using (design §7's "must not shift layout when it
   // appears" — same hidden-at-zero rule AnchorPill/InboxPill already follow).
   if (count === 0 && blocked === 0) return null;
   // OL IDEA1: blocked rows (a permission prompt nobody answered) lead the
-  // chip and link to the "Needs you" lane; with none, the chip is exactly
+  // chip; with none, the chip is exactly
   // the pre-IDEA1 waiting chip.
   if (blocked > 0) {
     const plural = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
@@ -40,7 +46,7 @@ export default function WaitingChip() {
     const label = `${text}: ${title}`;
     return (
       <Link
-        to="/sessions#kb-now-blocked"
+        to="/sessions#running-elsewhere"
         className={iconBtnClass({ tone: "warn", word: text, className: "kb-waiting kb-waiting--blocked" })}
         data-testid="header-waiting"
         data-kb-blocked=""
@@ -56,7 +62,7 @@ export default function WaitingChip() {
   }
   return (
     <Link
-      to="/sessions#kb-now-waiting"
+      to="/sessions#running-elsewhere"
       className={iconBtnClass({ tone: "warn", badge: count, className: "kb-waiting" })}
       data-testid="header-waiting"
       title={`${count} session${count === 1 ? "" : "s"} waiting on you`}

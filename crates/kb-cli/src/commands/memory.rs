@@ -1463,8 +1463,46 @@ fn render_triage(body: &serde_json::Value) -> String {
             it["title"].as_str().unwrap_or("?"),
             it["reason"].as_str().unwrap_or("?"),
         ));
+        out.push_str(&render_other_copy(it));
     }
     out
+}
+
+/// The copy of a pair that stays, and who would lose the memory with the other
+/// one. Empty for an item without a pair.
+fn render_other_copy(item: &serde_json::Value) -> String {
+    let other = &item["other"];
+    let (Some(kb), Some(id)) = (other["kb"].as_str(), other["id"].as_str()) else {
+        return String::new();
+    };
+    let title = other["title"].as_str().unwrap_or("?");
+    let mut out = format!("    stays: {kb} {id} — {title}\n");
+    if let Some(links) = item["other_links"].as_object() {
+        let names = names_of(&links["linked_kbs"]);
+        let every = links["global"].as_bool() == Some(true);
+        let to = if every {
+            "every project"
+        } else {
+            names.as_str()
+        };
+        out.push_str(&format!(
+            "    first link the copy that stays to: {to} (PUT /api/kb/{kb}/memories/{id}/links, or \"Who gets it\" on /memory)\n"
+        ));
+    }
+    let lost = &item["lost"];
+    if lost["every_project"].as_bool() == Some(true) {
+        out.push_str("    other projects would no longer get it\n");
+    } else if !names_of(&lost["projects"]).is_empty() {
+        let names = names_of(&lost["projects"]);
+        out.push_str(&format!("    would no longer get it: {names}\n"));
+    }
+    out
+}
+
+fn names_of(list: &serde_json::Value) -> String {
+    let names = list.as_array().into_iter().flatten();
+    let names: Vec<&str> = names.filter_map(serde_json::Value::as_str).collect();
+    names.join(", ")
 }
 
 /// `kb memory flag <id> --reason "…" [--kb NAME]` — CT-C1: the missing
@@ -3496,6 +3534,39 @@ mod tests {
         assert!(out.contains("0.90"));
         assert!(out.contains("Hot but unused"));
         assert!(out.contains("salience 0.90 but never recalled"));
+    }
+
+    #[test]
+    fn a_pair_says_which_copy_stays_and_who_would_lose_it() {
+        let mut item = serde_json::json!({
+            "kb": "globalmem", "id": "aaaaaaaaaaaa", "title": "Old copy",
+            "reason_kind": "duplicate", "reason": "flagged duplicate of bbbbbbbbbbbb",
+            "urgency": 1.9,
+            "other": {"kb": "memory-alpha", "id": "bbbbbbbbbbbb", "title": "New copy"},
+            "other_links": {"global": false, "linked_kbs": ["alpha", "beta"]},
+            "lost": {"every_project": false, "projects": ["gamma"]},
+        });
+        let out = render_triage(&serde_json::json!({"items": [item.clone()], "scanned": 2}));
+        assert!(
+            out.contains("stays: memory-alpha bbbbbbbbbbbb — New copy"),
+            "{out}"
+        );
+        assert!(
+            out.contains("first link the copy that stays to: alpha, beta"),
+            "{out}"
+        );
+        assert!(
+            out.contains("PUT /api/kb/memory-alpha/memories/bbbbbbbbbbbb/links"),
+            "there is no verb for it, so the line says where: {out}"
+        );
+        assert!(out.contains("would no longer get it: gamma"), "{out}");
+
+        item["lost"] = serde_json::json!({"every_project": true, "projects": []});
+        assert!(render_other_copy(&item).contains("other projects would no longer get it"));
+        assert_eq!(
+            render_other_copy(&serde_json::json!({"kb": "globalmem"})),
+            ""
+        );
     }
 
     #[test]

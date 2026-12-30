@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_ICON_SIZES, Icon, createIconSet } from "./icons";
 
 const EXPECTED_NAMES = [
+  "Agents",
   "Anchor",
   "Archive",
   "Arrow",

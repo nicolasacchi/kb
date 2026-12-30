@@ -12,8 +12,8 @@ import { ARTIFACT, expectNoHorizontalScroll, seedHeaderPills, unseedHeaderPills,
 //   [data-kb-spine-menu]    Spine menu button (mobile-only)
 //   .kb-head .kb-doors   desktop view strip (Spine switcher slot)
 //   .kb-head .kb-inbox / .kb-anchor   header pills (Spine right slot; hidden ≤860px — W3)
-//   .body--with-rail > .kb-side in-route filter rail (desktop-only on mobile)
-//   [data-kb-sheet] / .kb-navlist    nav+filters Sheet (OL-L1)
+//   .kb-side                the Library's filters, behind its Filter button
+//   [data-kb-sheet] / .kb-navlist    nav Sheet (OL-L1)
 //   [data-testid=drawer-inbox/-anchors]  the pills' mobile homes (drawer rows)
 //   .kb-ctxbar__lbl         word labels on detail action buttons (icon-only on mobile)
 //   .kb-immersive-toggle    full-screen reading FAB (mobile-only)
@@ -27,13 +27,14 @@ const base = () => BASE;
 
 // ───────────────────────────── desktop (>860px) ─────────────────────────
 test.describe("desktop layout", () => {
-  test("gallery: full header strip + sidebar, no hamburger, no x-overflow", async ({
+  test("gallery: full header strip, the filters behind one button, no hamburger, no x-overflow", async ({
     page,
   }) => {
     await page.goto(`${base()}/`);
     await expect(page.locator(".kb-selector-wrap .kb-ws")).toBeVisible();
     await expect(page.locator(".kb-head .kb-doors")).toBeVisible();
-    await expect(page.locator(".body--with-rail > .kb-side")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Filter", exact: true })).toBeVisible();
+    await expect(page.locator(".kb-side")).toHaveCount(0);
     await expect(page.locator("[data-kb-spine-menu]")).toBeHidden();
     await expectNoHorizontalScroll(page);
   });

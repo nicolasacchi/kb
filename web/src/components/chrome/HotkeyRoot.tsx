@@ -350,13 +350,11 @@ export default function HotkeyRoot() {
           id: cached?.id ?? null,
         };
       }
-      // `/sessions?focus=<sid>` (the sessions route's own focus param) and
-      // `/memory?session=<sid>` (the memory route's session lens) are the
-      // two places the SPA already addresses one session by id.
-      const params = new URLSearchParams(loc.search);
+      // A session's page and `/memory?session=<sid>` (the memory route's
+      // session lens) are the two places that address one session by id.
       const sessionId =
-        (loc.pathname === "/sessions" ? params.get("focus") : null) ??
-        (loc.pathname === "/memory" ? params.get("session") : null);
+        matchPath({ path: "/sessions/:sid" }, loc.pathname)?.params.sid ??
+        (loc.pathname === "/memory" ? new URLSearchParams(loc.search).get("session") : null);
       if (sessionId) {
         return {
           kind: "session",

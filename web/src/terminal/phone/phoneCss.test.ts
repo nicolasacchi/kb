@@ -31,7 +31,6 @@ const FILES = {
   phone: read("./phone.css"),
   palette: read("../commands/palette/palette.css"),
 };
-const SESSIONS = read("../../styles/sessions.css");
 const DEFINING = `${allCss(abs("../../"))}\n${allCss(abs("../../../../ui/src"))}`;
 
 /** The body of the first rule whose selector list is exactly `sel` (comments stripped). */
@@ -203,12 +202,6 @@ describe("the phone dock over a soft keyboard", () => {
 
   it("landscape: the composer keeps at least one whole row", () => {
     expect(rule(land, `${KEYBOARD} .kb-drive__composer .kb-drive__input`)).toMatch(/max-height: clamp\(var\(--touch-min\), /);
-  });
-});
-
-describe("BPHONE sessions-page terminals list padding (.kb-ses__terms)", () => {
-  it("drops the list's own inline gutter on a phone", () => {
-    expect(SESSIONS).toMatch(/@media \(max-width: 860px\) \{\s*\.kb-ses__terms \{\s*padding-inline: 0;/);
   });
 });
 

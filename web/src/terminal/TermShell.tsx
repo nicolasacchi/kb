@@ -21,25 +21,27 @@
 // `useIsMobile()`, so shell and panel always agree. No global key binding here.
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { Icon } from "@kb/ui/icons";
+import { PanelBody, PanelHandle, PanelTabs, type PanelTab } from "@kb/ui/SidePanel";
 import { useKeyboardInset } from "@kb/ui/useKeyboardOpen";
 import { usePhonePanel } from "../hooks/useIsMobile";
-import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
+import { isRailTabId, railTabs, type RailTabId } from "./rail/registry";
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
 import { MiniRail } from "./rail/mini/MiniRail";
 import { JustAttachedCard } from "./files/JustAttached";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
 import { NeedsYouBanner } from "./needs/NeedsYouBanner";
+import { askFocus } from "./focusIntent";
 import { requestPendingJump } from "./needs/pendingJump";
 import { useNeedsTop } from "./needs/useNeedsTop";
 import "./rail/registerTabs";
@@ -93,18 +95,11 @@ function readTab(): RailTabId {
   }
 }
 
-function BadgeSpan({ n, inline = false }: { n: number | undefined; inline?: boolean }): ReactElement | null {
-  return n !== undefined && n > 0 ? (
-    <span className={inline ? "kb-termshell__badge kb-termshell__badge--inline" : "kb-termshell__badge"} aria-label={`${n} pending`}>
-      {n}
-    </span>
-  ) : null;
-}
-
 /** VIS2: one glyph per rail tab (the whole map lives here; unknown ids never occur, RailTabId is closed). */
 const TAB_ICON: Record<RailTabId, (p: { "aria-hidden": true }) => ReactElement> = {
   now: (p) => <Icon.Clock {...p} />,
   conversation: (p) => <Icon.Comment {...p} />,
+  agents: (p) => <Icon.Agents {...p} />,
   changes: (p) => <Icon.Branch {...p} />,
   files: (p) => <Icon.Folder {...p} />,
   knowledge: (p) => <Icon.Facts {...p} />,
@@ -112,8 +107,16 @@ const TAB_ICON: Record<RailTabId, (p: { "aria-hidden": true }) => ReactElement> 
   commands: (p) => <Icon.Commands {...p} />,
 };
 
-/** A tab's glyph as an element: the mini strip draws the same one (stable identity, it is passed as a prop). */
-const tabIcon = (id: RailTabId): ReactElement => TAB_ICON[id]({ "aria-hidden": true });
+/** The registered tabs as the side panel's; `node` stays with the shell. A count of what runs is calm: nobody waits. */
+type Tab = PanelTab<RailTabId> & { node: ReactNode };
+const panelTabs = (): Tab[] =>
+  railTabs().map(({ badgeKind = "pending", ...t }) => ({
+    ...t,
+    icon: TAB_ICON[t.id]({ "aria-hidden": true }),
+    badgeWord: badgeKind,
+    badgeTone: badgeKind === "running" ? "ok" : "warn",
+    attrs: { "data-testid": `term-tab-${t.id}` },
+  }));
 
 /** Where focus lands after a rail control replaced itself (the control it was on is gone). */
 type RailFocus = "expand" | "shrink" | "tab" | "toggle";
@@ -130,158 +133,7 @@ function railFocusTarget(root: HTMLElement, want: RailFocus, railId: string): HT
     if (!rail || rail.contains(document.activeElement)) return null;
     return rail.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
   }
-  return root.querySelector<HTMLElement>(want === "expand" ? ".kb-minirail__expand" : ".kb-termshell__shrink");
-}
-
-/**
- * Icon for every tab; only the selected one also shows its label, so all seven
- * fit the 280-340 px rail with no sideways scroll. The others keep their name
- * through aria-label/title on the button. An unselected tab's badge sits on the
- * tab's corner, clear of the icon; the selected tab's badge sits in flow after its label.
- */
-function tabLabel(t: RailTab, selected: boolean, n: number | undefined): ReactNode {
-  return (
-    <>
-      <span className="kb-termshell__tab-icon">
-        {tabIcon(t.id)}
-        {selected ? null : <BadgeSpan n={n} />}
-      </span>
-      {selected ? <span className="kb-termshell__tab-label">{t.label}</span> : null}
-      {selected ? <BadgeSpan n={n} inline /> : null}
-    </>
-  );
-}
-
-const NO_BADGE = (): number | undefined => undefined;
-
-/** One tab button. Its own component so the tab's badge hook runs in a stable order, and the name and the badge share one count. */
-function TabButton({
-  t,
-  on,
-  idBase,
-  register,
-  onSelect,
-}: {
-  t: RailTab;
-  on: boolean;
-  idBase: string;
-  register: (el: HTMLButtonElement | null) => void;
-  onSelect: (id: RailTabId) => void;
-}): ReactElement {
-  const live = (t.useBadge ?? NO_BADGE)();
-  const n = t.useBadge ? live : t.badge;
-  const pending = n !== undefined && n > 0;
-  return (
-    <button
-      type="button"
-      role="tab"
-      id={`${idBase}-tab-${t.id}`}
-      aria-selected={on}
-      aria-controls={`${idBase}-panel`}
-      tabIndex={on ? 0 : -1}
-      className="kb-termshell__tab"
-      aria-label={pending ? `${t.label}, ${n} pending` : on ? undefined : t.label}
-      title={t.label}
-      data-testid={`term-tab-${t.id}`}
-      ref={register}
-      onClick={() => onSelect(t.id)}
-    >
-      {tabLabel(t, on, n)}
-    </button>
-  );
-}
-
-/**
- * Tabs + the active panel; shared by the desktop rail and the phone layer. `onShrink` (the desktop rail
- * only) adds the "Shrink panels" control after the tablist, never inside it: it is not a tab.
- */
-function TabSet({
-  tabs,
-  active,
-  onSelect,
-  idBase,
-  onShrink,
-}: {
-  tabs: RailTab[];
-  active: RailTabId;
-  onSelect: (id: RailTabId) => void;
-  idBase: string;
-  onShrink?: () => void;
-}): ReactElement {
-  const refs = useRef<Map<RailTabId, HTMLButtonElement>>(new Map());
-  const current = tabs.find((t) => t.id === active) ?? tabs[0];
-  const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {
-    // Horizontal tabs: Left/Right/Home/End only (Up/Down stay with the scroller),
-    // and only from a tab itself, never a modifier combo or a nested control.
-    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if ((e.target as Element).getAttribute?.("role") !== "tab") return;
-    const i = tabs.findIndex((t) => t.id === current?.id);
-    let n = -1;
-    if (e.key === "ArrowRight") n = (i + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") n = (i - 1 + tabs.length) % tabs.length;
-    else if (e.key === "Home") n = 0;
-    else if (e.key === "End") n = tabs.length - 1;
-    if (n < 0) return;
-    e.preventDefault();
-    const next = tabs[n];
-    if (!next) return;
-    onSelect(next.id);
-    refs.current.get(next.id)?.focus();
-  };
-  const tablist = (
-    <div className="kb-termshell__tabs" role="tablist" aria-orientation="horizontal" aria-label="Terminal panels" onKeyDown={onKey}>
-      {tabs.map((t) => {
-        const on = t.id === current?.id;
-        return (
-          <TabButton
-            key={t.id}
-            t={t}
-            on={on}
-            idBase={idBase}
-            onSelect={onSelect}
-            register={(el) => {
-              if (el) refs.current.set(t.id, el);
-              else refs.current.delete(t.id);
-            }}
-          />
-        );
-      })}
-    </div>
-  );
-  return (
-    <>
-      {onShrink ? (
-        <div className="kb-termshell__strip">
-          {tablist}
-          <span className="kb-termshell__strip-end">
-            <button
-              type="button"
-              className="kb-termshell__shrink"
-              data-testid="term-rail-shrink"
-              aria-label="Shrink panels"
-              title="Shrink panels"
-              onClick={onShrink}
-            >
-              <Icon.Arrow aria-hidden="true" />
-            </button>
-          </span>
-        </div>
-      ) : (
-        tablist
-      )}
-      {current ? (
-        <div
-          role="tabpanel"
-          id={`${idBase}-panel`}
-          aria-labelledby={`${idBase}-tab-${current.id}`}
-          tabIndex={0}
-          className="kb-termshell__panel"
-        >
-          {current.node}
-        </div>
-      ) : null}
-    </>
-  );
+  return root.querySelector<HTMLElement>(`[data-testid="term-rail-${want}"]`);
 }
 
 export function TermShell(props: TermShellProps): ReactElement {
@@ -313,7 +165,8 @@ export function TermShell(props: TermShellProps): ReactElement {
   const needsSlotRef = useRef<HTMLDivElement | null>(null);
   useNeedsTop(needsSlotRef, phone);
   useKeyboardInset(layerRef, phone);
-  const tabs = railTabs();
+  const tabs = panelTabs();
+  const current = tabs.find((t) => t.id === tab) ?? tabs[0];
   const selectTab = useCallback((id: RailTabId) => {
     setTab(id);
     writeChoice(RAIL_TAB_KEY, id);
@@ -339,7 +192,12 @@ export function TermShell(props: TermShellProps): ReactElement {
     opener.current = null;
     if (lost || layerRef.current?.contains(document.activeElement)) from.focus({ preventScroll: true });
   }, [sheetOpen]);
-  const jump = useRef<() => void>(() => {});
+  const jump = useRef<(termId?: string) => void>(() => {});
+  // Shown from elsewhere on the page. The keyboard goes along only when it was on the control that was pressed: a
+  // click leaves it in the terminal.
+  const showTab = useRef<(id: RailTabId, from: HTMLElement | null) => void>(() => {});
+  const openTab = useCallback((id: RailTabId, from: HTMLElement | null) => showTab.current(id, from), []);
+  const [shows, setShows] = useState(0);
   const railCtx = useMemo<TermRailContextValue>(
     () => ({
       termId: props.termId,
@@ -348,11 +206,12 @@ export function TermShell(props: TermShellProps): ReactElement {
       presumed: props.presumed,
       cwd: props.cwd,
       selectTab,
+      openTab,
       openReview: props.openReview,
-      jumpToPending: () => jump.current(),
+      jumpToPending: (id) => jump.current(id),
       ...(phone ? { onPasted, openPanels } : {}),
     }),
-    [props.termId, props.harness, props.sid, props.presumed, props.cwd, props.openReview, selectTab, phone, onPasted, openPanels],
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, props.openReview, selectTab, openTab, phone, onPasted, openPanels],
   );
   const toggleRail = useCallback(() => {
     announceLayout("right-panel");
@@ -399,14 +258,43 @@ export function TermShell(props: TermShellProps): ReactElement {
     [railCtx, inHeader, open, toggleRail, railId],
   );
   const collapseSheet = useCallback(() => setSheetOpen(false), [setSheetOpen]);
-  // CONVNEED: open the Conversation tab (rail or sheet) and ask it to focus the pending row.
-  const jumpToPending = useCallback(() => {
-    selectTab("conversation");
-    if (phone) setSheetOpen(true);
-    else showRail(false);
-    requestPendingJump();
-  }, [phone, selectTab, showRail, setSheetOpen]);
+  // CONVNEED: open the Conversation tab (rail or sheet) and ask it to focus the turn that asks, in terminal `id`
+  // (a pane's bar names its own). ASKBAR: when that tab has no such turn, what was opened is put back, unless the
+  // operator chose another panel meanwhile, and the keyboard goes to the terminal, which has the question.
+  const shownNow = useRef({ tab, open, mini, sheetOpen });
+  shownNow.current = { tab, open, mini, sheetOpen };
+  const jumpToPending = useCallback(
+    (id: string = termId) => {
+      const was = shownNow.current;
+      selectTab("conversation");
+      if (phone) setSheetOpen(true);
+      else showRail(false);
+      requestPendingJump(Date.now(), id, () => {
+        if (shownNow.current.tab !== "conversation") return;
+        selectTab(was.tab);
+        if (phone) return setSheetOpen(was.sheetOpen);
+        if (!was.open) {
+          hideRail();
+          setMini(was.mini);
+          writeChoice(RAIL_MINI_KEY, was.mini ? "1" : "0");
+        } else if (was.mini) showRail(true);
+        focusNext.current = null;
+        askFocus(id);
+      });
+    },
+    [termId, phone, selectTab, showRail, hideRail, setSheetOpen],
+  );
   jump.current = jumpToPending;
+  showTab.current = (id, from) => {
+    selectTab(id);
+    if (phone) {
+      if (!sheetOpen) openPanels(from);
+      return;
+    }
+    if (from !== null && document.activeElement === from) focusNext.current = "tab";
+    if (mode !== "open") showRail(false);
+    setShows((n) => n + 1);
+  };
   // The strip's "Go to the request" is gone once the full rail replaces the strip: focus goes to the
   // opened tab, and the Conversation tab moves it on to the pending row when that row is there.
   const jumpFromStrip = useCallback(() => {
@@ -426,7 +314,7 @@ export function TermShell(props: TermShellProps): ReactElement {
     const want = focusNext.current;
     focusNext.current = null;
     if (want && shellRef.current) railFocusTarget(shellRef.current, want, railId)?.focus();
-  }, [mode, tab, railId]);
+  }, [mode, tab, railId, shows]);
 
   const rootProps = {
     className: "kb-termshell",
@@ -437,6 +325,17 @@ export function TermShell(props: TermShellProps): ReactElement {
     "data-term": props.termId,
     "data-harness": props.harness,
   } as const;
+
+  const panels = (end?: ReactElement): ReactElement => (
+    <Fragment key={termId}>
+      <PanelTabs tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} label="Terminal panels" end={end} />
+      {current ? (
+        <PanelBody idBase={idBase} active={current.id} className="kb-termshell__panel">
+          {current.node}
+        </PanelBody>
+      ) : null}
+    </Fragment>
+  );
 
   // ONE tree for both layouts: the pane child keeps its position (bar, body >
   // pane, then the layout's own extra), so crossing the phone breakpoint never
@@ -465,7 +364,7 @@ export function TermShell(props: TermShellProps): ReactElement {
             content, so the banner rides a fixed strip at --z-modal, offset to sit under the
             measured header (see termShell.css and useNeedsTop). */}
         <div className="kb-termshell__needs" data-testid="term-needs-slot" ref={needsSlotRef}>
-          {props.panelsOf === undefined ? <NeedsYouBanner key={termId} onJump={jumpToPending} /> : null}
+          {props.panelsOf === undefined ? <NeedsYouBanner key={termId} onJump={() => jumpToPending()} /> : null}
         </div>
         {/* DISP24: who is doing what to this session. Verified binding only (a cwd guess is not a session), in flow
             above the pane, and no DOM node at all while dispatch is off or there is nothing to show. */}
@@ -485,15 +384,20 @@ export function TermShell(props: TermShellProps): ReactElement {
               key={termId}
               id={railId}
               tabs={tabs}
-              tabIcon={tabIcon}
               onOpenTab={openTabFull}
               onExpand={expandRail}
               onHide={hideRail}
               onJump={jumpFromStrip}
             />
           ) : (
-            <aside className="kb-termshell__rail" id={railId} hidden={!open} aria-label="Terminal panels">
-              {open ? <TabSet key={termId} tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} onShrink={shrinkRail} /> : null}
+            <aside className="kb-panel kb-termshell__rail" id={railId} hidden={!open} aria-label="Terminal panels">
+              {open
+                ? panels(
+                    <button type="button" data-testid="term-rail-shrink" aria-label="Shrink panels" title="Shrink panels" onClick={shrinkRail}>
+                      <Icon.Arrow aria-hidden="true" />
+                    </button>,
+                  )
+                : null}
               {open ? <JustAttachedCard /> : null}
             </aside>
           )}
@@ -501,7 +405,7 @@ export function TermShell(props: TermShellProps): ReactElement {
         {phone ? (
           <div
             ref={layerRef}
-            className="kb-termshell__sheet"
+            className="kb-panel kb-termshell__sheet"
             data-testid="term-sheet"
             data-open={sheetOpen ? "1" : "0"}
             onKeyDown={(e) => {
@@ -513,20 +417,19 @@ export function TermShell(props: TermShellProps): ReactElement {
               }
             }}
           >
-            <button
-              type="button"
+            {/* The name shows only where the strip has no room for it (sheetTouch.css). */}
+            <PanelHandle
+              open={sheetOpen}
+              onToggle={() => setSheetOpen(!sheetOpen)}
+              label={sheetOpen ? `Hide panels, ${current?.label ?? ""}` : "Show panels"}
+              controls={`${idBase}-sheet`}
+              name={sheetOpen ? current?.label : undefined}
               className="kb-termshell__handle"
-              data-testid="term-sheet-handle"
-              aria-expanded={sheetOpen}
-              aria-controls={`${idBase}-sheet`}
-              aria-label={sheetOpen ? "Hide panels" : "Show panels"}
-              onClick={() => setSheetOpen(!sheetOpen)}
-            >
-              <span className="kb-termshell__grip" aria-hidden="true" />
-            </button>
+              attrs={{ "data-testid": "term-sheet-handle" }}
+            />
             {sheetOpen ? (
               <div className="kb-termshell__sheet-body" id={`${idBase}-sheet`}>
-                <TabSet tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} />
+                {panels()}
               </div>
             ) : null}
           </div>

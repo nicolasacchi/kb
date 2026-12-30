@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLiveTailPortal } from "../../context/LiveTailPortalContext";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useKbs } from "../../hooks/useKbs";
 import {
@@ -177,6 +175,8 @@ export type ArtifactPaneProps = {
   /// document. Pane 1 gets the route param; pane 2 gets `PaneLoc.sec` (the
   /// third field of the `?pane2=` grammar).
   sec: string | null;
+  /** Goes up when the section in `sec` is asked for once more. */
+  secAgain?: number;
   /// W3.E/S5 — `?turn=<N|end>` deep link, same PROP-not-searchParams
   /// discipline as `sec` above (pane 2 has no turn grammar yet — the
   /// `PaneLoc`/`?pane2=` value carries no `turn` field this wave, a
@@ -580,6 +580,7 @@ export default function ArtifactPane({
   kb,
   relPath,
   sec,
+  secAgain = 0,
   turn,
   focused,
   onFocus,
@@ -632,10 +633,7 @@ export default function ArtifactPane({
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  // Hooks must run unconditionally (Rules of Hooks) — the LiveTailPanel
-  // render below stays gated; only the portal *decision* uses these.
   const isMobileView = useIsMobile();
-  const { mobilePortalNode } = useLiveTailPortal();
   // RLs1 — section deep link (?sec=<heading-id>). Beats scroll-resume
   // until "consumed": the kb-probe path posts kb:scroll-to-id (with an
   // arrival flash) instead of the kb:scroll-to resume; the first
@@ -875,7 +873,7 @@ export default function ArtifactPane({
     } catch {
       // iframe not ready — the probe path covers it.
     }
-  }, [sec]);
+  }, [sec, secAgain]);
 
   // W3.E/S3/S5 — the session join: ONE by-artifact fetch feeds BOTH the
   // `SessionContextCard` (S3) and `?turn=N` resolution (S5), whenever the
@@ -2148,28 +2146,16 @@ export default function ArtifactPane({
             sheet), rendered ONLY while actually following AND a live
             transcript resolves (Tier-1 configured + this session in the
             presence set). */}
-        {/* W7 (R15/LF-2) — LiveTailPanel: on mobile, render via portal into
-            the inspector sheet; on desktop, render inline. Single instance +
-            hook (useLiveTail) per pane, controlled here. */}
         {isPrimary &&
           followMode &&
           isSessionDoc &&
           followSessionId &&
-          presenceSet.has(followSessionId) &&
-          (() => {
-            const panel = (
-              <LiveTailPanel
-                sessionId={followSessionId}
-                harness={sessionByArtifact?.session?.harness ?? "claude"}
-              />
-            );
-            // On mobile + portal target available, render to portal (inside inspector sheet)
-            if (isMobileView && mobilePortalNode) {
-              return createPortal(panel, mobilePortalNode);
-            }
-            // On desktop or portal not ready, render inline in reader column
-            return panel;
-          })()}
+          presenceSet.has(followSessionId) && (
+            <LiveTailPanel
+              sessionId={followSessionId}
+              harness={sessionByArtifact?.session?.harness ?? "claude"}
+            />
+          )}
         {removed ? (
           <div className="detail__removed" role="status">
             <h2 className="detail__removed-title">artifact removed</h2>

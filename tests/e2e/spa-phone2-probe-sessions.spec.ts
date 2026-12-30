@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { BASE } from "./helpers";
 import {
   SIZES,
-  answer,
   attachAggregate,
   boxOf,
   cornerSamples,
@@ -19,13 +18,12 @@ import {
 } from "./fixtures/phone2-probe";
 import { cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fixtures";
 
-// PHUI2 unit 0b - sessions and slates probe (web). Answers Q14 (is the sticky day head hidden by, or
-// overlapping, the Spine?). The session pages use a seeded parent + subagent child, the slate pages a
-// seeded slate with several post kinds; a part that cannot be seeded gives null rows.
+// PHUI2 unit 0b - sessions probe (web). The session page uses a seeded parent + subagent child; a part that
+// cannot be seeded gives null rows.
 //
-// PH2-SES-A: the sessions, session-page and session-sheet surfaces now ENFORCE the caps their rows own in
-// `fixtures/phone2-caps.json` (owner SES-A, field `enforced`), plus the 44 px target sweep, no horizontal
-// overflow and the Q14 sticky-day-head assertion. The slates cases moved to spa-phone2-probe-slates.spec.ts (SES-B).
+// PH2-SES-A: the sessions and session-page surfaces ENFORCE the caps their rows own in
+// `fixtures/phone2-caps.json` (owner SES-A, field `enforced`), plus the 44 px target sweep and no horizontal
+// overflow. The slates cases moved to spa-phone2-probe-slates.spec.ts (SES-B).
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
 test.setTimeout(240_000); // many sizes x states per test; a slow seed must not cut a probe short
@@ -49,8 +47,8 @@ function assertCaps(rows: Row[], surface: string, size: Size): void {
   }
 }
 
-// GLANCE3: live beats so the sweep, overflow and cap checks cover the Now band's By folder rows: one blocked
-// (with a permission reason) and one working session in two folders. Ended again in afterAll.
+// Live beats so the sweep, overflow and cap checks cover the list of what runs: one blocked (with a permission
+// reason) and one working session in two folders. Ended again in afterAll.
 const LIVE_STAMP = Date.now();
 const LIVE = [
   { sid: `e2e-p2probe-blocked-${LIVE_STAMP}`, dir: `p2probe-alpha-${LIVE_STAMP}` },
@@ -92,91 +90,35 @@ const goto = (path: string, ready: string) => async (page: Page): Promise<void> 
   await page.locator(ready).first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
 };
 
+// The rows of the Worklog, and what may stand above the first of them, are held by spa-worklog.spec.ts over days that do
+// not change; here it is the page as the daemon fills it.
 const LIST: Record<string, Region> = {
   spine: { sel: ".kb-head" },
-  "sessions page": { sel: '[data-testid="sessions-view"]' },
-  head: { sel: ".kb-ses__head--phone" },
-  "view bar": { sel: ".kb-ses__viewbar" },
-  "count line": { sel: ".kb-ses__countline" },
-  "search field": { sel: ".kb-ses__search" },
-  "day heads": { sel: ".kb-ses__bucket-head", all: true },
-  "session rows": { sel: ".kb-ses__buckets .kb-ses__row", all: true },
+  "sessions page": { sel: '[data-testid="worklog-view"]' },
   "tab bar": { sel: ".kb-tabbar" },
 };
 
-test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, info) => {
+test("sessions: the Worklog, its targets and nothing sideways", async ({ page }, info) => {
   await probeSurface(page, info, {
     surface: "sessions",
-    open: goto("/sessions", '[data-testid="sessions-view"]'),
+    open: goto("/sessions", '[data-testid="worklog-row"], [data-testid="worklog-short"]'),
     regions: LIST,
     after: async (p, size, rs) => {
       const sz = `${size.width}x${size.height}`;
-      // Q14: the list scrolls with the PAGE on a phone, so scroll the window and read the day head against the Spine.
-      const m = await p.evaluate(() => {
-        const head = document.querySelector<HTMLElement>(".kb-ses__bucket-head");
-        const spine = document.querySelector<HTMLElement>(".kb-head");
-        if (!head || !spine) return null;
-        const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-        // GLANCE5: the Now band is no longer a bounded scroller, so live rows push the list down; scroll the
-        // page's own scroller (window, or the nearest scrolling ancestor) until the day head has stuck 60px
-        // under the Spine (never less than the old 180px).
-        let sc: HTMLElement | null = head.parentElement;
-        while (sc && !(sc.scrollHeight > sc.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) {
-          sc = sc.parentElement;
-        }
-        const headDocTop = head.getBoundingClientRect().top + (sc ? sc.scrollTop : window.scrollY);
-        const want = Math.max(180, headDocTop - spine.getBoundingClientRect().bottom + 60);
-        if (sc) sc.scrollTo(0, Math.min(want, sc.scrollHeight - sc.clientHeight));
-        else window.scrollTo(0, Math.min(want, Math.max(0, scrollable)));
-        const hb = head.getBoundingClientRect();
-        const sb = spine.getBoundingClientRect();
-        const hit = document.elementFromPoint(hb.left + hb.width / 2, hb.top + Math.min(8, hb.height / 2));
-        return {
-          headTop: Math.round(hb.top * 10) / 10,
-          headBottom: Math.round(hb.bottom * 10) / 10,
-          spineBottom: Math.round(sb.bottom * 10) / 10,
-          overlap: Math.round((sb.bottom - hb.top) * 10) / 10,
-          scrolled: Math.round(sc ? sc.scrollTop : window.scrollY),
-          scrollable,
-          topToken: getComputedStyle(head).top,
-          hitIsHead: !!hit && (hit === head || head.contains(hit)),
-          hitBy: hit ? `${hit.tagName.toLowerCase()}.${[...hit.classList].slice(0, 2).join(".")}` : "none",
-        };
-      });
-      answer(
-        14,
-        m
-          ? `web ${sz} day head top=${m.headTop} bottom=${m.headBottom} sticky top=${m.topToken} | Spine bottom=${m.spineBottom} | overlap=${m.overlap}px | after scrolling the page ${m.scrolled}px (scrollable ${m.scrollable}) the point on the head hits ${m.hitIsHead ? "the head" : m.hitBy}`
-          : `web ${sz} null (no day head or no Spine)`,
-      );
-      if (m) {
-        // Q14 assertion: the day head is never under the Spine, and it is the thing hit at its own point.
-        expect(m.headTop, `${sz} day head top vs Spine bottom`).toBeGreaterThanOrEqual(m.spineBottom - 0.5);
-        expect(m.hitIsHead, `${sz} the day head is not covered (hit ${m.hitBy})`).toBe(true);
-      }
-      await p.evaluate(() => {
-        window.scrollTo(0, 0);
-        for (let e: HTMLElement | null = document.querySelector<HTMLElement>('[data-testid="sessions-view"]'); e; e = e.parentElement) if (e.scrollTop) e.scrollTop = 0;
-      });
-      // One 44 px head, a one-row ViewBar inside it, a count line under it.
-      const head = boxOf(rs, "sessions", size, "head");
-      expect(head, `${sz} head exists`).not.toBeNull();
-      expect(head!.h, `${sz} head is one 44 px row`).toBeLessThanOrEqual(44);
-      expect(head!.h).toBeGreaterThanOrEqual(43.5);
-      // Every target is at least 44 px.
-      const small = await sweepTargets(p, '[data-testid="sessions-view"]');
+      const small = await sweepTargets(p, '[data-testid="worklog-view"]');
       console.log(`PHUI2-PROBE sweep sessions ${sz} ${small.length} boxes under 44: ${small.slice(0, 12).map((x) => `${x.sel} ${x.w}x${x.h}`).join("; ") || "none"}`);
       expect(small, `${sz} targets under 44 px`).toEqual([]);
       const over = await noHorizontalOverflow(p);
       console.log(`PHUI2-PROBE overflow sessions ${sz} ${over}`);
       expect(over, `${sz} horizontal overflow`).toBeLessThanOrEqual(0);
-      // elementFromPoint at the corners and centre of each row cell / head control hits that control.
+      // elementFromPoint at the corners and centre of each control hits that control.
       for (const sel of [
-        '[data-testid="continue-in-terminal"]',
-        '[data-testid="session-subagents-chip"]',
-        '[data-testid="sessions-search-toggle"]',
-        "[data-kb-viewbar-more]",
-        '[data-testid="sessions-project-pill"]',
+        '[data-testid="elsewhere-row"]',
+        '[data-testid="worklog-days-7"]',
+        '[data-testid="worklog-search-toggle"]',
+        '[data-testid="worklog-row"]',
+        '[data-testid="worklog-short"] > summary',
+        '[data-testid="worklog-before"]',
       ]) {
         const c = await cornerSamples(p, sel, { scrollIntoView: true });
         console.log(`PHUI2-PROBE corners ${sz} ${sel} ${cornerSummary(c)}`);
@@ -223,39 +165,6 @@ test("sessions: session page (subagent child)", async ({ page }, info) => {
       expect(small, `${sz} targets under 44 px`).toEqual([]);
       expect(await noHorizontalOverflow(p), `${sz} horizontal overflow`).toBeLessThanOrEqual(0);
       assertCaps(rs, "session-page", size);
-    },
-  });
-});
-
-test("sessions: inspector sheet (?focus=)", async ({ page }, info) => {
-  const sid = seed?.session?.parent ?? "phone2-no-session";
-  await probeSurface(page, info, {
-    surface: "session-sheet",
-    open: goto(`/sessions?focus=${sid}`, "[data-kb-sheet]"),
-    regions: {
-      sheet: { sel: "[data-kb-sheet]" },
-      scrim: { sel: ".kb-sheet-scrim" },
-      "open page link": { sel: '[data-testid="session-open-page"]' },
-      "action cells": { sel: ".kb-ses__ins-actions--cells .kb-ses__ins-cell", all: true },
-      close: { sel: '[data-testid="session-sheet-close"]' },
-    },
-    after: async (p, size, rs) => {
-      const sz = `${size.width}x${size.height}`;
-      if (!seed?.session) return;
-      for (const region of ["open page link", "close"]) {
-        const b = boxOf(rs, "session-sheet", size, region);
-        expect(b, `${sz} ${region} exists`).not.toBeNull();
-        expect(b!.h, `${sz} ${region} height`).toBeGreaterThanOrEqual(43.5);
-        expect(b!.w, `${sz} ${region} width`).toBeGreaterThanOrEqual(43.5);
-      }
-      const cells = rs.find((r) => r.surface === "session-sheet" && r.size === sz && r.keyboard === "closed" && r.region === "action cells");
-      for (const c of cells?.boxes ?? []) {
-        expect(c.h).toBeGreaterThanOrEqual(43.5);
-        expect(c.w).toBeGreaterThanOrEqual(43.5);
-      }
-      const sweep = await sweepTargets(p, ".kb-ses__ins-head--sheet, .kb-ses__ins-actions--cells");
-      expect(sweep, `${sz} sheet head and action targets under 44 px`).toEqual([]);
-      assertCaps(rs, "session-sheet", size);
     },
   });
 });

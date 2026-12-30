@@ -14,7 +14,11 @@ import { StateCard } from "@kb/ui/StateCard";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { conversationKey, useConversation } from "../../hooks/useConversation";
 import { normalizeFindQuery, useConvFind } from "../../hooks/useConvFind";
-import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
+import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { toast } from "../../lib/toast";
+import { surelyAsks } from "../needs/askFacts";
+import { pendingTurn } from "../needs/needsYou";
+import { clearPendingJump, hasPendingJump, missPendingJump, usePendingJumpTick } from "../needs/pendingJump";
 import { PresumedCaption } from "../BindingChip";
 import { LOAD_ALL_CAP } from "./convPages";
 import { useDraft } from "../drafts";
@@ -34,6 +38,9 @@ import { useConvPaging } from "./useConvPaging";
 import { makeCopyAnswer } from "./convAnswer";
 import { CONV_FILTERS, freshnessText, jumpHref, type ConvFilter } from "./conversationRows";
 import "./conversationRail.css";
+
+/** Said when the capture has no turn that asks what the agent asks now. */
+export const ASKED_IN_TERMINAL = "The question is in the terminal";
 
 export function ConversationRail(): ReactElement {
   const { sid, termId, harness, presumed } = useTermRail();
@@ -87,6 +94,11 @@ export function ConversationRail(): ReactElement {
   const [now, setNow] = useState<number>(() => Date.now());
   const listRef = useRef<ConvListHandle | null>(null);
   const jumpTick = usePendingJumpTick();
+  // The turn that asks what the live row says is asked now, by the bar's own rule (`needsYou.ts`). A capture keeps
+  // a question open that was answered since: such a turn is not marked, and no jump goes there.
+  const liveRow = useLiveSessions().rows.find((r) => r.session_id === sid);
+  const newest = q.data?.kind === "ok" ? q.data.conversation : null;
+  const pendingId = useMemo(() => (presumed || !surelyAsks(liveRow) ? null : (pendingTurn(liveRow, newest)?.rowId ?? null)), [presumed, liveRow, newest]);
   const order = useConvOrder();
 
   const effFilter: ConvFilter = filter === "bookmarks" && !bmEnabled ? "all" : filter;
@@ -196,32 +208,27 @@ export function ConversationRail(): ReactElement {
     }
   };
 
-  // CONVNEED: a jump request from the needs-you banner scrolls to and focuses
-  // the pending row once rows are rendered. The row is found by DATA (the
-  // pending ask on a held row), so a windowed list that has not mounted it
-  // still works. A non-ready state leaves the request alive only while a
-  // capture may still land (loading); a terminal state (none/empty/error) or a
-  // missing pending row clears it.
+  // CONVNEED: a jump request scrolls to and focuses the turn that asks once rows are rendered. The row is found
+  // by DATA, so a windowed list that has not mounted it still works. The request waits only while the conversation
+  // is being read. Without such a turn it is never dropped in silence: it says where the question is, and what was
+  // opened for it is put back (`missPendingJump`). The filter is turned off only for a turn that it hides.
+  const loading = bound === "captured" ? q.isPending : bound === "unknown" && !failed;
   useEffect(() => {
-    if (!hasPendingJump()) return;
-    const ready = q.data?.kind === "ok" && paging.rows.length > 0;
-    if (!ready) {
-      if (!q.isPending) clearPendingJump();
+    if (!hasPendingJump(Date.now(), termId)) return;
+    if (pendingId === null) {
+      if (loading) return;
+      toast.info(ASKED_IN_TERMINAL);
+      missPendingJump();
       return;
     }
-    // The newest one: the banner asks what the last turn asks.
-    const pending = inOrder(shown, "newest").find((r) => r.asks.some((a) => a.pending));
-    if (!pending) {
-      if (filter !== "all") {
-        setFilter("all");
-        return;
-      }
-      clearPendingJump();
+    if (!shownIds.has(pendingId)) {
+      // Not among the held turns yet: they take the newest window in on the next render.
+      if (paging.rows.some((r) => r.id === pendingId)) setFilter("all");
       return;
     }
     clearPendingJump();
-    listRef.current?.focusRow(pending.id);
-  }, [jumpTick, q.data, q.isPending, filter, shown, paging.rows.length]);
+    listRef.current?.focusRow(pendingId);
+  }, [jumpTick, termId, pendingId, loading, shownIds, paging.rows]);
 
   // A local re-render tick for the freshness caption: a timer, never a fetch.
   useEffect(() => {
@@ -461,6 +468,7 @@ export function ConversationRail(): ReactElement {
           ref={listRef}
           termId={termId}
           rows={drawn}
+          pendingId={pendingId}
           newestFirst={order === "newest"}
           older={older}
           hrefFor={hrefFor}

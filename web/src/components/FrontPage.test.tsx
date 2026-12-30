@@ -132,21 +132,11 @@ describe("FrontPage", () => {
     expect(await screen.findByTestId("frontpage-lead")).toBeTruthy();
   });
 
-  it("collapses to the masthead line, remembers it per kb, and counts it", async () => {
-    const first = mount();
-    await screen.findByTestId("frontpage-lead");
-    fireEvent.click(screen.getByTestId("frontpage-collapse"));
-    expect(screen.queryByTestId("frontpage-lead")).toBeNull();
-    expect(screen.getByRole("heading", { name: "docs" })).toBeTruthy();
-    expect(localStorage.getItem("kb:frontpage:collapsed:docs")).toBe("1");
-    expect(censusRead()["frontpage.collapse"]).toBe(1);
-    first.unmount();
-
+  it("is a view of the page, not its title: the page keeps the one h1", async () => {
     mount();
-    expect(screen.queryByTestId("frontpage-lead")).toBeNull();
-    fireEvent.click(screen.getByTestId("frontpage-collapse"));
-    expect(await screen.findByTestId("frontpage-lead")).toBeTruthy();
-    expect(localStorage.getItem("kb:frontpage:collapsed:docs")).toBe("0");
+    await screen.findByTestId("frontpage-lead");
+    expect(document.querySelector("h1")).toBeNull();
+    expect(screen.queryByRole("button", { name: /collapse/i })).toBeNull();
   });
 
   it("shows open comments in the coverage rail with a link", async () => {

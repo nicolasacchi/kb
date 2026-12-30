@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { wire, wireNames } from "../terminal/agents/agentsFixture.testutil";
 import { fetchAgentTail, fetchTermAgents, parseAgents } from "./termAgents";
 
-const lists = wireNames().filter((n) => !n.startsWith("tail"));
+// The other routes of the agents have their answers in the same folder.
+const lists = wireNames().filter((n) => wire(n).schema === "kb-agents/1");
 
 /** Answers every request the same way and keeps what was asked. */
 function serve(status: number, body: unknown = {}): { url: string; headers: Record<string, string> }[] {

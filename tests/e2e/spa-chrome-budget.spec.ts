@@ -59,7 +59,7 @@ function assertBudget(app: string, route: string, measured: number, budget: numb
 
 test("kb gallery top chrome stays within ui/chrome-budget.json", async ({ page }) => {
   await page.goto(`${BASE}/?kb=canon&folder=pm&sort=title&dir=asc`);
-  await expect(page.locator(".kb-card").first()).toBeVisible();
+  await expect(page.locator(".kb-lib__row").first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(500);
   assertBudget("kb", "gallery", await pinnedTopChrome(page), budgets.kb.gallery);

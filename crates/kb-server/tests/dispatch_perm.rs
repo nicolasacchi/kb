@@ -1542,3 +1542,122 @@ async fn a_card_names_the_subagent_that_asked_and_stays_quiet_without_one() {
     let plain = request(s.addr, "claude-perm-2", "cargo test").await;
     assert!(show(s.addr, &plain).await.get("asked_by").is_none());
 }
+
+// ------------------------------------------------------------ the question
+// of a request ends with the request: ASKTRUTH
+
+/// `event` of `SID` at `at_ms`, with its `detail`.
+async fn tells(addr: std::net::SocketAddr, event: &str, at_ms: i64, detail: Value) {
+    let at = chrono::DateTime::from_timestamp_millis(at_ms).unwrap();
+    let body = json!({
+        "v": 1, "session_id": SID, "harness": "claude", "event": event,
+        "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "at_ms": at_ms,
+        "cwd": "/work/proj", "pid": 7777, "detail": detail,
+    });
+    let req = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&body);
+    let (st, text) = send(req).await;
+    assert_eq!(st, 200, "{text}");
+}
+
+/// The subagent `agent` asks for `cmd` in its call `call`.
+async fn agent_asks(addr: std::net::SocketAddr, agent: &str, call: &str, cmd: &str, at_ms: i64) {
+    let request = json!({"kind": "permission", "tool": "Bash", "summary": cmd});
+    let detail = json!({"tool": "Bash", "agent": agent, "call": call, "request": request});
+    tells(addr, "blocked", at_ms, detail).await;
+}
+
+/// The permission request of that call, as its hook posts it.
+async fn agent_requests(addr: std::net::SocketAddr, call: &str, cmd: &str) -> String {
+    let req = reqwest::Client::new()
+        .post(format!("http://{addr}/api/dispatch/perm?call={call}"))
+        .header("Content-Type", "application/json")
+        .body(bash(SID, cmd).to_string());
+    let (st, v) = parsed(send(req).await);
+    assert_eq!(st, 202, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+async fn live_row(addr: std::net::SocketAddr) -> Value {
+    let url = format!("http://{addr}/api/sessions/live-status");
+    let (st, v) = parsed(send(reqwest::Client::new().get(url)).await);
+    assert_eq!(st, 200, "{v}");
+    let rows = v["sessions"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["session_id"] == SID);
+    row.expect("the session is live").clone()
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+#[tokio::test]
+async fn an_answer_from_the_board_ends_its_question_once_and_a_late_report_does_not_ask_again() {
+    for decision in ["allow", "deny"] {
+        let s = on().await;
+        let asked = now_ms();
+        agent_asks(s.addr, "a-1", "toolu_1", "cargo test", asked).await;
+        let id = agent_requests(s.addr, "toolu_1", "cargo test").await;
+        assert_eq!(live_row(s.addr).await["blocked"], true);
+        assert_eq!(decide(s.addr, &id, decision, None).await.0, 200);
+        assert_eq!(poll(s.addr, &id, SID).await["state"], decision);
+        // At once: no beat came, and the command may run for an hour.
+        let row = live_row(s.addr).await;
+        assert_eq!(row["blocked"], false, "{decision}: {row}");
+        assert!(row.get("request").is_none(), "{row}");
+        // The notification that was on its way, and the end of the call.
+        tells(s.addr, "blocked", asked, json!({"confirm": true})).await;
+        assert_eq!(live_row(s.addr).await["blocked"], false, "{decision}");
+        // A second poll closes nothing that was asked since.
+        agent_asks(s.addr, "a-1", "toolu_2", "cargo test", now_ms()).await;
+        assert_eq!(poll(s.addr, &id, SID).await["state"], decision);
+        assert_eq!(live_row(s.addr).await["blocked"], true, "{decision}");
+    }
+}
+
+/// Two subagents ask side by side: each card lives as long as its own question.
+#[tokio::test]
+async fn two_agents_that_ask_at_once_keep_both_cards() {
+    let s = on().await;
+    let at = now_ms();
+    agent_asks(s.addr, "a-1", "toolu_1", "cargo build", at).await;
+    let first = agent_requests(s.addr, "toolu_1", "cargo build").await;
+    // The second one's request is here before its report.
+    let second = agent_requests(s.addr, "toolu_2", "cargo test").await;
+    agent_asks(s.addr, "a-2", "toolu_2", "cargo test", at + 1).await;
+    for id in [&first, &second] {
+        assert_eq!(poll(s.addr, id, SID).await["state"], "pending");
+    }
+    let row = live_row(s.addr).await;
+    assert_eq!(row["request"]["summary"], "cargo build", "{row}");
+    assert_eq!(row["asks_more"], 1, "{row}");
+    // The first is answered at the keyboard and its command has ended.
+    let end = json!({"agent": "a-1", "call": "toolu_1", "scope": "call"});
+    tells(s.addr, "unblocked", now_ms(), end).await;
+    assert_eq!(poll(s.addr, &first, SID).await["state"], "gone");
+    assert_eq!(poll(s.addr, &second, SID).await["state"], "pending");
+    let row = live_row(s.addr).await;
+    assert_eq!(row["request"]["summary"], "cargo test", "{row}");
+    assert!(row.get("asks_more").is_none(), "{row}");
+    assert_eq!(decide(s.addr, &second, "allow", None).await.0, 200);
+    assert_eq!(poll(s.addr, &second, SID).await["state"], "allow");
+    assert_eq!(live_row(s.addr).await["blocked"], false);
+}
+
+/// The report of a call overtakes the end of it, or the other way round.
+#[tokio::test]
+async fn a_report_that_arrives_after_the_end_of_its_call_asks_nothing() {
+    let s = on().await;
+    beat(s.addr, SID, "start").await;
+    let at = now_ms();
+    let end = json!({"call": "toolu_1", "scope": "call"});
+    tells(s.addr, "unblocked", at, end).await;
+    let request = json!({"kind": "permission", "tool": "Bash", "summary": "ls"});
+    let report = json!({"tool": "Bash", "call": "toolu_1", "request": request});
+    tells(s.addr, "blocked", at - 5, report.clone()).await;
+    assert_eq!(live_row(s.addr).await["blocked"], false);
+    tells(s.addr, "blocked", at + 1, report).await;
+    assert_eq!(live_row(s.addr).await["blocked"], true);
+}

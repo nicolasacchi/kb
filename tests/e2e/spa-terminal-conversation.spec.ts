@@ -73,6 +73,29 @@ test.describe("CONVRAIL Conversation tab", () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const state = { rows: ROWS3 as unknown[], gen: `${nowSec - 120}-3` };
     await mockConversation(page, state);
+    // ASKBAR: a turn is marked "Pending" only while its session asks.
+    await page.route("**/api/sessions/live-status", (r) =>
+      r.fulfill({
+        json: {
+          sessions: [
+            {
+              session_id: SID,
+              harness: "omp",
+              holder: "agent",
+              state: "working",
+              source: "hook",
+              confidence: "observed",
+              since_unix: nowSec - 130,
+              since_secs: 130,
+              resume: "",
+              blocked: true,
+              blocked_since_unix: nowSec - 130,
+              term: TERM_ID,
+            },
+          ],
+        },
+      }),
+    );
 
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const rows = page.locator('[data-testid="conv-row"]');

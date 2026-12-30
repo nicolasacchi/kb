@@ -1,68 +1,60 @@
-// AGENTSUI - the agents of a session, one row each: what it does now or how it ended, since when, and small
-// figures. The runs that go on (or ended a short while ago) by phase, then the agents the session started itself,
-// then everything older under one line. Finished ones are folded.
+// AGENTSUI, AGENTVIEW - the agents of a session, one row each: who it is and for how long, and under it what it does
+// now or how it ended. The workflows that run and the newest one stand open, phase by phase in the order of the
+// phases; then the agents the session started itself; the older workflows are one closed line. Finished agents are
+// folded, and so is a phase in which all have finished.
 //
-// Mounted only while the list is on screen, which is what makes the poll fast. A press on a row opens that agent's
-// turns: under the row on the desktop (one at a time, so one more poll at most), on a page of its own on the phone
-// (`onOpen`, the owner's sheet). On the terminal page each row also has a link that opens the agent in the main area
-// (`AgentLarge.tsx`); while one is open there the list has no turns, so no agent is polled twice. Every string of an agent is a text node.
+// The list is in the Agents tab only, and mounted only while that is on screen, which is what makes the poll fast. A
+// press on a row opens that agent in the tab (`AgentsRail.tsx`), or, while one is open larger beside it, there. Nothing
+// moves by itself: a poll changes the words of a row, and only a state that changed moves it. Every string of an agent
+// is a text node.
 
-import { Fragment, lazy, Suspense, useContext, useState, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
-import type { TermAgent } from "../../api/generated/TermAgent";
 import type { TermAgentRun } from "../../api/generated/TermAgentRun";
+import type { TermAgentsAnswer } from "../../api/generated/TermAgentsAnswer";
 import type { TermAgentState } from "../../api/generated/TermAgentState";
 import { useNowTick } from "../../hooks/useNowTick";
-import { useRunAgents, useTermAgents } from "../../hooks/useTermAgents";
+import { useRunAgents, type TermAgents } from "../../hooks/useTermAgents";
 import { ConvIcon } from "../convview/ConvIcon";
-import { keepFocus } from "../convview/ConvText";
-import type { ConvListHandle } from "../convview/ConvViewList";
 import type { LinkCtx } from "../convview/convLinks";
 import type { SidecarReader, SubagentCard } from "../convview/convSubagents";
-import { opensHere } from "../hub/railModel";
-import { AgentLargeContext, isAgent, useLargeAgent, type AgentLargeValue, type AgentRef } from "./agentLarge";
-import { CapturedLink } from "./CapturedLink";
+import { isAgent, type AgentRef } from "./agentLarge";
+import { EARLIER_FOLD, runFold, setFold, shownInTab, useAgentsTab, type AgentsTabState, type TabAgent } from "./agentsTab";
 import {
-  agentFacts,
   clockOf,
   earlierText,
   groupAgents,
+  phaseText,
+  rowLine,
+  rowTime,
   runEndText,
   runName,
   runText,
-  shortModel,
-  splitAnswer,
+  span,
+  splitRuns,
+  tryText,
   type AgentGroup,
-  type AgentOrder,
-  type AgentPlace,
   type AgentRow,
-  type HeldPlace,
   type HeldRow,
 } from "./agentsModel";
 import "./agents.css";
 
-/** The turns bring the whole turn list with them: loaded when a first agent is opened. */
-const AgentTurns = lazy(() => import("./AgentTurns"));
+export const AGENTS_NONE = "No agents so far.";
+export const RUN_UNREADABLE = "The agents of this workflow could not be read.";
 
-/** What every part of the panel needs to know of where it is. */
+/** What every part that shows an agent needs to know of where it is. */
 export interface AgentsWhere {
   termId: string;
   sid: string;
   phone: boolean;
-  /** Outside a Conversation view (the Now tab, the phone's sheets). */
+  /** Outside a Conversation view (the tab, the large view, the phone's sheets). */
   skin: boolean;
   linkCtx?: LinkCtx | undefined;
   harness?: string | undefined;
-  /** The captured subagents of the session: one that is the same agent lends its transcript link. */
+  /** The agents of the last save: one that is the same agent lends its transcript link. */
   cards?: readonly SubagentCard[] | undefined;
   reader?: SidecarReader | null | undefined;
-}
-
-/** An agent whose turns are open. The row is kept as it was last seen: the list may stop sending it. */
-export interface OpenAgent extends HeldRow, HeldPlace {
-  row: AgentRow;
 }
 
 export function StateGlyph({ state }: { state: TermAgentState }): ReactElement {
@@ -73,90 +65,50 @@ export function StateGlyph({ state }: { state: TermAgentState }): ReactElement {
   return <StateMark state={state === "stopped" ? "ended" : "idle"} still decorative />;
 }
 
-export interface AgentDetailProps {
-  where: AgentsWhere;
-  row: AgentRow;
-  large?: boolean;
-  listRef?: RefObject<ConvListHandle | null>;
+interface Shared {
+  termId: string;
+  sid: string;
+  phone: boolean;
+  tab: AgentsTabState;
+  /** The row that keeps the place it had when it was opened, while it is open larger beside the list. */
+  held: HeldRow | null;
+  /** The agent that is open larger, which its row says. */
+  shown: AgentRef | null;
+  onOpen(next: TabAgent, from: HTMLElement): void;
+  asOf: number;
+  now: number;
 }
 
-/** The turns of the open agent, with the link to its captured transcript when there is one. */
-export function AgentDetail({ where, row, large = false, listRef }: AgentDetailProps): ReactElement {
-  const { agent } = row;
+/** The second line of a row, and of "Doing now": the words are cut off where there is no room, the figure behind them is not. */
+export function RowWords({ line }: { line: ReturnType<typeof rowLine> }): ReactElement {
   return (
     <>
-      <CapturedLink agent={agent} cards={where.cards} reader={where.reader ?? null} />
-      <Suspense fallback={<p className="kb-agents__note">Loading turns</p>}>
-        <AgentTurns
-          key={row.key}
-          termId={where.termId}
-          sid={where.sid}
-          run={row.run}
-          agent={agent.id}
-          name={agent.label}
-          state={agent.state}
-          phone={where.phone}
-          skin={where.skin}
-          linkCtx={where.linkCtx}
-          harness={where.harness}
-          large={large}
-          listRef={listRef}
-        />
-      </Suspense>
+      <span className="kb-agents__words">{line.text}</span>
+      {line.tail !== "" ? <span className="kb-agents__tail">{line.tail}</span> : null}
     </>
   );
 }
 
-interface Shared {
-  where: AgentsWhere;
-  order: AgentOrder;
-  opened: OpenAgent | null;
-  onOpen(next: OpenAgent | null): void;
-  /** The row that keeps the place it had when it was opened, here or larger. */
-  held: OpenAgent | null;
-  /** The desktop's larger view; null where there is none (now), and on the phone, where an agent fills the screen anyway. */
-  large: AgentLargeValue | null;
-  /** The agent that is open larger: its turns are there and nowhere here, and a press on another row switches it. */
-  shown: AgentRef | null;
-  onLarger(next: OpenAgent, from: HTMLElement): void;
-  /** The part of the list these rows are in. */
-  place: AgentPlace;
-  asOf: number;
-  now: number;
-  /** The label of an agent of the answer, for "started by". */
-  labelOf(id: string): string;
-}
-
 function Row({ row, s }: { row: AgentRow; s: Shared }): ReactElement {
   const { agent } = row;
-  const { phone } = s.where;
-  const f = agentFacts(agent, s.asOf, s.now);
+  const line = rowLine(agent, s.asOf);
   const larger = s.shown !== null && isAgent(agent, row.run, s.shown);
-  const open = !phone && s.shown === null && s.opened?.key === row.key;
-  const next: OpenAgent = { key: row.key, run: row.run, place: s.place, state: agent.state, row };
-  const figures = agent.parent !== undefined ? [...f.figures, `started by ${s.labelOf(agent.parent)}`] : f.figures;
+  const again = tryText(agent.tries);
   const inside = (
     <>
       <span className="kb-agents__mark">
         <StateGlyph state={agent.state} />
       </span>
       <span className="kb-agents__name" title={agent.label}>
-        {agent.label}
+        <span className="kb-agents__label">{agent.label}</span>
+        {again !== "" ? <span className="kb-agents__try">{again}</span> : null}
       </span>
-      {agent.model !== undefined ? (
-        <span className="kb-agents__model" title={agent.model}>
-          {shortModel(agent.model)}
-        </span>
-      ) : null}
-      <span className="kb-agents__doing" title={f.doing} data-testid="agent-doing">
-        {f.doing}
+      <span className="kb-agents__time" data-testid="agent-time">
+        {rowTime(agent, s.now)}
       </span>
-      <span className="kb-agents__age" data-testid="agent-age">
-        {f.age}
-      </span>
-      {/* Always there: a figure that arrives moves no row. */}
-      <span className="kb-agents__figures" data-testid="agent-figures" title={figures.join(" · ")}>
-        {figures.join(" · ")}
+      {/* Always there, in one line: what it says changes, its height does not. */}
+      <span className="kb-agents__doing" data-testid="agent-doing" title={[line.text, line.tail].join(" ").trim()} {...(line.warn ? { "data-warn": "" } : {})}>
+        <RowWords line={line} />
       </span>
     </>
   );
@@ -167,40 +119,15 @@ function Row({ row, s }: { row: AgentRow; s: Shared }): ReactElement {
           type="button"
           className="kb-agents__row"
           data-testid="agent-open"
-          {...(phone ? { "aria-haspopup": "dialog" as const } : s.shown !== null ? { "aria-current": larger } : { "aria-expanded": open })}
-          onMouseDown={keepFocus}
-          onClick={(e) => {
-            if (s.shown === null) s.onOpen(open ? null : next);
-            else s.onLarger(next, e.currentTarget);
-          }}
+          data-key={row.key}
+          {...(s.shown !== null ? { "aria-current": larger } : {})}
+          onClick={(e) => s.onOpen({ key: row.key, run: row.run, agent: agent.id }, e.currentTarget)}
         >
           {inside}
         </button>
       ) : (
-        <div className="kb-agents__row kb-agents__row--still">{inside}</div>
+        <div className="kb-agents__row">{inside}</div>
       )}
-      {agent.readable && s.large !== null ? (
-        // A link, so that it can be opened in a new tab.
-        <Link
-          className="kb-agents__larger"
-          data-testid="agent-larger"
-          to={s.large.href({ termId: s.where.termId, run: row.run, agent: agent.id })}
-          aria-label={`Open ${agent.label} larger`}
-          title="Open larger"
-          onClick={(e) => {
-            if (!opensHere(e) || e.altKey) return;
-            e.preventDefault();
-            s.onLarger(next, e.currentTarget);
-          }}
-        >
-          <Icon.Expand aria-hidden="true" focusable={false} />
-        </Link>
-      ) : null}
-      {open ? (
-        <div className="kb-agents__detail">
-          <AgentDetail where={s.where} row={row} />
-        </div>
-      ) : null}
     </li>
   );
 }
@@ -216,132 +143,186 @@ function Rows({ rows, s }: { rows: readonly AgentRow[]; s: Shared }): ReactEleme
   );
 }
 
-/** A line that shows more under it. */
-function Fold({ text, id, phone, children }: { text: string; id: string; phone: boolean; children(): ReactNode }): ReactElement {
-  const [open, setOpen] = useState(false);
+/** A line that shows more under it. Closed until it is pressed, and then as it was left. */
+function Fold({ text, name, id, s, children }: { text: ReactNode; name: string; id: string; s: Shared; children(): ReactNode }): ReactElement {
+  const open = s.tab.folds.get(id) === true;
   return (
     <>
-      <button type="button" className="kb-agents__fold" data-testid={id} aria-expanded={open} onMouseDown={keepFocus} onClick={() => setOpen(!open)}>
-        <ConvIcon name="chevron" phone={phone} />
-        <span>{text}</span>
+      <button type="button" className="kb-agents__fold" data-testid={name} aria-expanded={open} onClick={() => setFold(s.termId, s.sid, id, !open)}>
+        <ConvIcon name="chevron" phone={s.phone} />
+        <span className="kb-agents__foldtext">{text}</span>
       </button>
       {open ? children() : null}
     </>
   );
 }
 
-function Groups({ groups, s }: { groups: readonly AgentGroup[]; s: Shared }): ReactElement {
+/** "2 Check · 3 running, 1 failed". */
+function PhaseWords({ g }: { g: AgentGroup }): ReactElement {
+  return (
+    <>
+      <span className="kb-agents__phasename">{`${g.n} ${g.title}`}</span>
+      {` \u00b7 ${phaseText(g)}`}
+    </>
+  );
+}
+
+function Group({ g, id, s }: { g: AgentGroup; id: string; s: Shared }): ReactElement {
+  // The rows that stood here while the phase still worked. When its last agent finishes, they stay until the tab is
+  // opened again: a phase does not close under the reader.
+  const stood = useRef<ReadonlySet<string> | null>(null);
+  if (g.rows.length > 0) stood.current = new Set(g.rows.map((r) => r.key));
+  const all = g.rows.length === 0;
+  const rows = all ? g.finished.filter((r) => stood.current?.has(r.key) === true) : g.rows;
+  const finished = all ? g.finished.filter((r) => stood.current?.has(r.key) !== true) : g.finished;
+  if (rows.length === 0) {
+    return (
+      <Fold text={g.n === 0 ? `${finished.length} finished` : <PhaseWords g={g} />} name={g.n === 0 ? "agents-finished" : "agents-phase"} id={id} s={s}>
+        {() => <Rows rows={finished} s={s} />}
+      </Fold>
+    );
+  }
+  return (
+    <>
+      {g.n > 0 ? (
+        <p className="kb-agents__phase" data-testid="agents-phase">
+          <PhaseWords g={g} />
+        </p>
+      ) : null}
+      <Rows rows={rows} s={s} />
+      {finished.length > 0 ? (
+        <Fold text={`${finished.length} finished`} name="agents-finished" id={`${id}:finished`} s={s}>
+          {() => <Rows rows={finished} s={s} />}
+        </Fold>
+      ) : null}
+    </>
+  );
+}
+
+function Groups({ groups, run, s }: { groups: readonly AgentGroup[]; run: string | undefined; s: Shared }): ReactElement {
   return (
     <>
       {groups.map((g) => (
-        <Fragment key={g.title}>
-          {g.title !== "" ? <p className="kb-agents__phase">{g.title}</p> : null}
-          <Rows rows={g.rows} s={s} />
-          {g.finished.length > 0 ? (
-            <Fold text={`${g.finished.length} finished`} id="agents-finished" phone={s.where.phone}>
-              {() => <Rows rows={g.finished} s={s} />}
-            </Fold>
-          ) : null}
-        </Fragment>
+        <Group key={g.title} g={g} id={`phase:${run ?? ""}:${g.title}`} s={s} />
       ))}
     </>
   );
 }
 
-const groupsOf = (s: Shared, run: string | undefined, phases: readonly string[], agents: readonly TermAgent[]): AgentGroup[] =>
-  groupAgents(s.order, run, phases, agents, s.held);
-
-/** The agents of one run. Those of an older one are asked for only when it is opened, unless the list has them. */
+/** The agents of one workflow. Those of an older one are asked for only when it is opened, unless the list has them. */
 function RunAgents({ run, s }: { run: TermAgentRun; s: Shared }): ReactElement {
-  const { full, failed } = useRunAgents(s.where.termId, s.where.sid, run);
-  if (full === null) return <p className="kb-agents__note">{failed ? "The agents of this run could not be read." : "Loading agents"}</p>;
-  return <Groups groups={groupsOf(s, run.id, full.phases, full.agents)} s={s} />;
+  const { full, failed } = useRunAgents(s.termId, s.sid, run);
+  if (full === null) return <p className="kb-agents__note">{failed ? RUN_UNREADABLE : "Loading agents"}</p>;
+  return <Groups groups={groupAgents(s.tab.order, run.id, full.phases, full.agents, s.held)} run={run.id} s={s} />;
 }
 
-/** "read 2 s ago": of the last answer, so a daemon that stopped answering shows. */
-function ReadAgo({ receivedAt }: { receivedAt: number }): ReactElement {
-  const now = useNowTick(1_000);
-  const secs = Math.max(0, Math.floor((now - receivedAt) / 1000));
-  return <span className="kb-agents__read">{secs < 60 ? `read ${secs} s ago` : `read ${Math.floor(secs / 60)} min ago`}</span>;
+function RunSaid({ run }: { run: TermAgentRun }): ReactElement | null {
+  if (run.status !== "failed" || !run.said) return null;
+  return (
+    <p className="kb-agents__runsaid" data-testid="agents-run-said">
+      {run.said}
+    </p>
+  );
 }
 
 export interface AgentsListProps {
-  where: AgentsWhere;
-  working: boolean;
-  order: AgentOrder;
-  opened: OpenAgent | null;
-  onOpen(next: OpenAgent | null): void;
+  termId: string;
+  sid: string;
+  phone: boolean;
+  agents: TermAgents;
+  answer: TermAgentsAnswer;
+  /** The agent that is open larger beside the list; null for none. */
+  shown: AgentRef | null;
+  onOpen(next: TabAgent, from: HTMLElement): void;
 }
 
-export function AgentsList({ where, working, order, opened, onOpen }: AgentsListProps): ReactElement {
-  const { answer, receivedAt } = useTermAgents(where.termId, where.sid, { working, list: true });
+export function AgentsList({ termId, sid, phone, agents, answer, shown, onOpen }: AgentsListProps): ReactElement {
   const nowMs = useNowTick(5_000);
-  const page = useContext(AgentLargeContext);
-  const shown = useLargeAgent(where.termId);
-  const [kept, setKept] = useState<OpenAgent | null>(null);
-  if (answer === null) return <p className="kb-agents__note">The agents cannot be read now.</p>;
-  const now = clockOf(answer.as_of_unix, receivedAt, nowMs);
-  const labelOf = (id: string): string => answer.direct.find((a) => a.id === id || a.earlier_ids.includes(id))?.label ?? "another agent";
-  const large = where.phone || page?.shows(where.termId) !== true ? null : page;
-  const mine = large === null ? null : shown;
-  const onLarger = (next: OpenAgent, from: HTMLElement): void => {
-    setKept(next);
-    large?.show({ termId: where.termId, run: next.run, agent: next.row.agent.id }, from);
-  };
-  const held = mine === null ? opened : kept !== null && isAgent(kept.row.agent, kept.run, mine) ? kept : null;
-  const s: Shared = { where, order, opened, onOpen, held, large, shown: mine, onLarger, place: "now", asOf: answer.as_of_unix, now, labelOf };
-  const older: Shared = { ...s, place: "earlier" };
-  const { runs, earlierRuns, direct, earlierDirect } = splitAnswer(order, answer, now, held);
+  const tab = useAgentsTab(termId, sid);
+  const root = useRef<HTMLDivElement>(null);
+  // Workflows that stood open while the list is looked at stay so when a newer one begins.
+  const stood = useRef<ReadonlySet<string>>(new Set());
+  const { runs, earlier } = splitRuns(answer, stood.current);
+  stood.current = new Set(runs.map((r) => r.id));
+  const now = clockOf(answer.as_of_unix, agents.receivedAt, nowMs);
+
+  // The row of an agent that is open larger keeps the place it had then.
+  const heldRow = useRef<{ of: AgentRef; row: HeldRow } | null>(null);
+  if (shown === null) heldRow.current = null;
+  else if (heldRow.current === null || heldRow.current.of.agent !== shown.agent || heldRow.current.of.run !== shown.run) {
+    const agent = (shown.run === undefined ? answer.direct : (answer.runs.find((r) => r.id === shown.run)?.agents ?? [])).find((a) => isAgent(a, shown.run, shown));
+    heldRow.current = agent === undefined ? null : { of: shown, row: { key: tab.order.key(shown.run, agent), state: agent.state } };
+  }
+
+  // "See its agents": the workflow comes into view once.
+  const { show } = tab;
+  useEffect(() => {
+    if (show === null) return;
+    const at = [...(root.current?.querySelectorAll<HTMLElement>("[data-run]") ?? [])].find((el) => el.dataset.run === show.run);
+    at?.scrollIntoView?.({ block: "start" });
+    shownInTab(termId, sid, show.n);
+  }, [show, termId, sid]);
+
+  const s: Shared = { termId, sid, phone, tab, held: heldRow.current?.row ?? null, shown, onOpen, asOf: answer.as_of_unix, now };
   const nothing = answer.runs.length === 0 && answer.direct.length === 0;
+  const silent = agents.stale === true ? Math.max(0, Math.floor((nowMs - agents.receivedAt) / 1000)) : 0;
   return (
-    <div className="kb-agents__list" data-testid="agents-list">
+    <div ref={root} className="kb-agents__list" data-testid="agents-list">
       {runs.map((r) => (
-        <section key={r.id} className="kb-agents__run" data-testid="agents-run" data-status={r.status} aria-label={`Workflow ${runName(r)}`}>
-          <p className="kb-agents__runhead">
-            <span className="kb-agents__runname">{runName(r)}</span>
-            <span className="kb-agents__dim">{runText(r, now)}</span>
-          </p>
+        <section key={r.id} className="kb-agents__run" data-testid="agents-run" data-run={r.id} data-status={r.status} aria-label={`Workflow ${runName(r)}`}>
+          <header className="kb-agents__runhead">
+            <h3 className="kb-agents__h">{runName(r)}</h3>
+            <span className="kb-agents__dim" data-testid="agents-run-state">
+              {runText(r, now)}
+            </span>
+          </header>
+          <RunSaid run={r} />
           <RunAgents run={r} s={s} />
         </section>
       ))}
-      {direct.length > 0 ? (
-        <section className="kb-agents__run" data-testid="agents-direct" aria-label="Started by the agent itself">
+      {answer.direct.length > 0 ? (
+        <section className="kb-agents__run" data-testid="agents-direct" aria-label="Started directly">
+          {/* With no workflow there is nothing to tell them apart from. */}
           {answer.runs.length > 0 ? (
-            <p className="kb-agents__runhead">
-              <span className="kb-agents__runname">Started by the agent itself</span>
-            </p>
+            <header className="kb-agents__runhead">
+              <h3 className="kb-agents__h">Started directly</h3>
+            </header>
           ) : null}
-          <Groups groups={groupsOf(s, undefined, [], direct)} s={s} />
+          <Groups groups={groupAgents(tab.order, undefined, [], answer.direct, s.held)} run={undefined} s={s} />
         </section>
       ) : null}
-      {earlierDirect.length > 0 ? (
-        <Fold text={`${earlierDirect.length} earlier ${earlierDirect.length === 1 ? "agent" : "agents"}`} id="agents-earlier-direct" phone={where.phone}>
-          {() => <Groups groups={groupsOf(older, undefined, [], earlierDirect)} s={older} />}
-        </Fold>
-      ) : null}
-      {earlierRuns.length > 0 ? (
-        <Fold text={earlierText(earlierRuns)} id="agents-earlier" phone={where.phone}>
+      {earlier.length > 0 ? (
+        <Fold text={earlierText(earlier)} name="agents-earlier" id={EARLIER_FOLD} s={s}>
           {() => (
             <div className="kb-agents__earlier">
-              {earlierRuns.map((r) => (
-                <Fold key={r.id} text={`${runName(r)} · ${runEndText(r)}`} id="agents-earlier-run" phone={where.phone}>
-                  {() => <RunAgents run={r} s={older} />}
-                </Fold>
+              {earlier.map((r) => (
+                <div key={r.id} data-run={r.id} data-testid="agents-earlier-item">
+                  <Fold text={`${runName(r)} \u00b7 ${runEndText(r)}`} name="agents-earlier-run" id={runFold(r.id)} s={s}>
+                    {() => (
+                      <>
+                        <RunSaid run={r} />
+                        <RunAgents run={r} s={s} />
+                      </>
+                    )}
+                  </Fold>
+                </div>
               ))}
             </div>
           )}
         </Fold>
       ) : null}
-      {nothing ? <p className="kb-agents__note">No agents so far.</p> : null}
+      {nothing ? <p className="kb-agents__note">{AGENTS_NONE}</p> : null}
       {answer.partial ? <p className="kb-agents__note">Some figures are still being read.</p> : null}
       {answer.more > 0 ? (
         <p className="kb-agents__note" data-testid="agents-more">
-          {`This list is not complete: ${answer.more} older files are left out.`}
+          {`${answer.more} older ${answer.more === 1 ? "file is" : "files are"} left out.`}
         </p>
       ) : null}
-      <p className="kb-agents__note">
-        <ReadAgo receivedAt={receivedAt} />
-      </p>
+      {agents.stale === true ? (
+        <p className="kb-agents__note" role="status" data-testid="agents-stale">
+          {`The agents cannot be read now. Last read ${span(silent)} ago.`}
+        </p>
+      ) : null}
     </div>
   );
 }

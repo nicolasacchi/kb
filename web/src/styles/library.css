@@ -1,0 +1,531 @@
+/* The Library (routes/gallery.tsx, components/library/): the look of the Terminals page. A name and one filled button,
+ * the field, one row of tools, then boxes of rows. Tokens only. */
+.gallery.kb-lib {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2h);
+  padding: 0 var(--pad-3) 80px;
+}
+/* Rows are read, so they keep a reading width; cards, the map and the table take what there is. */
+.kb-lib[data-view="docs"] {
+  width: 100%;
+  max-width: 60rem;
+  margin: 0 auto;
+}
+:where(.kb-lib, .kb-lib__panel, .kb-search) :is(button, input) {
+  font-family: inherit;
+}
+
+/* ── The head ── */
+.kb-lib__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2h);
+}
+.kb-lib__head .kb-pagehead {
+  margin: 0;
+}
+.kb-lib__head .kb-pagehead__titlewrap {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-2h);
+}
+.kb-lib__head .kb-pagehead__meta {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-lib__add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--accent-fill);
+  border-radius: var(--radius-md);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-lib__icon,
+.kb-lib__more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-lib__icon:hover,
+.kb-lib__more:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+.kb-lib__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  flex: none;
+  height: 32px;
+  padding: 0 var(--pad-2h);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-lib__btn:hover {
+  border-color: var(--rule-hi);
+}
+.kb-lib__search {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 4px 0 var(--pad-2h);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink-mute);
+}
+.kb-lib__search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.kb-lib__search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+
+/* ── The tools: where you are at the left, Filter and View at the right ── */
+.kb-lib__tools {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  min-height: 32px;
+}
+.kb-lib__where,
+.kb-lib__chips,
+.kb-lib__active {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-lib__where {
+  flex: 1 1 auto;
+  min-height: 32px;
+}
+.kb-lib__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  max-width: 18em;
+  height: 28px;
+  padding: 0 var(--pad-2h);
+  overflow: hidden;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kb-lib__chip:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.kb-lib__chip.is-on {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  color: var(--ink);
+}
+.kb-lib__clear {
+  height: 28px;
+  padding: 0 var(--pad-1);
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-lib__warn {
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.gallery-crumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.gallery-crumbs .gallery-crumb,
+.gallery-crumbs .gallery-h1-accent {
+  flex: none;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+}
+.gallery-crumbs .gallery-h1-accent {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gallery-crumbs .gallery-crumb-sep {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-dim);
+}
+
+/* ── What Filter, View and "+N" open ── */
+.kb-lib__anchor {
+  position: relative;
+  display: inline-flex;
+}
+.kb-lib__panel {
+  right: 0;
+  left: auto;
+  box-sizing: border-box;
+  width: 240px;
+  max-height: min(60vh, 560px);
+  padding: var(--pad-2);
+  overflow-y: auto;
+  outline: none;
+}
+.kb-lib__panel--wide {
+  width: 320px;
+}
+/* A long tree scrolls inside itself here, so Read and Date stay in sight under it. */
+.kb-lib__panel--wide .kb-side__folders {
+  max-height: 200px;
+  overflow-y: auto;
+}
+/* The "+N" chip is at the left of its row, so its panel opens to the right. */
+.kb-lib__chips .kb-lib__panel:not(.kb-lib__panel--sheet) {
+  right: auto;
+  left: 0;
+  width: 320px;
+}
+.kb-lib__panel--sheet {
+  width: auto;
+  max-height: none;
+  padding: 0 var(--pad-3) var(--pad-3);
+}
+.kb-lib__panel-h {
+  margin: var(--pad-2) 0 var(--pad-1);
+  padding: 0 var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.kb-lib__picks {
+  display: flex;
+  flex-direction: column;
+}
+.kb-lib__pick,
+.kb-lib__switch {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-lib__pick:hover,
+.kb-lib__switch:hover {
+  background: var(--bg-card-hi);
+}
+.kb-lib__pick.is-on {
+  background: var(--accent-bg);
+  color: var(--accent-soft);
+}
+.kb-lib__switch {
+  margin-top: var(--pad-1);
+}
+
+/* ── The boxes ── */
+.kb-lib__groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2h);
+}
+.kb-lib__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-2) var(--pad-2h);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-lib__group-name {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--pad-1);
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-lib__group-name svg {
+  flex: none;
+  color: var(--ink-mute);
+}
+.kb-lib__group-name a {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  text-overflow: ellipsis;
+}
+.kb-lib__all,
+.kb-lib__older {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--pad-1);
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-lib__older {
+  align-self: center;
+}
+.kb-lib__older:disabled {
+  color: var(--ink-mute);
+  cursor: default;
+}
+
+/* ── A row: the name, a quiet line, "..." ── */
+.kb-lib__list {
+  position: relative;
+  flex: none;
+}
+.kb-lib__item--placed {
+  position: absolute;
+  left: 0;
+  width: 100%;
+}
+/* The row's height comes from components/library/rowHeight.ts, inline. */
+.kb-lib__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: center;
+  column-gap: var(--pad-2);
+  box-sizing: border-box;
+  padding: 0 var(--pad-1) 0 var(--pad-2);
+  border-radius: var(--radius-sm);
+}
+.kb-lib__row:hover {
+  background: var(--bg-card-hi);
+}
+.kb-lib__item[data-kb-cursor="true"] > .kb-lib__row {
+  background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.kb-lib__open {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.kb-lib__open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-lib__name {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-lib__facts {
+  grid-area: 2 / 1;
+  display: flex;
+  gap: var(--pad-2h);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.kb-lib__word[data-word="new"] {
+  color: var(--accent);
+}
+.kb-lib__word[data-word="reading"] {
+  color: var(--ink);
+}
+.kb-lib__corpus {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-lib__acts {
+  grid-area: 1 / 2 / span 2;
+}
+/* Positioned and after the link in the row, so it lies over it. No z-index: the menu that opens has to pass over the
+ * buttons of the rows below. */
+.kb-lib__acts {
+  position: relative;
+  display: inline-flex;
+}
+/* Compact rows: one line, the facts at the right. */
+.kb-lib[data-rows="compact"] .kb-lib__row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.kb-lib[data-rows="compact"] .kb-lib__facts {
+  grid-area: 1 / 2;
+}
+.kb-lib[data-rows="compact"] .kb-lib__acts {
+  grid-area: 1 / 3;
+}
+.kb-lib[data-rows="compact"] .kb-lib__more {
+  height: 28px;
+}
+
+@media (max-width: 860px) {
+  /* phone/library.css sets the page's padding; here the floating Add asks for more room under the last row. */
+  :root:root .gallery.kb-lib {
+    padding-bottom: calc(var(--tabbar-h) + 56px + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
+  }
+  .kb-lib__head {
+    gap: var(--pad-2);
+  }
+  .kb-lib__head .kb-pagehead__row {
+    flex-wrap: nowrap;
+    min-height: var(--touch-min);
+  }
+  .kb-lib__icon,
+  .kb-lib__more,
+  .kb-lib[data-rows="compact"] .kb-lib__more {
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+  }
+  .kb-lib__search {
+    height: var(--touch-min);
+    padding-right: 0;
+  }
+  .kb-lib__search input {
+    font-size: var(--fs-input); /* iOS zooms the page when a smaller field takes the focus */
+  }
+  .kb-lib__search .kb-lib__btn {
+    height: var(--touch-min);
+    border-color: transparent;
+    background: transparent;
+  }
+  /* One line that scrolls sideways inside itself. */
+  .kb-lib__tools,
+  .kb-lib__where {
+    min-height: var(--touch-min);
+  }
+  .kb-lib__where,
+  .kb-lib__chips,
+  .kb-lib__active {
+    flex-wrap: nowrap;
+  }
+  .kb-lib__where,
+  .kb-lib__active {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .kb-lib__chips,
+  .gallery-crumbs {
+    flex: none;
+    max-width: none;
+  }
+  .kb-lib__chip,
+  .kb-lib__clear,
+  .gallery-crumbs .gallery-crumb,
+  .kb-lib__pick,
+  .kb-lib__switch,
+  .kb-lib__all,
+  .kb-lib__older {
+    flex: none;
+    min-height: var(--touch-min);
+  }
+  .kb-lib__group {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .kb-lib__row {
+    padding-left: var(--pad-1);
+  }
+  /* Add floats above the tab bar, where New session floats on Terminals. */
+  .kb-lib__add--float {
+    position: fixed;
+    right: var(--pad-3);
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-3));
+    z-index: var(--z-float);
+    height: 56px;
+    padding: 0 var(--pad-3) 0 var(--pad-2h);
+    border-radius: var(--radius-pill);
+    box-shadow: var(--shadow);
+    font-weight: 600;
+  }
+  :root:has(.pill-container) .kb-lib__add--float {
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-3) + var(--touch-min) * 0.75);
+  }
+}
+
+/* MENU5 - the one link to reading lists and notes: quiet words beside Add, and a row of the phone's "...". */
+.kb-lib__quiet {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.kb-lib__quiet:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+a.kb-lib__pick {
+  text-decoration: none;
+}

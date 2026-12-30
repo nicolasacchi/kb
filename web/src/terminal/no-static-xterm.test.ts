@@ -43,10 +43,10 @@ describe("no static xterm imports", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("TerminalSlot.tsx is a door: no @xterm import, no panel seam; the page's pane holds the lazy( seam", () => {
-    const slot = nodeFs.readFileSync(here("../components/TerminalSlot.tsx"), "utf8");
-    expect(findXtermImports(slot)).toEqual([]);
-    expect(slot).not.toContain("TerminalPanel");
+  it("ContinueInTerminal.tsx is a door: no @xterm import, no panel seam; the page's pane holds the lazy( seam", () => {
+    const door = nodeFs.readFileSync(here("../components/ContinueInTerminal.tsx"), "utf8");
+    expect(findXtermImports(door)).toEqual([]);
+    expect(door).not.toContain("TerminalPanel");
     const pane = nodeFs.readFileSync(here("split/TermPane.tsx"), "utf8");
     expect(pane).toContain("lazy(termPanelCode.forLazy)");
     const code = nodeFs.readFileSync(here("termCode.ts"), "utf8");

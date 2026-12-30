@@ -3,10 +3,16 @@
 // never marks anything done itself (the `dispatch.updated` SSE re-reads, #23).
 // DISPSTALE: it also re-reads the board once its own POST settles, so the
 // operator's tap never depends on a live stream to leave Needs-you.
+// ASKPAGE: an accepted answer to a session's permission takes the question off
+// the page's live rows at once (`lib/answeredHere.ts`), so no bar or list goes
+// on asking for it.
 
 import { useCallback, useRef, useState } from "react";
-import { DispatchApiError } from "../api/dispatch";
+import { DispatchApiError, type DispatchAct, type DispatchList, type DispatchRead } from "../api/dispatch";
 import { queryClient } from "../api/queryClient";
+import type { LiveStatusRow } from "../api/sessions";
+import { markAnswered } from "../lib/answeredHere";
+import { LIVE_SESSIONS_KEY } from "../lib/liveSessionsKey";
 
 export interface DispatchActions {
   /** True while the action `key` is in flight. */
@@ -31,6 +37,35 @@ export function refusalCaption(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** The act `id` in what the board has read, whichever of its lists holds it. */
+function knownAct(id: string): DispatchAct | undefined {
+  for (const list of ["pending", "list"]) {
+    const read = queryClient.getQueryData<DispatchRead<DispatchList>>(["dispatch", list]);
+    const act = read?.kind === "ok" ? read.data.items.find((a) => a.id === id) : undefined;
+    if (act !== undefined) return act;
+  }
+  return undefined;
+}
+
+/**
+ * The live row whose question the action `key` answers: `perm:<act>` decides a permission request, `keys:<session>`
+ * types the answer into its terminal. Undefined for any other action, and when the session asks something else.
+ */
+function answeredRow(key: string): LiveStatusRow | undefined {
+  const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+  if (kind !== "perm" && kind !== "keys") return undefined;
+  const act = kind === "perm" ? knownAct(id) : undefined;
+  const sid = kind === "perm" ? act?.to?.session_id : id;
+  const row = queryClient.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.session_id === sid);
+  if (row?.blocked !== true) return undefined;
+  // omp asks for a plan review under a tool name of its own.
+  if (row.request?.kind === "plan" && act?.answers?.tool === "plan_review") return row;
+  if (row.request !== undefined && row.request.kind !== "permission") return undefined;
+  const tool = (row.request?.tool ?? row.blocked_tool)?.toLowerCase();
+  const answered = act?.answers?.tool.toLowerCase();
+  return tool === undefined || answered === undefined || tool === answered ? row : undefined;
+}
+
 export function useDispatchActions(): DispatchActions {
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
@@ -46,8 +81,11 @@ export function useDispatchActions(): DispatchActions {
       next.delete(key);
       return next;
     });
+    // What it answers is what is asked now, not what may be asked when it returns.
+    const row = answeredRow(key);
     try {
       await fn();
+      if (row !== undefined) markAnswered(queryClient, row);
     } catch (e) {
       setErrors((m) => new Map(m).set(key, refusalCaption(e)));
     } finally {

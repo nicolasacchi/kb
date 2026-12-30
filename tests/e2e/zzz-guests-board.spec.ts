@@ -194,9 +194,9 @@ async function seed(page: Page, withSessions = false) {
 }
 
 test.describe("the Guests board", () => {
-  test("the Worklog head links to it, and on the real daemon with no keys it says so with the real ceiling", async ({ page }) => {
-    await page.goto(`${BASE}/sessions`);
-    const link = page.getByTestId("sessions-guests-link");
+  test("Settings links to it, and on the real daemon with no keys it says so with the real ceiling", async ({ page }) => {
+    await page.goto(`${BASE}/settings`);
+    const link = page.getByTestId("settings-guests");
     await expect(link).toBeVisible();
     await link.click();
     await expect(page).toHaveURL(/\/guests$/);
@@ -312,8 +312,8 @@ test.describe("tier off on the shared daemon", () => {
     });
     for (const path of ["/", "/sessions", "/inbox", "/dispatch", "/settings"]) {
       await page.goto(`${SHARED_BASE}${path}`);
-      await settle(page, path === "/sessions" ? page.getByTestId("sessions-view") : undefined);
-      await expect(page.getByTestId("sessions-guests-link")).toHaveCount(0);
+      await settle(page, path === "/sessions" ? page.getByTestId("worklog-view") : undefined);
+      await expect(page.getByTestId("settings-guests")).toHaveCount(0);
       await expect(page.getByTestId("navlist-guests")).toHaveCount(0);
       await expect(page.locator('a[href="/guests"]')).toHaveCount(0);
     }
@@ -326,7 +326,7 @@ test.describe("tier off on the shared daemon", () => {
   test("the More sheet has no Guests row on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${SHARED_BASE}/sessions`);
-    await settle(page, page.getByTestId("sessions-view"));
+    await settle(page, page.getByTestId("worklog-view"));
     await expect(page.getByTestId("navlist-guests")).toHaveCount(0);
   });
 });

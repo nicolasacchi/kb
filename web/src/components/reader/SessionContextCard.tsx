@@ -21,7 +21,7 @@ import {
   outcomeLine,
 } from "../../lib/sessionChips";
 import { sessionPresence, type PresenceLiveSet } from "../../lib/sessionPresence";
-import { replayUrl, sessionsWorklogUrl } from "../../lib/sessionsUrl";
+import { replayUrl, sessionTurnUrl } from "../../lib/sessionsUrl";
 import { sessionDisplayName } from "../../lib/sessionDisplayName";
 import { useIsMobile } from "../../hooks/useIsMobile";
 
@@ -155,10 +155,10 @@ export default function SessionContextCard({
       </Link>
       <Link
         className="kb-sesctx__act"
-        to={sessionsWorklogUrl(session.session_id, session.project ?? session.project_key)}
-        data-testid="session-context-worklog"
+        to={sessionTurnUrl(session.session_id, null)}
+        data-testid="session-context-page"
       >
-        worklog →
+        session →
       </Link>
     </span>
   );

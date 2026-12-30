@@ -1,19 +1,20 @@
 // A4 — one session's page at `/sessions/:sid`, rendering A3's
-// `kb-session-card/1`. Track A owns this page and the card; kb-term owns
-// the panel (filled into `<TerminalSlot>` later). Every number comes from
+// `kb-session-card/1`. No terminal is drawn here: the page's one filled
+// button opens it or goes on with the session (WAYS). Every number comes from
 // the card (surfaced, never scored); the SPA builds no command string and
 // no transcript excerpt. One column at every width; sections are
 // `<details>` — open on desktop (viewport wider than useIsMobile's 860px
 // MOBILE_MAX_WIDTH), collapsed on mobile.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, Navigate, useLocation, useParams } from "react-router-dom";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
-import { STATE_MARK_LABELS, StateMark, type StateMarkState } from "@kb/ui/StateMark";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { LoadingRows } from "@kb/ui/LoadingRows";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useNowTick } from "../hooks/useNowTick";
@@ -27,28 +28,30 @@ import {
   type ChildrenLane,
   type ChildrenResponse,
 } from "../api/sessions";
-import { TerminalSlot, shouldRenderTerminal } from "../components/TerminalSlot";
+import { ContinueInTerminal, OpenTermsProvider, useContinueDoor, type DoorSession } from "../components/ContinueInTerminal";
 import { CodeLaneSection } from "../components/sessions/CodeLaneSection";
-import { ChecksSection, CommitsSection, ResumeCommand } from "./sessions";
-import { HandoffPanel } from "../components/HandoffPanel";
+import { ChecksSection } from "../components/sessions/ChecksSection";
+import { CommitsSection } from "../components/sessions/CommitsSection";
+import { ResearchSection } from "../components/sessions/ResearchSection";
+import { HandoffDialog, handoffTargets } from "../components/HandoffPanel";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
 import CommentBody from "../components/CommentBody";
 import { SessionSnooze, useSnoozeMoreRows } from "../components/SnoozeControl";
-import { ResumeInTerminal } from "../components/ResumeInTerminal";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
-import {
-  formatActiveDuration,
-  harnessGlyph,
-  substanceBadge,
-} from "../lib/sessionChips";
+import { formatActiveDuration, harnessGlyph } from "../lib/sessionChips";
 import { SessionProse } from "../components/sessions/SessionProse";
 import { apartHints } from "../lib/sessionApart";
-import { replayUrl, turnOfHash } from "../lib/sessionsUrl";
+import { replayUrl, sessionsUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
+import { sessionExportUrl, triggerDownload } from "../lib/download";
+import { launchHarnessLabel } from "../lib/termLaunch";
 import { relativeAge } from "../lib/time";
+import { toast } from "../lib/toast";
 import { unsavedNote } from "../lib/unsaved";
 import { ImagesSection } from "../terminal/ImagesSection";
 import { useSessionImageRefs } from "../terminal/sessionImages";
+import { SECOND_COPY } from "../terminal/hub/elsewhere";
+import { RUN_LABEL, runOfLive } from "../terminal/hub/runState";
 
 function fmtDate(unixSeconds: number): string {
   if (!unixSeconds) return "";
@@ -87,86 +90,244 @@ function Section({
   );
 }
 
-/// The state of the session, as a shape and its word (never the shape alone).
-function StateChip({ live }: { live: LiveLane }) {
-  const mark = pageMark(live);
-  const own = live.available && !live.blocked ? live.state : undefined;
-  // "cold" is a wait of more than a working day: the ball is still with the reader.
-  const word = own === "cold" ? "waiting" : (own?.replace(/_/g, " ") ?? STATE_MARK_LABELS[mark]);
+/// WAYS - the session's state, in the words of the Terminals page (`runState.ts`): waiting and cold are "idle". A
+/// session that finished, or that the daemon presumes ended, keeps its own word; one that is not live has ended.
+export function pageState(live: LiveLane): { mark: StateMarkState; word: string } {
+  const own = live.available ? live.state : undefined;
+  if (own === undefined) return { mark: "ended", word: "ended" };
+  if (own === "finished" || own === "presumed_ended") return { mark: "ended", word: own.replace("_", " ") };
+  const run = runOfLive({ state: own, blocked: live.blocked === true });
+  return { mark: run, word: RUN_LABEL[run] };
+}
+
+function StateWord({ live }: { live: LiveLane }) {
+  const { mark, word } = pageState(live);
   return (
-    <span className="kb-sp__chip" data-testid="session-live-state">
+    <span data-testid="session-live-state">
       <StateMark state={mark} decorative /> {word}
-      {live.available && live.since_secs != null ? ` · ${formatActiveDuration(live.since_secs)} ago` : ""}
+      {live.since_secs != null ? ` · ${formatActiveDuration(live.since_secs)} ago` : ""}
     </span>
   );
 }
 
-
-/// PH2-SES-A - the title bar's state mark, from the card's own live lane (the daemon derives the state; this
-/// only picks a shape): blocked -> needs, working/stalled -> working, waiting/cold -> idle, anything else
-/// (finished, presumed ended, no live row at all) -> ended.
-export function pageMark(live: LiveLane): StateMarkState {
-  if (live.available && live.state) {
-    if (live.blocked) return "needs";
-    if (live.state === "working" || live.state === "stalled") return "working";
-    if (live.state === "waiting" || live.state === "cold") return "idle";
-  }
-  return "ended";
+/// WAYS - the one quiet line under the title: the state while the session lives, its project, its tool, when it
+/// started and ended. The terminal of a subagent is its parent's: that link stands here too.
+function QuietLine({ card, now }: { card: SessionCard; now: number }) {
+  const sum = card.summary;
+  const { terminal, live } = card;
+  const ended = pageState(live).mark === "ended";
+  const at = (secs: number) => ({ title: `${relativeAge(secs, now)} ago`, children: fmtDate(secs) });
+  const inParent = terminal.available && terminal.admitted && terminal.via === "root";
+  const facts: ReactNode[] = [
+    // An ended session says so once, with its date.
+    (!ended || (card.capture_pending && live.available)) && <StateWord live={live} />,
+    sum.project_slug,
+    <>
+      <span aria-hidden="true">{harnessGlyph(sum.harness)} </span>
+      {launchHarnessLabel(sum.harness)}
+    </>,
+    sum.started_at > 0 && (
+      <>
+        started <span {...at(sum.started_at)} />
+      </>
+    ),
+    sum.ended_at > 0 && (
+      <>
+        {ended ? "ended" : "last saved"} <span {...at(sum.ended_at)} />
+      </>
+    ),
+    inParent &&
+      (sum.root_session_id ? (
+        <Link to={`/sessions/${encodeURIComponent(sum.root_session_id)}`} data-testid="session-term-root-link">
+          Terminal in parent session
+        </Link>
+      ) : (
+        <span data-testid="session-term-root-link">Terminal in parent session</span>
+      )),
+  ].filter(Boolean);
+  return (
+    <p className="kb-sp__sub" data-testid="session-facts">
+      {facts.map((f, i) => (
+        <Fragment key={i}>
+          {i > 0 && " · "}
+          {f}
+        </Fragment>
+      ))}
+    </p>
+  );
 }
 
-/// PH2-SES-A - the phone's one-row title bar: [back][title][state mark][copy resume][More]. Back keeps
-/// `session-back`; the lineage, replay and transcript links live behind More (when the page has any).
-function PhoneTitleBar({
+function copyText(text: string, what: string): void {
+  const failed = () => toast.err(`could not copy the ${what}: the clipboard is not available`);
+  const done = navigator.clipboard?.writeText(text);
+  if (done) void done.then(() => toast.ok(`${what} copied`), failed);
+  else failed();
+}
+
+/// WAYS - what every session offers behind "...": its resume command and its id. Neither is drawn on the page.
+function copyRows(sid: string, resume: string): MoreRow[] {
+  const id: MoreRow = {
+    icon: <Icon.Copy aria-hidden="true" />,
+    label: "Copy session ID",
+    testId: "session-copy-id",
+    onSelect: () => copyText(sid, "session ID"),
+  };
+  if (!resume) return [id];
+  return [
+    {
+      icon: <Icon.Copy aria-hidden="true" />,
+      label: "Copy resume command",
+      testId: "session-copy-resume",
+      onSelect: () => copyText(resume, "resume command"),
+    },
+    id,
+  ];
+}
+
+/// WAYS - the head of the page, the same before and after the first capture: back, the title, ONE filled button
+/// that goes on with the session, and "..." for all the rest. On a phone the title bar is one row
+/// ([back][title][state mark][More]) and the button fills the width below it.
+function PageHead({
+  card,
+  sid,
   title,
-  backTo,
-  mark,
-  resume,
-  onMore,
+  from,
+  phone,
+  now,
+  rows: given,
+  back,
+  partOf,
 }: {
+  card: SessionCard;
+  sid: string;
+  /// The session this one is a later part of, when its own capture says so.
+  partOf?: string;
   title: string;
-  backTo: string;
-  mark: StateMarkState;
-  resume: string;
-  onMore?: () => void;
+  from: string | undefined;
+  phone: boolean;
+  now: number;
+  /// The rows of "...".
+  rows: MoreRow[];
+  /// Desktop: what follows the back link on its line.
+  back?: ReactNode;
 }) {
-  const [copied, setCopied] = useState(false);
+  const navigate = useNavigate();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const backTo = from ?? sessionsUrl();
+  // A part of a long session runs where the session does. The chain says so at once, but only while the first part has a
+  // capture. A subagent runs in its parent's terminal, which the card names as well.
+  const session: DoorSession = { session_id: sid, segment_of: partOf ?? card.summary.segment_chain[0] };
+  const { terminal } = card;
+  const known = terminal.available && terminal.admitted ? terminal.term_id : undefined;
+  const door = useContinueDoor(session, known);
+  // ELSEWHERE - a session that runs now is not gone on with here: a line says where it runs, and the second copy is
+  // behind "...", with what it would mean.
+  const busy = door?.kind === "busy" ? door : null;
+  const go = busy ? (
+    <p className="kb-sp__busy" data-testid="running-elsewhere">
+      {busy.where === "outside" ? "Running outside kb. Go on with it where it runs." : "Running inside one of your terminals."}
+    </p>
+  ) : (
+    <ContinueInTerminal session={session} known={known} className="kb-sp__go" />
+  );
+  const rows: MoreRow[] = busy?.to
+    ? [
+        {
+          icon: <Icon.TerminalHub aria-hidden="true" />,
+          label: "Go on here anyway",
+          caption: SECOND_COPY,
+          testId: "session-go-anyway",
+          href: busy.to,
+        },
+        ...given,
+      ]
+    : given;
+  const facts = (
+    <>
+      <QuietLine card={card} now={now} />
+      <UnsavedLine live={card.live} />
+    </>
+  );
+  if (!phone) {
+    return (
+      <header className="kb-sp__head">
+        <p className="kb-sp__back">
+          <Link to={backTo} data-testid="session-back">
+            <Icon.ArrowLeft aria-hidden="true" /> back
+          </Link>
+          {back}
+        </p>
+        <div className="kb-sp__top">
+          <h1 className="kb-sp__title">{title}</h1>
+          {go}
+          <Menu
+            align="end"
+            trigger={{ label: "More", icon: <Icon.More aria-hidden="true" />, className: "kb-ibtn", testId: "session-more" }}
+            items={menuItems(rows, navigate)}
+          />
+        </div>
+        {facts}
+      </header>
+    );
+  }
+  // `MoreSheet` draws an `href` row through this: a router `Link` that keeps the row's testid (the sheet itself
+  // only puts `testId` on button rows).
+  const testIds = new Map(rows.flatMap((r) => ("href" in r && r.href && r.testId ? [[r.href, r.testId] as const] : [])));
+  const renderLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
+    <Link to={href} className={className} data-testid={testIds.get(href)} onClick={onNavigate}>
+      {children}
+    </Link>
+  );
   return (
-    <div className="kb-sp__bar" data-testid="session-titlebar">
-      <Link to={backTo} className="kb-sp__bar-btn" data-testid="session-back" aria-label="back" title="back">
-        <Icon.ArrowLeft aria-hidden="true" />
-      </Link>
-      <h1 className="kb-sp__title kb-sp__bar-title" title={title}>{title}</h1>
-      <StateMark state={mark} />
-      <IconBtn
-        label={copied ? "copied" : "copy resume command"}
-        titleText={resume}
-        icon={copied ? <Icon.Check aria-hidden="true" /> : <Icon.Copy aria-hidden="true" />}
-        className="kb-sp__bar-btn"
-        testId="session-copy-resume"
-        onClick={() => {
-          void navigator.clipboard?.writeText(resume).then(
-            () => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            },
-            () => {},
-          );
-        }}
-      />
-      {onMore && (
+    <header className="kb-sp__head">
+      <div className="kb-sp__bar" data-testid="session-titlebar">
+        <Link to={backTo} className="kb-sp__bar-btn" data-testid="session-back" aria-label="back" title="back">
+          <Icon.ArrowLeft aria-hidden="true" />
+        </Link>
+        <h1 className="kb-sp__title kb-sp__bar-title" title={title}>{title}</h1>
+        <StateMark state={pageState(card.live).mark} />
         <IconBtn
           label="More"
           icon={<Icon.More aria-hidden="true" />}
           className="kb-sp__bar-btn"
           testId="session-more"
           aria-haspopup="dialog"
-          onClick={onMore}
+          onClick={() => setMoreOpen(true)}
         />
-      )}
-    </div>
+      </div>
+      {go}
+      {facts}
+      <MoreSheet
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title="Session actions"
+        renderLink={renderLink}
+        rows={rows}
+      />
+    </header>
   );
 }
 
+/// The sheet's rows as the items of the desktop menu. `data-testid` is the row's own.
+function menuItems(rows: MoreRow[], navigate: (to: string) => void): MenuItem[] {
+  return rows.flatMap((r, i) => {
+    if (r.kind !== undefined && r.kind !== "action") return [];
+    return [
+      {
+        id: r.testId ?? String(i),
+        label: r.label,
+        icon: r.icon,
+        disabled: r.disabled,
+        hint: r.caption,
+        attrs: r.testId ? { "data-testid": r.testId } : undefined,
+        onSelect: () => {
+          r.onSelect?.();
+          if (r.href !== undefined) navigate(r.href);
+        },
+      },
+    ];
+  });
+}
 
 function Unavailable({ reason }: { reason?: string }) {
   return (
@@ -295,108 +456,51 @@ function UnsavedLine({ live }: { live: LiveLane }) {
 }
 
 /// FUWEBOPEN — the page of a session the live registry knows but that has no
-/// capture yet (`card.capture_pending`). Header + live state, one caption
-/// saying when the rest arrives, the Terminal section (the same `<details
-/// id="sec-terminal">` as the full page, so `#sec-terminal` lands here too)
-/// and the resume command. Every capture-backed section is omitted: they
-/// would only say "no capture yet". Nothing here polls: the page leaves this
+/// capture yet (`card.capture_pending`). The head of every session page and one
+/// caption saying when the rest arrives. Every capture-backed section is omitted:
+/// they would only say "no capture yet". Nothing here polls: the page leaves this
 /// view by itself when the card query is invalidated (the bridge's
 /// `session.captured` / `session.state` handlers) and answers a full card.
 function LiveOnlyPage({
   sid,
   card,
   from,
-  open,
-  terminalOpen,
   phone,
+  now,
 }: {
   sid: string;
   card: SessionCard;
   from: string | undefined;
   phone: boolean;
-  open: boolean;
-  /// `open`, or forced open by a `#sec-terminal` landing.
-  terminalOpen: boolean;
+  now: number;
 }) {
-  const sum = card.summary;
-  const live = card.live;
   return (
     <div className="kb-sp" data-testid="session-page">
-      <header className="kb-sp__head">
-        {phone ? (
-          <PhoneTitleBar
-            title={sum.display_name}
-            backTo={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
-            mark={pageMark(live)}
-            resume={sum.resume}
-          />
-        ) : (
-          <>
-            <p className="kb-sp__back">
-              <Link
-                to={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
-                data-testid="session-back"
-              >
-                <Icon.ArrowLeft aria-hidden="true" /> back
-              </Link>
-            </p>
-            <h1 className="kb-sp__title">{sum.display_name}</h1>
-          </>
-        )}
-        <p className="kb-sp__sub">
-          <code>{sid}</code>
-          {sum.project_slug ? ` · ${sum.project_slug}` : ""}
-        </p>
-        <p className="kb-sp__chips">
-          <span className="kb-sp__chip">
-            {harnessGlyph(sum.harness)} {sum.harness}
-          </span>
-          {live.available && live.state && <StateChip live={live} />}
-        </p>
-        <UnsavedLine live={live} />
-        <p className="kb-sp__caption" data-testid="session-capture-pending">
-          No transcript yet. This session was heard from live; its transcript,
-          files, commits and the rest land at the end of its first turn, and
-          this page fills in by itself.
-        </p>
-      </header>
+      <PageHead
+        card={card}
+        sid={sid}
+        title={card.summary.display_name}
+        from={from}
+        phone={phone}
+        now={now}
+        rows={copyRows(sid, card.summary.resume)}
+      />
+      <p className="kb-sp__caption" data-testid="session-capture-pending">
+        No transcript yet. This session was heard from live; its transcript,
+        files, commits and the rest land at the end of its first turn, and
+        this page fills in by itself.
+      </p>
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={phone} />
       <SessionSnooze sid={sid} />
-
-      {shouldRenderTerminal(card.terminal) && (
-        <details
-          id="sec-terminal"
-          data-testid="session-sec-terminal"
-          open={terminalOpen}
-          className="kb-sp__sec"
-        >
-          <summary className="kb-sp__sum">
-            <h2>Terminal</h2>
-          </summary>
-          <div className="kb-sp__body">
-            <TerminalSlot
-              sid={sid}
-              termId={card.terminal.term_id}
-              harness={sum.harness}
-              state={card.terminal.state}
-              lane={card.terminal}
-            />
-          </div>
-        </details>
-      )}
-
-      <Section name="resume" title="Resume" open={open}>
-        <ResumeCommand sessionId={sid} resume={sum.resume} />
-      </Section>
     </div>
   );
 }
 
-// DK-SESS-A - desktop only: the sections in a main column and the head bits in a side card. Below 1200px the
-// CSS dissolves both wrappers (`display: contents`), so the old single column and its reading order come back;
-// on a phone this renders no wrapper at all (the same children, in the same place, as before).
+// DK-SESS-A - desktop only: the sections in a main column and the request the session started from in a side card.
+// Below 1200px the CSS dissolves the main wrapper (`display: contents`) and hides the card; on a phone this renders no
+// wrapper at all.
 function SpCols({ desktop, side, children }: { desktop: boolean; side: ReactNode; children: ReactNode }) {
   if (!desktop) return <>{children}</>;
   return (
@@ -410,16 +514,24 @@ function SpCols({ desktop, side, children }: { desktop: boolean; side: ReactNode
 }
 
 export default function SessionPage() {
+  return (
+    <OpenTermsProvider>
+      <Page />
+    </OpenTermsProvider>
+  );
+}
+
+function Page() {
   const { sid } = useParams<{ sid: string }>();
   const location = useLocation();
   const isMobile = useIsMobile();
   const now = useNowTick(30_000);
-  // PH2-SES-A - the phone title bar's More sheet.
-  const [moreOpen, setMoreOpen] = useState(false);
+  // The session whose "Continue in ..." window is open: going to another session closes it.
+  const [handoffFor, setHandoffFor] = useState<string | null>(null);
   const { card, loading, error, retry } = useSessionCard(sid ?? "");
-  // SNOOZE: the phone page offers it from the More sheet (the header is a capped title bar).
+  // SNOOZE: the phone page offers it from the More sheet only (the header is a capped title bar).
   const snoozeRows = useSnoozeMoreRows(sid ?? "");
-  // The outcome section reuses the inspector's ChecksSection, which needs
+  // The outcome section shows ChecksSection, which needs
   // the row+detail pair — the card summary is not a SessionRow, so the
   // page fetches the existing detail hook for it.
   // A live-only card (FUWEBOPEN) has no capture, so the detail bundle would
@@ -436,18 +548,15 @@ export default function SessionPage() {
   // leaving the page during that read would draw it anew at each failure, without end.
   const [imagesShownFor, setImagesShownFor] = useState<string | null>(null);
   if ((images.error !== null || images.refs.length > 0) && imagesShownFor !== sid) setImagesShownFor(sid ?? null);
-  // FUWEBOPEN — landing on `#sec-terminal` (the Now band's "Open terminal"
-  // link) must open that section and scroll to it, also on mobile where
-  // sections start collapsed.
-  // The same for the other sections: the list's "+3 subagents" links to
+  // A link can name a section: the list's "+3 subagents" links to
   // `#sec-children`, and the browser's own jump runs before the card is here.
   const wanted = /^#sec-[a-z]+$/.test(location.hash) ? location.hash.slice(1) : null;
-  const wantsTerminal = wanted === "sec-terminal";
-  const wantedShown = !!card && (!wantsTerminal || shouldRenderTerminal(card.terminal));
+  // An old link to `#sec-terminal` finds no such section and opens the page at its head, where the terminal's link is.
+  const here = !!card;
   useEffect(() => {
-    if (wanted === null || !wantedShown) return;
+    if (wanted === null || !here) return;
     document.getElementById(wanted)?.scrollIntoView?.({ block: "start" });
-  }, [wanted, wantedShown]);
+  }, [wanted, here]);
 
   if (!sid) {
     return (
@@ -474,7 +583,7 @@ export default function SessionPage() {
         reason={error ?? `session ${sid} not found`}
         actions={[
           { label: "Try again", onClick: retry, key: "session-retry" },
-          { label: "All sessions", href: "/sessions" },
+          { label: "Worklog", href: sessionsUrl() },
         ]}
         renderLink={(href, children) => <Link to={href}>{children}</Link>}
       />
@@ -487,9 +596,8 @@ export default function SessionPage() {
         sid={sid}
         card={card}
         from={(location.state as { from?: string } | null)?.from}
-        open={!isMobile}
-        terminalOpen={!isMobile || wantsTerminal}
         phone={isMobile}
+        now={now}
       />
     );
   }
@@ -501,7 +609,6 @@ export default function SessionPage() {
   const asked = detail?.first_user_prompt?.replace(/\s+/g, " ").trim() ?? "";
   const titleStart = title.replace(/\s+/g, " ").replace(/…$/, "").trim();
   const showAsked = asked !== "" && !asked.startsWith(titleStart);
-  const husk = substanceBadge(sum.substance);
   const treeTarget = sum.root_session_id ?? sum.parent_session_id;
   const from = (location.state as { from?: string } | null)?.from;
   const open = !isMobile;
@@ -519,6 +626,7 @@ export default function SessionPage() {
     files: !card.files.available || card.files.total > 0,
     decisions: !card.decisions.available || card.decisions.total > 0,
     commits: !card.commits.available || card.commits.commits.length > 0,
+    research: !card.research.available || card.research.items.length > 0,
     memory: !card.memory.available || card.memory.produced_total > 0 || recalled.length > 0,
     slate: !card.slate.available || card.slate.slug != null,
     comments:
@@ -553,9 +661,26 @@ export default function SessionPage() {
 
   const leaf = (n: string) => "/sessions/" + encodeURIComponent(n);
 
-  // PH2-SES-A - what the phone title bar's More sheet holds: lineage (root/parent, continued from/in), then the
-  // replay and the transcript (the Transcript section is not drawn on a phone).
+  // What "..." holds: the other ways to go on, then the lineage (root/parent, continued from/in), the replay and the
+  // transcript, which a phone draws nowhere else.
+  const other = handoffTargets(sum.harness)[0];
   const moreRows: MoreRow[] = [];
+  if (other) {
+    moreRows.push({
+      icon: <Icon.Terminal aria-hidden="true" />,
+      label: other.label,
+      testId: "session-continue-in-other",
+      onSelect: () => setHandoffFor(sid),
+    });
+  }
+  moreRows.push(...copyRows(sid, sum.resume));
+  moreRows.push({
+    icon: <Icon.Download aria-hidden="true" />,
+    label: "Download to resume elsewhere",
+    caption: "Open it on another computer with kb sessions rehydrate.",
+    testId: "session-download-bundle",
+    onSelect: () => triggerDownload(sessionExportUrl(sid)),
+  });
   if (treeTarget && treeTarget !== sid) {
     moreRows.push({
       icon: <Icon.Branch aria-hidden="true" />,
@@ -604,58 +729,42 @@ export default function SessionPage() {
 
   moreRows.push(...snoozeRows);
 
-  // `MoreSheet` draws an `href` row through this: a router `Link` that keeps the row's testid (the sheet itself
-  // only puts `testId` on button rows).
-  const moreTestIds = new Map(moreRows.flatMap((r) => ("href" in r && r.href && r.testId ? [[r.href, r.testId] as const] : [])));
-  const renderMoreLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
-    <Link to={href} className={className} data-testid={moreTestIds.get(href)} onClick={onNavigate}>
-      {children}
-    </Link>
+  // Drawn beside the sections only (the CSS hides it below 1200px): above them it would push them down when it
+  // arrives.
+  const side = showAsked && (
+    <p className="kb-sp__asked" data-testid="session-page-asked" title={asked}>
+      <span className="kb-sp__asked-label">Asked: </span>
+      {asked}
+    </p>
   );
-
-  // DK-SESS-A - the id line, the chips and the lead: on a phone they stay in the header (unchanged); from the
-  // desktop branch they ride in the side card, which the CSS puts beside the sections at 1200px and up and back
-  // in the old reading order below it.
-  const headBits = (
+  const lineage = (
     <>
-      <p className="kb-sp__sub">
-        <code>{sid}</code> · <span>{card.kb}</span>
-        {sum.project_slug ? ` · ${sum.project_slug}` : ""}
-      </p>
-      <p className="kb-sp__chips">
-        <span className="kb-sp__chip">
-          {harnessGlyph(sum.harness)} {sum.harness}
+      {treeTarget && treeTarget !== sid && (
+        <>
+          {" · "}
+          <Link to={leaf(treeTarget)} data-testid="session-tree-link">
+            {sum.root_session_id ? "root session" : "parent session"}
+          </Link>
+        </>
+      )}
+      {sum.continued_from && (
+        <>
+          {" · "}
+          <Link to={leaf(sum.continued_from.session_id)} data-testid="session-continued-from">
+            continued from {sum.continued_from.harness} session
+          </Link>
+        </>
+      )}
+      {sum.continued_in && sum.continued_in.length > 0 && (
+        <span data-testid="session-continued-in">
+          {" · continued in "}
+          {sum.continued_in.map((l, i) => (
+            <span key={`${l.session_id}:${i}`}>
+              {i > 0 && ", "}
+              <Link to={leaf(l.session_id)}>{l.harness} session</Link>
+            </span>
+          ))}
         </span>
-        {husk && <span className="kb-sp__chip">{husk}</span>}
-        <span className="kb-sp__chip">
-          active {formatActiveDuration(sum.active_secs)}
-        </span>
-        {/* An ended session says so once, with its date. */}
-        {pageMark(card.live) !== "ended" && <StateChip live={card.live} />}
-        <span className="kb-sp__chip">
-          started {fmtDate(sum.started_at)} · {relativeAge(sum.started_at, now)} ago
-        </span>
-        {sum.ended_at > 0 && (
-          <span className="kb-sp__chip">
-            {pageMark(card.live) === "ended" ? (
-              <>
-                <StateMark state="ended" decorative /> ended
-              </>
-            ) : (
-              "last saved"
-            )}{" "}
-            {fmtDate(sum.ended_at)} · {relativeAge(sum.ended_at, now)} ago
-          </span>
-        )}
-      </p>
-      <UnsavedLine live={card.live} />
-      {/* Drawn beside the sections only (the CSS hides it below 1200px): above them it would push them down when it
-          arrives. */}
-      {!isMobile && showAsked && (
-        <p className="kb-sp__asked" data-testid="session-page-asked" title={asked}>
-          <span className="kb-sp__asked-label">Asked: </span>
-          {asked}
-        </p>
       )}
     </>
   );
@@ -663,86 +772,23 @@ export default function SessionPage() {
   // Not `<main>`: the app shell already is the page's one main landmark.
   return (
     <div className="kb-sp" data-testid="session-page">
-      <header className="kb-sp__head">
-        {isMobile ? (
-          <PhoneTitleBar
-            title={title}
-            backTo={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
-            mark={pageMark(card.live)}
-            resume={sum.resume}
-            onMore={() => setMoreOpen(true)}
-          />
-        ) : (
-          <>
-        <p className="kb-sp__back">
-          <Link
-            to={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
-            data-testid="session-back"
-          >
-            <Icon.ArrowLeft aria-hidden="true" /> back
-          </Link>
-          {treeTarget && treeTarget !== sid && (
-            <>
-              {" · "}
-              <Link to={leaf(treeTarget)} data-testid="session-tree-link">
-                {sum.root_session_id ? "root session" : "parent session"}
-              </Link>
-            </>
-          )}
-          {sum.continued_from && (
-            <>
-              {" · "}
-              <Link to={leaf(sum.continued_from.session_id)} data-testid="session-continued-from">
-                continued from {sum.continued_from.harness} session
-              </Link>
-            </>
-          )}
-          {sum.continued_in && sum.continued_in.length > 0 && (
-            <span data-testid="session-continued-in">
-              {" · continued in "}
-              {sum.continued_in.map((l, i) => (
-                <span key={`${l.session_id}:${i}`}>
-                  {i > 0 && ", "}
-                  <Link to={leaf(l.session_id)}>{l.harness} session</Link>
-                </span>
-              ))}
-            </span>
-          )}
-        </p>
-        <h1 className="kb-sp__title">{title}</h1>
-          </>
-        )}
-        {isMobile && headBits}
-      </header>
+      <PageHead
+        card={card}
+        sid={sid}
+        title={title}
+        from={from}
+        phone={isMobile}
+        now={now}
+        rows={moreRows}
+        back={lineage}
+        partOf={detail?.segment_of}
+      />
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={isMobile} />
       {!isMobile && <SessionSnooze sid={sid} />}
 
-      {shouldRenderTerminal(card.terminal) && (
-        <details
-          id="sec-terminal"
-          data-testid="session-sec-terminal"
-          open={open || wantsTerminal}
-          className="kb-sp__sec"
-        >
-          <summary className="kb-sp__sum">
-            <h2>Terminal</h2>
-          </summary>
-          <div className="kb-sp__body">
-            <TerminalSlot
-              sid={sid}
-              rootSid={sum.root_session_id}
-              termId={card.terminal.term_id}
-              harness={sum.harness}
-              state={card.terminal.state}
-              lane={card.terminal}
-            />
-          </div>
-        </details>
-      )}
-
-      <SpCols desktop={!isMobile} side={headBits}>
+      <SpCols desktop={!isMobile} side={side}>
       {/* PH2-SES-A - the outcome is the point of the page: open by default on a phone too. */}
       <Section name="outcome" title="Outcome" open>
         {!card.outcome.available ? (
@@ -920,7 +966,7 @@ export default function SessionPage() {
         {!card.commits.available ? (
           <Unavailable reason={card.commits.reason} />
         ) : (
-          <CommitsSection commits={card.commits.commits} loading={false} heading={false} />
+          <CommitsSection commits={card.commits.commits} />
         )}
       </Section>
       )}
@@ -933,12 +979,21 @@ export default function SessionPage() {
           falls back to its own sid. Deliberately NOT the parent fallback
           `treeTarget` uses above. */}
       <CodeLaneSection sid={sum.root_session_id ?? sid} kb={card.kb} />
-      {/* FXA4 — the card's `research` and `live` lanes are fetched but
-          intentionally not rendered as sections on A4: brief §3's section
-          list omits them (the inspector already surfaces research via its
-          own section, and live state is the /sessions Now band's job). No
-          `sec-research`/`sec-live` testid exists by design; the page test
-          pins the omission. Later units may add a seam here. */}
+      {/* Closed on a computer too: it says how the session went about it, not what came of it. The `live` lane has
+          no section: the head says the state. */}
+      {has.research && (
+        <Section
+          name="research"
+          title={`Research · ${card.research.available ? card.research.total : 0}`}
+          open={wanted === "sec-research"}
+        >
+          {!card.research.available ? (
+            <Unavailable reason={card.research.reason} />
+          ) : (
+            <ResearchSection items={card.research.items} total={card.research.total} />
+          )}
+        </Section>
+      )}
 
       {has.memory && (
       <Section name="memory" title="Memory" open={open}>
@@ -1088,22 +1143,6 @@ export default function SessionPage() {
         </Section>
       )}
 
-      <Section name="resume" title="Resume" open={open}>
-        <ResumeCommand sessionId={sid} resume={sum.resume} />
-        <HandoffPanel
-          key={sid}
-          sessionId={sid}
-          harness={sum.harness}
-          terminalAdmitted={card.terminal.admitted && card.terminal.reason !== "terminal disabled"}
-          cwd={detail?.cwd}
-        />
-        <ResumeInTerminal
-          key={`resume-term:${sid}`}
-          sessionId={sid}
-          hasLiveTerminal={card.terminal.available}
-        />
-      </Section>
-
       {/* Last on purpose: how many pictures there are is known only after a read of the whole transcript, and a
           section that appears or not at the end moves nothing. */}
       {has.images && <ImagesSection sid={sid} open={open} />}
@@ -1113,13 +1152,13 @@ export default function SessionPage() {
         </p>
       )}
       </SpCols>
-      {isMobile && (
-        <MoreSheet
-          open={moreOpen}
-          onClose={() => setMoreOpen(false)}
-          title="Session actions"
-          renderLink={renderMoreLink}
-          rows={moreRows}
+      {handoffFor === sid && (
+        <HandoffDialog
+          sessionId={sid}
+          harness={sum.harness}
+          terminalAdmitted={card.terminal.admitted && card.terminal.reason !== "terminal disabled"}
+          cwd={detail?.cwd}
+          onClose={() => setHandoffFor(null)}
         />
       )}
     </div>

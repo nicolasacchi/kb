@@ -61,6 +61,7 @@ const WAITS: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
   unreachable: "Waits: the terminal does not answer.",
   earlier: "Waits until you have looked at the message before it.",
   stopped: "Waits: the turn failed. It goes after one that ends well.",
+  "you-stopped": "Waits: you stopped the agent. It goes after its next turn.",
 };
 
 const NOT_SENT: Readonly<Partial<Record<WhenDoneWhy, string>>> = {

@@ -33,6 +33,8 @@
 # forwarded to `kb-beat.sh <harness> tool start` when sent)
 set -u
 export KB_BEAT_PID="$PPID" # the harness, not this script (see kb-beat.sh)
+_us="${EPOCHREALTIME:-}" _us="${_us/[.,]/}"
+export KB_BEAT_AT_MS="${KB_BEAT_AT_MS:-${_us:0:13}}" # omp sets its own
 
 case "${KB_BEAT:-}" in
   0 | false | FALSE | no | NO) exit 0 ;;
@@ -92,7 +94,7 @@ if [ "$harness" = "claude" ]; then
                  else {} end)
           end) as $r
         | { session_id, cwd, model, transcript_path, permission_mode, hook_event_name, tool_name,
-            kb_request: $r }
+            kb_call: (.tool_name + ":-"), kb_request: $r }
         | with_entries(select(.value != null))' 2>/dev/null)" || beat_in=""
       [ -z "$beat_in" ] || printf '%s' "$beat_in" | "$BEAT_SH" "$harness" blocked
       exit 0

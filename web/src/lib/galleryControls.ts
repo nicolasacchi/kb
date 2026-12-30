@@ -1,149 +1,57 @@
-import type { Cluster } from "@kb/ui/ViewBar";
-import type { Density } from "../api/prefs";
-import { defaultDir, type GroupKey, type SortDir, type SortKey } from "./sort";
+import type { SortDir, SortKey } from "./sort";
+import { defaultDir } from "./sort";
 
-// The Library's `?view=` values, in the order the View control lists them,
-// with the label each carries. The URL values are unchanged (`press` is the
-// Front page, `grid` the Shelf, `list` the Index, `history` the Timeline).
+// The Library's `?view=` values, in the order the View panel lists them, with the label each carries. `docs` is the
+// default and stays out of the address; the others are written as they always were.
 export const GALLERY_VIEWS = [
-  { value: "press", label: "Front page" },
-  { value: "grid", label: "Shelf" },
-  { value: "list", label: "Index" },
-  { value: "atlas", label: "Atlas" },
+  { value: "docs", label: "List" },
+  { value: "grid", label: "Cards" },
+  { value: "atlas", label: "Map" },
   { value: "history", label: "Timeline" },
+  { value: "press", label: "Front page" },
+  { value: "list", label: "Table" },
   { value: "canvas", label: "Canvas" },
 ] as const;
 
 export type GalleryView = (typeof GALLERY_VIEWS)[number]["value"];
 
-/// `?view=` parsed once; anything unknown is the default Shelf.
+/** How many of them are on the panel at once; the rest are behind "More views". */
+export const MAIN_VIEWS = 3;
+
+/// `?view=` parsed once; anything unknown is the default List.
 export function parseGalleryView(raw: string | null): GalleryView {
-  return GALLERY_VIEWS.some((v) => v.value === raw) ? (raw as GalleryView) : "grid";
+  return GALLERY_VIEWS.some((v) => v.value === raw) ? (raw as GalleryView) : "docs";
 }
 
-/// The `?view=` param for a view: the Shelf is the default and stays out of the URL.
-/// The View control and semantic zoom both write through this.
-export function viewToParam(v: string): string | null {
-  return v === "grid" ? null : v;
+/// The `?view=` param for a view: the List is the default and stays out of the URL.
+export function viewToParam(v: GalleryView): string | null {
+  return v === "docs" ? null : v;
 }
 
-/// Sort / Group / Density only mean something on the two row-set views.
-export function hasArrange(view: GalleryView): boolean {
-  return view === "grid" || view === "list";
+/// The order means something on the views that list rows.
+export function hasOrder(view: GalleryView): boolean {
+  return view === "docs" || view === "grid" || view === "list";
 }
-
-export const DENSITY_LABEL: Record<Density, string> = {
-  comfy: "comfortable",
-  compact: "compact",
-  spacious: "spacious",
-};
-
-export type GalleryControlsArgs = {
-  view: GalleryView;
-  sort: SortKey;
-  dir: SortDir;
-  group: GroupKey;
-  density: Density;
-  onView: (v: GalleryView) => void;
-  onSort: (s: SortKey, d: SortDir) => void;
-  onGroup: (g: GroupKey) => void;
-  onDensity: () => void;
-  /** Present on chrome-ful views: adds the final Panel cluster with the Notes toggle. */
-  notes?: { open: boolean; onToggle: () => void };
-};
-
-/// The short sort name the phone Library bar shows beside the Sort icon (the
-/// bar is one 44 px row, so the long option labels do not fit).
-export const SORT_CAPTION: Record<SortKey, string> = {
-  recent: "recent",
-  indexed: "indexed",
-  created: "created",
-  title: "title",
-  words: "words",
-};
 
 export const SORT_OPTIONS: { value: SortKey; label: string }[] = [
-  { value: "recent", label: "recent (modified)" },
-  { value: "indexed", label: "recent (indexed)" },
-  { value: "created", label: "recent (created)" },
-  { value: "title", label: "title A→Z" },
-  { value: "words", label: "words" },
+  { value: "recent", label: "Newest first" },
+  { value: "title", label: "Title" },
+  { value: "words", label: "Longest first" },
 ];
 
-// The Library's controls as ONE ViewBar: a labelled View choice always, then
-// Arrange (sort, group) and Density on the Shelf and the Index.
-export function buildGalleryClusters(a: GalleryControlsArgs): Cluster[] {
-  const clusters: Cluster[] = [
-    {
-      label: "View",
-      controls: [
-        {
-          id: "view",
-          // The cluster legend already says "View"; the select reads "as Shelf".
-          label: "as",
-          attrs: { "aria-label": "View" },
-          kind: "select",
-          value: a.view,
-          options: GALLERY_VIEWS.map((v) => ({ value: v.value, label: v.label })),
-          onSelect: (v) => v && a.onView(parseGalleryView(v)),
-        },
-      ],
-    },
-  ];
-  if (hasArrange(a.view)) {
-    clusters.push(
-      {
-        label: "Arrange",
-        controls: [
-          {
-            id: "sort",
-            label: "Sort",
-            kind: "select",
-            value: a.sort,
-            options: SORT_OPTIONS,
-            onSelect: (v) => v && a.onSort(v as SortKey, defaultDir(v as SortKey)),
-          },
-          {
-            id: "group",
-            label: "Group",
-            kind: "segment",
-            value: a.group,
-            options: [
-              { value: "none", label: "none" },
-              { value: "folder", label: "folder" },
-            ],
-            onSelect: (v) => v && a.onGroup(v as GroupKey),
-          },
-        ],
-      },
-      {
-        label: "Density",
-        controls: [
-          {
-            id: "density",
-            label: DENSITY_LABEL[a.density],
-            kind: "button",
-            attrs: { "aria-label": `density: ${DENSITY_LABEL[a.density]}` },
-            onSelect: () => a.onDensity(),
-          },
-        ],
-      },
-    );
-  }
-  if (a.notes) {
-    const n = a.notes;
-    clusters.push({
-      label: "Panel",
-      controls: [
-        {
-          id: "notes",
-          label: "Notes",
-          kind: "toggle",
-          active: n.open,
-          onSelect: () => n.onToggle(),
-        },
-      ],
-    });
-  }
-  return clusters;
+/// The orders an address (or a column heading of the Table) can also ask for. Offered only while one is in force,
+/// so the panel never shows an order without its name.
+const OTHER_SORTS: Partial<Record<SortKey, string>> = {
+  indexed: "Last indexed",
+  created: "Last created",
+};
+
+export function sortOptions(current: SortKey): { value: SortKey; label: string }[] {
+  const other = OTHER_SORTS[current];
+  return other ? [...SORT_OPTIONS, { value: current, label: other }] : SORT_OPTIONS;
+}
+
+/// What a sort writes to the address: the defaults stay out of it.
+export function sortToParams(s: SortKey, d: SortDir = defaultDir(s)): Record<string, string | null> {
+  return { sort: s === "recent" ? null : s, dir: d === defaultDir(s) ? null : d };
 }

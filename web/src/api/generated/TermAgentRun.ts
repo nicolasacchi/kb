@@ -3,4 +3,4 @@ import type { TermAgent } from "./TermAgent";
 import type { TermAgentCounts } from "./TermAgentCounts";
 import type { TermAgentRunStatus } from "./TermAgentRunStatus";
 
-export type TermAgentRun = { id: string, name?: string, task_id?: string, status: TermAgentRunStatus, phases: Array<string>, started_unix?: number, ended_unix?: number, duration_ms?: number, counts?: TermAgentCounts, agents_omitted: boolean, agents: Array<TermAgent>, };
+export type TermAgentRun = { id: string, name?: string, task_id?: string, status: TermAgentRunStatus, phases: Array<string>, started_unix?: number, ended_unix?: number, duration_ms?: number, counts?: TermAgentCounts, agents_omitted: boolean, agents: Array<TermAgent>, said?: string, };

@@ -62,15 +62,32 @@ function PaneFrame({
   const shell = useTermRail();
   const name = usePaneName(termId, facts.harness);
   const { harness, sid, presumed, cwd } = facts;
-  // The shell's context speaks of the active terminal; in here it speaks of this one.
-  const rail = useMemo<TermRailContextValue>(
-    () => ({ ...shell, termId, harness, sid, presumed, cwd }),
-    [shell, termId, harness, sid, presumed, cwd],
-  );
   const two = side !== null;
   const activate = (): void => {
     if (!active) onActivate(termId);
   };
+  const activateRef = useRef(activate);
+  activateRef.current = activate;
+  // The shell's context speaks of the active terminal; in here it speaks of this one. The right panel is the active
+  // terminal's, so a pane that shows a tab becomes that one first.
+  const rail = useMemo<TermRailContextValue>(() => {
+    const { openTab: show } = shell;
+    const openTab: TermRailContextValue["openTab"] =
+      show &&
+      ((id, opener) => {
+        activateRef.current();
+        show(id, opener);
+      });
+    return {
+      ...shell,
+      termId,
+      harness,
+      sid,
+      presumed,
+      cwd,
+      openTab,
+    };
+  }, [shell, termId, harness, sid, presumed, cwd]);
   // The press that chose this pane, until its click: the browser takes the focus away in between when the
   // press is on text or on a gap.
   const chosen = useRef<FocusPlace | null>(null);
@@ -124,9 +141,10 @@ function PaneFrame({
           {two ? (
             <div className="kb-split__needs" data-testid="split-needs-slot">
               <NeedsYouBanner
+                onTerminal={activate}
                 onJump={() => {
                   activate();
-                  shell.jumpToPending?.();
+                  shell.jumpToPending?.(termId);
                 }}
               />
               {sid && presumed !== true ? <ControlBanner sid={sid} /> : null}

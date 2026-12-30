@@ -41,6 +41,7 @@ import type { EbookKept } from "./generated/EbookKept";
 import type { EbookPreview } from "./generated/EbookPreview";
 import type { EbookSent } from "./generated/EbookSent";
 import type { EbooksKept } from "./generated/EbooksKept";
+import type { MemoryGroupsResponse } from "./generated/MemoryGroupsResponse";
 import type { MemoryListResponse } from "./generated/MemoryListResponse";
 import type { MemoryPinResponse } from "./generated/MemoryPinResponse";
 import type { MemorySalienceResponse } from "./generated/MemorySalienceResponse";
@@ -840,6 +841,8 @@ export function fetchMemoryList(
     /// One project's memory corpus, by its full name. Only with `scope: "project"`.
     project?: string;
     forKb?: string;
+    /// One group of `fetchMemoryGroups`, by its name.
+    group?: string;
     cursor: string | null;
     limit: number;
   },
@@ -853,9 +856,14 @@ export function fetchMemoryList(
   });
   if (opts.project) p.set("project", opts.project);
   if (opts.forKb) p.set("for_kb", opts.forKb);
+  if (opts.group) p.set("group", opts.group);
   if (opts.cursor) p.set("cursor", opts.cursor);
   return get<MemoryListResponse>(`/api/memory/recall?${p.toString()}`, signal);
 }
+
+/// The same memories by project: how many each has, and its first three.
+export const fetchMemoryGroups = (sort: MemorySort, signal?: AbortSignal): Promise<MemoryGroupsResponse> =>
+  get<MemoryGroupsResponse>(`/api/memory/groups?sort=${encodeURIComponent(sort)}&with_weekly=true`, signal);
 
 // === CT-A1 (U3 parse-back) — reverse provenance =========================
 
@@ -945,20 +953,26 @@ export const fetchMemoryCommittedIn = (
 
 export type { MemoryTriageItem, MemoryTriageResponse };
 
-/// MI-W4.4 — `GET /api/memory/triage[?kb=][&limit=]`: the bounded, DERIVED
-/// hygiene queue. Never mutates anything.
+/// MI-W4.4 — `GET /api/memory/triage[?kb=][&limit=][&reasons=]`: the bounded,
+/// DERIVED hygiene queue. Never mutates anything.
 export function fetchMemoryTriage(
-  opts: { kb?: string; limit?: number } = {},
+  opts: { kb?: string; limit?: number; reasons?: readonly string[] } = {},
   signal?: AbortSignal,
 ): Promise<MemoryTriageResponse> {
   const p = new URLSearchParams();
   if (opts.kb) p.set("kb", opts.kb);
   if (opts.limit) p.set("limit", String(opts.limit));
+  if (opts.reasons) p.set("reasons", opts.reasons.join(","));
   const qs = p.toString();
   return get<MemoryTriageResponse>(`/api/memory/triage${qs ? `?${qs}` : ""}`, signal);
 }
 
 // === L6/L9 — memory ↔ kb link mutations ============================
+
+/// GET /api/kb/{kb}/memories/{id}/links — the links as they are now. A row may
+/// not carry them (the memories of one session) or may be older than a change.
+export const fetchMemoryLinks = (kb: string, artifactId: string, signal?: AbortSignal): Promise<MemoryLinks> =>
+  get<MemoryLinks>(`/api/kb/${encodeURIComponent(kb)}/memories/${encodeURIComponent(artifactId)}/links`, signal);
 
 /// PUT /api/kb/{kb}/memories/{id}/links — atomic replace of the entire
 /// link set. Pass `{ global: true, linked_kbs: [] }` to revert to "visible
@@ -1885,6 +1899,11 @@ export type SearchOptions = {
   sort?: SearchSort; // default "relevance" → dropped
   dir?: "asc" | "desc";
   rich?: boolean;
+  // scope=all only: the kinds of corpora to ask (csv, `CorpusKind`), one
+  // corpus to leave out, and how long to wait for the slowest.
+  holds?: string;
+  except?: string;
+  deadlineMs?: number;
   signal?: AbortSignal;
 };
 
@@ -1922,6 +1941,9 @@ export function search(
   if (o.sort && o.sort !== "relevance") params.set("sort", o.sort);
   if (o.dir) params.set("dir", o.dir);
   if (o.rich) params.set("detail", "full");
+  if (o.holds) params.set("holds", o.holds);
+  if (o.except) params.set("except", o.except);
+  if (o.deadlineMs != null) params.set("deadline_ms", String(o.deadlineMs));
   return get<SearchResponse>(`/api/search?${params.toString()}`, o.signal);
 }
 

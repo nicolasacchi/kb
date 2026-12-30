@@ -74,6 +74,7 @@ import { ConvMarkdown } from "./ConvMarkdown";
 import { ConvBlockHostContext, type ConvBlockHost } from "./ConvExec";
 import { ConvRunContext } from "./ConvRun";
 import { ConvOpenedContext, ConvToolLine } from "./ConvToolLine";
+import { ConvLeftBehind } from "./ConvLeftBehind";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
 import {
   decisionKinds,
@@ -117,6 +118,7 @@ import {
   type ListRow,
 } from "./convRows";
 import type { LinkCtx } from "./convLinks";
+import { sameLeftLine, type LeftLine, type ListLeft } from "./leftBehind";
 import { edgeTurns, placeDelta, readPlace, type ConvPlace, type ReadingPlace } from "./readingPlace";
 import type { ReaderMove } from "./readerKeys";
 import { agentName } from "../harnessCaps";
@@ -239,6 +241,10 @@ interface Props {
   onOwnScroll?: () => void;
   /** "New since you looked", before the first new turn. Must keep its identity while it says the same. */
   line?: ListLine | null;
+  /** WAYS-LEFT: where the conversation went back. Must keep its identity while it says the same. Absent = nowhere. */
+  left?: ListLeft | null;
+  /** Show the messages of such a line there, or fold them again. */
+  onLeft?(line: LeftLine): void;
   /**
    * The test id of the scroller. The view finds ITS OWN list by the default one (the keyboard's way back
    * from Find, the phone's touch rule, the e2e suite), so a list drawn inside another part of the view
@@ -366,7 +372,7 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
       body = (
         <>
           <ConvText text={[item.name, item.description].filter(Boolean).join(": ")} ctx={linkCtx} hitKey={hitKey} />
-          <WorkflowAgents taskId={item.task_id} hitKey={hitKey} />
+          <WorkflowAgents taskId={item.task_id} />
         </>
       );
       break;
@@ -562,12 +568,17 @@ interface TurnProps extends RowProps {
   turn: Turn;
   /** CVRICH1: what the block's work runs do to this turn; undefined when none touches it. */
   work: TurnWork | undefined;
+  /** The conversation left this turn behind. */
+  left: boolean;
 }
 
 interface RowViewProps extends RowProps {
   row: ListRow;
   /** The line, for the row that holds its turn. */
   line: ListLine | null;
+  /** The lines where the conversation went back, and which turns were left. */
+  left: ListLeft | null;
+  onLeft(line: LeftLine, from: HTMLElement): void;
 }
 
 const NO_SPANS: readonly WorkSpan[] = [];
@@ -579,11 +590,15 @@ const turnPropsEqual = (p: TurnProps, n: TurnProps): boolean =>
   p.onToggle === n.onToggle &&
   p.onRun === n.onRun &&
   p.harness === n.harness &&
+  p.left === n.left &&
   sameTurnWork(p.work, n.work) &&
   sameOverridesFor([p.turn.id], p.overrides, n.overrides);
 
 const rowPropsEqual = (p: RowViewProps, n: RowViewProps): boolean =>
   p.line === n.line &&
+  p.onLeft === n.onLeft &&
+  (p.left === n.left ||
+    n.row.turns.every((t) => sameLeftLine(p.left?.before.get(t.id), n.left?.before.get(t.id)) && p.left?.ids.has(t.id) === n.left?.ids.has(t.id))) &&
   p.row.end === n.row.end &&
   blockKey(p.row.block) === blockKey(n.row.block) &&
   p.states === n.states &&
@@ -693,7 +708,7 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
   );
   return (
     <div
-      className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}${onSave !== null ? " kb-convview__turn--acts" : ""}`}
+      className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}${onSave !== null ? " kb-convview__turn--acts" : ""}${props.left ? " kb-convview__turn--left" : ""}`}
       data-turn={turn.id}
       data-testid="convview-turn"
     >
@@ -763,7 +778,11 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
 
 // Each turn is handed only its own part of its block's work runs (compared by value in turnPropsEqual,
 // so an untouched turn stays put).
-const RowView = memo(function RowView({ row, line, ...rest }: RowViewProps): ReactElement {
+const RowView = memo(function RowView({ row, line, left, onLeft, ...rest }: RowViewProps): ReactElement {
+  const back = (id: string): ReactElement | null => {
+    const at = left?.before.get(id);
+    return at === undefined ? null : <ConvLeftBehind line={at} onShow={onLeft} />;
+  };
   return (
     <section
       className={`kb-convview__block${row.end ? "" : " kb-convview__block--part"}`}
@@ -772,12 +791,13 @@ const RowView = memo(function RowView({ row, line, ...rest }: RowViewProps): Rea
     >
       {row.turns.map((t) => (
         <Fragment key={t.id}>
+          {back(t.id)}
           {line !== null && line.id === t.id ? (
             <p className="kb-convview__since" data-testid="convview-since">
               {line.text}
             </p>
           ) : null}
-          <TurnView turn={t} work={row.work.get(t.id)} {...rest} />
+          <TurnView turn={t} work={row.work.get(t.id)} left={left?.ids.has(t.id) === true} {...rest} />
         </Fragment>
       ))}
     </section>
@@ -843,16 +863,18 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   statesRef.current = states;
   // How many more frames the place is put back for (see `holdAt`).
   const holdFrames = useRef(0);
-  const hold = useCallback((key: string, from: HTMLElement | null | undefined, alt?: string): void => {
+  const hold = useCallback((key: string, from: HTMLElement | null | undefined, alt?: string, still = false): void => {
     const el = scrollerRef.current;
     if (!from || !el) return;
     // The toggle is what stays still now.
     holdFrames.current = 0;
+    // The last message may be another one after this press: that is not one to follow.
+    if (still) wasAtEnd.current = false;
     pendingFold.current = {
       key,
       alt,
       top: from.getBoundingClientRect().top - el.getBoundingClientRect().top,
-      pinned: el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_SLOP_PX,
+      pinned: !still && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_SLOP_PX,
       focus: document.activeElement === from,
     };
   }, []);
@@ -868,6 +890,15 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       });
     },
     [hold],
+  );
+  // Opened at the end of the list the messages go below the line: following the end would take the line away.
+  const showLeft = props.onLeft;
+  const onLeft = useCallback(
+    (at: LeftLine, from: HTMLElement): void => {
+      hold(at.key, from, undefined, true);
+      showLeft?.(at);
+    },
+    [hold, showLeft],
   );
   const onToggle = useCallback((key: string, next: boolean, from?: HTMLElement | null): void => {
     hold(key, from);
@@ -899,11 +930,26 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const activeKey = workOn ? hl.activeKey : null;
   const line = props.line ?? null;
   const breakAt = line === null ? null : line.id;
+  // No run of work goes from what was left into what goes on, or back.
+  const left = props.left ?? null;
+  const breaks = useMemo(() => {
+    if (left === null) return undefined;
+    const at = new Set(left.before.keys());
+    let was = false;
+    for (const b of blocks) {
+      for (const t of blockTurns(b)) {
+        const now = left.ids.has(t.id);
+        if (now !== was) at.add(t.id);
+        was = now;
+      }
+    }
+    return at;
+  }, [left, blocks]);
   const laidOut = useRef<readonly BlockLayout[]>([]);
   const layouts = useMemo(() => {
-    laidOut.current = layoutBlocks(laidOut.current, blocks, { on: workOn, states, overrides, openRuns, activeKey, breakAt });
+    laidOut.current = layoutBlocks(laidOut.current, blocks, { on: workOn, states, overrides, openRuns, activeKey, breakAt, breaks });
     return laidOut.current;
-  }, [blocks, workOn, states, overrides, openRuns, activeKey, breakAt]);
+  }, [blocks, workOn, states, overrides, openRuns, activeKey, breakAt, breaks]);
   const turnCount = useMemo(() => blocks.reduce((n, b) => n + (b.human ? 1 : 0) + b.assistants.length, 0), [blocks]);
   // Once windowed, always windowed: going back and forth would mount every row again each time. It does not
   // begin while text is selected or a button waits for its confirm either: the rows are new elements then,
@@ -1230,7 +1276,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   useLayoutEffect(() => {
     prevFirst.current = firstKey;
     prevWindowed.current = windowed;
-    if (edge === null) return;
+    // A toggle keeps its own place (below).
+    if (edge === null || pendingFold.current !== null) return;
     // Stays set until loadingOlder settles, so every window of a chained load re-pins to the end.
     if (stickEnd.current || (edge.atEnd && !holding)) {
       scrollToEnd();
@@ -1454,7 +1501,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     // The text at the top edge may be another one now without a scroll event to say so.
     scheduleReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overrides, openRuns]);
+  }, [overrides, openRuns, left]);
 
   const renderRow = (row: ListRow): ReactElement => (
     <RowView
@@ -1466,6 +1513,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       onToggle={onToggle}
       onRun={onRun}
       harness={harness}
+      left={left}
+      onLeft={onLeft}
     />
   );
 
@@ -1508,7 +1557,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
         ) : null}
         <p className="kb-convview__note kb-convview__caption" data-testid="convview-caption">
           {`Showing the last ${props.visibleCount} of ${props.total} turns`}
-          {props.hiddenSubagent > 0 ? ` · ${plural(props.hiddenSubagent, "subagent turn")} not shown` : ""}
+          {props.hiddenSubagent > 0 ? ` · ${plural(props.hiddenSubagent, "agent turn")} not shown` : ""}
         </p>
       </div>
       <ConvBlockHostContext.Provider value={blockHost}>
@@ -1535,6 +1584,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
           ) : (
             rows.map((r) => <div key={r.key}>{renderRow(r)}</div>)
           )}
+          {left !== null && left.end !== null ? <ConvLeftBehind line={left.end} onShow={onLeft} /> : null}
           {props.writing}
         </div>
         </ConvOpenedContext.Provider>

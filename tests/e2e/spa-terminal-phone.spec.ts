@@ -47,10 +47,8 @@ async function num(page: Page, name: string): Promise<number> {
 async function openPhone(page: Page, opts: Record<string, unknown>): Promise<Stats> {
   const stats = (await installFakeTerminal(page, opts)) as Stats;
   await page.goto(`${BASE}/sessions/${SID}`);
-  // Under the 860 px breakpoint the session sections start collapsed.
-  await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-  await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The seed is applied before it is parsed: wait for the buffer to stop growing
@@ -765,9 +763,13 @@ test.describe("FUWEBLAUNCH phone launch controls @phone", () => {
     await noHorizontalScroll(page);
   });
 
-  test("Continue in terminal: the door opens the prefilled launcher, and only the confirm launches the session", async ({ page }) => {
+  test("Go on: the door opens the prefilled launcher, and only the confirm launches the session", async ({ page }) => {
     await installFakeTerminal(page, {});
     const posted = await admitAndMockLaunch(page);
+    // The session has no terminal before the launch, in the list as on its card.
+    await page.route("**/api/terms", (route) =>
+      route.request().method() === "GET" && posted.length === 0 ? route.fulfill({ json: { terms: [] } }) : route.fallback(),
+    );
     const card: Record<string, unknown> = fixtureCard();
     card.terminal = { available: false, reason: "no live terminal", admitted: true };
     await page.route("**/api/sessions/*/card", (route) =>
@@ -799,10 +801,9 @@ test.describe("FUWEBLAUNCH phone launch controls @phone", () => {
       }),
     );
     await page.goto(`${BASE}/sessions/${SID}`);
-    // Under the 860 px breakpoint the sections start collapsed.
-    await page.locator('[data-testid="session-sec-resume"] > summary').click();
     const go = page.locator('[data-testid="continue-in-terminal"]');
     await expect(go).toBeVisible({ timeout: 20_000 });
+    await expect(go).toHaveText("Go on");
     expect((await go.boundingBox())!.height).toBeGreaterThanOrEqual(43);
     await go.click();
     await expect(page.locator('[data-testid="launch-dialog"]')).toBeVisible({ timeout: 15_000 });
@@ -827,14 +828,8 @@ async function openAt(page: Page, size: { width: number; height: number }, opts:
   await page.setViewportSize(size);
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 300, drive: true, ...opts })) as Stats;
   await page.goto(`${BASE}/sessions/${SID}`);
-  // Collapsed below the breakpoint, open above it: click only when closed.
-  const sec = page.locator('[data-testid="session-sec-terminal"]');
-  await expect(sec).toBeAttached({ timeout: 15_000 });
-  if (!(await sec.evaluate((d) => (d as HTMLDetailsElement).open))) {
-    await sec.locator(":scope > summary").click();
-  }
-  await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   return stats;
 }
 
@@ -864,10 +859,9 @@ test.describe("FUPHONEMODE landscape phone and iOS Back @phone", () => {
     });
     await installFakeTerminal(page, { total: 300, seedLines: 300 });
     await page.goto(`${BASE}/sessions/${SID}`);
-    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
     const before = await page.evaluate(() => history.length);
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator("[data-kb-sheet]")).toBeAttached({ timeout: 15_000 });
     // One entry for the /term/:id page, one for the sheet.
     expect(await page.evaluate(() => history.length)).toBe(before + 2);
@@ -875,7 +869,7 @@ test.describe("FUPHONEMODE landscape phone and iOS Back @phone", () => {
     await expect(page.locator("[data-kb-sheet]")).toHaveCount(0);
     // Back closes the sheet and the terminal page hands over to the session page.
     await expect(page).toHaveURL(new RegExp(`/sessions/${SID}$`));
-    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeAttached();
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeAttached();
   });
 
   test("PHONE-4: closing with the sheet's own button pops its entry, so Back later leaves nothing behind", async ({ page }) => {
@@ -884,9 +878,8 @@ test.describe("FUPHONEMODE landscape phone and iOS Back @phone", () => {
     });
     await installFakeTerminal(page, { total: 300, seedLines: 300 });
     await page.goto(`${BASE}/sessions/${SID}`);
-    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator("[data-kb-sheet]")).toBeAttached({ timeout: 15_000 });
     await page.locator('[data-testid="kb-term-close"]').click();
     await expect(page.locator("[data-kb-sheet]")).toHaveCount(0);
@@ -1044,8 +1037,7 @@ test.describe("a picture in the phone's terminal @phone", () => {
     fake.push("earlier output\r\n".repeat(80) + placeholderRows(id, 30, 8, 3) + "later output\r\n".repeat(4));
     await fake.install(page);
     await page.goto(`${BASE}/sessions/${SID}`);
-    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     const picture = page.locator(".kbgfx-img");
     const viewer = page.getByRole("dialog", { name: "Picture" });
@@ -1436,8 +1428,7 @@ test.describe("BSHELL phone tab sheet @phone", () => {
       await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
     });
     await page.goto(`${BASE}/sessions/${SID}`);
-    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-kb-term-layout", "phone", { timeout: 15_000 });
     await expect(page.locator("[data-kb-sheet]")).toBeAttached({ timeout: 15_000 });
     const handle = page.locator('[data-testid="term-sheet-handle"]');
@@ -1445,7 +1436,7 @@ test.describe("BSHELL phone tab sheet @phone", () => {
     await expect(page.locator('[data-testid="conv-rail"]')).toHaveCount(0);
     await handle.click();
     await expect(handle).toHaveAttribute("aria-expanded", "true");
-    await expect(page.locator('[data-testid="term-sheet"] [role="tab"]')).toHaveCount(7);
+    await expect(page.locator('[data-testid="term-sheet"] [role="tab"]')).toHaveCount(8);
     await expect(page.locator('[data-testid="conv-rail"]')).toBeVisible();
     await handle.click();
     await expect(page.locator('[data-testid="conv-rail"]')).toHaveCount(0);
@@ -1620,19 +1611,21 @@ test.describe("CONVNEED phone needs-you banner @phone", () => {
     const banner = page.locator('[data-testid="needs-you"]');
     await expect(banner).toBeVisible({ timeout: 25_000 });
     await expect(banner).toBeInViewport();
-    // PHONEMIN: the phone strip starts as one line; Show opens the card with the jump button.
-    await page.locator('[data-testid="needs-you-toggle"]').tap();
-    const jump = page.locator('[data-testid="needs-you-jump"]');
-    const box = (await jump.boundingBox())!;
+    // PHONEMIN: the phone strip starts as one line; Show opens the whole text.
+    const show = page.locator('[data-testid="needs-you-toggle"]');
+    const box = (await show.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(44);
     // Hit-test the button centre: the topmost element must be the button itself.
     const top = await page.evaluate(({ x, y }) => {
       const el = document.elementFromPoint(x, y);
-      return !!el?.closest('[data-testid="needs-you-jump"]');
+      return !!el?.closest('[data-testid="needs-you-toggle"]');
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     expect(top).toBe(true);
-    await jump.tap();
-    await expect(page.locator('[data-testid="term-sheet-handle"]')).toHaveAttribute("aria-expanded", "true");
+    await show.tap();
+    await expect(page.locator('[data-testid="needs-you-text"]')).toBeVisible();
+    await expect(show).toHaveText("Hide");
+    // ASKBAR: no capture has a permission request, so nothing leads to the Conversation tab from here.
+    await expect(page.locator('[data-testid="needs-you-jump"]')).toHaveCount(0);
   });
 });
 

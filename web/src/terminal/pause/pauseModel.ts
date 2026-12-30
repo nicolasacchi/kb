@@ -8,6 +8,7 @@ import type { TermMemoryView } from "../../api/generated/TermMemoryView";
 import type { TermPauseCandidate } from "../../api/generated/TermPauseCandidate";
 import type { TermPauseVeto } from "../../api/generated/TermPauseVeto";
 import type { TermRow } from "../../api/terms";
+import { termAsks } from "../asks";
 import type { HubRow } from "../hub/termHub";
 import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
 
@@ -195,10 +196,15 @@ export function canPauseNow(term: Pick<TermRow, "ended" | "pausing" | "pane_dead
   return term.ended === undefined && term.pausing === undefined && term.unresponsive !== true && !term.pane_dead && !term.stale && typeof term.harness === "string" && term.harness !== "";
 }
 
-/** A manual pause needs the operator's confirm when the session is working, stalled or blocked. */
+/**
+ * A manual pause needs the operator's confirm when the session is working, stalled or blocked. `liveState` and
+ * `liveBlocked` are the live row's; a null state means there is none.
+ */
 export function pauseNeedsConfirm(term: Pick<TermRow, "state" | "blocked">, liveState?: string | null, liveBlocked?: boolean): boolean {
-  const s = liveState ?? term.state ?? null;
-  return s === "working" || s === "stalled" || term.blocked === true || liveBlocked === true;
+  if (liveState === null || liveState === undefined) {
+    return term.state === "working" || term.state === "stalled" || termAsks(term, null) || liveBlocked === true;
+  }
+  return liveState === "working" || liveState === "stalled" || liveBlocked === true;
 }
 
 /** Tab-bar mark: ids of killed rows the operator has not seen yet. */

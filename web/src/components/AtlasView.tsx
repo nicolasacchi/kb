@@ -8,6 +8,7 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -274,6 +275,7 @@ export default function AtlasView({
   onSelectionChange,
   onRowsChange,
   shell = false,
+  inspectorHost,
 }: {
   docs: DocSummary[];
   kb: string;
@@ -308,6 +310,9 @@ export default function AtlasView({
   // panel owns those verbs. Desktop-only by construction — MapShell itself
   // is gated on `!useIsMobile()`.
   shell?: boolean;
+  // With `shell`: the element the chosen dot's details are drawn into, so the
+  // shell has one column beside the map, not two. `null` = not there yet.
+  inspectorHost?: HTMLElement | null;
 }) {
   const [hover, setHover] = useState<Placed | null>(null);
   // v0.11 A1 — selected node drives the AtlasInspector rail. Click on
@@ -729,6 +734,7 @@ export default function AtlasView({
   // a working set lasso'd on kb A would keep dimming/ringing dots on kb B
   // (ids from A coincidentally matching nothing, or worse, colliding).
   useEffect(() => {
+    setSelected(null); // the chosen dot is a document of the kb we left
     setSelection(new Set());
     setLassoPath(null);
     setLassoMode(false);
@@ -2267,7 +2273,11 @@ export default function AtlasView({
   // cluster centroid).
   const selectAndCenter = (id: string) => {
     const p = placedById.get(id);
-    if (!p) return;
+    if (!p) {
+      // An older frame, or a map drawn from one page, may not hold it.
+      toast.info("This document is not drawn on the map right now.");
+      return;
+    }
     setSelected(p.doc);
     panToCluster(p.x, p.y);
   };
@@ -2351,6 +2361,19 @@ export default function AtlasView({
     : placed.length > 0
       ? `showing placeholder positions for ${countLabel} · click recompute for a real layout`
       : "no atlas data yet — click recompute to populate";
+
+  const inspector = (inSlot: boolean) => (
+    <AtlasInspector
+      kb={kb}
+      doc={selected}
+      onClear={() => setSelected(null)}
+      touchedBySessions={touchedBySelected}
+      atlasPoints={stressPoints}
+      onSelectNeighbor={selectAndCenter}
+      fieldRow={selectedFieldRow}
+      inSlot={inSlot}
+    />
+  );
 
   return (
     <div
@@ -3155,6 +3178,11 @@ export default function AtlasView({
         onPointerMove={onPointerMove}
         onPointerUp={endPointer}
         onPointerCancel={endPointer}
+        // On a phone a tap opens the details sheet at once: without this the
+        // browser's late `click` lands on the sheet's scrim and closes it.
+        onTouchEnd={(e) => {
+          if (e.cancelable) e.preventDefault();
+        }}
         style={{
           cursor: placeMode
             ? fieldDrag
@@ -3195,15 +3223,9 @@ export default function AtlasView({
         />
       )}
     </div>
-    <AtlasInspector
-      kb={kb}
-      doc={selected}
-      onClear={() => setSelected(null)}
-      touchedBySessions={touchedBySelected}
-      atlasPoints={stressPoints}
-      onSelectNeighbor={selectAndCenter}
-      fieldRow={selectedFieldRow}
-    />
+    {shell && inspectorHost !== undefined
+      ? inspectorHost && createPortal(inspector(true), inspectorHost)
+      : inspector(false)}
     </div>
   );
 }

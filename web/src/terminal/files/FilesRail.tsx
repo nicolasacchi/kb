@@ -9,6 +9,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactElement } from "react";
+import { PanelFold, PanelSection } from "@kb/ui/SidePanel";
 import { StateCard } from "@kb/ui/StateCard";
 import { invalidateNow } from "../../api/eventRefresh";
 import type { KbKeep } from "../../api/generated/KbKeep";
@@ -46,7 +47,6 @@ import {
   type FilesRoot,
 } from "./filesApi";
 import { FileName, useFileOpen, type OpenFile } from "./fileOpen";
-import { Fold } from "./Fold";
 import { keepFile, keepMessage, keepRefusal, notKept } from "./keepApi";
 import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
 import { AddTextSection } from "./AddTextSection";
@@ -79,9 +79,9 @@ function KeepStatus({ termId, name, kb }: { termId: string; name: string; kb: Kb
           {kb.inlined ? " (content indexed)" : ""}
           {kb.stub_rel ? <>: <code className="kb-filesrail__path">{displayName(kb.stub_rel)}</code></> : null}
         </p>
-        <div className="kb-filesrail__tools">
+        <div className="kb-panel__tools">
           {kb.stub_rel ? (
-            <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="copy-stub" onClick={copy}>
+            <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-act="copy-stub" onClick={copy}>
               Copy
             </button>
           ) : null}
@@ -104,19 +104,19 @@ function QueueRow({ termId, item, upload }: { termId: string; item: QueueItem; u
   const alone = item.status === "done" && item.result !== null ? notKept(item.result.kb) : null;
   const pct = item.total > 0 ? Math.min(100, Math.round((item.loaded / item.total) * 100)) : 0;
   return (
-    <li className="kb-filesrail__row" data-testid="files-upload-row" data-status={item.status}>
-      <div className="kb-filesrail__rowhead">
-        <span className="kb-filesrail__name">{displayName(item.file.name)}</span>
-        <span className="kb-filesrail__meta">{item.status === "done" ? "uploaded" : fmtBytes(item.file.size)}</span>
+    <li className="kb-panel__row" data-testid="files-upload-row" data-status={item.status}>
+      <div className="kb-panel__rowhead">
+        <span className="kb-panel__name">{displayName(item.file.name)}</span>
+        <span className="kb-panel__meta">{item.status === "done" ? "uploaded" : fmtBytes(item.file.size)}</span>
         {item.status === "queued" || item.status === "uploading" ? (
-          <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="cancel" onClick={() => cancelUpload(termId, item.id)}>
+          <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-act="cancel" onClick={() => cancelUpload(termId, item.id)}>
             Cancel
           </button>
         ) : null}
         {again ? (
           <button
             type="button"
-            className="kb-filesrail__btn"
+            className="kb-panel__btn"
             data-act="again"
             onClick={() => {
               removeUpload(termId, item.id);
@@ -127,25 +127,25 @@ function QueueRow({ termId, item, upload }: { termId: string; item: QueueItem; u
           </button>
         ) : null}
       </div>
-      {item.status === "queued" ? <p className="kb-filesrail__meta">Waiting</p> : null}
+      {item.status === "queued" ? <p className="kb-panel__meta">Waiting</p> : null}
       {item.status === "uploading" ? (
         <progress className="kb-filesrail__bar" max={100} value={pct} aria-label={`Uploading ${displayName(item.file.name)}`} data-testid="files-progress">
           {pct}%
         </progress>
       ) : null}
       {item.status === "cancelled" ? (
-        <p className="kb-filesrail__meta" data-testid="files-cancelled">
+        <p className="kb-panel__meta" data-testid="files-cancelled">
           cancelled
           {fullySent(item) ? <span data-testid="files-cancelled-maybe"> (it may still have been stored; check the attached files)</span> : null}
         </p>
       ) : null}
       {item.status === "error" ? (
-        <p className="kb-filesrail__err" role="alert" data-testid="files-row-error">
+        <p className="kb-panel__err" role="alert" data-testid="files-row-error">
           {displayName(item.error ?? "Upload failed")}
         </p>
       ) : null}
       {item.status === "done" && item.late ? (
-        <p className="kb-filesrail__meta" data-testid="files-late">
+        <p className="kb-panel__meta" data-testid="files-late">
           Cancelled too late: the file was stored.
         </p>
       ) : null}
@@ -183,12 +183,9 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
   const keeps = knownIdentity()?.terminal?.files !== null;
   const finished = q.items.some((i) => i.status === "done" || i.status === "error" || i.status === "cancelled");
   return (
-    <section className="kb-filesrail__section" aria-labelledby={`${idxId}-h`}>
-      <h3 className="kb-filesrail__h" id={`${idxId}-h`}>
-        Upload files
-      </h3>
-      <div className="kb-filesrail__tools">
-        <button type="button" className="kb-filesrail__btn" data-testid="files-upload-btn" onClick={() => input.current?.click()}>
+    <PanelSection title="Upload files">
+      <div className="kb-panel__tools">
+        <button type="button" className="kb-panel__btn" data-testid="files-upload-btn" onClick={() => input.current?.click()}>
           Upload files
         </button>
         <input
@@ -204,7 +201,7 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
           }}
         />
         {finished ? (
-          <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="clear" onClick={() => clearUploads(termId)}>
+          <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-act="clear" onClick={() => clearUploads(termId)}>
             Clear
           </button>
         ) : null}
@@ -215,15 +212,15 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
           Make the text searchable in kb
         </label>
       ) : null}
-      <p className="kb-filesrail__hint">Goes on the prompt, never with Enter. Up to 32 MiB each.{keeps ? " A copy is kept in kb." : ""}</p>
+      <p className="kb-panel__hint">Goes on the prompt, never with Enter. Up to 32 MiB each.{keeps ? " A copy is kept in kb." : ""}</p>
       {q.items.length > 0 ? (
-        <ul className="kb-filesrail__list" data-testid="files-upload-list">
+        <ul className="kb-panel__list" data-testid="files-upload-list">
           {q.items.map((i) => (
             <QueueRow key={i.id} termId={termId} item={i} upload={upload} />
           ))}
         </ul>
       ) : null}
-    </section>
+    </PanelSection>
   );
 }
 
@@ -271,7 +268,7 @@ function Crumbs({ rootName, path, onGo }: { rootName: string; path: string; onGo
         </span>
       ))}
       {path !== "" ? (
-        <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="up" onClick={() => onGo(upOf(path))}>
+        <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-act="up" onClick={() => onGo(upOf(path))}>
           Up one level
         </button>
       ) : null}
@@ -348,8 +345,8 @@ function EntryRow({
   };
   const tooBig = e.kind === "file" && e.bytes > FILE_MAX_BYTES;
   return (
-    <li className="kb-filesrail__row" data-testid="files-entry" data-kind={e.kind}>
-      <div className="kb-filesrail__rowhead">
+    <li className="kb-panel__row" data-testid="files-entry" data-kind={e.kind}>
+      <div className="kb-panel__rowhead">
         {e.kind === "dir" ? (
           <button type="button" className="kb-filesrail__link" data-act="open" onClick={() => onOpen(rel)}>
             {displayName(e.name)}/
@@ -357,38 +354,38 @@ function EntryRow({
         ) : (
           <FileName file={{ name: e.name, bytes: e.bytes, href: fileHref(termId, root, rel), save: download }} open={open} />
         )}
-        <span className="kb-filesrail__meta">
+        <span className="kb-panel__meta">
           {e.kind === "file" ? `${fmtBytes(e.bytes)} ` : ""}
           <When unix={e.mtime_unix} />
         </span>
       </div>
-      <div className="kb-filesrail__tools">
+      <div className="kb-panel__tools">
         {e.kind === "file" ? (
-          <button type="button" className="kb-filesrail__btn" data-act="download" disabled={pct !== null} title={tooBig ? FILE_CAP_MESSAGE : undefined} onClick={() => void download()}>
+          <button type="button" className="kb-panel__btn" data-act="download" disabled={pct !== null} title={tooBig ? FILE_CAP_MESSAGE : undefined} onClick={() => void download()}>
             Download
           </button>
         ) : null}
         {extra ? null : <PasteButton termId={termId} text={absPath(dir, e.name)} />}
         {e.kind === "file" && !extra ? (
-          <button type="button" className="kb-filesrail__btn" data-act="keep" disabled={keeping} onClick={() => void keep()}>
+          <button type="button" className="kb-panel__btn" data-act="keep" disabled={keeping} onClick={() => void keep()}>
             Keep in kb
           </button>
         ) : null}
       </div>
       {keepErr !== null ? (
-        <p className="kb-filesrail__err" role="alert" data-testid="files-keep-error">
+        <p className="kb-panel__err" role="alert" data-testid="files-keep-error">
           {displayName(keepErr)}
         </p>
       ) : null}
       {kept !== null ? (
         <div className="kb-filesrail__result" data-testid="files-keep-result">
-          <p className="kb-filesrail__meta">
+          <p className="kb-panel__meta">
             {displayName(kept.name)} · {fmtBytes(kept.bytes)}
           </p>
           <KeepStatus termId={termId} name={kept.name} kb={kept.kb} />
         </div>
       ) : null}
-      {tooBig ? <p className="kb-filesrail__hint">{FILE_CAP_MESSAGE}</p> : null}
+      {tooBig ? <p className="kb-panel__hint">{FILE_CAP_MESSAGE}</p> : null}
       {pct !== null ? <progress className="kb-filesrail__bar" max={100} value={pct} aria-label="Downloading" data-testid="files-dl-progress" /> : null}
     </li>
   );
@@ -447,7 +444,7 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
     body = <StateCard kind="empty" size="inline" title={data && data.entries.length > 0 ? "Only hidden files here" : "This folder is empty"} />;
   } else {
     body = (
-      <ul className="kb-filesrail__list">
+      <ul className="kb-panel__list">
         {entries.map((e) => (
           <EntryRow key={`${root}:${path}:${e.name}`} termId={termId} root={root} dir={data?.dir ?? ""} path={path} e={e} onOpen={setPath} open={opener.open} index={keepIndex} />
         ))}
@@ -455,9 +452,9 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
     );
   }
   return (
-    <section className="kb-filesrail__section" aria-label="Browse folders">
+    <section className="kb-panel__section" aria-label="Browse folders">
       <RootSwitcher root={root} labels={labels} onSwitch={switchRoot}>
-        <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh" disabled={q.isFetching} onClick={() => void q.refetch()}>
+        <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-testid="files-refresh" disabled={q.isFetching} onClick={() => void q.refetch()}>
           Refresh
         </button>
       </RootSwitcher>
@@ -479,12 +476,12 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
       </label>
       <Crumbs rootName={rootLabel(root, labels)} path={path} onGo={setPath} />
       {data?.truncated ? (
-        <p className="kb-filesrail__hint" data-testid="files-truncated">
+        <p className="kb-panel__hint" data-testid="files-truncated">
           The list is cut off: more entries exist than are shown.
         </p>
       ) : null}
       {data && data.skipped > 0 ? (
-        <p className="kb-filesrail__hint" data-testid="files-skipped">
+        <p className="kb-panel__hint" data-testid="files-skipped">
           {data.skipped} item{data.skipped === 1 ? "" : "s"} left out (links, special files or unreadable names).
         </p>
       ) : null}
@@ -502,12 +499,12 @@ function Folds({ termId }: { termId: string }): ReactElement {
   const [adding, setAdding] = useState(text !== "" || name !== "");
   return (
     <>
-      <Fold title="Browse folders" testId="files-fold-browse" open={browsing !== ""} onOpen={(open) => setBrowsing(open ? "1" : "")}>
+      <PanelFold title="Browse folders" testId="files-fold-browse" open={browsing !== ""} onOpen={(open) => setBrowsing(open ? "1" : "")}>
         <BrowseSection termId={termId} />
-      </Fold>
-      <Fold title="Add link or text" testId="files-fold-addtext" open={adding} onOpen={setAdding}>
+      </PanelFold>
+      <PanelFold title="Add link or text" testId="files-fold-addtext" open={adding} onOpen={setAdding}>
         <AddTextSection termId={termId} />
-      </Fold>
+      </PanelFold>
     </>
   );
 }
@@ -530,7 +527,7 @@ function RefreshAll(): ReactElement {
     setBusy(false);
   };
   return (
-    <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh-all" disabled={busy} onClick={() => void refresh()}>
+    <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-testid="files-refresh-all" disabled={busy} onClick={() => void refresh()}>
       Refresh
     </button>
   );
@@ -582,7 +579,7 @@ export function FilesRail(): ReactElement {
         {running ? (
           <UploadSection termId={termId} />
         ) : (
-          <p className="kb-filesrail__hint" role="status" data-testid="files-not-running">
+          <p className="kb-panel__hint" role="status" data-testid="files-not-running">
             {NOT_RUNNING}
           </p>
         )}

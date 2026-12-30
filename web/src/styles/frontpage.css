@@ -74,14 +74,6 @@
   color: var(--ink-strong);
   border-color: var(--rule);
 }
-.kb-fp__chev {
-  width: 12px;
-  height: 12px;
-  transition: transform var(--dur-fast) var(--ease);
-}
-.kb-fp__chev--open {
-  transform: rotate(90deg);
-}
 
 .kb-fp__page {
   display: grid;
@@ -318,13 +310,6 @@
   text-decoration: underline;
 }
 
-.kb-fp--collapsed .kb-fp__mast {
-  padding-bottom: 10px;
-}
-.kb-fp--collapsed .kb-fp__title {
-  font-size: var(--fs-title);
-}
-
 /* Half a screen: the story keeps the width, the coverage column gives some back. */
 @media (max-width: 1100px) {
   .kb-fp__page {
@@ -353,11 +338,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .kb-fp__chev {
-    transition: none;
-  }
-}
 
 /* OL IDEA5 — "Since you left": the project-axis strip at the top of the main
    column. Tokens only; every line ellipsises so no row can push the band wider

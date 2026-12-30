@@ -3,19 +3,16 @@
  * var(--touch-min) tall) plus one narrow-screen block at the end: cards and the
  * four blocks stack, and the pause button leads the header. */
 
-.kb-guests-link {
+/* The row in Settings: the link, then what it is for. */
+.kb-guests-row {
+  margin: var(--pad-2) 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-guests-row > a {
   display: inline-flex;
   align-items: center;
   min-height: var(--touch-min);
-  padding: 0 var(--pad-2);
-  color: var(--ink-mute);
-  font: var(--fs-sm) / 1.2 var(--font-sans);
-  text-decoration: none;
-  border-radius: var(--radius-md);
-}
-.kb-guests-link:hover,
-.kb-guests-link:focus-visible {
-  color: var(--accent);
 }
 
 .kb-guests {

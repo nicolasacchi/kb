@@ -4,9 +4,12 @@
 // already scrubbed by the two reads it comes from; it is rendered as text.
 
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
+import type { ConvAsk } from "../../api/generated/ConvAsk";
+import type { Conversation } from "../../api/generated/Conversation";
 import type { LiveStatusRow } from "../../api/sessions";
 import type { ConversationResult } from "../../api/sessions";
 import { rowRequest } from "../../lib/liveRowWire";
+import { askFacts, rowAsks } from "./askFacts";
 
 export type NeedsKind = "question" | "plan" | "permission" | "attention";
 /** `capture`: the captured question. `request`: the live row's pending request. `beat`: its bare reason. */
@@ -22,6 +25,10 @@ export interface NeedsYou {
   source: NeedsSource;
   sinceUnix?: number;
   lastLine?: string;
+  /** kb cannot tell whether it still stands. */
+  unsure?: true;
+  /** Questions that wait behind this one. */
+  more?: number;
 }
 
 export const GENERIC_NEEDS_TEXT = "Waiting for you";
@@ -65,42 +72,80 @@ function nonEmpty(s: string | undefined): string | undefined {
   return t ? t : undefined;
 }
 
+/** The tools whose dialog is a question or a plan review: they name themselves, and ask for no permission. */
+const ASKING_TOOLS: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode", "ask", "plan_review"]);
+
+/**
+ * The question of the last turn that has no answer yet, only when the capture is at least as new as the block:
+ * an older one cannot know what raised it. An unparsable `capture_gen` or an unknown block time gives none.
+ */
+export function pendingAsk(conv: Conversation | null | undefined, blockedSince: number | undefined): { rowId: string; ask: ConvAsk } | null {
+  if (!conv || typeof blockedSince !== "number") return null;
+  const mtime = captureMtime(conv.capture_gen);
+  if (mtime === null || mtime < blockedSince) return null;
+  const last = conv.rows[conv.rows.length - 1];
+  const ask = last?.asks.find((a) => a.pending);
+  return last !== undefined && ask !== undefined && nonEmpty(ask.q) ? { rowId: last.id, ask } : null;
+}
+
+/**
+ * What the live row says is asked is a permission, or a subagent's: the captured question of the main thread is
+ * another one.
+ */
+function rulesOutCapture(row: LiveStatusRow, request: BlockedRequest | undefined): boolean {
+  if (request) return request.kind === "permission" || request.asked_by !== undefined;
+  const tool = nonEmpty(row.blocked_tool);
+  return tool !== undefined && !ASKING_TOOLS.has(tool);
+}
+
+/** The captured turn that asks what the live row says is asked now; null when there is none in the capture. */
+export function pendingTurn(row: LiveStatusRow | null | undefined, conv: Conversation | null | undefined): { rowId: string; ask: ConvAsk } | null {
+  if (!rowAsks(row) || rulesOutCapture(row, rowRequest(row))) return null;
+  return pendingAsk(conv, row.blocked_since_unix);
+}
+
+/**
+ * The one derivation of "needs you": the bar, the Now tab, the live list and the panel's own region all read this.
+ */
 export function deriveNeeds(
-  row: LiveStatusRow | undefined,
+  row: LiveStatusRow | null | undefined,
   conv: ConversationResult | undefined,
 ): NeedsYou | null {
-  if (!row || row.blocked !== true) return null;
+  if (!rowAsks(row)) return null;
   const request = rowRequest(row);
   const tool = nonEmpty(row.blocked_tool) ?? request?.tool;
   const reason = nonEmpty(row.detail_reason);
   const lastLine = nonEmpty(row.last_line);
   const since = row.blocked_since_unix;
+  const { unsure, more } = askFacts(row);
   const base = {
     ...(tool ? { tool } : {}),
     ...(since !== undefined ? { sinceUnix: since } : {}),
+    ...(unsure ? { unsure: true as const } : {}),
+    ...(more > 0 ? { more } : {}),
   };
 
-  // (a) the pending ask, only from a capture at least as new as the block: an
-  // older capture's pending ask belongs to an earlier question.
-  if (conv?.kind === "ok" && since !== undefined) {
-    const mtime = captureMtime(conv.conversation.capture_gen);
-    if (mtime !== null && mtime >= since) {
-      const rows = conv.conversation.rows;
-      const last = rows.length > 0 ? rows[rows.length - 1] : undefined;
-      const ask = last?.asks.find((a) => a.pending);
-      if (ask && nonEmpty(ask.q)) {
-        return {
-          kind: ask.kind === "plan" ? "plan" : "question",
-          text: ask.q,
-          options: ask.options,
-          source: "capture",
-          ...base,
-        };
-      }
-    }
+  // (a) the pending question of a capture that can know it.
+  const turn = pendingTurn(row, conv?.kind === "ok" ? conv.conversation : null);
+  if (turn !== null) {
+    return {
+      kind: turn.ask.kind === "plan" ? "plan" : "question",
+      text: turn.ask.q,
+      options: turn.ask.options,
+      source: "capture",
+      ...base,
+    };
   }
 
-  const kind: NeedsKind = request?.kind ?? (tool || reason ? "permission" : "attention");
+  const kind: NeedsKind =
+    request?.kind ??
+    (tool !== undefined && ASKING_TOOLS.has(tool)
+      ? tool === "ExitPlanMode" || tool === "plan_review"
+        ? "plan"
+        : "question"
+      : tool || reason
+        ? "permission"
+        : "attention");
   // A captured question (above) is the main thread's: only what follows names a subagent.
   const who = request?.asked_by ? { askedBy: request.asked_by } : {};
   // (b) the request the block itself carried: known at once, until a capture brings the full question.

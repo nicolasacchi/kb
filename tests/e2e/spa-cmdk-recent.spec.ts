@@ -58,8 +58,8 @@ test.describe("spa cmdk recent section", () => {
     await gotoArtifact(page, pm[1].source_relative);
     await gotoArtifact(page, pm[2].source_relative);
 
-    // Go to gallery — Cmdk on the detail route would exclude pm[2].
-    await page.goto(`${BASE}/`);
+    // Go to the Worklog (the Library has no launcher) — Cmdk on the detail route would exclude pm[2].
+    await page.goto(`${BASE}/sessions?kb=canon`);
     await openCmdk(page);
 
     const recentHeader = page.locator(".cmdk__section--recent");
@@ -88,7 +88,7 @@ test.describe("spa cmdk recent section", () => {
     const pm = await pmDocs(request);
     await gotoArtifact(page, pm[1].source_relative);
 
-    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/sessions?kb=canon`);
     await openCmdk(page);
 
     const row = page
@@ -115,7 +115,7 @@ test.describe("spa cmdk recent section", () => {
     const pm = await pmDocs(request);
     await gotoArtifact(page, pm[0].source_relative);
 
-    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/sessions?kb=canon`);
     await openCmdk(page);
     await expect(page.locator(".cmdk__hit--recent").first()).toBeVisible();
 
@@ -160,13 +160,13 @@ test.describe("spa cmdk recent section", () => {
   }) => {
     const pm = await pmDocs(request);
     // Hit pm[3] three times then a different artifact, so pm[3] is
-    // not the current one when we open Cmdk on the gallery.
+    // not the current one when we open Cmdk on the Worklog.
     await gotoArtifact(page, pm[3].source_relative);
     await page.reload();
     await page.reload();
     await gotoArtifact(page, pm[0].source_relative);
 
-    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/sessions?kb=canon`);
     await openCmdk(page);
 
     const recentRows = page.locator(".cmdk__hit--recent");

@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { fetchDoc, type ProposalItem } from "../api/client";
 import { relativeAge } from "../lib/time";
+import { sessionTurnUrl } from "../lib/sessionsUrl";
 import { useConfirm } from "./ConfirmProvider";
 import { toast } from "../lib/toast";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -108,7 +109,7 @@ export default function ProposalRow({
         {item.session_id && (
           <Link
             className="proposal-row__chip proposal-row__chip--session"
-            to={`/sessions?focus=${encodeURIComponent(item.session_id)}`}
+            to={sessionTurnUrl(item.session_id, null)}
           >
             session
           </Link>

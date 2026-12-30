@@ -219,7 +219,7 @@ for (const width of [1201, 1240, 1280]) {
             view: view ? { sw: view.scrollWidth, cw: view.clientWidth } : null,
             spineRight: spine ? spine.getBoundingClientRect().right : 0,
             bannerRight: r('[data-testid="needs-you"]')?.right ?? 0,
-            jumpRight: r('[data-testid="needs-you-jump"]')?.right ?? 0,
+            jumpRight: r('[data-testid="needs-you-go"]')?.right ?? 9999,
             railRight: r(".kb-termshell__rail")?.right ?? 0,
             miniRight: r('[data-testid="term-rail-mini"]')?.right ?? 0,
             sideRight: r(".kb-hubframe__side")?.right ?? 0,

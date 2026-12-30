@@ -56,7 +56,7 @@ describe.each(["claude", "omp"])("what is listed (%s)", (harness) => {
     await waitFor(() => screen.getAllByTestId("shown-row"));
     expect(names()).toEqual(["T handoff/plan one.html", "T ideas/a.html", "T handoff/b.md"]);
     const rows = screen.getAllByTestId("shown-row");
-    expect(rows.map((r) => r.querySelector(".kb-filesrail__meta")!.textContent)).toEqual(["notes · draft 12m ago", "notes 12m ago", "mem · draft 12m ago"]);
+    expect(rows.map((r) => r.querySelector(".kb-panel__meta")!.textContent)).toEqual(["notes · draft 12m ago", "notes 12m ago", "mem · draft 12m ago"]);
     const link = rows[0].querySelector("a")!;
     expect(link.getAttribute("href")).toBe("/a/notes/handoff/plan%20one.html");
     expect(link.target).toBe("_blank");

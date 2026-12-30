@@ -5,18 +5,20 @@ import type { RecallHit } from "../api/client";
 import { orderUnverifiedFirst } from "./attention";
 
 export const MEMORY_SORTS = [
-  { id: "strongest", label: "strongest first" },
-  { id: "newest", label: "newest first" },
-  { id: "last-recalled", label: "last recalled first" },
-  { id: "least-recalled", label: "least recalled first" },
-  { id: "unverified", label: "unverified first" },
+  { id: "newest", label: "Newest" },
+  { id: "strongest", label: "Strongest" },
+  { id: "last-recalled", label: "Last given" },
+  { id: "least-recalled", label: "Least given" },
+  { id: "unverified", label: "Never opened by you" },
 ] as const;
 
 export type MemorySort = (typeof MEMORY_SORTS)[number]["id"];
 
+export const DEFAULT_SORT: MemorySort = "newest";
+
 /** The order an address asks for; anything unknown is the default one. */
 export function memorySortOf(param: string | null): MemorySort {
-  return MEMORY_SORTS.find((s) => s.id === param)?.id ?? "strongest";
+  return MEMORY_SORTS.find((s) => s.id === param)?.id ?? DEFAULT_SORT;
 }
 
 /**

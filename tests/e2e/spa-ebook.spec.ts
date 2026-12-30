@@ -51,7 +51,7 @@ test.describe("spa ebook", () => {
     const book = await preview(request, "pm/");
     expect(book.plan.chapters.length).toBeGreaterThan(1);
     await page.goto(`${BASE}/?kb=canon&folder=pm`);
-    await page.locator("[data-kb-viewbar-more]").click();
+    await page.locator(".kb-lib__head").getByRole("button", { name: "More", exact: true }).click();
     await page.locator('[role="menu"] [data-kb-act="folder-ebook"]').click();
     await downloadsTheBook(page, book);
   });
@@ -100,6 +100,7 @@ test.describe("spa ebook", () => {
       expect(book.plan.title).toBe(title);
       expect(book.plan.chapters.map((c) => c.path)).toEqual(["pm/01-timeline.html", DOC]);
       await page.goto(`${BASE}/lists/canon/${listId}`);
+      await page.getByTestId("listd-more").click();
       await page.locator('[data-kb-act="list-ebook"]').click();
       await downloadsTheBook(page, book);
     });

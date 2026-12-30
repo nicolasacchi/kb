@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 //
 // The one line that says which session wrote a document: the states of the
-// daemon's answer, the place in the rail, and the same answer in the colophon.
+// daemon's answer, the place in the panel, and the same answer in the colophon.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import type { DocSummary } from "../../api/client";
-import { LiveTailPortalProvider } from "../../context/LiveTailPortalContext";
 import { compactDate } from "../../lib/time";
 import { FolioColophon } from "../FolioChrome";
 import PreviewInspector from "../PreviewInspector";
@@ -59,7 +58,7 @@ function mount(node: ReactNode, qc = client()) {
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <LiveTailPortalProvider>{node}</LiveTailPortalProvider>
+        {node}
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -67,6 +66,11 @@ function mount(node: ReactNode, qc = client()) {
 }
 const settled = (qc: QueryClient, status: string) =>
   waitFor(() => expect(qc.getQueryState(["artifact-sessions", "docs", DOC.id])?.status).toBe(status));
+/** The line, once it says something: it is there from the start. */
+const said = async () => {
+  await waitFor(() => expect(screen.getByTestId("written-by").textContent).not.toBe(""));
+  return screen.getByTestId("written-by");
+};
 const line = () => <WrittenByLine kb="docs" artifactId={DOC.id} />;
 
 beforeEach(() => {
@@ -91,7 +95,7 @@ describe("WrittenByLine", () => {
   it("names the session, the date, and links to its page", async () => {
     answer(200, { sessions: [], written_by: wrote });
     mount(line());
-    const el = await screen.findByTestId("written-by");
+    const el = await said();
     expect(el.textContent).toBe(`Written by Write the plan, ${compactDate(AT)}`);
     expect(el.querySelector("a")!.getAttribute("href")).toBe("/sessions/sess-1");
   });
@@ -99,46 +103,48 @@ describe("WrittenByLine", () => {
   it("says edited when no known session created it, and counts the others", async () => {
     answer(200, { sessions: [], written_by: { ...wrote, how: "edited", others: 3 } });
     mount(line());
-    const el = await screen.findByTestId("written-by");
+    const el = await said();
     expect(el.textContent).toBe(`Edited by Write the plan, ${compactDate(AT)} +3 edited`);
   });
 
   it("says so when no session is known", async () => {
     answer(200, { sessions: [] });
     mount(line());
-    expect((await screen.findByTestId("written-by")).textContent).toBe("No session known");
+    expect((await said()).textContent).toBe("No session known");
   });
 
-  it("draws nothing while it waits", () => {
+  it("keeps its room, empty, while it waits", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => undefined)));
     mount(line());
-    expect(screen.queryByTestId("written-by")).toBeNull();
+    expect(screen.getByTestId("written-by").textContent).toBe("");
   });
 
-  it("draws nothing when the daemon could not answer", async () => {
+  it("claims nothing when the daemon could not answer", async () => {
     answer(500, {});
     await settled(mount(line()), "error");
-    expect(screen.queryByTestId("written-by")).toBeNull();
+    expect(screen.getByTestId("written-by").textContent).toBe("");
   });
 });
 
-describe("the line in the rail", () => {
-  const rail = (doc: DocSummary) => (
-    <PreviewInspector kb="docs" doc={doc} docked onComments={() => undefined} onVersions={() => undefined} />
+describe("the line in the panel", () => {
+  const panel = (doc: DocSummary) => (
+    <PreviewInspector kb="docs" doc={doc} onComments={() => undefined} onVersions={() => undefined} />
   );
 
-  it("comes before the tags in the About tab, from the one request the rail makes", async () => {
+  it("comes before the tags on About, from one request", async () => {
     answer(200, { sessions: [], written_by: wrote });
-    mount(rail(DOC));
-    const el = await screen.findByTestId("written-by");
+    mount(panel(DOC));
+    const el = await said();
     const tags = document.querySelector(".kb-pinsp__tags")!;
     expect(el.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(calls).toHaveLength(1);
   });
 
-  it("is not shown on a session capture", async () => {
+  it("is not shown on the record of a session", () => {
     answer(200, { sessions: [] });
-    await settled(mount(rail({ ...DOC, kb_category: "memory-session" })), "success");
+    mount(panel({ ...DOC, kb_category: "memory-session" }));
+    expect(document.querySelector(".kb-pinsp__tags")).not.toBeNull();
+    expect(calls).toHaveLength(0);
     expect(screen.queryByTestId("written-by")).toBeNull();
   });
 });

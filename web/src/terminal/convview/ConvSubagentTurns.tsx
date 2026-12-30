@@ -35,12 +35,12 @@ import { heldCount, loadedFrom } from "./mergeTurns";
 import { ConvProvisionalContext } from "./tailContext";
 
 export const SUBAGENT_TURNS_LOADING = "Loading turns...";
-export const SUBAGENT_TURNS_FAILED = "Could not load this subagent's turns.";
-export const SUBAGENT_TURNS_NOT_FOUND = "This subagent's turns were not found.";
-export const SUBAGENT_TURNS_UNAVAILABLE = "This subagent's transcript is not in the capture.";
+export const SUBAGENT_TURNS_FAILED = "Could not load this agent's turns.";
+export const SUBAGENT_TURNS_NOT_FOUND = "This agent's turns were not found.";
+export const SUBAGENT_TURNS_UNAVAILABLE = "This agent's transcript is not in the capture.";
 export const SUBAGENT_TURNS_TRUNCATED = "The middle of this transcript was cut when it was captured.";
-export const SUBAGENT_TURNS_CUT = "This subagent's transcript was cut entirely when it was captured.";
-export const SUBAGENT_TURNS_EMPTY = "This subagent has no turns.";
+export const SUBAGENT_TURNS_CUT = "This agent's transcript was cut entirely when it was captured.";
+export const SUBAGENT_TURNS_EMPTY = "This agent has no turns.";
 /** The scroller of a subagent's list; never the view's own `convview-scroll`. */
 export const SUBAGENT_SCROLL_TEST_ID = "convview-subagent-scroll";
 

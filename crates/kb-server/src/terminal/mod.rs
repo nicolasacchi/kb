@@ -12,13 +12,16 @@
 //! serde mirror of the runner JSON types.
 
 pub mod agents;
+pub mod agents_about;
 pub(crate) mod agents_facts;
 pub mod agents_read;
 pub(crate) mod ask;
+pub(crate) mod asks;
 pub mod binding;
 pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
+pub mod conv_tail_back;
 pub mod conv_tail_cache;
 pub mod conv_tail_words;
 pub mod deflate;
@@ -104,6 +107,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// Which questions of the agents are over, as their terminals show it. In
+    /// memory only; see [`asks`].
+    pub(crate) asks: asks::AsksBook,
     /// Wakes the task that starts the saved launches with a timer. See
     /// [`timers`].
     pub(crate) timers: timers::Timers,
@@ -154,6 +160,9 @@ pub struct TerminalState {
     /// writing now, scrubbed. In memory only (LF-7), bounded, short-lived; see
     /// [`conv_tail_words`].
     pub(crate) words: conv_tail_words::WordsBook,
+    /// WAYS-LEFT: the go-backs omp reported and has not written down. Ids only,
+    /// in memory only; see [`conv_tail_back`].
+    pub(crate) went_back: conv_tail_back::WentBackBook,
     /// DRAFTQ — last operator input per terminal, stamped by the WebSocket
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].

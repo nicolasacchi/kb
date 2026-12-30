@@ -97,7 +97,7 @@ chmod +x "$FAKE/bin/curl"
 
 # A PATH with real jq and the fake curl, and the coreutils the hook needs.
 mkdir -p "$FAKE/path"
-for t in jq bash cat head date sleep; do
+for t in jq bash cat head date sleep sha256sum; do
   src="$(command -v "$t")" && ln -sf "$src" "$FAKE/path/$t"
 done
 ln -sf "$FAKE/bin/curl" "$FAKE/path/curl"
@@ -154,13 +154,23 @@ if [ "$(printf '%s' "$posted" | jq -r '.session_id')" = "sess-perm-1" ] \
   && [ "$(printf '%s' "$posted" | jq -r 'keys | join(",")')" = "session_id,tool_input,tool_name,wait_secs" ]; then
   ok "POST body is exactly {session_id, tool_name, tool_input, wait_secs} (120 by default)"
 else bad "POST body (got: $posted)"; fi
-if grep -qx 'http://127.0.0.1:4999/api/dispatch/perm' "$D/argv.1" \
+if grep -qxE 'http://127.0.0.1:4999/api/dispatch/perm\?call=Bash:[0-9a-f]{16}' "$D/argv.1" \
   && grep -qx 'http://127.0.0.1:4999/api/dispatch/perm/d-7?session_id=sess-perm-1' "$D/argv.2"; then
-  ok "POST /api/dispatch/perm then GET .../perm/<id>?session_id=<sid>"
+  ok "POST /api/dispatch/perm?call=<tool>:<hash> then GET .../perm/<id>?session_id=<sid>"
 else bad "urls (argv1: $(tr '\n' ' ' <"$D/argv.1"))"; fi
+# The blocked beat of the same request, so that the daemon sees one question.
+seen="$(printf '%s' "$GOOD" | env XDG_CACHE_HOME="$TMPROOT/cache-call" KB_BEAT_DRYRUN=1 KB_BEAT_PERMISSION_LOG=/dev/stdout \
+  "$HOOKS_DIR/kb-beat-permission.sh" | jq -r '.detail.call')"
+[ -n "$seen" ] && grep -qxF "http://127.0.0.1:4999/api/dispatch/perm?call=$seen" "$D/argv.1" \
+  && ok "the call has the name the blocked beat gives it" || bad "call name (beat: $seen, argv1: $(tr '\n' ' ' <"$D/argv.1"))"
+mv "$FAKE/path/sha256sum" "$FAKE/sha256sum.away"
+run "$GOOD" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="http://127.0.0.1:4999/"
+[ "$OUT" = "$ALLOW" ] && grep -qx 'http://127.0.0.1:4999/api/dispatch/perm' "$D/argv.1" \
+  && ok "without a hash program the request goes out unnamed" || bad "no sha256sum (out=$OUT)"
+mv "$FAKE/sha256sum.away" "$FAKE/path/sha256sum"
 # ASKTODO: a subagent's name rides the query, so the body stays as it was
 run "$(printf '%s' "$GOOD" | jq -c '.agent_id="a1" | .agent_type="judge security"')" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="http://127.0.0.1:4999/"
-if grep -qx 'http://127.0.0.1:4999/api/dispatch/perm?asked_by=judge%20security' "$D/argv.1" \
+if grep -qxE 'http://127.0.0.1:4999/api/dispatch/perm\?asked_by=judge%20security&call=Bash:[0-9a-f]{16}' "$D/argv.1" \
   && [ "$(jq -r 'keys | join(",")' "$D/body.1")" = "session_id,tool_input,tool_name,wait_secs" ]; then
   ok "a subagent is named in the query; the body is unchanged"
 else bad "asked_by query (argv1: $(tr '\n' ' ' <"$D/argv.1"))"; fi
@@ -185,7 +195,7 @@ if [ "$(wc -l <"$TMPROOT/cache-url/kb/token-withheld.log" 2>/dev/null | tr -d ' 
 else bad "refusal log ($(cat "$TMPROOT/cache-url/kb/token-withheld.log" 2>/dev/null))"; fi
 printf 'https://other.example/\n' >"$XDG_CONFIG_HOME/kb/daemon-url"
 run "$GOOD" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="https://other.example"
-if [ "$OUT" = "$ALLOW" ] && grep -qx 'https://other.example/api/dispatch/perm' "$D/argv.1" \
+if [ "$OUT" = "$ALLOW" ] && grep -qxE 'https://other.example/api/dispatch/perm\?call=Bash:[0-9a-f]{16}' "$D/argv.1" \
   && grep -qx 'Authorization: Bearer tok-synthetic-123' "$D/headers.1"; then
   ok "the URL stored beside the token is asked, with the token"
 else bad "stored URL (rc=$RC out=$OUT)"; fi
@@ -217,7 +227,7 @@ run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FIL
 if [ "$OUT" = "$ALLOW" ] && ! grep -q '^Authorization' "$D"/headers.*; then ok "the other daemon's token is known in a CRLF file too"; else bad "the shared token went out through a CRLF file"; fi
 printf 'tok-synthetic-123\n' >"$XDG_CONFIG_HOME/kb/token"
 run "$GOOD" FAKE_POLL_SEQ=allow KB_DAEMON_URL=http://127.0.0.1:4000 KB_TERM_DAEMON_URL=/
-if [ "$OUT" = "$ALLOW" ] && grep -qx 'http://127.0.0.1:4000/api/dispatch/perm' "$D/argv.1"; then ok "a KB_TERM_DAEMON_URL of slashes only is an unset one"; else bad "KB_TERM_DAEMON_URL=/ (out=$OUT)"; fi
+if [ "$OUT" = "$ALLOW" ] && grep -qxE 'http://127.0.0.1:4000/api/dispatch/perm\?call=Bash:[0-9a-f]{16}' "$D/argv.1"; then ok "a KB_TERM_DAEMON_URL of slashes only is an unset one"; else bad "KB_TERM_DAEMON_URL=/ (out=$OUT)"; fi
 run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FILE=token
 if ! grep -q '^Authorization' "$D"/headers.*; then ok "a relative KB_TERM_TOKEN_FILE is not read"; else bad "relative token file"; fi
 # Not even the address stored beside the token, and never the first daemon instead.
@@ -304,10 +314,10 @@ polls_over() { # <wait secs> [env...]: sets N to the number of polls of one unan
     FAKE_POLL_SEQ=pending KB_PERM_WAIT_SECS="$w" "$@"
   N="$(cat "$D/p" 2>/dev/null || echo 0)"
 }
-# 0..14 every second, then 15, 18, ... 117; the give-up is a call of its own.
+# 0..14 every second, then 15, 17, ... 119; the give-up is a call of its own.
 polls_over 120
-[ "$N" = 50 ] && ok "a 120 s wait polls every second for 15 s, then every 3 s (50 polls)" || bad "polls over 120 s: $N (want 50)"
-[ "$(calls)" = 52 ] && ok "and still ends with one give-up" || bad "calls over 120 s: $(calls) (want 52)"
+[ "$N" = 68 ] && ok "a 120 s wait polls every second for 15 s, then every 2 s (68 polls)" || bad "polls over 120 s: $N (want 68)"
+[ "$(calls)" = 70 ] && ok "and still ends with one give-up" || bad "calls over 120 s: $(calls) (want 70)"
 polls_over 40 KB_PERM_POLL_SECS=5
 [ "$N" = 8 ] && ok "a longer KB_PERM_POLL_SECS is kept after the first 15 s" || bad "polls over 40 s at 5 s: $N (want 8)"
 

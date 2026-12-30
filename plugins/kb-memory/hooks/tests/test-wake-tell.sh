@@ -32,7 +32,7 @@ PATH="$TMPROOT/bin:$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; d
   [ -n "$d" ] && [ ! -e "$d/kb-term" ] && printf '%s:' "$d"
 done)"
 export PATH
-unset KB_TERM_ID
+unset KB_TERM_ID CLAUDE_JOB_DIR
 
 # Answers `tell --help` as told: 0 knows the verb, 2 is an older one. A line sent
 # by the hook itself would leave a trace.
@@ -69,6 +69,8 @@ if [ "$(printf '%s\n' "$out" | grep -cxF "$WANT")" = 1 ]; then ok "an agent in a
 if [ "$((${#out} - ${#plain}))" = "$((${#WANT} + 2))" ]; then ok "it adds that sentence and no more"; else bad "it adds that sentence and no more"; fi
 
 [ "$(wake KB_TERM_ID=abcd1234 FAKE_TELL_RC=2)" = "$plain" ] && ok "a kb without the verb: nothing" || bad "a kb without the verb: nothing"
+# `/fork` of Claude Code: a session of its own, in no terminal, with the id of one.
+[ "$(wake KB_TERM_ID=abcd1234 CLAUDE_JOB_DIR="$TMPROOT")" = "$plain" ] && ok "a session in the background: nothing" || bad "a session in the background: nothing"
 [ ! -e "$TMPROOT/sent" ] && ok "the hook sends nothing itself" || bad "the hook sends nothing itself"
 
 echo

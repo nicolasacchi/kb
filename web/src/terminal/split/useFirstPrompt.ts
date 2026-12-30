@@ -9,8 +9,12 @@
 // In memory only, as the stash is: a page that is left while the text still waits
 // gives it back for the next visit, a reload loses it.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import type { LiveStatusRow } from "../../api/sessions";
 import type { TermRow } from "../../api/terms";
+import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
+import { termAsks } from "../asks";
 import { firstPromptWaits, stashFirstPrompt, takeFirstPrompt } from "../hub/firstPromptStash";
 
 /** From the first sign of the session to its prompt. */
@@ -21,6 +25,17 @@ export interface FirstPrompt {
   text: string | undefined;
   /** What still waits. */
   waiting: { text: string; now: () => void } | null;
+}
+
+/** The live row of session `sid` in the cache; it fetches nothing. Followed only while `sid` is given. */
+function useCachedLive(sid: string | null): LiveStatusRow | undefined {
+  const qc = useContext(QueryClientContext);
+  const subscribe = useCallback((cb: () => void) => (qc === undefined || sid === null ? () => undefined : qc.getQueryCache().subscribe(cb)), [qc, sid]);
+  return useSyncExternalStore(
+    subscribe,
+    () => (sid === null ? undefined : qc?.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.session_id === sid)),
+    () => undefined,
+  );
 }
 
 export function useFirstPrompt(termId: string, row: TermRow | undefined, onText: () => void): FirstPrompt {
@@ -51,7 +66,8 @@ export function useFirstPrompt(termId: string, row: TermRow | undefined, onText:
     heldNow.current = null;
     setHeld(null);
   }, []);
-  const ready = !!row?.session_id && row.blocked !== true && !row.pane_dead && !row.stale;
+  const live = useCachedLive(held === null ? null : (row?.session_id ?? null));
+  const ready = !!row?.session_id && !termAsks(row, live) && !row.pane_dead && !row.stale;
   useEffect(() => {
     if (held === null || !ready) return;
     const t = setTimeout(now, READY_MS);

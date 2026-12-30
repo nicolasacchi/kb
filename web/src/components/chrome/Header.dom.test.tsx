@@ -91,7 +91,7 @@ afterEach(() => {
 
 describe("Header desktop (DKSHELLA)", () => {
   it("every icon-only control has an aria-label AND a title", () => {
-    const { container } = mount();
+    const { container } = mount("/notes?kb=canon");
     // Every control in the right cluster (the pills carry only a hidden count, so they are icon-only too).
     const all = Array.from(container.querySelectorAll<HTMLElement>(".kb-spine__right a, .kb-spine__right button"));
     expect(all.length).toBeGreaterThanOrEqual(7);
@@ -105,7 +105,7 @@ describe("Header desktop (DKSHELLA)", () => {
   });
 
   it("the right cluster is IconBtn-looking and the pills hide their count from AT", () => {
-    const { container } = mount();
+    const { container } = mount("/notes?kb=canon");
     const anchor = container.querySelector(".kb-anchor")!;
     expect(anchor.className).toBe("kb-ibtn kb-ibtn--badge kb-anchor");
     expect(anchor.querySelector(".kb-ibtn__badge")!.getAttribute("aria-hidden")).toBe("true");
@@ -113,6 +113,15 @@ describe("Header desktop (DKSHELLA)", () => {
     expect(inbox.className).toBe("kb-ibtn kb-ibtn--accent kb-ibtn--badge kb-inbox");
     expect(inbox.getAttribute("aria-label")).toBe("comments inbox: 3 open");
     expect(container.querySelector('[data-kb-act="capture"]')!.className).toBe("kb-ibtn");
+  });
+
+  it("leaves search and Add to the Library, which has its own; the map as a home keeps the bar's", () => {
+    const has = (c: HTMLElement) => ["[data-kb-act='capture']", ".kb-search-mini"].map((s) => c.querySelector(s) !== null);
+    expect(has(mount("/?kb=canon").container)).toEqual([false, false]);
+    cleanup();
+    expect(has(mount("/?kb=canon&shell=map").container)).toEqual([true, true]);
+    cleanup();
+    expect(has(mount("/notes?kb=canon").container)).toEqual([true, true]);
   });
 
   it("the keyboard help button is the Keyboard icon and still toggles the sheet", () => {

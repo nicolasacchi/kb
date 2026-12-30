@@ -1,6 +1,6 @@
-import { test, type Page } from "./test";
+import { expect, test, type Page } from "./test";
 import { BASE } from "./helpers";
-import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizontalOverflow, probeSurface, table, take, type Region, type Row } from "./fixtures/phone2-probe";
+import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizontalOverflow, probeSurface, sweepTargets, table, take, type Region, type Row } from "./fixtures/phone2-probe";
 
 // PHUI2 unit 0b - the long pages probe (web): Settings (every tab), atlas, history, canvas. Answers Q5
 // (is the Config save bar covered by the tab bar?), Q6 (after tapping an atlas dot, is the inspector
@@ -71,7 +71,7 @@ test("atlas: Q6 inspector after tapping a dot", async ({ page }, info) => {
   await probeSurface(page, info, {
     surface: "atlas",
     open: goto("/?view=atlas", ".atlas__canvas"),
-    regions: { canvas: { sel: ".atlas__canvas" }, header: { sel: ".atlas__header" }, "header buttons": { sel: ".atlas__density", all: true }, inspector: { sel: ".kb-atlas-insp" }, "tab bar": { sel: ".kb-tabbar" } },
+    regions: { canvas: { sel: ".atlas__canvas" }, header: { sel: ".atlas__header" }, "header buttons": { sel: ".atlas__density", all: true }, "tab bar": { sel: ".kb-tabbar" } },
     after: async (p, size) => {
       const sz = `${size.width}x${size.height}`;
       const canvas = p.locator(".atlas__canvas");
@@ -82,10 +82,19 @@ test("atlas: Q6 inspector after tapping a dot", async ({ page }, info) => {
         return;
       }
       const [lx, ly] = first.split(",").map(Number);
-      await canvas.click({ position: { x: (box.width * lx) / 600, y: (box.height * ly) / 360 } }).catch(() => undefined);
+      // The canvas "contains" its 600x360 space (lib/atlasFit.ts): one scale, centred.
+      const s = Math.min(box.width / 600, box.height / 360);
+      // Nothing is chosen: the phone draws no details at all.
+      await expect(p.locator(".kb-atlas-insp")).toHaveCount(0);
+      await canvas.tap({ position: { x: (box.width - 600 * s) / 2 + lx * s, y: (box.height - 360 * s) / 2 + ly * s } });
+      // The details come up in a sheet, on screen, and stay up after the tap.
+      const sheet = p.locator(".kb-sheet");
+      await expect(sheet.locator(".kb-atlas-insp__btn--primary")).toBeInViewport();
       await p.waitForTimeout(500);
+      await expect(sheet).toBeVisible();
+      expect(await sweepTargets(p, ".kb-sheet", [".kb-sheet__handle"]), `${sz} atlas sheet targets under 44 px`).toEqual([]);
       const m = await p.evaluate(() => {
-        const i = document.querySelector<HTMLElement>(".kb-atlas-insp:not(.kb-atlas-insp--empty):not(.kb-atlas-insp--collapsed)");
+        const i = document.querySelector<HTMLElement>(".kb-sheet");
         if (!i) return null;
         const r = i.getBoundingClientRect();
         return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom), vw: window.innerWidth, vh: window.innerHeight };

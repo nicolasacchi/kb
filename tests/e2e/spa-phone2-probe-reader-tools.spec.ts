@@ -164,7 +164,7 @@ const capOf = (size: { width: number; height: number }, region: string) =>
 
 test.describe("PH2-TOOLS-A caps", () => {
   for (const size of SIZES) {
-    test(`${size.width}x${size.height}: peek sheet, 44 px rail, no head, no FAB at rest, no shelf`, async ({ page }) => {
+    test(`${size.width}x${size.height}: half sheet, a handle and six 44 px tabs, no FAB at rest, no shelf`, async ({ page }) => {
       await page.setViewportSize(size);
       await openSheet(page);
       const m = await page.evaluate(() => {
@@ -178,37 +178,42 @@ test.describe("PH2-TOOLS-A caps", () => {
           sheet: box(".kb-pinsp"),
           icons: box(".kb-pinsp__icons"),
           body: box(".kb-pinsp__body"),
-          head: document.querySelectorAll(".kb-pinsp__sheet-head, .kb-pinsp__grab, .kb-pinsp__sheet-x").length,
+          handle: box(".kb-pinsp .kb-panel__handle"),
           tabs: [...document.querySelectorAll<HTMLElement>(".kb-pinsp__icons button")].map((b) => b.getBoundingClientRect().height),
           fab: document.querySelectorAll(".kb-immersive-toggle").length,
           shelf: getComputedStyle(document.querySelector(".detail__main")!).paddingBottom,
           scrollW: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         };
       });
-      expect(m.head).toBe(0);
+      expect(m.handle!.h).toBeGreaterThanOrEqual(44);
       expect(m.fab).toBe(0);
       expect(m.shelf).toBe("0px");
-      expect(m.sheet!.h).toBeLessThanOrEqual(size.height * 0.46);
+      expect(m.sheet!.h).toBeLessThanOrEqual(size.height * 0.53);
       expect(m.sheet!.h).toBeLessThanOrEqual(capOf(size, "sheet")!.h!);
       expect(m.icons!.h).toBeLessThanOrEqual(capOf(size, "rail icons")!.h!);
       expect(m.body!.h).toBeLessThanOrEqual(capOf(size, "sheet body")!.h!);
-      expect(m.tabs.length).toBeGreaterThanOrEqual(8);
+      expect(m.tabs).toHaveLength(6);
       for (const h of m.tabs) expect(h).toBeGreaterThanOrEqual(capOf(size, "rail buttons")!.h!);
       expect(m.scrollW).toBeLessThanOrEqual(0);
     });
   }
 
-  test("390x760: the caption names the tab (not About), and Contents is not a seventh tab", async ({ page }) => {
+  test("390x760: the open tab says its name, at 14 px and whole", async ({ page }) => {
     await page.setViewportSize(SIZES[0]);
     await openSheet(page);
-    await expect(page.locator(".kb-pinsp__rail-cap")).toHaveCount(0);
-    await expect(page.locator("[data-kb-itab]")).toHaveCount(6);
-    await page.locator('.kb-pinsp [data-kb-act="dock-versions"]').click();
-    await expect(page.locator(".kb-pinsp__rail-cap")).toHaveText("versions");
-    await page.locator('.kb-pinsp [data-kb-itab="links"]').click();
-    await expect(page.locator(".kb-pinsp__rail-cap")).toHaveText("Links");
-    const cap = await page.locator(".kb-pinsp__rail-cap").evaluate((e) => getComputedStyle(e).fontSize);
-    expect(cap).toBe("12px");
+    const open = page.locator('.kb-pinsp__icons [aria-selected="true"]');
+    await expect(open).toHaveText("About");
+    await expect(page.locator("[data-kb-itab]")).toHaveCount(4);
+    for (const [sel, name] of [['[data-kb-act="dock-versions"]', "Versions"], ['[data-kb-itab="links"]', "Links"]]) {
+      await page.locator(`.kb-pinsp ${sel}`).click();
+      await expect(open).toHaveText(name);
+      const label = await open.locator(".kb-panel__tab-label").evaluate((e) => ({
+        size: getComputedStyle(e).fontSize,
+        cut: e.scrollWidth - e.clientWidth,
+      }));
+      expect(label.size).toBe("14px");
+      expect(label.cut).toBeLessThanOrEqual(0);
+    }
   });
 
   test("390x760: full screen control exists only while immersive, 44 px, and the shelf stays 0", async ({ page }) => {

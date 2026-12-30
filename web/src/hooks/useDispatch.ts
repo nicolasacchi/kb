@@ -4,8 +4,8 @@
 // `["dispatch"]` prefix (and `["sessions", "card"]`, whose `control` lane
 // counts the same rows). No hook here subscribes to anything.
 
-import { useCallback, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import {
   fetchDispatchList,
   fetchDispatchPolicy,
@@ -14,7 +14,8 @@ import {
   type DispatchPolicy,
   type DispatchRule,
 } from "../api/dispatch";
-import { bannerActs, boardHolds, controlledSessions, mergeActs, pendingCount } from "../lib/dispatchBoard";
+import type { RequestKind } from "../api/generated/RequestKind";
+import { bannerActs, boardAsk, boardHolds, handOverEnds, mergeActs, pendingCount } from "../lib/dispatchBoard";
 
 export const DISPATCH_KEY = ["dispatch"] as const;
 export const DISPATCH_LIST_KEY = ["dispatch", "list"] as const;
@@ -159,22 +160,12 @@ export function useSessionActs(sid: string | undefined, enabled: boolean): Dispa
   );
 }
 
-const EMPTY_SET: ReadonlySet<string> = new Set();
-
 /** The acts that are open: ONE read, shared by every row that asks about its session. */
 const DISPATCH_OPEN_OPTIONS = {
   queryKey: DISPATCH_OPEN_KEY,
   queryFn: ({ signal }: { signal: AbortSignal }) => fetchDispatchList({ state: "pending-operator,queued" }, signal),
   staleTime: Infinity,
 };
-
-/** The sessions with an open act addressed to them: ONE query shared by every Now-band row. */
-export function useControlledSessions(): ReadonlySet<string> {
-  const enabled = useDispatchEnabled();
-  const q = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled });
-  const data = q.data;
-  return useMemo(() => (enabled && data?.kind === "ok" ? controlledSessions(data.data.items) : EMPTY_SET), [enabled, data]);
-}
 
 /**
  * Whether the Dispatch board answers for session `sid` now (`boardHolds`), so nothing else may offer to. Null
@@ -183,9 +174,32 @@ export function useControlledSessions(): ReadonlySet<string> {
 export function useDispatchHolds(sid: string): boolean | null {
   const probe = useQuery(DISPATCH_PROBE_OPTIONS).data;
   const open = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled: probe?.kind === "ok" }).data;
+  const items = open?.kind === "ok" ? open.data.items : undefined;
+  // A decision that nobody fetches writes no event: look again when it stops counting.
+  const [looks, again] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const ends = (items ?? []).map(handOverEnds).filter((t): t is number => t !== null && t > now);
+    if (ends.length === 0) return;
+    const timer = setTimeout(() => again((n) => n + 1), Math.min(...ends) - now + 50);
+    return () => clearTimeout(timer);
+  }, [items, looks]);
   if (probe === undefined) return null;
   if (probe.kind !== "ok") return false;
-  return open?.kind === "ok" ? boardHolds(open.data.items, sid) : null;
+  return items !== undefined ? boardHolds(items, sid) : null;
+}
+
+/** The act on the Dispatch board that asks what session `sid` waits for; null when there is none, or none is known. */
+export function useBoardAsk(sid: string, kind?: RequestKind): string | null {
+  const probe = useQuery(DISPATCH_PROBE_OPTIONS).data;
+  const open = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled: probe?.kind === "ok" }).data;
+  return probe?.kind === "ok" && open?.kind === "ok" ? boardAsk(open.data.items, sid, kind) : null;
+}
+
+/** The same, read again now: what the board showed may have been answered since. */
+export async function readBoardAsk(qc: QueryClient, sid: string, kind?: RequestKind): Promise<string | null> {
+  const open = await qc.fetchQuery({ ...DISPATCH_OPEN_OPTIONS, staleTime: 0 });
+  return open.kind === "ok" ? boardAsk(open.data.items, sid, kind) : null;
 }
 
 /**

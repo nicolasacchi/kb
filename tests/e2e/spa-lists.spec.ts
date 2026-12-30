@@ -66,6 +66,7 @@ test("create via UI, entries appear live over SSE, reorder persists", async ({
 
   // Create through the index form.
   await page.goto(`${BASE}/lists`);
+  await page.getByRole("button", { name: "New list" }).click();
   await page.getByLabel("new list title").fill(title);
   await page.getByRole("button", { name: "Create" }).click();
   const card = page
@@ -191,7 +192,7 @@ test("read state derives from reading progress; manual toggle overrides", async 
   await expect(row2.locator(".kb-listd__dot")).toHaveClass(/is-read/);
   await expect(row2.locator(".kb-listd__dot")).toHaveClass(/is-override/);
   await expect(page.locator(".kb-list-card__stats").first()).toContainText(
-    "2/2 read",
+    "All read",
   );
 
   // Toggling a derived-read entry overrides it UNREAD (re-read intent).
@@ -218,8 +219,8 @@ test("entry remove + list delete (confirm) land back on the index", async ({
   await row.getByRole("button", { name: "remove entry" }).click();
   await expect(page.getByTestId("list-entry")).toHaveCount(0);
 
-  // Exact: the list's own title is a button too (rename), and it holds the word.
-  await page.getByRole("button", { name: "delete", exact: true }).click();
+  await page.getByTestId("listd-more").click();
+  await page.getByTestId("listd-delete").click();
   await page.locator("dialog.confirm .confirm__go").click();
   await expect(page).toHaveURL(/\/lists$/);
   await expect(

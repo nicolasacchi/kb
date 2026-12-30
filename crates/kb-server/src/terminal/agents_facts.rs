@@ -8,13 +8,21 @@
 //! run. "No end recorded" is all that `open` says. What is not known is left
 //! out.
 //!
-//! **No transcript text is kept.** Of an agent's transcript this keeps times,
-//! counts, names of tools and one short target per tool call. The lines of a
-//! transcript and of a journal go through the secrets scrub before they are
-//! parsed. The other two files (the end of a run, what is known of an agent at
-//! its start) are parsed as they are, so [`clean`] is what protects them: it
-//! scrubs a text as a whole before it is cut. Every text that is kept must go
-//! through it, whatever file it is from.
+//! **One sentence of an answer or an error, and no more transcript text.** Of an
+//! agent's transcript this keeps times, counts, names of tools, one short target
+//! per tool call, and the first sentence of the last answer or error, which the
+//! list sends for an agent that finished or failed (AGENTDATA). Of a result in
+//! the journal it keeps that sentence and up to three short pieces, never sent,
+//! by which the result is found again in the request of a later agent. What an
+//! agent was asked, did and gave back in full is `agents_about`'s, for one agent
+//! at a time.
+//!
+//! The lines of a transcript and of a journal go through the secrets scrub
+//! before they are parsed. The other two files (the end of a run, what is known
+//! of an agent at its start) are parsed as they are, so [`clean`] is what
+//! protects them: it scrubs a text as a whole before it is cut. Every text that
+//! is kept must go through it or its sisters in `kb_core::sessions::agent_about`,
+//! whatever file it is from.
 //!
 //! **Bounded.** The session can write these files itself, so their number of
 //! entries is no bound: [`MAX_RUN_AGENTS`] and the other limits below are.
@@ -24,13 +32,17 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use kb_core::invisible::one_line;
-use kb_core::session_scrub::{scrub_text, scrub_transcript, ScrubOptions};
+use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+use kb_core::sessions::agent_about::{
+    clean_line, host_of, is_claude_limit, is_usage_limit, opened_files, reduced, said_by_call,
+    said_in, Node, SAID_MAX,
+};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::terminal::agents::{
-    TermAgent, TermAgentCounts, TermAgentPending, TermAgentRun, TermAgentRunStatus, TermAgentState,
-    TermAgentTool, TermAgentWhy, TermAgentsAnswer, SCHEMA,
+    TermAgent, TermAgentCounts, TermAgentPending, TermAgentRef, TermAgentRun, TermAgentRunStatus,
+    TermAgentState, TermAgentTool, TermAgentWhy, TermAgentsAnswer, SCHEMA,
 };
 use crate::terminal::wire::{FsAgentFile, FsAgentFileKind, FsSide};
 
@@ -53,6 +65,8 @@ const MAX_ROWS: usize = 2000;
 const MAX_PHASES: usize = 100;
 /// Most tool calls of one message that are kept as open.
 const MAX_PENDING: usize = 256;
+/// Most agents that one is said to work on the result of.
+const MAX_AFTER: usize = 12;
 /// The longest key of a journal entry that is kept.
 const KEY_MAX: usize = 256;
 /// How a Claude agent hands its answer to whoever started it. Its result is
@@ -61,19 +75,11 @@ const HANDBACK_TOOL: &str = "SubagentHandback";
 /// How the harness's own note begins when the operator stopped an agent.
 const INTERRUPTED: &str = "[Request interrupted";
 
-/// A text of the harness as it may be kept and sent: secrets removed from the
-/// whole of it, then one line without control, invisible and reordering
+/// A short text of the harness as it may be kept and sent: secrets removed from
+/// the whole of it, then one line without control, invisible and reordering
 /// characters, then cut.
 pub(crate) fn clean(text: &str) -> Option<String> {
-    let (text, _) = scrub_text(text)?;
-    let mut line = one_line(&text);
-    if line != text {
-        // An invisible character can hide a secret from the scrub, and without
-        // it the secret is whole again.
-        line = scrub_text(&line)?.0;
-    }
-    let cut: String = line.trim().chars().take(TEXT_MAX).collect();
-    (!cut.is_empty()).then_some(cut)
+    clean_line(text, TEXT_MAX)
 }
 
 fn text_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -96,29 +102,7 @@ pub(crate) fn is_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Whether an error is a usage limit, from its text: the harnesses name the
-/// limit ("weekly limit", "usage limits"). The size of a context is a limit too
-/// and is not meant.
-fn is_usage_limit(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    // "You've hit your limit", or one named after a model.
-    let hit = text.split_once("hit your ");
-    let hit = hit.is_some_and(|(_, rest)| rest.contains("limit") && !rest.contains("context"));
-    hit || [
-        "usage limit",
-        "rate limit",
-        "session limit",
-        "daily limit",
-        "weekly limit",
-        "monthly limit",
-        "hour limit",
-        "spend limit",
-    ]
-    .iter()
-    .any(|words| text.contains(words))
-}
-
-fn why_of(limit: bool) -> TermAgentWhy {
+pub(crate) fn why_of(limit: bool) -> TermAgentWhy {
     if limit {
         TermAgentWhy::Limit
     } else {
@@ -173,6 +157,9 @@ impl Written {
 struct Call {
     id: String,
     tool: TermAgentTool,
+    /// One sentence of the answer it hands over. It counts when the call
+    /// succeeds.
+    said: Option<String>,
 }
 
 /// The facts of one agent's transcript, folded line by line.
@@ -192,6 +179,12 @@ pub(crate) struct AgentFacts {
     pending: Vec<Call>,
     last_tool: Option<TermAgentTool>,
     last: AgentLast,
+    /// One sentence of the answer or of the error that `last` is about. New work
+    /// clears it.
+    said: Option<String>,
+    /// One sentence of the last answer that was handed over with a call. It
+    /// counts before `said`, as in the answer about one agent.
+    handed: Option<String>,
     /// omp: the agent was put away, and no message came after that.
     exited: bool,
 }
@@ -209,7 +202,7 @@ impl AgentFacts {
             if omp {
                 self.omp_record(&record);
             } else {
-                self.claude_record(&record);
+                self.claude_record(&record, line);
             }
         }
     }
@@ -226,11 +219,19 @@ impl AgentFacts {
     fn new_message(&mut self, id: Option<&str>) {
         if id.is_none() || self.message.as_deref() != id {
             self.pending.clear();
+            self.said = None;
             self.message = id.map(str::to_string);
         }
     }
 
-    fn started(&mut self, id: &str, name: &str, input: Option<&Value>, at: Option<i64>) {
+    fn started(
+        &mut self,
+        id: &str,
+        name: &str,
+        input: Option<&Value>,
+        at: Option<i64>,
+        said: Option<String>,
+    ) {
         let name = clean(name).unwrap_or_else(|| "tool".to_string());
         let tool = TermAgentTool {
             target: input.and_then(|i| target(&name, i)),
@@ -243,6 +244,7 @@ impl AgentFacts {
             self.pending.push(Call {
                 id: id.to_string(),
                 tool,
+                said,
             });
         }
     }
@@ -250,16 +252,19 @@ impl AgentFacts {
     /// A tool call has its result. Answers whether the agent handed over its
     /// answer with it.
     fn returned(&mut self, id: &str, failed: bool) -> bool {
-        let is_handback = |c: &Call| c.id == id && c.tool.name == HANDBACK_TOOL;
-        let handed_back = !failed && self.pending.iter().any(is_handback);
-        self.pending.retain(|c| c.id != id);
+        let at = self.pending.iter().position(|c| c.id == id);
+        let call = at.map(|at| self.pending.remove(at));
         self.errors = self.errors.saturating_add(u32::from(failed));
-        handed_back
+        let Some(call) = call.filter(|_| !failed) else {
+            return false;
+        };
+        self.handed = call.said.or(self.handed.take());
+        call.tool.name == HANDBACK_TOOL
     }
 
     /// One record of a Claude transcript. Only the messages count: the other
     /// records can carry copies of them, and times from before the agent.
-    fn claude_record(&mut self, record: &Value) {
+    fn claude_record(&mut self, record: &Value, line: &str) {
         self.is_agent = Some(true);
         let kind = text_at(record, "type").unwrap_or_default();
         if kind != "assistant" && kind != "user" {
@@ -273,6 +278,7 @@ impl AgentFacts {
         let blocks = blocks.map_or(&[][..], Vec::as_slice);
         self.last = AgentLast::Going;
         if kind == "user" {
+            self.said = None;
             for block in blocks {
                 if text_at(block, "type") == Some("tool_result") {
                     let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
@@ -292,11 +298,9 @@ impl AgentFacts {
         let id = text_at(message, "id");
         self.new_message(id);
         if record.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
-            let mut said = blocks.iter().filter_map(|b| text_at(b, "text"));
-            let limit = text_at(record, "error") == Some("rate_limit")
-                || text_at(record, "apiError") == Some("usage_limit_reached")
-                || said.any(is_usage_limit);
-            self.last = AgentLast::Failed(why_of(limit));
+            let said = texts_of(blocks);
+            self.last = AgentLast::Failed(why_of(is_claude_limit(record, &said)));
+            self.said = said_in(&said, SAID_MAX);
             return;
         }
         // The harness's own messages carry a name in angle brackets here.
@@ -306,15 +310,21 @@ impl AgentFacts {
         if let Some(n) = usage.and_then(|u| u.get("output_tokens")?.as_u64()) {
             self.written.add(id, n);
         }
-        for block in blocks {
+        for (index, block) in blocks.iter().enumerate() {
             if text_at(block, "type") == Some("tool_use") {
                 let name = text_at(block, "name").unwrap_or_default();
                 let id = text_at(block, "id").unwrap_or_default();
-                self.started(id, name, block.get("input"), at);
+                let said = said_by_call(line, index, name, SAID_MAX);
+                self.started(id, name, block.get("input"), at, said);
             }
         }
         if text_at(message, "stop_reason") == Some("end_turn") && self.pending.is_empty() {
             self.last = AgentLast::Answered;
+            // The first record of the message that has words has its first
+            // sentence.
+            if self.said.is_none() {
+                self.said = said_in(&texts_of(blocks), SAID_MAX);
+            }
         }
     }
 
@@ -358,6 +368,7 @@ impl AgentFacts {
         let at = self.message_at(record);
         self.exited = false;
         self.last = AgentLast::Going;
+        self.said = None;
         match text_at(message, "role").unwrap_or_default() {
             "toolResult" => {
                 let failed = message.get("isError").and_then(Value::as_bool) == Some(true);
@@ -370,19 +381,25 @@ impl AgentFacts {
                     self.written.add(None, n);
                 }
                 let blocks = message.get("content").and_then(Value::as_array);
-                for block in blocks.into_iter().flatten() {
+                let blocks = blocks.map_or(&[][..], Vec::as_slice);
+                for block in blocks {
                     if text_at(block, "type") == Some("toolCall") {
                         let name = text_at(block, "name").unwrap_or_default();
                         let id = text_at(block, "id").unwrap_or_default();
-                        self.started(id, name, block.get("arguments"), at);
+                        self.started(id, name, block.get("arguments"), at, None);
                     }
                 }
                 self.last = match text_at(message, "stopReason").unwrap_or_default() {
                     "error" => {
                         let said = text_at(message, "errorMessage").unwrap_or_default();
+                        self.said = said_in(said, SAID_MAX);
                         AgentLast::Failed(why_of(is_usage_limit(said)))
                     }
                     "aborted" => AgentLast::Aborted,
+                    "stop" if self.pending.is_empty() => {
+                        self.said = said_in(&texts_of(blocks), SAID_MAX);
+                        AgentLast::Answered
+                    }
                     _ if self.pending.is_empty() => AgentLast::Answered,
                     _ => AgentLast::Going,
                 };
@@ -392,39 +409,42 @@ impl AgentFacts {
     }
 }
 
+/// The words of a message.
+fn texts_of(blocks: &[Value]) -> String {
+    let texts = blocks
+        .iter()
+        .filter(|b| text_at(b, "type") == Some("text"))
+        .filter_map(|b| text_at(b, "text"));
+    texts.collect::<Vec<_>>().join("\n")
+}
+
 /// What a tool call works on, in a few words: a file's name without its folder,
-/// a search pattern, a host, or for a command its description, else its first
-/// line. Nothing for a tool this does not know.
+/// a search pattern, a host, or for a command its description or omp's short
+/// intent, else its first line. Nothing for a tool this does not know.
 fn target(tool: &str, input: &Value) -> Option<String> {
     let text = |keys: &[&str]| {
         keys.iter()
-            .find_map(|k| text_at(input, k))
-            .filter(|t| !t.trim().is_empty())
+            .filter_map(|k| text_at(input, k))
+            .find(|t| !t.trim().is_empty())
     };
     let found = match tool.to_ascii_lowercase().as_str() {
-        "bash" | "powershell" => match text(&["description"]) {
+        "bash" | "powershell" => match text(&["description", "i"]) {
             Some(said) => said,
             None => text(&["command"])?.lines().find(|l| !l.trim().is_empty())?,
         },
         "read" | "edit" | "multiedit" | "write" | "notebookedit" => {
-            let path = text(&["file_path", "notebook_path", "path"])?;
+            // An omp edit has no path of its own: its input names the files.
+            let named = text(&["file_path", "notebook_path", "path"]);
+            let path = named.or_else(|| opened_files(text(&["input"])?).next())?;
             path.trim_end_matches('/').rsplit('/').next()?
         }
         "grep" | "glob" | "find" | "websearch" | "web_search" => {
             text(&["pattern", "query", "path"])?
         }
-        "webfetch" | "web_fetch" => host(text(&["url"])?)?,
+        "webfetch" | "web_fetch" => host_of(text(&["url"])?)?,
         _ => return None,
     };
     clean(found)
-}
-
-/// The host of a URL, without a user name or a password before it.
-fn host(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?;
-    (!host.is_empty()).then_some(host)
 }
 
 /// One agent that a run started.
@@ -433,6 +453,24 @@ struct Started {
     id: String,
     label: Option<String>,
     phase: Option<String>,
+    /// How many results the journal had before it was started.
+    before: usize,
+}
+
+/// What is kept of the result of one agent.
+#[derive(Default)]
+struct Handed {
+    said: Option<String>,
+    /// By these it is found again in the request of a later agent. Never sent.
+    marks: Vec<String>,
+}
+
+/// The one field of a `result` line that has text in it, with its keys in the
+/// order they were written.
+#[derive(Deserialize)]
+struct ResultLine {
+    #[serde(default)]
+    result: Node,
 }
 
 /// The journal of a run: which agents it started, and which have a result.
@@ -443,7 +481,9 @@ pub(crate) struct JournalFacts {
     /// The ids in `started`.
     ids: HashSet<String>,
     /// Those of `ids` that have a result.
-    results: HashSet<String>,
+    results: HashMap<String, Handed>,
+    /// Their ids in the order the results came.
+    order: Vec<String>,
     /// How many starts were left out.
     more: u32,
 }
@@ -477,10 +517,19 @@ impl JournalFacts {
                         id: id.to_string(),
                         label: clean_at(&record, "label"),
                         phase: clean_at(&record, "phase"),
+                        before: self.order.len(),
                     });
                 }
                 Some("result") if self.ids.contains(id) => {
-                    self.results.insert(id.to_string());
+                    let result = serde_json::from_str::<ResultLine>(line);
+                    let result = result.map(|l| l.result).unwrap_or_default();
+                    let handed = Handed {
+                        said: result.said(SAID_MAX),
+                        marks: result.marks(),
+                    };
+                    if self.results.insert(id.to_string(), handed).is_none() {
+                        self.order.push(id.to_string());
+                    }
                 }
                 _ => {}
             }
@@ -511,11 +560,20 @@ impl JournalFacts {
                     agents.len() - 1
                 }
             };
-            if !self.results.contains(&s.id) {
+            if !self.results.contains_key(&s.id) {
                 waiting.insert(&s.key, at);
             }
         }
         agents
+    }
+
+    /// The results that were there before the agent `id` was started, in their
+    /// order: never its own, and none of an earlier try, which has none. `None`:
+    /// its start is not in what is read of the journal.
+    fn before(&self, id: &str) -> Option<impl Iterator<Item = (&str, &Handed)>> {
+        let started = self.started.iter().find(|s| s.id == id)?;
+        let before = self.order[..started.before].iter();
+        Some(before.filter_map(move |id| Some((id.as_str(), self.results.get(id)?))))
     }
 
     /// The ids that each agent had before, for those that had any.
@@ -540,6 +598,8 @@ struct EndedAgent {
     tries: u32,
     state: TermAgentState,
     why: Option<TermAgentWhy>,
+    /// One sentence of its error.
+    said: Option<String>,
     started_unix: Option<i64>,
     ended_unix: Option<i64>,
     duration_ms: Option<u64>,
@@ -550,6 +610,8 @@ struct EndedAgent {
 /// The file that is written when a run ends.
 pub(crate) struct RunFacts {
     status: TermAgentRunStatus,
+    /// One sentence of the run's own error.
+    said: Option<String>,
     name: Option<String>,
     task_id: Option<String>,
     phases: Vec<String>,
@@ -564,7 +626,8 @@ pub(crate) struct RunFacts {
 
 impl RunFacts {
     /// `None` when the text is not such a file. The document holds prompts and
-    /// results too; it is dropped here, and each text kept of it is cleaned.
+    /// results too; it is dropped here, and each text kept of it is cleaned. Of
+    /// an error one sentence is kept.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(text).ok()?;
         v.as_object()?;
@@ -591,6 +654,7 @@ impl RunFacts {
                 _ => TermAgentState::Stopped,
             };
             let failed = state == TermAgentState::Failed;
+            let error = text_at(a, "error").filter(|_| failed);
             let ended = state != TermAgentState::Stopped;
             agents.push(EndedAgent {
                 id: text_at(a, "agentId")
@@ -604,8 +668,8 @@ impl RunFacts {
                     .and_then(|n| u32::try_from(n).ok())
                     .map_or(1, |n| n.max(1)),
                 state,
-                why: failed
-                    .then(|| why_of(is_usage_limit(text_at(a, "error").unwrap_or_default()))),
+                why: failed.then(|| why_of(is_usage_limit(error.unwrap_or_default()))),
+                said: error.and_then(|e| said_in(e, SAID_MAX)),
                 started_unix: secs(a, "startedAt"),
                 ended_unix: secs(a, "lastProgressAt").filter(|_| ended),
                 duration_ms: count(a, "durationMs"),
@@ -631,6 +695,7 @@ impl RunFacts {
                 Some("killed") => TermAgentRunStatus::Killed,
                 _ => TermAgentRunStatus::Ended,
             },
+            said: text_at(&v, "error").and_then(|e| said_in(e, SAID_MAX)),
             name: clean_at(&v, "workflowName"),
             task_id: clean_at(&v, "taskId"),
             phases,
@@ -899,8 +964,9 @@ impl Held {
     }
 
     /// The files to read, the most telling first: the journals of the runs that
-    /// have not ended, the files of those that have, then the agents from the
-    /// newest on.
+    /// have not ended and of the ended ones that are sent with their agents, the
+    /// files of the ended runs, then the agents from the newest on. Never the
+    /// agents of an ended run.
     pub(crate) fn wanted(&self, now: i64, asked: Option<&str>) -> Vec<Wanted> {
         let mut journals = Vec::new();
         let mut ends = Vec::new();
@@ -908,18 +974,19 @@ impl Held {
         let mut open: HashMap<&str, bool> = HashMap::new();
         for (at, run) in self.run_ids().into_iter().enumerate() {
             let stand = self.stand(run, now);
-            if let Stand::Ended(_) = stand {
+            let shown = Self::is_shown(at, run, &stand, asked);
+            let ended = matches!(stand, Stand::Ended(_));
+            if (shown || !ended) && self.journal_due(run) {
+                journals.push(Wanted::Journal(run.to_string()));
+            }
+            if ended {
                 let file = self.run_file(FsAgentFileKind::Run, run);
                 if file.is_some_and(|f| self.runs.get(run).is_none_or(|r| r.is_due(f))) {
                     ends.push(Wanted::Run(run.to_string()));
                 }
                 continue;
             }
-            open.insert(run, Self::is_shown(at, run, &stand, asked));
-            let file = self.run_file(FsAgentFileKind::Journal, run);
-            if file.is_some_and(|f| self.journals.get(run).is_none_or(|r| r.is_due(f))) {
-                journals.push(Wanted::Journal(run.to_string()));
-            }
+            open.insert(run, shown);
         }
         let agents = self.of_kind(FsAgentFileKind::Agent).filter(|f| {
             let key = key_of(f);
@@ -939,7 +1006,7 @@ impl Held {
                 // nothing to add.
                 Some(false) => {
                     let journal = self.journals.get(run);
-                    !journal.is_some_and(|j| j.facts.results.contains(&key.1))
+                    !journal.is_some_and(|j| j.facts.results.contains_key(&key.1))
                 }
             }
         });
@@ -956,6 +1023,17 @@ impl Held {
             parent: file.parent.clone(),
             id: id.to_string(),
         })
+    }
+
+    /// The inode and the size of the listed file of an agent.
+    pub(crate) fn place_of(&self, run: Option<&str>, id: &str) -> Option<(u64, u64)> {
+        self.agent_file(run, id).map(|f| (f.inode, f.size))
+    }
+
+    /// Whether there is more to read of the journal of `run`.
+    pub(crate) fn journal_due(&self, run: &str) -> bool {
+        let file = self.run_file(FsAgentFileKind::Journal, run);
+        file.is_some_and(|f| self.journals.get(run).is_none_or(|r| r.is_due(f)))
     }
 
     /// Whether a listed file is an agent; `None` when only a read can tell.
@@ -1042,6 +1120,7 @@ impl Held {
             counts: None,
             agents_omitted: true,
             agents: Vec::new(),
+            said: None,
         };
         let agents = match stand {
             Stand::Ended(None) => {
@@ -1056,12 +1135,14 @@ impl Held {
                 row.started_unix = end.started_unix;
                 row.ended_unix = end.ended_unix;
                 row.duration_ms = end.duration_ms;
-                let journal = self.journals.get(run);
-                let mut earlier = journal.map(|j| j.facts.earlier()).unwrap_or_default();
+                let failed = end.status == TermAgentRunStatus::Failed;
+                row.said = end.said.clone().filter(|_| failed);
+                let journal = self.journals.get(run).map(|j| &j.facts);
+                let mut earlier = journal.map(JournalFacts::earlier).unwrap_or_default();
                 let agents: Vec<TermAgent> = end
                     .agents
                     .iter()
-                    .filter_map(|a| self.ended_row(run, a, &mut earlier))
+                    .filter_map(|a| self.ended_row(run, a, journal, &mut earlier))
                     .collect();
                 // An agent that never got an id is counted and has no row.
                 let no_id = end.agents.iter().filter(|a| a.id.is_none()).count();
@@ -1109,8 +1190,8 @@ impl Held {
             let id = tried.now.id.as_str();
             named.insert(id);
             named.extend(&tried.earlier);
-            let has_result = journal.is_some_and(|j| j.results.contains(id));
-            let mut row = self.live_row(Some(run), id, has_result, now);
+            let result = journal.and_then(|j| j.results.get(id));
+            let mut row = self.live_row(Some(run), id, result, now);
             // The file's own words are the harness's newer ones; the journal
             // fills in before the file is there.
             row.phase = row.phase.or(tried.now.phase.clone());
@@ -1131,7 +1212,7 @@ impl Held {
         rows.extend(
             others
                 .into_iter()
-                .map(|id| self.live_row(Some(run), id, false, now)),
+                .map(|id| self.live_row(Some(run), id, None, now)),
         );
         for row in &mut rows {
             if row.label == row.id {
@@ -1148,7 +1229,7 @@ impl Held {
 
     fn direct_row(&self, file: &FsAgentFile, now: i64) -> TermAgent {
         let id = file.id.as_deref().unwrap_or_default();
-        self.live_row(None, id, false, now)
+        self.live_row(None, id, None, now)
     }
 
     /// The facts of an agent, when all that is in its file now is in them.
@@ -1159,7 +1240,13 @@ impl Held {
     }
 
     /// One agent from its own files. `result`: its run has a result of it.
-    fn live_row(&self, run: Option<&str>, id: &str, result: bool, now: i64) -> TermAgent {
+    fn live_row(
+        &self,
+        run: Option<&str>,
+        id: &str,
+        result: Option<&Handed>,
+        now: i64,
+    ) -> TermAgent {
         let file = self.agent_file(run, id);
         let meta = Meta::of(file);
         let facts = self.current(run, id);
@@ -1168,7 +1255,7 @@ impl Held {
         let (mut state, why) = if self.omp {
             omp_state(has_output, facts)
         } else {
-            claude_state(result, run.is_none(), meta.finished, facts)
+            claude_state(result.is_some(), run.is_none(), meta.finished, facts)
         };
         let worked = last_write.or(run.and_then(|r| self.worked_ms(r)).map(|ms| ms / 1000));
         let quiet = worked.is_none_or(|at| now - at >= NO_END_SECS);
@@ -1217,16 +1304,18 @@ impl Held {
             context_tokens: None,
             pending: facts.filter(|_| !ended).and_then(pending),
             last_tool: facts.and_then(|f| f.last_tool.clone()),
+            said: said(state, result.and_then(|r| r.said.as_ref()), facts),
         }
     }
 
     /// One agent of an ended run: the run's own file, and beside it what was read
-    /// of the agent's file while the run went on. `earlier`: the ids that the
-    /// agents of the run had before.
+    /// of the agent's file while the run went on. Its answer is in the journal.
+    /// `earlier`: the ids that the agents of the run had before.
     fn ended_row(
         &self,
         run: &str,
         a: &EndedAgent,
+        journal: Option<&JournalFacts>,
         earlier: &mut HashMap<&str, Vec<String>>,
     ) -> Option<TermAgent> {
         let id = a.id.as_deref()?;
@@ -1241,6 +1330,12 @@ impl Held {
             _ => a.why,
         };
         let label = a.label.clone().or_else(|| agent_type.clone());
+        let handed = journal.and_then(|j| j.results.get(id)?.said.as_ref());
+        let known = if a.state == TermAgentState::Failed {
+            a.said.as_ref()
+        } else {
+            handed
+        };
         Some(TermAgent {
             id: id.to_string(),
             label: label.unwrap_or_else(|| id.to_string()),
@@ -1263,8 +1358,69 @@ impl Held {
             context_tokens: a.context_tokens,
             pending: None,
             last_tool: facts.and_then(|f| f.last_tool.clone()),
+            said: said(a.state, known, facts),
         })
     }
+
+    /// The name that the list has for an agent of a run.
+    fn label(&self, run: &str, id: &str) -> String {
+        let ended = self.runs.get(run).and_then(|r| r.facts.as_ref());
+        let ended = ended.and_then(|end| {
+            let agent = end.agents.iter().find(|a| a.id.as_deref() == Some(id))?;
+            agent.label.clone()
+        });
+        let started = || {
+            let journal = &self.journals.get(run)?.facts;
+            journal.started.iter().find(|s| s.id == id)?.label.clone()
+        };
+        let meta = Meta::of(self.agent_file(Some(run), id));
+        let label = ended.or(meta.label).or_else(started).or(meta.agent_type);
+        label.unwrap_or_else(|| id.to_string())
+    }
+
+    /// The agents of `run` whose result stands word for word in `request`, in
+    /// the order of their results: only those that had it before the agent `id`
+    /// was started, or a text that both quote from their common task would make
+    /// a false link. What stands in the operator's own words says nothing either.
+    /// `None`: the journal does not say yet when the agent was started.
+    pub(crate) fn quoted_in(
+        &self,
+        run: &str,
+        id: &str,
+        request: &str,
+        operator: Option<&str>,
+    ) -> Option<Vec<TermAgentRef>> {
+        let before = self.journals.get(run)?.facts.before(id)?;
+        let request = reduced(request);
+        let operator = operator.map(reduced).unwrap_or_default();
+        let is_quoted = |mark: &String| request.contains(mark) && !operator.contains(mark);
+        let quoted = before.filter(|(_, r)| r.marks.iter().any(is_quoted));
+        let refs = quoted.take(MAX_AFTER).map(|(id, _)| TermAgentRef {
+            id: id.to_string(),
+            label: self.label(run, id),
+        });
+        Some(refs.collect())
+    }
+}
+
+/// The one sentence of an agent that finished or failed: `known` from its run,
+/// else what its own file says last.
+fn said(
+    state: TermAgentState,
+    known: Option<&String>,
+    facts: Option<&AgentFacts>,
+) -> Option<String> {
+    if !matches!(state, TermAgentState::Finished | TermAgentState::Failed) {
+        return None;
+    }
+    // An error is never sent as an answer, nor the other way round.
+    let own = |f: &AgentFacts| match (state, f.last) {
+        (TermAgentState::Failed, AgentLast::Failed(_)) => f.said.clone(),
+        (TermAgentState::Failed, _) => None,
+        (_, AgentLast::Failed(_)) => f.handed.clone(),
+        _ => f.handed.clone().or_else(|| f.said.clone()),
+    };
+    known.cloned().or_else(|| facts.and_then(own))
 }
 
 fn pending(facts: &AgentFacts) -> Option<TermAgentPending> {
@@ -1631,7 +1787,9 @@ mod tests {
         assert_eq!(why("a3"), (TermAgentState::Open, None));
         let counts = run.counts.unwrap();
         assert_eq!((counts.open, counts.failed, counts.limit), (1, 2, 1));
-        assert!(!serde_json::to_string(run).unwrap().contains("weekly"));
+        let said = |id| row(&run.agents, id).said.as_deref();
+        assert_eq!((said("a1"), said("a2")), (Some(limit), Some(other)));
+        assert_eq!(said("a3"), None, "it went on after its error");
     }
 
     #[test]
@@ -1697,12 +1855,20 @@ mod tests {
         assert_eq!(told.runs[0].status, TermAgentRunStatus::Ended);
         assert_eq!(told.runs[0].counts, None);
         assert!(told.partial);
-        assert_eq!(held.wanted(NOW, None), [Wanted::Run(RUN.to_string())]);
+        let run = RUN.to_string();
+        let both = [Wanted::Journal(run.clone()), Wanted::Run(run)];
+        assert_eq!(held.wanted(NOW, None), both);
 
-        held.put_run(RUN, &ended_run("killed").to_string());
+        let mut end = ended_run("killed");
+        end["error"] = json!("private words");
+        held.put_run(RUN, &end.to_string());
+        let mut handed = result("k1", "a1");
+        handed["result"] = json!({"text": "Two parts are there. private words"});
+        held.put_journal(RUN, &[started("k1", "a1", "facts"), handed]);
         let told = held.told();
         let run = &told.runs[0];
         assert!(!told.partial, "no transcript of it is read");
+        assert_eq!(run.said, None, "only a failed run says its error");
         assert_eq!(run.status, TermAgentRunStatus::Killed);
         assert_eq!(run.name.as_deref(), Some("review-wave"));
         assert_eq!(run.task_id.as_deref(), Some("w1"));
@@ -1717,10 +1883,19 @@ mod tests {
         assert_eq!((a.tries, a.context_tokens), (2, Some(87231)));
         assert_eq!((a.output_tokens, a.readable), (None, true));
         assert_eq!(a.ended_unix, Some(NOW - 400));
+        assert_eq!(a.said.as_deref(), Some("Two parts are there."));
+        let limited = row(&run.agents, "a3").said.as_deref();
+        assert_eq!(limited, Some("You've hit your weekly limit"));
         let late = row(&run.agents, "a2");
-        assert_eq!(late.state, TermAgentState::Stopped);
+        assert_eq!((late.state, &late.said), (TermAgentState::Stopped, &None));
         assert_eq!((late.ended_unix, late.readable), (None, false));
         assert!(!serde_json::to_string(&told).unwrap().contains("private"));
+
+        let mut end = ended_run("failed");
+        end["error"] = json!("The script threw. private words");
+        held.put_run(RUN, &end.to_string());
+        let said = held.told().runs[0].said.clone();
+        assert_eq!(said.as_deref(), Some("The script threw."));
     }
 
     #[test]
@@ -1774,7 +1949,10 @@ mod tests {
         files.sort_by_key(|f| -f.mtime_ms);
         held.list(files, 0);
         held.put_run("r1", &ended_run("completed").to_string());
-        for run in ["r2", "r3", "r4"] {
+        // An ended run that is sent with its agents has its journal read.
+        let first = held.wanted(NOW, None);
+        assert_eq!(first[0], Wanted::Journal("r1".to_string()));
+        for run in ["r1", "r2", "r3", "r4"] {
             let journal = [started("k1", "a1", "one"), result("k1", "a1")];
             held.put_journal(run, &journal);
         }
@@ -2171,11 +2349,156 @@ mod tests {
         assert_eq!(t("read", path).as_deref(), Some("router.rs"));
         let query = json!({"query": "openat2"});
         assert_eq!(t("web_search", query).as_deref(), Some("openat2"));
+        // An omp edit names its files in its input, and an omp command says what
+        // it is for in a field of its own.
+        let edit = json!({"input": "@@:open /work/src/a/gate.rs\n@@ 3\n+x\n@@:open b.rs\n"});
+        assert_eq!(t("edit", edit).as_deref(), Some("gate.rs"));
+        let bash = json!({"command": "cargo test", "i": "Running the tests"});
+        assert_eq!(t("bash", bash).as_deref(), Some("Running the tests"));
+        let blank = json!({"command": "ls", "description": " ", "i": "Looking"});
+        assert_eq!(t("Bash", blank).as_deref(), Some("Looking"));
         // An unknown tool, a missing field and another type say nothing.
+        assert_eq!(t("edit", json!({"input": "no file"})), None);
         assert_eq!(t("mcp__x__send", json!({"text": "private"})), None);
         assert_eq!(t("Bash", json!({})), None);
         assert_eq!(t("Read", json!({"file_path": 7})), None);
         assert_eq!(t("WebFetch", json!({"url": "no host"})), None);
+    }
+
+    // invariant:11 one sentence of an answer or an error, and no more of it
+    #[test]
+    fn an_agent_that_ended_says_one_sentence_of_how() {
+        let text = |t: &str| json!([{"type": "text", "text": t}]);
+        let answer = "Two routes are open. private words";
+        let hands = |name: &str, input: Value| {
+            let call = calls(9, "m1", "t1", name, input);
+            vec![user(10, "private words"), call]
+        };
+        let structured = json!({"notes": ["private words"], "summary": answer});
+        let with = |mut records: Vec<Value>, more: Value| {
+            records.push(more);
+            records
+        };
+        let handed = with(
+            hands(HANDBACK_TOOL, json!({"message": answer})),
+            returns(8, "t1", false),
+        );
+        let short = Some("Two routes are open.");
+        let cases = [
+            (
+                "told",
+                vec![says(8, "m1", 5, "end_turn", text(answer))],
+                short,
+            ),
+            (
+                "structured",
+                with(
+                    with(
+                        hands("StructuredOutput", structured),
+                        returns(8, "t1", false),
+                    ),
+                    says(7, "m2", 5, "end_turn", text("private words")),
+                ),
+                short,
+            ),
+            ("handed", handed.clone(), short),
+            // Open: the call has no result, it failed, or new work came.
+            (
+                "waits",
+                hands(HANDBACK_TOOL, json!({"message": answer})),
+                None,
+            ),
+            (
+                "refused",
+                with(
+                    hands(HANDBACK_TOOL, json!({"message": answer})),
+                    returns(8, "t1", true),
+                ),
+                None,
+            ),
+            ("again", with(handed, user(7, "one more thing")), None),
+        ];
+        let mut held = Held::new(false);
+        let listed = cases
+            .iter()
+            .map(|(id, ..)| agent_file(None, id, json!({}), 5));
+        held.list(listed.collect(), 0);
+        for (id, records, _) in &cases {
+            held.put_agent(None, id, records);
+        }
+        let told = held.told();
+        for (id, _, said) in &cases {
+            assert_eq!(row(&told.direct, id).said.as_deref(), *said, "{id}");
+        }
+        assert!(!serde_json::to_string(&told).unwrap().contains("private"));
+
+        let mut held = Held::new(true);
+        let ids = ["done", "failed", "works"];
+        let files = ids.map(|id| FsAgentFile {
+            has_output: true,
+            ..file(FsAgentFileKind::Agent, None, Some(id), 5)
+        });
+        held.list(files.to_vec(), 0);
+        let mut failed = omp_says(5, "error", json!([]));
+        failed["message"]["errorMessage"] = json!("The model is away. private words");
+        let done = omp_says(5, "stop", text(answer));
+        let works = vec![done.clone(), omp_call(4)];
+        for (id, records) in ids.iter().zip([vec![done], vec![failed], works]) {
+            let all: Vec<Value> = omp_head().into_iter().chain(records).collect();
+            held.put_agent(None, id, &all);
+        }
+        let told = held.told();
+        let said = |id| row(&told.direct, id).said.as_deref();
+        assert_eq!(said("done"), short);
+        assert_eq!(said("failed"), Some("The model is away."));
+        assert_eq!(said("works"), None);
+        assert!(!serde_json::to_string(&told).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn a_request_names_the_agents_whose_result_it_quotes() {
+        let long = |what: &str| {
+            format!("{what} is described here in enough words to be found again, line by \"line\".\nThen more.")
+        };
+        let with = |id: &str, text: String| {
+            let mut r = result(id, id);
+            r["result"] = json!({"verdict": "ok", "facts": text});
+            r
+        };
+        let started = |id: &str| started(id, id, &format!("name-{id}"));
+        let common =
+            "Every agent of this run is told the same rules, which stand in this one line.";
+        let journal = [
+            started("a1"),
+            started("a2"),
+            started("a3"),
+            started("a4"),
+            with("a1", long("The first part")),
+            with("a2", long("The second part")),
+            with("a4", common.to_string()),
+            started("b1"),
+            with("a3", long("The third part")),
+            with("b1", long("The own answer")),
+        ];
+        let held = open_run(&["a1", "a2", "a3", "a4", "b1"], &journal);
+        let quoted = |id: &str, request: &str, operator: Option<&str>| {
+            let refs = held.quoted_in(RUN, id, request, operator)?;
+            Some(refs.into_iter().map(|r| r.id).collect::<Vec<_>>())
+        };
+        // As escaped JSON, and as it is.
+        let escaped = json!({"facts": long("The second part")}).to_string();
+        let request = format!("Compare.\n{escaped}\n\n{}", long("The first part"));
+        assert_eq!(quoted("b1", &request, None).unwrap(), ["a1", "a2"]);
+        let refs = held.quoted_in(RUN, "b1", &request, None).unwrap();
+        assert_eq!(refs[0].label, "name-a1");
+        // One whose result came after this agent was started, and its own.
+        let late = format!("{} {}", long("The third part"), long("The own answer"));
+        assert!(quoted("b1", &late, None).unwrap().is_empty());
+        // What the operator wrote for all of them links nobody.
+        assert_eq!(quoted("b1", common, None).unwrap(), ["a4"]);
+        assert!(quoted("b1", common, Some(common)).unwrap().is_empty());
+        // Its start is not in the journal yet.
+        assert_eq!(quoted("zz", &request, None), None);
     }
 
     #[test]

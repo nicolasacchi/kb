@@ -72,12 +72,6 @@ interface Row extends HarnessCaps {
    */
   pictureMaxBytes: number | null;
   /**
-   * It does not report that its question was answered: a refused permission stays "blocked" until the next message,
-   * an approved one until its tool has ended (docs/live-sessions.md, "Honest gaps"). Only where its screen can be
-   * read for it (`attach/promptRef.ts`).
-   */
-  unblocksLate: boolean;
-  /**
    * While it asks for an approval, Ctrl-O unfolds what it asks about (omp shortens a long command there). Nobody
    * says the same of Claude, whose question may read the key.
    */
@@ -106,8 +100,8 @@ const OMP_ROWS: readonly ExtraKey[] = [
 ];
 
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, expandInApproval: false, agentKeys: NO_AGENT_KEYS, extraKeys: [], pictureMaxBytes: null, unblocksLate: true, pasteLines: null, copyMargin: 0, copyBroken: false },
-  omp: { conversation: true, backgroundGuard: false, expandKey: true, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, expandInApproval: true, agentKeys: OMP_KEYS, extraKeys: OMP_ROWS, pictureMaxBytes: 20 * 1024 * 1024, unblocksLate: false, pasteLines: 90, copyMargin: 1, copyBroken: true },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, expandInApproval: false, agentKeys: NO_AGENT_KEYS, extraKeys: [], pictureMaxBytes: null, pasteLines: null, copyMargin: 0, copyBroken: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: true, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, expandInApproval: true, agentKeys: OMP_KEYS, extraKeys: OMP_ROWS, pictureMaxBytes: 20 * 1024 * 1024, pasteLines: 90, copyMargin: 1, copyBroken: true },
 };
 
 /** One cell of the table, by name. */
@@ -122,10 +116,9 @@ export const CAPABILITIES: Readonly<Record<"claude" | "omp", Readonly<Row>>> = {
  */
 export const OMP_GAPS: Readonly<Partial<Record<Capability, string>>> = {
   backgroundGuard: "omp has no background supervisor that /bg or Left could hand the conversation to, so there is nothing to confirm.",
-  unblocksLate: "omp reports that its question was answered at once, so its screen needs no second look.",
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, expandInApproval: false, agentKeys: NO_AGENT_KEYS, extraKeys: [], pictureMaxBytes: null, unblocksLate: false, pasteLines: null, copyMargin: 0, copyBroken: false };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, expandInApproval: false, agentKeys: NO_AGENT_KEYS, extraKeys: [], pictureMaxBytes: null, pasteLines: null, copyMargin: 0, copyBroken: false };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -235,11 +228,6 @@ export function keepsPictures(harness: string): boolean {
 /** The largest picture file the harness takes as a picture, or null when no limit is known. */
 export function pictureMaxBytes(harness: string): number | null {
   return row(harness).pictureMaxBytes;
-}
-
-/** Its "blocked" can be old, and its screen tells whether it still asks. */
-export function unblocksLate(harness: string): boolean {
-  return row(harness).unblocksLate;
 }
 
 /** What the harness does with a message that arrives while it works, or null when that is not known. */

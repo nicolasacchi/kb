@@ -9,6 +9,12 @@
 //! (`GET /api/kb/{kb}/docs`) and a caller word from [`CALLERS`]. Never a path as
 //! it was asked for, a query, an id, a user or an address.
 //!
+//! The pages of the web app are counted too, because a route cannot say which
+//! page was opened (`POST /api/metrics/page`). A page is kept as `PAGE <word>`
+//! with a word from [`PAGES`], in the same map, and one from [`DEVICES`] where a
+//! route has its caller: the file stays `kb-usage/1`. A report gives them as
+//! `pages`, never among `routes` or `unused`.
+//!
 //! A request costs one lookup in a map that never changes and one atomic add.
 //! A task takes the numbers over once a minute and writes them every ten
 //! minutes, and only if there are new ones; the last write is after the last
@@ -41,10 +47,45 @@ const WEB: usize = 0;
 const CLI: usize = 1;
 const UNKNOWN: usize = 2;
 
+/// The pages of the web app that are counted. A closed list: a beacon with any
+/// other word counts nothing. `web/src/lib/pageCount.ts` says which address is
+/// which word.
+pub const PAGES: [&str; 20] = [
+    "front",
+    "library",
+    "document",
+    "search",
+    "memory",
+    "worklog",
+    "session",
+    "day",
+    "slates",
+    "slate",
+    "terminals",
+    "terminal",
+    "lists",
+    "list",
+    "notes",
+    "inbox",
+    "dispatch",
+    "guests",
+    "settings",
+    "other",
+];
+
+/// What a page was opened on.
+pub const DEVICES: [&str; 2] = ["phone", "computer"];
+
+/// What stands before a page word in a day file. No route starts so.
+const PAGE_KEY: &str = "PAGE ";
+
+/// Beacons a minute for one caller that is not on this machine.
+pub const PAGE_POSTS_PER_MIN: u32 = 60;
+
 const TICK: Duration = Duration::from_secs(60);
 const TICKS_PER_WRITE: u32 = 10;
 
-/// route -> caller -> requests
+/// route -> caller -> requests, and `PAGE <word>` -> device -> openings
 type Counts = BTreeMap<String, BTreeMap<String, u64>>;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -69,6 +110,23 @@ pub struct Slot {
     caller: usize,
 }
 
+/// Where one opening of a page is counted.
+#[derive(Debug, Clone, Copy)]
+pub struct PageSlot {
+    page: usize,
+    device: usize,
+}
+
+impl PageSlot {
+    /// `None` for a word that is not in [`PAGES`] or [`DEVICES`].
+    pub fn of(page: &str, device: &str) -> Option<Self> {
+        Some(PageSlot {
+            page: PAGES.iter().position(|p| *p == page)?,
+            device: DEVICES.iter().position(|d| *d == device)?,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct UsageCounts {
     dir: PathBuf,
@@ -78,6 +136,8 @@ pub struct UsageCounts {
     by_path: HashMap<String, Vec<(String, usize)>>,
     /// Requests since the last [`UsageCounts::tick`], one row per route.
     fresh: Vec<[AtomicU64; CALLERS.len()]>,
+    /// The same for pages, one row per word of [`PAGES`].
+    fresh_pages: [[AtomicU64; DEVICES.len()]; PAGES.len()],
     /// Never taken by a request.
     day: Mutex<Day>,
 }
@@ -99,6 +159,24 @@ pub struct UsageReport {
     pub routes: Vec<RouteUsage>,
     /// Registered routes nobody called on these days.
     pub unused: Vec<String>,
+    /// Pages of the web app that were opened, most opened first.
+    pub pages: Vec<PageUsage>,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct PageUsage {
+    /// A word of [`PAGES`].
+    pub page: String,
+    pub opens: u64,
+    pub devices: DeviceOpens,
+    /// By UTC day, only days with an opening.
+    pub days: BTreeMap<NaiveDate, u64>,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct DeviceOpens {
+    pub phone: u64,
+    pub computer: u64,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -122,6 +200,7 @@ impl UsageReport {
             counted_since: None,
             routes: Vec::new(),
             unused: Vec::new(),
+            pages: Vec::new(),
         }
     }
 }
@@ -205,6 +284,7 @@ impl UsageCounts {
         let day = open_day(&dir, today);
         UsageCounts {
             fresh: routes.iter().map(|_| Default::default()).collect(),
+            fresh_pages: Default::default(),
             dir,
             routes,
             by_path,
@@ -225,6 +305,10 @@ impl UsageCounts {
 
     pub fn count(&self, slot: Slot) {
         self.fresh[slot.route][slot.caller].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn count_page(&self, slot: PageSlot) {
+        self.fresh_pages[slot.page][slot.device].fetch_add(1, Ordering::Relaxed);
     }
 
     /// Take over what was counted since the last call, write it when asked to or
@@ -251,8 +335,22 @@ impl UsageCounts {
         let mut report = UsageReport::off(daemon, days, today);
         report.enabled = true;
         let mut routes: BTreeMap<String, RouteUsage> = BTreeMap::new();
+        let mut pages: BTreeMap<String, PageUsage> = BTreeMap::new();
         let mut add = |date: NaiveDate, counts: &Counts| {
             for (route, callers) in counts {
+                if let Some(page) = route.strip_prefix(PAGE_KEY) {
+                    let usage = pages.entry(page.to_string()).or_default();
+                    for (device, n) in callers {
+                        match device.as_str() {
+                            "phone" => usage.devices.phone += n,
+                            "computer" => usage.devices.computer += n,
+                            _ => {}
+                        }
+                        usage.opens += n;
+                        *usage.days.entry(date).or_default() += n;
+                    }
+                    continue;
+                }
                 let usage = routes.entry(route.clone()).or_default();
                 for (caller, n) in callers {
                     usage.calls += n;
@@ -291,6 +389,11 @@ impl UsageCounts {
             .collect();
         // Stable, so equal counts stay in the order of their routes.
         report.routes.sort_by_key(|r| std::cmp::Reverse(r.calls));
+        report.pages = pages
+            .into_iter()
+            .map(|(page, usage)| PageUsage { page, ..usage })
+            .collect();
+        report.pages.sort_by_key(|p| std::cmp::Reverse(p.opens));
         report
     }
 
@@ -300,14 +403,23 @@ impl UsageCounts {
 
     fn take_fresh(&self, day: &mut Day) {
         for (route, row) in self.routes.iter().zip(&self.fresh) {
-            for (caller, n) in CALLERS.iter().zip(row) {
-                let n = n.swap(0, Ordering::Relaxed);
-                if n > 0 {
-                    let callers = day.counts.entry(route.clone()).or_default();
-                    *callers.entry(caller.to_string()).or_default() += n;
-                    day.unsaved = true;
-                }
-            }
+            take_row(day, || route.clone(), &CALLERS, row);
+        }
+        for (page, row) in PAGES.iter().zip(&self.fresh_pages) {
+            take_row(day, || format!("{PAGE_KEY}{page}"), &DEVICES, row);
+        }
+    }
+}
+
+/// Move one row of counters into the day, under `key`. The key is only made
+/// when there is something to keep.
+fn take_row(day: &mut Day, key: impl Fn() -> String, words: &[&str], row: &[AtomicU64]) {
+    for (word, n) in words.iter().zip(row) {
+        let n = n.swap(0, Ordering::Relaxed);
+        if n > 0 {
+            let kept = day.counts.entry(key()).or_default();
+            *kept.entry(word.to_string()).or_default() += n;
+            day.unsaved = true;
         }
     }
 }
@@ -531,5 +643,70 @@ mod tests {
         usage.tick(today, false);
         let report = usage.report("d".into(), 30, today);
         assert_eq!(calls(&report), [("GET /api/kbs", 1)]);
+    }
+
+    #[test]
+    fn a_page_is_counted_by_device_and_is_not_a_route() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let (first, second) = (day("2026-03-01"), day("2026-03-02"));
+        // A day written before pages were counted.
+        let usage = UsageCounts::open(dir.clone(), first);
+        count(&usage, "GET /api/kbs", WEB, 1);
+        usage.tick(first, true);
+        drop(usage);
+
+        let usage = UsageCounts::open(dir.clone(), second);
+        for device in ["computer", "computer", "phone"] {
+            usage.count_page(PageSlot::of("worklog", device).unwrap());
+        }
+        usage.count_page(PageSlot::of("library", "phone").unwrap());
+        usage.tick(second, true);
+        drop(usage);
+
+        let again = UsageCounts::open(dir, second);
+        again.count_page(PageSlot::of("worklog", "phone").unwrap());
+        let report = again.report("d".into(), 30, second);
+        assert_eq!(
+            report.pages,
+            [
+                PageUsage {
+                    page: "worklog".into(),
+                    opens: 4,
+                    devices: DeviceOpens {
+                        phone: 2,
+                        computer: 2
+                    },
+                    days: BTreeMap::from([(second, 4)]),
+                },
+                PageUsage {
+                    page: "library".into(),
+                    opens: 1,
+                    devices: DeviceOpens {
+                        phone: 1,
+                        computer: 0
+                    },
+                    days: BTreeMap::from([(second, 1)]),
+                },
+            ]
+        );
+        assert_eq!(calls(&report), [("GET /api/kbs", 1)]);
+        assert!(!report.unused.iter().any(|r| r.starts_with(PAGE_KEY)));
+        assert_eq!(report.counted_since, Some(first));
+    }
+
+    #[test]
+    fn a_word_outside_the_lists_has_no_place() {
+        for (page, device) in [
+            ("/a/kb/private.html", "phone"),
+            ("worklog?q=words", "phone"),
+            ("Worklog", "phone"),
+            ("", "computer"),
+            ("worklog", "tablet"),
+            ("worklog", ""),
+        ] {
+            assert!(PageSlot::of(page, device).is_none(), "{page} {device}");
+        }
+        assert!(PageSlot::of("other", "computer").is_some());
     }
 }

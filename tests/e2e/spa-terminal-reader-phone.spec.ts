@@ -242,7 +242,7 @@ test.describe("READER phone 390x844", () => {
     await page.locator(MORE_ROW.panels).tap();
     await expect(page.locator(MORE_SHEET)).toHaveCount(0);
     await expect(sheet).toHaveAttribute("data-open", "1");
-    await expect(sheet.locator('[role="tab"]')).toHaveCount(7);
+    await expect(sheet.locator('[role="tab"]')).toHaveCount(8);
     await expect(page.locator(PHONE_CONV)).toBeVisible();
     // With no keyboard up the sheet stands on the screen's bottom edge.
     const box = (await sheet.boundingBox())!;

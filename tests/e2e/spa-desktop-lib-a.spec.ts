@@ -2,12 +2,13 @@ import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { seedManyTags } from "./fixtures/desk-fixtures";
 
-// DK-LIB-A - the desktop Library: ONE quiet bar, the card action cluster that follows the keyboard, the rail's
-// sections. Fine pointer, 1280x720 (the probe's reference size). The pointer is never moved in the keyboard
+// The desktop Library: one row of tools over the documents, the card action cluster that follows the keyboard, the
+// sections of the Filter panel. Fine pointer, 1280x720 (the probe's reference size). The pointer is never moved in the keyboard
 // tests: the mouse stays at its initial position, away from every card.
 test.use({ viewport: { width: 1280, height: 720 } });
 
 const FOLDER = `${BASE}/?kb=canon&folder=pm`;
+const CARDS = `${FOLDER}&view=grid`;
 
 const opacity = (l: Locator) => l.evaluate((el) => Number(getComputedStyle(el).opacity));
 
@@ -17,7 +18,7 @@ async function cardsReady(page: Page): Promise<void> {
 
 test.describe("Library card action cluster (keyboard)", () => {
   test("the roving-cursor card shows its cluster with no pointer move; the other cards keep theirs hidden", async ({ page }) => {
-    await page.goto(FOLDER);
+    await page.goto(CARDS);
     await cardsReady(page);
     const cluster = page.locator(".kb-card__actions");
     // nothing is hovered, focused or under the cursor yet: every cluster is transparent
@@ -39,7 +40,7 @@ test.describe("Library card action cluster (keyboard)", () => {
   });
 
   test("Tab into a card reveals its cluster through focus-within", async ({ page }) => {
-    await page.goto(FOLDER);
+    await page.goto(CARDS);
     await cardsReady(page);
     const first = page.locator(".kb-card").first();
     await first.locator(".kb-card__link").focus();
@@ -57,7 +58,7 @@ test.describe("Library card action cluster (keyboard)", () => {
   });
 
   test("the eye says what it does: it opens the artifact in the reader", async ({ page }) => {
-    await page.goto(FOLDER);
+    await page.goto(CARDS);
     await cardsReady(page);
     const first = page.locator(".kb-card").first();
     const eye = first.locator(".kb-card__peek");
@@ -69,15 +70,14 @@ test.describe("Library card action cluster (keyboard)", () => {
   });
 });
 
-test.describe("Library bar (1280x720)", () => {
-  test("one row with a folder filter, stable across repeated measurements once the count has appeared", async ({ page }) => {
+test.describe("Library tools (1280x720)", () => {
+  test("one row, the same in five measurements, with the path of the folder at its left", async ({ page }) => {
     await page.goto(FOLDER);
-    const count = page.locator(".kb-gallery-viewbar .kb-viewbar__count");
-    await expect(count).toContainText("match");
-    await expect(count).not.toContainText("ms");
-    const bar = page.locator(".kb-gallery-viewbar [data-kb-viewbar]");
+    await expect(page.locator(".kb-pagehead__meta")).toContainText(/\d+ documents/);
+    const tools = page.locator(".kb-lib__tools");
+    await expect(tools.locator(".gallery-crumbs .gallery-h1-accent")).toHaveText("pm");
     const measure = () =>
-      bar.evaluate(
+      tools.evaluate(
         (el) =>
           new Promise<{ h: number; offRow: number }>((resolve) => {
             // one animation frame later, so a layout that is still settling has settled
@@ -85,9 +85,7 @@ test.describe("Library bar (1280x720)", () => {
               requestAnimationFrame(() => {
                 const r = el.getBoundingClientRect();
                 const mid = r.top + r.height / 2;
-                // one row: the lead and the clusters both straddle the bar's own centre line; a wrapped
-                // second row would put one of them wholly below it
-                const offRow = Array.from(el.querySelectorAll<HTMLElement>(".kb-viewbar__lead, .kb-viewbar__clusters")).filter((c) => {
+                const offRow = Array.from(el.children).filter((c) => {
                   const b = c.getBoundingClientRect();
                   return !(b.top <= mid && b.bottom >= mid);
                 }).length;
@@ -98,69 +96,81 @@ test.describe("Library bar (1280x720)", () => {
       );
     const seen: { h: number; offRow: number }[] = [];
     for (let i = 0; i < 5; i++) seen.push(await measure());
-    expect(new Set(seen.map((s) => s.h)).size, JSON.stringify(seen)).toBe(1);
-    expect(seen[0].h).toBeLessThanOrEqual(40);
+    expect(new Set(seen.map((x) => x.h)).size, JSON.stringify(seen)).toBe(1);
     expect(seen[0].offRow).toBe(0);
   });
 
-  test("quiet: the legends are not painted, the breadcrumb is in the lead, the verbs are where the unit says", async ({ page }) => {
+  test("the verbs of the folder are behind the Library's own '...'", async ({ page }) => {
     await page.goto(FOLDER);
-    const bar = page.locator(".kb-gallery-viewbar [data-kb-viewbar]");
-    await expect(bar).toBeVisible();
-    for (const l of await bar.locator(".kb-viewbar__legend").all()) {
-      const b = (await l.boundingBox())!;
-      expect(b.width).toBeLessThanOrEqual(1);
+    await expect(page.locator('[data-kb-act="folder-exact"]')).toHaveCount(0);
+    await page.locator(".kb-lib__head").getByRole("button", { name: "More", exact: true }).click();
+    for (const act of ["notes", "folder-exact", "rename-folder", "folder-zip", "folder-ebook"]) {
+      await expect(page.locator(`[role="menu"] [data-kb-act="${act}"]`)).toBeVisible();
     }
-    await expect(bar.locator(".kb-viewbar__lead .gallery-crumbs .gallery-h1-accent")).toHaveText("pm");
-    await expect(bar.locator('[data-kb-act="folder-exact"]')).toBeVisible();
-    await expect(bar.locator('[data-kb-act="rename-folder"]')).toHaveCount(0);
-    await bar.locator("[data-kb-viewbar-more]").click();
-    await expect(page.locator('[role="menu"] [data-kb-act="rename-folder"]')).toBeVisible();
-    await expect(page.locator('[role="menu"] [data-kb-act="folder-zip"]')).toBeVisible();
-    await expect(page.locator('[role="menu"] [data-kb-act="folder-ebook"]')).toBeVisible();
+    await page.locator('[role="menu"] [data-kb-act="folder-exact"]').click();
+    await expect(page).toHaveURL(/folder_exact=1/);
   });
 
-  test("the sort arrow flips ?dir=, and Density is an icon that names its state", async ({ page }) => {
-    await page.goto(`${BASE}/?kb=canon`);
-    const dir = page.locator(".sort-control__dir");
-    await expect(dir).toBeVisible();
-    await dir.click();
-    await expect(page).toHaveURL(/dir=asc/);
-    const density = page.locator('[data-kb-viewbar-control="density"]');
-    await expect(density).toHaveAttribute("title", /^Density: /);
-    const before = await density.getAttribute("title");
-    await density.click();
-    await expect(density).not.toHaveAttribute("title", before!);
+  test("a document can be downloaded from its row, and the row opens it", async ({ page }) => {
+    await page.goto(FOLDER);
+    const row = page.locator(".kb-lib__row").first();
+    await row.getByRole("button", { name: /^More for / }).click();
+    const download = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Download" }).click();
+    expect((await download).suggestedFilename()).toMatch(/\.html$/);
+    await expect(page).not.toHaveURL(/\/a\/canon\//);
+    await row.getByRole("link").click();
+    await expect(page).toHaveURL(/\/a\/canon\/pm\//);
+  });
+
+  test("Compact rows makes the rows lower, and is remembered", async ({ page }) => {
+    await page.goto(FOLDER);
+    const height = () => page.locator(".kb-lib__row").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    await expect.poll(height).toBe(56);
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    // The daemon keeps a copy, written a moment later: let it land before leaving, or a reload may read the old one.
+    const saved = (density: string) => page.waitForResponse((r) => r.request().method() === "PATCH" && r.request().postData()?.includes(density) === true);
+    const compact = saved("compact");
+    await page.getByRole("checkbox", { name: "Compact rows" }).check();
+    await compact;
+    await expect.poll(height).toBe(36);
+    await page.reload();
+    await expect.poll(height).toBe(36);
+    // Back to what it was, for the specs after this.
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    const comfy = saved("comfy");
+    await page.getByRole("checkbox", { name: "Compact rows" }).uncheck();
+    await comfy;
   });
 });
 
-test.describe("Library rail (1280x720)", () => {
-  test("Tags and Folders are open, the other sections closed, and a section's state survives a reload", async ({ page }) => {
-    await page.goto(FOLDER);
-    const head = (t: string) => page.locator(".kb-side .kb-disclosure__head", { hasText: t }).first();
-    await expect(head("Tags")).toHaveAttribute("aria-expanded", "true");
-    await expect(head("Folders")).toHaveAttribute("aria-expanded", "true");
-    await expect(head("Capabilities")).toHaveAttribute("aria-expanded", "false");
-    await expect(head("Reading")).toHaveAttribute("aria-expanded", "false");
-    await head("Capabilities").click();
-    await expect(head("Capabilities")).toHaveAttribute("aria-expanded", "true");
+test.describe("Library filters (1280x720)", () => {
+  const openFilters = (page: Page) => page.getByRole("button", { name: "Filter", exact: true }).click();
+  const head = (page: Page, t: string) => page.locator(".kb-side .kb-disclosure__head", { hasText: t }).first();
+
+  test("Folder is open and Tags closed, and a section's state survives a reload", async ({ page }) => {
+    await page.goto(`${BASE}/?kb=canon`);
+    await openFilters(page);
+    await expect(head(page, "Folder")).toHaveAttribute("aria-expanded", "true");
+    await expect(head(page, "Tags")).toHaveAttribute("aria-expanded", "false");
+    await head(page, "Tags").click();
     await page.reload();
-    await expect(head("Capabilities")).toHaveAttribute("aria-expanded", "true");
-    // restore for later specs on this daemon
-    await head("Capabilities").click();
-    await expect(head("Capabilities")).toHaveAttribute("aria-expanded", "false");
+    await openFilters(page);
+    await expect(head(page, "Tags")).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("with 60 tags the tag list is capped at 12 and the Folders head stays inside a 720 px viewport", async ({ page }) => {
+  test("with 60 tags the list is capped at 12 and the panel stays inside a 720 px window", async ({ page }) => {
     await seedManyTags(page, 60);
     await page.goto(`${BASE}/?kb=canon`);
+    await openFilters(page);
+    await head(page, "Tags").click();
     // tag rows only: the seeded facets also draw (closed) category rows, whose dot is `--none`
     const rows = page.locator(".kb-side .kb-side__row:has(.kb-side__dot:not(.kb-side__dot--none))");
-    await expect(rows.first()).toBeVisible();
     await expect(rows).toHaveCount(12);
     await expect(page.locator(".kb-side__more")).toHaveText("48 more");
-    const folders = page.locator(".kb-side .kb-disclosure__head", { hasText: "Folders" }).first();
-    const box = (await folders.boundingBox())!;
+    const box = (await page.getByRole("dialog", { name: "Filter" }).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(1280);
     expect(box.y + box.height).toBeLessThanOrEqual(720);
     await page.locator(".kb-side__more").click();
     await expect(page.locator(".kb-side__more")).toHaveCount(0);

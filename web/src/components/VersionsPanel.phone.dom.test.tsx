@@ -47,7 +47,7 @@ describe("VersionsPanel on a phone", () => {
 
   it("has no title and a 3-way icon segment that keeps its names and pressed state", () => {
     const { container } = mount();
-    expect(container.querySelector(".vp__title")).toBeNull();
+    expect(container.querySelector(".vp__head")!.textContent).not.toContain("Versions");
     const group = screen.getByRole("group", { name: "diff mode" });
     const btns = within(group).getAllByRole("button");
     expect(btns.map((b) => b.getAttribute("aria-label"))).toEqual(["text", "raw", "galley"]);
@@ -93,9 +93,8 @@ describe("VersionsPanel on a phone", () => {
 describe("VersionsPanel on desktop keeps no phone hook (the desktop tree itself is pinned by VersionsPanel.desk.dom.test)", () => {
   beforeEach(() => stubMedia(false));
 
-  it("keeps the title, the text toggle and the plain empty line", () => {
+  it("keeps the text toggle and the plain empty line", () => {
     const { container } = mount({ onOpenAsOf: () => undefined });
-    expect(container.querySelector(".vp__title")?.textContent).toBe("Versions");
     const group = screen.getByRole("group", { name: "diff mode" });
     expect(within(group).getByRole("button", { name: "text" }).textContent).toBe("text");
     expect(container.innerHTML).not.toContain("data-cp-act");

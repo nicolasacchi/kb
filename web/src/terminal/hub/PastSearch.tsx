@@ -1,13 +1,14 @@
-// SEARCH - the second group under the search field: the conversations of the past that hold the text,
-// also when their terminal is long gone. `HubSearch` asks, this shows what came of it.
+// SEARCH - the conversations of the past that hold the text, also when their terminal is long gone: the
+// second group under the search field of the Terminals page, and what the Worklog's field finds. The page
+// asks, this shows what came of it.
 //
-// A line leads to its turn on the session's page. Resume is the one way there is to go on with a session
-// (HUBHOST): a link to this page's launcher with the session in it, whatever its tool; nothing starts
+// A line leads to its turn on the session's page. "Go on" is the one way there is to go on with a session
+// (HUBHOST): a link to the launcher of the Terminals page with the session in it, whatever its tool; nothing starts
 // before the operator confirms there. A conversation that runs in a terminal now has a link to that one
-// instead. Like the terminals' lines, all of it is somebody's content: text nodes, in this page only.
+// instead, and one that runs elsewhere says so. Like the terminals' lines, all of it is somebody's content: text nodes, in this page only.
 
 import type { ReactElement } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 import type { TermSearchPastLine } from "../../api/generated/TermSearchPastLine";
 import type { TermSearchPastReply } from "../../api/generated/TermSearchPastReply";
 import type { TermSearchPastSession } from "../../api/generated/TermSearchPastSession";
@@ -15,10 +16,11 @@ import { sessionTurnUrl } from "../../lib/sessionsUrl";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { timeAgo } from "../../lib/time";
 import { DriveError } from "../phone/driveApi";
+import { busyLabel, type BusyPlace } from "./elsewhere";
 import { isEndedRow } from "./hubActions";
 import { resumeRefusal } from "./launchResume";
 import { MatchedLine, matchIn } from "./MatchedLine";
-import { buildHubUrl, FROM_HUB_STATE, parseHubUrl, type HubFilter, type HubRow } from "./termHub";
+import { buildHubUrl, FROM_HUB_STATE, type HubFilter, type HubRow } from "./termHub";
 
 export type PastState =
   | { k: "idle" }
@@ -68,11 +70,14 @@ function Conversation({
   text,
   rows,
   filter,
+  where,
 }: {
   session: TermSearchPastSession;
   text: string;
   rows: readonly HubRow[];
-  filter: HubFilter;
+  filter?: HubFilter;
+  /** It runs now, in no terminal of its own. */
+  where: BusyPlace | undefined;
 }): ReactElement {
   // The list can know better than the answer: a terminal that ended since, or one that opened.
   const row = rows.find((r) => !isEndedRow(r) && (r.term.id === s.open_term || r.term.session_id === s.session_id));
@@ -85,16 +90,22 @@ function Conversation({
         <span dir="auto">Open in {row?.title ?? open}</span>
       </Link>
     );
+  } else if (where !== undefined) {
+    act = (
+      <span className="kb-hubfind__more" data-testid="running-elsewhere">
+        {busyLabel(where)}
+      </span>
+    );
   } else if (resumeRefusal(s) === null) {
     act = (
       <Link
         className="kb-hubfind__act"
         data-testid="hub-past-resume"
         to={buildHubUrl({ filter, launch: true, resume: s.session_id })}
-        aria-label={`Resume ${s.title}`}
-        title="Opens the launcher with this session; nothing starts until you confirm"
+        aria-label={`Go on with ${s.title}`}
+        title="Opens the launcher with this session. Nothing starts until you confirm."
       >
-        Resume
+        Go on
       </Link>
     );
   }
@@ -110,7 +121,7 @@ function Conversation({
       </div>
       <p className="kb-hubfind__more" data-testid="hub-past-facts">
         {[s.project ?? "", launchHarnessLabel(s.harness)].filter((f) => f !== "").join(" · ")}
-        {open !== null || ended === "" ? null : (
+        {open !== null || where !== undefined || ended === "" ? null : (
           <>
             {" · "}
             <time dateTime={new Date(s.ended_unix * 1000).toISOString()} title={new Date(s.ended_unix * 1000).toLocaleString()}>
@@ -127,7 +138,9 @@ function Conversation({
             <li key={i}>
               <Link className="kb-hubfind__hit" data-testid="hub-past-line" to={sessionTurnUrl(s.session_id, l.turn)}>
                 <MatchedLine line={l.text} at={matchIn(l.text, text)} />{" "}
-                <span className="kb-hubfind__at">{WHO[l.role]}</span>
+                <span className="kb-hubfind__at">
+                  {l.left_behind ? `${WHO[l.role]} · left behind` : WHO[l.role]}
+                </span>
               </Link>
             </li>
           ))}
@@ -137,20 +150,32 @@ function Conversation({
   );
 }
 
-export function PastSearch({ state, text, rows }: { state: PastState; text: string; rows: readonly HubRow[] }): ReactElement {
-  const loc = useLocation();
-  // The launcher opens over the page as it is, with its filter.
-  const { filter } = parseHubUrl(loc.pathname, loc.search);
+export function PastSearch({
+  state,
+  text,
+  rows,
+  busy,
+  filter,
+  heading = "Past conversations",
+}: {
+  state: PastState;
+  text: string;
+  rows: readonly HubRow[];
+  busy: ReadonlyMap<string, BusyPlace>;
+  /** The filter the launcher keeps when it opens over the page. Absent where there is none. */
+  filter?: HubFilter;
+  heading?: string;
+}): ReactElement {
   return (
     <>
-      {state.k === "idle" ? null : <h2 className="kb-hubfind__group">Past conversations</h2>}
+      {state.k === "idle" ? null : <h2 className="kb-hubfind__group">{heading}</h2>}
       <p className="kb-hubfind__note" role="status" data-testid="hub-past-note">
         {note(state)}
       </p>
       {state.k !== "done"
         ? null
         : state.reply.sessions.map((s) => (
-            <Conversation key={s.session_id} session={s} text={text} rows={rows} filter={filter} />
+            <Conversation key={s.session_id} session={s} text={text} rows={rows} filter={filter} where={busy.get(s.session_id)} />
           ))}
     </>
   );

@@ -6,9 +6,9 @@
 # are hermetic (each builds its own mktemp sandbox with fake `kb` / `curl` /
 # daemon fixtures), so they can overlap - with one exception: the scripts of
 # lane 4 are the only users of real sockets. test-beat.sh assumes
-# 127.0.0.1:39217 is closed; test-ask.sh, test-omp-perm.sh and
-# test-omp-words.sh bind port 0 and assert that no stray request arrives.
-# Those four therefore stay serial with each other, in this order. Lane sums
+# 127.0.0.1:39217 is closed; test-ask.sh, test-omp-perm.sh,
+# test-omp-words.sh and test-omp-back.sh bind port 0 and assert that no stray
+# request arrives. Those five therefore stay serial with each other, in this order. Lane sums
 # measured ~81 / 73 / 66 / 56 s before test-omp-words.sh (a few seconds).
 #
 # Scripts inside a lane run serially. Every script runs even after a failure
@@ -24,7 +24,7 @@
 #   --list  print "<lane> <script>" for every script and exit.
 set -u
 
-EXPECTED=13
+EXPECTED=15
 
 LANE_1=(
   # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
@@ -50,6 +50,8 @@ LANE_3=(
   test-git-trailer.sh
   # A session omp stopped saving: noticed, copied, said once, captured from the copy.
   test-omp-save.sh
+  # WAYS-LEFT - the repair that captures again what older omp captures left out.
+  test-omp-left.sh
   # The wake sentence on `kb desk`, for a Claude Code and an omp session start.
   test-wake-desk.sh
 )
@@ -65,6 +67,8 @@ LANE_4=(
   test-omp-perm.sh
   # LIVEWORDS - the message omp is writing (rules on a fake clock, fake daemon).
   test-omp-words.sh
+  # WAYS-LEFT - omp says a go-back at once (fake daemon).
+  test-omp-back.sh
 )
 LANES=(LANE_1 LANE_2 LANE_3 LANE_4)
 

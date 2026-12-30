@@ -86,7 +86,7 @@ test.describe("spa reading-progress chip", () => {
     await seedProgress(request, pm[3].id, 500, 1000);
 
     // Gallery → pm/ folder. The chip on pm[3]'s card shows 50%.
-    await page.goto(`${BASE}/?folder=pm`);
+    await page.goto(`${BASE}/?folder=pm&view=grid`);
     const targetCard = page
       .getByRole("link", { name: /^Open INC-0315 · Action Items/ })
       .first();
@@ -107,6 +107,7 @@ test.describe("spa reading-progress chip", () => {
 
     // Folder section row for pm[0]'s sibling pm[3] carries the same chip.
     await page.goto(`${BASE}/a/canon/${pm[0].source_relative}`);
+    await page.locator('[data-kb-itab="folder"]').click();
     await expect(page.locator(".kb-pinsp__folder-list")).toBeVisible();
     const targetFilename = pm[3].path.split("/").pop()!;
     const row = page
@@ -127,13 +128,14 @@ test.describe("spa reading-progress chip", () => {
     await seedProgress(request, pm[2].id, 960, 1000);
 
     // Gallery card bar flips to the done treatment.
-    await page.goto(`${BASE}/?folder=pm`);
+    await page.goto(`${BASE}/?folder=pm&view=grid`);
     const doneBar = page.locator(".kb-card__progress--done");
     await expect(doneBar.first()).toBeVisible();
     await expect(doneBar.first()).toHaveAttribute("aria-label", "fully read");
 
     // Folder section row for pm[2] (viewing from a different sibling).
     await page.goto(`${BASE}/a/canon/${pm[0].source_relative}`);
+    await page.locator('[data-kb-itab="folder"]').click();
     await expect(page.locator(".kb-pinsp__folder-list")).toBeVisible();
     const targetFilename = pm[2].path.split("/").pop()!;
     const row = page
@@ -161,7 +163,7 @@ test.describe("spa reading-progress chip", () => {
     );
     expect(target).toBeDefined();
 
-    await page.goto(`${BASE}/?folder=`);
+    await page.goto(`${BASE}/?folder=&view=grid`);
     const card = page.locator(".kb-card").filter({
       hasNot: page.locator(".kb-card__progress"),
     });
@@ -208,12 +210,13 @@ test.describe("spa reading-progress chip", () => {
     expect(beacon.status()).toBe(204);
 
     await page.goto(`${BASE}/a/canon/${target.source_relative}`);
-    const body = page.locator(".kb-pinsp__body");
-    await expect(body).toContainText("Reading");
-    await expect(page.locator(".kb-pinsp__readby").first()).toBeVisible();
+    const reading = page.getByTestId("rail-reading");
+    await expect(reading).toBeVisible();
     // Other specs open this document too, so the furthest point may be beyond
     // the beacon's.
-    await expect(body).toContainText(/read up to \d+%/);
-    await expect(body).toContainText("at reading pace");
+    await expect(reading).toContainText(/You reached \d+%|Read\b/);
+    const details = page.getByTestId("rail-details");
+    await details.locator("summary").click();
+    await expect(details).toContainText("Read at reading pace");
   });
 });

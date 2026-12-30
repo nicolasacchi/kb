@@ -811,6 +811,17 @@ mod tests {
         assert_eq!(book.of(TERM).unwrap().stop.unwrap().tries, 0);
     }
 
+    #[tokio::test]
+    async fn a_turn_that_a_person_stopped_did_not_fail() {
+        use crate::terminal::when_done::tests::hears;
+        let rig = rig().await;
+        let state = &rig.state;
+        hears(state, "prompt", serde_json::Value::Null).await;
+        let both = serde_json::json!({"stopped": true, "failed": {"why": "other"}});
+        hears(state, "turn_end", both).await;
+        assert!(!state.terminals.go_on.has_failed(TERM));
+    }
+
     /// The whole way: the beat, the row of the terminal, a queued message.
     #[tokio::test]
     async fn a_failed_turn_is_on_the_row_and_holds_what_waits_for_its_end() {

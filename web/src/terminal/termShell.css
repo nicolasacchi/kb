@@ -1,6 +1,6 @@
 /* BSHELL — the terminal workspace host. Tokens only. */
 .kb-termshell {
-  --term-rail-w: 280px;
+  --term-rail-w: 300px;
   display: flex;
   flex-direction: column;
   gap: var(--pad-2);
@@ -41,70 +41,7 @@
 .kb-termshell__pane {
   min-width: 0;
 }
-.kb-termshell__rail {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-}
-.kb-termshell__rail[hidden] {
-  display: none;
-}
-.kb-termshell__tabs {
-  display: flex;
-  gap: var(--pad-1);
-  padding: var(--pad-1);
-  border-bottom: 1px solid var(--rule);
-  /* VIS2: every tab is an icon (the selected one also names itself), so all
-   * seven share the strip with no sideways scroll; a tab that still cannot fit
-   * shrinks instead of hiding. */
-  min-width: 0;
-}
-.kb-termshell__tabs > .kb-termshell__tab {
-  flex: 1 1 0;
-  min-width: 0;
-  white-space: nowrap;
-}
-/* The selected tab starts from its label's width and takes only an equal share of
- * what is left, so the six icon tabs keep their width beside the shrink control. */
-.kb-termshell__tabs > .kb-termshell__tab[aria-selected="true"] {
-  flex: 1 1 auto;
-}
-/* Desktop rail: the tablist plus one trailing control ("Shrink panels") that is
- * not a tab. The strip owns the rule under both; the control sits behind its own
- * divider so it never reads as an eighth tab. */
-.kb-termshell__strip {
-  display: flex;
-  flex: none;
-  align-items: stretch;
-  min-width: 0;
-  border-bottom: 1px solid var(--rule);
-}
-.kb-termshell__strip > .kb-termshell__tabs {
-  flex: 1 1 0;
-  border-bottom: 0;
-}
-.kb-termshell__strip-end {
-  display: flex;
-  flex: none;
-  align-items: center;
-  padding: var(--pad-1);
-  border-left: 1px solid var(--rule);
-}
-/* Shares the tabs' card look (the group rule below); only its box differs. */
-.kb-termshell__strip-end > .kb-termshell__shrink {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  min-height: 32px;
-  padding: var(--pad-1);
-}
-.kb-termshell__tab,
-.kb-termshell__toggle,
-.kb-termshell__handle,
-.kb-termshell__shrink {
+.kb-termshell__toggle {
   background: var(--bg-card);
   color: var(--ink);
   border: 1px solid var(--rule-hi);
@@ -113,71 +50,16 @@
   padding: var(--pad-1) var(--pad-2);
   cursor: pointer;
 }
-.kb-termshell__tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--pad-1);
-  min-height: 32px;
-  /* Icon-only tabs are narrow: 4 px sides keep seven of them inside a 280 px rail. */
-  padding: var(--pad-1);
-}
-.kb-termshell__tab[aria-selected="true"] {
-  padding-inline: var(--pad-2);
-}
-.kb-termshell__tab-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
-.kb-termshell__tab-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.kb-termshell__tab[aria-selected="true"] {
+.kb-termshell__toggle:hover {
   border-color: var(--accent);
 }
-.kb-termshell__tab:hover,
-.kb-termshell__toggle:hover,
-.kb-termshell__handle:hover,
-.kb-termshell__shrink:hover {
-  border-color: var(--accent);
+.kb-termshell__toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-/* The count sits on the tab's corner, 4 px out of its border: a tab is little wider than its
- * glyph, and there the count stays clear of it. Its colours are the run-state pill's recipe on the warn
- * tone (hub/runBadge.css: the digit mixed towards the ink, on the tint, inside the border); the
- * tint is mixed into the panel, not into transparent, because the count covers the tab's border.
- * hub/runBadge.contrast.test.ts holds the shares to the pill's and measures them per theme. */
-.kb-termshell__badge {
-  position: absolute;
-  top: calc(var(--pad-1) * -1 - 1px);
-  right: calc(var(--pad-1) * -1 - 1px);
-  min-width: var(--pad-3);
-  padding: 0 var(--pad-1);
-  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
-  color: color-mix(in srgb, var(--warn) 25%, var(--ink));
-  font-size: var(--fs-xs);
-  line-height: 1;
-  text-align: center;
-}
-/* The selected tab's count follows its label in flow (no overlap). */
-.kb-termshell__badge--inline {
-  position: static;
-  flex: none;
-}
-/* Positioned: a visually hidden element of a tab body is absolute, and its box is laid out from the nearest
- * positioned ancestor. Outside this scroller it would make the page itself scrollable. */
+/* The rail, the strip and the sheet are the shared side panel (ui/src/sidepanel.css); a tab sets its own ink. */
 .kb-termshell__panel {
-  position: relative;
-  max-height: 70dvh;
-  overflow-y: auto;
-  padding: var(--pad-3);
   color: var(--ink-mute);
-  font-size: var(--fs-sm);
 }
 .kb-termshell__soon {
   margin: 0;
@@ -196,9 +78,8 @@
 .kb-termshell__sheet {
   position: fixed;
   z-index: var(--z-modal);
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-panel);
+  /* The closed grip's touch area reaches out of its box. */
+  overflow: visible;
   border: 1px solid var(--rule-hi);
 }
 .kb-termshell__sheet[data-open="0"] {
@@ -228,23 +109,13 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-driv
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
-.kb-termshell__handle {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: transparent;
-  min-height: 44px;
-  min-width: 28px;
-}
-.kb-termshell__sheet[data-open="1"] .kb-termshell__handle {
-  width: 100%;
-}
 /* The closed grip is narrow and sits on the edge where Android's back gesture starts: its touch area
  * reaches a whole control's width in from that edge. */
 .kb-termshell__sheet[data-open="0"] .kb-termshell__handle {
   position: relative;
+  width: auto;
+  min-width: 28px;
+  padding: var(--pad-1) var(--pad-2);
 }
 .kb-termshell__sheet[data-open="0"] .kb-termshell__handle::before {
   content: "";
@@ -260,41 +131,26 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-driv
     right: calc(var(--touch-min) + var(--pad-1));
   }
 }
-.kb-termshell__grip {
+.kb-termshell__sheet[data-open="0"] .kb-panel__grip {
   width: 4px;
   height: 28px;
-  border-radius: var(--radius-pill);
-  background: var(--rule-hi);
 }
-.kb-termshell__sheet[data-open="1"] .kb-termshell__grip {
-  width: 36px;
-  height: 4px;
-}
+/* The handle (which closes the sheet) and the tabs keep their height and their place; the tab body is what gives
+ * way and scrolls. */
 .kb-termshell__sheet-body {
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
+  overflow: auto;
 }
 /* Half of a landscape phone is the handle and the tabs: there the sheet grows with its tab up to nearly the
- * whole visual viewport, and to all of it with the keyboard up. The handle (which closes it) and the tabs
- * keep their height; the tab body is what gives way and scrolls. */
+ * whole visual viewport, and to all of it with the keyboard up. */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .kb-termshell__sheet[data-open="1"] {
     max-height: calc(100dvh - var(--pad-3));
   }
   .kb-termshell__sheet[data-open="1"][data-kb-keyboard] {
     max-height: var(--kb-term-vvh, 100dvh);
-  }
-  .kb-termshell__sheet-body {
-    display: flex;
-    flex-direction: column;
-  }
-  .kb-termshell__sheet-body > .kb-termshell__tabs {
-    flex: none;
-  }
-  .kb-termshell__sheet-body > .kb-termshell__panel {
-    flex: 0 1 auto;
-    min-height: 0;
-    max-height: none;
   }
 }
 
@@ -331,20 +187,4 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-driv
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-/* BA11Y — a visible focus ring on the rail's own controls, both themes. */
-.kb-termshell__tab:focus-visible,
-.kb-termshell__toggle:focus-visible,
-.kb-termshell__handle:focus-visible,
-.kb-termshell__shrink:focus-visible,
-.kb-termshell__panel:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-/* The selected tab already wears an accent border, so an inset accent ring on it reads as
- * no ring at all. Its ring stands off the border instead, with the strip showing between
- * the two (ring and gap fit inside the strip's own padding, so the rail never clips it). */
-.kb-termshell__tab[aria-selected="true"]:focus-visible {
-  outline-offset: 1px;
 }

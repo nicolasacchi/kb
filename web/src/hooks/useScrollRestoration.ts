@@ -17,7 +17,7 @@ const EMPTY_EPHEMERAL: readonly string[] = [];
 // deliberately NOT a general "ignore these params" escape hatch: the key
 // still derives PURELY from the URL (no new component state), it just
 // canonicalises a caller-declared set of params that toggle ephemeral UI
-// (e.g. the sessions route's `?focus=`, which opens/closes the mobile sheet)
+// (e.g. one that opens/closes a sheet over the list; no route has one now)
 // rather than genuinely re-scoping the scrollable content. Pure + a plain
 // string return so the hook below can depend on it as one primitive value
 // regardless of whether the caller passes a fresh array literal each render.
@@ -107,11 +107,10 @@ function keepOffset(scroller: Scroller, slot: string, moved: boolean): () => voi
 // `ephemeralParams` (W3.D/S2, optional, default none — every pre-W3 call site
 // is unaffected): params in this list are stripped from the KEY only (see
 // `normalizeScrollKey`), so a param that toggles ephemeral UI on top of a
-// stable scrollable view (e.g. `/sessions?focus=`, which opens the mobile
-// bottom sheet) doesn't fragment one scroll position into N slots.
+// stable scrollable view (e.g. one that opens a bottom sheet) doesn't fragment one scroll position into N slots.
 //
 // `inner` (optional): an element of the page that scrolls INSTEAD of the page
-// in a wide window (/memory, /review-notes). Its offset is kept beside the
+// in a wide window (/review-notes). Its offset is kept beside the
 // page's. `ready` says its rows are drawn: until then it is too short to reach
 // the stored offset, and what it reports must not be stored either.
 export function useScrollRestoration(

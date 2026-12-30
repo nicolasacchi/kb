@@ -2,6 +2,9 @@
 // When the first prompt of a launch is handed to the terminal.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
 import type { TermRow } from "../../api/terms";
 import { resetFirstPromptStash, stashFirstPrompt } from "../hub/firstPromptStash";
 import { mkTerm } from "../hub/switchTestKit";
@@ -61,6 +64,20 @@ describe("the first prompt", () => {
     rerender({ row: runs });
     later(READY_MS);
     expect(now()).toEqual(["hi", undefined]);
+  });
+
+  it("goes by the live row where there is one: the list may be behind", () => {
+    const qc = new QueryClient();
+    const say = (blocked: boolean) => void act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", blocked, state: "working" }]));
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    stashFirstPrompt("t1", "hi", true);
+    say(true);
+    const { result } = renderHook(() => useFirstPrompt("t1", runs, vi.fn()), { wrapper });
+    later(READY_MS * 4);
+    expect(result.current.text).toBeUndefined();
+    say(false);
+    later(READY_MS);
+    expect(result.current.text).toBe("hi");
   });
 
   it("that still waits when the page is left is there on the next visit; one that was written is not", () => {

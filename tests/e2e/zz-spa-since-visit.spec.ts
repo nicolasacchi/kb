@@ -37,7 +37,7 @@ test.describe("since your last visit", () => {
     try {
       // 1. Write the probe and wait until it is indexed (gallery card).
       writeFileSync(path, html("Low risk for now."), "utf-8");
-      await page.goto(`${BASE}/?kb=canon`);
+      await page.goto(`${BASE}/?kb=canon&view=grid`);
       await expect(page.getByRole("link", { name: new RegExp(TITLE) })).toBeVisible({
         timeout: 30_000,
       });

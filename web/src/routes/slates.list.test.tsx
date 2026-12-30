@@ -12,7 +12,11 @@ vi.mock("../hooks/useSlates", async (o) => ({
   ...(await o<typeof import("../hooks/useSlates")>()),
   useSlates: vi.fn(),
 }));
-vi.mock("../components/nav/SectionTabs", () => ({ WorklogTabs: () => null }));
+const who = vi.hoisted(() => ({ identity: null as { terminal_admitted: boolean } | null }));
+vi.mock("../hooks/useArtifactHost", async (o) => ({
+  ...(await o<typeof import("../hooks/useArtifactHost")>()),
+  useIdentity: () => who.identity,
+}));
 
 const DAY = 86_400;
 
@@ -84,5 +88,20 @@ describe("/slates list", () => {
   it("has no button when nothing is quiet", () => {
     mount([row("active", 1)]);
     expect(screen.queryByRole("button", { name: /quiet/ })).toBeNull();
+  });
+
+  it.each([
+    [true, "Terminals", "/terminals"],
+    [false, "Worklog", "/sessions"],
+  ])("leads back to the page it is reached from (terminals: %s)", (terminals, name, href) => {
+    who.identity = null;
+    mount([row("active", 1)]);
+    expect(screen.queryByTestId("slates-back")).toBeNull();
+    cleanup();
+    who.identity = { terminal_admitted: terminals };
+    mount([row("active", 1)]);
+    expect(screen.getByRole("link", { name }).getAttribute("href")).toBe(href);
+    // It is no longer a tab of the Worklog.
+    expect(screen.queryByRole("navigation", { name: "Worklog" })).toBeNull();
   });
 });

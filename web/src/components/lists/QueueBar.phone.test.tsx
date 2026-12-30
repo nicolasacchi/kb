@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import QueueBar from "./QueueBar";
+import { isLastList } from "../../lib/lastList";
 
 vi.mock("../../hooks/useIsMobile", () => ({ useIsMobile: () => true }));
 const setReadOverride = vi.hoisted(() => vi.fn());
@@ -39,6 +40,12 @@ const bar = () =>
   );
 
 describe("QueueBar on a phone", () => {
+  it("makes the list that is being read the one the page Lists offers first", () => {
+    localStorage.clear();
+    bar();
+    expect(isLastList({ kb: "canon", id: "l1" })).toBe(true);
+  });
+
   it("is one row: list title, n/N, then glyph buttons that all keep a name", () => {
     const { container } = bar();
     const el = container.querySelector('[data-testid="queue-bar"]')!;

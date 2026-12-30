@@ -1,0 +1,131 @@
+{
+  "schema": "kb-agent-about/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "rev": "71-48213-9120",
+  "partial": false,
+  "asked": {
+    "first": "Check the wire of the new route against the docs. Report every field that differs.",
+    "text": "Check the wire of the new route against the docs. Report every field that differs.\n\n## Files\n- docs/api.md\n- src/route.rs",
+    "cut": false,
+    "chars": 121,
+    "operator": {
+      "text": "make the agents easier to understand",
+      "cut": false
+    },
+    "later": [],
+    "later_more": 0,
+    "after": [
+      {
+        "id": "a0000000000000011",
+        "label": "study-wire"
+      }
+    ]
+  },
+  "did": {
+    "steps": 73,
+    "groups": [
+      {
+        "kind": "changed",
+        "count": 3,
+        "calls": 7,
+        "failed": 0
+      },
+      {
+        "kind": "check",
+        "count": 5,
+        "calls": 5,
+        "failed": 1
+      },
+      {
+        "kind": "commit",
+        "count": 2,
+        "calls": 2,
+        "failed": 0
+      },
+      {
+        "kind": "read",
+        "count": 12,
+        "calls": 15,
+        "failed": 0
+      },
+      {
+        "kind": "look",
+        "count": 31,
+        "calls": 31,
+        "failed": 2
+      },
+      {
+        "kind": "command",
+        "count": 13,
+        "calls": 13,
+        "failed": 1
+      }
+    ]
+  },
+  "gave": {
+    "at_unix": 1799999900,
+    "times": 1,
+    "worked_on": false,
+    "first": "Two fields differ from the docs.",
+    "fields": [
+      {
+        "name": "summary",
+        "label": "Summary",
+        "value": {
+          "kind": "text",
+          "text": "Two fields differ from the docs."
+        }
+      },
+      {
+        "name": "ready",
+        "label": "Ready",
+        "value": {
+          "kind": "flag",
+          "on": false
+        }
+      },
+      {
+        "name": "open_points",
+        "label": "Open points",
+        "value": {
+          "kind": "list",
+          "items": [
+            "rename the field",
+            "add the limit"
+          ],
+          "more": 0
+        }
+      },
+      {
+        "name": "problems",
+        "label": "Problems",
+        "value": {
+          "kind": "records",
+          "records": [
+            [
+              {
+                "name": "file",
+                "label": "File",
+                "value": {
+                  "kind": "text",
+                  "text": "src/route.rs"
+                }
+              },
+              {
+                "name": "line",
+                "label": "Line",
+                "value": {
+                  "kind": "number",
+                  "text": "42"
+                }
+              }
+            ]
+          ],
+          "more": 0
+        }
+      }
+    ],
+    "cut": false
+  }
+}

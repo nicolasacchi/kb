@@ -101,6 +101,7 @@ export function ConvFindResults({
             <div className="kb-convrail__hithead">
               <span className="kb-convrail__n">{h.n === null ? "Turn not loaded" : `#${h.n}`}</span>
               <span className="kb-convrail__chip">{FIELD_LABEL[h.field]}</span>
+              {h.leftBehind ? <span className="kb-convrail__chip">left behind</span> : null}
               <span className="kb-convrail__tools">
                 {href ? (
                   <a

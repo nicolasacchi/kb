@@ -24,7 +24,6 @@ export const CENSUS_LABELS: Record<string, string> = {
   "atlas.selection.copyAgent": "Atlas selections copied for an agent",
   "resurface.click": "Resurface items opened",
   "resurface.review": "Resurface review sessions",
-  "search.zero_hit.retry": "Zero-hit query retries",
   "lobby.explore": "Lobby explore clicks",
   // W2.10 — activity-calendar day-cell clicks (deep-link into the gallery).
   "calendar.day": "Activity-calendar day clicks",
@@ -72,7 +71,6 @@ export const CENSUS_LABELS: Record<string, string> = {
   // operator's ruling, not on data). Density only — no goal, no target.
   "frontpage.view": "Front Page bands shown",
   "frontpage.lead.open": "Front Page lead stories opened",
-  "frontpage.collapse": "Front Page bands collapsed",
 };
 
 export function censusRead(): Census {

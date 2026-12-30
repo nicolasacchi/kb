@@ -60,6 +60,15 @@ pub const NEVER_USED_MIN_AGE_DAYS: f32 = 30.0;
 pub const NEVER_USED_URGENCY: f32 = 0.4;
 /// Most [`TriageReason::RecalledNeverUsed`] items one queue holds.
 pub const NEVER_USED_QUEUE_CAP: usize = 3;
+/// Every [`TriageReason::kind`], the values `?reasons=` takes.
+pub const REASON_KINDS: [&str; 6] = [
+    "below_floor_now",
+    "high_salience_dormant",
+    "duplicate",
+    "superseded_not_forgotten",
+    "flagged",
+    "recalled_never_used",
+];
 
 /// Why ONE candidate is in the queue, carrying the exact numbers the
 /// justification text is built from — "show the ranking terms" (the
@@ -82,7 +91,9 @@ pub enum TriageReason {
         salience: f32,
         dormant_days: Option<f32>,
     },
-    /// Flagged by the MI-W3.1 duplicate scan as a likely-redundant sibling.
+    /// The MI-W3.1 duplicate scan found a likely-redundant sibling, and this is
+    /// the copy to give up. The sibling that stays has no item of its own: one
+    /// pair is one decision.
     Duplicate { other_id: String, cosine: f32 },
     /// Something else's `kb-supersedes` names this memory, but this memory
     /// hasn't been soft-forgotten (MI-W2.3) — the natural next step a human
@@ -211,8 +222,9 @@ pub struct TriageCandidate {
     /// Reverse `kb-supersedes` lookup (mirrors `CensusRow::superseded_by`):
     /// `Some(other_id)` when some OTHER memory names this one as superseded.
     pub superseded_by: Option<String>,
-    /// The single highest-cosine duplicate pairing involving this memory
-    /// (from `memory::find_duplicate_pairs`), if any.
+    /// The highest-cosine duplicate pairing in which this memory is the copy to
+    /// give up, if any. The caller sets it on ONE side of a pair, or the pair
+    /// would be listed twice.
     pub dupe_of: Option<(String, f32)>,
     /// CT-C1 — `Some(reason)` when this candidate has at least one OPEN
     /// `[kb-flag]` comment (`kb_core::memory::FLAG_COMMENT_PREFIX`); the
@@ -336,12 +348,28 @@ pub fn build_queue(
     floor_by_kb: &std::collections::HashMap<String, Option<f32>>,
     limit: usize,
 ) -> Vec<TriageItem> {
+    build_queue_of(candidates, now_unix, floor_by_kb, limit, None).0
+}
+
+/// [`build_queue`] over the reasons of `kinds` only ([`TriageReason::kind`];
+/// `None` = all of them), and how many items there are before `limit` cuts.
+/// The other reasons are left out BEFORE the most urgent one is chosen: a
+/// superseded memory that is also dormant stays an item for a caller that asks
+/// for superseded ones.
+pub fn build_queue_of(
+    candidates: &[TriageCandidate],
+    now_unix: i64,
+    floor_by_kb: &std::collections::HashMap<String, Option<f32>>,
+    limit: usize,
+    kinds: Option<&[String]>,
+) -> (Vec<TriageItem>, usize) {
     let mut out: Vec<TriageItem> = candidates
         .iter()
         .filter_map(|c| {
             let floor = floor_by_kb.get(&c.kb).copied().flatten();
             let reason = reasons_for(c, now_unix, floor)
                 .into_iter()
+                .filter(|r| kinds.is_none_or(|k| k.iter().any(|k| k == r.kind())))
                 .max_by(|a, b| a.urgency().total_cmp(&b.urgency()))?;
             Some(TriageItem {
                 kb: c.kb.clone(),
@@ -367,8 +395,9 @@ pub fn build_queue(
         never_used += 1;
         never_used <= NEVER_USED_QUEUE_CAP
     });
+    let total = out.len();
     out.truncate(limit);
-    out
+    (out, total)
 }
 
 #[cfg(test)]
@@ -763,6 +792,37 @@ mod tests {
         let q = queue_of(&candidates);
         let ids: Vec<&str> = q.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["m5", "m4", "m3"]);
+    }
+
+    #[test]
+    fn asking_for_some_reasons_uncovers_the_one_a_stronger_reason_hid() {
+        let mut both = candidate("both");
+        both.salience = Some(0.9); // dormant, urgency 0.9
+        both.superseded_by = Some("newer".into());
+        let mut dormant = candidate("dormant");
+        dormant.salience = Some(0.8);
+        let mut flagged = candidate("flagged");
+        flagged.flagged_reason = Some("wrong".into());
+        let all = [both, dormant, flagged];
+        let floors = std::collections::HashMap::new();
+
+        let (every, total) = build_queue_of(&all, NOW, &floors, 1, None);
+        assert_eq!((every.len(), total), (1, 3), "the total is not cut");
+
+        let asked = [
+            "flagged".to_string(),
+            "superseded_not_forgotten".to_string(),
+        ];
+        let (some, total) = build_queue_of(&all, NOW, &floors, 10, Some(&asked));
+        let got: Vec<(&str, &str)> = some
+            .iter()
+            .map(|i| (i.id.as_str(), i.reason.kind()))
+            .collect();
+        assert_eq!(
+            got,
+            [("flagged", "flagged"), ("both", "superseded_not_forgotten"),]
+        );
+        assert_eq!(total, 2);
     }
 
     // invariant:10 explicit-use counts are surfaced, never scored

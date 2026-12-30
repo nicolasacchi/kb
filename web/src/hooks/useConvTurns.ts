@@ -25,8 +25,10 @@ import {
   heldCount,
   loadedFrom as loadedFromOf,
   mergeTurns,
+  NOTHING_LEFT,
   visibleTurnCount,
   type ConvTurnsValue,
+  type LeftBehind,
 } from "../terminal/convview/mergeTurns";
 import type { Turn } from "../api/generated/Turn";
 
@@ -71,12 +73,13 @@ function commitWindow(
   turns: Turn[],
   bounds: { from?: number; to?: number },
   startGen: string,
+  left?: LeftBehind,
 ): boolean {
   const cur = qc.getQueryData<ConvTurnsValue>(convTurnsKey(sid));
   // A refetch moved to a new capture (or the entry is gone) while this page was in
   // flight: the page describes the old transcript, so it must not land next to the new tail.
   if (!cur || cur.captureGen !== startGen) return false;
-  qc.setQueryData<ConvTurnsValue>(convTurnsKey(sid), addWindow(cur, turns, bounds));
+  qc.setQueryData<ConvTurnsValue>(convTurnsKey(sid), addWindow(cur, turns, bounds, left));
   return true;
 }
 
@@ -116,7 +119,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
       // Re-read after the await: a loadOlder chain may have committed windows meanwhile.
       const heldNow = qc.getQueryData<ConvTurnsValue>(key);
       if (!tail) return heldNow ?? emptyValue();
-      return mergeTurns(heldNow, { total: tail.turnsTotal, captureGen: tail.captureGen, turns: tail.turns });
+      return mergeTurns(heldNow, { total: tail.turnsTotal, captureGen: tail.captureGen, turns: tail.turns, left: tail.left });
     },
   });
 
@@ -140,7 +143,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
         const b = from - 1;
         const res = await fetchSessionTurns(sid, `${a}..${b}`, o.signal);
         if (isMissing(res)) return;
-        if (!commitWindow(qc, sid, res.turns, { from: a, to: b }, startGen)) return;
+        if (!commitWindow(qc, sid, res.turns, { from: a, to: b }, startGen, res.left ?? NOTHING_LEFT)) return;
       }
     },
     [qc, sid],
@@ -180,7 +183,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
           if (o.signal?.aborted) throw abortError();
           const [a, b] = ranges[next++];
           const res = await fetchSessionTurns(sid, `${a}..${b}`, o.signal);
-          if (isMissing(res) || !commitWindow(qc, sid, res.turns, { from: a, to: b }, startGen)) {
+          if (isMissing(res) || !commitWindow(qc, sid, res.turns, { from: a, to: b }, startGen, res.left ?? NOTHING_LEFT)) {
             stop = true;
             return;
           }
@@ -200,7 +203,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
       const res = await fetchSessionTurns(sid, "all", o.signal);
       qc.setQueryData<ConvTurnsValue>(key, (prev) => {
         const base = prev ?? emptyValue();
-        const next = addWindow(base, res.turns, { from: 0 });
+        const next = addWindow(base, res.turns, { from: 0 }, res.left ?? NOTHING_LEFT);
         return { ...next, total: Math.max(next.total, res.turnsTotal) };
       });
       o.onProgress?.(res.turns.length, res.turnsTotal);

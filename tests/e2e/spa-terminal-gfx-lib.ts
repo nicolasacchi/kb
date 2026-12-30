@@ -395,8 +395,8 @@ export async function openGfxTerminal(page: Page): Promise<Opened> {
   });
   await page.goto(`${BASE}/sessions/${SID}`);
   await page.addStyleTag({ content: ".kb-term__view{height:auto !important;overflow:visible !important;}" });
-  await page.locator('[data-testid="kb-terminal-slot"]').waitFor({ timeout: 15_000 });
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await page.locator('[data-testid="continue-in-terminal"]').waitFor({ timeout: 15_000 });
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   await page.locator("[data-kb-term]").waitFor({ timeout: 15_000 });
   await page.waitForFunction(
     () => document.querySelector("[data-kb-term]")?.getAttribute("data-kb-term-phase") === "live",

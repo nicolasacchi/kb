@@ -265,6 +265,9 @@ describe("manual pause", () => {
     expect(pauseNeedsConfirm({ state: "waiting", blocked: true })).toBe(true);
     expect(pauseNeedsConfirm({ state: "waiting", blocked: false }, "working")).toBe(true);
     expect(pauseNeedsConfirm({ state: "waiting", blocked: false }, null, true)).toBe(true);
+    // The live row wins over what the list still says.
+    expect(pauseNeedsConfirm({ state: "working", blocked: true }, "waiting", false)).toBe(false);
+    expect(pauseNeedsConfirm({ state: "waiting", blocked: false }, "waiting", true)).toBe(true);
   });
 });
 

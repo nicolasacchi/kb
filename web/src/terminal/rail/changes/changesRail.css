@@ -1,4 +1,4 @@
-/* RAILCHANGES — the Changes tab. Tokens only. */
+/* RAILCHANGES — the Changes tab. Tokens only. What it shares with the other tabs is in ui/src/sidepanel.css. */
 .kb-chgrail {
   display: flex;
   flex-direction: column;
@@ -19,11 +19,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--pad-2);
-}
-.kb-chgrail__h {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--ink);
 }
 .kb-chgrail__fresh,
 .kb-chgrail__hint {

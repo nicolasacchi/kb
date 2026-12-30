@@ -1,8 +1,8 @@
-// The Day page as data: which seconds a day has, and what is said about it. Pure: the clock and the
-// answer of `GET /api/changes?detail=day` come from outside. Counted and quoted, never scored: the
-// daemon ordered projects and conversations by time, and nothing here orders them again.
+// The Worklog as data: which seconds its days have, and what is said about them. Pure: the clock and the
+// answer of `GET /api/changes?detail=day&fold=short` come from outside. Counted and quoted, never scored:
+// the daemon ordered projects and conversations by time, and nothing here orders them again.
 
-import type { ChangesChecks, ChangesProject, ChangesResponse, ChangesSession } from "../api/changes";
+import type { ChangesChecks, ChangesProject, ChangesResponse, ChangesSession, ChangesShortRuns } from "../api/changes";
 import type { UsageBySessionReply } from "../api/generated/UsageBySessionReply";
 import type { UsageProjectRow } from "../api/generated/UsageProjectRow";
 import { GUIDE, usedWords } from "../terminal/limits/whoUsedModel";
@@ -48,13 +48,16 @@ export function shiftDay(key: DayKey, days: number): DayKey {
 
 export const todayKey = (nowMs: number): DayKey => dayBucket(Math.floor(nowMs / 1000));
 
-/** The first second of the day and the first of the next: 23 or 25 hours apart when the clocks change. */
-export function dayWindow(key: DayKey, start: DayStart = localDayStart): { since: number; until: number } {
+/**
+ * The first second of the first of `days` calendar days that end with `last`, and the first second after `last`. The
+ * calendar counts the days: a week with a change of the clocks has an hour less, or one more.
+ */
+export function dayWindow(last: DayKey, days = 1, start: DayStart = localDayStart): { since: number; until: number } {
   const at = (k: DayKey): number => start(...partsOf(k));
-  return { since: at(key), until: at(shiftDay(key, 1)) };
+  return { since: at(firstDay(last, days)), until: at(shiftDay(last, 1)) };
 }
 
-export const dayHref = (key: DayKey, today: DayKey): string => (key === today ? "/day" : `/day?d=${key}`);
+export const firstDay = (last: DayKey, days: number): DayKey => shiftDay(last, 1 - days);
 
 /** "Saturday, 26 December 2026" in the reader's language. */
 export function longDay(key: DayKey, locale?: string): string {
@@ -68,10 +71,23 @@ export function longDay(key: DayKey, locale?: string): string {
   });
 }
 
-/** "Today", "Yesterday", or nothing for the days that have only their date. */
-export function nearDay(key: DayKey, today: DayKey): string | null {
-  if (key === today) return "Today";
-  return key === shiftDay(today, -1) ? "Yesterday" : null;
+const dateWords = (key: DayKey, opts: Intl.DateTimeFormatOptions, locale: string): string =>
+  utcOf(...partsOf(key)).toLocaleDateString(locale, { ...opts, timeZone: "UTC" });
+
+/**
+ * The line under the title. In the language of the sentence around the dates, not the reader's: half a sentence in
+ * another one reads worse than a date that is plain in both. The year only where it is not this one.
+ */
+export function whatWasDone(last: DayKey, days: number, today: DayKey, locale = "en-US"): string {
+  if (days === 1) {
+    if (last === today) return "What was done today";
+    const year = last.slice(0, 4) === today.slice(0, 4) ? {} : ({ year: "numeric" } as const);
+    return `What was done on ${dateWords(last, { weekday: "long", month: "long", day: "numeric", ...year }, locale)}`;
+  }
+  const first = firstDay(last, days);
+  const year = first.slice(0, 4) === today.slice(0, 4) && last.slice(0, 4) === today.slice(0, 4) ? {} : ({ year: "numeric" } as const);
+  const short = (k: DayKey): string => dateWords(k, { month: "short", day: "numeric", ...year }, locale);
+  return `What was done, ${short(first)} to ${short(last)}`;
 }
 
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -96,12 +112,7 @@ export function checkWords(c: ChangesChecks | undefined): string | null {
   return said.map(([n, word], i) => (i === 0 ? `${plural(n, "check")} ${word}` : `${n} ${word}`)).join(", ");
 }
 
-export const waitingCount = (p: ChangesProject): number => (p.waiting ? p.waiting.asks_total + p.waiting.sessions.length : 0);
-
-/** Open from the start: something failed or waits. */
-export const wantsLook = (p: ChangesProject): boolean => (p.checks?.failed ?? 0) > 0 || waitingCount(p) > 0;
-
-/** The line under the date. Nothing is said with a zero. */
+/** The sums of the days, for the copied text. Nothing is said with a zero. */
 export function headline(resp: ChangesResponse): string {
   const t = resp.totals;
   if (t === undefined) return "";
@@ -111,13 +122,12 @@ export function headline(resp: ChangesResponse): string {
     t.commits > 0 ? plural(t.commits, "commit") : null,
     checkWords(t.checks),
     workWords(t),
-    t.waiting > 0 ? `${t.waiting} waiting for you` : null,
   ]
     .filter((w) => w !== null)
     .join(" · ");
 }
 
-/** What one project did, beside its name. */
+/** What one project did, for the copied text. */
 export function projectFacts(p: ChangesProject): string[] {
   const written = p.written ? p.written.memories + p.written.documents : 0;
   return [
@@ -138,24 +148,76 @@ export function writtenWords(w: { memories: number; documents: number }): string
     .join(", ");
 }
 
-/** Posts of the day on the project's slate, the retracted ones too. */
-export function slatePosts(p: ChangesProject): number {
-  return p.slate ? p.slate.posts_total + p.slate.other_total + p.slate.retracted_total : 0;
+/** The conversations of a project without its short runs. */
+export const talksOf = (p: ChangesProject): number => p.talks_total ?? p.sessions_total;
+
+/** Beside the name of a project: "8 conversations, 31 commits, 5 documents". The commits are all of them. */
+export function groupSums(p: ChangesProject): string {
+  const docs = p.written?.documents ?? 0;
+  return [
+    talksOf(p) > 0 ? plural(talksOf(p), "conversation") : null,
+    p.commit_count > 0 ? plural(p.commit_count, "commit") : null,
+    docs > 0 ? plural(docs, "document") : null,
+  ]
+    .filter((w) => w !== null)
+    .join(", ");
 }
 
-/** "3 more conversations, with 5 commits"; null when every one is listed. */
+/** "14 short runs, 22 commits". */
+export const shortWords = (r: ChangesShortRuns): string =>
+  `${plural(r.total, "short run")}${r.commits > 0 ? `, ${plural(r.commits, "commit")}` : ""}`;
+
+/** "3 more conversations"; null when every one is listed. */
 export function moreConversations(p: ChangesProject): string | null {
-  const more = p.sessions_total - p.sessions.length;
-  if (more <= 0) return null;
-  const commits = p.commit_count - p.sessions.reduce((n, s) => n + s.commits_total, 0);
-  return `${plural(more, "more conversation")}${commits > 0 ? `, with ${plural(commits, "commit")}` : ""}`;
+  const more = talksOf(p) - p.sessions.length;
+  return more > 0 ? plural(more, "more conversation") : null;
 }
 
-/** The small facts of one conversation. When it ran is said by the clock only where the day holds both ends. */
-export function sessionFacts(s: ChangesSession): string[] {
-  const clock = (at: number): string => formatHistoryTime(at, "hhmm-only");
-  const from = s.started_before_since ? "began before this day" : `from ${clock(s.started_at)}`;
-  const to = s.went_on === true ? "went on after this day" : `until ${clock(s.ended_at)}`;
+const clock = (at: number): string => formatHistoryTime(at, "hhmm-only");
+
+/** "today 13:05", "Tuesday 13:05". A conversation that goes on after the days shown has its end outside of them. */
+export function rowTime(s: ChangesSession, today: DayKey, locale = "en-US"): string {
+  if (s.went_on === true) return "went on later";
+  const day = dayBucket(s.ended_at);
+  return `${day === today ? "today" : dateWords(day, { weekday: "long" }, locale)} ${clock(s.ended_at)}`;
+}
+
+/** The last line of a row. A check without a clear end and the hours are only in the copied text. */
+export function rowFacts(s: ChangesSession, today: DayKey, locale?: string): string[] {
+  const failed = s.checks?.failed ?? 0;
+  return [
+    rowTime(s, today, locale),
+    launchHarnessLabel(s.harness),
+    s.commits_total > 0 ? plural(s.commits_total, "commit") : null,
+    failed > 0 ? `${plural(failed, "check")} failed` : null,
+  ].filter((w) => w !== null);
+}
+
+export interface CommitLine {
+  sha: string | null;
+  subject: string;
+  session: ChangesSession;
+}
+
+/**
+ * The commits of a project's conversations as the daemon lists them, how many are of its short runs (the daemon only
+ * counts those), and how many of the others it does not list.
+ */
+export function commitLines(p: ChangesProject): { lines: CommitLine[]; short: number; more: number } {
+  const lines = p.sessions.flatMap((session) =>
+    session.commits.map((c) => ({ sha: c.sha ?? null, subject: c.subject ?? "No subject recorded", session })),
+  );
+  const short = p.short_runs?.commits ?? 0;
+  return { lines, short, more: Math.max(0, p.commit_count - lines.length - short) };
+}
+
+const these = (days: number): string => (days === 1 ? "this day" : "these days");
+
+/** The facts of one conversation in the copied text. When it ran is said by the clock only where the days hold both ends. */
+export function sessionFacts(s: ChangesSession, days = 1): string[] {
+  const when = (at: number): string => (days === 1 ? clock(at) : `${dayBucket(at)} ${clock(at)}`);
+  const from = s.started_before_since ? `began before ${these(days)}` : `from ${when(s.started_at)}`;
+  const to = s.went_on === true ? `went on after ${these(days)}` : `until ${when(s.ended_at)}`;
   return [launchHarnessLabel(s.harness), `${from}, ${to}`, workWords(s), checkWords(s.checks)].filter((w) => w !== null);
 }
 
@@ -167,22 +229,34 @@ const LANES: Readonly<Record<string, string>> = {
   written: "what was written down",
 };
 
-/** What is missing from the page, one sentence each. */
-export function leftOut(resp: ChangesResponse): string[] {
-  const out = (resp.degraded ?? []).map((d) => `kb could not read ${LANES[d.lane] ?? d.lane} of ${d.kb}.`);
-  const slates = resp.slates_skipped ?? [];
-  if (slates.length > 0) out.push(`kb could not read ${slates.length === 1 ? "the slate" : "the slates"} ${slates.join(", ")}.`);
+/** What could not be read, one sentence each. */
+export const unread = (resp: ChangesResponse): string[] =>
+  (resp.degraded ?? []).map((d) => `kb could not read ${LANES[d.lane] ?? d.lane} of ${d.kb}.`);
+
+/** What there is and is not shown, one sentence each. */
+export function cutShort(resp: ChangesResponse): string[] {
+  const out: string[] = [];
   if (resp.sessions_scan_capped) out.push("There are more conversations than kb reads at once. The latest are here.");
   const projects = resp.projects_total - resp.projects.length;
-  if (projects > 0) out.push(`${plural(projects, "more project")} not shown. The sums count them too.`);
+  if (projects > 0) out.push(`${plural(projects, "more project")} not shown.`);
   const trivial = resp.trivial_sessions_hidden;
   if (trivial > 0) out.push(`${plural(trivial, "conversation")} without real work left out.`);
   return out;
 }
 
 /** Said wherever commits are listed: the daemon has no time of them. */
-export const COMMIT_NOTE =
-  "Commits stand under the conversation that recorded them. kb does not know when they were made: a conversation that began before this day, or went on after it, can list commits of another day.";
+export const commitNote = (days: number): string =>
+  `Commits stand under the conversation that recorded them. kb does not know when they were made: a conversation that began before ${these(days)}, or went on after, can list commits of another day.`;
+
+/**
+ * The answer with one project in it, by its id or by its name; null when it has no such project. The sums of all
+ * projects are not in it.
+ */
+export function onlyProject(resp: ChangesResponse, project: string): ChangesResponse | null {
+  const p = resp.projects.find((x) => x.project === project) ?? resp.projects.find((x) => x.label === project);
+  if (p === undefined) return null;
+  return { ...resp, projects: [p], projects_total: 1, trivial_sessions_hidden: 0, totals: undefined };
+}
 
 /** What each project used, by its id. Empty while nothing is known. */
 export function planByProject(reply: UsageBySessionReply | null | undefined): ReadonlyMap<string, UsageProjectRow> {
@@ -208,34 +282,33 @@ const list = (lines: string[], title: string, items: string[]): void => {
   lines.push("", `${title}:`, "", ...items);
 };
 
-/** The day as Markdown to paste somewhere: the page's words, in the page's order, without its links. */
+/** The days as Markdown to paste somewhere: the page's order, without its links, with what the page has no room for. */
 export function dayMarkdown(
   resp: ChangesResponse,
-  key: DayKey,
+  last: DayKey,
+  days = 1,
   plan: ReadonlyMap<string, UsageProjectRow> = new Map(),
   locale?: string,
 ): string {
-  const lines = [`# ${longDay(key, locale)}`, "", resp.projects.length === 0 ? "Nothing recorded." : headline(resp)];
+  const title = days === 1 ? longDay(last, locale) : `${longDay(firstDay(last, days), locale)} to ${longDay(last, locale)}`;
+  const lines = [`# ${title}`];
+  const sums = resp.projects.length === 0 ? "Nothing recorded." : headline(resp);
+  if (sums !== "") lines.push("", sums);
+  const talk = (s: ChangesSession): string => {
+    const closing = closingWords(s);
+    const open = s.live !== undefined ? ", still open" : "";
+    return `- **${s.display_name}** (${[...(s.worktree ? [s.worktree] : []), ...sessionFacts(s, days)].join(", ")}${open})${closing === "" ? "" : `: ${closing}`}`;
+  };
   for (const p of resp.projects) {
     const used = plan.get(p.project);
     const facts = [...projectFacts(p), ...(used ? [planWords(used)] : [])];
     lines.push("", `## ${p.label}`);
     if (facts.length > 0) lines.push("", facts.join(" · "));
-    const asks = p.waiting?.asks ?? [];
-    const waiting = [
-      ...(p.waiting?.sessions ?? []).map((b) => `- ${b.name}: ${b.question ?? "needs an answer"}`),
-      ...asks.map((a) => `- ${a.line} (${a.who}, slate ${a.slug} #${a.seq})`),
-    ];
-    const moreAsks = (p.waiting?.asks_total ?? 0) - asks.length;
-    if (moreAsks > 0) waiting.push(`- ${plural(moreAsks, "more question")}`);
-    list(lines, "Waiting for you", waiting);
 
     const talks = p.sessions.flatMap((s) => {
-      const closing = closingWords(s);
-      const open = s.blocked === true ? ", waits for you" : s.live !== undefined ? ", still open" : "";
       const more = s.commits_total - s.commits.length;
       return [
-        `- **${s.display_name}** (${[...(s.worktree ? [s.worktree] : []), ...sessionFacts(s)].join(", ")}${open})${closing === "" ? "" : `: ${closing}`}`,
+        talk(s),
         ...s.commits.map((c) => `  - ${c.sha ? `\`${c.sha.slice(0, 7)}\` ` : ""}${c.subject ?? ""}`.trimEnd()),
         ...(more > 0 ? [`  - ${plural(more, "more commit")}`] : []),
       ];
@@ -244,15 +317,21 @@ export function dayMarkdown(
     if (moreTalks !== null) talks.push(`- ${moreTalks}`);
     list(lines, "Conversations", talks);
 
+    if (p.short_runs) {
+      const runs = p.short_runs.sessions.map(talk);
+      const more = p.short_runs.total - runs.length;
+      if (more > 0) runs.push(`- ${plural(more, "more short run")}`);
+      list(lines, shortWords(p.short_runs), runs);
+    }
+
     if (p.written) {
       const items = p.written.items.map((i) => `- ${i.title}`);
       const more = p.written.memories + p.written.documents - items.length;
       if (more > 0) items.push(`- ${more} more`);
       list(lines, `Written down, ${writtenWords(p.written)}`, items);
     }
-    if (slatePosts(p) > 0) lines.push("", `${plural(slatePosts(p), "post")} on the slate.`);
   }
-  const notes = [...((resp.totals?.commits ?? 0) > 0 ? [COMMIT_NOTE] : []), ...leftOut(resp)];
-  for (const n of notes) lines.push("", n);
+  const commits = resp.projects.some((p) => p.commit_count > 0);
+  for (const n of [...(commits ? [commitNote(days)] : []), ...unread(resp), ...cutShort(resp)]) lines.push("", n);
   return `${lines.join("\n")}\n`;
 }

@@ -5,6 +5,8 @@ import {
   copyFileSync,
   cpSync,
   mkdirSync,
+  readdirSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -219,6 +221,17 @@ function seedRootIndex(target: string, title: string, sentinel: string) {
   );
 }
 
+// The pages list the newest document first, by whole seconds. Written across the turn of a second, the last files
+// would stand before the first ones, and every pinned page would have its cards in another order.
+function sameAge(...targets: string[]) {
+  const now = new Date();
+  for (const target of targets) {
+    for (const f of readdirSync(target, { recursive: true, withFileTypes: true })) {
+      if (f.isFile()) utimesSync(join(f.parentPath, f.name), now, now);
+    }
+  }
+}
+
 async function waitForDaemon(port: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -250,6 +263,7 @@ export default async function globalSetup() {
   seedMemory(memDir);
   const nocodeDir = join(tmpDir, "nocode");
   seedNoCode(nocodeDir);
+  sameAge(sourceDir, memDir, nocodeDir);
   const liveTranscriptsDir = join(tmpDir, "live-transcripts");
   mkdirSync(liveTranscriptsDir, { recursive: true });
 

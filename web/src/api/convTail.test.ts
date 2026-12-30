@@ -78,6 +78,15 @@ describe("fetchConvTail", () => {
     expect(old.cursor).toBeUndefined();
   });
 
+  it("says what was left behind, and from where on it can tell", () => {
+    const r = parseTail(body({ rewound_turns: ["t-aaaaaaaaaaaa"], judged_from: "t-aaaaaaaaaaaa" }), null);
+    expect(r.left).toEqual(["t-aaaaaaaaaaaa"]);
+    expect(r.judgedFrom).toBe("t-aaaaaaaaaaaa");
+    const old = parseTail(body(), null);
+    expect(old.left ?? []).toEqual([]);
+    expect(old.judgedFrom).toBeUndefined();
+  });
+
   it("omits `after` only when none is held, and `from` when unknown", async () => {
     const calls = mockFetch(() => json(200, body()));
     await fetchConvTail("term-1", null, undefined);

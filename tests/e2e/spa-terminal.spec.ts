@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { agentsAnswer, mockAgents } from "./fixtures/agents-mock";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 
 // T14 — desktop terminal panel on /sessions/:sid (CHROMIUM ONLY; the
@@ -88,8 +89,8 @@ async function openTerminal(
   });
   await page.goto(`${BASE}/sessions/${SID}`);
   if (beforeSlot) await beforeSlot();
-  await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   try {
     await expect(page.locator('[data-kb-term]')).toBeVisible({ timeout: 15_000 });
   } catch (e) {
@@ -107,6 +108,7 @@ test.describe("T14 — desktop terminal panel", () => {
   }) => {
     const TOTAL = 2000;
     const stats = await installFakeTerminal(page, { total: TOTAL, seedLines: 500 });
+    await mockAgents(page, agentsAnswer("none"));
     // Belt-and-braces lazy assertion: no panel-chunk / xterm request
     // before the click.
     const requests: string[] = [];
@@ -126,10 +128,10 @@ test.describe("T14 — desktop terminal panel", () => {
       }
     });
     await page.goto(`${BASE}/sessions/${SID}`);
-    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
     const beforeClick = requests.filter((u) => /TerminalPanel|xterm/i.test(u));
     expect(beforeClick, "panel chunk must not load before click").toEqual([]);
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator('[data-kb-term]')).toBeVisible({ timeout: 15_000 });
     await expect
       .poll(async () => (await bufferInfo(page)).lines.length, { timeout: 30_000 })
@@ -320,12 +322,12 @@ test.describe("T14 — desktop terminal panel", () => {
     await expect(page.locator("[data-kb-term]")).toHaveCount(0);
     await expect(page).toHaveURL(`${BASE}/terminals`);
     await page.goBack();
-    await expect(page.locator('[data-testid="kb-term-open"]')).toHaveText("Open terminal");
+    await expect(page.locator('[data-testid="continue-in-terminal"]')).toHaveText("Open terminal");
     await expect.poll(() => stats.closes).toContain(1000);
     const tickets = stats.tickets;
     await page.waitForTimeout(1000);
     expect(stats.tickets).toBe(tickets);
-    await page.locator('[data-testid="kb-term-open"]').click();
+    await page.locator('[data-testid="continue-in-terminal"]').click();
     await expect(page.locator("[data-kb-term]")).toBeVisible({ timeout: 15_000 });
     expect(stats.tickets).toBe(tickets + 1);
   });

@@ -3,37 +3,7 @@
 // is layout and the copy that sits AROUND those strings. Display-only: nothing
 // here is persisted, sorted on, filtered on or fed back into triage
 // (invariant #11 — surfaced, never scored).
-import type { EvidenceVerdict, SessionCheckOut, SessionEvidenceOut } from "../api/sessions";
-
-/** The verdicts a worklog row spells out. `no_edits` and `not_extracted` say
- *  nothing on the row: an unchecked claim is only worth a line when there is
- *  something that could have been checked. */
-const ROW_VERDICTS: ReadonlySet<EvidenceVerdict> = new Set<EvidenceVerdict>([
-  "verified",
-  "failing",
-  "unconfirmed",
-  "stale",
-  "unchecked",
-]);
-
-export type RowEvidence = {
-  verdict: EvidenceVerdict;
-  /** The server's sentence, verbatim. */
-  phrase: string;
-  /** The deciding command, `$ `-prefixed (the row tooltip); undefined when
-   *  the verdict rests on no single check (`unchecked`). */
-  title: string | undefined;
-};
-
-/** The words a worklog row carries after its facts, or null when it carries
- *  none (no evidence, `no_edits`, `not_extracted`). The row draws a small shape
- *  before them in the ink of the line, never a colour: the row stays quiet. */
-export function rowEvidence(ev: SessionEvidenceOut | null | undefined): RowEvidence | null {
-  if (!ev || !ROW_VERDICTS.has(ev.verdict)) return null;
-  const phrase = ev.phrase?.trim();
-  if (!phrase) return null;
-  return { verdict: ev.verdict, phrase, title: ev.deciding ? `$ ${ev.deciding.cmd}` : undefined };
-}
+import type { SessionCheckOut } from "../api/sessions";
 
 /** The muted caption every Checks section carries. */
 export const CHECKS_CAPTION =
@@ -76,22 +46,4 @@ export function checkWhen(c: Pick<SessionCheckOut, "after_last_edit">): string {
   if (c.after_last_edit === true) return "after the last edit";
   if (c.after_last_edit === false) return "before the last edit";
   return "";
-}
-
-/** The two resume-block lines the CLI prints too: the checks phrase with its
- *  deciding command, and a missing commit. Empty when there is nothing to
- *  say (no evidence, `no_edits`). */
-export function resumeEvidenceLines(ev: SessionEvidenceOut | null | undefined): string[] {
-  if (!ev) return [];
-  const out: string[] = [];
-  if (ev.verdict !== "no_edits") {
-    if (ev.phrase) {
-      out.push(`Checks: ${ev.phrase}`);
-      if (ev.deciding) out.push(`  $ ${ev.deciding.cmd}`);
-    } else if (ev.verdict === "not_extracted") {
-      out.push("Checks: not extracted for this capture");
-    }
-  }
-  if (ev.uncommitted) out.push("Not committed: no commit detected in this session");
-  return out;
 }

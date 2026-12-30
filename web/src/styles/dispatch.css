@@ -15,16 +15,6 @@
 .kb-dispatch-link:focus-visible {
   color: var(--accent);
 }
-/* DISP31: the "N waiting" chip beside the link: warn-tinted, never colour alone (it carries the number). */
-.kb-dispatch-link--pending {
-  gap: var(--pad-1);
-  border: 1px solid var(--warn);
-  color: var(--warn);
-  font-weight: 600;
-}
-.kb-dispatch-link__n {
-  font-variant-numeric: tabular-nums;
-}
 
 .kb-dispatch {
   display: flex;
@@ -382,21 +372,6 @@
 .kb-ctlbanner__more {
   align-self: flex-start;
   color: var(--accent);
-}
-
-.kb-dispatch-controlled {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 var(--pad-1);
-  border: 1px solid var(--warn);
-  border-radius: var(--radius-pill);
-  color: var(--warn);
-  font: 600 var(--fs-xs) / 1.5 var(--font-mono);
-  text-decoration: none;
-}
-.kb-dispatch-controlled:hover,
-.kb-dispatch-controlled:focus-visible {
-  background: var(--bg-card);
 }
 
 /* DISP43: standing permission rules */

@@ -111,15 +111,11 @@ test.describe("CONVNEED needs-you banner", () => {
     const banner = page.locator('[data-testid="needs-you"]');
     await expect(banner).toBeVisible({ timeout: 25_000 });
     await expect(banner).toHaveAttribute("data-source", "beat");
-    // DK-TERM-B: the closed banner is one line (the reason is its first line); Show opens the card.
+    // ASKBAR: one line, whose title has the whole text, and one button. No card, and nothing to show in the
+    // Conversation: no capture has a permission request.
     await expect(page.locator('[data-testid="needs-you-line"]')).toContainText("Synthetic permission needed");
-    await expect(page.locator('[data-testid="needs-you-text"]')).toHaveCount(0);
-    const closedH = (await banner.boundingBox())!.height;
-    await page.locator('[data-testid="needs-you-toggle"]').click();
-    await expect(page.locator('[data-testid="needs-you-text"]')).toHaveText("Synthetic permission needed");
-    // The strip keeps its height when the card opens below it.
-    expect(Math.abs((await banner.boundingBox())!.height - closedH)).toBeLessThanOrEqual(1);
-    await expect(page.locator('[data-testid="needs-you-tool"]')).toHaveText("Bash");
+    await expect(banner).toHaveAttribute("title", /Synthetic permission needed/);
+    await expect(banner.getByRole("button")).toHaveText(["Go to the question"]);
     await expect(banner).not.toContainText("Synthetic pending question?");
     await expect(async () => {
       const box = await boxesOf(page, {
@@ -153,9 +149,8 @@ test.describe("CONVNEED needs-you banner", () => {
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     const banner = page.locator('[data-testid="needs-you"]');
     await expect(banner).toHaveAttribute("data-source", "capture", { timeout: 25_000 });
-    await page.locator('[data-testid="needs-you-toggle"]').click();
-    await expect(page.locator('[data-testid="needs-you-text"]')).toHaveText("Synthetic pending question?");
-    await expect(page.locator('[data-testid="needs-you-options"]')).toHaveText("alpha / beta");
+    await expect(page.locator('[data-testid="needs-you-line"]')).toContainText("Synthetic pending question?");
+    await expect(banner).toHaveAttribute("title", /Synthetic pending question\?\nalpha \/ beta/);
 
     await page.locator('[data-testid="term-tab-changes"]').click();
     await page.locator('[data-testid="needs-you-jump"]').click();

@@ -533,6 +533,7 @@ fn an_unknown_harness_is_refused_by_the_cli_entry() {
         None,
         false,
         true,
+        false,
         "codex",
     )
     .unwrap_err();

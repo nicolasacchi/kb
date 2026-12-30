@@ -96,7 +96,6 @@ function won(own: readonly string[], state: readonly string[], read: (r: Rule) =
 const CONTROLS: readonly (readonly string[])[] = [
   [".confirm__go"],
   [".cfg__save"],
-  [".kb-pinsp__itab-badge"],
   [".kb-hints__chip"],
   [".kb-ctxbar__cnt"],
   [".kb-mark"],
@@ -123,6 +122,11 @@ const CONTROLS: readonly (readonly string[])[] = [
   [".kb-reviewdoor__n"],
   [".kb-points__point", ".kb-points__point--on"],
   [".kb-ideas__btn", ".kb-ideas__btn--go"],
+  [".kb-lib__add"],
+  [".kb-lib__add", ".kb-lib__add--float"],
+  [".kb-lists__go"],
+  [".kb-memchk__yes"],
+  [".kb-sp__go"],
 ];
 
 const STATES: Readonly<Record<string, readonly string[]>> = {
@@ -168,7 +172,7 @@ const STATUS: Readonly<Record<string, string>> = {
 /** Solid: the colour itself, or a mix that is mostly the colour. A tint under half is a surface with --ink on it. */
 const SOLID = new RegExp(`^(?:var\\(--(?:${Object.keys(STATUS).join("|")})\\b|color-mix\\(in \\w+, var\\(--(?:${Object.keys(STATUS).join("|")})\\) (?:[5-9]\\d|100)%)`);
 /** A dot, a meter's fill and a drawn shape hold no text. */
-const MARK = /(?:dot|pulse|-fill|__shape)(?:--[\w-]+|\.is-warn)?$|__progress--done i$|::(?:before|after)$/;
+const MARK = /(?:dot|pulse|-fill|__shape|-panel__mark)(?:--[\w-]+|\.is-warn|\[data-tone="?\w+"?\])?$|__progress--done i$|::(?:before|after)$/;
 
 const STATUS_TEXTS: readonly (readonly string[])[] = [
   [".detail__error"],
@@ -179,10 +183,6 @@ const STATUS_TEXTS: readonly (readonly string[])[] = [
   [".cp__banner", ".cp__banner--warn"],
   [".cp__row-stale"],
   [".cp__row-action-danger"],
-  [".kb-pinsp__act-chip", ".kb-pinsp__act-chip--edited"],
-  [".kb-ses__file-act", ".kb-ses__file-act--edit"],
-  [".kb-ses__file-act", ".kb-ses__file-act--write"],
-  [".kb-ses__terminals-count", ".is-needs"],
   [".kb-term-switcher__badge"],
   [".kb-term-switcher__count--badge", ".is-needs"],
 ];

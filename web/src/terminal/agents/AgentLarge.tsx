@@ -1,11 +1,11 @@
-// AGENTLARGE - one agent in the main area of the terminal page: its turns at a reading width over the terminal or the
-// Conversation view of its pane. What is under it stays as it is: the terminal is connected, keeps its size and its
+// AGENTLARGE - one agent in the main area of the terminal page, at a glance or with all its turns (`AgentSides.tsx`),
+// at a reading width over the terminal or the Conversation view of its pane. What is under it stays as it is: the terminal is connected, keeps its size and its
 // scroll place, and is `inert` meanwhile. The address opens and closes it (`agentLarge.ts`); the list beside it goes on
 // and its rows switch it.
 //
 // It is for reading only: there is no message field and no stop button, because nobody can write to an agent.
 
-import { useContext, useLayoutEffect, useRef, type KeyboardEvent, type ReactElement } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { ConvListHandle } from "../convview/ConvViewList";
@@ -13,8 +13,8 @@ import { readerMove } from "../convview/readerKeys";
 import { askFocus } from "../focusIntent";
 import { useTermRail } from "../rail/context";
 import { AgentLargeContext, useLargeAgent, type AgentLargeValue, type AgentRef } from "./agentLarge";
-import { AgentDetail, StateGlyph } from "./AgentsList";
-import { largeFacts } from "./agentsModel";
+import { StateGlyph } from "./AgentsList";
+import { AgentSides, type AgentSide } from "./AgentSides";
 import { useAgentsWhere } from "./useAgentsWhere";
 import { useOneAgent, type OneAgent } from "./useOneAgent";
 import "./agents.css";
@@ -34,11 +34,29 @@ export function foundText(o: OneAgent): string | null {
 /** One press of an arrow key, in px. */
 const LINE_PX = 40;
 
+type Scroller = Pick<ConvListHandle, "move" | "scrollByPx">;
+
+/** The glance is a plain box that scrolls: the same keys move it as move the list of the turns. */
+function glanceScroller(el: HTMLElement | null): Scroller | null {
+  if (el === null) return null;
+  const by = (dy: number): void => {
+    el.scrollTop += dy;
+  };
+  return {
+    scrollByPx: by,
+    move: (to) => {
+      if (to === "start") el.scrollTop = 0;
+      else if (to === "end") el.scrollTop = el.scrollHeight;
+      else by((to === "pageUp" ? -0.9 : 0.9) * el.clientHeight);
+    },
+  };
+}
+
 /**
- * The reading keys, also while the turns themselves do not have the keyboard: the list scrolls. In the list the browser
+ * The reading keys, also while what they scroll does not have the keyboard. In the list the browser
  * does it, but for the terminal's own scroll chords (Shift), which move the turns everywhere in the view.
  */
-function scrollKey(e: KeyboardEvent<HTMLElement>, list: ConvListHandle | null): boolean {
+function scrollKey(e: KeyboardEvent<HTMLElement>, list: Scroller | null): boolean {
   const { key, shiftKey, ctrlKey, altKey, metaKey } = e;
   if (list === null || ctrlKey || altKey || metaKey) return false;
   const inList = (e.target as Element).closest(".kb-convview__scroll") !== null;
@@ -87,6 +105,8 @@ function View({ a, sid, harness, large }: { a: AgentRef; sid: string | undefined
   const { row, group } = one;
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<ConvListHandle | null>(null);
+  const glance = useRef<HTMLDivElement | null>(null);
+  const [side, setSide] = useState<AgentSide>("glance");
   const where = useAgentsWhere(a.termId, sid, harness, false, row !== null);
   const { termId } = a;
   const { opener } = large;
@@ -122,7 +142,7 @@ function View({ a, sid, harness, large }: { a: AgentRef; sid: string | undefined
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.defaultPrevented) return;
-    if (scrollKey(e, list.current)) return e.preventDefault();
+    if (scrollKey(e, side === "glance" ? glanceScroller(glance.current) : list.current)) return e.preventDefault();
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation();
@@ -134,7 +154,6 @@ function View({ a, sid, harness, large }: { a: AgentRef; sid: string | undefined
     if (to !== undefined) large.show({ termId, run: to.run, agent: to.agent.id }, null);
   };
   const says = foundText(one);
-  const facts = row === null ? null : largeFacts(row.agent, one.asOf, one.now);
   const name = row?.agent.label ?? "Agent";
   return (
     <div
@@ -185,17 +204,6 @@ function View({ a, sid, harness, large }: { a: AgentRef; sid: string | undefined
             <IconBtn className="kb-agentlarge__btn" label="Close the agent" keys="Esc" testId="agent-large-close" icon={<Icon.X aria-hidden="true" />} onClick={large.close} />
           </span>
         </div>
-        {facts !== null ? (
-          <>
-            <p className="kb-agentlarge__facts" data-testid="agent-large-facts" title={facts.facts}>
-              {facts.facts}
-            </p>
-            {/* Always there: a call that begins or ends moves nothing. */}
-            <p className="kb-agentlarge__facts kb-agentlarge__doing" data-testid="agent-large-doing" title={facts.doing}>
-              {facts.doing}
-            </p>
-          </>
-        ) : null}
       </div>
       {says !== null ? (
         <p className="kb-agents__note kb-agentlarge__says" role="status" data-testid="agent-large-says">
@@ -207,7 +215,21 @@ function View({ a, sid, harness, large }: { a: AgentRef; sid: string | undefined
           )}
         </p>
       ) : null}
-      {row !== null && where !== null ? <AgentDetail where={where} row={row} large listRef={list} /> : null}
+      {row !== null && where !== null ? (
+        <AgentSides
+          where={where}
+          row={row}
+          one={one}
+          side={side}
+          onSide={setSide}
+          large
+          listRef={list}
+          glanceRef={glance}
+          onAgent={(id) => large.show({ termId, run: row.run, agent: id }, null)}
+          // The prompt is under this view.
+          onQuoted={large.close}
+        />
+      ) : null}
     </div>
   );
 }

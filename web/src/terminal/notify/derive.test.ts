@@ -26,6 +26,18 @@ describe("deriveAttention", () => {
     const b = row("a", { blocked: true });
     expect(deriveAttention([b], [b], NONE_VIEWED).events).toEqual([]);
   });
+  it("another question while one is open -> one asks; the same one said again -> none", () => {
+    const first = row("a", { blocked: true, askedAt: 100, asked: 100 });
+    const second = row("a", { blocked: true, askedAt: 160, asked: 160 });
+    expect(kinds(deriveAttention([first], [second], NONE_VIEWED))).toEqual(["asks"]);
+    expect(kinds(deriveAttention([second], [second], NONE_VIEWED))).toEqual([]);
+    expect(kinds(deriveAttention([second], [{ ...first, asked: 160 }], NONE_VIEWED))).toEqual([]);
+    // A daemon that does not say when: nothing is made up.
+    expect(kinds(deriveAttention([row("a", { blocked: true })], [second], NONE_VIEWED))).toEqual([]);
+  });
+  it("a turn that a person stopped did not finish", () => {
+    expect(kinds(deriveAttention([row("a")], [row("a", { state: "waiting", stopped: true })], NONE_VIEWED))).toEqual([]);
+  });
   it("working -> waiting -> one finished; stalled -> finished too", () => {
     expect(kinds(deriveAttention([row("a")], [row("a", { state: "waiting" })], NONE_VIEWED))).toEqual(["finished"]);
     expect(

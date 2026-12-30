@@ -29,9 +29,8 @@ const typed = (stats: Stats): string =>
 async function openPhone(page: Page): Promise<Stats> {
   const stats = (await installFakeTerminal(page, { total: 500, seedLines: 500, drive: true, viewer: "ws-e2eviewer01" })) as Stats;
   await page.goto(`${BASE}/sessions/${SID}`);
-  await page.locator('[data-testid="session-sec-terminal"] > summary').click();
-  await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
-  await page.locator('[data-testid="kb-term-open"]').click();
+  await expect(page.locator('[data-testid="continue-in-terminal"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('[data-testid="continue-in-terminal"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   return stats;

@@ -43,7 +43,7 @@ test("CLI markdown import appears live on /lists; export round-trips", async ({
   expect(out).toContain("✓ imported 2 entries");
   const card = page.locator(".kb-list-card", { hasText: title });
   await expect(card).toBeVisible({ timeout: 10_000 });
-  await expect(card.locator(".kb-list-card__stats")).toContainText("1/2 read");
+  await expect(card.locator(".kb-list-card__stats")).toContainText("1 of 2 read");
 
   // Export reproduces the document's substance (title, order, override
   // checkbox, note) and a dry-run reimport targets the same list.

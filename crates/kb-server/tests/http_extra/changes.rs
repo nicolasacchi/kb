@@ -373,6 +373,48 @@ async fn a_day_has_its_lanes_and_only_an_open_one_says_what_waits() {
     assert_eq!(v["totals"]["projects"], 0);
 }
 
+/// The page of past work: short runs apart, one project when asked for, and
+/// nothing of the slates, however much was posted on them.
+#[tokio::test]
+async fn the_short_runs_stand_apart_and_the_slates_are_left_out() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let now = now();
+    seed_day(&paths, now - 3_000, now - 2_000);
+    let mut ask = body("ask", "Which tree first?", Some("sess-a"));
+    ask["to"] = json!("you");
+    for (slug, line) in [
+        ("orchard", ask),
+        ("meadow", body("warn", "mud", Some("sess-a"))),
+    ] {
+        assert_eq!(post(&client, addr, slug, line).await.0, 201);
+    }
+
+    let week = format!(
+        "?since={}&until={}&detail=day&fold=short",
+        now - 7 * 86_400,
+        now + 3_600
+    );
+    let (status, v) = changes(&client, addr, &week).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["totals"]["projects"], 1, "{v}");
+    let p = &v["projects"][0];
+    assert_eq!(p["project"], "orchard", "{v}");
+    // The row counts no request, so it is short.
+    assert_eq!(p["sessions"], json!([]));
+    assert_eq!(
+        (&p["sessions_total"], &p["talks_total"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(p["short_runs"]["total"], 1);
+    assert_eq!(p["short_runs"]["sessions"][0]["session_id"], "sess-day");
+    assert!(p.get("slate").is_none(), "{v}");
+    assert!(p.get("waiting").is_none(), "{v}");
+
+    let (_, v) = changes(&client, addr, &format!("{week}&project=meadow")).await;
+    assert_eq!(v["projects"], json!([]));
+}
+
 #[tokio::test]
 async fn changes_refuses_an_unknown_detail_and_an_end_before_the_start() {
     let (_tmp, addr, _paths) = boot().await;
@@ -380,6 +422,8 @@ async fn changes_refuses_an_unknown_detail_and_an_end_before_the_start() {
     let since = now() - 3_600;
     for (query, word) in [
         (format!("?since={since}&detail=week"), "detail"),
+        (format!("?since={since}&detail=day&fold=long"), "fold"),
+        (format!("?since={since}&fold=short"), "fold"),
         (format!("?since={since}&until={since}"), "until"),
         (format!("?since={since}&until=tonight"), "until"),
     ] {

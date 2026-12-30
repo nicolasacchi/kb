@@ -17,22 +17,29 @@ describe("agents.css", () => {
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(/i);
   });
   it("everything that is pressed on the phone is a finger wide", () => {
-    expect(block(".kb-agents[data-phone] :is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link)")).toContain("min-height: var(--touch-min)");
-    const icon = block(".kb-agents__iconbtn");
-    expect(icon).toContain("min-width: var(--touch-min)");
-    expect(icon).toContain("min-height: var(--touch-min)");
+    const at = css.indexOf(".kb-agents[data-phone] button.kb-agents__head");
+    expect(at).toBeGreaterThan(0);
+    const rule = css.slice(css.lastIndexOf("}", at), css.indexOf("}", at));
+    for (const c of ["fold", "row", "link", "see"]) expect(rule, c).toContain(`.kb-agents__${c}`);
+    for (const c of [".kb-agentstab__back", ".kb-agentstab__large", ".kb-agentsides__btn", ".kb-glance__all", ".kb-glance__ref"]) expect(rule, c).toContain(c);
+    expect(rule).toContain("min-height: var(--touch-min)");
+    for (const b of [block(".kb-agents__iconbtn"), block(".kb-agents[data-phone] :is(.kb-glance__act, .kb-glance__ref)")]) {
+      expect(b).toContain("min-width: var(--touch-min)");
+      expect(b).toContain("min-height: var(--touch-min)");
+    }
   });
-  it("a row keeps its height: one line each, and the figures' line is always there", () => {
-    expect(block(".kb-agents__row > span")).toContain("white-space: nowrap");
-    expect(block(".kb-agents__figures")).toContain("min-height:");
+  it("a row keeps its height: each of its two lines is one line, and the second is always there", () => {
+    expect(block(".kb-agents__words")).toContain("white-space: nowrap");
+    expect(css).toMatch(/\.kb-agents__doing,\s*\.kb-glance__doing \{[^}]*min-height:/);
+  });
+  it("what an agent says now has its place before it says anything", () => {
+    const said = block(".kb-glance__said");
+    expect(said).toContain("min-height: 3em");
+    expect(said).toContain("-webkit-line-clamp: 2");
   });
   it("an agent that is open larger stands out of the flow, so the terminal keeps its box", () => {
     const large = block(".kb-agentlarge");
     expect(large).toContain("position: absolute");
     expect(large).toContain("inset: 0");
-  });
-  it("the open list leaves the conversation at least a part of the view, and scrolls by itself", () => {
-    expect(block(".kb-convview__body > .kb-agents")).toContain("max-height: 55%");
-    expect(block(".kb-agents__panel")).toContain("overflow-y: auto");
   });
 });

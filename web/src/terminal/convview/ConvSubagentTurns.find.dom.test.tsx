@@ -117,7 +117,7 @@ function View({ onJumped }: { onJumped(at: Jump): void }): ReactElement {
   );
 }
 
-const match = (n: number): ConvMatch => ({ n, id: mkTurn(n).id, field: "prompt", excerpt: `excerpt for turn ${n}` });
+const match = (n: number): ConvMatch => ({ n, id: mkTurn(n).id, field: "prompt", excerpt: `excerpt for turn ${n}`, left_behind: false });
 
 /** The session's own turns and its sidecar from the fixture; the whole-session find answered here. */
 function install(matches: ConvMatch[]): void {

@@ -83,6 +83,7 @@ export default function EntryRow({
   onRemove,
   onDragState,
   isStop = true,
+  isNext = false,
 }: {
   entry: ListEntry;
   kb: string;
@@ -96,6 +97,8 @@ export default function EntryRow({
   onDragState: (dragging: string | null) => void;
   /** The one row of the list whose controls are in the Tab order; arrows move between the rows. */
   isStop?: boolean;
+  /** The entry "Continue reading" opens. */
+  isNext?: boolean;
 }) {
   const isMobile = useIsMobile();
   const tab = isStop ? 0 : -1;
@@ -243,6 +246,7 @@ export default function EntryRow({
           )}
         </div>
         <div className="kb-listd__meta">
+          {isNext && <span className="kb-listd__next">Next</span>}
           {entry.tombstone && <span className="kb-listd__gone">no longer in the kb</span>}
           {chip && (
             <span className="kb-listd__chip" title={chip.title}>

@@ -1,7 +1,8 @@
 // TERMNOTIFY - mounted once at the app root beside the toast surface. Joins the
 // existing terminals + live-status queries (no new fetch, stream or query key),
 // derives attention events with the pure core and raises toasts (and, when the
-// operator opted in and the tab is hidden, a browser Notification).
+// operator opted in and the tab is hidden, a browser Notification). A notice of
+// a question goes when that question is over, wherever it was answered.
 
 import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -11,7 +12,9 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { AGENTS_WAIT_SECS, awaitsAgents } from "../../lib/liveSessionLanes";
 import { useNotifyTerms } from "./useNotifyTerms";
-import { toast } from "../../lib/toast";
+import { dismissToast, toast } from "../../lib/toast";
+import { toQuestion } from "../agentAsks";
+import { askFacts, termAsks, termState } from "../asks";
 import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { askFocus } from "../focusIntent";
@@ -26,8 +29,22 @@ import { finishedUnseenCount } from "./attentionCount";
 import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "./notifySupport";
 import { PauseNotifier } from "../pause/usePauseNotifications";
 import { QuietReader } from "../push/QuietReader";
+import { closeAnswered, type AskPass } from "./workerNotices";
 import { mayRing } from "../push/quietHours";
 import { toldSince, toldStep } from "../told/toldModel";
+
+/** A notice of a question that this page raised. */
+interface Shown {
+  /** The terminals it speaks of: one, or those of a burst. */
+  terms: readonly string[];
+  /** When the question of its one terminal was asked. */
+  asked: number | undefined;
+  toast: number | undefined;
+  os: Notification | null;
+}
+
+/** By then a page that came back has read its rows again. */
+const RETURN_SWEEP_MS = 2_000;
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
@@ -54,6 +71,12 @@ export default function NotifyHost(): ReactElement | null {
   const fullRef = useRef<ReadonlySet<string> | null>(null);
   // The newest line each session told (told/toldModel.ts).
   const toldRef = useRef<ReadonlyMap<string, string> | null>(null);
+  const shownRef = useRef<Shown[]>([]);
+  // The pass that looked last at what the service worker shows, by `vis`; and who asked in the pass before.
+  const sweptRef = useRef(-1);
+  // Null until a pass had both reads: before that nobody knows who asks.
+  const askingRef = useRef<AskPass | null>(null);
+  const qc = useContext(QueryClientContext);
   const navRef = useRef(navigate);
   navRef.current = navigate;
 
@@ -73,9 +96,20 @@ export default function NotifyHost(): ReactElement | null {
   // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
   // forget: only a non-admitted state resets; a failed poll keeps every mark.
   const settled = !isLoading && !isError && !liveLoading;
+
+  // What the service worker shows is looked at once more for a page that came back, when its rows were read again: an
+  // answer that changed no row of this page runs no pass.
+  useEffect(() => {
+    if (!admitted || !settled || hidden()) return undefined;
+    const timer = window.setTimeout(() => {
+      if (askingRef.current !== null) void closeAnswered(qc, askingRef.current);
+    }, RETURN_SWEEP_MS);
+    return () => window.clearTimeout(timer);
+  }, [admitted, settled, vis, qc]);
+
   // BPH-S3: pause and out-of-memory-kill notices ride the same rows (no new stream, one finite-stale read).
   // Mounted only under a query client (a bare unit mount of this host has none).
-  const hasQueryClient = useContext(QueryClientContext) !== undefined;
+  const hasQueryClient = qc !== undefined;
   const pageId = parseHubUrl(pathname, "").id ?? legacyId(pathname);
   const split = useSplitPage();
 
@@ -85,6 +119,8 @@ export default function NotifyHost(): ReactElement | null {
       finishedRef.current = new Set();
       fullRef.current = null;
       toldRef.current = null;
+      for (const n of shownRef.current.splice(0)) takeAway(n);
+      askingRef.current = null;
       __resetMarks();
       setExtraAttention(0);
       return;
@@ -102,12 +138,12 @@ export default function NotifyHost(): ReactElement | null {
       return {
         termId: h.term.id,
         sid: h.term.session_id ?? null,
-        state: h.live?.state ?? h.term.state ?? null,
+        state: termState(h.term, h.live),
         // SNOOZE: a snoozed session asks nobody: no toast, no OS notification, no `asks` mark until it wakes.
         blocked:
-          !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
-          (h.term.blocked === true || h.live?.blocked === true),
+          !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") && termAsks(h.term, h.live),
         askedAt: h.live?.blocked === true ? h.live.blocked_since_unix : undefined,
+        stopped: askFacts(h.live).stopped,
         agents: h.live !== null && awaitsAgents(h.live, Date.now() / 1000),
         // BPH-S3: a paused or killed terminal has no pane; it is ended all the same and never notifies as "finished".
         ended: h.term.pane_dead || h.term.ended !== undefined,
@@ -124,7 +160,8 @@ export default function NotifyHost(): ReactElement | null {
     // cleared on viewing while visible or when the terminal ends/disappears.
     const fin = finishedRef.current;
     const ids = new Map(rows.map((r) => [r.termId, r]));
-    for (const e of transitions(prevRef.current, rows, viewed)) {
+    const changed = transitions(prevRef.current, rows, viewed);
+    for (const e of changed) {
       if (e.kind === "finished") fin.add(e.termId);
     }
     for (const id of [...fin]) {
@@ -144,17 +181,46 @@ export default function NotifyHost(): ReactElement | null {
     setExtraAttention(finishedUnseenCount(next as TermMarks));
     prevRef.current = rows;
 
+    // A notice of a question that is over, was followed by another one, or is on the screen now has nothing to say.
+    const says = (n: Shown, id: string): boolean => {
+      const row = ids.get(id);
+      if (row === undefined || !row.blocked || row.ended || viewed.has(id)) return false;
+      return n.asked === undefined || row.asked === undefined || row.asked <= n.asked;
+    };
+    shownRef.current = shownRef.current.filter((n) => {
+      if (n.terms.some((id) => says(n, id))) return true;
+      takeAway(n);
+      return false;
+    });
+    // Those the service worker shows are known to it alone. It is asked when a question ended, and when a page that
+    // was away comes back; a snoozed question and a terminal that did not answer this read count as asking.
+    const asking = new Set(
+      joined.filter((h) => stale.has(h.term.id) || (!h.term.pane_dead && h.term.ended === undefined && termAsks(h.term, h.live))).map((h) => h.term.id),
+    );
+    const pass: AskPass = { asking, terms: new Set(joined.map((h) => h.term.id)) };
+    if (sweptRef.current !== vis || [...(askingRef.current?.asking ?? [])].some((id) => !asking.has(id))) void closeAnswered(qc, pass);
+    sweptRef.current = vis;
+    askingRef.current = pass;
+
     const wantOs = isHidden && getNotifyPref() && osGranted();
     for (const e of events) {
       const text = eventText(e);
       const go = (): void => {
         if (e.kind === "summary") return void navRef.current(eventUrl(e));
-        askFocus(e.termId);
-        openTerminal(navRef.current, e.termId);
+        const there = (): void => {
+          askFocus(e.termId);
+          openTerminal(navRef.current, e.termId);
+        };
+        if (e.kind === "asks") toQuestion(qc, e.termId, there);
+        else there();
       };
-      toast.info(text, { label: eventLabel(e), onClick: go });
+      const id = toast.info(text, { label: eventLabel(e), onClick: go });
       const question = e.kind === "summary" ? e.asks > 0 : e.kind === "asks";
-      if (wantOs && mayRing(question)) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
+      const os = wantOs && mayRing(question) ? osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go, e.kind) : null;
+      // A burst that tells of a finished turn as well stays: that part of it is still so.
+      if (!question || (e.kind === "summary" && e.finished > 0)) continue;
+      const of = e.kind === "summary" ? changed.map((c) => c.termId) : [e.termId];
+      shownRef.current.push({ terms: of, asked: of.length === 1 ? ids.get(of[0])?.asked : undefined, toast: id, os });
     }
 
     /** One notice for one terminal, or for a burst of `count`. */
@@ -205,7 +271,7 @@ export default function NotifyHost(): ReactElement | null {
       announce(one, group.length, contextText(group), label, contextTag(group));
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
-  }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);
+  }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs, qc]);
 
   if (!hasQueryClient || !admitted) return null;
   return (
@@ -225,8 +291,17 @@ function osGranted(): boolean {
   return typeof Notification !== "undefined" && Notification.permission === "granted";
 }
 
-/** `term`: what a tap opens where only the service worker can show it (`push-sw.js`); `go` elsewhere. */
-function osNotify(tag: string, body: string, term: string | null, go: () => void): void {
+/** Take a notice off the page and off the desktop. */
+function takeAway(n: Shown): void {
+  if (n.toast !== undefined) dismissToast(n.toast);
+  n.os?.close?.();
+}
+
+/**
+ * `term`: what a tap opens where only the service worker can show it (`push-sw.js`); `go` elsewhere. `kind`: what the
+ * worker's notice speaks of. The notice, where the page itself shows it.
+ */
+function osNotify(tag: string, body: string, term: string | null, go: () => void, kind?: string): Notification | null {
   const support = notifySupport();
   if (support === "ok") {
     try {
@@ -240,19 +315,20 @@ function osNotify(tag: string, body: string, term: string | null, go: () => void
         go();
         n.close?.();
       };
+      return n;
     } catch {
       // Android Chrome throws "Illegal constructor": remember it, never retry; the
       // toast, banner and tab title still carry the event.
       markNotifyConstructorBroken();
     }
-    return;
+    return null;
   }
   if (support === "needs-sw") {
     // Best effort: there is a registration only while push messages are on here.
     void findSwRegistration().then(
       (reg) => {
         try {
-          void reg?.showNotification("kb terminal", { body, tag, data: { term } });
+          void reg?.showNotification("kb terminal", { body, tag, data: { term, ...(kind === undefined ? {} : { kind, at: Date.now() }) } });
         } catch {
           // ignore
         }
@@ -260,4 +336,5 @@ function osNotify(tag: string, body: string, term: string | null, go: () => void
       () => {},
     );
   }
+  return null;
 }

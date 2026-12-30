@@ -9,7 +9,6 @@ import {
   buildSelectionCiteUrl,
   normalizeQuote,
   renderRegister,
-  sessionFocusHref,
 } from "./quote";
 import type { Ref } from "./registers";
 
@@ -467,16 +466,15 @@ describe("renderRegister", () => {
     expect(renderRegister(ref, ORIGIN)).toContain("> a quoted phrase\n— [A Doc");
   });
 
-  it("session — label, the /sessions?focus= deep link, and the canonical id", () => {
+  it("session — label, the link to its page, and the canonical id", () => {
     const ref: Ref = {
       kind: "session",
       sessionId: "sess 789/abc",
       title: "session sess 789",
     };
     expect(renderRegister(ref, ORIGIN)).toBe(
-      "session sess 789\nhttps://kb.example/sessions?focus=sess%20789%2Fabc\nsession: sess 789/abc",
+      "session sess 789\nhttps://kb.example/sessions/sess%20789%2Fabc\nsession: sess 789/abc",
     );
-    expect(sessionFocusHref("sess 789/abc")).toBe("/sessions?focus=sess%20789%2Fabc");
   });
 
   it("session — a blank title falls back to the session id", () => {

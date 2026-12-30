@@ -25,7 +25,7 @@ use crate::routes::sessions::{blocked_claim_live, live_name_rungs};
 use crate::routes::{buffered_join, CorpusFut};
 use crate::state::KbContext;
 use kb_core::sessions::checks::{parse_evidence, Outcome};
-use kb_core::sessions::live::Holder;
+use kb_core::sessions::live::{Holder, RunPlace};
 use kb_core::sessions::MEMORY_SESSION_CATEGORY;
 use kb_core::storage::lance::DocSummary;
 
@@ -77,6 +77,8 @@ pub(super) struct Lanes {
     checks: ChangesChecks,
     written: ChangesWritten,
     waiting: ChangesWaiting,
+    /// As `Group::sessions`, the short ones when they are kept apart.
+    short: Vec<(i64, ChangesSession)>,
 }
 
 fn add_checks(sum: &mut ChangesChecks, more: ChangesChecks) {
@@ -97,6 +99,8 @@ pub(super) struct LiveNow {
     blocked_since: Option<i64>,
     question: Option<String>,
     term: Option<String>,
+    /// A helper that something in one of kb's terminals started.
+    inside: bool,
     harness: String,
     cwd: Option<String>,
     title: Option<String>,
@@ -122,6 +126,8 @@ pub(super) fn live_now(state: &KbHandles, terminals: bool, now: i64) -> LiveMap 
         if live_state == LiveState::PresumedEnded && term.is_none() {
             continue;
         }
+        let inside =
+            terminals && row.place(term.is_some(), live_state, now) == Some(RunPlace::Inside);
         let blocked = blocked_claim_live(row.blocked, live_state);
         let request = row.request.as_ref().filter(|_| blocked);
         // The strictest scrub floor, whoever asks.
@@ -137,6 +143,7 @@ pub(super) fn live_now(state: &KbHandles, terminals: bool, now: i64) -> LiveMap 
                     .map(|q| one_line(&q, QUESTION_MAX_CHARS))
                     .filter(|q| !q.is_empty()),
                 term,
+                inside,
                 harness: row.harness,
                 cwd: row.cwd,
                 title: row.title,
@@ -161,6 +168,8 @@ pub(super) struct DayFold {
     fold: SessionsFold,
     /// By every id a conversation goes by, the hidden trivial ones included.
     pub(super) known: HashMap<String, Known>,
+    /// The short conversations stand apart ([`is_short`]).
+    fold_short: bool,
 }
 
 /// One capture of the day.
@@ -259,6 +268,13 @@ fn commits_of(members: &[&Member]) -> Vec<ChangesCommit> {
     out
 }
 
+/// One request at most, and not open now: often a run that an agent started. A
+/// number that was recorded, never a guess at who asked. A helper inside a
+/// terminal is short although it runs.
+fn is_short(requests: u64, open: Option<&LiveNow>) -> bool {
+    requests <= 1 && open.is_none_or(|l| l.inside)
+}
+
 /// The name of a conversation: the title its latest part goes by, else one an
 /// earlier part has, else what it was first asked.
 fn name_of(head: &Member, own: &[&Member]) -> String {
@@ -276,7 +292,8 @@ fn name_of(head: &Member, own: &[&Member]) -> String {
 
 /// Fold the reads of every corpus into the conversations of the day. Pure: the
 /// clock, the project rule and what is live are the caller's. `asked` is the
-/// `?project=` of the request ([`group_project`]).
+/// `?project=` of the request ([`group_project`]). `fold_short` keeps the short
+/// conversations apart; every count stays of all.
 pub(super) fn fold(
     inputs: Vec<CorpusSessions>,
     span: Span,
@@ -284,6 +301,7 @@ pub(super) fn fold(
     rule: &ProjectRule,
     asked: Option<&str>,
     live: &LiveMap,
+    fold_short: bool,
 ) -> DayFold {
     let mut degraded: Vec<DegradedLane> = Vec::new();
     let mut scan_capped = false;
@@ -414,6 +432,11 @@ pub(super) fn fold(
             .filter_map(|id| live.get(id))
             .max_by_key(|l| (l.blocked, l.term.is_some()));
 
+        let requests: u64 = own.iter().map(|m| u64::from(m.row.user_turns)).sum();
+        // Later parts alone: what was asked before the window is not in the sum.
+        let began_before = own.iter().all(|m| m.row.segment_of.is_some());
+        let short = fold_short && !began_before && is_short(requests, open);
+
         let group = group_of(&mut groups, &project);
         // One that went on is in this day until its end, not later.
         let at = last.min(span.until - 1);
@@ -442,8 +465,14 @@ pub(super) fn fold(
             blocked: open.filter(|l| l.blocked).map(|_| true),
             term: open.and_then(|l| l.term.clone()),
             worktree: worktree_of(rule, facts, &project),
+            requests: fold_short.then_some(requests),
+            conversation: (fold_short && owner != head.row.session_id).then(|| owner.clone()),
         };
-        group.sessions.push((at, session));
+        if short {
+            group.day.short.push((at, session));
+        } else {
+            group.sessions.push((at, session));
+        }
     }
 
     DayFold {
@@ -454,6 +483,7 @@ pub(super) fn fold(
             degraded,
         },
         known,
+        fold_short,
     }
 }
 
@@ -641,13 +671,38 @@ fn project_of_cwd(cwd: Option<&str>, rule: &ProjectRule, asked: Option<&str>) ->
 // ---------------------------------------------------------------------------
 
 /// Latest first, then by name.
-fn finish(mut g: Group) -> ChangesProject {
-    g.sessions.sort_by(|a, b| {
+fn latest_first(sessions: &mut [(i64, ChangesSession)]) {
+    sessions.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| a.1.display_name.cmp(&b.1.display_name))
             .then_with(|| a.1.session_id.cmp(&b.1.session_id))
     });
-    let sessions_total = g.sessions.len() as u64;
+}
+
+/// The counts are of all; the list is of the latest, without their commits.
+fn short_runs(mut short: Vec<(i64, ChangesSession)>) -> Option<ChangesShortRuns> {
+    if short.is_empty() {
+        return None;
+    }
+    latest_first(&mut short);
+    Some(ChangesShortRuns {
+        total: short.len() as u64,
+        commits: short.iter().map(|(_, s)| s.commits_total).sum(),
+        sessions: short
+            .into_iter()
+            .take(MAX_CONVERSATIONS)
+            .map(|(_, mut s)| {
+                s.commits = Vec::new();
+                s
+            })
+            .collect(),
+    })
+}
+
+fn finish(mut g: Group, fold_short: bool) -> ChangesProject {
+    latest_first(&mut g.sessions);
+    let talks_total = g.sessions.len() as u64;
+    let sessions_total = talks_total + g.day.short.len() as u64;
     let sessions_truncated = g.sessions.len() > MAX_CONVERSATIONS;
     g.sessions.truncate(MAX_CONVERSATIONS);
     let mut commits_left = MAX_COMMITS;
@@ -694,6 +749,8 @@ fn finish(mut g: Group) -> ChangesProject {
         checks: (g.day.checks != ChangesChecks::default()).then_some(g.day.checks),
         written: (written.memories + written.documents > 0).then_some(written),
         waiting: waits.then_some(waiting),
+        talks_total: fold_short.then_some(talks_total),
+        short_runs: short_runs(g.day.short),
     }
 }
 
@@ -704,6 +761,7 @@ pub(super) fn compose(
     day: DayFold,
     walk: SlateWalk,
 ) -> ChangesResponse {
+    let fold_short = day.fold_short;
     let mut fold = day.fold;
     // First the filter: a slate then joins the group that stays.
     fold.groups.retain(|_, g| g.is_named(project_filter));
@@ -724,7 +782,12 @@ pub(super) fn compose(
         if !g.is_named(project_filter) {
             continue;
         }
-        let p = finish(g);
+        let p = finish(g, fold_short);
+        // A week has more slates than projects: one that only holds posts must
+        // not take the place of one with work.
+        if fold_short && p.sessions_total == 0 && p.written.is_none() {
+            continue;
+        }
         totals.conversations += p.sessions_total;
         totals.commits += p.commit_count;
         add_checks(&mut totals.checks, p.checks.unwrap_or_default());
@@ -807,7 +870,8 @@ mod tests {
     }
 
     fn folded(inputs: Vec<CorpusSessions>, live: &LiveMap) -> DayFold {
-        fold(inputs, span(), None, &ProjectRule::default(), None, live)
+        let rule = ProjectRule::default();
+        fold(inputs, span(), None, &rule, None, live, false)
     }
 
     fn answer(day: DayFold) -> ChangesResponse {
@@ -840,6 +904,7 @@ mod tests {
             blocked_since: blocked.then_some(DAY + 500),
             question: blocked.then(|| "Which branch?".to_string()),
             term: term.map(str::to_string),
+            inside: false,
             harness: "omp".into(),
             cwd: Some("/w/beta".into()),
             title: None,
@@ -1140,7 +1205,7 @@ mod tests {
         asks.cwd = Some("/t/see".into());
         let live = LiveMap::from([("new".to_string(), asks)]);
         let ask = |asked: Option<&str>| {
-            let mut day = fold(inputs(), span(), None, &rule, asked, &live);
+            let mut day = fold(inputs(), span(), None, &rule, asked, &live, false);
             join_blocked(&mut day, &live, None, &rule, asked);
             compose(window(), NOW, asked, day, SlateWalk::default())
         };
@@ -1176,6 +1241,154 @@ mod tests {
         assert_eq!(p.waiting, None);
     }
 
+    /// As `row`, with the number of requests it holds.
+    fn asked(sid: &str, ended: i64, requests: u32) -> SessionRow {
+        let mut r = row(sid, DAY, ended);
+        r.user_turns = requests;
+        r
+    }
+
+    fn with_shorts_apart(
+        rows: Vec<SessionRow>,
+        commits: Vec<SessionCommitRow>,
+        live: &LiveMap,
+        walk: SlateWalk,
+    ) -> ChangesResponse {
+        let inputs = vec![corpus("k", rows, commits)];
+        let rule = ProjectRule::default();
+        let day = fold(inputs, span(), None, &rule, None, live, true);
+        compose(window(), NOW, None, day, walk)
+    }
+
+    fn ids(sessions: &[ChangesSession]) -> Vec<&str> {
+        sessions.iter().map(|s| s.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_conversation_of_one_request_stands_apart() {
+        let mut part = asked("two-p02", DAY + 900, 1);
+        part.segment_of = Some("two".into());
+        // It asked nothing by itself, whatever its subagent was told.
+        let mut child = asked("child", DAY + 400, 7);
+        child.root_session_id = Some("one".into());
+        let rows = vec![
+            asked("two", DAY + 100, 1),
+            part,
+            asked("one", DAY + 500, 1),
+            child,
+            asked("open", DAY + 300, 1),
+            asked("helper", DAY + 200, 1),
+        ];
+        let helper = LiveNow {
+            inside: true,
+            ..open(false, None)
+        };
+        let live = LiveMap::from([
+            ("open".to_string(), open(false, None)),
+            ("helper".to_string(), helper),
+        ]);
+        let commits = vec![
+            commit("one", 0, "commit", "a1"),
+            commit("child", 0, "commit", "b2"),
+            commit("two", 0, "commit", "c3"),
+        ];
+        let resp = with_shorts_apart(rows, commits, &live, SlateWalk::default());
+        let p = &resp.projects[0];
+        assert_eq!(ids(&p.sessions), ["two-p02", "open"]);
+        assert_eq!(p.sessions[0].requests, Some(2), "over its parts");
+        assert_eq!(p.sessions[0].conversation.as_deref(), Some("two"));
+        assert_eq!(p.sessions[1].conversation, None);
+        let short = p.short_runs.as_ref().unwrap();
+        assert_eq!(ids(&short.sessions), ["one", "helper"]);
+        assert_eq!(short.sessions[0].requests, Some(1), "not the subagent's");
+        assert_eq!((short.total, short.commits), (2, 2));
+        assert_eq!(short.sessions[0].commits, vec![]);
+        assert_eq!(short.sessions[0].commits_total, 2);
+        // The sums are of all of them.
+        assert_eq!((p.sessions_total, p.talks_total), (4, Some(2)));
+        assert_eq!((p.commit_count, p.sessions_truncated), (3, false));
+        assert_eq!(resp.totals.unwrap().conversations, 4);
+    }
+
+    #[test]
+    fn the_later_part_of_a_conversation_is_no_short_run() {
+        // The first part ended before the day, so only this one was read.
+        let mut part = asked("long-p02", DAY + 900, 1);
+        part.segment_of = Some("long".into());
+        let live = LiveMap::new();
+        let resp = with_shorts_apart(vec![part], vec![], &live, SlateWalk::default());
+        let p = &resp.projects[0];
+        assert_eq!(ids(&p.sessions), ["long-p02"]);
+        assert_eq!(p.sessions[0].requests, Some(1));
+        assert_eq!(p.short_runs, None);
+    }
+
+    #[test]
+    fn many_short_runs_do_not_push_out_a_conversation() {
+        let mut rows: Vec<SessionRow> = (0..60)
+            .map(|i| asked(&format!("s{i:03}"), DAY + 1_000 + i, 1))
+            .collect();
+        rows.push(asked("talk", DAY + 10, 2));
+        let resp = with_shorts_apart(rows, vec![], &LiveMap::new(), SlateWalk::default());
+        let p = &resp.projects[0];
+        assert_eq!(ids(&p.sessions), ["talk"]);
+        let short = p.short_runs.as_ref().unwrap();
+        assert_eq!((short.total, short.sessions.len()), (60, MAX_CONVERSATIONS));
+        assert_eq!(short.sessions[0].session_id, "s059", "the latest");
+    }
+
+    #[test]
+    fn a_project_with_only_posts_takes_no_place_from_one_with_work() {
+        let lanes = (0..MAX_PROJECTS + 5).map(|i| SlateLane {
+            slate: ChangesSlate {
+                slug: format!("board-{i:02}"),
+                head_seq: 1,
+                closed: false,
+                posts: vec![],
+                posts_total: 0,
+                posts_truncated: false,
+                other_total: 1,
+                retracted_total: 0,
+                archived_in_window: false,
+            },
+            latest_at: DAY + 5_000,
+        });
+        let walk = SlateWalk {
+            lanes: lanes.collect(),
+            ..SlateWalk::default()
+        };
+        let rows = vec![asked("talk", DAY + 10, 2)];
+        let resp = with_shorts_apart(rows, vec![], &LiveMap::new(), walk);
+        assert_eq!(resp.projects.len(), 1);
+        assert_eq!(resp.projects[0].label, "alpha");
+        assert_eq!(resp.totals.unwrap().projects, 1);
+        assert!(!resp.projects_truncated);
+    }
+
+    #[test]
+    fn a_failed_corpus_leaves_the_short_runs_of_the_others() {
+        let mut lost = corpus("lost", vec![], vec![]);
+        lost.rows = Err(QueryErrorClass::Storage);
+        let good = corpus("good", vec![asked("s", DAY + 10, 1)], vec![]);
+        let live = LiveMap::new();
+        let rule = ProjectRule::default();
+        let day = fold(vec![lost, good], span(), None, &rule, None, &live, true);
+        let resp = answer(day);
+        assert_eq!(resp.degraded.unwrap().len(), 1);
+        assert_eq!(resp.projects[0].short_runs.as_ref().unwrap().total, 1);
+    }
+
+    #[test]
+    fn without_the_fold_nothing_stands_apart_and_no_field_is_new() {
+        let resp = day_of(vec![asked("one", DAY + 10, 1)], vec![]);
+        let p = serde_json::to_value(&resp.projects[0]).unwrap();
+        assert_eq!(p["sessions"][0]["session_id"], "one");
+        assert!(p["sessions"][0].get("requests").is_none(), "{p}");
+        assert!(p["sessions"][0].get("conversation").is_none(), "{p}");
+        assert!(p.get("short_runs").is_none(), "{p}");
+        assert!(p.get("talks_total").is_none(), "{p}");
+    }
+
     #[test]
     fn the_caller_and_a_trivial_session_are_not_listed() {
         let mut child = row("child", DAY + 1, DAY + 2);
@@ -1187,7 +1400,7 @@ mod tests {
         let inputs = vec![corpus("k", rows, vec![])];
         let live = LiveMap::new();
         let rule = ProjectRule::default();
-        let day = fold(inputs, span(), Some("me"), &rule, None, &live);
+        let day = fold(inputs, span(), Some("me"), &rule, None, &live, false);
         let resp = answer(day);
         assert_eq!(resp.trivial_sessions_hidden, 1);
         assert_eq!(resp.totals.unwrap().conversations, 1);

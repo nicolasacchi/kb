@@ -35,17 +35,25 @@
 # kb-beat.sh) and KB_BEAT_HEARTBEAT=0 (kills only this mid-turn
 # heartbeat, keeping lifecycle beats).
 #
-# Blocked-on-you resolution (claude, codex, grok): the harness has no "permission granted"
-# hook, so the FIRST PostToolUse from the same agent that raised a blocked beat
-# (kb-beat.sh leaves beat-blocked-<sid> holding that agent_id, empty for the
-# main thread) emits an `unblocked` lifecycle beat. It bypasses the interval
-# gate and the KB_BEAT_HEARTBEAT=0 switch (a lifecycle beat, not a heartbeat),
-# once per block.
+# Blocked-on-you resolution. No harness here says "permission granted", so the
+# end of the call that asked says it, with an `unblocked` lifecycle beat. It
+# bypasses the interval gate and the KB_BEAT_HEARTBEAT=0 switch (it is not a
+# heartbeat). kb-beat.sh keeps the open questions in beat-blocked-<sid>.
+#   claude       PostToolUse and PostToolUseFailure end the question of the SAME
+#                agent and call (kb-hook-lib.sh hook_asks): another call that ran
+#                beside it ends nothing. `close` as second argument is for the
+#                events that only end questions and are never a heartbeat:
+#                PostToolBatch and SubagentStop (all of that agent, so also a
+#                refused call, which has no end of its own) and ElicitationResult
+#                (the MCP form).
+#   codex, grok  the FIRST PostToolUse of the agent that asked.
 #
-# Usage: kb-beat-throttle.sh <harness>   (stdin = the PostToolUse payload,
+# Usage: kb-beat-throttle.sh <harness> [close]   (stdin = the hook payload,
 # forwarded to `kb-beat.sh <harness> tool` when not throttled)
 set -u
 export KB_BEAT_PID="$PPID" # the harness, not this script (see kb-beat.sh)
+_us="${EPOCHREALTIME:-}" _us="${_us/[.,]/}"
+export KB_BEAT_AT_MS="${KB_BEAT_AT_MS:-${_us:0:13}}" # omp sets its own
 
 case "${KB_BEAT:-}" in
   0 | false | FALSE | no | NO) exit 0 ;;
@@ -65,8 +73,22 @@ HOOK_DIR="${BASH_SOURCE[0]%/*}"
 BEAT_SH="$HOOK_DIR/kb-beat.sh"
 
 harness="${1:-claude}"
+marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 
-hook_tool_input || exit 0
+if [ "${2:-}" = close ]; then
+  # Runs after every batch of tools, nearly always with nothing to end, and the
+  # payload holds every result. The session id is in its first bytes, so builtins
+  # alone find out that no question is open.
+  head=""
+  LC_ALL=C IFS= read -r -d '' -N 4096 head 2>/dev/null || true
+  if [[ "$head" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9-]+)\" ]]; then
+    [ -e "$marker_dir/beat-blocked-$(hook_sid_key "${BASH_REMATCH[1]}")" ] || exit 0
+  fi
+  hook_tool_input < <(printf '%s' "$head"; cat) || exit 0
+  [ -n "$in_sid" ] || exit 0
+else
+  hook_tool_input || exit 0
+fi
 
 [ -n "$in_sid" ] || {
   # No session id to throttle against — let kb-beat.sh make its own
@@ -75,7 +97,6 @@ hook_tool_input || exit 0
   exit 0
 }
 
-marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 [ -d "$marker_dir" ] || mkdir -p "$marker_dir" 2>/dev/null || exit 0
 now="${EPOCHSECONDS:-$(date +%s)}"
 [ -n "$now" ] || exit 0
@@ -104,12 +125,44 @@ if [ "$harness" = "codex" ] && [ -n "$in_tpath" ] && [ -f "$in_tpath" ]; then
   [ -z "$_meta_id" ] || blocked_key="$(hook_sid_key "$_meta_id")"
 fi
 blocked_marker="$marker_dir/beat-blocked-$blocked_key"
-if hook_inferred_unblock "$harness" && [ -f "$blocked_marker" ]; then
+# unblock [payload] - in the foreground: its order of arrival is its meaning.
+unblock() {
+  printf '%s' "${1:-$in_payload}" | "$BEAT_SH" "$harness" unblocked
+}
+if [ "$harness" = "claude" ]; then
+  # A person cut this call of the main thread off: the turn is over, and its own
+  # end (Interrupt) says so, questions included. That runs beside this hook, and
+  # an `unblocked` or a heartbeat that lands after it would say that the agent works.
+  [ -z "$in_interrupt" ] || [ -n "$in_agent" ] || exit 0
+  if [ -f "$blocked_marker" ]; then
+    ended=1
+    case "${2:-}:$in_hook" in
+      close:ElicitationResult) hook_asks "$blocked_marker" form || ended=0 ;;
+      close:*)
+        # A subagent that has no name must not end what the main thread asks.
+        if [ "$in_hook" = SubagentStop ] && [ -z "$in_agent" ]; then ended=0
+        else hook_asks "$blocked_marker" agent "$in_agent" || ended=0; fi
+        ;;
+      *) hook_asks "$blocked_marker" call "$in_agent" "$(printf '%s' "$in_payload" | hook_call_key)" || ended=0 ;;
+    esac
+    if [ "$ended" = 1 ]; then
+      over="$(printf '%s' "$in_payload" | jq -c --arg scope "$ASK_SCOPE" --arg agent "$ASK_AGENT" --arg call "$ASK_CALL" \
+        '{session_id, cwd, model, agent_id: $agent, kb_scope: $scope, kb_call: $call}' 2>/dev/null)" || over=""
+      [ -z "$over" ] || unblock "$over"
+      if [ "${2:-}" != close ]; then
+        stamp
+        gate="$marker"
+      fi
+    fi
+  fi
+  [ "${2:-}" != close ] || exit 0
+  [ -z "$in_interrupt" ] || exit 0
+elif hook_inferred_unblock "$harness" && [ -f "$blocked_marker" ]; then
   marker_agent=""
   IFS= read -r marker_agent 2>/dev/null <"$blocked_marker" || true
   if [ "$marker_agent" = "$in_agent" ]; then
     rm -f "$blocked_marker" 2>/dev/null
-    printf '%s' "$in_payload" | "$BEAT_SH" "$harness" unblocked
+    unblock
     stamp
     gate="$marker"
   fi

@@ -30,7 +30,8 @@
 #
 # Wire:  POST ${KB_DAEMON_URL:-http://127.0.0.1:4000}/api/dispatch/perm
 #          {session_id, tool_name, tool_input, wait_secs}  -> 202 {id}
-#          (?asked_by=<name> when a subagent asks)
+#          (?asked_by=<name> when a subagent asks; ?call=<tool>:<hash> names
+#          the call as the blocked beat does, so both are one question)
 #        GET  .../api/dispatch/perm/<id>?session_id=<sid> -> {state, message?}
 #          state: pending | allow | deny | gone
 #        POST .../api/dispatch/perm/<id>/giveup {session_id} -> {state, message?}
@@ -57,7 +58,7 @@
 #                             clamped to 5..300). hooks.json gives this hook
 #                             130 s; raise both together.
 #   KB_PERM_POLL_SECS        seconds between polls (default 1, clamped 1..5) for
-#                             the first 15 seconds, then every 3 seconds (or this
+#                             the first 15 seconds, then every 2 seconds (or this
 #                             value when it is longer).
 #
 # Every JSON body is built by jq from stdin; no argument is ever placed on a
@@ -181,7 +182,10 @@ asker="$(printf '%s' "$input" | jq -r '
   if ((.agent_id // "") == "") or ((.agent_type | type) != "string") then ""
   else .agent_type | .[0:64] | @uri end' 2>/dev/null)" || asker=""
 
-call POST "$base${asker:+?asked_by=$asker}" body || exit 0
+call_key="$(printf '%s' "$input" | hook_call_key)" || call_key=""
+query="${asker:+&asked_by=$asker}${call_key:+&call=$call_key}"
+
+call POST "$base${query:+?${query#&}}" body || exit 0
 [ "$CODE" = "202" ] || exit 0
 rid="$(printf '%s' "$RESP" | jq -r '.id // empty' 2>/dev/null)" || rid=""
 [[ "$rid" =~ ^d-[0-9]{1,18}$ ]] || exit 0
@@ -268,7 +272,7 @@ while :; do
     exit 0
   fi
   pause="$poll_secs"
-  [ $((wait_secs - LEFT)) -lt 15 ] || [ "$pause" -ge 3 ] || pause=3
+  [ $((wait_secs - LEFT)) -lt 15 ] || [ "$pause" -ge 2 ] || pause=2
   [ "$LEFT" -ge "$pause" ] || pause="$LEFT"
   # In the background, so that a signal is answered at once and not after the
   # pause. Its output is closed: the harness reads this hook's until it ends.

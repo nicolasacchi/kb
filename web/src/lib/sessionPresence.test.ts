@@ -4,10 +4,6 @@ import {
   presenceLiveSet,
   sessionPresence,
   sessionPresenceStatus,
-  presenceSummary,
-  formatPresenceSummary,
-  presenceStripLabel,
-  PRESENCE_STRIP_TITLE,
 } from "./sessionPresence";
 
 const NOW_MS = 1_800_000_000_000; // fixed instant
@@ -119,87 +115,5 @@ describe("sessionPresence — Tier-1 presence-set upgrade", () => {
     // PreviewInspector — calls sessionPresence(row) with no third arg.
     const row = { ended_at: NOW_SECS - 10 };
     expect(sessionPresence(row, NOW_MS).status).toBe("active");
-  });
-});
-
-// LF-1/S2 — Presence summary for strip counts and project cards
-describe("presenceSummary", () => {
-  it("counts live and active rows correctly", () => {
-    const rows = [
-      { session_id: "sid-1", ended_at: NOW_SECS - 10 }, // tier-0: active
-      { session_id: "sid-2", ended_at: NOW_SECS - 7200 }, // tier-0: idle
-      { session_id: "sid-3", ended_at: NOW_SECS - 100 }, // tier-0: active
-    ];
-    const set = presenceLiveSet([{ session_id: "sid-1" }]);
-    const summary = presenceSummary(rows, NOW_MS, set);
-    expect(summary.live).toBe(1); // sid-1 is in the presence set
-    expect(summary.active).toBe(1); // sid-3 is tier-0 active
-  });
-
-  it("handles empty rows", () => {
-    const summary = presenceSummary([]);
-    expect(summary.live).toBe(0);
-    expect(summary.active).toBe(0);
-  });
-
-  it("handles all idle rows", () => {
-    const rows = [
-      { ended_at: NOW_SECS - 7200 },
-      { ended_at: NOW_SECS - 3600 },
-    ];
-    const summary = presenceSummary(rows, NOW_MS);
-    expect(summary.live).toBe(0);
-    expect(summary.active).toBe(0);
-  });
-
-  it("counts all live when all rows are in the presence set", () => {
-    const rows = [
-      { session_id: "sid-1", ended_at: NOW_SECS - 7200 }, // would be idle without presence
-      { session_id: "sid-2", ended_at: NOW_SECS - 10 }, // would be active
-    ];
-    const set = presenceLiveSet([
-      { session_id: "sid-1" },
-      { session_id: "sid-2" },
-    ]);
-    const summary = presenceSummary(rows, NOW_MS, set);
-    expect(summary.live).toBe(2);
-    expect(summary.active).toBe(0);
-  });
-});
-
-describe("formatPresenceSummary", () => {
-  it("formats both live and active", () => {
-    const summary = { live: 3, active: 2 };
-    expect(formatPresenceSummary(summary)).toBe("3 live · 2 active");
-  });
-
-  it("formats live only", () => {
-    const summary = { live: 2, active: 0 };
-    expect(formatPresenceSummary(summary)).toBe("2 live");
-  });
-
-  it("formats active only", () => {
-    const summary = { live: 0, active: 5 };
-    expect(formatPresenceSummary(summary)).toBe("5 active");
-  });
-
-  it("returns 'idle' when both are zero", () => {
-    const summary = { live: 0, active: 0 };
-    expect(formatPresenceSummary(summary)).toBe("idle");
-  });
-});
-
-describe("presenceStripLabel", () => {
-  it("says the count is of this list, with no inline definition", () => {
-    expect(presenceStripLabel({ live: 0, active: 3 })).toBe("3 active in this list");
-    expect(presenceStripLabel({ live: 2, active: 3 })).toBe(
-      "2 live · 3 active in this list",
-    );
-  });
-  it("keeps the existing idle word", () => {
-    expect(presenceStripLabel({ live: 0, active: 0 })).toBe("idle");
-  });
-  it("defines both terms in the title", () => {
-    expect(PRESENCE_STRIP_TITLE).toMatch(/live = .*active = captured in the last 10 min/);
   });
 });

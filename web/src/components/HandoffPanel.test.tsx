@@ -4,10 +4,12 @@
 // before the click, the click asks for the OTHER harness, the server's
 // command + brief render, failures show the server's reason, and a harness
 // outside the omp ⇄ Claude pair renders nothing.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { HandoffPanel, handoffTargets } from "./HandoffPanel";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { HandoffDialog, HandoffPanel, handoffTargets } from "./HandoffPanel";
 import { setFullscreenHarnesses } from "../api/terms";
+import { toast } from "../lib/toast";
 import type { HandoffOut } from "../api/generated/HandoffOut";
 
 let mockPanelEvals = 0;
@@ -240,5 +242,84 @@ describe("HandoffPanel — Open in terminal", () => {
     );
     expect(screen.queryByTestId("mock-panel")).toBeNull();
     expect(screen.queryByTestId("session-handoff-error")).toBeNull();
+  });
+});
+
+describe("HandoffDialog", () => {
+  const had = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute("open", "");
+    };
+  });
+  afterEach(() => {
+    if (had) Object.defineProperty(HTMLDialogElement.prototype, "showModal", had);
+    else delete (HTMLDialogElement.prototype as { showModal?: unknown }).showModal;
+  });
+  function Where() {
+    return <output data-testid="where">{useLocation().pathname}</output>;
+  }
+
+  it.each([
+    ["claude", "omp", "Continue in omp"],
+    ["omp", "claude", "Continue in Claude Code"],
+  ])("from %s: a launched terminal opens on its page, none is drawn in the dialog", async (harness, to, title) => {
+    stubFetch(201, { id: "t7", cols: 120, rows: 40 });
+    render(
+      <MemoryRouter initialEntries={["/sessions/s1"]}>
+        <Where />
+        <HandoffDialog sessionId="s1" harness={harness} terminalAdmitted cwd="/srv/w" onClose={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("heading", { name: title })).toBeTruthy();
+    fireEvent.click(screen.getByTestId(`session-handoff-term-${to}`));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals/t7"));
+    expect(screen.queryByTestId("mock-panel")).toBeNull();
+  });
+
+  it("a launch that ends after the window was closed says so, and does not leave the page", async () => {
+    let answer!: (r: Response) => void;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => {
+        signals.push(init?.signal);
+        return new Promise<Response>((r) => {
+          answer = r;
+        });
+      }),
+    );
+    const told = vi.spyOn(toast, "ok");
+    const page = (open: boolean) => (
+      <MemoryRouter initialEntries={["/sessions/s1"]}>
+        <Where />
+        {open && <HandoffDialog sessionId="s1" harness="claude" terminalAdmitted cwd="/srv/w" onClose={() => {}} />}
+      </MemoryRouter>
+    );
+    const { rerender } = render(page(true));
+    fireEvent.click(screen.getByTestId("session-handoff-term-omp"));
+    rerender(page(false));
+    expect(signals.map((s) => s?.aborted)).toEqual([false]);
+    await act(async () => {
+      answer(new Response(JSON.stringify({ id: "t7", cols: 120, rows: 40 }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    });
+    await waitFor(() => expect(told).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("where").textContent).toBe("/sessions/s1");
+    act(() => told.mock.calls[0][1]!.onClick());
+    expect(screen.getByTestId("where").textContent).toBe("/terminals/t7");
+    told.mockRestore();
+  });
+
+  it("Close and Escape both close it", () => {
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <HandoffDialog sessionId="s1" harness="claude" onClose={onClose} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent(screen.getByTestId("session-handoff-dialog"), new Event("cancel", { cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

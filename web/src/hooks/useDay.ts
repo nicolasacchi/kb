@@ -1,8 +1,8 @@
-// One day for the Day page: `["changes", "day", since, until]` (`GET /api/changes?detail=day`) and, for a
-// caller of the terminal tier, `["term", "who-used", "day", since, until]` beside it. The SSE bridge
-// reaches the first by its `["changes"]` prefix when a session is saved or a slate moves. What is open or
-// waits now has no such event, so both are finite-stale, and a day that is not over is read again when the
-// window gets the focus.
+// The days of the Worklog: `["changes", "day", since, until, project]` (`GET /api/changes?detail=day&fold=short`)
+// and, for one day and a caller of the terminal tier, `["term", "who-used", "day", since, until]` beside it.
+// The SSE bridge reaches the first by its `["changes"]` prefix when a session is saved. What runs now has no
+// such event, so both are finite-stale, and days that are not over are read again when the window gets the
+// focus.
 
 import { useQuery } from "@tanstack/react-query";
 import { fetchChanges, type ChangesResponse } from "../api/changes";
@@ -25,11 +25,12 @@ export interface DayRead {
   refresh: () => void;
 }
 
-/** `live`: the day is not over. A day that has not begun is not asked for. */
-export function useDay({ since, until }: DayWindow, live: boolean, enabled: boolean): DayRead {
+/** `live`: the last day is not over. `project`: only that one, by its id or its name. */
+export function useDay({ since, until }: DayWindow, live: boolean, opts: { project?: string; enabled?: boolean } = {}): DayRead {
+  const { project, enabled = true } = opts;
   const q = useQuery({
-    queryKey: ["changes", "day", since, until] as const,
-    queryFn: ({ signal }) => fetchChanges({ since, until, detail: "day" }, signal),
+    queryKey: ["changes", "day", since, until, project ?? null] as const,
+    queryFn: ({ signal }) => fetchChanges({ since, until, detail: "day", fold: "short", project }, signal),
     staleTime: DAY_STALE_MS,
     refetchOnWindowFocus: live,
     retry: 1,
@@ -44,7 +45,7 @@ export interface DayPlanRead {
   failed: boolean;
 }
 
-/** `admitted`: the figures of the plan are only for the terminal tier. */
+/** `admitted`: one day is shown, and the caller is of the terminal tier. The figures are for nobody else. */
 export function useDayPlan({ since, until }: DayWindow, live: boolean, admitted: boolean): DayPlanRead {
   const q = useQuery({
     queryKey: ["term", "who-used", "day", since, until] as const,

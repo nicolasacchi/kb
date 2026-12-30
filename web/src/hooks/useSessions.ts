@@ -29,15 +29,11 @@ import {
   fetchSessionRecalls,
   fetchSessionOutline,
   fetchSessionPresence,
-  fetchSessionProjects,
   fetchSessionReadings,
-  fetchSessionRecollect,
   fetchSessionResearch,
-  fetchSessionThreads,
   fetchSessionsPage,
   fetchSessionTouches,
   fetchWhy,
-  fetchSessionWork,
   type ArtifactSessionOut,
   type WrittenBy,
   type ByArtifactResponse,
@@ -47,11 +43,8 @@ import {
   type FolderOut,
   type OutlineRow,
   type PresenceResponse,
-  type ProjectOut,
-  type RecollectResponse,
   type ResearchOut,
   type SessionCommentsResponse,
-  type ThreadOut,
   type SessionDetail,
   type SessionFileOut,
   type SessionMemoryHit,
@@ -61,7 +54,6 @@ import {
   type SessionsListResponse,
   type TouchesResponse,
   type WhyResponse,
-  type WorkResponse,
 } from "../api/sessions";
 import { invalidateFromEvent, makeBurstGate } from "../api/eventRefresh";
 import { sse } from "../api/sse";
@@ -196,50 +188,6 @@ export function useSessions(
 }
 
 const EMPTY_FOLDERS: FolderOut[] = [];
-const EMPTY_THREADS: ThreadOut[] = [];
-
-// P7 — narrative threads for the /sessions threads view. The bridge refreshes
-// it on session events (`api/queryClient.ts`, the capture aggregates), like
-// every aggregate below. `enabled` gates the fetch to when the threads view is
-// active.
-export function useSessionThreads(enabled: boolean): {
-  threads: ThreadOut[];
-  loading: boolean;
-} {
-  const q = useQuery({
-    queryKey: ["session-threads"] as const,
-    enabled,
-    queryFn: ({ signal }) => fetchSessionThreads(signal),
-  });
-  return { threads: q.data ?? EMPTY_THREADS, loading: enabled && q.isPending };
-}
-
-const EMPTY_WORK: WorkResponse = {
-  schema: "kb-session-work/1",
-  since: 0,
-  scan_capped: false,
-  truncated: false,
-  groups: [],
-  skipped: [],
-};
-
-// A6 — the work view: pieces of work by the fixed named ladder. Refreshed
-// with the threads view (#23); no new SSE kind, no poll.
-export function useSessionWork(
-  enabled: boolean,
-  project?: string,
-): {
-  work: WorkResponse;
-  loading: boolean;
-} {
-  const q = useQuery({
-    queryKey: ["sessions", "work", project ?? ""] as const,
-    enabled,
-    queryFn: ({ signal }) => fetchSessionWork(project, signal),
-  });
-  return { work: q.data ?? EMPTY_WORK, loading: enabled && q.isPending };
-}
-
 // A1 — the folder facet for the /sessions filter dropdown. Refreshes on the
 // same session SSE events as the list (a new capture can add a folder).
 export function useSessionFolders(enabled = true): FolderOut[] {
@@ -444,23 +392,6 @@ export function useWhy(
   return { why: q.data ?? null, loading: enabled && q.isPending };
 }
 
-const EMPTY_PROJECTS: ProjectOut[] = [];
-
-// W3.C/P6 — the projects-home facet: one card per registry entry /
-// auto-project. One of the bridge's capture aggregates (#23); no SSE
-// subscription of its own (#24).
-export function useSessionProjects(enabled = true): {
-  projects: ProjectOut[];
-  loading: boolean;
-} {
-  const q = useQuery({
-    queryKey: ["sessions", "projects"] as const,
-    enabled,
-    queryFn: ({ signal }) => fetchSessionProjects(signal),
-  });
-  return { projects: q.data ?? EMPTY_PROJECTS, loading: enabled && q.isPending };
-}
-
 // W3.E/S3 — the by-artifact join: is this artifact a session capture, and is
 // it the newest one? A capture landing in the same corpus marks it stale, for
 // the next mount; no subscription of its own.
@@ -477,9 +408,6 @@ export function useSessionByArtifact(
   });
   return { data: q.data ?? null, loading: enabled && q.isPending };
 }
-
-type RecollectSessionOutList = RecollectResponse["sessions"];
-const EMPTY_RECOLLECT: RecollectSessionOutList = [];
 
 const EMPTY_OUTLINE: OutlineRow[] = [];
 
@@ -536,28 +464,4 @@ export function useSessionPresence(enabled: boolean): {
     [data],
   );
   return { presenceSet, enabled: data?.enabled ?? false };
-}
-
-// W3.C/P5 — lane B of the two-lane sessions search (the "deep search"
-// affordance): semantic search over the R1 digests, scoped to the current
-// project. Debounced by the CALLER (mirrors the existing 250ms metadata-lane
-// debounce in sessions.tsx). A fresh capture marks the hits stale and does not
-// re-run the search under the operator. `enabled` is ANDed with the ≥3
-// char gate here so a caller doesn't have to duplicate it.
-export function useSessionRecollect(
-  q: string,
-  project: string | undefined,
-  enabled: boolean,
-): { hits: RecollectSessionOutList; loading: boolean } {
-  const gated = enabled && q.trim().length >= 3;
-  const query = useQuery({
-    queryKey: ["sessions", "recollect", project ?? "", q] as const,
-    enabled: gated,
-    queryFn: ({ signal }) =>
-      fetchSessionRecollect(q, { project, limit: 5 }, signal),
-  });
-  return {
-    hits: query.data?.sessions ?? EMPTY_RECOLLECT,
-    loading: gated && query.isPending,
-  };
 }

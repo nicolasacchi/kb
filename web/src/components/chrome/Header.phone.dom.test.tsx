@@ -40,7 +40,7 @@ const flat = (el: Element | null) => (el?.outerHTML ?? "").replace(/<svg[\s\S]*?
 describe("Header phone branch (frozen)", () => {
   it("renders the phone Spine slots exactly as before the desktop rebuild", () => {
     const { container } = render(
-      <MemoryRouter initialEntries={["/?kb=canon"]}>
+      <MemoryRouter initialEntries={["/notes?kb=canon"]}>
         <Header onOpenCmdk={() => {}} onToggleDrawer={() => {}} />
       </MemoryRouter>,
     );
@@ -55,6 +55,16 @@ describe("Header phone branch (frozen)", () => {
     );
     expect(container.querySelector('[data-kb-act="keyhelp"]')).toBeNull();
     expect(container.querySelector(".kb-search-mini")).toBeNull();
+  });
+
+  it("leaves Add to the Library, which has its own, and keeps the search icon there", () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={["/?kb=canon"]}>
+        <Header onOpenCmdk={() => {}} onToggleDrawer={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('[data-kb-act="capture"]')).toBeNull();
+    expect(container.querySelector('[data-testid="spine-search"]')).not.toBeNull();
   });
 
   it("the phone selector is a slim sheet, never the anchored popover", () => {

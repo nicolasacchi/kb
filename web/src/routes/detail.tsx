@@ -181,14 +181,8 @@ export default function Detail() {
   // independent of whether the comments dock is currently open — turning it
   // on shows the sheet whenever there are open comments, panel open or not.
   const [errataMode, setErrataMode] = useState(false);
-  // v0.23 — mobile reader-tools sheet gate. Re-scoped: this is now "the mobile
-  // bottom sheet is open in ANY panelMode" (inspect / comments / versions), not
-  // "inspector-mode only". The single ContextBar "inspect" toggle flips it; the
-  // merged rail (inspector sub-tabs + comments + versions) rides inside the
-  // sheet so every panel switches from within it. Orthogonal to panelMode — the
-  // toggle handlers below no longer force it closed, so switching bodies keeps
-  // the sheet open. Inert on desktop (the rail is the docked column regardless;
-  // `.detail--inspector-open` has no desktop CSS rule).
+  // The phone's sheet is up, whichever tab is open in it: switching tabs never
+  // closes it. Inert on a computer (`.detail--inspector-open` has no rule there).
   const [inspectorOpen, setInspectorOpen] = useState(false);
   // v0.23 — gate the sheet's scrim DOM node + role=dialog semantics to mobile
   // so the desktop reader DOM stays byte-identical (the rail is a plain docked
@@ -285,6 +279,9 @@ export default function Detail() {
     if (!splitOpen) setFocusedPane(1);
   }, [splitOpen]);
   const focused2 = splitOpen && focusedPane === 2;
+  // A jump to the section the address names already: nothing changes there, so the pane that shows the document
+  // is told by a number (one for each of the two addresses).
+  const [jumpAgain, setJumpAgain] = useState({ sec: 0, pane2: 0 });
 
   // Track H — comment whose panel row is "active" (its in-page marker was
   // clicked). Drives the row highlight + scroll-into-view in CommentsPanel.
@@ -1296,10 +1293,8 @@ export default function Detail() {
   // the panel also turns the pencil off (annotating without the panel
   // visible would be confusing). Read closure state directly rather than
   // nesting setState updaters.
-  // v0.23 — these no longer touch `inspectorOpen`: on mobile the sheet stays
-  // open while the reader switches between comments / versions / inspector tabs
-  // from inside its rail (the old setInspectorOpen(false) calls were the
-  // "two systems fight" that made each mobile sheet a railless dead-end).
+  // None of this touches `inspectorOpen`: a phone's sheet stays open while its
+  // tabs are switched.
   const handleToggleAnnotate = () => {
     const next = !annotateMode;
     setAnnotateMode(next);
@@ -1309,33 +1304,20 @@ export default function Detail() {
       if (!isMobile) setDockCollapsed(false);
     }
   };
-  const handleTogglePanel = () => {
-    const next = !panelOpen;
-    setPanelOpen(next);
-    if (next) {
-      setVersionsOpen(false);
-    }
-    if (!next) setAnnotateMode(false);
+  // The one switch of what the panel shows. Annotating goes with the comments: any other body ends it.
+  const showBody = (body: "inspect" | "comments" | "versions") => {
+    setPanelOpen(body === "comments");
+    setVersionsOpen(body === "versions");
+    if (body !== "comments") setAnnotateMode(false);
   };
   // PH2-BAR (phone) - the bar's Comment icon: the sheet opens on its comments
-  // tab, i.e. the same state `handleTogglePanel` + the inspector toggle set.
+  // tab.
   const openCommentsSheet = () => {
-    setPanelOpen(true);
-    setVersionsOpen(false);
+    showBody("comments");
     setInspectorOpen(true);
   };
-  // Track V — versions panel toggle; mutually exclusive with comments.
-  const handleToggleVersions = () => {
-    const next = !versionsOpen;
-    setVersionsOpen(next);
-    if (next) {
-      setPanelOpen(false);
-      setAnnotateMode(false);
-    }
-  };
   // OL IDEA2 — the since-visit banner's "View changes" / History: open the
-  // versions dock exactly as `handleToggleVersions` opens it (comments
-  // closed, annotate off), on the pane the banner belongs to, with `ref`
+  // Versions tab on the pane the banner belongs to, with `ref`
   // preselected as the diff's `from` (`null` ⇒ the dock's own default).
   // In-app state, not a URL param. The nonce re-applies a repeat click.
   const openVersionsFor = (
@@ -1348,9 +1330,7 @@ export default function Detail() {
     setVersionsFrom((prev) =>
       ref ? { kb: bannerKb, id: bannerId, ref, nonce: (prev?.nonce ?? 0) + 1 } : null,
     );
-    setVersionsOpen(true);
-    setPanelOpen(false);
-    setAnnotateMode(false);
+    showBody("versions");
     raisePanel();
   };
   const initialFromFor = (vkb: string, vid: string) =>
@@ -1453,6 +1433,17 @@ export default function Detail() {
           : "detail") +
     folioClass +
     splitClass;
+  // What the panel gets on both ways it is drawn: beside a note and beside a document's frame.
+  const panelProps = {
+    readMark,
+    asSheet: isMobile,
+    onMobileClose: () => setInspectorOpen(false),
+    panelMode: showPanel ? ("comments" as const) : showVersions ? ("versions" as const) : ("inspect" as const),
+    commentCount: openCount,
+    onSwitchToInspect: () => showBody("inspect"),
+    onVersions: () => showBody("versions"),
+    onJumpAgain: (param: "sec" | "pane2") => setJumpAgain((n) => ({ ...n, [param]: n[param] + 1 })),
+  };
   const docProgress = doc ? progress.get(doc.id) : undefined;
   // R1 — what the inspector/TocSpy actually show: the live value while scrolling,
   // but never below the server's cross-visit truth (live is single-visit).
@@ -1604,27 +1595,15 @@ export default function Detail() {
             <PreviewInspector
               kb={kb}
               doc={doc}
+              {...panelProps}
               progress={shownProgress}
               summary={shownSummary}
-              readMark={readMark}
               descendants={descendants}
               folderCwd={cwd}
               onFolderCwd={onFolderCwd}
               childFolders={folderChildren}
               onMetaChange={patchDoc}
-              docked
-              asSheet={isMobile}
-              onMobileClose={() => setInspectorOpen(false)}
-              panelMode={
-                showPanel ? "comments" : showVersions ? "versions" : "inspect"
-              }
-              commentCount={openCount}
-              onSwitchToInspect={() => {
-                setPanelOpen(false);
-                setVersionsOpen(false);
-              }}
-              onComments={reviewActive ? handleTogglePanel : undefined}
-              onVersions={handleToggleVersions}
+              onComments={reviewActive ? () => showBody("comments") : undefined}
               panelSlot={
                 showVersions ? (
                   <VersionsPanel
@@ -1641,17 +1620,7 @@ export default function Detail() {
                       artifactId={id}
                       sourceRelative={doc.source_relative}
                       file={review.file}
-                      loading={review.loading}
-                      error={review.error}
-                      staleCommentIds={review.staleCommentIds}
-                      onAddComment={review.addComment}
-                      onAddReply={review.addReply}
-                      onResolveComment={review.resolveComment}
-                      onUnresolveComment={review.unresolveComment}
-                      onEditComment={review.editComment}
-                      onDeleteComment={review.deleteComment}
-                      onDetachAttachment={review.detachAttachment}
-                      onDetachReplyAttachment={review.detachReplyAttachment}
+                      {...reviewProps(review)}
                       activeCommentId={null}
                     />
                   ) : (
@@ -1682,6 +1651,7 @@ export default function Detail() {
       // `?sec=` names a heading in the PRIMARY artifact — pane 2 gets its own
       // (the third field of the `?pane2=` grammar) rather than this one.
       sec={searchParams.get("sec")}
+      secAgain={jumpAgain.sec}
       // W3.E/S5 — `?turn=<N|end>`, same PRIMARY-only discipline as `sec`
       // (the `?pane2=` grammar carries no turn field this wave).
       turn={searchParams.get("turn")}
@@ -1817,6 +1787,7 @@ export default function Detail() {
           kb={pane2Loc.kb}
           relPath={pane2Loc.sourceRelative}
           sec={pane2Loc.sec ?? null}
+          secAgain={jumpAgain.pane2}
           // W3.E/S5 — pane 2 has no `?turn=` grammar this wave (`PaneLoc`
           // carries no turn field) — a deliberate scope trim, see the W3
           // build report.
@@ -2007,9 +1978,8 @@ export default function Detail() {
           aria-hidden
         />
       )}
-      {/* Invariant #30 — ONE `.kb-pinsp` rail for the whole reader, fed by
-          the FOCUSED pane's kb/doc/id. Not a second rail per pane, and not a
-          7th inspector sub-tab: the count stays 6. `descendants` (and the
+      {/* Invariant #30 — ONE `.kb-pinsp` panel for the whole reader, fed by
+          the FOCUSED pane's kb/doc/id, never one per pane. `descendants` (and the
           reading-progress overlay it enriches) belong to the ROUTE's folder
           browser (pane 1's cwd), so they are withheld while pane 2 holds
           focus rather than shown against the wrong artifact. */}
@@ -2018,28 +1988,15 @@ export default function Detail() {
           <PreviewInspector
             kb={focusedKb}
             doc={focusedDoc}
+            {...panelProps}
             progress={focused2 ? undefined : shownProgress}
             summary={focused2 ? null : shownSummary}
-            readMark={readMark}
             descendants={focused2 ? undefined : descendants}
             folderCwd={focused2 ? undefined : cwd}
             onFolderCwd={focused2 ? undefined : onFolderCwd}
             childFolders={focused2 ? undefined : folderChildren}
             onMetaChange={focused2 ? undefined : patchDoc}
-            docked
-            asSheet={isMobile}
-            onMobileClose={() => setInspectorOpen(false)}
-            panelMode={
-              showPanel ? "comments" : showVersions ? "versions" : "inspect"
-            }
-            commentCount={openCount}
-            onSwitchToInspect={() => {
-              setPanelOpen(false);
-              setVersionsOpen(false);
-              setAnnotateMode(false);
-            }}
-            onComments={focusedReviewActive ? handleTogglePanel : undefined}
-            onVersions={handleToggleVersions}
+            onComments={focusedReviewActive ? () => showBody("comments") : undefined}
             panelSlot={
               showVersions ? (
                 <VersionsPanel
@@ -2062,17 +2019,7 @@ export default function Detail() {
                     artifactId={focusedDoc.id}
                     sourceRelative={focusedDoc.source_relative}
                     file={focusedReview.file}
-                    loading={focusedReview.loading}
-                    error={focusedReview.error}
-                    staleCommentIds={focusedReview.staleCommentIds}
-                    onAddComment={focusedReview.addComment}
-                    onAddReply={focusedReview.addReply}
-                    onResolveComment={focusedReview.resolveComment}
-                    onUnresolveComment={focusedReview.unresolveComment}
-                    onEditComment={focusedReview.editComment}
-                    onDeleteComment={focusedReview.deleteComment}
-                    onDetachAttachment={focusedReview.detachAttachment}
-                    onDetachReplyAttachment={focusedReview.detachReplyAttachment}
+                    {...reviewProps(focusedReview)}
                     onRequestFlash={handleCommentJump}
                     onHoverComment={handleCommentHover}
                     activeCommentId={activeCommentId}
@@ -2102,12 +2049,23 @@ export default function Detail() {
   );
 }
 
-// v0.21 — the reader's right column. The old [inspect|comments|versions] text
-// pills are gone: PreviewInspector now owns the SINGLE icon rail (inspector
-// sub-tabs + comments + versions icons) and switches the body itself
-// (invariant #30), so the dock is just the column chrome (border + scroll
-// container). The three panels stay distinct components — PreviewInspector /
-// CommentsPanel / VersionsPanel — and their markup + testids are unchanged.
+/// The comments of one document and what can be done with them, for its panel.
+function reviewProps(r: ReturnType<typeof useReview>) {
+  return {
+    loading: r.loading,
+    error: r.error,
+    staleCommentIds: r.staleCommentIds,
+    onAddComment: r.addComment,
+    onAddReply: r.addReply,
+    onResolveComment: r.resolveComment,
+    onUnresolveComment: r.unresolveComment,
+    onEditComment: r.editComment,
+    onDeleteComment: r.deleteComment,
+    onDetachAttachment: r.detachAttachment,
+    onDetachReplyAttachment: r.detachReplyAttachment,
+  };
+}
+
 // W3.P-a — the native-note path's visit lifecycle. Renders nothing; it exists
 // only so `useArtifactVisit` (which lives with the pane, since a visit is
 // strictly per-artifact — invariants #8/#19) can run on a render path that has
@@ -2118,6 +2076,7 @@ function NoteVisit({ kb, id }: { kb: string; id: string }) {
   return null;
 }
 
+/// The column beside the document. The panel in it is PreviewInspector's (invariant #30).
 function ReaderDock({ children }: { children: ReactNode }) {
   return (
     <div className="kb-dock" role="region" aria-label="reader dock">

@@ -50,10 +50,8 @@ export type Scope =
   // sibling nav in the reader, `j`/`k` is the roving cursor in the gallery)
   // and those surfaces are never mounted at the same time as this one.
   | "replay"
-  // The sessions list (`routes/sessions.tsx`), only while a row has the focus.
+  // The Worklog (`routes/worklog.tsx`): `[`/`]` and `j`/`k` again, never mounted with the others that use them.
   | "sessions"
-  // The Day page (`routes/day.tsx`): `[`/`]` again, never mounted with the others that use them.
-  | "day"
   // SL4 — the slate board (`routes/slateBoard.tsx`). Its own scope for the
   // same reason `replay` has one: it reuses `j`/`k` (the gallery roving
   // cursor), `m` (marks) and `p` (the reading-list trail), and it is never
@@ -96,7 +94,7 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "g m", scope: "global", group: "Navigation", label: "Memory", actionId: "nav.memory" },
   { keys: "g l", scope: "global", group: "Navigation", label: "Reading lists", actionId: "nav.lists" },
   { keys: "g n", scope: "global", group: "Navigation", label: "Notes", actionId: "nav.notes" },
-  { keys: "g s", scope: "global", group: "Navigation", label: "Sessions", actionId: "nav.sessions" },
+  { keys: "g s", scope: "global", group: "Navigation", label: "Worklog", actionId: "nav.sessions" },
   // SL4 — the slate board. The design names `g s`, but `g s` has been
   // Sessions since W2.6a and `findExact` matches a complete binding
   // immediately, so `g s <anything>` is structurally unreachable: one of the
@@ -110,7 +108,7 @@ export const REGISTRY: readonly Binding[] = [
 
   // Reader — doc-only; `detail.tsx` (+ its QueueBar/annotate.ts children)
   // still owns real execution.
-  { keys: "[ / ]", scope: "reader", group: "Reader", label: "Previous / next sibling in folder", actionId: "reader.sibling", when: "routes/detail.tsx" },
+  { keys: "[ / ]", scope: "reader", group: "Reader", label: "Previous / next in this folder", actionId: "reader.sibling", when: "routes/detail.tsx" },
   { keys: "o / O", scope: "reader", group: "Reader", label: "Toggle full-screen reading", actionId: "reader.toggleImmersive", when: "routes/detail.tsx" },
   { keys: "r", scope: "reader", group: "Reader", label: "Toggle reading mode (kb's reading style) on this artifact", actionId: "reader.toggleReading", when: "components/reader/ArtifactPane.tsx - focused pane" },
   { keys: "x", scope: "reader", group: "Reader", label: "Mark this artifact as read / unread", actionId: "reader.toggleReadMark", when: "hooks/useReadMark.ts - the focused pane's document" },
@@ -158,14 +156,12 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "w l", scope: "reader", group: "Panes", label: "Focus the right pane", actionId: "panes.focusRight", when: "routes/detail.tsx — split open" },
   { keys: "w o", scope: "reader", group: "Panes", label: "Only — close the second pane and focus the first", actionId: "panes.only", when: "routes/detail.tsx — split open" },
 
-  // Sessions — doc-only: the list's own key handler (`hooks/useRowRoving.ts`)
-  // and the route's Escape own them, on the focused row.
-  { keys: "↑ / ↓", scope: "sessions", group: "Sessions", label: "Move between the sessions of the list", actionId: "sessions.rowMove", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
-  { keys: "Home / End", scope: "sessions", group: "Sessions", label: "Jump to the first / last session shown", actionId: "sessions.rowEnds", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
-  { keys: "Escape", scope: "sessions", group: "Sessions", label: "Close the session's details", actionId: "sessions.closeDetails", when: "routes/sessions.tsx - details open" },
-
-  // Day — doc-only: `routes/day.tsx` owns one window listener, live on that route alone.
-  { keys: "[ / ]", scope: "day", group: "Day", label: "Previous / next day", actionId: "day.step", when: "routes/day.tsx" },
+  // Worklog — doc-only: `hooks/useRowRoving.ts` owns the rows and `routes/worklog.tsx` one window listener, live on
+  // that route alone.
+  { keys: "[ / ]", scope: "sessions", group: "Worklog", label: "Earlier / later days", actionId: "worklog.step", when: "routes/worklog.tsx" },
+  { keys: "j / k", scope: "sessions", group: "Worklog", label: "Next / previous conversation", actionId: "worklog.rowLetters", when: "routes/worklog.tsx" },
+  { keys: "↑ / ↓", scope: "sessions", group: "Worklog", label: "Move between the conversations", actionId: "worklog.rowMove", when: "hooks/useRowRoving.ts - a conversation has the focus" },
+  { keys: "Home / End", scope: "sessions", group: "Worklog", label: "Jump to the first / last conversation shown", actionId: "worklog.rowEnds", when: "hooks/useRowRoving.ts - a conversation has the focus" },
 
   // Replay (W3.R-c) — the session-replay reader's playhead. Doc-only rows
   // (the W2.6a two-layer rule): `routes/replay.tsx` owns a single route-local
@@ -187,13 +183,12 @@ export const REGISTRY: readonly Binding[] = [
   // `routes/gallery.tsx`) owns real execution, FileTree.tsx-style (its own
   // window listener, CSS-class focus, never DOM focus theft).
   { keys: "j / k / ↑ / ↓", scope: "gallery", group: "Gallery", label: "Move the roving cursor", actionId: "gallery.cursorMove", when: "useRovingCursor (routes/gallery.tsx)" },
-  { keys: "h / l / ← / →", scope: "gallery", group: "Gallery", label: "Move across columns (grid view)", actionId: "gallery.cursorMoveCol", when: "useRovingCursor (routes/gallery.tsx) — grid view only" },
-  { keys: "Enter", scope: "gallery", group: "Gallery", label: "Open the focused card", actionId: "gallery.activate", when: "useRovingCursor (routes/gallery.tsx)" },
+  { keys: "h / l / ← / →", scope: "gallery", group: "Gallery", label: "Move across columns (Cards view)", actionId: "gallery.cursorMoveCol", when: "useRovingCursor (routes/gallery.tsx) — grid view only" },
+  { keys: "Enter", scope: "gallery", group: "Gallery", label: "Open the focused document", actionId: "gallery.activate", when: "useRovingCursor (routes/gallery.tsx)" },
   { keys: "Escape", scope: "gallery", group: "Gallery", label: "Clear the cursor", actionId: "gallery.clearCursor", when: "useRovingCursor (routes/gallery.tsx)" },
-  { keys: "- / =", scope: "gallery", group: "Gallery", label: "Zoom the Library out / in: Atlas, Index, Shelf", actionId: "gallery.semanticZoom", when: "useSemanticZoom (routes/gallery.tsx) — atlas, index and shelf views only" },
 
   // Search results — doc-only; same `useRovingCursor` hook, mounted from
-  // `routes/search.tsx` over the flat (non-grouped) results list.
+  // `routes/search.tsx` over the rows of every group.
   { keys: "j / k / ↑ / ↓", scope: "search", group: "Search results", label: "Move the roving cursor", actionId: "search.cursorMove", when: "useRovingCursor (routes/search.tsx)" },
   { keys: "Enter", scope: "search", group: "Search results", label: "Open the focused result", actionId: "search.activate", when: "useRovingCursor (routes/search.tsx)" },
   { keys: "Escape", scope: "search", group: "Search results", label: "Clear the cursor", actionId: "search.clearCursor", when: "useRovingCursor (routes/search.tsx)" },
@@ -277,7 +272,7 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "j / k", scope: "terminals", group: "Terminals", label: "Review changes: next / previous change", actionId: "terminals.reviewChange", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
   { keys: "c", scope: "terminals", group: "Terminals", label: "Review changes: comment on the line, or on the file", actionId: "terminals.reviewComment", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
   { keys: "x", scope: "terminals", group: "Terminals", label: "Review changes: mark the file as seen", actionId: "terminals.reviewSeen", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
-  { keys: "Escape", scope: "terminals", group: "Terminals", label: "Close the agent that is open larger", actionId: "terminals.agentClose", when: "terminal/agents/AgentLarge.tsx, ?agent=, never while the pane or a text field has focus" },
+  { keys: "Escape", scope: "terminals", group: "Terminals", label: "Close the agent that is open, large or in the Agents tab", actionId: "terminals.agentClose", when: "terminal/agents/AgentLarge.tsx, ?agent=, and terminal/rail/agents/AgentsRail.tsx, never while the pane or a text field has focus" },
   { keys: "Escape", scope: "terminals", group: "Terminals", label: "Review changes: close what is on top", actionId: "terminals.reviewClose", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not

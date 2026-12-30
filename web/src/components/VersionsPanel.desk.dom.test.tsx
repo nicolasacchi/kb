@@ -55,10 +55,10 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("VersionsPanel on desktop - header and as-of popover", () => {
-  it("is one header row: title, mode, the diff-mode group and the clock", () => {
+  it("is one header row without a title (the open tab has it): mode, the diff-mode group and the clock", () => {
     const { container } = mount({ onOpenAsOf: () => undefined });
     const head = container.querySelector("header.vp__head")!;
-    expect([...head.children].map((c) => c.className)).toEqual(["vp__title", "vp__mode", "vp__toggle", "vp__openas-toggle"]);
+    expect([...head.children].map((c) => c.className)).toEqual(["vp__mode", "vp__toggle", "vp__openas-toggle"]);
     const group = within(head as HTMLElement).getByRole("group", { name: "diff mode" });
     expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["text", "raw", "galley"]);
   });

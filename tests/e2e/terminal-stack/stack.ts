@@ -414,7 +414,7 @@ export async function openPanel(page: Page, sid: string, phase = "live"): Promis
  */
 export async function openPanelWhen(page: Page, sid: string, before: () => Promise<void>, phase = "live"): Promise<void> {
   await page.goto(`${MAIN}/sessions/${sid}`);
-  const open = page.locator('[data-testid="kb-term-open"]');
+  const open = page.locator('[data-testid="continue-in-terminal"]');
   await expect(open).toBeVisible({ timeout: 30_000 });
   await before();
   await open.click();

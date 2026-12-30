@@ -399,9 +399,9 @@ if [ -n "$author_time" ] && [ "$author_time" != "null" ]; then
   date_str="$(date -d "@$author_time" '+%Y-%m-%d' 2>/dev/null || date -r "$author_time" '+%Y-%m-%d' 2>/dev/null || echo "")"
 fi
 
-link="$kb_daemon/sessions?focus=$(encode "$hit_session_id")"
+link="$kb_daemon/sessions/$(encode "$hit_session_id")"
 if [ -n "$hit_kb" ] && [ "$hit_kb" != "null" ]; then
-  link="$link&kb=$(encode "$hit_kb")"
+  link="$link?kb=$(encode "$hit_kb")"
 fi
 
 block="kb-code provenance — ${rel_path}:"

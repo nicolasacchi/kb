@@ -307,7 +307,8 @@ interface WorkFace {
  *   - otherwise consecutive faces that are folded and not the find's active hit are a FOLDED run. It
  *     hides its members and every hidden item and time gap after them up to the face that ends it.
  *   - an open face, or the active hit, stands alone and splits the folded runs around it.
- * A run of one face is not grouped. No run crosses into the turn `breakAt`: a line stands before it.
+ * A run of one face is not grouped. No run crosses into the turn `breakAt` or one of `breaks`: a line stands before it,
+ * or what was left behind begins or ends there.
  */
 export function workLayout(
   turns: readonly Turn[],
@@ -316,6 +317,7 @@ export function workLayout(
   openRuns: ReadonlySet<string>,
   activeKey: string | null,
   breakAt: string | null = null,
+  breaks?: ReadonlySet<string>,
 ): BlockWork {
   const out = new Map<string, { covered: boolean; spans: WorkSpan[] }>();
   const chain: WorkFace[] = [];
@@ -373,7 +375,7 @@ export function workLayout(
   };
   for (let t = 0; t < turns.length; t += 1) {
     const turn = turns[t];
-    if (turn.id === breakAt && chain.length > 0) flush(t - 1, turns[t - 1].items.length);
+    if (chain.length > 0 && (turn.id === breakAt || breaks?.has(turn.id))) flush(t - 1, turns[t - 1].items.length);
     const hitHere = activeKey !== null && activeKey.startsWith(`${turn.id}:`);
     for (let i = 0; i < turn.items.length; i += 1) {
       const item = turn.items[i];

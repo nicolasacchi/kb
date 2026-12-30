@@ -844,9 +844,9 @@ enum Cmd {
         #[arg(long)]
         memory: bool,
         /// Instead of the timing: which routes were called in the last N UTC
-        /// days (1 to 400), by whom, and which were not
-        /// (`GET /api/metrics/usage`). Kept across restarts, on that machine
-        /// only.
+        /// days (1 to 400), by whom, and which were not, and which pages of
+        /// the web app were opened (`GET /api/metrics/usage`). Kept across
+        /// restarts, on that machine only.
         #[arg(long, value_name = "N", conflicts_with = "memory",
               value_parser = clap::value_parser!(u32).range(1..=400))]
         days: Option<u32>,
@@ -1026,7 +1026,7 @@ enum Cmd {
     /// seconds, a `YYYY-MM-DD` date, or `<N>h`/`<N>d` (default 24h). Reads
     /// `GET /api/changes`; the corpus side (artifacts, memories, comments)
     /// is `kb daycard --since`. Pull-only: nothing is marked read. `--day`
-    /// shows one day instead, as the Day page of the web UI does: per project
+    /// shows one day instead, as the Worklog of the web UI can: per project
     /// the conversations with their checks and time at work, the commits, what
     /// was written down and what waits for you.
     Changes {
@@ -2884,6 +2884,12 @@ enum SessionsAction {
         /// Do not write the checkpoint.
         #[arg(long = "no-write")]
         no_write: bool,
+        /// Plan over the entries off the leaf chain too (omp): a go-back then
+        /// leaves a closed part as it is, and `--emit` names what was left
+        /// behind in one line before the part.
+        // Provenance: WAYS-LEFT
+        #[arg(long = "keep-left")]
+        keep_left: bool,
         /// Which harness's transcript shape to plan: `omp` (default) or
         /// `claude` (CAPSEG: byte-contiguous slices of a Claude Code JSONL,
         /// cut only before a human prompt).
@@ -7135,6 +7141,7 @@ async fn run(cli: Cli) -> Result<()> {
                 emit,
                 print_chain,
                 no_write,
+                keep_left,
                 harness,
             } => commands::sessions_segment_plan::run(
                 source,
@@ -7144,6 +7151,7 @@ async fn run(cli: Cli) -> Result<()> {
                 emit,
                 print_chain,
                 no_write,
+                keep_left,
                 &harness,
             ),
             SessionsAction::DropPart {

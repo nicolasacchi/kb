@@ -170,6 +170,25 @@ export class DispatchApiError extends Error {
   }
 }
 
+/**
+ * What a refused answer says of its card. `answered`: nothing is asked any more. `closed`: this card can answer no
+ * more, but the question may stand in the terminal (its hook left, the time was up). `unseen`: kb found no question
+ * on the screen, which a view over it does too.
+ */
+type CardGone = "answered" | "closed" | "unseen";
+
+const CLOSED_CODES: ReadonlySet<string> = new Set(["already-answered", "dispatch-not-pending"]);
+
+/** Null for a refusal that leaves the card as it is: `stale-block` and `stale-dialog` refuse a CHANGED question too. */
+export function cardGone(e: unknown): CardGone | null {
+  if (!(e instanceof DispatchApiError) || e.status !== 409 || e.code === null) return null;
+  if (CLOSED_CODES.has(e.code)) return "closed";
+  if (e.code !== "stale-block" && e.code !== "stale-dialog") return null;
+  if (/no longer blocked/.test(e.message)) return "answered";
+  if (/shows no question/.test(e.message)) return "unseen";
+  return /answered or closed|answered, expired or replaced/.test(e.message) ? "closed" : null;
+}
+
 async function readJson<T>(path: string, signal?: AbortSignal): Promise<DispatchRead<T>> {
   const base = currentDaemonBase();
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -201,12 +220,16 @@ export function fetchDispatchPolicy(signal?: AbortSignal): Promise<DispatchRead<
   return readJson<DispatchPolicy>("/api/dispatch/policy", signal);
 }
 
+const ERROR_URN = "urn:kb:errors:";
+
 async function opError(res: Response): Promise<DispatchApiError> {
   let code: string | null = null;
   let message = `${res.status} ${res.statusText}`;
   try {
-    const p = (await res.json()) as { code?: string; title?: string; detail?: string };
+    const p = (await res.json()) as { code?: string; type?: string; title?: string; detail?: string };
+    // Some operator routes name the refusal only in `type`.
     if (typeof p.code === "string") code = p.code;
+    else if (typeof p.type === "string" && p.type.startsWith(ERROR_URN)) code = p.type.slice(ERROR_URN.length);
     if (typeof p.detail === "string" && p.detail) message = p.detail;
     else if (typeof p.title === "string") message = p.title;
   } catch {

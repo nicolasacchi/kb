@@ -114,10 +114,12 @@ export class SseDecoder {
 /// reader throws (abort / network error). `onFrame` fires per complete
 /// frame, in order. Returns when the SERVER ends the stream (daemon
 /// shutdown closes SSE via take_until) — callers treat both return and
-/// throw as a disconnect.
+/// throw as a disconnect. `onBytes` fires for every chunk, so also for the
+/// keep-alive comments that dispatch nothing: the line is alive.
 export async function readSseStream(
   body: ReadableStream<Uint8Array>,
   onFrame: (frame: SseFrame) => void,
+  onBytes?: () => void,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new SseDecoder();
@@ -125,6 +127,7 @@ export async function readSseStream(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      onBytes?.();
       for (const frame of decoder.feed(value)) onFrame(frame);
     }
     for (const frame of decoder.end()) onFrame(frame);

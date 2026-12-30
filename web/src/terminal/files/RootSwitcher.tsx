@@ -32,18 +32,18 @@ export function RootSwitcher({
   children?: ReactNode;
 }): ReactElement {
   return (
-    <div className="kb-filesrail__tools" role="group" aria-label="Location">
-      <button type="button" className="kb-filesrail__btn" data-testid="files-root-cwd" aria-pressed={root === "cwd"} onClick={() => onSwitch("cwd")}>
+    <div className="kb-panel__tools" role="group" aria-label="Location">
+      <button type="button" className="kb-panel__btn" data-testid="files-root-cwd" aria-pressed={root === "cwd"} onClick={() => onSwitch("cwd")}>
         Project folder
       </button>
-      <button type="button" className="kb-filesrail__btn" data-testid="files-root-up" aria-pressed={root === "up"} onClick={() => onSwitch("up")}>
+      <button type="button" className="kb-panel__btn" data-testid="files-root-up" aria-pressed={root === "up"} onClick={() => onSwitch("up")}>
         Attached here
       </button>
       {labels.map((l) => (
         <button
           key={l.index}
           type="button"
-          className="kb-filesrail__btn"
+          className="kb-panel__btn"
           data-testid={`files-root-browse-${l.index}`}
           aria-pressed={root === browseRoot(l.index)}
           onClick={() => onSwitch(browseRoot(l.index))}

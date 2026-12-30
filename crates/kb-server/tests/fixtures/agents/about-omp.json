@@ -1,0 +1,53 @@
+{
+  "schema": "kb-agent-about/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "rev": "90-20110-0",
+  "partial": false,
+  "asked": {
+    "first": "Find where the routes are declared.",
+    "text": "Find where the routes are declared.",
+    "cut": false,
+    "chars": 35,
+    "context": {
+      "text": "The project is a small web server.",
+      "cut": false
+    },
+    "later": [
+      {
+        "at_unix": 1799999800,
+        "text": "Look at the tests too.",
+        "cut": false
+      },
+      {
+        "at_unix": 1799999850,
+        "from": "Docs",
+        "text": "The routes are listed in the docs as well.",
+        "cut": false
+      }
+    ],
+    "later_more": 0,
+    "after": []
+  },
+  "did": {
+    "steps": 4,
+    "groups": [
+      {
+        "kind": "read",
+        "count": 2,
+        "calls": 2,
+        "failed": 0
+      },
+      {
+        "kind": "look",
+        "count": 2,
+        "calls": 2,
+        "failed": 0
+      }
+    ]
+  },
+  "words": {
+    "at_unix": 1799999950,
+    "text": "The routes are in one file. Now the tests."
+  }
+}

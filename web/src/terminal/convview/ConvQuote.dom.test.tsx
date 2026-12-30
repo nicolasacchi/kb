@@ -10,7 +10,6 @@ import { KEEP_MS } from "../quote/useSelectionOffer";
 
 vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../hooks/useConvTail", () => ({ useConvTail: () => ({ state: "off", result: undefined }) }));
-vi.mock("../../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: undefined }) }));
 vi.mock("../../hooks/useConvTurns", () => {
   const turn = (n: number, role: string, text: string) => ({
     id: `t-${n}`,

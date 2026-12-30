@@ -2873,7 +2873,7 @@ project?, blocked_tool?, since_unix}], kb_public_url, total, truncated}`:
 oldest block first, 20 rows at most, and nothing but those fields (no cwd,
 title, last line, reason text, model or host). Home's "Needs you" section
 leads with one line for it, `1 session blocked on you . kb . permission: Bash`
-or `N sessions blocked on you`, linking to kb's `/sessions#kb-now-blocked` when
+or `N sessions blocked on you`, linking to kb's `/sessions#running-elsewhere` when
 `[kb_daemon] public_url` is set (the section badge adds the blocked count). The
 route answers 200 with an `unavailable` caption when kb is disabled,
 unreachable or on a sibling mismatch, and Home then shows nothing extra. Home

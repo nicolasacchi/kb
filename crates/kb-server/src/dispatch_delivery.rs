@@ -1221,6 +1221,23 @@ impl DeliveryService {
         self.attempt_all(taken, Trigger::TurnEnd).await
     }
 
+    /// [`Self::on_turn_end`] for a turn that a person stopped. He has the
+    /// terminal in hand, so an ordinary held message stays held for the end of
+    /// the next turn. An interrupt whose own Esc made that end goes on: what it
+    /// has to say is why the turn was stopped.
+    pub async fn on_turn_stopped(&self, session_id: &str) -> Vec<(u64, SubmitOutcome)> {
+        self.clear_slash_sent_for(session_id);
+        let mut taken = self.take_held(|e| {
+            matches!(e.op, Op::InterruptPaste { .. })
+                && e.interrupted
+                && self.entry_bound_to(e, session_id)
+        });
+        for (_, e) in &mut taken {
+            e.beat_after_paste = None;
+        }
+        self.attempt_all(taken, Trigger::TurnEnd).await
+    }
+
     /// The entry belongs to `session_id`: its act named it, or the gate's
     /// bound session of the entry's terminal is it.
     fn entry_bound_to(&self, e: &Entry, session_id: &str) -> bool {
@@ -2884,6 +2901,20 @@ mod tests {
         );
     }
 
+    /// The person has the terminal in hand: the message waits one turn more.
+    #[tokio::test]
+    async fn a_stopped_turn_delivers_no_ordinary_message() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.send("later");
+        r.svc.submit(seq, paste_op("later")).await.unwrap();
+        assert!(r.svc.on_turn_stopped("sess-1").await.is_empty());
+        assert!(r.runner.ops().is_empty());
+        assert_eq!(r.state(seq), "queued");
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+    }
+
     #[tokio::test]
     async fn turn_end_for_another_session_leaves_the_entry_held() {
         let r = rig();
@@ -3362,6 +3393,27 @@ mod tests {
             2,
             "a retry whose paste never landed clears the line again"
         );
+    }
+
+    /// The Esc that stopped the turn was its own.
+    #[tokio::test]
+    async fn an_interrupt_goes_on_after_the_turn_it_stopped() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(Box::new(|req| match req {
+            RunnerRequest::Paste { .. } => Some(err("busy")),
+            _ => None,
+        }));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.esc_sent(), 1);
+        r.runner.set(Box::new(|_| None));
+        let out = r.svc.on_turn_stopped("sess-1").await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.esc_sent(), 1);
     }
 
     #[tokio::test]

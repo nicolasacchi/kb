@@ -317,6 +317,59 @@
 .kb-hub__ended .kb-hub__list {
   margin-top: var(--pad-1);
 }
+/* ELSEWHERE: the line that says what the list is, and the button for the rows after the first five. */
+.kb-hub__ended > .kb-hub__note {
+  margin: 0;
+}
+.kb-hub__ended > .kb-hub__showall {
+  margin: var(--pad-1) 0 0;
+}
+
+/* ELSEWHERE: the header's "...", the last of its buttons. */
+.kb-hub__more {
+  flex: none;
+  align-self: center;
+}
+/* ELSEWHERE: what waits for an answer that no terminal asks for, in one line under the title. */
+.kb-hub__asks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-3);
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.kb-hub__asks > a,
+.kb-hub__board {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ink-mute);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.kb-hub__asks > a:hover,
+.kb-hub__board:hover {
+  color: var(--ink);
+}
+.kb-hub__asks > a:focus-visible,
+.kb-hub__board:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-hub__board {
+  font-size: var(--fs-xs);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-hub__asks > a,
+  .kb-hub__board {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-hub__board {
+    justify-content: flex-end;
+  }
+}
 
 /* HUBHOST - the primary New session action, in the page header. */
 /* TITLEHUB - the compact Upload entry sits before New session; the pair stays

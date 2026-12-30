@@ -1,4 +1,4 @@
-// SUBAG - the session's subagents as a strip in the Conversation view's fixed chrome: one head
+// SUBAG - the session's agents as the last save has them, in the Agents tab (`agents/LastSave.tsx`): one head
 // line with the count (folded by default) and, while open, one card per subagent with a real link
 // to its transcript and a "Show turns" toggle. The toggle is closed by default; opened, it draws
 // that subagent's own turns under the card, read-only and in a bounded area that scrolls inside
@@ -150,7 +150,7 @@ export function ConvSubagents({ cards, reader, sessionId, linkCtx, harness }: Co
   const phone = useContext(ConvPhoneContext);
   if (cards.length === 0) return null;
   return (
-    <div className="kb-convsub" data-testid="convview-subagents" role="group" aria-label="Subagents">
+    <div className="kb-convsub" data-testid="convview-subagents" role="group" aria-label="Agents of the last save">
       <button
         type="button"
         className="kb-convsub__head"
@@ -161,7 +161,7 @@ export function ConvSubagents({ cards, reader, sessionId, linkCtx, harness }: Co
         onClick={() => setOpen((v) => !v)}
       >
         <ConvIcon name="chevron" phone={phone} />
-        <span className="kb-convsub__title">Subagents</span>
+        <span className="kb-convsub__title">Agents</span>
         <span className="kb-convsub__count" data-testid="convview-subagents-count">
           {cards.length}
         </span>

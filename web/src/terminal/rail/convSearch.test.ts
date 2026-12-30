@@ -113,7 +113,7 @@ describe("CONV3 notes in the search", () => {
   it("mergeFindHits lists the server matches then the note-only turns, ordered by ordinal, unloaded last", () => {
     const server = [
       { n: 3, id: rows[0].id, field: "prompt", excerpt: "Fix the Parser" },
-      { n: 12, id: rows[3].id, field: "answer", excerpt: "…parser…" },
+      { n: 12, id: rows[3].id, field: "answer", excerpt: "…parser…", left_behind: true },
     ];
     const withUnloaded = { [rows[0].id]: "parser note on a listed turn", [rows[2].id]: "parser follow-up", "t-ffffffffffff": "parser on an unloaded turn" };
     const hits = mergeFindHits(server, withUnloaded, "parser", rows);
@@ -124,6 +124,7 @@ describe("CONV3 notes in the search", () => {
       ["t-ffffffffffff", null, "note"],
     ]);
     expect(hits[1].excerpt).toBe("parser follow-up");
+    expect(hits.map((h) => h.leftBehind === true)).toEqual([false, false, true, false]);
   });
   it("mergeFindHits maps an unknown server field to prompt and cuts a long note excerpt", () => {
     const long = `parser ${"x".repeat(400)}`;

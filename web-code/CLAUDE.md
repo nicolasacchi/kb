@@ -2272,7 +2272,7 @@ of 15 s (`KB_BLOCKED_POLL_MS`). TanStack's default
 `refetchIntervalInBackground: false` means a hidden tab does not poll, and
 only `HomeNeedsYou` mounts the hook, so it polls only while Home is open. An
 unavailable or empty relay renders nothing extra. The row links to kb's own
-`/sessions#kb-now-blocked` (an `<a target="_blank">`, like the Inbox page's kb
+`/sessions#running-elsewhere` (an `<a target="_blank">`, like the Inbox page's kb
 links) and only when a public url is configured. No key binding was added.
 
 ## Presence in the tree (OL PRES3)

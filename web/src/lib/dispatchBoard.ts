@@ -16,6 +16,7 @@ import type {
   RuleScopeKind,
   RuleTool,
 } from "../api/dispatch";
+import type { RequestKind } from "../api/generated/RequestKind";
 
 /** The kinds an act can be delivered as (the rest are the operator's own rows). */
 const DELIVERABLE: readonly DispatchKind[] = [
@@ -438,17 +439,65 @@ export function controlledSessions(acts: readonly DispatchAct[]): Set<string> {
   return out;
 }
 
+/** The session's own permission request (never an agent's proposal on one). */
+function isOwnPerm(a: DispatchAct): boolean {
+  return isPermission(a) && !isPermProposal(a);
+}
+
+/** The hook that asked fetches its answer within seconds. One that has not by then is gone (the daemon's own limit). */
+const HAND_OVER_SECS = 10;
+
+/** When a decided permission request stops holding its session, in unix ms; null when nothing says. */
+export function handOverEnds(a: DispatchAct): number | null {
+  if (!isPermission(a) || a.state !== "queued" || a.state_at === undefined) return null;
+  return (a.state_at + HAND_OVER_SECS) * 1000;
+}
+
+/** Decided, and nobody came for it: the session may ask something else by now, which must stay answerable. */
+function handOverLapsed(a: DispatchAct, nowMs: number): boolean {
+  const ends = handOverEnds(a);
+  return ends !== null && nowMs >= ends;
+}
+
 /**
- * Whether the board is where session `sid` gets its answer now: an open act is addressed to it, or its own
- * permission request waits there for the operator.
+ * The sessions whose permission request the board holds: it waits for the operator, or it is decided and the
+ * session was not told yet. Until it is, nothing else may answer.
  */
-export function boardHolds(acts: readonly DispatchAct[], sid: string): boolean {
-  return (
-    controlledSessions(acts).has(sid) ||
-    acts.some(
-      (a) => isPermission(a) && !isPermProposal(a) && a.state === "pending-operator" && a.actor.id === sid,
-    )
-  );
+export function permHeld(acts: readonly DispatchAct[], nowMs: number = Date.now()): Set<string> {
+  const out = new Set<string>();
+  for (const a of acts) {
+    if (!isPermission(a) || (a.state !== "pending-operator" && a.state !== "queued") || handOverLapsed(a, nowMs)) continue;
+    if (isOwnPerm(a) && a.actor.id) out.add(a.actor.id);
+    if (a.to?.session_id) out.add(a.to.session_id);
+  }
+  return out;
+}
+
+/**
+ * Whether the board is where session `sid` gets its answer now: an open act is addressed to it, or the board has
+ * its own permission request, decided or not.
+ */
+export function boardHolds(acts: readonly DispatchAct[], sid: string, nowMs: number = Date.now()): boolean {
+  const live = acts.filter((a) => !handOverLapsed(a, nowMs));
+  return controlledSessions(live).has(sid) || permHeld(live, nowMs).has(sid);
+}
+
+/**
+ * The act by which the operator can answer session `sid` on the board NOW: its question, or its permission
+ * request. Null when the board has none. Narrower than `boardHolds`, which a message on its way holds too.
+ * `kind` is what the session asks by its live row: a card of another kind was left behind by an earlier question.
+ */
+export function boardAsk(acts: readonly DispatchAct[], sid: string, kind?: RequestKind): string | null {
+  const own = acts.find((a) => {
+    if (a.kind === "ask") {
+      if (kind === "permission" || kind === "plan") return false;
+      return a.state === "queued" && (a.question?.questions.length ?? 0) > 0 && a.actor.id === sid;
+    }
+    if (!isOwnPerm(a) || a.state !== "pending-operator") return false;
+    if (kind === "question" && a.answers?.tool !== "AskUserQuestion") return false;
+    return a.actor.id === sid || a.to?.session_id === sid;
+  });
+  return own?.id ?? null;
 }
 
 /** The acts the control banner lists for `sid`: addressed to it, in flight, newest first. */

@@ -1,14 +1,15 @@
+import { PanelSection } from "@kb/ui/SidePanel";
 import type { ReadingSummary } from "../../api/reading";
 import type { ReadMarkControl } from "../../hooks/useReadMark";
 
-// OL R2 — ONE reading line: estimated read time and the reader's own
-// progress together. `.kb-pinsp__readby` stays on the line (e2e hook). With a
-// persisted reading summary the line carries the furthest point, the share
-// read at reading pace, active time and visits; with only the live in-session
-// `progress` it carries that percentage. Under it: the read state and the one
-// place to mark the document read or unread by hand. Marked unread, the
-// document counts as not begun, so no percentage is shown. The box and the bar
-// keep their room from the start: the numbers arrive after the page.
+// How far the reader is, in one sentence: the state, the furthest point over
+// all visits, and how long the document takes. Below it the bar, where the
+// reader stopped, and the one place to mark the document read or unread by
+// hand. Marked unread, it counts as not begun: no percentage and no stopping
+// place. In a corpus that records no reading only the length is known.
+//
+// The numbers arrive after the page, so the sentence, the bar and the button
+// keep their room from the start (`waiting`).
 
 const STATE_LABEL = {
   unread: "Unread",
@@ -29,98 +30,83 @@ export function fmtReadDur(ms: number): string {
 
 export default function ReadingLine({
   readMin,
-  progress: reached,
+  progress,
   summary,
   readMark,
+  waiting = false,
+  sections = [],
+  onJump,
 }: {
   readMin: number | null;
   progress?: { pct: number; isDone: boolean };
   summary?: ReadingSummary | null;
   readMark?: ReadMarkControl | null;
+  /** Whether this corpus records reading is not known yet, or its answer is on the way. */
+  waiting?: boolean;
+  /** The document's sections: a stopping place among them can be gone to. */
+  sections?: readonly { id: string }[];
+  onJump?: (id: string) => void;
 }) {
-  const mark = readMark?.mark ?? null;
-  const seen =
-    summary && summary.visit_count > 0 && mark !== "unread" ? summary : null;
-  const progress =
-    mark === "read"
-      ? { pct: 100, isDone: true }
-      : mark === "unread"
-        ? undefined
-        : reached;
-  // Where to go on from: nothing to say at the very start or once it is read.
-  const stopped =
-    seen?.stopped_at && seen.stopped_at.pct > 0 && readMark?.state !== "read"
-      ? seen.stopped_at
-      : null;
-  const parts: React.ReactNode[] = [];
-  if (readMin !== null) {
-    parts.push(
-      <span key="est">
-        est. <b>{readMin} min</b>
-      </span>,
-    );
-  }
-  if (seen) {
-    parts.push(
-      <span key="reached" title="the furthest point you have reached, over all visits">
-        read up to{" "}
-        <b className="kb-pinsp__pct">
-          {mark === "read" ? 100 : seen.completion_pct}%
-        </b>
-      </span>,
-      <span key="paced" title="the part you spent enough time on to have read it">
-        <b>{seen.read_pct}%</b> at reading pace
-      </span>,
-      <span key="active">
-        active {fmtReadDur(seen.active_ms_total)} · {seen.visit_count} visit
-        {seen.visit_count === 1 ? "" : "s"}
-      </span>,
-    );
-  } else if (progress) {
-    parts.push(
-      <span key="read">
-        read up to <b className="kb-pinsp__pct">{progress.pct}%</b>
-      </span>,
-    );
-  }
+  if (!readMark && !waiting && readMin === null) return null;
+  const state = readMark?.state;
+  const begun = readMark && readMark.mark !== "unread";
+  const seen = begun && summary && summary.visit_count > 0 ? summary : null;
+  const reached = begun ? (seen?.completion_pct ?? progress?.pct ?? 0) : 0;
+  // Nothing to say at the very start or once it is read.
+  const stopped = seen?.stopped_at && seen.stopped_at.pct > 0 && state !== "read" ? seen.stopped_at : null;
   return (
-    <>
-      <h4>Reading</h4>
-      <div className="kb-pinsp__reading kb-pinsp__readby">
-        {parts.map((p, i) => (
-          <span key={i} className="kb-pinsp__reading-part">
-            {p}
-            {/* At the end of a part, so a wrapped line never begins with it. */}
-            {i < parts.length - 1 && <span className="kb-pinsp__sep"> · </span>}
-          </span>
-        ))}
-      </div>
-      <div className="kb-pinsp__progress" aria-hidden>
-        <i style={{ width: `${progress?.pct ?? 0}%` }} />
-      </div>
+    <PanelSection title="Reading" attrs={{ "data-testid": "rail-reading" }}>
+      <p className="kb-pinsp__reading kb-pinsp__readby">
+        {readMark && (
+          <>
+            <span role="status">
+              {STATE_LABEL[readMark.state]}
+              {readMark.mark && " (marked by you)"}
+            </span>
+            .{" "}
+          </>
+        )}
+        {reached > 0 && state !== "read" && (
+          <>
+            You reached <b className="kb-pinsp__pct">{reached}%</b>.{" "}
+          </>
+        )}
+        {readMin !== null && <>About {readMin} min to read.</>}
+      </p>
+      {(readMark || waiting) && (
+        <div className="kb-pinsp__progress" aria-hidden>
+          <i style={{ width: `${state === "read" ? 100 : reached}%` }} />
+        </div>
+      )}
       {stopped && (
-        <div className="kb-pinsp__readby kb-pinsp__readby--stop">
-          stopped at “{stopped.text}” (~{stopped.pct}%)
+        <p className="kb-pinsp__readby kb-pinsp__readby--stop">
+          You stopped at{" "}
+          {onJump && sections.some((s) => s.id === stopped.section_id) ? (
+            <button type="button" className="kb-pinsp__link" data-kb-act="reading-stop" onClick={() => onJump(stopped.section_id)}>
+              {stopped.text}
+            </button>
+          ) : (
+            stopped.text
+          )}
+          .
+        </p>
+      )}
+      {(readMark || waiting) && (
+        <div className="kb-panel__tools kb-pinsp__marks">
+          {readMark && (
+            <button
+              type="button"
+              className={`kb-panel__btn ${state === "read" ? "kb-panel__btn--quiet" : "kb-panel__btn--main"}`}
+              data-kb-act="mark-read"
+              aria-keyshortcuts="x"
+              title={`${state === "read" ? "Mark as unread" : "Mark as read"} (x)`}
+              onClick={readMark.toggle}
+            >
+              {state === "read" ? "Mark as unread" : "Mark as read"}
+            </button>
+          )}
         </div>
       )}
-      {readMark && (
-        <div className="kb-pinsp__readby kb-pinsp__readby--mark">
-          <span role="status">
-            {STATE_LABEL[readMark.state]}
-            {mark && " (marked by you)"}
-          </span>
-          <button
-            type="button"
-            className="kb-pinsp__mark"
-            data-kb-act="mark-read"
-            aria-keyshortcuts="x"
-            title={`${readMark.state === "read" ? "Mark as unread" : "Mark as read"} (x)`}
-            onClick={readMark.toggle}
-          >
-            {readMark.state === "read" ? "Mark as unread" : "Mark as read"}
-          </button>
-        </div>
-      )}
-    </>
+    </PanelSection>
   );
 }

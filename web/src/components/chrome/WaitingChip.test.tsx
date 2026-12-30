@@ -5,6 +5,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import WaitingChip from "./WaitingChip";
 import { fetchLiveStatus, type LiveStatusRow } from "../../api/sessions";
+import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
+import { resetAttentionForTest } from "../../hooks/useDocumentTitle";
+
+const id = vi.hoisted(() => ({ admitted: false }));
+vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: id.admitted }) }));
 
 vi.mock("../../api/sessions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/sessions")>();
@@ -33,18 +38,20 @@ function renderChip() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const page = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <WaitingChip />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...page, queryClient };
 }
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  id.admitted = false;
 });
 
 describe("WaitingChip", () => {
@@ -65,7 +72,7 @@ describe("WaitingChip", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("shows the count when N sessions are waiting, and links to the waiting lane", async () => {
+  it("shows the count when N sessions are waiting, and links to where they are listed", async () => {
     vi.mocked(fetchLiveStatus).mockResolvedValueOnce([
       row({ session_id: "a", state: "waiting" }),
       row({ session_id: "b", state: "cold" }),
@@ -77,10 +84,10 @@ describe("WaitingChip", () => {
     });
     const chip = screen.getByTestId("header-waiting");
     expect(chip.textContent).toContain("2");
-    expect(chip.getAttribute("href")).toBe("/sessions#kb-now-waiting");
+    expect(chip.getAttribute("href")).toBe("/sessions#running-elsewhere");
   });
 
-  it("OL IDEA1: blocked only -> 'N blocked', danger class, links to the blocked lane", async () => {
+  it("OL IDEA1: blocked only -> 'N blocked', danger class, links to where they are listed", async () => {
     vi.mocked(fetchLiveStatus).mockResolvedValueOnce([
       row({ session_id: "a", state: "working", holder: "agent", blocked: true }),
     ]);
@@ -88,7 +95,7 @@ describe("WaitingChip", () => {
     await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy());
     const chip = screen.getByTestId("header-waiting");
     expect(chip.textContent).toBe("1 blocked");
-    expect(chip.getAttribute("href")).toBe("/sessions#kb-now-blocked");
+    expect(chip.getAttribute("href")).toBe("/sessions#running-elsewhere");
     expect(chip.className).toBe("kb-ibtn kb-ibtn--warn kb-ibtn--word kb-waiting kb-waiting--blocked");
     expect(chip.hasAttribute("data-kb-blocked")).toBe(true);
     expect(chip.getAttribute("aria-label")).toBe("1 blocked: 1 session blocked on you");
@@ -162,5 +169,23 @@ describe("WaitingChip — AH7 resuming rows", () => {
     renderChip();
     await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy());
     expect(screen.getByTestId("header-waiting").textContent).toContain("2");
+  });
+});
+
+describe("WaitingChip for a caller with terminals (ELSEWHERE)", () => {
+  it("draws nothing, and still keeps the shared read going and the number in the tab title", async () => {
+    id.admitted = true;
+    resetAttentionForTest();
+    vi.mocked(fetchLiveStatus).mockResolvedValue([
+      row({ session_id: "a", state: "working", holder: "agent", blocked: true }),
+      row({ session_id: "b", state: "waiting" }),
+    ]);
+    const { container, queryClient } = renderChip();
+    await waitFor(() => expect(document.title).toMatch(/^\(1\)/));
+    expect(container.innerHTML).toBe("");
+    const observers = queryClient.getQueryCache().find({ queryKey: LIVE_SESSIONS_KEY })!.observers;
+    expect(observers).toHaveLength(1);
+    expect(observers[0].options.refetchInterval).toBe(10_000);
+    resetAttentionForTest();
   });
 });

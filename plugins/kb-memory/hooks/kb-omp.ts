@@ -33,8 +33,12 @@
 //                                    per turn whether omp still
 //                                    writes the session file; while it does not,
 //                                    kb keeps a copy, captures from it and says so.
-//   agent_end (subagents only)     ≈ (no Claude analogue) — a finished subagent
-//                                    is no longer counted as running.
+//   agent_end                      ≈ Interrupt — an aborted turn has no
+//                                    session_stop: its turn_end beat (stopped,
+//                                    when a person did it). Also: a finished
+//                                    subagent is no longer counted as running.
+//   agent_start                    ≈ (no Claude analogue) — which prompt a run
+//                                    belongs to, for the line above.
 //   session.compacting             ≈ PreCompact — freshness capture (started,
 //                                    not awaited) + the session's recalled
 //                                    memories AND the slate's hybrid block
@@ -50,6 +54,10 @@
 //                                    /fork, an approved plan). `end` for the old
 //                                    one, then `start` and a status for the new
 //                                    one, plus one capture of the old one.
+//   session_tree                   no Claude event: the person went back in
+//                                    this session. kb's daemon hears where the
+//                                    conversation stands now (two entry ids);
+//                                    nothing is written into the session.
 //   session_compact                ≈ SessionStart (source compact): the next
 //                                    prompt wakes again, and what recall served
 //                                    before may be served again.
@@ -64,7 +72,7 @@
 //                                    a blocked beat (opt out: KB_BEAT_ASK=0)
 //                                    carrying the first question + <=4 options.
 //   tool_result                    ≈ (no Claude analogue) — clears an ask block
-//                                    (unblocked beat once no block is open), and
+//                                    (an unblocked beat that names it), and
 //                                    notes the pid of a service `bash` started.
 //   tool_approval_requested        ≈ Notification — blocked beat (request:
 //                                    permission, tool + one-line reason).
@@ -73,8 +81,8 @@
 //                                    (tool_name plan_review; the plan TITLE only,
 //                                    never the plan text), then the permission
 //                                    capture (DISP44; the same title, nothing else).
-//   plan_review_resolved           ≈ (no Claude analogue) — unblocked beat
-//                                    once no block is open; stops the capture.
+//   plan_review_resolved           ≈ (no Claude analogue) — unblocked beat;
+//                                    stops the capture.
 //   mode_changed                   ≈ (no Claude analogue) — plan mode as
 //                                    status permission_mode (plan|default).
 //   session_start getState probe   ≈ ctx.sessionModes.getState(), once, same
@@ -1331,6 +1339,31 @@ export function runMissedBeat(before: string, run: string, last: LastBeat | unde
   return before !== "" || Date.parse(run) / 1000 > last.at;
 }
 
+/** A question's key (`approval:<id>`, `ask:<id>`, `plan:<id>`) in the letters kb takes for the name of a call. */
+export function askCall(key: string): string {
+  return key.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 200);
+}
+
+/**
+ * Whether a person ended this turn. omp marks every cut-off turn `aborted` and
+ * writes the cause into `errorMessage`: "Interrupted by user" for Esc, "Request
+ * was aborted" when nobody gave one. Any other text is a cause of its own (a
+ * gate before the model call, a cancelled job): the turn ended, but nobody
+ * stopped it.
+ */
+export function stoppedByPerson(message: any): boolean {
+  if (message?.role !== "assistant" || message.stopReason !== "aborted") return false;
+  const why = message.errorMessage;
+  return typeof why !== "string" || !why.trim() || /^(interrupted by user|request was aborted)\b/i.test(why.trim());
+}
+
+/** The last thing the agent said in a run's messages. */
+export function lastAssistant(messages: unknown): any {
+  if (!Array.isArray(messages)) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "assistant") return messages[i];
+  return undefined;
+}
+
 /** The stdin of `kb-beat.sh omp resend` that says `last` again. */
 export function resendPayload(last: LastBeat): Record<string, unknown> {
   // Why a turn failed is not said again: the daemon acts on that. Without it
@@ -2101,6 +2134,23 @@ export function wordsEnvAllows(env: Record<string, string | undefined>): boolean
   return /^[a-z0-9]{1,32}$/.test(env.KB_TERM_ID ?? "");
 }
 
+/**
+ * WAYS-LEFT: what kb's daemon hears of a go-back in omp's tree: where the
+ * conversation stands now (`null`: before the first message) and the newest
+ * entry of the session, so that a later one ends the report. Undefined when
+ * omp does not tell enough.
+ */
+export function wentBack(
+  sid: string,
+  event: any,
+  entries: any,
+): { v: 1; session_id: string; leaf: string | null; last: string } | undefined {
+  const leaf = event?.newLeafId ?? null;
+  const last = Array.isArray(entries) ? entries[entries.length - 1]?.id : undefined;
+  if (!sid || typeof last !== "string" || !last || (leaf !== null && typeof leaf !== "string")) return undefined;
+  return { v: 1, session_id: sid, leaf, last };
+}
+
 /** `ended`: another block follows, so this one does not grow any more. */
 export type WordsBlock = { kind: "text" | "thinking"; text: string; ended: boolean };
 
@@ -2420,11 +2470,11 @@ export default function kbMemoryOmp(pi: {
     return info;
   }
 
-  // Open needs-you blocks per session (key = approval:<id> / ask:<id> /
-  // plan:<reviewId>). The
-  // unblocked beat goes out only when the LAST open block closes, so an ask
-  // answered while an approval is pending does not clear the banner early.
-  const openBlocks = new Map<string, Set<string>>();
+  // Open needs-you blocks per session, oldest first (key = approval:<id> /
+  // ask:<id> / plan:<reviewId>): what the blocked beat said and when. Each one
+  // that closes is told by name, so the others stay open in kb.
+  type OpenBlock = { atMs: number; extra: Record<string, unknown> };
+  const openBlocks = new Map<string, Map<string, OpenBlock>>();
   // BPH-S4: in-flight subagents of this process, reported on the main turn_end.
   const subs = new SubagentTracker();
   const self: MainAgent = {
@@ -2444,20 +2494,25 @@ export default function kbMemoryOmp(pi: {
     const main = mainOf(ctx);
     if (main !== self) main.subs.seen(ctx, ending);
   }
-  function openBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string) {
+  function openBlock(
+    info: Awaited<ReturnType<typeof sessionInfo>>,
+    key: string,
+    said: Record<string, unknown>,
+    atMs: number,
+  ) {
     if (info.isSub || !info.sid) return;
-    let set = openBlocks.get(info.sid);
-    if (!set) openBlocks.set(info.sid, (set = new Set()));
-    set.add(key);
+    const extra = { ...said, kb_call: askCall(key) };
+    let open = openBlocks.get(info.sid);
+    if (!open) openBlocks.set(info.sid, (open = new Map()));
+    open.set(key, { atMs, extra });
+    beat("blocked", info, extra, atMs);
   }
-  function closeBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string) {
+  function closeBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string, atMs: number) {
     if (info.isSub || !info.sid) return;
-    const set = openBlocks.get(info.sid);
-    if (!set || !set.delete(key)) return;
-    if (set.size === 0) {
-      openBlocks.delete(info.sid);
-      beat("unblocked", info);
-    }
+    const open = openBlocks.get(info.sid);
+    if (!open || !open.delete(key)) return;
+    if (open.size === 0) openBlocks.delete(info.sid);
+    beat("unblocked", info, { kb_scope: "call", kb_call: askCall(key) }, atMs);
   }
   /**
    * Whether a plan review is still open for `sid`. Unlike an approval or an
@@ -2470,11 +2525,14 @@ export default function kbMemoryOmp(pi: {
    * Where omp can say which review is pending (`ctx.getPendingPlanReview`) it
    * is the authority, so a `plan:` key whose review is gone is dropped here
    * and cannot hold the flag. `turnOver` also drops the approval and ask
-   * keys, which cannot outlive their turn.
+   * keys, which cannot outlive their turn; since no `turn_end` tells that while
+   * the review is open, each of them is told by name.
    */
-  function planBlockOpen(sid: string, ctx: any, turnOver: boolean): boolean {
-    const set = openBlocks.get(sid);
-    if (!set) return false;
+  function planBlockOpen(info: Info, ctx: any, turnOver: boolean): boolean {
+    const { sid } = info;
+    const gone: string[] = [];
+    const blocks = openBlocks.get(sid);
+    if (!blocks) return false;
     let known = false;
     let pending = "";
     try {
@@ -2485,17 +2543,21 @@ export default function kbMemoryOmp(pi: {
       }
     } catch {}
     let open = false;
-    for (const k of [...set]) {
+    for (const k of [...blocks.keys()]) {
       if (!k.startsWith("plan:")) {
-        if (turnOver) set.delete(k);
+        if (turnOver) gone.push(k);
       } else if (known && k !== pending) {
-        set.delete(k);
+        gone.push(k);
       } else {
         open = true;
       }
     }
-    if (set.size === 0) openBlocks.delete(sid);
-    return open;
+    if (open) {
+      for (const k of gone) closeBlock(info, k, Date.now());
+      return true;
+    }
+    openBlocks.delete(sid);
+    return false;
   }
 
   // The last beat of each main session, kept for a daemon that restarts: its
@@ -2509,16 +2571,22 @@ export default function kbMemoryOmp(pi: {
   /**
    * Say the last beat of `sid` again, with the time it had. Twice, because a
    * daemon that has just started may be too busy to take the first; it ignores
-   * a second one, and one that is older than a beat it has heard.
+   * a second one, and one that is older than a beat it has heard. While the
+   * session asks, that is the oldest question that is still open.
    */
   function resendBeat(sid: string) {
     const send = () => {
       const last = lastBeats.get(sid);
       if (!last || !HOOKS || kbOff()) return;
       const { info } = last;
+      const [asks] = openBlocks.get(sid)?.values() ?? [];
+      const said: LastBeat = asks
+        ? { event: "blocked", at: Math.floor(asks.atMs / 1000), extra: asks.extra }
+        : last;
       void run(join(HOOKS, "kb-beat.sh"), ["omp", "resend"], {
-        input: { session_id: info.sid, cwd: info.cwd, model: info.model, ...resendPayload(last) },
+        input: { session_id: info.sid, cwd: info.cwd, model: info.model, ...resendPayload(said) },
         timeoutMs: 5_000,
+        ...(asks ? { env: { KB_BEAT_AT_MS: String(asks.atMs) } } : {}),
       }).catch(() => {});
     };
     send();
@@ -2530,22 +2598,58 @@ export default function kbMemoryOmp(pi: {
    * One lifecycle EVENT to kb-beat.sh (never a state — the daemon derives
    * state, invariant #11/LSC). `extra` rides the stdin JSON: the script's
    * detail extraction reads `.message // .matcher` and ONLY for the
-   * `blocked` event, so a blocked beat passes `{message}`.
+   * `blocked` event, so a blocked beat passes `{message}`. `atMs` = when it
+   * happened: the daemon orders a question and its answer by it.
    */
   function beat(
     event: string,
     info: Awaited<ReturnType<typeof sessionInfo>>,
     extra?: Record<string, unknown>,
+    atMs: number = Date.now(),
   ) {
     if (info.isSub) return;
     if (!HOOKS || !info.sid || left.has(info.sid)) return;
     noteBeat(info, event, extra);
-    void afterSwitch(info.sid, () =>
-      run(join(HOOKS, "kb-beat.sh"), ["omp", event], {
-        input: { session_id: info.sid, cwd: info.cwd, model: info.model, ...(extra ?? {}) },
-        timeoutMs: 5_000,
-      }),
+    void inOrder(info.sid, () =>
+      afterSwitch(info.sid, () =>
+        run(join(HOOKS, "kb-beat.sh"), ["omp", event], {
+          input: { session_id: info.sid, cwd: info.cwd, model: info.model, ...(extra ?? {}) },
+          timeoutMs: 5_000,
+          env: { KB_BEAT_AT_MS: String(atMs) },
+        }),
+      ),
     ).catch(() => {});
+  }
+
+  // The last beat on its way, per session. Each is a process of its own, and two
+  // at once arrive in either order: an answer before its question.
+  const sending = new Map<string, Promise<unknown>>();
+  /**
+   * `send` after the beats of `sid` before it, at once when there are none. One
+   * that hangs holds the next for at most 2 s. No omp handler waits for this,
+   * but the end of the process does (session_shutdown).
+   */
+  function inOrder(sid: string, send: () => Promise<Ran | null>): Promise<Ran | null> {
+    const before = sending.get(sid);
+    const sent = before ? before.then(() => (left.has(sid) ? null : send())) : send();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const turn = Promise.race([
+      sent.catch(() => null),
+      new Promise((res) => {
+        const wait = (ms: number) => {
+          timer = setTimeout(res, ms);
+          (timer as any)?.unref?.();
+        };
+        // Its 2 s begin when it does.
+        if (before) void before.then(() => wait(2_000));
+        else wait(2_000);
+      }),
+    ]).then(() => {
+      clearTimeout(timer);
+      if (sending.get(sid) === turn) sending.delete(sid);
+    });
+    sending.set(sid, turn);
+    return sent;
   }
 
   /**
@@ -2556,10 +2660,12 @@ export default function kbMemoryOmp(pi: {
    * stop the next. Not awaited by the caller: omp's switch does not wait.
    */
   function sessionChanged(old: Info | null, info: Info, ctx: any) {
+    const env = { KB_BEAT_AT_MS: String(Date.now()) };
     const tell = async (event: string, of: Info) => {
       await run(join(HOOKS, "kb-beat.sh"), ["omp", event], {
         input: { session_id: of.sid, cwd: of.cwd, model: of.model },
         timeoutMs: 2_000,
+        env,
       }).catch(() => {});
     };
     const before = switching;
@@ -2709,14 +2815,16 @@ export default function kbMemoryOmp(pi: {
     const state = seen;
     const now = Date.now();
     const base = { session_id: info.sid, cwd: info.cwd, model: info.model };
+    const env = { KB_BEAT_AT_MS: String(now) };
     // Same test as kb-beat-throttle.sh (hook_write_tool): without paths an
     // edit has nothing of its own to report.
     const writes = process.env.KB_BEAT_PATHS !== "0" && (tool === "edit" || tool === "write");
     const beatMs = envSecs("KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS", 180) * 1000;
     if (writes || elapsed(state.beatAt, now, beatMs)) {
       state.beatAt = now;
-      void afterSwitch(info.sid, () =>
+      void inOrder(info.sid, () => afterSwitch(info.sid, () =>
         run(join(HOOKS, "kb-beat-throttle.sh"), ["omp"], {
+          env,
           input: {
             ...base,
             ...(tool ? { tool_name: tool } : {}),
@@ -2724,7 +2832,7 @@ export default function kbMemoryOmp(pi: {
           },
           timeoutMs: 5_000,
         }),
-      ).then((r) => {
+      )).then((r) => {
         state.beatAt = r?.code === 0 ? Date.now() : undefined;
       });
     }
@@ -2734,12 +2842,13 @@ export default function kbMemoryOmp(pi: {
     if (tool && (tool !== state.tool || elapsed(state.toolAt, now, toolMs))) {
       state.tool = tool;
       state.toolAt = now;
-      void afterSwitch(info.sid, () =>
+      void inOrder(info.sid, () => afterSwitch(info.sid, () =>
         run(join(HOOKS, "kb-beat-pretool.sh"), ["omp"], {
+          env,
           input: { ...base, tool_name: tool },
           timeoutMs: 5_000,
         }),
-      ).then((r) => {
+      )).then((r) => {
         // Another tool may have started since: the entry is about that one now.
         if (state.tool === tool) state.toolAt = r?.code === 0 ? Date.now() : undefined;
       });
@@ -4649,6 +4758,29 @@ export default function kbMemoryOmp(pi: {
   pi.on("session_branch", onSessionSwapped);
 
   /**
+   * WAYS-LEFT: the person went back in omp's tree. omp moves its place in
+   * memory and writes nothing until the next message, so kb says where the
+   * conversation stands now: two entry ids, no text. No row goes into the
+   * session file. Only for a kb terminal, where somebody can look at it.
+   */
+  pi.on("session_tree", async (event, ctx) => {
+    try {
+      if (!process.env.KB_TERM_ID || ctx?.agent?.kind === "sub" || kbOff()) return;
+      const sm: any = ctx.sessionManager;
+      const body = wentBack(String(sm?.getSessionId?.() || ""), event, sm?.getEntries?.());
+      const lane = body && termLane();
+      if (!lane) return;
+      void fetch(`${lane.base}/api/sessions/went-back`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(lane.token ? { Authorization: `Bearer ${lane.token}` } : {}) },
+        body: JSON.stringify(body),
+        redirect: "manual",
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => {});
+    } catch {}
+  });
+
+  /**
    * Once per process and session, write into the session whether it is (still)
    * of one-shot runs only: no UI (`omp -p`), and either nobody answered in it
    * before or all it says so far is one-shot. It is in the session file, so a
@@ -4679,9 +4811,10 @@ export default function kbMemoryOmp(pi: {
     rememberMain(info);
     markRun(info.sid, ctx);
     prompts.set(info.sid, (prompts.get(info.sid) ?? 0) + 1);
+    stopTold.delete(info.sid);
 
     // A turn that starts under an open plan review leaves the row blocked.
-    if (!planBlockOpen(info.sid, ctx, false)) {
+    if (!planBlockOpen(info, ctx, false)) {
       turnOpen.add(info.sid);
       beat("prompt", info);
     }
@@ -4762,6 +4895,7 @@ export default function kbMemoryOmp(pi: {
 
   // tool_call fires BEFORE the tool runs: a path beat is pre-execution intent.
   pi.on("tool_call", async (event, ctx) => {
+    const atMs = Date.now();
     seen(ctx, false);
     if (!HOOKS || kbOff()) return;
     try {
@@ -4780,12 +4914,11 @@ export default function kbMemoryOmp(pi: {
       // old constant message with kind + tool only.
       if (event?.toolName === "ask" && process.env.KB_BEAT_ASK !== "0") {
         const q0 = Array.isArray((event as any)?.input?.questions) ? (event as any).input.questions[0] : undefined;
-        beat("blocked", info, {
+        openBlock(info, "ask:" + String(event?.toolCallId ?? "?"), {
           message: "ask: waiting for your answer",
           tool_name: "ask",
           kb_request: blockRequest("question", "ask", { question: q0?.question, options: q0?.options }),
-        });
-        openBlock(info, "ask:" + String(event?.toolCallId ?? "?"));
+        }, atMs);
         liveCapture(info, true);
         return;
       }
@@ -5089,6 +5222,7 @@ export default function kbMemoryOmp(pi: {
   // approval prompt hands the turn to the human, its resolution hands it
   // back. kb-beat.sh reads `.message` for the blocked reason.
   pi.on("tool_approval_requested", async (event, ctx) => {
+    const atMs = Date.now();
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -5096,14 +5230,13 @@ export default function kbMemoryOmp(pi: {
       if (!info.sid) return;
       const tool = String(event?.toolName ?? "tool");
       const reason = String(event?.reason ?? "approval required");
-      beat("blocked", info, {
+      openBlock(info, "approval:" + String(event?.toolCallId ?? "?"), {
         message: capAnswer(`${tool}: ${reason}`, 120),
         ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
         kb_request: blockRequest("permission", typeof event?.toolName === "string" ? event.toolName : "", {
           summary: event?.reason,
         }),
-      });
-      openBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
+      }, atMs);
       liveCapture(info, true);
       // DISP44: after the blocked beat; fire-and-forget, never awaited.
       permCapture(event, ctx, info);
@@ -5111,13 +5244,14 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("tool_approval_resolved", async (event, ctx) => {
+    const atMs = Date.now();
     permHumanAnswered(event); // DISP44: the human answered first; stop any capture watch
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
       if (info.isSub) return;
       if (!info.sid) return;
-      closeBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
+      closeBlock(info, "approval:" + String(event?.toolCallId ?? "?"), atMs);
     } catch {}
   });
 
@@ -5126,16 +5260,16 @@ export default function kbMemoryOmp(pi: {
   // is read (as the request question, and as the text of the permission
   // capture); plan text, path, options and choice never.
   pi.on("plan_review_requested", async (event, ctx) => {
+    const atMs = Date.now();
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
       if (info.isSub || !info.sid) return;
-      beat("blocked", info, {
+      openBlock(info, "plan:" + String(event?.reviewId ?? "?"), {
         message: "plan review: waiting for your choice",
         tool_name: "plan_review",
         kb_request: blockRequest("plan", "plan_review", { question: (event as any)?.title }),
-      });
-      openBlock(info, "plan:" + String(event?.reviewId ?? "?"));
+      }, atMs);
       liveCapture(info, true);
       // DISP44: after the blocked beat; fire-and-forget, never awaited (omp
       // holds `plan_review_resolved` until this handler returns).
@@ -5144,12 +5278,13 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("plan_review_resolved", async (event, ctx) => {
+    const atMs = Date.now();
     planHumanAnswered(event); // DISP44: answered or dismissed at the terminal; stop any capture watch
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
       if (info.isSub || !info.sid) return;
-      closeBlock(info, "plan:" + String(event?.reviewId ?? "?"));
+      closeBlock(info, "plan:" + String(event?.reviewId ?? "?"), atMs);
     } catch {}
   });
 
@@ -5170,6 +5305,7 @@ export default function kbMemoryOmp(pi: {
 
   // Clears an ask block when the form is answered. Never overrides a result.
   pi.on("tool_result", async (event, ctx) => {
+    const atMs = Date.now();
     seen(ctx, false);
     try {
       if (!HOOKS || kbOff()) return undefined;
@@ -5178,10 +5314,68 @@ export default function kbMemoryOmp(pi: {
       if (pid !== undefined) mainOf(ctx).services.add(pid);
       const info = await sessionInfo(ctx);
       if (info.isSub || !info.sid) return undefined;
-      closeBlock(info, "ask:" + String(event?.toolCallId ?? "?"));
+      closeBlock(info, "ask:" + String(event?.toolCallId ?? "?"), atMs);
     } catch {}
     return undefined;
   });
+
+  /** What goes on after a turn end, for its beat. */
+  function stillRuns(ctx: any): Record<string, unknown> {
+    // BPH-S4: subagents still running at the turn end ride as a count
+    // (kb-beat.sh turns it into detail.background.agent). Nothing when
+    // there are none; `background_known: true` marks a trustworthy count
+    // (0 included), absent = unknown. omp ends a turn while its background
+    // shells go on, so those are counted beside the subagents.
+    const counted = subs.count();
+    let snapshot: unknown = null;
+    try {
+      snapshot = ctx?.getAsyncJobSnapshot?.();
+    } catch {}
+    const shells = runningShells(snapshot, services);
+    // A task job runs a subagent, whether or not that one was seen here.
+    const agents = Math.max(counted ?? 0, shells.agents);
+    return {
+      ...(agents > 0 ? { background_agents: agents } : {}),
+      ...(shells.count > 0 ? { background_shells: shells.count } : {}),
+      // Both counts known (0 included) is trustworthy; unknown sends nothing,
+      // so the daemon can tell "0 in flight" from "never counted".
+      ...(counted !== undefined && shells.known ? { background_known: true } : {}),
+    };
+  }
+
+  // The prompt a run belongs to, to see whether a newer one came before its end.
+  const runPrompt = new Map<string, number>();
+  pi.on("agent_start", async (_event, ctx) => {
+    try {
+      if (ctx?.agent?.kind === "sub") return;
+      const sid = String(ctx.sessionManager.getSessionId() || "");
+      if (!sid) return;
+      runPrompt.set(sid, prompts.get(sid) ?? 0);
+      stopTold.delete(sid);
+    } catch {}
+  });
+
+  // Main sessions whose cut-off turn was told by `agent_end`.
+  const stopTold = new Set<string>();
+  /**
+   * A turn that was aborted has no `session_stop` (omp 19.9.0 settles it with
+   * `agent_end` alone), so without this the session would read as working until
+   * the next prompt. Told once per turn. The end of a run that a newer prompt
+   * has overtaken is not told: it would be taken for the end of the new turn.
+   */
+  async function turnCutOff(event: any, ctx: any) {
+    const last = lastAssistant(event?.messages);
+    if (last?.stopReason !== "aborted" || !HOOKS || kbOff()) return;
+    const atMs = Date.now();
+    const info = await sessionInfo(ctx);
+    if (info.isSub || !info.sid || !turnOpen.has(info.sid)) return;
+    const run = runPrompt.get(info.sid);
+    if (run !== undefined && run !== (prompts.get(info.sid) ?? 0)) return;
+    turnOpen.delete(info.sid);
+    if (planBlockOpen(info, ctx, true)) return;
+    stopTold.add(info.sid);
+    beat("turn_end", info, { ...stillRuns(ctx), ...(stoppedByPerson(last) ? { kb_stopped: true } : {}) }, atMs);
+  }
 
   // `willContinue`: a retry, a follow-up or a background job goes on with it. An
   // omp without that word counts the subagent again at its next event.
@@ -5190,6 +5384,9 @@ export default function kbMemoryOmp(pi: {
     subs.rested(ctx);
     const main = mainOf(ctx);
     if (main !== self) main.subs.rested(ctx);
+    try {
+      await turnCutOff(event, ctx);
+    } catch {}
   });
 
   pi.on("session_stop", async (event, ctx) => {
@@ -5201,7 +5398,7 @@ export default function kbMemoryOmp(pi: {
       if (!info.sid) return;
       // The turn is over, so its approval and ask blocks are; a plan review is
       // not, and while one is open no `turn_end` beat may clear the row.
-      const planOpen = !info.isSub && planBlockOpen(info.sid, ctx, true);
+      const planOpen = !info.isSub && planBlockOpen(info, ctx, true);
       const wasOpen = !info.isSub && turnOpen.delete(info.sid);
 
       // The start of the answer (text blocks only, never thinking/tool calls),
@@ -5214,27 +5411,11 @@ export default function kbMemoryOmp(pi: {
       } catch {}
       const failed = turnFailure(event?.last_assistant_message, Date.now());
       const turnEnd = () => {
-        if (planOpen) return;
-        // BPH-S4: subagents still running at the turn end ride as a count
-        // (kb-beat.sh turns it into detail.background.agent). Nothing when
-        // there are none; `background_known: true` marks a trustworthy count
-        // (0 included), absent = unknown. omp ends a turn while its background
-        // shells go on, so those are counted beside the subagents.
-        const counted = subs.count();
-        let snapshot: unknown = null;
-        try {
-          snapshot = ctx?.getAsyncJobSnapshot?.();
-        } catch {}
-        const shells = runningShells(snapshot, services);
-        // A task job runs a subagent, whether or not that one was seen here.
-        const agents = Math.max(counted ?? 0, shells.agents);
+        if (planOpen || stopTold.has(info.sid)) return;
         beat("turn_end", info, {
           ...(answer ? { last_assistant_message: answer } : {}),
-          ...(agents > 0 ? { background_agents: agents } : {}),
-          ...(shells.count > 0 ? { background_shells: shells.count } : {}),
-          // Both counts known (0 included) is trustworthy; unknown sends nothing,
-          // so the daemon can tell "0 in flight" from "never counted".
-          ...(counted !== undefined && shells.known ? { background_known: true } : {}),
+          ...stillRuns(ctx),
+          ...(stoppedByPerson(event?.last_assistant_message) ? { kb_stopped: true } : {}),
           ...(failed ? { kb_failed: failed } : {}),
         });
       };
@@ -5415,7 +5596,9 @@ export default function kbMemoryOmp(pi: {
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
+      const queued = sending.has(info.sid);
       beat("end", info);
+      const ended = queued ? sending.get(info.sid) : undefined;
       // The push child dies with the session (D26), and FIRST — a lingering
       // `kb slate watch` would outlive the session it speaks for.
       if (info.sid) stopPush(info.sid);
@@ -5436,14 +5619,16 @@ export default function kbMemoryOmp(pi: {
         sessionMode.delete(info.sid);
         toolBeats.delete(info.sid);
         turnOpen.delete(info.sid);
+        stopTold.delete(info.sid);
+        runPrompt.delete(info.sid);
         capturesRunning.delete(info.sid);
       }
       if (!info.isSub) {
         mainInfo = null;
         if (ompProcess.main === self) ompProcess.main = null;
       }
-      // `end` waits for the beats of a switch just before it: so does the exit.
-      await Promise.all([lookThenCapture(info, ctx, "last"), ...running, switching]);
+      // `end` waits for the beats before it, also those of a switch: so does the exit.
+      await Promise.all([lookThenCapture(info, ctx, "last"), ...running, switching, ended]);
     } catch {}
   });
 }

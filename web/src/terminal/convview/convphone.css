@@ -334,6 +334,12 @@
   left: calc(50% - var(--touch-min) - var(--pad-2));
 }
 
+/* WAYS-LEFT: where the conversation went back; the button is as tall as every other target. */
+.kb-convview[data-phone] .kb-convview__leftbtn {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
 /* ---- the turn list: 12 px sides, no right gutter, a tighter block rhythm ---- */
 .kb-convview[data-phone] .kb-convview__block {
   padding-bottom: 0.3em;

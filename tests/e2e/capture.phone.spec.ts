@@ -10,11 +10,11 @@ test.describe("capture ergonomics — paste text + chrome entry points (C3)", ()
   test.describe("mobile (≤860px)", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-    test("Spine capture button opens the sheet; the drawer carries no capture row", async ({
+    test("Add on the Library opens the sheet; the drawer carries no capture row", async ({
       page,
     }) => {
       await page.goto(`${BASE}/`);
-      await page.locator('.kb-head [data-kb-act="capture"]').click();
+      await page.locator('[data-kb-act="capture"]').click();
       await expect(
         page.getByRole("dialog", { name: "capture files" }),
       ).toBeVisible();
@@ -23,9 +23,9 @@ test.describe("capture ergonomics — paste text + chrome entry points (C3)", ()
         page.getByRole("dialog", { name: "capture files" }),
       ).toHaveCount(0);
 
-      // C2 retired the NavList drawer capture row — the Spine button
-      // above (PH2SHELLA moved it off the tab bar) is mobile's only chrome
-      // entry point now (Decision 3; the
+      // C2 retired the NavList drawer capture row: Add on the Library, and the
+      // Spine button on the other pages, are mobile's only chrome
+      // entry points now (Decision 3; the
       // palette row is the other survivor, exercised via openCaptureSheet
       // in the "quick capture (U6)" describe above).
       await page.locator("[data-kb-spine-menu]").click();

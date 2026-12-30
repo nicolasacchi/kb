@@ -2437,6 +2437,16 @@ fn parse_source(
             // (`GET /api/sessions/by-terminal/{id}`). It stands first, where the
             // cap never cuts, and stays out of the digest: it says nothing
             // about what the session was about.
+            // WAYS-LEFT: what the conversation left behind is not evidence of
+            // what the session did. One word says that there was some, so the
+            // text search of the Terminals page can still look into the capture.
+            if parse.live.is_some() {
+                fields.code = format!(
+                    "{}\n{}",
+                    crate::sessions::LEFT_INDEX_WORD,
+                    crate::sessions::code_without_left_behind(&html, &fields.code)
+                );
+            }
             if let Some(term) = crate::sessions::meta_term(&html) {
                 fields.code = format!(
                     "{}\n{}",
@@ -12845,6 +12855,89 @@ done
             original_bytes, after_bytes,
             "capping the index-time `code` field must not touch the on-disk artifact"
         );
+    }
+
+    /// WAYS-LEFT - a message the conversation left behind is in no lane of the
+    /// index, neither the digest nor `code`; the capture carries the one word
+    /// that says it has some. The file keeps everything.
+    #[tokio::test]
+    async fn left_behind_messages_are_in_no_lane_and_the_capture_says_it_has_some() {
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let quarantine = tmp.path().join("quarantine");
+        let metrics = crate::metrics::PipelineMetrics::disabled();
+        let line = |n: u32, role: &str, text: &str, left: bool| {
+            let mut v = serde_json::json!({
+                "sessionId": "s1", "type": role, "uuid": format!("{n:08x}-0000-4000-8000-000000000000"),
+                "message": {"role": role, "content": [{"type": "text", "text": text}]},
+            });
+            if left {
+                v["leftBehind"] = serde_json::json!({"after": null});
+            }
+            v.to_string()
+        };
+        let transcript = |marks: bool| {
+            [
+                r#"{"sessionId":"s1","type":"adapter-meta","harness":"omp"}"#.to_string(),
+                line(1, "user", "forsaken opening", marks),
+                line(2, "assistant", "forsaken answer & more", marks),
+                line(3, "user", "cherished opening", false),
+                line(4, "assistant", "cherished answer & more", false),
+            ]
+            .join("\n")
+            .replace('&', "&amp;")
+        };
+        let index = |name: &str, transcript: String| {
+            let html = format!(
+                r#"<html><head><meta name="kb-category" content="memory-session"></head><body><pre>{transcript}</pre></body></html>"#
+            );
+            let path = tmp.path().join(name);
+            std::fs::write(&path, html).unwrap();
+            path
+        };
+        let marked = index("left.html", transcript(true));
+        let plain = index("plain.html", transcript(false));
+        let run_id = storage.begin_run(slug.clone(), unix_now()).await.unwrap();
+        let mut docs = Vec::new();
+        for path in [&marked, &plain] {
+            let prepared = prepare_doc(
+                &kb,
+                &slug,
+                tmp.path(),
+                &storage,
+                &bus,
+                &quarantine,
+                path,
+                ChangeKind::Created,
+                false,
+                false,
+                None,
+                &run_id,
+                Arc::new(Mutex::new(HashMap::new())),
+                &metrics,
+                false,
+                &crate::extmap::ExtensionMap::default(),
+                &crate::exclusions::IngestGate::default(),
+                None,
+            )
+            .await
+            .expect("prepare_doc must succeed")
+            .expect("a fresh file must not hit the dedup gate");
+            docs.push(prepared.doc);
+        }
+        let word = crate::sessions::LEFT_INDEX_WORD;
+        let (left, all) = (&docs[0], &docs[1]);
+        for lane in [&left.body, &left.code] {
+            assert!(!lane.contains("forsaken"), "{lane}");
+            assert!(lane.contains("cherished"), "{lane}");
+        }
+        assert!(left.code.starts_with(word), "{}", left.code);
+        assert!(!left.body.contains(word), "{}", left.body);
+        // The same capture without the marks: everything is there, no word.
+        assert!(all.code.contains("forsaken") && all.body.contains("forsaken opening"));
+        assert!(!all.code.contains(word));
+        assert!(std::fs::read_to_string(&marked)
+            .unwrap()
+            .contains("forsaken"));
     }
 
     /// CT-A1 (U3 parse-back) — a highlight-born memory's provenance metas

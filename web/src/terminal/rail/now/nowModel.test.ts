@@ -5,7 +5,8 @@ import type { SessionStats } from "../../../api/generated/SessionStats";
 import type { SessionCard } from "../../../api/sessions";
 import type { TermRow } from "../../../api/terms";
 import { card as slateCard } from "../board/boardRows.testkit";
-import { NOW_SECTION_ORDER, buildNow, captureMtime, deriveStats, nowBadge, type NowInput, type NowSection } from "./nowModel";
+import { captureMtime } from "../../needs/needsYou";
+import { NOW_SECTION_ORDER, buildNow, deriveStats, nowBadge, type NowInput, type NowSection } from "./nowModel";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -170,6 +171,15 @@ describe("needs-you", () => {
     expect(sec(noSince, "needs")!.needs.text).toBe("Waiting for you");
   });
 
+  it("says what the bar says: unsure and more ride along, and a snoozed or ended session has no section", () => {
+    const r = { ...blocked, asks_unsure: true, asks_more: 1 } as LiveStatusRow;
+    expect(sec(buildNow(base({ row: r })), "needs")!.needs).toMatchObject({ unsure: true, more: 1 });
+    expect(sec(buildNow(base({ row: blocked, needsRow: null })), "needs")).toBeUndefined();
+    const ended = row({ blocked: true, state: "presumed_ended" });
+    expect(sec(buildNow(base({ row: ended })), "needs")).toBeUndefined();
+    expect(nowBadge(ended)).toBeUndefined();
+  });
+
   it("ignores an answered ask and the last_line is never the question", () => {
     const m = buildNow(base({ row: row({ blocked: true, blocked_since_unix: NOW - 10, last_line: "SECRET LINE" }), conv: conv(`${NOW}-1`, false) }));
     const n = sec(m, "needs")!.needs;
@@ -204,10 +214,10 @@ describe("needs-you", () => {
 describe("activity", () => {
   it("omits absent fields and never invents zeros", () => {
     const a = sec(buildNow(base()), "activity")!.activity;
-    expect(a).toEqual({ lastTool: null, background: null, subagents: null, subagentRows: [], subagentsHidden: 0 });
+    expect(a).toEqual({ lastTool: null, background: null, savedAgents: 0 });
   });
 
-  it("carries last tool (started), background counts and subagents", () => {
+  it("carries last tool (started), background counts and how many agents the last save has", () => {
     const m = buildNow(
       base({
         row: row({ last_tool: "Edit", last_tool_at: NOW - 30, background: { agent: 1, shell: 0, other: 2 } }),
@@ -217,14 +227,12 @@ describe("activity", () => {
     expect(sec(m, "activity")!.activity).toEqual({
       lastTool: { name: "Edit", since: "just now" },
       background: { agent: 1, shell: 0, other: 2 },
-      subagents: 4,
-      subagentRows: [],
-      subagentsHidden: 4,
+      savedAgents: 4,
     });
   });
 });
 
-describe("subagent rows (NOWSUB)", () => {
+describe("the agents of the last save", () => {
   const child = (over: Record<string, unknown> = {}) => ({
     session_id: "child-0001-aaaa",
     display_name: "explorer",
@@ -236,35 +244,15 @@ describe("subagent rows (NOWSUB)", () => {
     error_count: 2,
     ...over,
   });
-  const acts = (c: SessionCard) => sec(buildNow(base({ card: c })), "activity")!.activity;
+  const saved = (c: SessionCard): number => sec(buildNow(base({ card: c })), "activity")!.activity.savedAgents;
 
-  it("derives rows with errors, tools and files, in wire order", () => {
-    const a = acts(card({ children: { available: true, total: 2, items: [child(), child({ session_id: "child-0002", display_name: "writer", error_count: 0, tool_calls: 1 })] } }));
-    expect(a.subagentRows).toEqual([
-      { id: "child-0001-aaaa", label: "explorer", harness: "claude", state: "captured", errors: 2, tools: 7, files: 3 },
-      { id: "child-0002", label: "writer", harness: "claude", state: "captured", errors: 0, tools: 1, files: 3 },
-    ]);
-    expect(a.subagentsHidden).toBe(0);
+  it("counts all of them, also those the wire did not list", () => {
+    expect(saved(card({ children: { available: true, total: 80, items: [child()] } }))).toBe(80);
   });
 
-  it("ended_at 0 is 'no end recorded'; a missing error_count (older daemon) is 0; an empty name falls back to the short id", () => {
-    const a = acts(card({ children: { available: true, total: 1, items: [child({ ended_at: 0, error_count: undefined, display_name: "  " })] } }));
-    expect(a.subagentRows[0]).toMatchObject({ state: "no end recorded", errors: 0, label: "child-00" });
-  });
-
-  it("counts children the wire did not list", () => {
-    const a = acts(card({ children: { available: true, total: 80, items: [child()] } }));
-    expect(a.subagents).toBe(80);
-    expect(a.subagentRows).toHaveLength(1);
-    expect(a.subagentsHidden).toBe(79);
-  });
-
-  it("an unavailable lane or zero children yields no rows and a null count", () => {
+  it("an unavailable lane or none is 0", () => {
     for (const children of [{ available: false, reason: "x", total: 0, items: [] }, { available: true, total: 0, items: [] }]) {
-      const a = acts(card({ children }));
-      expect(a.subagents).toBeNull();
-      expect(a.subagentRows).toEqual([]);
-      expect(a.subagentsHidden).toBe(0);
+      expect(saved(card({ children }))).toBe(0);
     }
   });
 

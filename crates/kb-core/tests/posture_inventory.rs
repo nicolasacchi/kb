@@ -48,6 +48,7 @@ const INVENTORY: &[(&str, Class)] = &[
     ("Patch", Reviewed("lists: tri-state field patch")),
     ("DecayPolicy", Reviewed("memory decay selector")),
     ("LocBucket", Reviewed("parser: size bucket")),
+    ("Node", Reviewed("agent log parser: an empty JSON value")),
     (
         "LinksMode",
         Reviewed("share: dangling-link handling selector"),

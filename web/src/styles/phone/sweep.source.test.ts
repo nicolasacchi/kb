@@ -37,11 +37,25 @@ describe("SHELL-2 mobile.css sweep", () => {
     expect(mobile).toMatch(/\.detail--with-inspector \.kb-pinsp,/);
   });
 
-  it("the chrome.css base rules for the sheet head stay (the desktop DOM still renders it)", () => {
-    const chrome = read("../chrome.css");
-    expect(chrome).toContain(".kb-pinsp__sheet-head {");
-    expect(chrome).toContain(".kb-pinsp__grab {");
-    expect(chrome).toContain(".kb-pinsp__sheet-x {");
+  it("a file of the folder keeps its grid under a finger, and a long session name its ellipsis", () => {
+    const tools = read("./reader-tools.css");
+    const flex = [...tools.matchAll(/([^{}]*a\[href\][^{}]*)\{([^{}]*)\}/g)].filter(([, , b]) => b!.includes("inline-flex"));
+    expect(flex).toHaveLength(1);
+    expect(flex[0]![1]).toContain(":not(.kb-pinsp__folder-row)");
+    expect(tools).toMatch(/\.kb-pinsp__written a\[href\]\s*\{\s*display: block/);
+  });
+
+  it("the first request has no scroller of its own inside the panel's", () => {
+    for (const name of ["text", "diff"]) {
+      const rule = read("../chrome.css").match(new RegExp(`\\.kb-promptpanel__${name} \\{([^}]*)\\}`))![1];
+      expect(rule).not.toMatch(/max-height|overflow:/);
+    }
+  });
+
+  it("the reader panel's own tabs, sheet head and closed strip are gone: the shared frame draws them", () => {
+    for (const css of [read("../chrome.css"), read("../desk/reader.css"), read("./reader-tools.css")]) {
+      expect(css).not.toMatch(/\.kb-pinsp__(itab|rail|sheet-|grab|head|collapse|expand)/);
+    }
   });
 
   it("no 36 px or 40 px touch literal remains; the token replaces them", () => {
@@ -49,7 +63,7 @@ describe("SHELL-2 mobile.css sweep", () => {
     expect(mobile).toMatch(/\.kb-drawer__close \{[^}]*width: var\(--touch-min\)/);
     expect(mobile).toMatch(/\.kb-side__dates button \{\s*min-height: var\(--touch-min\)/);
     expect(mobile).toMatch(/\.cme__tb-btn \{\s*min-width: var\(--touch-min\);\s*min-height: var\(--touch-min\)/);
-    expect(mobile).toMatch(/\.kb-ctxbar__nav-btn \{\s*min-height: var\(--touch-min\)/);
+    expect(mobile).toMatch(/\.kb-ctxbar__back \{\s*min-height: var\(--touch-min\)/);
   });
 });
 

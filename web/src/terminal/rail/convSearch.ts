@@ -67,6 +67,8 @@ export interface FindHit {
   n: number | null;
   field: "prompt" | "answer" | "ask" | "note";
   excerpt: string;
+  /** The conversation went back from this turn. A turn found by a note alone does not say. */
+  leftBehind?: boolean;
 }
 
 const NOTE_HIT_CHARS = 160;
@@ -77,7 +79,7 @@ const NOTE_HIT_CHARS = 160;
  * ordinal and lists last. Notes never leave the browser, so they are matched here, never sent.
  */
 export function mergeFindHits(
-  server: readonly { n: number; id: string; field: string; excerpt: string }[],
+  server: readonly { n: number; id: string; field: string; excerpt: string; left_behind?: boolean }[],
   notes: Readonly<Record<string, string>>,
   query: string,
   held: readonly ConvRow[],
@@ -87,6 +89,7 @@ export function mergeFindHits(
     n: m.n,
     field: m.field === "answer" || m.field === "ask" ? m.field : "prompt",
     excerpt: m.excerpt,
+    ...(m.left_behind ? { leftBehind: true } : {}),
   }));
   const seen = new Set(out.map((h) => h.id));
   const ordinals = new Map(held.map((r) => [r.id, r.n] as const));

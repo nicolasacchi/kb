@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const toastErr = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
+const toastInfo = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: toastInfo } }));
 const clip = vi.hoisted(() => vi.fn());
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: clip }));
 const detailMock = vi.hoisted(() => vi.fn());
@@ -62,6 +63,9 @@ const rowsBody = {
   ],
 };
 
+/** The session asks now what the captured third turn asks: the capture came after the question. */
+const asks = (over: Record<string, unknown> = {}) => ({ session_id: "sid-1", term: "t1", harness: "claude", state: "working", blocked: true, blocked_since_unix: NOW - 400, ...over });
+
 function mockFetch(status: number, body: unknown = { kb: "demo", conversation: rowsBody }) {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: status < 400, status, json: async () => body })));
 }
@@ -116,11 +120,13 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   toastErr.mockReset();
+  toastInfo.mockReset();
 });
 
 describe("ConversationRail", () => {
   it("shows every row field, the pending chip and the freshness caption", async () => {
     mockFetch(200);
+    liveMock.rows = [asks()];
     mount("sid-1");
     expect(await screen.findAllByTestId("conv-row")).toHaveLength(3);
     const rows = byTime();
@@ -253,8 +259,46 @@ describe("ConversationRail", () => {
     expect(screen.getAllByTestId("conv-row")).toHaveLength(3);
   });
 
+  it.each([
+    ["nobody asks", null],
+    ["it was answered", asks({ blocked: false })],
+    ["the capture is older than the question", asks({ blocked_since_unix: NOW - 100 })],
+    ["a permission is asked", asks({ request: { kind: "permission", tool: "Bash", summary: "ls" } })],
+    ["kb is not sure", asks({ asks_unsure: true })],
+  ])("no turn is marked Pending when %s, and a jump says where the question is and leaves the filter", async (_what, row) => {
+    mockFetch(200);
+    liveMock.rows = row === null ? [] : [row];
+    const { container } = mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(container.querySelector('[data-pending="true"]')).toBeNull();
+    fireEvent.click(screen.getByTestId("conv-filter-answers"));
+    const miss = vi.fn();
+    act(() => requestPendingJump(Date.now(), "t1", miss));
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledExactlyOnceWith("The question is in the terminal"));
+    expect(miss).toHaveBeenCalledTimes(1);
+    expect(hasPendingJump()).toBe(false);
+    expect(screen.getByTestId("conv-filter-answers").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("a filter that hides the turn that asks is turned off for the jump; another terminal's jump is left alone", async () => {
+    mockFetch(200);
+    Element.prototype.scrollIntoView = vi.fn();
+    liveMock.rows = [asks()];
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    fireEvent.click(screen.getByTestId("conv-filter-answers"));
+    act(() => requestPendingJump(Date.now(), "t2"));
+    expect(hasPendingJump(Date.now(), "t2")).toBe(true);
+    expect(screen.getAllByTestId("conv-row")).toHaveLength(1);
+    act(() => requestPendingJump(Date.now(), "t1"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-turn")).toBe("t-cccccccccccc"));
+    expect(screen.getAllByTestId("conv-row")).toHaveLength(3);
+    expect(toastInfo).not.toHaveBeenCalled();
+  });
+
   it("a jump request focuses and scrolls the pending row, then clears", async () => {
     mockFetch(200);
+    liveMock.rows = [asks()];
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
     mount("sid-1");
@@ -271,6 +315,7 @@ describe("ConversationRail", () => {
 
   it("a request made before the rail loads is honoured once rows render", async () => {
     mockFetch(200);
+    liveMock.rows = [asks()];
     Element.prototype.scrollIntoView = vi.fn();
     requestPendingJump();
     mount("sid-1");
@@ -666,6 +711,7 @@ describe("which end is on top", () => {
   });
 
   it("a jump to what is asked goes to the newest question", async () => {
+    liveMock.rows = [asks()];
     Element.prototype.scrollIntoView = vi.fn();
     const old = { ...rowsBody.rows[2], n: 0, id: "t-000000000000" };
     mockFetch(200, { kb: "demo", conversation: { ...rowsBody, rows: [old, ...rowsBody.rows], total: 4, from: 0 } });

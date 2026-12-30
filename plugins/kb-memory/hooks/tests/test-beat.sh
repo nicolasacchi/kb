@@ -380,8 +380,8 @@ else
   bad "non-tool event paths (got: $o)"
 fi
 o="$(beat_dryrun claude blocked '{"session_id":"s-wt","cwd":"/tmp/proj-a","notification_type":"elicitation_dialog","message":"Claude Code needs your input","tool_name":"Edit","tool_input":{"file_path":"/tmp/proj-a/x"}}')"
-if [ "$(jget "$o" '.detail | keys | join(",")')" = "reason" ]; then
-  ok "blocked keeps detail.reason only"
+if [ "$(jget "$o" '.detail | keys | join(",")')" = "call,reason" ]; then
+  ok "blocked keeps detail.reason and the name of the form only"
 else
   bad "blocked detail (got: $o)"
 fi
@@ -468,7 +468,9 @@ while [ "$i" -lt "${ncases:-0}" ]; do
     fi
     mp="$(marker_path "$csid")"
     if [ "$charness" = "claude" ]; then
-      want_marker="$(jq -r ".cases[$i].expect.marker // empty" "$FIXTURE")"
+      # agent TAB call: only a form has a name of its own.
+      want_marker="$(jq -r ".cases[$i] | (.expect.marker // \"\") + \"\t\" +
+        (if (.payload.notification_type // \"\" | startswith(\"elicitation_\")) then \"elicitation:-\" else \"\" end)" "$FIXTURE")"
       if [ ! -f "$mp" ] || [ "$(cat "$mp")" != "$want_marker" ]; then fail="marker"; fi
     else
       [ ! -e "$mp" ] || fail="unexpected marker"
@@ -488,18 +490,18 @@ else
   bad "blocked beat carries detail.tool (got: $out6)"
 fi
 
-# --- 32. throttle: the first PostToolUse of the blocked agent emits unblocked
+# --- 32. throttle: the PostToolUse of the call that asked emits unblocked ------
 tb() { # tb <session_id> [agent_id] [env...]
   local sid="$1" agent="${2:-}"
   shift 2 2>/dev/null || shift $#
-  local p="{\"session_id\":\"$sid\",\"cwd\":\"/tmp/p\""
+  local p="{\"session_id\":\"$sid\",\"cwd\":\"/tmp/p\",\"tool_name\":\"Bash\""
   [ -z "$agent" ] || p="$p,\"agent_id\":\"$agent\""
   printf '%s}' "$p" | env KB_BEAT_DRYRUN=1 "$@" "$BEAT_THROTTLE" claude 2>/dev/null
 }
-bl() { # bl <session_id> [agent_id]
-  local p="{\"session_id\":\"$1\",\"cwd\":\"/tmp/p\",\"notification_type\":\"permission_prompt\",\"message\":\"Claude needs your permission to use Bash\""
+bl() { # bl <session_id> [agent_id]: the permission request of the same call
+  local p="{\"session_id\":\"$1\",\"cwd\":\"/tmp/p\",\"tool_name\":\"Bash\""
   [ -z "${2:-}" ] || p="$p,\"agent_id\":\"$2\""
-  beat_dryrun claude blocked "$p}" >/dev/null
+  printf '%s}' "$p" | env KB_BEAT_DRYRUN=1 "$HOOKS_DIR/kb-beat-permission.sh"
 }
 bl s-ub1
 o="$(tb s-ub1)"
@@ -946,12 +948,12 @@ fi
 
 # --- 51. stop_body_unchanged_without_usable_background ------------------------
 base='{"session_id":"s-bg-2","cwd":"/tmp/proj-bg","last_assistant_message":"x"}'
-ref="$(beat_dryrun claude turn_end "$base" | jq -cS 'del(.at, .pid)')"
+ref="$(beat_dryrun claude turn_end "$base" | jq -cS 'del(.at, .at_ms, .pid)')"
 allsame=1
 for v in '' ',"background_tasks":[]' ',"background_tasks":"x"' ',"background_tasks":[1,2]' ',"background_tasks":[{"type":7}]'; do
   pl="${base%\}}${v}}"
   got="$(beat_dryrun claude turn_end "$pl")"
-  [ "$(printf '%s' "$got" | jq -cS 'del(.at, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
+  [ "$(printf '%s' "$got" | jq -cS 'del(.at, .at_ms, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
   [ "$(jget "$got" 'has("detail")')" = "false" ] || { allsame=0; echo "  detail key for: $v"; }
 done
 if [ "$allsame" -eq 1 ]; then
@@ -1002,11 +1004,11 @@ for n in 4 9; do
     bad "omp_background_agents_${n}_adds_detail_background (got: $g)"
   fi
 done
-ref="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-0","cwd":"/tmp/proj-bg"}' | jq -cS 'del(.at, .pid)')"
+ref="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-0","cwd":"/tmp/proj-bg"}' | jq -cS 'del(.at, .at_ms, .pid)')"
 allsame=1
 for v in ',"background_agents":0' ',"background_agents":-3' ',"background_agents":"4"' ',"background_agents":1.5' ',"background_agents":null' ',"background_agents":[4]' ',"background_tasks":[{"type":"subagent"}]'; do
   got="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgo-0\",\"cwd\":\"/tmp/proj-bg\"$v}")"
-  [ "$(printf '%s' "$got" | jq -cS 'del(.at, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
+  [ "$(printf '%s' "$got" | jq -cS 'del(.at, .at_ms, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
   [ "$(jget "$got" 'has("detail")')" = "false" ] || { allsame=0; echo "  detail key for: $v"; }
 done
 if [ "$allsame" -eq 1 ]; then
@@ -1076,7 +1078,7 @@ fl_omp() { # <extra keys, each with a leading comma> [env...]
   shift
   beat_dryrun omp turn_end "{\"session_id\":\"s-fl-1\",\"cwd\":\"/tmp/proj-fl\",\"last_assistant_message\":\"Half an answer.\",\"background_known\":true$extra}" "$@"
 }
-fl_rest() { printf '%s' "$1" | jq -c 'del(.at, .pid, .host, .term)'; }
+fl_rest() { printf '%s' "$1" | jq -c 'del(.at, .at_ms, .pid, .host, .term)'; }
 fl_plain='{"v":1,"session_id":"s-fl-1","harness":"omp","event":"turn_end","cwd":"/tmp/proj-fl","lease_secs":900,"last_line":"Half an answer.","detail":{"background_known":true}}'
 o="$(fl_omp '')"
 [ "$(fl_rest "$o")" = "$fl_plain" ] && ok "failed: a normal end is byte for byte the beat it was" || bad "normal end changed (got: $o)"
@@ -1150,7 +1152,7 @@ o="$(fl_claude rate_limit "429" agent-1)"
 # --- 55. KB_TERM_ID_echoes_as_term ------------------------------------------
 p='{"session_id":"s-term-1","cwd":"/tmp/proj-a","source":"startup"}'
 g_with="$(beat_dryrun claude start "$p" KB_TERM_ID=abc123)"
-g_without="$(beat_dryrun claude start "$p")"
+g_without="$(unset KB_TERM_ID; beat_dryrun claude start "$p")"
 # Each run spawns its own process, so the echoed pid differs between the
 # two runs; the pid VALUE is not part of the term contract and is deleted
 # for the body compare. Its presence/shape IS pinned separately below:
@@ -1163,7 +1165,7 @@ for pid in "$pid_with" "$pid_without"; do
   [ "$pid_ok" -eq 1 ] && [ "$pid" -gt 0 ] 2>/dev/null || pid_ok=0
 done
 if [ "$(jget "$g_with" '.term')" = "abc123" ] \
-   && [ "$(printf '%s' "$g_with" | jq -c 'del(.at, .term, .pid)')" = "$(printf '%s' "$g_without" | jq -c 'del(.at, .term, .pid)')" ] \
+   && [ "$(printf '%s' "$g_with" | jq -c 'del(.at, .at_ms, .term, .pid)')" = "$(printf '%s' "$g_without" | jq -c 'del(.at, .at_ms, .term, .pid)')" ] \
    && [ "$pid_ok" -eq 1 ]; then
   ok "KB_TERM_ID_echoes_as_term"
 else
@@ -1204,6 +1206,24 @@ beat_pid_is_harness "kb-beat-pretool.sh omp" "{\"session_id\":\"s-pid-4\",$pid_t
 beat_pid_is_harness "kb-beat-pretool.sh question" \
   '{"session_id":"s-pid-5","cwd":"/tmp/proj-a","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"q?"}]}}' \
   "$HOOKS_DIR/kb-beat-pretool.sh" claude
+
+# --- 55c. a copied session tells that it starts, once -------------------------
+# What hooks.json runs for `/branch`, `/fork` and `--fork-session`. Without it
+# the terminal stays with the conversation that was copied.
+fork_cmds="$(jq -r '.hooks.SessionStart[] | select(.matcher as $m | "fork" | test("^(" + $m + ")$")) | .hooks[].command' "$HOOKS_DIR/hooks.json")"
+fork_beat="$(printf '%s\n' "$fork_cmds" | grep -F '/kb-beat.sh"')"
+if [ "$(printf '%s\n' "$fork_cmds" | grep -cF '/kb-wake.sh"')" = 1 ] && [ "$(printf '%s\n' "$fork_beat" | grep -c .)" = 1 ]; then
+  ok "SessionStart fork: the wake and one beat are registered"
+else
+  bad "SessionStart fork: registered: $fork_cmds"
+fi
+g="$(printf '%s' '{"session_id":"s-fork-2","cwd":"/tmp/proj-a","hook_event_name":"SessionStart","source":"fork"}' \
+  | env CLAUDE_PLUGIN_ROOT="$HOOKS_DIR/.." KB_BEAT_DRYRUN=1 KB_TERM_ID=abc123 bash -c "${fork_beat:-true}" 2>/dev/null)"
+if [ "$(printf '%s\n' "$g" | jq -sc 'map([.event, .session_id, .term])' 2>/dev/null)" = '[["start","s-fork-2","abc123"]]' ]; then
+  ok "SessionStart fork: one start beat of the new session, with its terminal"
+else
+  bad "SessionStart fork beat (got: $g)"
+fi
 
 # --- 56. KB_TERM_ID_unset_omits_term ----------------------------------------
 if [ "$(printf '%s' "$g_without" | jq -r 'has("term")')" = "false" ]; then
@@ -1891,7 +1911,7 @@ for src in resume compact; do
   g5_start g5-r1 "$src"
   [ "$(jget "$(g5_dry g5-r1 "later")" 'has("first_prompt")')" = "false" ] && ok "first_prompt: kept across a $src start" || bad "$src start cleared the marker"
 done
-for src in startup clear ""; do
+for src in startup clear fork ""; do
   rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
   g5_dry g5-r2 "first" >/dev/null
   g5_start g5-r2 "$src"
@@ -2322,6 +2342,203 @@ o="$(beat_dryrun omp turn_end "$(rs_in '"blocked"' 1800000000)")"
 [ "$(jget "$o" '.event')" = "turn_end" ] && [ "$(jget "$o" 'has("resent_event")')" = "false" ] \
   && [ "$(jget "$o" '.at')" != "2027-01-15T08:00:00Z" ] \
   && ok "resend: an ordinary beat ignores its fields" || bad "resend leak (got: $o)"
+
+echo "== HOOKEND: every answer that Claude Code can report names its question =="
+# Each event runs the beat commands hooks.json registers for it, so a missing
+# registration fails here too.
+hk() { # hk <Event> <payload>: one line per beat that is not a heartbeat
+  local cmd
+  while IFS= read -r cmd; do
+    printf '%s' "$2" | env KB_BEAT_DRYRUN=1 KB_BEAT_PERMISSION_LOG=/dev/stdout CLAUDE_PLUGIN_ROOT="$HOOKS_DIR/.." \
+      KB_BEAT_STATUS=0 bash -c "$cmd" 2>/dev/null
+  done < <(jq -r --arg e "$1" '.hooks[$e][]?.hooks[].command | select(contains("/kb-beat"))' "$HOOKS_JSON") \
+    | jq -r 'select(.event != "tool") | [.event, (.detail // {} | .agent, .call, .scope, .confirm, .stopped | . // "-" | tostring)] | join(" ")'
+}
+hp() { # hp <sid> <Event> <tool> <command> [more members]: a payload about one Bash-like call
+  jq -nc --arg s "$1" --arg e "$2" --arg t "$3" --arg c "$4" --argjson more "${5:-{\}}" \
+    '{session_id:$s, transcript_path:"", cwd:"/w", hook_event_name:$e} + $more
+     + (if $t != "" then {tool_name:$t, tool_input:{description:"d", command:$c}} else {} end)'
+}
+hk_is() { # <label> <want> <got>
+  [ "$3" = "$2" ] && ok "$1" || bad "$1 (want [$2] got [$3])"
+}
+marks() { cat "$(marker_path "$1")" 2>/dev/null | tr '\t\n' '|;'; }
+no_marks() { [ ! -e "$(marker_path "$1")" ]; }
+
+o="$(hk PermissionRequest "$(hp he1 PermissionRequest Bash 'make SECRET-ARG')")"
+callA="$(cut -d' ' -f3 <<<"$o")"
+[[ "$callA" =~ ^Bash:[0-9a-f]{16}$ ]] && [ "$o" = "blocked - $callA - - -" ] \
+  && ok "PermissionRequest names the call by its tool and a hash" || bad "call name (got: $o)"
+# The keys arrive in another order at the end of the call, beside the tool_use_id.
+o="$(hk PostToolUseFailure "$(hp he1 PostToolUseFailure Bash 'make SECRET-ARG' '{"tool_use_id":"t1","error":"exit 1","is_interrupt":false}' \
+  | jq -c '.tool_input = {command: .tool_input.command, description: .tool_input.description}')")"
+hk_is "approved and the command failed: the same call is over" "unblocked - $callA call - -" "$o"
+no_marks he1 && ok "... and the marker is gone" || bad "marker left: $(marks he1)"
+o="$(printf '%s' "$(hp he1 PermissionRequest Bash 'make SECRET-ARG')" | env KB_BEAT_DRYRUN=1 KB_BEAT_CONTENT=0 KB_BEAT_PERMISSION_LOG=/dev/stdout "$PERM")"
+case "$o" in *SECRET-ARG*) bad "the input travels with the call" ;; *) ok "the hash travels without the input" ;; esac
+hk Stop "$(hp he1 Stop '' '')" >/dev/null
+
+# Parallel calls: A's end is not B's answer.
+hk PermissionRequest "$(hp he2 PermissionRequest Bash 'b')" >/dev/null
+callB="$(marks he2)"; callB="${callB#|}"; callB="${callB%;}"
+hk_is "call A ends while B asks: nothing is over" "" "$(hk PostToolUse "$(hp he2 PostToolUse Bash 'a')")"
+hk_is "a failed call A neither" "" "$(hk PostToolUseFailure "$(hp he2 PostToolUseFailure Bash 'a')")"
+hk PermissionRequest "$(hp he2 PermissionRequest Bash 'c')" >/dev/null
+[ "$(marks he2 | tr -cd ';' | wc -c | tr -d ' ')" = 2 ] && ok "a second question does not overwrite the first" || bad "marker: $(marks he2)"
+hk_is "B ends: only B is over" "unblocked - $callB call - -" "$(hk PostToolUse "$(hp he2 PostToolUse Bash 'b')")"
+hk_is "the end of the batch ends what is left (a refused call has no end)" "unblocked - - agent - -" \
+  "$(hk PostToolBatch "$(hp he2 PostToolBatch '' '' '{"tool_calls":[{"tool_name":"Bash","tool_input":{"command":"c"},"tool_use_id":"t"}]}')")"
+no_marks he2 && ok "... and the marker is gone" || bad "marker left: $(marks he2)"
+hk_is "a batch without a question says nothing" "" "$(hk PostToolBatch "$(hp he2 PostToolBatch '' '')")"
+
+# The Notification, about 6 s later.
+hk PermissionRequest "$(hp he3 PermissionRequest Bash 'n')" >/dev/null
+before="$(marks he3)"
+NOTE='{"notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}'
+hk_is "the late Notification only confirms" "blocked - - - true -" "$(hk Notification "$(hp he3 Notification '' '' "$NOTE")")"
+[ "$(marks he3)" = "$before" ] && [ -n "$before" ] && ok "... and the marker still names the call" || bad "marker: $before -> $(marks he3)"
+hk Stop "$(hp he3 Stop '' '')" >/dev/null
+hk Notification "$(hp he3 Notification '' '' "$NOTE")" >/dev/null
+hk_is "a question that only the Notification told is not ended by a call that ran beside it" "" \
+  "$(hk PostToolUse "$(hp he3 PostToolUse Bash 'x')")"
+hk_is "... but by the end of the batch" "unblocked - - agent - -" "$(hk PostToolBatch "$(hp he3 PostToolBatch '' '')")"
+
+# Two calls with one input ask under one name: the first end leaves the second.
+hk PermissionRequest "$(hp he3 PermissionRequest Bash 'twin')" >/dev/null
+callT="$(cut -d' ' -f3 <<<"$(hk PermissionRequest "$(hp he3 PermissionRequest Bash 'twin')")")"
+hk_is "one of two calls with one input ends: the other still asks" "" "$(hk PostToolUse "$(hp he3 PostToolUse Bash 'twin')")"
+[ "$(marks he3)" = "|$callT;" ] && ok "... and stays in the marker" || bad "marker of the twin: $(marks he3)"
+hk_is "... until it ends too" "unblocked - $callT call - -" "$(hk PostToolUse "$(hp he3 PostToolUse Bash 'twin')")"
+
+# Interrupt.
+hk PermissionRequest "$(hp he4 PermissionRequest Bash 'i')" >/dev/null
+hk PermissionRequest "$(hp he4 PermissionRequest Bash 'i' '{"agent_id":"sub-1","agent_type":"x"}')" >/dev/null
+hk_is "refused or stopped by a person: the turn ended, stopped" "turn_end - - - - true" \
+  "$(hk Interrupt "$(hp he4 Interrupt '' '' '{"source":"user","reason":"permission_denied","last_assistant_message":"NOT-THIS"}')")"
+case "$(marks he4)" in "sub-1|Bash:"*";") ok "the main thread's question went, the subagent's stays" ;; *) bad "marker: $(marks he4)" ;; esac
+hk_is "an Interrupt without a source counts as a person" "turn_end - - - - true" "$(hk Interrupt "$(hp he4 Interrupt '' '')")"
+for src in session system; do
+  hk_is "an Interrupt by the $src is an ordinary end" "turn_end - - - - -" \
+    "$(hk Interrupt "$(hp he4 Interrupt '' '' "{\"source\":\"$src\",\"reason\":\"other\"}")")"
+done
+o="$(printf '%s' "$(hp he4 Interrupt '' '' '{"source":"user","last_assistant_message":"NOT-THIS"}')" | env KB_BEAT_DRYRUN=1 "$BEAT" claude turn_end)"
+[ "$(jget "$o" 'has("last_line")')" = false ] && ok "an Interrupt sends no last line" || bad "Interrupt last_line (got: $o)"
+printf '{"agent":2,"shell":0,"other":0}\n' >"$XDG_CACHE_HOME/kb/background-he4"
+hk Interrupt "$(hp he4 Interrupt '' '')" >/dev/null
+[ -s "$XDG_CACHE_HOME/kb/background-he4" ] && ok "an Interrupt says nothing about background work, so the kept counts stay" || bad "Interrupt dropped the background counts"
+
+# A call cut off by a person is no sign of work.
+o="$(printf '%s' "$(hp he5 PostToolUseFailure Bash 'z' '{"is_interrupt":true,"error":"x"}')" | env KB_BEAT_DRYRUN=1 "$BEAT_THROTTLE" claude)"
+[ -z "$o" ] && ok "a call that was cut off sends no heartbeat after the end of the turn" || bad "heartbeat after interrupt (got: $o)"
+o="$(printf '%s' "$(hp he5 PostToolUseFailure Bash 'z' '{"error":"x"}')" | env KB_BEAT_DRYRUN=1 "$BEAT_THROTTLE" claude)"
+[ "$(jget "$o" .event)" = tool ] && ok "a call that failed by itself does" || bad "failure heartbeat (got: $o)"
+
+# Its question ends with the turn: an `unblocked` that lands after the Interrupt
+# would give the turn back to the agent.
+hk PermissionRequest "$(hp he5 PermissionRequest Bash 'cut')" >/dev/null
+hk_is "approved and then stopped: the cut-off call says nothing itself" "" \
+  "$(hk PostToolUseFailure "$(hp he5 PostToolUseFailure Bash 'cut' '{"is_interrupt":true,"error":"x"}')")"
+hk_is "... the Interrupt does" "turn_end - - - - true" "$(hk Interrupt "$(hp he5 Interrupt '' '' '{"source":"user"}')")"
+no_marks he5 && ok "... and the marker is gone" || bad "marker left: $(marks he5)"
+hk PermissionRequest "$(hp he5 PermissionRequest Bash 'cut' '{"agent_id":"sub-1"}')" >/dev/null
+case "$(hk PostToolUseFailure "$(hp he5 PostToolUseFailure Bash 'cut' '{"agent_id":"sub-1","is_interrupt":true,"error":"x"}')")" in
+  "unblocked sub-1 Bash:"*" call - -") ok "a cut-off call of a subagent still names its question" ;; *) bad "cut-off subagent call" ;;
+esac
+
+# Subagents.
+SUBM='{"agent_id":"sub-1","agent_type":"x"}'
+hk PermissionRequest "$(hp he6 PermissionRequest Bash 's')" >/dev/null
+o="$(hk PermissionRequest "$(hp he6 PermissionRequest Bash 's' "$SUBM")")"
+callS="$(cut -d' ' -f3 <<<"$o")"
+hk_is "a subagent's question names the subagent" "blocked sub-1 $callS - - -" "$o"
+hk_is "the same call of the main thread ends only its own" "unblocked - $callS call - -" "$(hk PostToolUse "$(hp he6 PostToolUse Bash 's')")"
+hk_is "another subagent's end says nothing" "" "$(hk SubagentStop "$(hp he6 SubagentStop '' '' '{"agent_id":"sub-2"}')")"
+hk_is "a refused subagent stops: its question is over" "unblocked sub-1 - agent - -" "$(hk SubagentStop "$(hp he6 SubagentStop '' '' "$SUBM")")"
+hk PermissionRequest "$(hp he6 PermissionRequest Bash 's')" >/dev/null
+hk_is "a SubagentStop without a name ends nothing of the main thread" "" "$(hk SubagentStop "$(hp he6 SubagentStop '' '')")"
+hk PermissionRequest "$(hp he6 PermissionRequest Bash 's' "$SUBM")" >/dev/null
+hk UserPromptSubmit "$(hp he6 UserPromptSubmit '' '' '{"prompt":"go"}')" >/dev/null
+case "$(marks he6)" in "sub-1|Bash:"*";") ok "a new prompt ends the main thread's question alone" ;; *) bad "marker after prompt: $(marks he6)" ;; esac
+hk SessionEnd "$(hp he6 SessionEnd '' '')" >/dev/null
+no_marks he6 && ok "the end of the session ends all" || bad "marker after end: $(marks he6)"
+
+# An MCP form.
+form() { hk Notification "$(hp he7 Notification '' '' '{"notification_type":"elicitation_dialog","message":"Claude Code needs your input"}')"; }
+hk_is "an MCP form is a question with a name of its own" "blocked - elicitation:- - - -" "$(form)"
+hk_is "a form that was filled in is over" "unblocked - elicitation:- call - -" \
+  "$(hk ElicitationResult "$(hp he7 ElicitationResult '' '' '{"mcp_server_name":"m","action":"accept","content":{"k":"FORM-ANSWER"}}')")"
+for t in elicitation_complete elicitation_response; do
+  hk_is "$t without an open form says nothing" "" "$(hk Notification "$(hp he7 Notification '' '' "{\"notification_type\":\"$t\",\"message\":\"m\"}")")"
+  form >/dev/null
+  hk_is "$t ends the open form" "unblocked - elicitation:- call - -" \
+    "$(hk Notification "$(hp he7 Notification '' '' "{\"notification_type\":\"$t\",\"message\":\"m\"}")")"
+done
+hk PermissionRequest "$(hp he7 PermissionRequest Bash 'p')" >/dev/null
+hk_is "the end of a form does not end a permission" "" "$(hk ElicitationResult "$(hp he7 ElicitationResult '' '' '{"action":"accept"}')")"
+o="$(printf '%s' "$(hp he7 ElicitationResult '' '' '{"action":"accept"}')" | env -u KB_BEAT_DRYRUN KB_DAEMON_URL=http://127.0.0.1:39217 "$BEAT_THROTTLE" claude close; echo "|$?")"
+[ "$o" = "|0" ] && ok "the ElicitationResult hook prints nothing, so the answer stays as it is" || bad "ElicitationResult output (got: $o)"
+hk Stop "$(hp he7 Stop '' '')" >/dev/null
+
+# The two tools that ask: the answers are in the input when the call ends.
+ASKQ='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?"}]}}'
+hk_is "a question of Claude's own has no hash" "blocked - AskUserQuestion:- - - -" "$(hk PreToolUse "$(hp he8 PreToolUse '' '' "$ASKQ")")"
+hk PermissionRequest "$(hp he8 PermissionRequest '' '' "$ASKQ")" >/dev/null
+[ "$(marks he8)" = "|AskUserQuestion:-;" ] && ok "PreToolUse and PermissionRequest tell one question" || bad "marker: $(marks he8)"
+hk_is "... and its answered input still ends it" "unblocked - AskUserQuestion:- call - -" \
+  "$(hk PostToolUse "$(hp he8 PostToolUse '' '' '{"tool_name":"AskUserQuestion","tool_input":{"questions":[],"answers":{"Which?":"this"}}}')")"
+
+# The marker file: old form, limit, a lock whose holder died, many at once.
+printf 'a1' >"$(marker_path he9)"
+hk_is "a marker of an older plugin still ends with its agent's next call" "unblocked a1 - agent - -" \
+  "$(hk PostToolUse "$(hp he9 PostToolUse Bash 'x' '{"agent_id":"a1"}')")"
+: >"$(marker_path he9)"
+hk_is "... also the empty one of the main thread" "unblocked - - agent - -" "$(hk PostToolUse "$(hp he9 PostToolUse Bash 'x')")"
+for n in 1 2 3 4 5 6 7 8 9 10; do hook_asks "$(marker_path he9)" add "" "Bash:$n"; done
+[ "$(head -1 "$(marker_path he9)")" = $'\tBash:3' ] && [ "$(wc -l <"$(marker_path he9)" | tr -d ' ')" = 8 ] \
+  && ok "the marker keeps the last 8 questions" || bad "marker limit: $(marks he9)"
+: >"$(marker_path he9).lock"
+hook_asks "$(marker_path he9)" call "" "Bash:5" && [ "$ASK_CALL" = Bash:5 ] && [ ! -e "$(marker_path he9).lock" ] \
+  && ok "a lock nobody holds any more is taken over" || bad "stale lock"
+rm -f "$(marker_path he9)"
+for n in 1 2 3 4 5 6; do hook_asks "$(marker_path he9)" add "" "Bash:$n" & done
+wait
+[ "$(wc -l <"$(marker_path he9)" | tr -d ' ')" = 6 ] && ok "six questions at once are all kept" || bad "lost a question: $(marks he9)"
+
+# When it happened.
+o="$(beat_dryrun claude blocked "$(hp he10 PermissionRequest Bash x)" KB_BEAT_AT_MS=1800000000123)"
+[ "$(jget "$o" .at_ms)" = 1800000000123 ] && ok "at_ms: the time of the script that saw it first" || bad "at_ms (got: $o)"
+o="$(beat_dryrun claude prompt "$(hp he10 UserPromptSubmit '' '')" KB_BEAT_AT_MS=soon)"
+[ "$(jget "$o" 'has("at_ms")')" = false ] && ok "at_ms: a bad value is dropped and the beat goes out" || bad "bad at_ms (got: $o)"
+if [ -n "${EPOCHREALTIME:-}" ]; then
+  t0="$(hook_now_ms)"
+  o="$(beat_dryrun claude prompt "$(hp he10 UserPromptSubmit '' '')")"
+  t1="$(hook_now_ms)"
+  v="$(jget "$o" .at_ms)"
+  [ "$v" -ge "$t0" ] && [ "$v" -le "$t1" ] && ok "at_ms: milliseconds now" || bad "at_ms $v not in $t0..$t1"
+fi
+o="$(beat_dryrun omp resend '{"session_id":"he10","resent_event":"blocked","resent_at":1800000000,"kb_call":"ask:c1"}')"
+[ "$(jget "$o" 'has("at_ms")')" = false ] && [ "$(jget "$o" .detail.call)" = ask:c1 ] \
+  && ok "a beat said again is not given the time of now, and names its question" || bad "resend at_ms (got: $o)"
+
+# omp says all of it itself.
+o="$(beat_dryrun omp unblocked '{"session_id":"he11","kb_call":"approval:t_1","kb_scope":"call"}')"
+[ "$(jget "$o" '.detail | tojson')" = '{"call":"approval:t_1","scope":"call"}' ] && ok "omp: unblocked names the question that is over" || bad "omp unblocked (got: $o)"
+o="$(beat_dryrun omp unblocked '{"session_id":"he11","kb_call":"has space","kb_scope":"session"}')"
+[ "$(jget "$o" .event)" = unblocked ] && [ "$(jget "$o" 'has("detail")')" = false ] && ok "omp: malformed names are dropped" || bad "omp malformed (got: $o)"
+o="$(beat_dryrun omp turn_end '{"session_id":"he11","kb_stopped":true}')"
+[ "$(jget "$o" .detail.stopped)" = true ] && ok "omp: kb_stopped is a turn a person stopped" || bad "omp stopped (got: $o)"
+o="$(beat_dryrun omp turn_end '{"session_id":"he11","kb_stopped":"yes"}')$(beat_dryrun omp prompt '{"session_id":"he11","kb_stopped":true}')$(beat_dryrun codex turn_end '{"session_id":"he11","kb_stopped":true}')"
+case "$o" in *stopped*) bad "stopped leaked: $o" ;; *) ok "stopped: only true, only on a turn end of claude or omp" ;; esac
+
+# What it costs when nobody asks: the end of a batch is builtins only, whatever its size.
+exec_shims "$EXB"
+ex_batch="$(head -c 300000 /dev/zero | tr '\0' 'x' | jq -Rsc '. as $big
+  | {session_id:"he12",transcript_path:"/t",cwd:"/w",hook_event_name:"PostToolBatch",tool_calls:[{tool_name:"Read",tool_input:{},tool_use_id:"t",tool_response:$big}]}')"
+: >"$EXEC_LOG"
+printf '%s' "$ex_batch" 2>/dev/null | env PATH="$EXB" "$BEAT_THROTTLE" claude close >/dev/null 2>&1
+[ "$(exec_names)" = bash ] && ok "a batch without a question starts no program but the hook" || bad "batch cost: $(exec_names)"
+hook_asks "$(marker_path he12)" add "" "Bash:1"
+hk_is "with one, the whole payload is read" "unblocked - - agent - -" "$(hk PostToolBatch "$ex_batch")"
 
 echo
 echo "passed=$PASS failed=$FAIL"

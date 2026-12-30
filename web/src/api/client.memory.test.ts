@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   deriveMemoryTitle,
+  fetchMemoryGroups,
   pickMemoryKb,
   rememberMemory,
   type KbSummary,
@@ -79,6 +80,16 @@ describe("deriveMemoryTitle", () => {
   it("falls back to 'memory' when nothing survives", () => {
     expect(deriveMemoryTitle("   \n  ")).toBe("memory");
     expect(deriveMemoryTitle("")).toBe("memory");
+  });
+});
+
+describe("fetchMemoryGroups", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks for the weeks too: Details of such a row would say it was never given", async () => {
+    const calls = mockFetch();
+    await fetchMemoryGroups("newest");
+    expect(calls[0].url).toBe("/api/memory/groups?sort=newest&with_weekly=true");
   });
 });
 

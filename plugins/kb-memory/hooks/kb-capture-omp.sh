@@ -39,12 +39,23 @@
 #     aiTitle is the only sanctioned path.
 #   type:"session" header                   → adapter-meta first line
 #                                             (id/cwd/title recorded for recovery)
-#   LEAF CHAIN ONLY — entries are an append-only tree (id/parentId); a single
-#     backward pass from the last entry collects the live branch, so abandoned
-#     branch experiments never pollute the captured activity. A trailing
-#     reset_boundary (/clear) cuts everything at-or-before it. Every OK4
-#     addition below is scoped to $live (leaf-chain only), same as the
-#     pre-existing message translation.
+#   THE LEAF CHAIN — entries are an append-only tree (id/parentId); a single
+#     backward pass from the last entry (or the entry its activeLeafId names)
+#     collects the live branch. A trailing reset_boundary (/clear) cuts
+#     everything at-or-before it. Every OK4 addition below is scoped to $live
+#     (leaf-chain only).
+#   WAYS-LEFT — messages off the live chain, written after the last /clear, are
+#     kept where they stand in the file and carry, as the LAST key,
+#     `leftBehind: {after: <the row where their branch parted, in uuid form>}`
+#     (null = before the first message). The lines of the live chain do not
+#     change. kb shows them folded and keeps them out of the digest and the
+#     code lane. Only user, assistant, toolResult and compaction rows are kept;
+#     a kb.recall record or a session_exit of a left branch is not. When the
+#     chain does not reach the first entry, nothing is kept beside it.
+#     harness_usage stays once per responseId, a live line first.
+#   branch_summary (leaf chain)             → a `system` line with
+#     subtype "branch_summary" and the text as `content` (4000 chars): what omp
+#     itself wrote about the branch that was left. Not a message.
 #   message role=user                       → user text line (text parts joined)
 #   message role=assistant                  → assistant line with the FULL
 #     content array translated in place: text→text, thinking→thinking,
@@ -131,7 +142,7 @@
 #     (kb.recall), never the free-text context kb injected.
 #   OMPTAIL - stable line ids: every line translated from a `message` entry
 #     (user, assistant, toolResult) or a compaction entry carries, as the LAST
-#     key of the event object, `uuid` = the entry id followed by the session
+#     key of the event object (before `leftBehind`, if any), `uuid` = the entry id followed by the session
 #     id from its 9th character on (the session id with its first 8-hex group
 #     replaced by the entry id). Only when the entry id is exactly 8 lowercase
 #     hex chars AND the session id is a lowercase dashed UUID (8-4-4-4-12);
@@ -144,7 +155,7 @@
 #     synthetic [session-exit] line has none.
 #   custom_message / role=custom entries    → dropped (kb's own injected
 #     recall/wake context must not echo back into the sessions corpus)
-#   branch_summary, title_change, thinking_level_change, ... → dropped
+#   title_change, thinking_level_change, ... → dropped
 #
 # v0.46 SEG-PR2 - SEGMENTED capture (off by default, see the README): a session
 # whose leaf chain outgrows the segment target (16 MiB of raw bytes) is not
@@ -154,6 +165,10 @@
 # part 1 under the bare session id, part k>=2 under `<id>-p<NN>`, each
 # translated from only its own byte range of the file with the SAME TRANSLATE
 # program (derived from it by three guarded substitutions, never a copy). A
+# go-back across a closed part leaves that part as it is: the planner cuts all
+# kept rows in file order (--keep-left), and the open part starts with a row
+# {"type":"left-behind","ids":[…]} that names what is left in the parts before
+# it; for the lines before that row it replaces the marks they carry. A
 # session whose plan has ONE part takes the unchanged single-capture path.
 # Enabled by KB_CAPTURE_SEGMENTS=1 in the environment OR the flag file
 # ${XDG_CONFIG_HOME:-~/.config}/kb/capture-segments (checked at every capture,
@@ -266,12 +281,23 @@ TRANSLATE='
     if $tail != null and ($i | type) == "string" and ($i | length) == 8
        and ($i | test("^[0-9a-f]{8}$"))
     then {uuid: ($i + $tail)} else {} end;
+  # WAYS-LEFT - the mark of a row that is off the live chain (its key "kb~left",
+  # set below, holds the id of the row where its branch parted). {} for a live row.
+  def lmark($tail):
+    if has("kb~left") then
+      (.["kb~left"]) as $a |
+      {leftBehind: {after: (if $a == null then null else (({id: $a} | luuid($tail) | .uuid) // $a) end)}}
+    else {} end;
   def imgblock:
     select(type == "object" and .type == "image") |
     ((.mimeType // .mime_type // .media_type // "")
        | if type == "string" and startswith("image/") then . else "image/*" end) as $mt |
     ((.data // .image_url // .url // null) | if type == "object" then (.url // null) else . end | blobsha) as $h |
     {type: "image", source: ({type: "blob_ref", media_type: $mt} + (if $h != null then {sha256: $h} else {} end))};
+  # WAYS-LEFT - a part of a segmented capture comes with the answer of the
+  # planner, which saw the whole file: which of its rows were left behind.
+  (map(select(.type == "kb-left-behind")) | first // null) as $plan |
+  map(select(.type != "kb-left-behind")) |
   # OK4 — capture the title-slot line'"'"'s value BEFORE it is filtered out
   # below (it is dropped from the body either way, same as before).
   (map(select(.type == "title")) | first // {}) as $tslot |
@@ -295,17 +321,24 @@ TRANSLATE='
   # `keep` array in its state and prepended to it, copying the whole array on
   # every kept record (O(chain^2): ~38 s at 20k records, ~3 min at 40k).
   # Semantics are unchanged: a null cursor stops the walk, and the first
-  # backward match wins on a duplicate id.
-  ([foreach range(($n - 1); -1; -1) as $i (
-     {cur: ($es[$n - 1].id // null), hit: false};
+  # backward match wins on a duplicate id. The walk starts at the last row, or
+  # at the row the last one names as the current one (activeLeafId).
+  (($es[$n - 1] | .activeLeafId? // null) as $al |
+   if $al != null and any($es[]; .id == $al) then $al
+   else ($es[$n - 1].id // null) end) as $leaf |
+  (if $plan != null
+   then ($plan.left // {}) as $pl | [range($n) | select(tostring as $k | $pl | has($k) | not)]
+   else ([foreach range(($n - 1); -1; -1) as $i (
+     {cur: $leaf, hit: false};
      if .cur != null and ($es[$i].id // null) == .cur
      then {cur: ($es[$i].parentId // null), hit: true}
      else {cur: .cur, hit: false} end;
-     if .hit then $es[$i] else empty end)] | reverse) as $chain |
+     if .hit then $i else empty end)] | reverse) end) as $chain |
   # /clear boundary: everything at-or-before the LAST reset_boundary is hidden
-  ([ $chain | to_entries[] | select(.value.type == "reset_boundary") | .key ]
+  ([ range($chain | length) | select($es[$chain[.]].type == "reset_boundary") ]
    | last // -1) as $rb |
-  ($chain[$rb + 1:]) as $live |
+  ($chain[$rb + 1:]) as $ci |
+  ([$ci[] | $es[.]]) as $live |
   ($live | map(select(.type == "model_change") | .model) | last // "omp") as $dmodel |
   # STATSX3 - first leaf-chain entry per responseId (first chain entry wins;
   # from_entries keeps the last duplicate key, so feed it reversed).
@@ -314,6 +347,36 @@ TRANSLATE='
                      and ((.message.responseId // null) | type) == "string"
                      and .message.responseId != "")
     | {key: .message.responseId, value: .id}] | reverse | from_entries) as $firstresp |
+  # WAYS-LEFT - every row after the /clear in file order; one that is off the
+  # chain carries its mark. A run of left rows shares the row it parted from.
+  # Only scalars in the loop state, like the walk above. A late record of omp
+  # that names another row as the current one is on no branch. When the chain
+  # does not reach the first row (a parent is missing) nothing is known about the
+  # rows beside it: none is marked, and none is kept, as before.
+  (if $plan == null and (($chain | length) == 0
+       or (($es[$chain[0]].parentId // null) as $p | $p != null and $p != $hdr.id))
+   then $live else
+   [foreach range((if $rb < 0 then 0 else $chain[$rb] + 1 end); $n) as $i (
+     {k: 0, left: false, prev: null, after: null};
+     $es[$i] as $e |
+     if $ci[.k] == $i then {k: (.k + 1), left: false, prev: null, after: null}
+     elif $plan != null then {k: .k, left: true, prev: null, after: $plan.left[$i | tostring]}
+     elif ($e.activeLeafId? // null) != null and $e.activeLeafId != $e.id then .left = null
+     else {k: .k, left: true, prev: ($e.id // null),
+           after: (if .prev != null and ($e.parentId // null) == .prev then .after
+                   else ($e.parentId // null) end)} end;
+     if .left == null then empty
+     elif .left then $es[$i] + {"kb~left": .after}
+     else $es[$i] end)] end) as $kept |
+  ($kept | map(select(has("kb~left")))) as $lrows |
+  ([$lrows[] | select(.type == "message" and ((.message // {}) | type) == "object"
+                      and .message.role == "assistant"
+                      and ((.message.responseId // null) | type) == "string"
+                      and .message.responseId != "")
+    | {key: .message.responseId, value: .id}] | reverse | from_entries) as $leftresp |
+  ($lrows | map(select(.type == "custom" and .customType == "tool_execution_start"))
+   | map({key: (.data.toolCallId // ""), value: (.data.intent // "")})
+   | from_entries) as $lintents |
   # OK4 — per-tool intent index: tool_execution_start.data.toolCallId ->
   # data.intent (leaf-chain-scoped — keyed off $live), so the matching
   # toolResult line below can carry why the call happened.
@@ -330,7 +393,13 @@ TRANSLATE='
       | if length > 0 and all then {one_shot: true} else {} end)
    + (if $ttitle != "" then {aiTitle: $ttitle} else {} end)
    + ($ARGS.named.lineage // {})),
-  ($live[] |
+  # WAYS-LEFT - what was left behind in the parts before this one, which stay
+  # as they are. The newest such row speaks for every line before it.
+  (if $plan != null and (($plan.earlier // null) | type) == "array" and $utail != null
+   then {sessionId: $sid, type: "left-behind",
+         ids: [$plan.earlier[] | {id: .} | luuid($utail) | .uuid | strings]}
+   else empty end),
+  ($kept[] |
    if .type == "message" then
      ((.message // {}) | if type == "object" then . else {} end) as $m |
      (.timestamp // ($m.timestamp | ms2iso) // "unknown") as $ts |
@@ -339,7 +408,7 @@ TRANSLATE='
       select($t != "") |
       {sessionId: $sid, timestamp: $ts, cwd: $cwd, type: "user",
        message: {role: "user", content: [{type: "text", text: $t}] + ([$m.content[]? | imgblock])}}
-      + luuid($utail)
+      + luuid($utail) + lmark($utail)
      elif $m.role == "assistant" then
        ([$m.content[]? | objects |
          if .type == "text" and ((.text // "") != "") then
@@ -364,7 +433,10 @@ TRANSLATE='
        (if (($m.responseId // null) | type) == "string" and $m.responseId != ""
         then $m.responseId else ("entry:" + ((.id // "") | tostring)) end) as $rid |
        (if (($m.responseId // null) | type) == "string" and $m.responseId != ""
-        then ($firstresp[$m.responseId] == .id) else true end) as $isfirst |
+        then (if has("kb~left")
+              then ($firstresp | has($m.responseId) | not) and $leftresp[$m.responseId] == .id
+              else $firstresp[$m.responseId] == .id end)
+        else true end) as $isfirst |
        ((($u.cost // null) | if type == "object" then . else {} end) as $c |
         (hopt("input"; $c.input) + hopt("output"; $c.output)
          + hopt("cache_read"; $c.cacheRead) + hopt("cache_write"; $c.cacheWrite)
@@ -405,10 +477,10 @@ TRANSLATE='
         + (if $hu != null then {harness_usage: $hu} else {} end)) as $am |
        {sessionId: $sid, timestamp: $ts, cwd: $cwd, type: "assistant",
         message: $am}
-       + luuid($utail)
+       + luuid($utail) + lmark($utail)
      elif $m.role == "toolResult" then
        (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:16384]) as $o |
-       ($intents[$m.toolCallId // ""] // "") as $intent |
+       ((if has("kb~left") then $lintents else $intents end)[$m.toolCallId // ""] // "") as $intent |
        (if $intent != "" then "[intent] " + ($intent[0:500]) + "\n" + $o else $o end) as $ofinal |
        # OMP-CAP-A - an answered, non-error ask also rides an event-level
        # toolUseResult (sibling of message), the place view.rs reads answers.
@@ -448,7 +520,7 @@ TRANSLATE='
            content: [{type: "text", text: $ofinal}] + ([$m.content[]? | imgblock])}
           + (if $hx != null then {harness_exit: $hx} else {} end)]}}
        + (if $tur != null then {toolUseResult: $tur} else {} end)
-       + luuid($utail)
+       + luuid($utail) + lmark($utail)
      else empty end
    elif .type == "compaction" then
      # OK4 — the agent already distilled this discarded history itself;
@@ -466,8 +538,16 @@ TRANSLATE='
      {sessionId: $sid, timestamp: (.timestamp // "unknown"), cwd: $cwd, type: "assistant",
       message: {role: "assistant", model: $dmodel,
         content: [{type: "text", text: ($ctext[0:4000])}]}}
+     + luuid($utail) + lmark($utail)
+   elif .type == "branch_summary" and (has("kb~left") | not) then
+     # WAYS-LEFT - what omp wrote about the branch that was left, when its
+     # setting for that is on. It is the text of the place, not a message.
+     (.summary // "" | if type == "string" then .[0:4000] else "" end) as $bs |
+     select($bs != "") |
+     {sessionId: $sid, timestamp: (.timestamp // "unknown"), cwd: $cwd,
+      type: "system", subtype: "branch_summary", content: $bs}
      + luuid($utail)
-   elif .type == "custom" and (.customType | endswith("kb.recall")) then
+   elif .type == "custom" and (has("kb~left") | not) and (.customType | endswith("kb.recall")) then
      # OK4 — reconstruct the EXACT Claude-shaped hook_additional_context
      # attachment record the kb-core memory_recalls parser (view.rs)
      # consumes, so a translated omp session carries the kb-recall/1
@@ -576,7 +656,7 @@ KB_HOOK_BUDGET_SECS="${KB_CAPTURE_BUDGET_SECS:-25}"
 CAP_HARD="${KB_CAPTURE_HARD_SECS:-120}"
 CAP_LOCK_WAIT="${KB_CAPTURE_LOCK_WAIT_SECS:-60}"
 CAP_ORPHAN_WAIT="${KB_CAPTURE_ORPHAN_WAIT_SECS:-8}"
-CAP_VERSION="kb-capture-omp/1+oc1"
+CAP_VERSION="kb-capture-omp/1+oc2"
 CAP_TMP=()
 CAP_CLEANED=""
 CAP_HAVE_TIMEOUT=""
@@ -1073,6 +1153,7 @@ CAP_SEG_WARNED=""
 CAP_SEG_P1=""
 CAP_SEG_PN=""
 CAP_SEG_VER="$CAP_VERSION+seg1"
+CAP_SEG_KEEP=() # (--keep-left) when this kb's planner knows it
 
 # KB_CAPTURE_TRACE=<file>: one line per conversion / landing (the tests count
 # them: a frozen part must be converted exactly once).
@@ -1142,8 +1223,16 @@ cap_seg_ready() {
     cap_seg_warn "kb-hook-lib.sh lacks the segmented-capture helpers"; return 1
   fi
   hook_kb_in_path || { cap_seg_warn "kb is not on PATH"; return 1; }
-  cap_bg capt kb sessions segment-plan --help >/dev/null 2>&1 \
+  cap_run_init
+  local help="${CAP_RUN:+$CAP_RUN/plan.help}"
+  cap_bg capt kb sessions segment-plan --help >"${help:-/dev/null}" 2>/dev/null \
     || { cap_seg_warn "this kb has no 'sessions segment-plan'"; return 1; }
+  # A kb from before --keep-left plans the live chain alone: the messages of a
+  # left branch are then not in the parts, as before.
+  if [ -n "$help" ] && grep -q -- '--keep-left' "$help"; then
+    CAP_SEG_KEEP=(--keep-left)
+    CAP_SEG_VER="$CAP_SEG_VER+left1"
+  fi
   cap_seg_build_programs || { cap_seg_warn "the translator no longer matches the segment programs"; return 1; }
   CAP_SEG_PROBED=1
   return 0
@@ -1239,7 +1328,7 @@ cap_seg_last_exit() { # <tpath> <upto> <base>
   fi
   [ -s "$cand" ] || return 0
   cap_bg capt kb sessions segment-plan --source "$src" --state "$plan" --target-bytes "$target" \
-    --adapter-ver "$CAP_SEG_VER" --print-chain --no-write >"$chain" 2>/dev/null
+    --adapter-ver "$CAP_SEG_VER" "${CAP_SEG_KEEP[@]+"${CAP_SEG_KEEP[@]}"}" --print-chain --no-write >"$chain" 2>/dev/null
   src_rc=$?
   if [ "$src_rc" -ne 0 ]; then rm -f "$chain" "$cand"; return 1; fi
   want="$CAP_RUN/exit.want"
@@ -1514,7 +1603,7 @@ cap_seg_convert() {
   rm -rf -- "${d:?}"
   mkdir -p "$d" 2>/dev/null || return 1
   cap_bg capt kb sessions segment-plan --source "$CAP_SRC" --state "$plan" --target-bytes "$target" \
-    --adapter-ver "$CAP_SEG_VER" --emit "$k" --no-write >"$raw" 2>/dev/null
+    --adapter-ver "$CAP_SEG_VER" "${CAP_SEG_KEEP[@]+"${CAP_SEG_KEEP[@]}"}" --emit "$k" --no-write >"$raw" 2>/dev/null
   trc=$?
   if [ "$trc" -ne 0 ] || [ ! -s "$raw" ]; then rm -rf -- "${d:?}"; rm -f "$raw"; return 1; fi
   cap_bg cap_edited_set "$raw" >"$CAP_RUN/edited.json"
@@ -1768,7 +1857,7 @@ cap_seg_pass() { # <tpath> <sid> <cwd> <base> <cts> <fp>
   local target prc n rawsid title i tkey
   target="$(cap_seg_target "$base")"
   cap_bg capt kb sessions segment-plan --source "$CAP_SRC" --state "$plan" --target-bytes "$target" \
-    --adapter-ver "$CAP_SEG_VER" >"$planj" 2>"$CAP_RUN/plan.err"
+    --adapter-ver "$CAP_SEG_VER" "${CAP_SEG_KEEP[@]+"${CAP_SEG_KEEP[@]}"}" >"$planj" 2>"$CAP_RUN/plan.err"
   prc=$?
   cap_fatal_rc "$prc" && return 1
   if [ "$prc" -ne 0 ] || [ "$(jq -r '.schema // empty' "$planj" 2>/dev/null)" != "segment-plan/1" ]; then

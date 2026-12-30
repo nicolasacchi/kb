@@ -91,7 +91,7 @@ const TICK_SETTLE: Record<string, (page: Page) => Promise<void>> = {
 const SETTINGS_TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census"];
 
 const ROUTES: Route[] = [
-  { slug: "home-grid", path: "/?kb=canon", ready: ".kb-card" },
+  { slug: "home-grid", path: "/?kb=canon&view=grid", ready: ".kb-card" },
   { slug: "home-list", path: "/?kb=canon&view=list", ready: ".list-row" },
   { slug: "home-press", path: "/?kb=canon&view=press", ready: ".kb-head" },
   { slug: "home-projects", path: "/?kb=canon&view=projects", ready: ".kb-head" },
@@ -116,7 +116,7 @@ const ROUTES: Route[] = [
     },
     settle: settleVersions,
   },
-  { slug: "sessions", path: "/sessions", ready: '[data-testid="sessions-view"]' },
+  { slug: "sessions", path: "/sessions", ready: '[data-testid="worklog-view"]' },
   { slug: "slates", path: "/slates", ready: ".slates-view" },
   { slug: "notes", path: "/notes", ready: '[data-testid="notes-view"]' },
   { slug: "lists", path: "/lists", ready: '[data-testid="lists-view"]' },
@@ -130,7 +130,8 @@ const ROUTES: Route[] = [
   { slug: "canvas", path: "/?kb=canon&view=canvas", ready: ".kb-head" },
   {
     slug: "cmdk",
-    path: "/?kb=canon",
+    // Not the Library: it has a search field of its own and no launcher in the bar.
+    path: "/notes",
     ready: ".kb-head",
     act: async (p) => {
       await p.getByRole("button", { name: /open search/i }).first().click();
@@ -142,7 +143,7 @@ const ROUTES: Route[] = [
     path: "/?kb=canon",
     ready: ".kb-head",
     act: async (p) => {
-      await p.locator('.kb-head [data-kb-act="capture"]').click();
+      await p.locator('[data-kb-act="capture"]').click();
       await p.getByRole("dialog", { name: "capture files" }).waitFor({ state: "visible" });
     },
   },
@@ -162,7 +163,7 @@ async function normalised(page: Page): Promise<string> {
     // `.live__tail` swaps an empty hint for a table shell on the first SSE frame, so it is volatile too.
     const VOLATILE = [".history__list", ".activity-calendar__cells", ".cfg__form", ".live__tail"];
     const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || (e.tagName === "TR" && e.querySelector(":scope > .live__time") !== null) ||
-      e.matches(".kb-pinsp__progress, [class*=\"kb-pinsp__readby\"], .kb-pinsp__folder-chip") ||
+      e.matches("[data-testid=\"rail-reading\"], .kb-pinsp__folder-chip") ||
       // BPH-A1: index.html's static crash card (hidden unless the app died) is boot chrome, not a view.
       e.id === "kb-crash" ||
       // BPH-B2: Settings' browser-errors line shows whatever earlier specs left in the daemon's ring

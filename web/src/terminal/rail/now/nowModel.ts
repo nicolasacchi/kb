@@ -6,14 +6,13 @@
 
 import type { LiveStatusRow } from "../../../api/generated/LiveStatusRow";
 import type { Conversation } from "../../../api/generated/Conversation";
-import type { ConvAsk } from "../../../api/generated/ConvAsk";
 import type { SessionCard } from "../../../api/sessions";
 import type { SlateBoardCard } from "../../../api/slateTypes";
 import type { TermRow } from "../../../api/terms";
-import { rowRequest } from "../../../lib/liveRowWire";
 import { humanizeDuration, relativeAge } from "../../../lib/time";
 import { joinHub, termHarness } from "../../hub/termHub";
-import { requestLine } from "../../needs/needsYou";
+import { rowAsks } from "../../needs/askFacts";
+import { deriveNeeds, type NeedsSource, type NeedsYou } from "../../needs/needsYou";
 import type { TermMarks } from "../../notify/attention";
 import { contextPercent, contextWindowAssumed } from "./contextWindow";
 
@@ -40,31 +39,17 @@ export interface NeedsView {
   textSource: "question" | "request" | "reason" | "default";
   /** Muted secondary line; never the question. */
   lastLine: string | null;
-}
-
-/**
- * NOWSUB: one subagent of the bound session, derived from the card's children
- * lane. There is no per-subagent live state on the wire: `state` only says
- * whether the last capture recorded an end.
- */
-export interface SubagentRow {
-  id: string;
-  label: string;
-  harness: string;
-  state: "captured" | "no end recorded";
-  errors: number;
-  tools: number;
-  files: number;
+  /** kb cannot tell whether it still stands. */
+  unsure?: true;
+  /** Questions that wait behind this one. */
+  more?: number;
 }
 
 export interface ActivityView {
   lastTool: { name: string; since: string | null } | null;
   background: { agent: number; shell: number; other: number } | null;
-  subagents: number | null;
-  /** The card's first (up to 50) children, wire order; never summed into any stat. */
-  subagentRows: SubagentRow[];
-  /** Children counted by `total` but not listed. */
-  subagentsHidden: number;
+  /** How many agents the last save has; 0 where it says nothing. Never summed into any stat. */
+  savedAgents: number;
 }
 
 export interface SiblingView {
@@ -123,6 +108,8 @@ export interface NowInput {
   sid?: string;
   /** The live-status row of the bound session, when the registry has one. */
   row?: LiveStatusRow | null;
+  /** The row the "Needs you" section speaks from (none while the session is snoozed); absent = `row`. */
+  needsRow?: LiveStatusRow | null;
   card?: SessionCard | null;
   /** The conversation projection; only consulted while the row is blocked. */
   conv?: Conversation | null;
@@ -138,71 +125,41 @@ export interface NowInput {
   nowUnix: number;
 }
 
-/** `capture_gen` is `<mtime_unix>-<turns>`; null when it is not that shape. */
-export function captureMtime(gen: string | null | undefined): number | null {
-  const m = typeof gen === "string" ? /^(\d+)-\d+$/.exec(gen) : null;
-  return m ? Number(m[1]) : null;
-}
-
 function ageText(unix: number | null | undefined, nowUnix: number): string | null {
   if (typeof unix !== "number" || !Number.isFinite(unix) || unix <= 0) return null;
   const a = relativeAge(unix, nowUnix * 1000);
   return a === "now" ? "just now" : `${a} ago`;
 }
 
-/**
- * The pending question, only when the conversation capture is at least as new
- * as the block: a capture older than `blocked_since_unix` cannot know the
- * question that raised it (it would be a stale one). An unparsable
- * `capture_gen` or an unknown block time rejects.
- */
-export function pendingAsk(conv: Conversation | null | undefined, blockedSince: number | undefined): ConvAsk | null {
-  if (!conv || typeof blockedSince !== "number") return null;
-  const mtime = captureMtime(conv.capture_gen);
-  if (mtime === null || mtime < blockedSince) return null;
-  const last = conv.rows[conv.rows.length - 1];
-  return last?.asks.find((a) => a.pending) ?? null;
-}
+const TEXT_SOURCE: Record<NeedsSource, NeedsView["textSource"]> = {
+  capture: "question",
+  request: "request",
+  beat: "reason",
+  none: "default",
+};
 
-function deriveNeeds(row: LiveStatusRow, conv: Conversation | null | undefined, nowUnix: number): NeedsView {
-  const request = rowRequest(row);
-  // A question and a plan review name their tool too: only a permission rules the captured question out.
-  const permission = request ? request.kind === "permission" : Boolean(row.blocked_tool);
-  const ask = permission ? null : pendingAsk(conv, row.blocked_since_unix);
-  const kind: NeedsKind = ask ? (ask.kind === "plan" ? "plan" : "question") : (request?.kind ?? (permission ? "permission" : "waiting"));
-  const q = ask && ask.q.trim() !== "" ? ask.q : null;
-  const asked = requestLine(request) ?? null;
-  const reason = row.detail_reason && row.detail_reason.trim() !== "" ? row.detail_reason : null;
+/** The one derivation (`needsYou.ts`) in this tab's words. A reason with no tool and no request asks for no named permission. */
+function needsView(n: NeedsYou, row: LiveStatusRow, nowUnix: number): NeedsView {
+  const bare = n.kind === "permission" && n.tool === undefined && row.request === undefined;
   return {
-    kind,
-    tool: permission ? (row.blocked_tool ?? request?.tool ?? null) : null,
-    since: ageText(row.blocked_since_unix, nowUnix),
-    text: q ?? asked ?? reason ?? "Waiting for you",
-    textSource: q ? "question" : asked ? "request" : reason ? "reason" : "default",
+    kind: bare || n.kind === "attention" ? "waiting" : n.kind,
+    tool: n.kind === "permission" ? (n.tool ?? null) : null,
+    since: ageText(n.sinceUnix, nowUnix),
+    text: n.text,
+    textSource: TEXT_SOURCE[n.source],
     lastLine: row.last_line && row.last_line.trim() !== "" ? row.last_line : null,
+    ...(n.unsure ? { unsure: n.unsure } : {}),
+    ...(n.more !== undefined ? { more: n.more } : {}),
   };
 }
 
 function deriveActivity(row: LiveStatusRow | null | undefined, card: SessionCard | null | undefined, nowUnix: number): ActivityView {
   const bg = row?.background;
   const lane = card?.children?.available ? card.children : null;
-  const total = lane ? lane.total : 0;
-  const items = lane && total > 0 && Array.isArray(lane.items) ? lane.items : [];
-  const subagentRows: SubagentRow[] = items.map((c) => ({
-    id: c.session_id,
-    label: c.display_name && c.display_name.trim() !== "" ? c.display_name : c.session_id.slice(0, 8),
-    harness: c.harness,
-    state: c.ended_at > 0 ? "captured" : "no end recorded",
-    errors: typeof c.error_count === "number" && c.error_count > 0 ? c.error_count : 0,
-    tools: c.tool_calls,
-    files: c.files_edited_count,
-  }));
   return {
     lastTool: row?.last_tool ? { name: row.last_tool, since: ageText(row.last_tool_at, nowUnix) } : null,
     background: bg && bg.agent + bg.shell + bg.other > 0 ? { agent: bg.agent, shell: bg.shell, other: bg.other } : null,
-    subagents: total > 0 ? total : null,
-    subagentRows,
-    subagentsHidden: Math.max(0, total - items.length),
+    savedAgents: lane?.total ?? 0,
   };
 }
 
@@ -345,14 +302,13 @@ export function buildNow(i: NowInput): NowModel {
   const out: NowSection[] = [];
   const row = i.row ?? null;
   if (linked) {
-    if (row?.blocked && !i.presumed) {
-      out.push({ id: "needs", title: "Needs you", fresh: LIVE_FRESH, needs: deriveNeeds(row, i.conv, i.nowUnix) });
+    const asking = i.presumed ? null : i.needsRow === undefined ? row : i.needsRow;
+    const needs = deriveNeeds(asking, i.conv ? { kind: "ok", kb: "", conversation: i.conv } : undefined);
+    if (needs !== null && asking) {
+      out.push({ id: "needs", title: "Needs you", fresh: LIVE_FRESH, needs: needsView(needs, asking, i.nowUnix) });
     }
     const act = deriveActivity(row, i.card, i.nowUnix);
-    const parts: string[] = [];
-    if (act.lastTool || act.background) parts.push(LIVE_FRESH);
-    if (act.subagents !== null) parts.push(`subagents ${CAPTURE_FRESH}`);
-    out.push({ id: "activity", title: "Activity", fresh: parts.length ? parts.join("; ") : LIVE_FRESH, activity: act });
+    out.push({ id: "activity", title: "Activity", fresh: LIVE_FRESH, activity: act });
     const o = i.card?.outcome;
     if (o?.available && typeof o.last_assistant_text === "string" && o.last_assistant_text.trim() !== "") {
       out.push({ id: "answer", title: "Latest answer", fresh: CAPTURE_FRESH, text: clamp(o.last_assistant_text, ANSWER_CLAMP) });
@@ -376,5 +332,5 @@ export function buildNow(i: NowInput): NowModel {
 
 /** The Now tab's badge: 1 iff the bound session is blocked on the operator. */
 export function nowBadge(row: LiveStatusRow | null | undefined): number | undefined {
-  return row?.blocked ? 1 : undefined;
+  return rowAsks(row) ? 1 : undefined;
 }

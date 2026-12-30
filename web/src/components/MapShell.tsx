@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { PanelSection } from "@kb/ui/SidePanel";
+import { StateCard } from "@kb/ui/StateCard";
 import type { AtlasEdge, DocSummary } from "../api/client";
 import type { AtlasPointsResponse } from "../hooks/useAtlasPoints";
 import AtlasView, { WorkingSetBar } from "./AtlasView";
@@ -27,6 +29,9 @@ import { galleryUrl } from "../lib/galleryUrl";
 // selection out of those rows in hand. The pivot to a real gallery list goes
 // through the SHIPPED `ids=` atom via `galleryUrl` (invariant #35 — no new
 // filter atom), capped like every other atlas id pivot.
+//
+// The panel is the ONE column beside the map: the chosen dot's details
+// (AtlasView draws them into a slot here) above the chosen set.
 //
 // Desktop only — the caller gates on `useIsMobile()`. A full-viewport map on
 // a phone reads as a workbench, fights the ≤860px `.atlas` overrides, and
@@ -82,6 +87,8 @@ export default function MapShell({
     setSelection(new Set());
   }, [kb]);
 
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+
   const selectedRows = useMemo(
     () => rows.filter((d) => selection.has(d.id)),
     [rows, selection],
@@ -101,93 +108,80 @@ export default function MapShell({
           selection={selection}
           onSelectionChange={setSelection}
           onRowsChange={onRowsChange}
+          inspectorHost={slot}
         />
       </div>
       <aside
-        className="map-shell__panel"
+        className="kb-panel map-shell__panel"
         aria-label="map selection"
+        tabIndex={-1}
         data-testid="map-shell-panel"
       >
-        <header className="map-shell__head">
-          <span className="map-shell__lab">
-            {selection.size > 0 ? "selected" : "the map"}
-          </span>
-          <span className="map-shell__count">
-            {selection.size > 0
-              ? `${selection.size.toLocaleString()} of ${rows.length.toLocaleString()}`
-              : `${rows.length.toLocaleString()} artifact${rows.length === 1 ? "" : "s"}`}
-          </span>
-        </header>
-        {selection.size === 0 ? (
-          <div className="map-shell__hint">
-            <p>
-              This is the map as a home. Nothing is selected yet — turn on{" "}
-              <strong>lasso</strong> in the map toolbar and draw around a
-              region to project it as a list here.
-            </p>
-            <p className="map-shell__hint-alt">
-              Prefer a list to start with?{" "}
-              <Link className="map-shell__link" to={galleryUrl(kb)}>
-                the grid is still home
-              </Link>
-              .
-            </p>
-          </div>
-        ) : (
-          <>
-            <ol className="map-shell__rows">
-              {selectedRows.slice(0, MAX_PANEL_ROWS).map((d) => (
-                <li key={d.id} className="map-shell__row">
-                  <Link
-                    className="map-shell__row-link"
-                    to={artifactHref(kb, d.source_relative ?? d.path)}
-                    title={d.source_relative ?? d.path}
-                  >
-                    <span className="map-shell__row-title">
-                      {d.title || d.id}
-                    </span>
-                    {d.folder ? (
-                      <span className="map-shell__row-meta">{d.folder}</span>
-                    ) : null}
-                  </Link>
-                </li>
-              ))}
-            </ol>
-            {selectedRows.length > MAX_PANEL_ROWS && (
-              <p className="map-shell__more">
-                and {(selectedRows.length - MAX_PANEL_ROWS).toLocaleString()}{" "}
-                more — open the selection as a list to page through them
-              </p>
-            )}
-            {/* Honesty: a lasso can enclose ids the panel has no row for
-                (a dot drawn from the lean `/atlas/points` set that the
-                loaded page never carried is still resolvable, but a stale
-                id is not). Say so rather than quietly showing fewer. */}
-            {selectedRows.length < selection.size && (
-              <p className="map-shell__more">
-                {(selection.size - selectedRows.length).toLocaleString()}{" "}
-                selected dot
-                {selection.size - selectedRows.length === 1 ? "" : "s"} aren't
-                in the loaded row set and aren't listed here
-              </p>
-            )}
-            {/* The working-set verbs (open as a gallery list · add to a
-                list · new board · copy for an agent · clear) are the SAME
-                component the atlas view docks under its canvas, hosted here
-                instead so the shell never grows a second home for them —
-                including the map→gallery pivot itself, which goes through
-                `galleryUrl`'s SHIPPED `ids=` atom (#35), capped there at
-                MAX_FILTER_IDS (500). `onPivot` only adds this shell's own
-                gate counter to that one existing button. */}
-            <WorkingSetBar
-              kb={kb}
-              selection={selection}
-              docs={rows}
-              onClear={() => setSelection(new Set())}
-              onPivot={() => censusBump("home.map.pivot")}
-            />
-          </>
-        )}
+        <div className="kb-panel__body map-shell__body">
+          <div className="map-shell__slot" ref={setSlot} />
+          {selection.size === 0 ? (
+            // Hidden by CSS while the slot above holds a chosen dot.
+            <div className="map-shell__none">
+              <StateCard
+                kind="empty"
+                size="inline"
+                title="Nothing chosen yet."
+                reason="Turn on lasso in the map's bar and draw around some documents."
+                actions={[{ label: "Go to the list", href: galleryUrl(kb) }]}
+                renderLink={(href, children) => <Link to={href}>{children}</Link>}
+              />
+            </div>
+          ) : (
+            <>
+              <PanelSection
+                title="Chosen documents"
+                note={`${selection.size.toLocaleString()} of ${rows.length.toLocaleString()}`}
+              >
+                <ol className="kb-panel__list map-shell__rows">
+                  {selectedRows.slice(0, MAX_PANEL_ROWS).map((d) => (
+                    <li key={d.id}>
+                      <Link
+                        className="kb-panel__row map-shell__row-link"
+                        to={artifactHref(kb, d.source_relative ?? d.path)}
+                        title={d.source_relative ?? d.path}
+                      >
+                        <span className="kb-panel__name">{d.title || d.id}</span>
+                        {d.folder ? <span className="kb-panel__meta">{d.folder}</span> : null}
+                      </Link>
+                    </li>
+                  ))}
+                </ol>
+                {selectedRows.length > MAX_PANEL_ROWS && (
+                  <p className="kb-panel__hint">
+                    and {(selectedRows.length - MAX_PANEL_ROWS).toLocaleString()} more. Open the
+                    selection as a list to page through them.
+                  </p>
+                )}
+                {/* Honesty: a lasso can enclose ids the panel has no row for
+                    (a stale id). Say so rather than quietly showing fewer. */}
+                {selectedRows.length < selection.size && (
+                  <p className="kb-panel__hint">
+                    {(selection.size - selectedRows.length).toLocaleString()} selected dot
+                    {selection.size - selectedRows.length === 1 ? "" : "s"} aren't in the loaded
+                    row set and aren't listed here
+                  </p>
+                )}
+              </PanelSection>
+              {/* The working-set verbs are the SAME component the atlas view
+                  docks under its canvas, hosted here so the shell never grows
+                  a second home for them, including the map→gallery pivot
+                  through `galleryUrl`'s `ids=` atom (#35, capped there).
+                  `onPivot` only adds this shell's own counter. */}
+              <WorkingSetBar
+                kb={kb}
+                selection={selection}
+                docs={rows}
+                onClear={() => setSelection(new Set())}
+                onPivot={() => censusBump("home.map.pivot")}
+              />
+            </>
+          )}
+        </div>
       </aside>
     </div>
   );

@@ -1,0 +1,32 @@
+{
+  "schema": "kb-agent-about/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "rev": "77-9000-0",
+  "partial": false,
+  "asked": {
+    "first": "Review the change.",
+    "text": "Review the change.",
+    "cut": false,
+    "chars": 18,
+    "later": [],
+    "later_more": 0,
+    "after": []
+  },
+  "did": {
+    "steps": 1,
+    "groups": [
+      {
+        "kind": "look",
+        "count": 1,
+        "calls": 1,
+        "failed": 0
+      }
+    ]
+  },
+  "trouble": {
+    "why": "limit",
+    "at_unix": 1799999700,
+    "text": "You have hit your weekly limit."
+  }
+}

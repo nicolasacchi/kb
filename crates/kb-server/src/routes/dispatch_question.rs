@@ -67,6 +67,7 @@ use kb_core::dispatch::{
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
+use crate::live_asks::{AskKey, AskWhich};
 use crate::middleware::Identity;
 use crate::routes::dispatch_claim::{open_ledger, preflight, rate_check, ADMIT_SEAM};
 use crate::routes::dispatch_send::{act_id_ok, base_refusal, refused, Cx};
@@ -430,6 +431,8 @@ async fn close_question(
 ) {
     append_outcome(state, ledger, &q.id, st, reason, now).await;
     refuse_open_answers(state, ledger, rows, &q.id, None, now).await;
+    // The dialog of the program comes now.
+    state.terminals.asks.gave_up(&q.from.id);
 }
 
 /// A daemon task that expires `id` `after` seconds from now when it is still
@@ -445,6 +448,14 @@ fn spawn_expiry(state: &Arc<KbHandles>, id: String, after: u64) {
             }
         }
     });
+}
+
+/// While the hook of `q` waits, no dialog is on the screen: a look at it says
+/// nothing of this question.
+fn hold(state: &KbHandles, q: &Row, wait: u64) {
+    let wait = i64::try_from(wait).unwrap_or_default();
+    let until = (q.at + wait + GRACE_SECS).saturating_mul(1000);
+    state.terminals.asks.hold(&q.from.id, until);
 }
 
 async fn expire_if_open(state: &Arc<KbHandles>, id: &str) {
@@ -590,6 +601,7 @@ pub async fn record(
         }
     };
     spawn_expiry(&state, row.id.clone(), wait + GRACE_SECS as u64);
+    hold(&state, &row, wait);
     no_store_json(
         StatusCode::OK,
         &RecordReply {
@@ -628,7 +640,11 @@ async fn settle(
         answers,
     };
     Ok(match st {
-        Status::Pending => reply("pending", None),
+        Status::Pending => {
+            // Also after a restart, which forgot it.
+            hold(state, q, wait);
+            reply("pending", None)
+        }
         Status::Expired => reply("expired", None),
         Status::Stale => reply("stale", None),
         Status::Answered { answer_id, labels } => {
@@ -658,6 +674,15 @@ async fn settle(
             )
             .await;
             refuse_open_answers(state, ledger, rows, &q.id, Some(&answer_id), now).await;
+            let which = AskWhich::Of(AskKey {
+                tool: TOOL.to_string(),
+                ..AskKey::default()
+            });
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let registry = &state.live_registry;
+            let closed = registry.close_questions(&q.from.id, &which, i64::MAX, now_ms);
+            crate::routes::sessions::emit_asks(state, closed.as_ref());
+            state.terminals.asks.release(&q.from.id);
             let items = shapes
                 .iter()
                 .zip(labels)

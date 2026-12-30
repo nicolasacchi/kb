@@ -98,8 +98,11 @@ describe("the mini rail's state block is the same pill", () => {
   const rules = [...mini.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: (m[1] ?? "").trim(), body: m[2] ?? "" }));
 
   it("the strip's ground is a surface the pill is measured on", () => {
-    const strip = rules.find((r) => r.sel === ".kb-termshell__mini");
-    const ground = /(?:^|[\s;])background:\s*var\(--([a-z0-9-]+)\)\s*;/.exec(strip?.body ?? "")?.[1];
+    // The strip is the shared side panel's box, and nothing of its own changes that ground.
+    const panel = read("../../../../ui/src/sidepanel.css");
+    const ground = /:where\(\.kb-panel\) \{[^}]*[\s;]background:\s*var\(--([a-z0-9-]+)\)\s*;/.exec(panel)?.[1];
+    expect(/\.kb-panel__mini \{([^}]*)\}/.exec(panel)?.[1]).not.toMatch(/background/);
+    expect(mini).not.toContain(".kb-termshell__mini {");
     expect(ground, "the mini strip's background token").toBeDefined();
     expect(SURFACES).toContain(ground);
   });
@@ -113,14 +116,14 @@ describe("the mini rail's state block is the same pill", () => {
   });
 });
 
-// The rail's tab count badges (the full strip's and the mini strip's) are small digits in the
-// warn tone. They cover the button's corner, so their tint is mixed into an opaque surface instead
-// of transparent; otherwise they are the pill's recipe. Each stylesheet's own numbers are read,
+// The side panel's tab count badge (one rule for the open strip and the closed one) is small digits in the
+// warn tone, or in the working tone for a count of what runs (`data-tone="ok"`). They cover the button's corner,
+// so their tint is mixed into an opaque surface instead of transparent; otherwise they are the pill's recipe.
+// The stylesheet's own numbers are read,
 // held to the pill's and measured.
 describe("rail tab count badges use the pill's recipe", () => {
   const BADGES: [file: string, sel: string][] = [
-    ["../termShell.css", ".kb-termshell__badge"],
-    ["../rail/mini/miniRail.css", ".kb-minirail__badge"],
+    ["../../../../ui/src/sidepanel.css", ".kb-panel__badge"],
   ];
   const pill = {
     word: share("color", "var(--ink)"),
@@ -131,9 +134,9 @@ describe("rail tab count badges use the pill's recipe", () => {
   for (const [file, sel] of BADGES) {
     const sheet = read(file).replace(/\/\*[\s\S]*?\*\//g, "");
     const body = new RegExp(`(?:^|\\})\\s*${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`, "m").exec(sheet)?.[1] ?? "";
-    const word = /(?:^|[\s;])color:\s*color-mix\(in srgb, var\(--warn\) (\d+)%, var\(--ink\)\)\s*;/.exec(body);
-    const tint = /(?:^|[\s;])background:\s*color-mix\(in srgb, var\(--warn\) (\d+)%, var\(--([a-z0-9-]+)\)\)\s*;/.exec(body);
-    const border = /(?:^|[\s;])border:\s*1px solid color-mix\(in srgb, var\(--warn\) (\d+)%, transparent\)\s*;/.exec(body);
+    const word = /(?:^|[\s;])color:\s*color-mix\(in srgb, var\(--panel-count-tone\) (\d+)%, var\(--ink\)\)\s*;/.exec(body);
+    const tint = /(?:^|[\s;])background:\s*color-mix\(in srgb, var\(--panel-count-tone\) (\d+)%, var\(--([a-z0-9-]+)\)\)\s*;/.exec(body);
+    const border = /(?:^|[\s;])border:\s*1px solid color-mix\(in srgb, var\(--panel-count-tone\) (\d+)%, transparent\)\s*;/.exec(body);
 
     it(`${sel}: the digit, tint and border shares are the pill's, on a measured surface`, () => {
       expect(word, "color").not.toBeNull();
@@ -143,19 +146,23 @@ describe("rail tab count badges use the pill's recipe", () => {
       expect(Number(tint?.[1]) / 100).toBe(pill.tint);
       expect(Number(border?.[1]) / 100).toBe(pill.border);
       expect(SURFACES).toContain(tint?.[2]);
+      expect(body).toMatch(/--panel-count-tone:\s*var\(--warn\);/);
+      expect(sheet).toContain(`${sel}[data-tone="ok"] {\n  --panel-count-tone: var(--ok);`);
     });
 
     for (const def of registry.themes) {
       it(`${sel}, ${def.id}: digit >= ${FLOOR_TEXT}:1 on its tint`, () => {
         const { colors } = deriveTheme(def);
-        const tone = colors.warn;
-        const ink = colors.ink;
-        const surface = colors[tint?.[2] ?? ""];
-        expect(tone && ink && surface, `${def.id} --warn, --ink, --${tint?.[2]}`).toBeTruthy();
-        if (!tone || !ink || !surface) return;
-        const ground = mix(tone, surface, Number(tint?.[1]) / 100);
-        const d = contrastRatio(mix(tone, ink, Number(word?.[1]) / 100), ground);
-        expect(d, `${def.id}: digit on tinted ${tint?.[2]} = ${d.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR_TEXT);
+        for (const t of TONES) {
+          const tone = colors[t];
+          const ink = colors.ink;
+          const surface = colors[tint?.[2] ?? ""];
+          expect(tone && ink && surface, `${def.id} --${t}, --ink, --${tint?.[2]}`).toBeTruthy();
+          if (!tone || !ink || !surface) return;
+          const ground = mix(tone, surface, Number(tint?.[1]) / 100);
+          const d = contrastRatio(mix(tone, ink, Number(word?.[1]) / 100), ground);
+          expect(d, `${def.id}: ${t} digit on tinted ${tint?.[2]} = ${d.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR_TEXT);
+        }
       });
     }
   }

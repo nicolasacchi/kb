@@ -1,6 +1,6 @@
 //! Every memory recall may return, one page at a time: what
-//! `GET /api/memory/recall` answers when the request carries `sort=` or
-//! `cursor=`. Without them nothing here runs.
+//! `GET /api/memory/recall` answers when the request carries `sort=`,
+//! `cursor=` or `group=`. Without them nothing here runs.
 //!
 //! Recall's own answer to an empty query cannot be paged. It takes the newest
 //! rows of each corpus and ranks them by their position there, so one new
@@ -11,7 +11,8 @@
 
 use super::{
     check_scope, enrich_page, fetch_reading, fetch_recall_stats, in_scope, never_opened_by_human,
-    project_hits, recall_hit, recallable, LinkFilter, Params, RecallResult, MAX_LIMIT,
+    own_project, pairs::reach_of, project_hits, recall_hit, recallable, LinkFilter, Params,
+    RecallResult, MAX_LIMIT,
 };
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::context::{
@@ -39,11 +40,15 @@ pub struct ListQuery {
     /// `next_cursor` of the page before; absent or empty for the first page.
     #[serde(default)]
     cursor: Option<String>,
+    /// Only the memories of one group of `GET /api/memory/groups`, by its
+    /// name. Absent or empty = all of them.
+    #[serde(default)]
+    group: Option<String>,
 }
 
 impl ListQuery {
     pub(super) fn is_list(&self) -> bool {
-        self.sort.is_some() || self.cursor.is_some()
+        self.sort.is_some() || self.cursor.is_some() || self.group.is_some()
     }
 }
 
@@ -66,7 +71,7 @@ pub struct MemoryListResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sort {
+pub(super) enum Sort {
     /// Salience times decay, the highest first.
     Strongest,
     Newest,
@@ -102,6 +107,20 @@ impl Sort {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
 
+    /// The sort a request names, `absent` when it names none.
+    #[allow(clippy::result_large_err)]
+    pub(super) fn asked(name: Option<&str>, absent: Self) -> Result<Self, Response<Body>> {
+        let Some(name) = name.filter(|name| !name.is_empty()) else {
+            return Ok(absent);
+        };
+        Self::parse(name).ok_or_else(|| {
+            let known = Self::ALL.map(Self::name).join(", ");
+            error_to_problem_json(&kb_core::Error::BadRequest(format!(
+                "unsupported sort {name:?}; expected: {known}"
+            )))
+        })
+    }
+
     /// Does the order need the recall ledger?
     fn reads_recalls(self) -> bool {
         matches!(
@@ -113,7 +132,7 @@ impl Sort {
 
 /// Where a row stands, ascending. The corpus and the id make it unique.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Place<'a> {
+pub(super) struct Place<'a> {
     first: i64,
     second: i64,
     kb: &'a str,
@@ -211,8 +230,10 @@ fn page_after<'a, T>(
 }
 
 /// One corpus as the list reads it.
-struct Arm<'a> {
+pub(super) struct Arm<'a> {
     name: &'a KbName,
+    /// The project whose own corpus this is; `None` = a global one.
+    project: Option<&'a str>,
     source_path: &'a PathBuf,
     rows: Arc<Vec<DocRow>>,
     pinned: Option<HashSet<String>>,
@@ -222,7 +243,7 @@ struct Arm<'a> {
     degraded: Option<DegradedLane>,
 }
 
-fn now_unix() -> i64 {
+pub(super) fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -252,16 +273,8 @@ pub(super) async fn page(
             None => return refuse(format!("unreadable cursor {raw:?}")),
         },
     };
-    let sort = match asked.sort.as_deref().filter(|name| !name.is_empty()) {
-        None => cursor.map_or(Sort::Strongest, |c| c.sort),
-        Some(name) => match Sort::parse(name) {
-            Some(sort) => sort,
-            None => {
-                let known = Sort::ALL.map(Sort::name).join(", ");
-                return refuse(format!("unsupported sort {name:?}; expected: {known}"));
-            }
-        },
-    };
+    let absent = cursor.map_or(Sort::Strongest, |c| c.sort);
+    let sort = Sort::asked(asked.sort.as_deref(), absent)?;
     if cursor.is_some_and(|c| c.sort != sort) {
         return refuse("the cursor belongs to another sort".to_string());
     }
@@ -269,84 +282,14 @@ pub(super) async fn page(
     let limit = params.limit.unwrap_or(MAX_LIMIT).clamp(1, MAX_LIMIT);
 
     let mut arms = read_corpora(state, params).await;
-    let mut degraded: Vec<DegradedLane> = Vec::new();
-    let mut source_paths: HashMap<String, PathBuf> = HashMap::new();
-    let mut pinned_by_kb: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut links_by_id: HashMap<String, HashSet<String>> = HashMap::new();
-    for arm in &mut arms {
-        degraded.extend(arm.degraded.take());
-        source_paths.insert(arm.name.to_string(), arm.source_path.clone());
-        if let Some(pinned) = arm.pinned.take() {
-            pinned_by_kb.insert(arm.name.to_string(), pinned);
-        }
-        for (id, kbs) in std::mem::take(&mut arm.links) {
-            links_by_id.entry(id).or_default().extend(kbs);
-        }
-    }
-
-    // The population is recall's own: no transcript, nothing forgotten,
-    // superseded or under the salience floor, nothing the link filters hide.
-    let superseded: HashSet<&str> = arms
-        .iter()
-        .flat_map(|arm| recallable(&arm.rows))
-        .filter_map(|doc| doc.kb_supersedes.as_deref())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .collect();
-    let link_filter = LinkFilter::of(params);
-    let mut kept: Vec<(&str, &DocSummary)> = Vec::new();
-    for arm in &arms {
-        let kb = arm.name.as_str();
-        let pinned = pinned_by_kb.get(kb);
-        kept.extend(
-            recallable(&arm.rows)
-                .filter(|doc| {
-                    // A pinned set that could not be read hides nothing.
-                    pinned.is_none_or(|set| set.contains(&doc.id))
-                        || doc.kb_salience.unwrap_or(DEFAULT_SALIENCE) > arm.floor
-                })
-                .filter(|doc| doc.kb_status.as_deref() != Some("forgotten"))
-                .filter(|doc| !superseded.contains(doc.id.as_str()))
-                .filter(|doc| link_filter.admits(links_by_id.get(&doc.id)))
-                .map(|doc| (kb, doc)),
-        );
+    let shared = Shared::take(&mut arms);
+    let mut kept = population(&arms, &shared, params);
+    if let Some(group) = asked.group.as_deref().filter(|name| !name.is_empty()) {
+        kept.retain(|m| m.groups.iter().any(|name| name == group));
     }
     let total = kept.len() as u32;
 
-    let mut ids_by_kb: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if sort.reads_recalls() {
-        for (kb, doc) in &kept {
-            ids_by_kb
-                .entry((*kb).to_string())
-                .or_default()
-                .push(doc.id.clone());
-        }
-    }
-    let recalls = fetch_recall_stats(state, &ids_by_kb, Some(as_of)).await;
-    let opened = if sort == Sort::Unverified {
-        fetch_reading(state, &ids_by_kb, &identity.user).await
-    } else {
-        HashMap::new()
-    };
-    let rows: Vec<(Place<'_>, &DocSummary)> = kept
-        .into_iter()
-        .map(|(kb, doc)| {
-            let seen = if sort.reads_recalls() {
-                let key = (kb.to_string(), doc.id.clone());
-                let (recall_count, last_recalled_at, ..) =
-                    recalls.get(&key).copied().unwrap_or((0, None, 0, 0));
-                Attention {
-                    recall_count,
-                    last_recalled_at,
-                    never_opened: never_opened_by_human(opened.get(&key)),
-                }
-            } else {
-                Attention::default()
-            };
-            (place_of(sort, kb, doc, as_of, seen), doc)
-        })
-        .collect();
-
+    let rows = placed(state, identity, kept, sort, as_of).await;
     let (rows, more) = page_after(rows, cursor.map(|c| c.after), limit);
     let next_cursor = rows.last().filter(|_| more).map(|(after, _)| {
         Cursor {
@@ -357,14 +300,168 @@ pub(super) async fn page(
         .render()
     });
 
+    let hits = drawn(state, identity, params, rows, &shared, as_of).await;
+
+    Ok(MemoryListResponse {
+        hits,
+        total,
+        next_cursor,
+        ms: started.elapsed().as_millis() as u64,
+        degraded: shared.degraded,
+    })
+}
+
+/// What the corpora hold beside their rows, by name or by id.
+#[derive(Default)]
+pub(super) struct Shared {
+    pub(super) degraded: Vec<DegradedLane>,
+    source_paths: HashMap<String, PathBuf>,
+    pinned_by_kb: HashMap<String, HashSet<String>>,
+    links_by_id: HashMap<String, HashSet<String>>,
+}
+
+impl Shared {
+    pub(super) fn take(arms: &mut [Arm<'_>]) -> Self {
+        let mut out = Self::default();
+        for arm in arms {
+            out.degraded.extend(arm.degraded.take());
+            out.source_paths
+                .insert(arm.name.to_string(), arm.source_path.clone());
+            if let Some(pinned) = arm.pinned.take() {
+                out.pinned_by_kb.insert(arm.name.to_string(), pinned);
+            }
+            for (id, kbs) in std::mem::take(&mut arm.links) {
+                out.links_by_id.entry(id).or_default().extend(kbs);
+            }
+        }
+        out
+    }
+}
+
+/// One memory of the list, before it has a place in it.
+pub(super) struct Listed<'a> {
+    pub(super) kb: &'a str,
+    pub(super) doc: &'a DocSummary,
+    /// The groups it stands in, never empty ([`groups_of`]).
+    pub(super) groups: Vec<String>,
+}
+
+/// The name of the group of the memories that every project gets.
+pub(super) const EVERY_PROJECT: &str = "*";
+
+/// Where a memory stands when they are read by project: a project's own corpus
+/// is that project's; one of a global corpus is everybody's, or stands with
+/// each project it is linked to.
+fn groups_of(project: Option<&str>, links: Option<&HashSet<String>>) -> Vec<String> {
+    if let Some(project) = project {
+        return vec![project.to_string()];
+    }
+    let reach = reach_of(None, links);
+    if reach.every_project {
+        return vec![EVERY_PROJECT.to_string()];
+    }
+    reach.projects
+}
+
+/// The population is recall's own: no transcript, nothing forgotten,
+/// superseded or under the salience floor, nothing the link filters hide.
+pub(super) fn population<'a>(
+    arms: &'a [Arm<'_>],
+    shared: &Shared,
+    params: &Params,
+) -> Vec<Listed<'a>> {
+    let superseded: HashSet<&str> = arms
+        .iter()
+        .flat_map(|arm| recallable(&arm.rows))
+        .filter_map(|doc| doc.kb_supersedes.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+    let link_filter = LinkFilter::of(params);
+    let mut kept = Vec::new();
+    for arm in arms {
+        let kb = arm.name.as_str();
+        let pinned = shared.pinned_by_kb.get(kb);
+        kept.extend(
+            recallable(&arm.rows)
+                .filter(|doc| {
+                    // A pinned set that could not be read hides nothing.
+                    pinned.is_none_or(|set| set.contains(&doc.id))
+                        || doc.kb_salience.unwrap_or(DEFAULT_SALIENCE) > arm.floor
+                })
+                .filter(|doc| doc.kb_status.as_deref() != Some("forgotten"))
+                .filter(|doc| !superseded.contains(doc.id.as_str()))
+                .filter(|doc| link_filter.admits(shared.links_by_id.get(&doc.id)))
+                .map(|doc| Listed {
+                    kb,
+                    doc,
+                    groups: groups_of(arm.project, shared.links_by_id.get(&doc.id)),
+                }),
+        );
+    }
+    kept
+}
+
+/// Each memory with its place in `sort`, in the order they came.
+pub(super) async fn placed<'a>(
+    state: &KbHandles,
+    identity: &Identity,
+    kept: Vec<Listed<'a>>,
+    sort: Sort,
+    as_of: i64,
+) -> Vec<(Place<'a>, Listed<'a>)> {
+    let mut ids_by_kb: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if sort.reads_recalls() {
+        for m in &kept {
+            ids_by_kb
+                .entry(m.kb.to_string())
+                .or_default()
+                .push(m.doc.id.clone());
+        }
+    }
+    let recalls = fetch_recall_stats(state, &ids_by_kb, Some(as_of)).await;
+    let opened = if sort == Sort::Unverified {
+        fetch_reading(state, &ids_by_kb, &identity.user).await
+    } else {
+        HashMap::new()
+    };
+    kept.into_iter()
+        .map(|m| {
+            let seen = if sort.reads_recalls() {
+                let key = (m.kb.to_string(), m.doc.id.clone());
+                let (recall_count, last_recalled_at, ..) =
+                    recalls.get(&key).copied().unwrap_or((0, None, 0, 0));
+                Attention {
+                    recall_count,
+                    last_recalled_at,
+                    never_opened: never_opened_by_human(opened.get(&key)),
+                }
+            } else {
+                Attention::default()
+            };
+            (place_of(sort, m.kb, m.doc, as_of, seen), m)
+        })
+        .collect()
+}
+
+/// The rows as recall's hits, in the order given.
+pub(super) async fn drawn(
+    state: &KbHandles,
+    identity: &Identity,
+    params: &Params,
+    rows: Vec<(Place<'_>, Listed<'_>)>,
+    shared: &Shared,
+    as_of: i64,
+) -> Vec<RecallResult> {
     let none = HashSet::new();
     let mut scored = Vec::with_capacity(rows.len());
     let mut failed: HashSet<(String, String)> = HashSet::new();
-    for (place, doc) in rows {
+    for (place, Listed { doc, .. }) in rows {
         if has_failed_outcome_tag(&doc.tags) {
             failed.insert((place.kb.to_string(), doc.id.clone()));
         }
-        let pinned = pinned_by_kb
+        let pinned = shared
+            .pinned_by_kb
             .get(place.kb)
             .is_some_and(|set| set.contains(&doc.id));
         // One by one: the scorer orders its hits and keeps one per id, but the
@@ -378,7 +475,12 @@ pub(super) async fn page(
             DecayPolicy::Loose,
         ));
     }
-    let mut hits = project_hits(scored, &source_paths, &pinned_by_kb, &links_by_id);
+    let mut hits = project_hits(
+        scored,
+        &shared.source_paths,
+        &shared.pinned_by_kb,
+        &shared.links_by_id,
+    );
     enrich_page(
         state,
         &mut hits,
@@ -388,19 +490,12 @@ pub(super) async fn page(
         &failed,
     )
     .await;
-
-    Ok(MemoryListResponse {
-        hits,
-        total,
-        next_cursor,
-        ms: started.elapsed().as_millis() as u64,
-        degraded,
-    })
+    hits
 }
 
 /// The in-scope corpora in name order. One that fails or misses the deadline
 /// is there without rows and named in `degraded`.
-async fn read_corpora<'a>(state: &'a KbHandles, params: &'a Params) -> Vec<Arm<'a>> {
+pub(super) async fn read_corpora<'a>(state: &'a KbHandles, params: &'a Params) -> Vec<Arm<'a>> {
     let deadline = deadline_at(params.deadline_ms);
     let corpora: Vec<(&KbName, &KbContext)> = state
         .kbs
@@ -428,6 +523,7 @@ async fn read_corpora<'a>(state: &'a KbHandles, params: &'a Params) -> Vec<Arm<'
             };
             let mut arm = Arm {
                 name,
+                project: own_project(name, ctx),
                 source_path: &ctx.source_path,
                 rows: Arc::default(),
                 pinned: None,
@@ -458,6 +554,22 @@ async fn read_corpora<'a>(state: &'a KbHandles, params: &'a Params) -> Vec<Arm<'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_memory_stands_with_everybody_or_with_each_project_that_gets_it() {
+        let links = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        assert_eq!(groups_of(None, None), ["*"]);
+        assert_eq!(groups_of(None, Some(&links(&["*", "alpha"]))), ["*"]);
+        assert_eq!(
+            groups_of(None, Some(&links(&["memory-beta", "alpha"]))),
+            ["alpha", "beta"]
+        );
+        assert_eq!(groups_of(Some("alpha"), None), ["alpha"]);
+        // Linked elsewhere, nobody gets it: it is still shown where it lies.
+        assert_eq!(groups_of(Some("alpha"), Some(&links(&["beta"]))), ["alpha"]);
+    }
 
     const DAY: i64 = 86_400;
     const NOW: i64 = 1_800_000_000;

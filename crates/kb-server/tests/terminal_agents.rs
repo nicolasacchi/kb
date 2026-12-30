@@ -1,5 +1,6 @@
 //! `GET /api/terms/{id}/agents` and `GET /api/terms/{id}/agents/{agent}/tail`
-//! (AGENTS) over the REAL router, with a FAKE unix runner that lists and reads
+//! (AGENTS), and its sisters `/about`, `/asked` and `/steps` (AGENTDATA), over
+//! the REAL router, with a FAKE unix runner that lists and reads
 //! synthetic files on disk with the runner's real code. So the whole way is
 //! exercised: binding, listing, bounded reads, scrub, states, wire.
 //!
@@ -185,7 +186,8 @@ fn put_open_run(fake: &Fake) {
     let journal = [
         started("k1", "a1"),
         started("k2", "a2"),
-        json!({"type": "result", "key": "k2", "agentId": "a2", "result": "private words"}),
+        json!({"type": "result", "key": "k2", "agentId": "a2",
+            "result": {"text": "Nothing is wrong. private words"}}),
     ];
     let journal: String = journal.iter().map(|r| format!("{r}\n")).collect();
     put(fake, SID, &in_run("journal.jsonl"), &journal);
@@ -230,9 +232,12 @@ async fn a_run_in_progress_says_who_works_and_at_what() {
     assert_eq!(a1["pending"]["name"], "Bash");
     assert_eq!(a1["output_tokens"], 5);
     assert_eq!(run["agents"][1]["state"], "finished");
+    assert_eq!(run["agents"][1]["said"], "Nothing is wrong.");
+    assert!(a1.get("said").is_none(), "it still works: {v}");
     assert_eq!(v["direct"][0]["id"], "d1");
 
-    // Names are there, secrets, prompts and results are not.
+    // Names and one sentence of a result are there; secrets, prompts and the
+    // rest of the result are not.
     let text = v.to_string();
     assert!(
         text.contains("curl -H") && text.contains("judge "),
@@ -269,13 +274,24 @@ async fn polls_read_only_what_is_new_and_list_at_most_every_two_seconds() {
 }
 
 #[tokio::test]
-async fn an_ended_run_is_read_from_its_own_file_only() {
+async fn an_ended_run_is_read_from_its_own_file_and_its_journal_only() {
     let (fake, _tmp, addr) = stack("claude").await;
     put(&fake, SID, &in_run("agent-a1.jsonl"), &asks(1, "q"));
+    let journal = [
+        json!({"type": "started", "key": "k1", "agentId": "a1"}),
+        json!({"type": "started", "key": "k2", "agentId": "a2"}),
+        json!({"type": "result", "key": "k2", "agentId": "a2",
+            "result": {"notes": "private words", "summary": "Two fields differ. private words"}}),
+    ];
+    let journal: String = journal.iter().map(|r| format!("{r}\n")).collect();
+    put(&fake, SID, &in_run("journal.jsonl"), &journal);
     let end = json!({"runId": RUN, "taskId": "w1", "workflowName": "review-wave",
         "status": "completed", "workflowProgress": [
             {"type": "workflow_agent", "agentId": "a1", "label": "judge", "state": "error",
-             "error": "You've hit your weekly limit", "tokens": 9, "toolCalls": 2}]});
+             "error": "You've hit your weekly limit. private words", "tokens": 9, "toolCalls": 2},
+            {"type": "workflow_agent", "agentId": "a2", "label": "study", "state": "done",
+             "resultPreview": "private words"},
+            {"type": "workflow_agent", "agentId": "a3", "label": "late", "state": "progress"}]});
     // Over several lines, as one document may be.
     let end = serde_json::to_string_pretty(&end).unwrap();
     put(&fake, SID, &format!("workflows/{RUN}.json"), &end);
@@ -287,8 +303,17 @@ async fn an_ended_run_is_read_from_its_own_file_only() {
     assert_eq!(run["counts"]["limit"], 1);
     assert_eq!(run["agents"][0]["why"], "limit");
     assert_eq!(run["agents"][0]["context_tokens"], 9);
-    assert!(!v.to_string().contains("weekly"), "{v}");
-    assert_eq!(sides(&fake), [json!({"kind": "run", "run": RUN})]);
+    let said = |id: &str| {
+        let agents = run["agents"].as_array().unwrap();
+        let agent = agents.iter().find(|a| a["id"] == id).unwrap();
+        agent.get("said").cloned()
+    };
+    assert_eq!(said("a1"), Some(json!("You've hit your weekly limit.")));
+    assert_eq!(said("a2"), Some(json!("Two fields differ.")));
+    assert_eq!(said("a3"), None, "it neither finished nor failed");
+    assert!(!v.to_string().contains("private"), "{v}");
+    let both = ["journal", "run"].map(|kind| json!({"kind": kind, "run": RUN}));
+    assert_eq!(sides(&fake), both, "never the file of an agent");
 }
 
 #[tokio::test]
@@ -358,6 +383,11 @@ async fn what_can_be_expected_is_an_answer_with_a_reason() {
             (&json!(false), &json!("unbound"))
         );
     }
+    for path in ABOUT_A1 {
+        let v = get(addr, path).await;
+        assert_eq!(v["available"], false, "{path}");
+        assert_eq!(v["reason"], "unbound", "{path}");
+    }
     bind(addr, "codex").await;
     assert_eq!(get(addr, "agents").await["reason"], "unsupported-harness");
     assert!(listings(&fake) == 0 && sides(&fake).is_empty());
@@ -372,6 +402,9 @@ async fn what_can_be_expected_is_an_answer_with_a_reason() {
         assert_eq!(v["reason"], reason);
         assert_eq!(v["session_id"], SID);
         assert_eq!(get(addr, "agents/a1/tail").await["reason"], tail_reason);
+        for path in ABOUT_A1 {
+            assert_eq!(get(addr, path).await["reason"], reason, "{path}");
+        }
         assert!(sides(&fake).is_empty(), "nothing is read then");
     }
 
@@ -399,10 +432,22 @@ async fn a_malformed_or_refused_request_never_dials_the_runner() {
         "agents/.hidden/tail",
         "agents/a%5Cb/tail",
         "agents/a%0Ab/tail",
+        "agents/a1/about?after=x",
+        "agents/a1/about?run=../x",
+        "agents/a1/about?kind=check",
+        "agents/..%2Fx/about",
+        "agents/a1/asked?rev=1-2-3",
+        "agents/a%5Cb/asked",
+        // The kind of the steps is required, and is one that there is.
+        "agents/a1/steps",
+        "agents/a1/steps?kind=",
+        "agents/a1/steps?kind=everything",
+        "agents/a1/steps?kind=check&rev=1-2-3",
+        "agents/.hidden/steps?kind=check",
     ] {
         assert_eq!(status(addr, path).await, 400, "{path}");
     }
-    for path in ["agents", "agents/a1/tail"] {
+    for path in ["agents", "agents/a1/tail"].iter().chain(&ABOUT_A1) {
         let url = format!("http://{addr}/api/terms/{TERM_ID}/{path}");
         let client = reqwest::Client::new();
         let bare = client.get(&url).send().await.unwrap();
@@ -461,6 +506,338 @@ async fn the_turns_of_an_agent_follow_it_by_cursor() {
     assert_eq!(v["turns"].as_array().unwrap().len(), 1, "{v}");
 }
 
+// ---- one agent at a glance ---------------------------------------------------------
+
+/// The three routes for one agent that the session started.
+const ABOUT_A1: [&str; 3] = [
+    "agents/a1/about",
+    "agents/a1/asked",
+    "agents/a1/steps?kind=check",
+];
+
+fn returns(n: u32, call: &str, output: &str, failed: bool) -> String {
+    let r = json!({"type": "user", "uuid": uu(n), "timestamp": now_iso(), "isSidechain": true,
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call, "content": output, "is_error": failed}]}});
+    format!("{r}\n")
+}
+
+/// The last message of an agent: its answer.
+fn ends(n: u32, text: &str) -> String {
+    answers(n, text).replace(
+        "\"role\":\"assistant\"",
+        "\"role\":\"assistant\",\"stop_reason\":\"end_turn\"",
+    )
+}
+
+/// The part of the agents' reads that names a file of an agent.
+fn agent_reads(fake: &Fake) -> Vec<Value> {
+    let reads = fake.tail_requests();
+    let of_agents = reads.into_iter().filter(|r| r["side"]["kind"] == "agent");
+    of_agents.collect()
+}
+
+fn agent_file(fake: &Fake, rel: &str) -> std::path::PathBuf {
+    fake.transcript_of(CWD, SID).with_extension("").join(rel)
+}
+
+fn append(file: &std::path::Path, more: &str) {
+    let mut body = std::fs::read_to_string(file).unwrap();
+    body.push_str(more);
+    std::fs::write(file, body).unwrap();
+}
+
+/// A result long enough to be found again where it is quoted.
+const HANDED: &str =
+    "The wire has nine fields, and \"each\" of them is written down in the docs of its route.";
+
+/// A run in progress: `a1` was asked with the result of `b1`; `c1` had its
+/// result after that.
+fn put_asked_run(fake: &Fake) {
+    let started = |id: &str| json!({"type": "started", "key": id, "agentId": id, "label": format!("name-{id}")});
+    let result = |id: &str, text: &str| json!({"type": "result", "key": id, "agentId": id, "result": {"ready": true, "facts": text}});
+    let late = HANDED.replace("nine", "eleven");
+    let journal = [
+        started("b1"),
+        started("c1"),
+        result("b1", HANDED),
+        started("a1"),
+        result("c1", &late),
+    ];
+    let journal: String = journal.iter().map(|r| format!("{r}\n")).collect();
+    put(fake, SID, &in_run("journal.jsonl"), &journal);
+    let quoted = json!({"facts": HANDED});
+    let operator = "[Workflow harness \u{2014} user request] The words follow.\n  make it clear";
+    let task = format!(
+        "[Workflow harness \u{2014} computed task] It was computed.\n  Check the wire. Use {SECRET}.\n  \n  {quoted}\n  {late}"
+    );
+    let a1 = [
+        asks(1, operator),
+        asks(2, &task),
+        runs(3, "cargo test -p demo"),
+        returns(4, "t3", "Exit code 101\nerror: test failed", true),
+        runs(5, "cargo test -p demo"),
+        returns(6, "t5", "test result: ok. 3 passed; 0 failed", false),
+        answers(7, "One test was wrong."),
+    ];
+    put(fake, SID, &in_run("agent-a1.jsonl"), &a1.concat());
+    put(fake, SID, &in_run("agent-b1.jsonl"), &asks(8, "Study it."));
+}
+
+#[tokio::test]
+async fn an_agent_is_told_as_what_it_was_asked_and_did_and_gave() {
+    let (fake, _tmp, addr) = stack("claude").await;
+    put_asked_run(&fake);
+    let path = format!("agents/a1/about?run={RUN}");
+    let v = get(addr, &path).await;
+    assert_eq!(v["schema"], "kb-agent-about/1");
+    assert_eq!(
+        (&v["available"], &v["partial"]),
+        (&json!(true), &json!(false)),
+        "{v}"
+    );
+    let asked = &v["asked"];
+    assert!(
+        asked["first"]
+            .as_str()
+            .unwrap()
+            .starts_with("Check the wire."),
+        "{asked}"
+    );
+    assert_eq!(asked["operator"]["text"], "make it clear");
+    assert_eq!(
+        (&asked["cut"], &asked["later"]),
+        (&json!(false), &json!([]))
+    );
+    // Quoted as escaped JSON. The other one had no result yet when this agent
+    // was started, and nobody works on his own.
+    assert_eq!(asked["after"], json!([{"id": "b1", "label": "name-b1"}]));
+    assert_eq!(v["did"]["steps"], 2);
+    let checks = json!([{"kind": "check", "count": 2, "calls": 2, "failed": 1}]);
+    assert_eq!(v["did"]["groups"], checks);
+    assert!(v.get("gave").is_none(), "it still works: {v}");
+    assert_eq!(v["words"]["text"], "One test was wrong.");
+    assert!(!v.to_string().contains("SyntheticAgents"), "{v}");
+
+    let steps = get(addr, &format!("agents/a1/steps?run={RUN}&kind=check")).await;
+    assert_eq!(steps["schema"], "kb-agent-steps/1");
+    assert_eq!((&steps["total"], &steps["more"]), (&json!(2), &json!(0)));
+    let rows = steps["steps"].as_array().unwrap();
+    assert_eq!((&rows[0]["n"], &rows[1]["n"]), (&json!(1), &json!(2)));
+    assert_eq!(rows[0]["result"], "failed");
+    assert_eq!(rows[0]["note"], "Exit code 101");
+    assert_eq!(rows[1]["result"], "ok");
+    let none = get(addr, &format!("agents/a1/steps?run={RUN}&kind=web")).await;
+    assert_eq!((&none["total"], &none["steps"]), (&json!(0), &json!([])));
+
+    let whole = get(addr, &format!("agents/a1/asked?run={RUN}")).await;
+    assert_eq!(whole["schema"], "kb-agent-asked/1");
+    assert_eq!(whole["text"], asked["text"]);
+    assert!(!whole.to_string().contains("SyntheticAgents"), "{whole}");
+    assert_eq!(agent_reads(&fake).len(), 1, "one read serves all three");
+
+    // Nothing new: only that.
+    past_the_listing_interval().await;
+    let rev = v["rev"].as_str().unwrap();
+    let next = format!("{path}&rev={rev}");
+    let same = get(addr, &next).await;
+    assert_eq!(
+        (&same["unchanged"], &same["rev"]),
+        (&json!(true), &v["rev"])
+    );
+    assert!(same.get("asked").is_none() && same.get("did").is_none());
+
+    // The log grew: only the new lines are read, and it all comes.
+    past_the_listing_interval().await;
+    let file = agent_file(&fake, &in_run("agent-a1.jsonl"));
+    let had = std::fs::metadata(&file).unwrap().len();
+    append(&file, &ends(9, "The wire is right now. All tests pass."));
+    let v = get(addr, &next).await;
+    assert!(v.get("unchanged").is_none(), "{v}");
+    assert_eq!(v["gave"]["first"], "The wire is right now.");
+    assert_eq!(v["gave"]["worked_on"], false);
+    assert_eq!(v["asked"]["after"].as_array().unwrap().len(), 1);
+    let last = agent_reads(&fake).pop().unwrap();
+    assert_eq!(last["from"].as_u64(), Some(had), "from where it ended");
+
+    // Another file in its place: nothing of the old one stays.
+    past_the_listing_interval().await;
+    let other = file.with_file_name("other.tmp");
+    std::fs::write(&other, asks(10, "Something else.")).unwrap();
+    std::fs::rename(&other, &file).unwrap();
+    let v = get(addr, &format!("{path}&rev={}", v["rev"].as_str().unwrap())).await;
+    assert_eq!(v["asked"]["text"], "Something else.", "{v}");
+    assert_eq!(v["did"]["steps"], 0);
+    assert!(v.get("gave").is_none());
+}
+
+/// The page asks once more when the list says that the agent ended, and then never
+/// again: an answer read a moment before the end must not be the last one.
+#[tokio::test]
+async fn the_answer_is_there_as_soon_as_the_list_says_that_the_agent_ended() {
+    let (fake, _tmp, addr) = stack("claude").await;
+    let rel = "subagents/agent-d1.jsonl";
+    put(&fake, SID, rel, &asks(1, "Check it."));
+    assert_eq!(get(addr, "agents").await["direct"][0]["state"], "open");
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert!(get(addr, "agents/d1/about").await.get("gave").is_none());
+    append(&agent_file(&fake, rel), &ends(2, "It is right."));
+    // The files are listed anew by now, but the log was read less than 2 s ago.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let v = get(addr, "agents").await;
+    assert_eq!(v["direct"][0]["state"], "finished", "{v}");
+    let reads = agent_reads(&fake).len();
+    let v = get(addr, "agents/d1/about").await;
+    assert_eq!(v["gave"]["text"], "It is right.", "{v}");
+    // That was for this listing: the next request reads nothing.
+    get(addr, "agents/d1/about").await;
+    assert_eq!(agent_reads(&fake).len(), reads + 1);
+}
+
+#[tokio::test]
+async fn an_agent_of_an_ended_run_and_an_earlier_try_are_told_too() {
+    let (fake, _tmp, addr) = stack("claude").await;
+    let started = |id: &str| json!({"type": "started", "key": "k1", "agentId": id});
+    let journal = format!("{}\n{}\n", started("a1"), started("a2"));
+    put(&fake, SID, &in_run("journal.jsonl"), &journal);
+    let limit = answers(2, "You've hit your weekly limit. Come back later.")
+        .replace("\"isSidechain\":true", "\"isApiErrorMessage\":true");
+    let first = format!("{}{limit}", asks(1, "Check it."));
+    put(&fake, SID, &in_run("agent-a1.jsonl"), &first);
+    let second = format!("{}{}", asks(3, "Check it."), ends(4, "It is right."));
+    put(&fake, SID, &in_run("agent-a2.jsonl"), &second);
+    put(&fake, SID, "subagents/agent-d1.jsonl", &second);
+    let end = json!({"runId": RUN, "status": "completed", "workflowProgress": [
+        {"type": "workflow_agent", "agentId": "a2", "label": "judge", "state": "done"}]});
+    put(
+        &fake,
+        SID,
+        &format!("workflows/{RUN}.json"),
+        &end.to_string(),
+    );
+
+    let v = get(addr, "agents").await;
+    assert_eq!(v["runs"][0]["agents"][0]["earlier_ids"], json!(["a1"]));
+    let earlier = get(addr, &format!("agents/a1/about?run={RUN}")).await;
+    assert_eq!(earlier["trouble"]["why"], "limit", "{earlier}");
+    let text = "You've hit your weekly limit. Come back later.";
+    assert_eq!(earlier["trouble"]["text"], text);
+    assert!(earlier.get("gave").is_none());
+    let paths = [
+        format!("agents/a2/about?run={RUN}"),
+        "agents/d1/about".to_string(),
+    ];
+    for path in paths {
+        let v = get(addr, &path).await;
+        assert_eq!(v["asked"]["text"], "Check it.", "{path}: {v}");
+        assert_eq!(v["asked"]["after"], json!([]));
+        assert_eq!(v["gave"]["text"], "It is right.");
+        assert!(v.get("trouble").is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_omp_agent_is_told_in_the_same_words() {
+    let (fake, _tmp, addr) = stack("omp").await;
+    let dir = fake.projects.join("-proj");
+    let stem = format!("2026-01-02T03-04-05-006Z_{SID}");
+    std::fs::create_dir_all(dir.join(&stem)).unwrap();
+    std::fs::write(dir.join(format!("{stem}.jsonl")), "{\"type\":\"title\"}\n").unwrap();
+    let mut records = vec![
+        json!({"type": "session", "id": SID, "cwd": CWD, "timestamp": now_iso()}),
+        json!({"type": "session_init", "task": "Find the routes.", "context": "A web server.",
+            "systemPrompt": "private words"}),
+    ];
+    let messages = [
+        json!({"role": "user", "content": "Find the routes."}),
+        json!({"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "c1", "name": "read",
+             "arguments": {"path": "src/router.rs:1-40"}}]}),
+        json!({"role": "toolResult", "toolCallId": "c1", "toolName": "read", "isError": false,
+            "content": [{"type": "text", "text": "the lines"}]}),
+        json!({"role": "assistant", "stopReason": "stop", "content": [
+            {"type": "text", "text": "They are in one file. It is short."}]}),
+    ];
+    for message in messages {
+        records.push(json!({"type": "message", "timestamp": now_iso(), "message": message}));
+    }
+    let mut parent = Value::Null;
+    for (i, record) in records.iter_mut().enumerate().skip(1) {
+        let id = json!(format!("{i:08x}"));
+        record["id"] = id.clone();
+        record["parentId"] = std::mem::replace(&mut parent, id);
+    }
+    let body: String = records.iter().map(|r| format!("{r}\n")).collect();
+    let body = format!("{{\"type\":\"title\",\"title\":\"\"}}\n{body}");
+    std::fs::write(dir.join(&stem).join("Explorer.One.jsonl"), body).unwrap();
+    let change = "{\"type\":\"change\",\"path\":\"x\"}\n";
+    std::fs::write(dir.join(&stem).join("changes.jsonl"), change).unwrap();
+
+    let v = get(addr, "agents/Explorer.One/about").await;
+    assert_eq!(v["asked"]["text"], "Find the routes.", "{v}");
+    assert_eq!(v["asked"]["context"]["text"], "A web server.");
+    assert_eq!(v["asked"]["later"], json!([]), "the first message is it");
+    let read = json!([{"kind": "read", "count": 1, "calls": 1, "failed": 0}]);
+    assert_eq!(v["did"], json!({"steps": 1, "groups": read}));
+    assert_eq!(v["gave"]["first"], "They are in one file.");
+    assert!(!v.to_string().contains("private"), "{v}");
+    let steps = get(addr, "agents/Explorer.One/steps?kind=read").await;
+    assert_eq!(steps["steps"][0]["target"], "src/router.rs:1-40");
+    let whole = get(addr, "agents/Explorer.One/asked").await;
+    assert_eq!(whole["text"], "Find the routes.");
+    assert_eq!(status(addr, "agents/changes/about").await, 404);
+}
+
+#[tokio::test]
+async fn a_long_log_says_first_what_was_asked_and_fills_in_over_the_polls() {
+    let (fake, _tmp, addr) = stack("claude").await;
+    let mut body = asks(1, "Read all of it.");
+    let words = "word ".repeat(20_000);
+    for n in 0..95 {
+        body.push_str(&answers(10 + n, &words));
+        if n == 40 {
+            // Longer than one read: it is passed over and what follows is not.
+            body.push_str(&answers(9, &words.repeat(16)));
+        }
+    }
+    body.push_str(&runs(200, "ls src"));
+    body.push_str(&returns(201, "t200", "a.rs", false));
+    body.push_str(&ends(202, "It is read."));
+    assert!(body.len() > 9 * 1024 * 1024);
+    put(&fake, SID, "subagents/agent-d1.jsonl", &body);
+
+    let v = get(addr, "agents/d1/about").await;
+    assert_eq!(v["partial"], true);
+    assert_eq!(v["asked"]["text"], "Read all of it.");
+    assert!(v.get("gave").is_none());
+    // The same `rev` within the interval: still not called unchanged.
+    let next = format!("agents/d1/about?rev={}", v["rev"].as_str().unwrap());
+    let again = get(addr, &next).await;
+    assert_eq!(again["partial"], true);
+    assert!(again.get("unchanged").is_none() && again.get("asked").is_some());
+
+    let mut v = v;
+    for _ in 0..40 {
+        if v["partial"] == false {
+            break;
+        }
+        past_the_listing_interval().await;
+        v = get(addr, "agents/d1/about").await;
+    }
+    assert_eq!(v["partial"], false);
+    assert_eq!(v["gave"]["text"], "It is read.");
+    let look = json!([{"kind": "look", "count": 1, "calls": 1, "failed": 0}]);
+    assert_eq!(v["did"]["groups"], look);
+    let froms = agent_reads(&fake)
+        .into_iter()
+        .map(|r| r["from"].as_u64().unwrap());
+    let froms: Vec<u64> = froms.collect();
+    assert!(
+        froms.windows(2).all(|w| w[0] < w[1]),
+        "each part once: {froms:?}"
+    );
+}
+
 // invariant:4 a client names an agent only out of this session's own listing
 #[tokio::test]
 async fn an_agent_that_is_not_listed_is_404_and_nothing_is_read_for_it() {
@@ -481,6 +858,14 @@ async fn an_agent_that_is_not_listed_is_404_and_nothing_is_read_for_it() {
         format!("agents/journal/tail?run={RUN}"),
     ] {
         assert_eq!(status(addr, &path).await, 404, "{path}");
+        for other in ["about", "asked", "steps"] {
+            let mut path = path.replace("/tail", &format!("/{other}"));
+            if other == "steps" {
+                let mark = if path.contains('?') { '&' } else { '?' };
+                path.push_str(&format!("{mark}kind=check"));
+            }
+            assert_eq!(status(addr, &path).await, 404, "{path}");
+        }
     }
     assert!(sides(&fake).is_empty(), "not one file was read");
     assert_eq!(status(addr, "agents/d1/tail").await, 200);
@@ -558,6 +943,10 @@ async fn a_guest_reads_the_session_and_never_an_agent() {
         format!("/g/v1/sessions/{SID}/agents/d1/tail"),
         format!("/api/terms/{TERM_ID}/agents"),
         format!("/api/terms/{TERM_ID}/agents/d1/tail"),
+        format!("/g/v1/sessions/{SID}/agents/d1/about"),
+        format!("/api/terms/{TERM_ID}/agents/d1/about"),
+        format!("/api/terms/{TERM_ID}/agents/d1/asked"),
+        format!("/api/terms/{TERM_ID}/agents/d1/steps?kind=check"),
     ] {
         let r = guest_get(addr, &path, &key).await;
         assert!(r.starts_with("HTTP/1.1 404"), "{path}: {r}");

@@ -264,7 +264,6 @@ vi.mock("../hooks/useSessionRefs", () => ({
   useSessionCommits: () => ({ data: undefined }),
 }));
 // SUBAG: the strip's reads are isolated like the other conversation reads; these sessions have no subagents.
-vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: null }) }));
 
 import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
@@ -919,7 +918,7 @@ describe("the view's contents", () => {
     expect(view()!.textContent).toContain("first question about parser");
     expect(view()!.textContent).toContain("answer two");
     expect(view()!.textContent).not.toContain("side work");
-    expect(tid("convview-caption")!.textContent).toBe("Showing the last 4 of 7 turns · 1 subagent turn not shown");
+    expect(tid("convview-caption")!.textContent).toBe("Showing the last 4 of 7 turns · 1 agent turn not shown");
   });
 
   it("kind chips toggle open/folded for the whole kind and the choice is remembered", async () => {

@@ -42,6 +42,8 @@ fi
 # The sid becomes a path component: only [A-Za-z0-9._-]+ (not "." / "..")
 # is accepted; anything else skips the epoch (kb-recall.sh then sends no
 # --served-after).
+# A fork is a new session that holds everything said before it: no epoch, and
+# the rest of this hook runs as for any other start.
 case "$sid" in '' | '.' | '..' | *[!A-Za-z0-9._-]*) epoch_sid_ok=0 ;; *) epoch_sid_ok=1 ;; esac
 if [ "$epoch_sid_ok" = "1" ]; then
   wake_source="$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)"
@@ -359,17 +361,23 @@ if [ -n "${KB_TERM_ID:-}" ] && command -v kb-term >/dev/null 2>&1 \
   turn_block='Heavy work (builds, big copies, benchmarks): run it as `kb-term turn -- <command>`; it waits until the machine is free.'
 fi
 
+# A session that runs in the background (`/fork` in Claude Code) inherits the
+# KB_TERM_ID of the terminal it was started from and is not in it: the daemon
+# never links the two. CLAUDE_JOB_DIR is set for such a session only.
+in_term="${KB_TERM_ID:-}"
+[ -z "${CLAUDE_JOB_DIR:-}" ] || in_term=""
+
 # The line to the operator's phone (`kb tell`, docs/kb-term.md), under the same
 # two conditions: in a kb terminal, and a `kb` that knows the verb.
 tell_block=""
-if [ -n "${KB_TERM_ID:-}" ] && command -v kb >/dev/null 2>&1 \
+if [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   && run_to 1 kb tell --help </dev/null >/dev/null 2>&1; then
   tell_block='When he asked to be told, or what he waits for is ready (a deploy is live, a long build is done): `kb tell "<one line>"` sends it to his phone. Once for each thing, never for progress.'
 fi
 
 # And how to put a page in front of the operator: the same two conditions.
 desk_block=""
-if [ -n "${KB_TERM_ID:-}" ] && command -v kb >/dev/null 2>&1 \
+if [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   && run_to 1 kb desk --help </dev/null >/dev/null 2>&1; then
   desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
 fi

@@ -2,15 +2,15 @@ import { test, type Page } from "./test";
 import { BASE } from "./helpers";
 import { SIZES, answer, attachAggregate, noHorizontalOverflow, probeSurface, sweepTargets, type Region } from "./fixtures/phone2-probe";
 
-// PHUI2 unit 0b - Library probe (web): the gallery in grid, list, press and projects views. Answers Q3
-// (do Index rows overlap at 390? VirtualList stride 32 against the painted row height). Measurement only.
+// PHUI2 unit 0b - Library probe (web): the Library in its List, Cards, Front page and Table views. Answers Q3
+// (do Table rows overlap at 390? VirtualList stride 32 against the painted row height). Measurement only.
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
 
 const COMMON: Record<string, Region> = {
   spine: { sel: ".kb-head" },
-  "view bar": { sel: "[data-kb-viewbar]" },
-  "view bar controls": { sel: "[data-kb-viewbar] button, [data-kb-viewbar] select", all: true },
+  "library head": { sel: ".kb-lib__head" },
+  "first document": { sel: ".kb-lib__row" },
   "gallery body": { sel: ".gallery" },
   "front page": { sel: '[data-testid="frontpage"]' },
   "first card": { sel: ".kb-card" },
@@ -24,9 +24,9 @@ const open = (qs: string, ready: string) => async (page: Page): Promise<void> =>
 };
 
 for (const [name, qs, ready] of [
-  ["library-grid", "", ".kb-card"],
+  ["library-list-view", "", ".kb-lib__row"],
+  ["library-grid", "&view=grid", ".kb-card"],
   ["library-press", "&view=press", ".kb-head"],
-  ["library-projects", "&view=projects", ".kb-head"],
 ] as const) {
   test(`library: ${name}`, async ({ page }, info) => {
     await probeSurface(page, info, {
@@ -34,7 +34,7 @@ for (const [name, qs, ready] of [
       open: open(qs, ready),
       regions: COMMON,
       after: async (p, size) => {
-        const small = await sweepTargets(p, ".body", [".kb-card a", ".kb-card"]);
+        const small = await sweepTargets(p, ".body", [".kb-card a", ".kb-card", ".kb-lib__open"]);
         console.log(`PHUI2-PROBE sweep ${name} ${size.width}x${size.height} ${small.length} boxes under 44: ${small.slice(0, 12).map((s) => `${s.sel} ${s.w}x${s.h}`).join("; ") || "none"}`);
         console.log(`PHUI2-PROBE overflow ${name} ${size.width}x${size.height} ${await noHorizontalOverflow(p)}`);
       },
@@ -42,7 +42,7 @@ for (const [name, qs, ready] of [
   });
 }
 
-test("library: list (Index) view, Q3 row overlap", async ({ page }, info) => {
+test("library: Table view, Q3 row overlap", async ({ page }, info) => {
   const ROWS = ".list-row:not(.list-row--head)";
   await probeSurface(page, info, {
     surface: "library-list",

@@ -5,9 +5,7 @@
 // Display only: it changes no order and no filter (invariant #11).
 
 import { tellApart } from "@kb/ui/tellApart";
-import type { SessionRow } from "../api/sessions";
 import { plainMarkdown } from "./plainMarkdown";
-import { sessionRowTitle } from "./sessionRowParts";
 
 /** How many first characters two names must share to be told apart. */
 export const SAME_START_CHARS = 48;
@@ -68,27 +66,4 @@ export function apartHints(items: readonly ApartItem[]): (string | null)[] {
     })),
     SAME_START_CHARS,
   );
-}
-
-/** The key one list row has in {@link sessionApartHints}. */
-export const apartKey = (row: Pick<SessionRow, "kb" | "artifact_id">): string => `${row.kb}:${row.artifact_id}`;
-
-/** {@link apartHints} over session rows, holding only the rows that need one. */
-export function sessionApartHints(rows: readonly SessionRow[]): ReadonlyMap<string, string> {
-  const hints = apartHints(
-    rows.map((r) => ({
-      id: r.session_id,
-      name: sessionRowTitle(r).text,
-      folder: r.folder,
-      branch: r.git_branch,
-      prompt: r.first_user_prompt,
-      outcome: r.outcome,
-    })),
-  );
-  const out = new Map<string, string>();
-  rows.forEach((r, i) => {
-    const hint = hints[i];
-    if (hint) out.set(apartKey(r), hint);
-  });
-  return out;
 }

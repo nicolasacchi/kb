@@ -13,7 +13,7 @@ import { BASE } from "./helpers";
 // regression would visibly snap these links/pill back to `canon`. The Memory
 // door carries no kb: it would narrow the page to what is visible to that kb.
 test.describe("kb-space continuity across the top nav", () => {
-  const DOORS = ["Search", "Worklog", "Lists"];
+  const DOORS = ["Search", "Worklog"];
 
   // invariant:33
   test("reading an artifact in another kb keeps that kb on every top link", async ({
@@ -52,7 +52,7 @@ test.describe("kb-space continuity across the top nav", () => {
 
   test("from an open memory the doors lead back to the last document corpus", async ({ page }) => {
     await page.goto(`${BASE}/?kb=nocode`);
-    await expect(page.locator(".kb-card").first()).toBeVisible();
+    await expect(page.locator(".kb-lib__row").first()).toBeVisible();
     // Inside the app, not a reload: the way back is this tab's last gallery.
     await page.evaluate(() => {
       window.history.pushState({}, "", "/a/mem/pref-tabs.html");
@@ -85,7 +85,7 @@ test.describe("kb-space continuity across the top nav", () => {
 
   test("a bare / opens the corpus chosen last, never a memory corpus", async ({ page }) => {
     await page.goto(`${BASE}/?kb=nocode`);
-    await expect(page.locator(".kb-card").first()).toBeVisible();
+    await expect(page.locator(".kb-lib__row").first()).toBeVisible();
     // A look at a memory does not replace the choice.
     await page.goto(`${BASE}/a/mem/pref-tabs.html`);
     await expect(page.locator(".detail__frame")).toBeVisible();

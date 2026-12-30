@@ -6,7 +6,8 @@
 //! Percentiles are bucket-approximated — indicative, not exact.
 //!
 //! `kb metrics --days N` prints `GET /api/metrics/usage` instead: which routes
-//! were called in the last N days and which were not.
+//! were called in the last N days and which were not, and which pages of the web
+//! app were opened.
 
 use crate::http::client_with_timeout_and_bearer;
 use anyhow::{anyhow, Result};
@@ -139,6 +140,24 @@ fn usage_text(body: &Value) -> String {
             last.map_or("?", String::as_str),
             s(r, "route"),
         );
+    }
+    // An older daemon sends no `pages`, and then nothing is said of them.
+    if !list("pages").is_empty() {
+        let _ = writeln!(
+            out,
+            "\nPages opened:\n{:>9} {:>9} {:>9}  page",
+            "opens", "computer", "phone"
+        );
+        for p in list("pages") {
+            let _ = writeln!(
+                out,
+                "{:>9} {:>9} {:>9}  {}",
+                u(p, "opens"),
+                u(&p["devices"], "computer"),
+                u(&p["devices"], "phone"),
+                s(p, "page"),
+            );
+        }
     }
     let unused = list("unused");
     let _ = writeln!(out, "\nno request ({}):", unused.len());
@@ -371,6 +390,24 @@ mod tests {
             text.ends_with("no request (1):\n  GET /api/tags\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn usage_lists_the_pages_opened() {
+        let body = json!({
+            "enabled": true, "counted_since": "2026-03-10",
+            "pages": [{
+                "page": "worklog", "opens": 3,
+                "devices": {"phone": 1, "computer": 2},
+                "days": {"2026-03-10": 3},
+            }],
+        });
+        let text = usage_text(&body);
+        assert!(text.contains("Pages opened:"), "{text}");
+        let row = |l: &str| l.split_whitespace().collect::<Vec<_>>() == ["3", "2", "1", "worklog"];
+        assert!(text.lines().any(row), "{text}");
+        let without = usage_text(&json!({"enabled": true, "counted_since": "2026-03-10"}));
+        assert!(!without.contains("Pages opened"), "{without}");
     }
 
     #[test]

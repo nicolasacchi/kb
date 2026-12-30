@@ -152,15 +152,14 @@ test.describe("answer from the list", () => {
 
     await ready(choose(page, 1));
     await choose(page, 1).click();
-    await expect(asks.locator('[data-testid="answer-note"]')).toHaveText("Answer sent.");
-    // The harness has not reported it yet: another press sends nothing.
-    await choose(page, 2).click({ force: true });
+    // The harness has not reported it yet, and the question is off the page: nothing is left to press.
+    await expect(asks.locator('[data-testid="term-answer"]')).toHaveCount(0, { timeout: 2_000 });
+    fake.ask = null;
+    fake.prompt = null;
     expect(fake.keys).toEqual([sent(["1"], PROMPT)]);
     await expect(page).toHaveURL(`${BASE}/terminals`);
 
-    // The keyboard was on the key; once the question is gone it is on the row's link, which opens the terminal.
-    fake.ask = null;
-    await expect(asks.locator('[data-testid="term-answer"]')).toHaveCount(0, { timeout: 25_000 });
+    // The keyboard was on the key; it is on the row's link now, which opens the terminal.
     await expect(asks.locator('[data-testid="hub-row"]')).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(`${BASE}/terminals/${ASKS}`);
@@ -219,7 +218,7 @@ test.describe("answer from the list", () => {
     fake.prompt = null;
     await page.goto(`${BASE}/terminals`);
     const asks = item(page, ASKS);
-    await expect(asks.locator('[data-testid="answer-note"]')).toHaveText("No question is seen on the screen. Answer in the terminal.", { timeout: 20_000 });
+    await expect(asks.locator('[data-testid="answer-note"]')).toHaveText("kb cannot see the question. Look at the terminal.", { timeout: 20_000 });
     await expect(asks.locator('[data-testid="answer-keys"]')).toHaveCount(0);
     expect(fake.keys).toEqual([]);
   });
@@ -240,7 +239,7 @@ test.describe("answer from the list", () => {
     await expect(card).toBeVisible();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await expect.poll(() => fake.keys).toEqual([sent(["1"], PROMPT)]);
-    await expect(card.locator('[data-testid="answer-note"]')).toHaveText("Answer sent.");
+    await expect(card.locator('[data-testid="term-answer"]')).toHaveCount(0, { timeout: 2_000 });
     await expect(page).toHaveURL(`${BASE}/terminals/${TERM_ID}`);
   });
 });

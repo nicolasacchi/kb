@@ -180,7 +180,8 @@ test.describe("desktop is unchanged", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   test("Cmdk keeps its footer and text See-all; the toast stays bottom-right; confirm stays a dialog", async ({ page }) => {
-    await home(page);
+    // Not from the Library: it has a search field of its own, and no launcher in the bar.
+    await page.goto(`${BASE}/settings`);
     await page.getByRole("button", { name: /open search/i }).first().click();
     await expect(page.locator(CMDK)).toBeVisible();
     await expect(page.locator('[data-testid="cmdk-back"]')).toHaveCount(0);

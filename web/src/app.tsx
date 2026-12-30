@@ -7,16 +7,14 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import Header from "./components/chrome/Header";
-import { QueryStatsProvider } from "./components/chrome/queryStats";
 import { StatusBarProvider } from "./components/chrome/DaemonStatus";
-import Sidebar from "./components/chrome/Sidebar";
 import NavSheet from "./components/chrome/NavSheet";
 import NavList from "./components/chrome/NavList";
 import { NavPanelHost, type NavPanel } from "./components/chrome/NavPanels";
-import { Disclosure } from "@kb/ui/Disclosure";
 import BottomTabBar from "./components/chrome/BottomTabBar";
 import DaemonDownBanner from "./components/chrome/DaemonDownBanner";
 import NewBuildNotice from "./components/chrome/NewBuildNotice";
+import PageCounter from "./components/chrome/PageCounter";
 import HotkeyRoot from "./components/chrome/HotkeyRoot";
 import { useIsMobile } from "./hooks/useIsMobile";
 import Cmdk from "./components/Cmdk";
@@ -59,10 +57,8 @@ const Memory = lazy(() => import("./routes/memory"));
 const ListsRoute = lazy(() => import("./routes/lists"));
 const ListDetailRoute = lazy(() => import("./routes/listDetail"));
 const BoardRoute = lazy(() => import("./routes/board"));
-const SessionsRoute = lazy(() => import("./routes/sessions"));
+const WorklogRoute = lazy(() => import("./routes/worklog"));
 const SessionPageRoute = lazy(() => import("./routes/sessionPage"));
-// One day, project by project.
-const DayRoute = lazy(() => import("./routes/day"));
 // DISP14 — the Dispatch board (who told which session to do what).
 const DispatchBoardRoute = lazy(() => import("./routes/dispatchBoard"));
 // GSPA1 — the Guests board (keys, what they reached, what left, and pause).
@@ -102,12 +98,8 @@ const AmbientRoute = lazy(() => import("./routes/ambient"));
 // one lists private comments in `.review/*.json`.
 const ReviewNotesRoute = lazy(() => import("./routes/reviewNotes"));
 
-// SPA shell. Persistent two-row chrome (topbar + main body with left
-// rail) wraps the routed view. The left rail mirrors HOME-tab sidebar
-// in the TUI; the topbar holds branding + Cmd+K affordance.
-//
-// Detail view bypasses the left rail because the iframed artifact
-// needs the full body width — it's its own visual context.
+// SPA shell: the bar over the routed view, which has the whole width. What a
+// page needs beside its content (filters, a rail) is the page's own.
 export default function App() {
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -125,31 +117,11 @@ export default function App() {
 
   // Remember the corpus the user chose, and open it again on a bare "/".
   useRememberedCorpus();
-  // Detail (/a/:kb/*) has no filter rail, so the drawer shows nav only there.
+  // Detail (/a/:kb/*) has bars of its own: no tab bar there.
   const isDetail = loc.pathname.startsWith("/a/");
 
-  // kb2 C2 — the left filter rail shows ONLY on the filterable corpus views:
-  // `/` with view grid/list/atlas. Everywhere else (history, memory, lists,
-  // notes, sessions, anchors, settings, detail, 404) renders full-width. The
-  // old per-route `body--with-rail` literals over-showed the rail on views
-  // where tag/folder/cap filtering is meaningless.
-  // W3.M-d — the map-home shell owns the full body width (a full-bleed map
-  // plus its own projection panel), so the filter rail steps aside exactly
-  // like it does on history/canvas.
-  const galleryView = params.get("view");
-  const shellMap = params.get("shell") === "map";
-  const showRail =
-    loc.pathname === "/" &&
-    !shellMap &&
-    (galleryView === null ||
-      galleryView === "grid" ||
-      galleryView === "list" ||
-      galleryView === "atlas");
-
   // Close the mobile drawer when the route changes. Keyed on pathname ONLY —
-  // a nav row also closes it via onNavigate, while filter taps in the drawer
-  // change `?…` search params and must NOT slam it shut, so several
-  // tags/folders can be toggled in one pass.
+  // a nav row also closes it via onNavigate.
   useEffect(() => {
     setDrawerOpen(false);
     setNavPanel(null);
@@ -229,7 +201,6 @@ export default function App() {
 
   return (
     <StatusBarProvider>
-    <QueryStatsProvider>
     <ConfirmProvider>
     <div className="app">
       {/* A-w3 (wave-1 wire-don't-build) — the `.skip-link` CSS existed with
@@ -269,16 +240,15 @@ export default function App() {
       <ErrorBoundary resetKey={loc.pathname}>
       <Suspense fallback={<RouteFallback />}>
       <Routes>
-        {/* Gallery is the only route that can show the filter rail. */}
         <Route
           path="/"
           element={
-            <RailShell rail={showRail}>
-              {/* Its own boundary: the rail is there at once, and the page keeps its shape while the code loads. */}
+            <PageShell>
+              {/* Its own boundary: the page keeps its shape while the code loads. */}
               <Suspense fallback={<LibraryPlaceholder />}>
                 <Gallery />
               </Suspense>
-            </RailShell>
+            </PageShell>
           }
         />
         {/* Detail owns the full body (iframe + reader chrome) — no .view. */}
@@ -294,17 +264,17 @@ export default function App() {
         <Route
           path="/settings"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <Settings />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/anchors"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <AnchorsRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* v0.10 K3 — legacy redirect. The /anchors view's "Stale" tab
@@ -317,25 +287,25 @@ export default function App() {
         <Route
           path="/memory"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <Memory />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/lists"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <ListsRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/lists/:kb/:id"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <ListDetailRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* W2.4 — Boards v1: a reading list's entries on a JSON Canvas
@@ -343,42 +313,38 @@ export default function App() {
         <Route
           path="/board/:kb/:listId"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <BoardRoute />
-            </RailShell>
+            </PageShell>
           }
         />
-        <Route
-          path="/sessions"
-          element={
-            <RailShell rail={false}>
-              <SessionsRoute />
-            </RailShell>
-          }
-        />
-        {/* What happened on one day; `?d=YYYY-MM-DD` in the browser's own time zone, today without it. */}
-        <Route
-          path="/day"
-          element={
-            <RailShell rail={false}>
-              <DayRoute />
-            </RailShell>
-          }
-        />
+        {/* What was done, project by project. `/day` was a page of its own: the Worklog sends it, and the addresses
+            of the old session list, to where their content is now (`movedAddress`). */}
+        {["/sessions", "/day"].map((path) => (
+          <Route
+            key={path}
+            path={path}
+            element={
+              <PageShell>
+                <WorklogRoute />
+              </PageShell>
+            }
+          />
+        ))}
         <Route
           path="/dispatch"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <DispatchBoardRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/guests"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <GuestsRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* HUBDOOR — the Terminals hub (list) and one terminal's own page
@@ -386,51 +352,51 @@ export default function App() {
         <Route
           path="/terminals"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <TerminalsPageRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* Not a terminal's address: no id has an underscore. */}
         <Route
           path="/terminals/_review"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <TerminalsReviewRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/terminals/_ideas"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <TerminalsIdeasRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/terminals/_compare"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <TerminalsCompareRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/terminals/:id"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <TermPageRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route path="/term/:id" element={<TermRedirect />} />
         <Route
           path="/send-file"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <UploadFileRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* A4 — one session's page (`kb-session-card/1`). Full page, not a
@@ -438,9 +404,9 @@ export default function App() {
         <Route
           path="/sessions/:sid"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <SessionPageRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* kb Markdown note artifacts (`kb_core::notes`) — NOT the private
@@ -448,9 +414,9 @@ export default function App() {
         <Route
           path="/notes"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <NotesRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* v0.40 TN — tag-filtered PRIVATE comments, one deep link per row.
@@ -460,9 +426,9 @@ export default function App() {
         <Route
           path="/review-notes"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <ReviewNotesRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* W3.R-c — one captured session, replayed beat by beat. Full
@@ -470,9 +436,9 @@ export default function App() {
         <Route
           path="/replay/:kb/:sid"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <ReplayRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* Unit 2 — the desk radiator: full-width, no filter rail, no
@@ -480,48 +446,47 @@ export default function App() {
         <Route
           path="/ambient"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <AmbientRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         {/* Z4 — fleet-wide open-comments inbox (full-width, no filter rail). */}
         <Route
           path="/inbox"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <InboxRoute />
-            </RailShell>
+            </PageShell>
           }
         />
-        {/* SL4 — the slate list + the board. Full-width (rail={false}),
-            the same shell /inbox uses; ?topic= filters and ?history=1 opens
+        {/* SL4 — the slate list + the board. The same shell /inbox uses; ?topic= filters and ?history=1 opens
             the drawer, both read off the URL by the route itself. */}
         <Route
           path="/slates"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <SlatesRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route
           path="/slates/:slug"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <SlateBoardRoute />
-            </RailShell>
+            </PageShell>
           }
         />
-        {/* Track F — full search page. RailShell rail=false: the page owns
-            its own search-specific filter rail internally (the gallery
-            Sidebar's tag/cap/since filters aren't honored by /api/search). */}
+        {/* Track F — full search page. PageShell: the page owns
+            its own search-specific filter rail internally (the Library's
+            filters are not all honored by /api/search). */}
         <Route
           path="/search"
           element={
-            <RailShell rail={false}>
+            <PageShell>
               <SearchRoute />
-            </RailShell>
+            </PageShell>
           }
         />
         <Route path="*" element={<NotFound />} />
@@ -566,11 +531,6 @@ export default function App() {
             }}
             warnings={warnings}
           />
-          {!isDetail && (
-            <Disclosure title="Filters" defaultOpen={loc.pathname === "/"} className="kb-navsheet__filters">
-              <Sidebar />
-            </Disclosure>
-          )}
         </NavSheet>
       </HostBoundary>
       {isMobile && (
@@ -586,6 +546,12 @@ export default function App() {
       {!safe && (
         <HostBoundary label="notify">
           <NotifyHost />
+        </HostBoundary>
+      )}
+      {/* Counts which pages are opened, on this daemon only (lib/pageCount.ts). */}
+      {!safe && (
+        <HostBoundary label="page-count">
+          <PageCounter />
         </HostBoundary>
       )}
       {!safe && (
@@ -618,7 +584,6 @@ export default function App() {
       )}
     </div>
     </ConfirmProvider>
-    </QueryStatsProvider>
     </StatusBarProvider>
   );
 }
@@ -635,19 +600,11 @@ function RouteFallback() {
   );
 }
 
-// Body shell for the routed view. `rail` toggles the left filter rail
-// (gallery grid/list/atlas only); every other route renders full-width.
+// Body shell for the routed view: the scrolling `.view` (lib/pageScroller.ts).
 // Detail + 404 keep their own bare body--full (no .view wrapper).
-function RailShell({
-  rail,
-  children,
-}: {
-  rail: boolean;
-  children: ReactNode;
-}) {
+function PageShell({ children }: { children: ReactNode }) {
   return (
-    <main id="main" className={`body ${rail ? "body--with-rail" : "body--full"}`}>
-      {rail && <Sidebar />}
+    <main id="main" className="body body--full">
       <section className="view">{children}</section>
     </main>
   );

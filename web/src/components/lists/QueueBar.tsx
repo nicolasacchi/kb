@@ -4,6 +4,7 @@ import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import type { ListEntry } from "../../api/client";
 import { useListDetail } from "../../hooks/useLists";
+import { rememberList } from "../../lib/lastList";
 import { entryTrailHref, nextReadToggle } from "../../lib/listTrail";
 import { READ_DOT } from "./EntryRow";
 
@@ -51,6 +52,12 @@ export default function QueueBar({
     kb,
     listId,
   );
+
+  // Reading along a list is using it: the page Lists offers this one first the next time.
+  const known = list !== null;
+  useEffect(() => {
+    if (known) rememberList(kb, listId);
+  }, [known, kb, listId]);
 
   const idx = entries.findIndex((e) => e.id === entryId);
   const current = idx >= 0 ? entries[idx] : null;

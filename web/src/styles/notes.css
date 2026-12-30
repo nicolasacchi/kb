@@ -30,6 +30,18 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+.kb-notes__private {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  margin-top: var(--pad-3);
+  padding: 0 8px;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-notes__filters[hidden] {
+  display: none;
+}
 
 .kb-notes__chip {
   font: inherit;
@@ -533,19 +545,6 @@
   margin-top: 4px;
   align-self: flex-start;
 }
-.kb-notes-panel--compact {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-top: 12px;
-  padding: 12px 8px 0;
-  border-top: 1px solid var(--rule);
-}
-.kb-notes-panel--compact .kb-notes-panel__scope {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-
 /* --- gallery contextual rail --- */
 .gallery-shell {
   display: flex;
@@ -563,24 +562,6 @@
   overflow-y: auto;
   min-height: 0;
   background: var(--bg-panel);
-}
-.gallery-notes-toggle {
-  font: inherit;
-  font-size: var(--fs-sm);
-  padding: 4px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--rule);
-  background: var(--bg-card);
-  color: var(--ink-mute);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.gallery-notes-toggle.is-on {
-  border-color: var(--accent-bor);
-  background: var(--accent-bg);
-  color: var(--ink);
 }
 
 /* --- native note in the Detail view --- */

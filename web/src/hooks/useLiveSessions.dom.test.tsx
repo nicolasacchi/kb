@@ -213,4 +213,37 @@ describe("useLiveSessions across polls", () => {
     expect(result.current.rows[0].request).toMatchObject({ summary: "second" });
     expect(result.current.rows[1]).toBe(before[1]);
   });
+  const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+
+  it("the page is in front again: one read, whatever the age of the rows; none while it is hidden", async () => {
+    const asks = [row("a", { blocked: true })];
+    vi.mocked(fetchLiveStatus).mockResolvedValueOnce(asks).mockResolvedValue([row("a")]);
+    const { result } = renderHook(() => [useLiveSessions(), useLiveSessions()] as const, { wrapper });
+    await waitFor(() => expect(result.current[0].rows).toHaveLength(1));
+    const hidden = (v: boolean) => Object.defineProperty(document, "hidden", { configurable: true, get: () => v });
+    try {
+      hidden(true);
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      await settle();
+      expect(fetchLiveStatus).toHaveBeenCalledTimes(1);
+      hidden(false);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(result.current[1].rows[0].blocked).toBe(false));
+      expect(fetchLiveStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.deleteProperty(document, "hidden");
+    }
+  });
+
+  it("a read that failed keeps the rows", async () => {
+    vi.mocked(fetchLiveStatus).mockResolvedValueOnce([row("a", { blocked: true })]).mockRejectedValue(new Error("live-status: 503"));
+    const { result } = renderHook(() => useLiveSessions(), { wrapper });
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    await poll(qc);
+    expect(result.current.rows[0].blocked).toBe(true);
+    expect(qc.getQueryState(LIVE_SESSIONS_KEY)?.status).toBe("error");
+  });
 });

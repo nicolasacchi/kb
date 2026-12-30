@@ -27,15 +27,16 @@ import { Spine } from "@kb/ui/Spine";
 import SiblingChip from "./SiblingChip";
 import { useSiblingChip } from "../../hooks/useSiblingChip";
 
-/// The Spine's "Search artifacts…" launcher is absent on /search, which has its
-/// own big field (⌘K still opens the palette).
-export function spineHasSearch(pathname: string): boolean {
-  return !matchPath({ path: "/search", end: true }, pathname);
+/// The Spine's "Search artifacts…" launcher is absent where the page has a field
+/// of its own: Search, and the Library ("Search documents"). ⌘K still opens the
+/// palette there, and a phone keeps its search icon on the Library.
+export function spineHasSearch(pathname: string, library = false): boolean {
+  return !library && !matchPath({ path: "/search", end: true }, pathname);
 }
 
 // kb2 redesign — Band-1 command bar, recomposed on the shared Spine (OL-L1).
 //
-// switcher = workspace pill + the doors (OL-L2, six since HUBDOOR) · scope = empty (L7) ·
+// switcher = workspace pill + the doors (OL-L2, five since MENU5) · scope = empty (L7) ·
 // search = the launcher · right = identity/pills/capture/saved/keys/theme/
 // settings/daemon status. The old footer StatusBar lives in `DaemonStatus`.
 //
@@ -59,13 +60,17 @@ export default function Header({
   warnings?: string[];
 }) {
   const loc = useLocation();
-  const showSpineSearch = spineHasSearch(loc.pathname);
   // PH2SHELLA - the phone Spine (<=860px). The Spine hides its whole `right`
   // slot there, so the one Capture node is rendered into the `crossing` slot
   // instead (never both: one DOM node, `capture.spec` locators stay unique), the
   // fake search input becomes an icon button, and the `?` key-help button (it
   // names key chords) is not rendered. Desktop renders today's tree exactly.
   const isMobile = useIsMobile();
+  // The Library has its own Add and, on the computer, its own search field. The
+  // map as a home (`?shell=map`, computer only) has neither: it is only a map.
+  const library =
+    loc.pathname === "/" && (isMobile || new URLSearchParams(loc.search).get("shell") !== "map");
+  const showSpineSearch = spineHasSearch(loc.pathname, library && !isMobile);
   // OL-SIBL2 - the reader's Code chip; null everywhere else (and on mobile).
   const siblingChip = useSiblingChip();
 
@@ -171,7 +176,7 @@ export default function Header({
             {/* C2 — first-class capture entry point (event `kb:capture.open`;
                 App.tsx owns the CaptureSheet). The right slot is hidden
                 <=860px, so on a phone this same node renders in `crossing`. */}
-            {!isMobile && deskCaptureButton}
+            {!isMobile && !library && deskCaptureButton}
             <SavedQueriesButton />
             {/* SH.D.4 — the keyboard system's UI entry point; not rendered on a phone. */}
             {!isMobile && keyhelpButton}
@@ -192,7 +197,7 @@ export default function Header({
           isMobile ? (
             <>
               {siblingChip ? <SiblingChip model={siblingChip} /> : null}
-              {phoneCaptureButton}
+              {library ? null : phoneCaptureButton}
             </>
           ) : siblingChip ? (
             <SiblingChip model={siblingChip} />

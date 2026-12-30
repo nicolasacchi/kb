@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   LISTS_TABS,
   NAV_ITEMS,
-  WORKLOG_TABS,
   matchActiveNavItem,
+  resolveNavItems,
   tabBarItems,
   withKb,
 } from "./navItems";
@@ -24,35 +24,38 @@ const ROUTES: [string, string | null][] = [
   ["/terminals/t1", "terminals"],
   ["/term/t1", "terminals"],
   ["/terminalsx", null],
-  ["/lists", "lists"],
-  ["/lists/mem/abc", "lists"],
-  ["/board/mem/abc", "lists"],
-  ["/notes", "lists"],
+  ["/lists", "library"],
+  ["/lists/mem/abc", "library"],
+  ["/board/mem/abc", "library"],
+  ["/notes", "library"],
+  ["/review-notes", "library"],
   ["/settings", null],
   ["/inbox", null],
   ["/anchors", null],
   ["/stale-anchors", null],
-  ["/review-notes", null],
   ["/ambient", null],
   // prefix matching must be on path SEGMENTS
   ["/listsx", null],
   ["/sessionsfoo", null],
 ];
 
-describe("NAV_ITEMS (OL-L2 + HUBDOOR: six doors)", () => {
-  it("is exactly Library, Search, Memory, Worklog, Terminals, Lists", () => {
-    expect(NAV_ITEMS.map((i) => i.label)).toEqual([
-      "Library",
-      "Search",
-      "Memory",
-      "Worklog",
-      "Terminals",
-      "Lists",
-    ]);
+describe("NAV_ITEMS (MENU5: five doors)", () => {
+  it("is exactly Terminals, Worklog, Library, Search, Memory: Lists and Notes have no door", () => {
+    expect(NAV_ITEMS.map((i) => i.label)).toEqual(["Terminals", "Worklog", "Library", "Search", "Memory"]);
   });
 
   it.each(ROUTES)("%s lights %s", (path, door) => {
     expect(matchActiveNavItem(path)?.id ?? null).toBe(door);
+  });
+
+  it("the boards light Terminals for a caller who has them, and nothing else moves", () => {
+    const s = { terminalAdmitted: true, blockedTerms: 0 };
+    const items = resolveNavItems(NAV_ITEMS, s);
+    for (const [path, door] of ROUTES) {
+      const want = path.startsWith("/slates") ? "terminals" : door;
+      expect(matchActiveNavItem(path, items)?.id ?? null, path).toBe(want);
+      expect(NAV_ITEMS.filter((i) => i.isActive(path, s)).length, path).toBeLessThanOrEqual(1);
+    }
   });
 
   it("never lights two doors for one route", () => {
@@ -71,7 +74,6 @@ describe("NAV_ITEMS (OL-L2 + HUBDOOR: six doors)", () => {
       memory: "/memory",
       worklog: "/sessions?kb=mem",
       terminals: "/terminals",
-      lists: "/lists?kb=mem",
     });
     expect(NAV_ITEMS.find((i) => i.id === "library")!.href({ kb: null })).toBe("/");
   });
@@ -85,20 +87,6 @@ describe("NAV_ITEMS (OL-L2 + HUBDOOR: six doors)", () => {
 });
 
 describe("sub-nav rows", () => {
-  it("Worklog row: Sessions (kb-scoped) and Slates (never kb-scoped), each lit on its own routes", () => {
-    const [sessions, slates, day] = WORKLOG_TABS;
-    expect(sessions.href({ kb: "mem" })).toBe("/sessions?kb=mem");
-    expect(slates.href({ kb: "mem" })).toBe("/slates");
-    expect(slates.testid).toBe("header-slates-tab");
-    expect(sessions.isActive("/replay/mem/x")).toBe(true);
-    expect(sessions.isActive("/slates")).toBe(false);
-    expect(slates.isActive("/slates/p")).toBe(true);
-    // A day is of all projects, so no kb is carried into it either.
-    expect(day.href({ kb: "mem" })).toBe("/day");
-    expect(day.isActive("/day")).toBe(true);
-    expect(sessions.isActive("/day")).toBe(false);
-  });
-
   it("Lists row: Lists and Notes, Notes keeps its testid", () => {
     const [lists, notes] = LISTS_TABS;
     expect(lists.href({ kb: null })).toBe("/lists");
@@ -115,34 +103,19 @@ describe("sub-nav rows", () => {
 });
 
 describe("tabBarItems (PH2SHELLA: the phone tab bar)", () => {
-  it("admitted: Library, Sessions, Terminals, Inbox, More", () => {
+  it("admitted: Terminals, Worklog, Library, Inbox, More", () => {
     expect(tabBarItems({ terminalAdmitted: true, blockedTerms: 0 })).toEqual([
-      "library",
-      "worklog",
       "terminals",
-      "inbox",
-      "more",
-    ]);
-  });
-
-  it("not admitted: Memory takes the third slot, so there is no hole", () => {
-    expect(tabBarItems({ terminalAdmitted: false, blockedTerms: 0 })).toEqual([
-      "library",
       "worklog",
-      "memory",
+      "library",
       "inbox",
       "more",
     ]);
   });
 
-  it("is always five and never Terminals and Memory together", () => {
-    for (const terminalAdmitted of [true, false]) {
-      for (const blockedTerms of [0, 4]) {
-        const t = tabBarItems({ terminalAdmitted, blockedTerms });
-        expect(t).toHaveLength(5);
-        expect(t.includes("terminals") && t.includes("memory")).toBe(false);
-        expect(t.includes("terminals") || t.includes("memory")).toBe(true);
-      }
+  it("not admitted: the same without Terminals; Memory is in More", () => {
+    for (const blockedTerms of [0, 4]) {
+      expect(tabBarItems({ terminalAdmitted: false, blockedTerms })).toEqual(["worklog", "library", "inbox", "more"]);
     }
   });
 });

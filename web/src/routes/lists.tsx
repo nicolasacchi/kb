@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ListsTabs } from "../components/nav/SectionTabs";
+import LibraryBack from "../components/nav/LibraryBack";
+import ContinueCard from "../components/lists/ContinueCard";
 import type { ListSummary } from "../api/client";
 import { useDocumentKb } from "../hooks/useDocumentKb";
 import { useKbs } from "../hooks/useKbs";
@@ -12,19 +14,18 @@ import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { documentCorpora, offeredKb } from "../lib/corpora";
+import { isLastList } from "../lib/lastList";
 import { toast } from "../lib/toast";
 
-// RL-track (v0.18) — /lists index: every reading list across the fleet's
-// kbs, pinned first, archived collapsed. Lives entirely on the ["lists"]
-// cache entry; the SSE bridge keeps it fresh (list.*, history.recorded).
+// RL-track (v0.18) — /lists index: the next document of the list used last,
+// then every reading list across the fleet's kbs as one short list of rows,
+// pinned first, archived collapsed. Lives on the ["lists"] cache entry (and the
+// ["list"] one of that list); the SSE bridge keeps it fresh.
 
 function NewListForm({
   onCreate,
-  autoFocus = false,
 }: {
   onCreate: (kb: string, title: string) => Promise<void>;
-  /** Phone: the row opens from the header Plus, so the field takes the caret. Absent on desktop (markup unchanged). */
-  autoFocus?: boolean;
 }) {
   const [title, setTitle] = useState("");
   const [kb, setKb] = useState<string>("");
@@ -64,7 +65,7 @@ function NewListForm({
           if (e.key === "Enter") void submit();
         }}
         aria-label="new list title"
-        {...(autoFocus ? { autoFocus: true } : {})}
+        autoFocus
       />
       {kbs.length > 1 && (
         <select
@@ -97,32 +98,22 @@ function NewListForm({
   );
 }
 
-function Section({
-  title,
+function Rows({
   lists,
   onPin,
   onArchive,
 }: {
-  title: string;
   lists: ListSummary[];
   onPin: (l: ListSummary, pinned: boolean) => void;
   onArchive: (l: ListSummary, archived: boolean) => void;
 }) {
   if (lists.length === 0) return null;
   return (
-    <section className="kb-lists__section">
-      {title && <h2 className="kb-lists__section-title">{title}</h2>}
-      <div className="kb-lists__grid">
-        {lists.map((l) => (
-          <ListCard
-            key={`${l.kb}/${l.id}`}
-            list={l}
-            onPin={onPin}
-            onArchive={onArchive}
-          />
-        ))}
-      </div>
-    </section>
+    <div className="kb-lists__rows">
+      {lists.map((l) => (
+        <ListCard key={`${l.kb}/${l.id}`} list={l} onPin={onPin} onArchive={onArchive} />
+      ))}
+    </div>
   );
 }
 
@@ -139,8 +130,14 @@ export default function ListsRoute() {
   const onPin = (l: ListSummary, v: boolean) => void setPinned(l, v).catch(failed);
   const onArchive = (l: ListSummary, v: boolean) => void setArchived(l, v).catch(failed);
 
+  // Pinned first, then as the daemon orders them.
+  const listed = [...pinned, ...active];
+  const unfinished = listed.filter((l) => l.entry_count > 0 && l.read_count < l.entry_count);
+  const current = unfinished.find(isLastList) ?? unfinished[0];
+
   return (
     <div className="kb-page kb-lists" data-testid="lists-view">
+      <LibraryBack />
       <ListsTabs />
       <header className="kb-lists__head">
         <h1 className="kb-lists__title">Reading lists</h1>
@@ -154,16 +151,19 @@ export default function ListsRoute() {
             onClick={() => setNewOpen((v) => !v)}
           />
         ) : (
-          <NewListForm
-            onCreate={async (kb, title) => {
-              await create(kb, title);
-            }}
-          />
+          <button
+            type="button"
+            className="kb-lists__quiet"
+            data-testid="lists-new-toggle"
+            aria-expanded={newOpen}
+            onClick={() => setNewOpen((v) => !v)}
+          >
+            New list
+          </button>
         )}
       </header>
-      {isMobile && newOpen && (
+      {newOpen && (
         <NewListForm
-          autoFocus
           onCreate={async (kb, title) => {
             await create(kb, title);
             setNewOpen(false);
@@ -178,38 +178,24 @@ export default function ListsRoute() {
           actions={[{ label: "Try again", onClick: refresh }]}
         />
       )}
-      {loading && <LoadingRows rows={3} rowHeight="98px" label="Loading reading lists" />}
-      {!loading && !error && pinned.length + active.length + archived.length === 0 && (
+      {loading && <LoadingRows rows={3} rowHeight="58px" label="Loading reading lists" />}
+      {!loading && !error && listed.length + archived.length === 0 && (
         <StateCard
           kind="empty"
           icon={<Icon.Tasks />}
           title="No reading lists yet"
-          reason={`A list keeps documents in the order you want to read them, and knows which ones you have read. Make one ${isMobile ? "with the plus above" : "above"}, or from the CLI.`}
+          reason="A list keeps documents in the order you want to read them. Open a document and choose Add to list."
           cli={'kb list create "Title"'}
         />
       )}
-      <Section title="Pinned" lists={pinned} onPin={onPin} onArchive={onArchive} />
-      <Section
-        title={pinned.length > 0 ? "Lists" : ""}
-        lists={active}
-        onPin={onPin}
-        onArchive={onArchive}
-      />
+      {current && <ContinueCard list={current} />}
+      <Rows lists={listed} onPin={onPin} onArchive={onArchive} />
       {archived.length > 0 && (
         <details className="kb-lists__archived">
           <summary className="kb-lists__section-title">
             Archived ({archived.length})
           </summary>
-          <div className="kb-lists__grid">
-            {archived.map((l) => (
-              <ListCard
-                key={`${l.kb}/${l.id}`}
-                list={l}
-                onPin={onPin}
-                onArchive={onArchive}
-              />
-            ))}
-          </div>
+          <Rows lists={archived} onPin={onPin} onArchive={onArchive} />
         </details>
       )}
     </div>

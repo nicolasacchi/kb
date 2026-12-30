@@ -32,7 +32,7 @@ use kb_core::storage::sqlite::ProjectStatsRow;
 use kb_core::sessions::live::{
     background_visible, derive_state, is_tool_label, tool_evidence_visible, tool_label,
     BackgroundCounts, BlockedRequest, Holder, LivePolicy, LiveState, LiveStatusInfo, NameSource,
-    StateSource, ToldLine, BACKGROUND_COUNT_MAX,
+    RunPlace, StateSource, ToldLine, BACKGROUND_COUNT_MAX,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
@@ -8396,11 +8396,21 @@ pub struct SessionViewResponse {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub side_lanes: Option<Vec<kb_core::sessions::view::SideLane>>,
     // FUBRANCH: ids of turns on a branch the conversation left (a rewound or
-    // edited Claude Code prompt), windowed like `turns`. Absent when nothing
-    // was rewound or the parentUuid chain cannot be trusted.
+    // edited prompt), windowed like `turns`. Absent when nothing was rewound
+    // or the chain cannot be trusted.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub rewound_turns: Option<Vec<String>>,
+    // WAYS-LEFT: what the agent wrote about such a branch, windowed the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub rewound_notes: Option<Vec<kb_core::sessions::view::RewoundNote>>,
+    // WAYS-LEFT: the left turns that are NOT among `turns`, in the lean shape
+    // alone: a reader that asks for the newest few keeps older ones it holds,
+    // and going back changes what those are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub rewound_elsewhere: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub outline: Option<Vec<kb_core::sessions::view::OutlineRow>>,
@@ -8804,6 +8814,8 @@ mod subagent_view_tests {
             turns: Some(Vec::new()),
             side_lanes: Some(Vec::new()),
             rewound_turns: None,
+            rewound_notes: None,
+            rewound_elsewhere: None,
             outline: None,
             tasks: None,
             subagents: None,
@@ -8972,6 +8984,26 @@ pub async fn view(
         )
     });
     let segment = segment_links(&session_id, &place.parts);
+    let kept_turn_ids: std::collections::HashSet<&str> =
+        kept_turns.iter().map(|t| t.id.as_str()).collect();
+    // Only what the kept turns are: absent when none of them was left behind.
+    let rewound_turns: Option<Vec<&str>> = fields
+        .turns
+        .then(|| {
+            let ids = view.rewound.iter().map(String::as_str);
+            ids.filter(|id| kept_turn_ids.contains(id))
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let rewound_notes = fields
+        .turns
+        .then(|| {
+            let notes = view.rewound_notes.iter();
+            notes
+                .filter(|n| kept_turn_ids.contains(n.turn_id.as_str()))
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
 
     let mut resp = if fields.lean {
         // TURNSLIM: borrowed, typed serialization straight from the cached view; the
@@ -8986,6 +9018,16 @@ pub async fn view(
                 turns: kept_turns,
                 cap_raw: turns_spec != TurnsSpec::All,
             }),
+            rewound_turns,
+            rewound_notes,
+            rewound_elsewhere: fields
+                .turns
+                .then(|| {
+                    let ids = view.rewound.iter().map(String::as_str);
+                    ids.filter(|id| !kept_turn_ids.contains(id))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| !v.is_empty()),
             outline: fields.outline.then_some(view.outline.as_slice()),
             tasks: fields.tasks.then_some(view.tasks_final.as_slice()),
             subagents: fields.subagents.then_some(view.subagents.as_slice()),
@@ -9002,8 +9044,6 @@ pub async fn view(
         })
         .into_response()
     } else {
-        let kept_turn_ids: std::collections::HashSet<&str> =
-            kept_turns.iter().map(|t| t.id.as_str()).collect();
         let body = SessionViewResponse {
             grammar: view.grammar.clone(),
             session_id: session_id.clone(),
@@ -9016,16 +9056,9 @@ pub async fn view(
             side_lanes: fields
                 .turns
                 .then(|| window_side_lanes(&view.side_lanes, &kept_turn_ids)),
-            rewound_turns: fields
-                .turns
-                .then(|| {
-                    view.rewound
-                        .iter()
-                        .filter(|id| kept_turn_ids.contains(id.as_str()))
-                        .cloned()
-                        .collect::<Vec<String>>()
-                })
-                .filter(|v| !v.is_empty()),
+            rewound_turns: rewound_turns.map(|v| v.into_iter().map(str::to_string).collect()),
+            rewound_notes: rewound_notes.map(|v| v.into_iter().cloned().collect()),
+            rewound_elsewhere: None,
             outline: fields.outline.then(|| view.outline.clone()),
             tasks: fields.tasks.then(|| view.tasks_final.clone()),
             subagents: fields.subagents.then(|| view.subagents.clone()),
@@ -9674,6 +9707,11 @@ pub struct BeatBody {
     pub harness: String,
     pub event: String,
     pub at: String,
+    /// When the hook started, in unix milliseconds: two beats of one second
+    /// have an order. A `Value`: what is no such number is dropped, and
+    /// `at` counts then.
+    #[serde(default)]
+    pub at_ms: Option<serde_json::Value>,
     pub host: Option<String>,
     pub pid: Option<i64>,
     pub cwd: Option<String>,
@@ -9799,6 +9837,25 @@ pub struct BeatDetail {
     /// the same reason `background` is; read by `terminal::go_on`.
     #[serde(default)]
     pub failed: Option<serde_json::Value>,
+    /// The subagent a beat is about; absent for the main thread. This and the
+    /// four below are `Value`s for the same reason `background` is, and are read
+    /// by [`ask_beat`] alone.
+    #[serde(default)]
+    pub agent: Option<serde_json::Value>,
+    /// Names the call that asks, on a `blocked` beat and on the `unblocked`
+    /// one that ends it.
+    #[serde(default)]
+    pub call: Option<serde_json::Value>,
+    /// What an `unblocked` beat ends: `"call"`, `"agent"`, else everything.
+    #[serde(default)]
+    pub scope: Option<serde_json::Value>,
+    /// `true` on a `blocked` beat that only follows a question which should
+    /// have been told of already.
+    #[serde(default)]
+    pub confirm: Option<serde_json::Value>,
+    /// `true` on a `turn_end` beat: a person stopped the turn.
+    #[serde(default)]
+    pub stopped: Option<serde_json::Value>,
 }
 
 /// Longest path/root/project string a beat may carry (bytes).
@@ -10014,6 +10071,70 @@ pub(crate) fn block_effect(event: &str) -> crate::live_registry::BlockEffect {
     }
 }
 
+/// A name a hook gives an agent or a call: at most `max` chars of
+/// `[A-Za-z0-9_.:-]`.
+fn hook_token(name: Option<&str>, max: usize) -> Option<String> {
+    let t = name?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-');
+    ((1..=max).contains(&t.len()) && t.chars().all(plain)).then(|| t.to_string())
+}
+
+/// A call name as the hooks send it, on a beat and on a dispatch request.
+pub(crate) fn ask_call(name: Option<&str>) -> Option<String> {
+    hook_token(name, 200)
+}
+
+/// What a beat says of the open questions (`crate::live_asks`). A hook that
+/// knows none of the fields says it as it always did: its `blocked` with a
+/// request asks, one without a request only follows, and its `unblocked` ends
+/// everything.
+fn ask_beat(
+    event: &str,
+    detail: Option<&BeatDetail>,
+    at_ms: Option<&serde_json::Value>,
+    at_unix: i64,
+    now_ms: i64,
+    has_request: bool,
+) -> crate::live_asks::AskBeat {
+    use crate::live_asks::{AskAct, AskBeat};
+    let is_true = |v: Option<&serde_json::Value>| v.and_then(serde_json::Value::as_bool);
+    let exact = at_ms.and_then(serde_json::Value::as_i64).filter(|n| *n > 0);
+    let agent = hook_token(detail.and_then(|d| d.agent.as_ref()?.as_str()), 128);
+    let call = ask_call(detail.and_then(|d| d.call.as_ref()?.as_str()));
+    let scope = detail.and_then(|d| d.scope.as_ref()?.as_str());
+    let confirms = is_true(detail.and_then(|d| d.confirm.as_ref())) == Some(true);
+    let stopped = is_true(detail.and_then(|d| d.stopped.as_ref())) == Some(true);
+    let act = match event {
+        "tool" => AskAct::Keep,
+        "prompt" | "turn_end" => AskAct::CloseMain,
+        "blocked" if confirms => AskAct::Confirm,
+        "blocked" if has_request || exact.is_some() || agent.is_some() || call.is_some() => {
+            AskAct::Raise
+        }
+        "blocked" => AskAct::Confirm,
+        "unblocked" => match (scope, &call) {
+            (Some("call"), Some(_)) => AskAct::CloseCall,
+            (Some("agent"), _) => AskAct::CloseAgent,
+            _ => AskAct::CloseAll,
+        },
+        _ => AskAct::CloseAll,
+    };
+    AskBeat {
+        act,
+        agent: agent.unwrap_or_default(),
+        call,
+        // A clock that runs ahead must not make every later answer an old one.
+        at_ms: exact.unwrap_or(at_unix.saturating_mul(1000)).min(now_ms),
+        exact: exact.is_some(),
+        heard_ms: now_ms,
+        stopped: match event {
+            "turn_end" => Some(stopped),
+            "unblocked" => None,
+            _ => Some(false),
+        },
+    }
+}
+
 /// A tool name safe to broadcast and render: 1..=128 chars of
 /// `[A-Za-z0-9_.:-]`.
 fn valid_tool_name(t: &str) -> bool {
@@ -10044,9 +10165,10 @@ fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, 
 
 /// The `session.state` SSE payload for one beat, or for a row that ended with
 /// its terminal (`terminal::events`), or `None` when the derived
-/// view `(state, blocked)`, the pending request's fingerprint AND whether
-/// background agents are reported (`agents_working`) did not
-/// change (a changed request on an already-blocked row fires too, carrying
+/// view `(state, blocked)`, the pending request's fingerprint, whether
+/// background agents are reported (`agents_working`), which question is shown
+/// of how many, whether kb is sure that it still waits AND whether the person
+/// stopped the turn did not change (a changed request on an already-blocked row fires too, carrying
 /// only the `request_kind` enum). Never carries free text
 /// (`detail_reason`, `title`, `last_line`, `cwd`); `blocked_tool` is a
 /// validated token and appears only on a blocked row.
@@ -10062,6 +10184,7 @@ fn session_state_payload(
         == (Some(outcome.state), Some(outcome.row.blocked))
         && outcome.previous_request_fp == request_fp
         && outcome.previous_reports_agents == outcome.row.reports_agents()
+        && outcome.previous_asks == Some(outcome.row.asks.mark())
     {
         return None;
     }
@@ -10083,7 +10206,17 @@ fn session_state_body(row: &crate::live_registry::LiveRow, state: LiveState) -> 
     if row.reports_agents() {
         v["agents_working"] = serde_json::Value::Bool(true);
     }
+    if row.asks.stopped() {
+        v["stopped"] = serde_json::Value::Bool(true);
+    }
     if row.blocked {
+        // The start of the question tells one from the next.
+        if let Some(asked) = row.blocked_since_unix {
+            v["asked_unix"] = asked.into();
+        }
+        if row.asks.unsure() {
+            v["asks_unsure"] = serde_json::Value::Bool(true);
+        }
         if let Some(t) = &row.blocked_tool {
             v["blocked_tool"] = serde_json::Value::String(t.clone());
         }
@@ -10118,6 +10251,14 @@ pub(crate) fn session_state_event(
     let mut payload = session_state_payload(outcome)?;
     payload["project"] = live_project(state, outcome.row.cwd.as_deref()).into();
     Some(payload)
+}
+
+/// Tell the pages of a change that no beat brought: the daemon found out itself
+/// that a question is over, or that it cannot see.
+pub(crate) fn emit_asks(state: &KbHandles, outcome: Option<&crate::live_registry::RecordOutcome>) {
+    if let Some(payload) = outcome.and_then(|o| session_state_event(state, o)) {
+        state.bus.emit("session.state", payload);
+    }
 }
 
 /// Parse the beat's `at` field: RFC 3339 (`kb-beat.sh` emits `date -u
@@ -10301,7 +10442,8 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         ));
     };
 
-    let now_unix = chrono::Utc::now().timestamp();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_unix = now_ms / 1000;
     // A resent beat is never from the future: it could not be replaced then.
     let at_unix = if resent {
         at_unix.min(now_unix)
@@ -10335,6 +10477,16 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         (background, background_known)
     };
     let request = sanitize_request(&body.event, body.detail.as_ref());
+    let asks = crate::live_asks::Asks::of_beat(ask_beat(
+        &body.event,
+        body.detail.as_ref(),
+        body.at_ms.as_ref(),
+        at_unix,
+        now_ms,
+        request.is_some(),
+    ));
+    // Background shells do not count: a dev server never ends.
+    let helpers = background.is_some_and(|b| b.agent > 0);
     let first_prompt = sanitize_first_prompt(body.first_prompt.as_deref());
     // The row's title is the same native-name hint as a status beat's: one
     // line, capped, scrubbed, dropped whole on a surviving token.
@@ -10407,10 +10559,12 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         background_known,
         term,
         term_bound_unix: None,
+        claimed_since_unix: None,
         status: None,
         request,
         first_prompt,
         told: None,
+        asks,
     };
 
     if resent {
@@ -10425,6 +10579,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
             payload["resent"] = true.into();
             state.bus.emit("session.state", payload);
         }
+        state.terminals.asks.wake();
         return Json(ResendBeatResponse {
             ok: true,
             session_id,
@@ -10433,6 +10588,12 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         .into_response();
     }
 
+    // A turn that a person stopped failed nothing, and frees nobody's message.
+    let stopped = row
+        .asks
+        .beat
+        .as_ref()
+        .is_some_and(|b| b.stopped == Some(true));
     let had_term_claim = term_str.is_some();
     let term_before = state
         .live_registry
@@ -10463,14 +10624,14 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         .filter(|term| term_before.as_ref() != Some(term))
     {
         crate::terminal::events::emit_row_changed(&state, &term);
+        // Its screen can be read from now on.
+        state.terminals.asks.wake();
     }
 
     // Whose turn is over decides when a message marked "send when done" goes.
     // Only a session in a terminal can have one; its claim counts too, since
     // the terminal may be bound a moment after this beat.
     let ending = if had_term_claim || outcome.row.term.is_some() {
-        // Background shells do not count: a dev server never ends.
-        let helpers = outcome.row.background.is_some_and(|b| b.agent > 0);
         state
             .terminals
             .when_done
@@ -10486,6 +10647,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         .term_for_session(&outcome.row.session_id, now_unix);
     if let Some(term) = bound {
         let failed = body.detail.as_ref().and_then(|d| d.failed.as_ref());
+        let failed = failed.filter(|_| !stopped);
         let failed = failed.and_then(|f| crate::terminal::go_on::Failed::from_wire(f, now_unix));
         let sid = &outcome.row.session_id;
         // A clock that runs ahead must not make every later beat an old one.
@@ -10506,6 +10668,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         {
             state.terminals.operator_input.asked(&term);
         }
+        state.terminals.asks.wake();
     }
 
     // kbt2 DISP23: a `prompt` or `turn_end` beat reaches the dispatch
@@ -10524,7 +10687,11 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         tokio::spawn(async move {
             svc.on_beat(&sid).await;
             if turn_end {
-                let done = svc.on_turn_end(&sid).await;
+                let done = if stopped {
+                    svc.on_turn_stopped(&sid).await
+                } else {
+                    svc.on_turn_end(&sid).await
+                };
                 let taken = done
                     .iter()
                     .any(|(_, o)| *o == crate::dispatch_delivery::SubmitOutcome::Delivered);
@@ -10624,9 +10791,9 @@ pub struct LiveStatusRow {
     pub artifact_id: Option<String>,
     /// [`map_event`]'s holder mapping keeps `blocked` a flag on
     /// `Holder::Agent` rather than a new `LiveState` variant. It feeds the
-    /// "Needs you" lane: a sticky flag on a working/stalled agent row, set
-    /// by a `blocked` beat, kept by `tool` beats and cleared by any other
-    /// event (OL IDEA1). Tier-0 rows are never blocked.
+    /// "Needs you" lane: at least one question of this session is open now
+    /// (`crate::live_asks`). The fields below tell of the one that is shown.
+    /// Never on a session that is presumed ended, nor on a Tier-0 row.
     pub blocked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
@@ -10636,10 +10803,24 @@ pub struct LiveStatusRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub blocked_tool: Option<String>,
-    /// Unix seconds of the beat that raised the block. Blocked rows only.
+    /// Unix seconds of the beat that raised the shown question; it stays for
+    /// the life of that question. Blocked rows only.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub blocked_since_unix: Option<i64>,
+    /// `true` when kb cannot see whether that question still waits. Blocked
+    /// rows only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub asks_unsure: Option<bool>,
+    /// How many more questions of this session are open. Blocked rows only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub asks_more: Option<u32>,
+    /// `true` when a person stopped the last turn and nothing began since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub stopped: Option<bool>,
     /// The most recent tool this session STARTED that kb heard about (a
     /// name-only label, never arguments). Started is not running. Quiet
     /// agent-held hook rows only (OL IDEA4).
@@ -10662,6 +10843,15 @@ pub struct LiveStatusRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub term: Option<String>,
+    /// Where the session runs, seen from kb's own terminals: `terminal` is the
+    /// bound row, `inside` says it runs in one of them but is not its program
+    /// (a helper), `outside` says it runs in none. Absent = not known: a
+    /// capture row, an ended one, `[terminal]` off, a claim younger than 20 s,
+    /// or a harness whose beats never name a terminal. Display only. It names
+    /// no terminal and no path, so it passes the non-loopback scrub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub place: Option<RunPlace>,
     /// STATREG: the typed status a `status` beat merged into this hook row
     /// (model, context %, cost, permission mode, branch). Separate from the
     /// top-level `model` (the lifecycle beats' own field). Display only;
@@ -11236,11 +11426,14 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                 Some(t) => (Some(t.name.clone()), Some(t.at_unix)),
                 None => (None, None),
             };
-            let term = r
+            let bound = r
                 .term
-                .take()
-                .filter(|t| term_winners.get(t) == Some(&r.session_id))
+                .as_ref()
+                .is_some_and(|t| term_winners.get(t) == Some(&r.session_id));
+            let place = r
+                .place(bound, live_state, now_unix)
                 .filter(|_| terminal_enabled);
+            let term = r.term.take().filter(|_| bound && terminal_enabled);
             Some(LiveStatusRow {
                 resume: resume_command(&r.harness, &r.session_id, r.cwd.as_deref()),
                 // A3 — resolved to the tree root (or left `None`) by the
@@ -11265,10 +11458,16 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                 detail_reason: r.detail_reason,
                 blocked_tool: r.blocked_tool,
                 blocked_since_unix: r.blocked_since_unix,
+                asks_unsure: (r.blocked && r.asks.unsure()).then_some(true),
+                asks_more: u32::try_from(r.asks.more())
+                    .ok()
+                    .filter(|n| r.blocked && *n > 0),
+                stopped: r.asks.stopped().then_some(true),
                 last_tool,
                 last_tool_at,
                 background: r.background.filter(|_| background_visible(live_state)),
                 term,
+                place,
                 status: r.status,
                 request: r.request.filter(|_| r.blocked),
                 told: r.told,
@@ -11377,11 +11576,15 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         detail_reason: None,
                         blocked_tool: None,
                         blocked_since_unix: None,
+                        asks_unsure: None,
+                        asks_more: None,
+                        stopped: None,
                         // A capture is not live evidence.
                         last_tool: None,
                         last_tool_at: None,
                         background: None,
                         term: None,
+                        place: None,
                         status: None,
                         request: None,
                         told: None,
@@ -11685,10 +11888,14 @@ mod lsc2_tests {
             detail_reason: None,
             blocked_tool: None,
             blocked_since_unix: None,
+            asks_unsure: None,
+            asks_more: None,
+            stopped: None,
             last_tool: None,
             last_tool_at: None,
             background: None,
             term: None,
+            place: None,
             status: None,
             request: None,
             told: None,
@@ -12113,6 +12320,134 @@ mod lsc2_tests {
         assert!(reason.ends_with("[redacte…"), "{reason}");
     }
 
+    /// What the `detail` of `event` says of the questions, heard at second 100.
+    fn asks_of(
+        event: &str,
+        detail: serde_json::Value,
+        at_ms: Option<serde_json::Value>,
+    ) -> crate::live_asks::AskBeat {
+        let detail: BeatDetail = serde_json::from_value(detail).unwrap();
+        ask_beat(
+            event,
+            Some(&detail),
+            at_ms.as_ref(),
+            100,
+            100_900,
+            detail.request.is_some(),
+        )
+    }
+
+    #[test]
+    fn a_beat_says_which_questions_it_opens_and_ends() {
+        use crate::live_asks::AskAct;
+        let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let act = |event: &str, detail: &str| asks_of(event, json(detail), None).act;
+        for (event, detail, want) in [
+            ("blocked", r#"{"request": {"kind": "plan"}}"#, AskAct::Raise),
+            ("blocked", r#"{"call": "toolu_1"}"#, AskAct::Raise),
+            ("blocked", r#"{"agent": "a-1"}"#, AskAct::Raise),
+            // An older hook sends its notification without a word.
+            ("blocked", r#"{"reason": "needs you"}"#, AskAct::Confirm),
+            (
+                "blocked",
+                r#"{"call": "toolu_1", "confirm": true}"#,
+                AskAct::Confirm,
+            ),
+            (
+                "unblocked",
+                r#"{"call": "toolu_1", "scope": "call"}"#,
+                AskAct::CloseCall,
+            ),
+            (
+                "unblocked",
+                r#"{"agent": "a-1", "scope": "agent"}"#,
+                AskAct::CloseAgent,
+            ),
+            // No call, no scope, or one of tomorrow: everything, as before.
+            ("unblocked", r#"{"scope": "call"}"#, AskAct::CloseAll),
+            ("unblocked", r#"{"scope": 7}"#, AskAct::CloseAll),
+            ("unblocked", "{}", AskAct::CloseAll),
+            ("tool", "{}", AskAct::Keep),
+            ("prompt", "{}", AskAct::CloseMain),
+            ("turn_end", "{}", AskAct::CloseMain),
+            ("start", "{}", AskAct::CloseAll),
+            ("end", "{}", AskAct::CloseAll),
+        ] {
+            assert_eq!(act(event, detail), want, "{event} {detail}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_field_of_a_beat_is_dropped_and_the_beat_stays() {
+        let bad = serde_json::json!({
+            "agent": "no spaces please", "call": {"id": 1}, "confirm": "yes",
+            "stopped": "true", "scope": [],
+        });
+        let b = asks_of("turn_end", bad, Some("soon".into()));
+        assert_eq!((b.agent.as_str(), b.call.as_deref()), ("", None));
+        assert_eq!((b.at_ms, b.exact, b.stopped), (100_000, false, Some(false)));
+        let b = asks_of(
+            "turn_end",
+            serde_json::json!({"stopped": true}),
+            Some(100_250.into()),
+        );
+        assert_eq!((b.at_ms, b.exact, b.stopped), (100_250, true, Some(true)));
+        // Of the future: not later than when it was heard.
+        let b = asks_of("tool", serde_json::json!({}), Some(999_999_999.into()));
+        assert_eq!(b.at_ms, 100_900);
+        assert_eq!(ask_call(Some(&"a".repeat(200))).map(|c| c.len()), Some(200));
+        assert_eq!(ask_call(Some(&"a".repeat(201))), None);
+    }
+
+    /// The fields that no beat of [`drive`] brings.
+    #[test]
+    fn a_stopped_turn_and_a_doubt_are_told_and_carry_no_text() {
+        use crate::live_asks::{AskAct, AskBeat, AskWhich, Asks};
+        let reg = crate::live_registry::LiveRegistry::new();
+        drive_with(
+            &reg,
+            "blocked",
+            Some("Bash"),
+            1_000,
+            Some(serde_json::json!({"kind": "permission", "tool": "Bash", "summary": "secret"})),
+        )
+        .unwrap();
+        let out = reg.screen_said("s", None, Some(true), 1_005).unwrap();
+        let doubt = session_state_payload(&out).expect("told");
+        assert_eq!(doubt["asks_unsure"], serde_json::json!(true));
+        assert_eq!(doubt["asked_unix"], serde_json::json!(1_000));
+        assert!(!doubt.to_string().contains("secret"), "{doubt}");
+        assert!(reg.screen_said("s", None, Some(true), 1_006).is_none());
+
+        let closed = reg.close_questions("s", &AskWhich::All, i64::MAX, 1_007_000);
+        let over = session_state_payload(&closed.unwrap()).expect("told");
+        assert_eq!(over["blocked"], serde_json::json!(false));
+        assert!(over.get("asked_unix").is_none() && over.get("asks_unsure").is_none());
+
+        let mut row = reg.row_of("s").unwrap();
+        row.holder = Holder::Human;
+        row.asks = Asks::of_beat(AskBeat {
+            act: AskAct::CloseMain,
+            agent: String::new(),
+            call: None,
+            at_ms: 1_008_000,
+            exact: true,
+            heard_ms: 1_008_000,
+            stopped: Some(true),
+        });
+        let end = session_state_payload(&reg.record_beat(row, 1_008)).expect("told");
+        assert_eq!(end["stopped"], serde_json::json!(true));
+        for payload in [&doubt, &over, &end] {
+            for key in payload.as_object().unwrap().keys() {
+                let known = super::super::schema::SESSION_STATE_KEYS;
+                assert!(
+                    known.iter().any(|k| k.trim_end_matches('?') == key),
+                    "{key}"
+                );
+            }
+        }
+    }
+
     /// Drive one beat through the real registry + payload builder.
     fn drive(
         reg: &crate::live_registry::LiveRegistry,
@@ -12164,10 +12499,12 @@ mod lsc2_tests {
             background_known: false,
             term: None,
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request,
             first_prompt: None,
             told: None,
+            asks: Default::default(),
         };
         let out = reg.record_beat_effect(row, at, block_effect(event));
         session_state_payload(&out)
@@ -12279,7 +12616,9 @@ mod lsc2_tests {
         .unwrap();
         assert_eq!(waits["agents_working"], serde_json::json!(true));
         // `resent` is set by the route, on what a restarted daemon hears again.
-        declared_all.retain(|k| k != "agents_working" && k != "resent");
+        // The other two are tested where they arise.
+        let elsewhere = ["agents_working", "resent", "asks_unsure", "stopped"];
+        declared_all.retain(|k| !elsewhere.contains(&k.as_str()));
         assert_eq!(keys(&with_request), declared_all);
         let mut without_request = declared_all.clone();
         without_request.retain(|k| k != "request_kind");
@@ -12754,17 +13093,11 @@ mod lsc2_tests {
 
     fn detail(paths: &[&str], root: Option<&str>, project: Option<&str>) -> BeatDetail {
         BeatDetail {
-            reason: None,
             tool: Some("Edit".to_string()),
             paths: paths.iter().map(|s| serde_json::json!(s)).collect(),
             root: root.map(str::to_string),
             project: project.map(str::to_string),
-            worktree: None,
-            phase: None,
-            background: None,
-            background_known: None,
-            request: None,
-            failed: None,
+            ..Default::default()
         }
     }
 
@@ -12924,10 +13257,12 @@ mod lsc2_tests {
             background_known: false,
             term: None,
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request: None,
             first_prompt: None,
             told: None,
+            asks: Default::default(),
         };
         let a = reg.record_beat(
             mk("a", sanitize_touches("tool", with.detail.as_ref(), 500)),
@@ -13170,10 +13505,12 @@ mod lsc2_tests {
             background_known: false,
             term: None,
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request: None,
             first_prompt: None,
             told: None,
+            asks: Default::default(),
         };
         reg.record_beat_effect(row, at, block_effect(event))
     }
@@ -13416,10 +13753,12 @@ mod lsc2_tests {
                 background_known: false,
                 term: term.map(str::to_string),
                 term_bound_unix: None,
+                claimed_since_unix: None,
                 status: None,
                 request: None,
                 first_prompt: None,
                 told: None,
+                asks: Default::default(),
             };
             reg.record_beat_term(r, now, crate::live_registry::BlockEffect::Clear, is_start)
         };
@@ -15081,10 +15420,14 @@ mod evidence_wire_tests {
             detail_reason: None,
             blocked_tool: None,
             blocked_since_unix: None,
+            asks_unsure: None,
+            asks_more: None,
+            stopped: None,
             last_tool: None,
             last_tool_at: None,
             background: None,
             term: None,
+            place: None,
             status: None,
             request: None,
             told: None,

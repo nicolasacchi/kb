@@ -25,7 +25,7 @@ test.describe("mobile layout", () => {
     await request.dispose();
   });
 
-  test("gallery: compact header, rail hidden, drawer absent, no x-overflow", async ({
+  test("gallery: compact header, filters closed, drawer absent, no x-overflow", async ({
     page,
   }) => {
     await page.goto(`${base()}/`);
@@ -40,12 +40,12 @@ test.describe("mobile layout", () => {
     await expect(page.locator(".kb-head .kb-inbox")).toBeHidden();
     await expect(page.locator(".kb-head .kb-anchor")).toBeAttached();
     await expect(page.locator(".kb-head .kb-anchor")).toBeHidden();
-    await expect(page.locator(".body--with-rail > .kb-side")).toBeHidden();
+    await expect(page.locator(".kb-side")).toHaveCount(0);
     await expect(page.locator("[data-kb-sheet]")).toHaveCount(0);
     await expectNoHorizontalScroll(page);
   });
 
-  test("hamburger opens the drawer; a filter tap keeps it open", async ({
+  test("hamburger opens the drawer; the filters are a sheet of the Library, and a tap keeps it open", async ({
     page,
   }) => {
     await page.goto(`${base()}/`);
@@ -57,7 +57,7 @@ test.describe("mobile layout", () => {
 
     // W3 — the hidden header pills' destinations are homed as drawer rows
     // (mobile's ONLY route to /inbox + /anchors: the bottom bar homes just
-    // Recent/Search/Memory/Lists). Badges carry the same counts the pills
+    // Worklog/Library/Inbox). Badges carry the same counts the pills
     // showed — ≥1 thanks to the seeds.
     const inboxRow = drawer.getByTestId("drawer-inbox");
     await expect(inboxRow).toBeVisible();
@@ -66,14 +66,16 @@ test.describe("mobile layout", () => {
     await expect(anchorsRow).toBeVisible();
     await expect(anchorsRow.locator(".kb-navlist__badge")).toHaveText(/[1-9]/);
 
-    // Regression guard: toggling a filter changes ?…= but must NOT close the
-    // drawer (the close-effect was keyed on loc.search and slammed it shut on
-    // every tag tap; now keyed on loc.pathname only).
-    await drawer.locator(".kb-side__dates button", { hasText: "7d" }).click();
+    await expect(drawer.locator(".kb-side")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+
+    // A choice changes ?…= and must NOT close the sheet: several are made in one go.
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
+    const filters = page.getByRole("dialog", { name: "Filter" });
+    await filters.getByRole("button", { name: "Last 7 days" }).click();
     await expect(page).toHaveURL(/since=7d/);
-    await expect(drawer).toBeVisible();
-    // …and the nav list survives the re-render (drawer didn't re-mount empty).
-    await expect(drawer.locator(".kb-navlist__row").first()).toBeVisible();
+    await expect(filters).toBeVisible();
   });
 
   test("a drawer nav row navigates and closes the drawer", async ({ page }) => {
@@ -112,7 +114,7 @@ test.describe("mobile library landing (OL L6)", () => {
       return Math.abs((g.top + g.bottom) / 2 - (b.top + b.bottom) / 2);
     });
     expect(offCentre).toBeLessThan(4);
-    await expect(page.locator(".kb-tabbar .kb-tabbar__tab").first()).toHaveText("Library");
+    await expect(page.locator('.kb-tabbar [data-kb-tab="library"]')).toHaveText("Library");
   });
 
 });

@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
 //
-// DK-READER - the desktop dock: a six-tab icon rail (the strip keeps exactly six `[data-kb-itab]`), the active
-// tab's word beside it, and a dock toggle OUTSIDE the strip that collapses the dock to an icon rail and
-// persists `kb:inspector-collapsed.detail`. The phone sheet renders none of it.
+// The document's panel on a computer: six tabs on the shared frame, one of them open and only its body on the
+// page, and the closed strip. What a stored choice opens, where the focus goes, and what About says.
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import PreviewInspector from "./PreviewInspector";
-import { LiveTailPortalProvider } from "../context/LiveTailPortalContext";
 import type { DocSummary } from "../api/client";
 import { __resetToasts, peekToasts } from "../lib/toast";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const KEY = "kb:inspector-collapsed.detail";
+const TAB_KEY = "kb:inspector-tab.detail";
 const DOC: DocSummary = {
   id: "abc123def456",
   title: "Doc",
@@ -24,10 +23,45 @@ const DOC: DocSummary = {
   source_relative: "doc.html",
   word_count: 500,
 };
+type Props = React.ComponentProps<typeof PreviewInspector>;
 
-function stubMedia(mobile: boolean) {
+function tree(props: Partial<Props> = {}) {
+  return (
+    <MemoryRouter>
+      <PreviewInspector
+        kb="docs"
+        doc={DOC}
+        onComments={() => undefined}
+        onVersions={() => undefined}
+        {...props}
+      />
+    </MemoryRouter>
+  );
+}
+function mount(node = tree()) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+  const at = <T extends HTMLElement>(sel: string) => container.querySelector<T>(sel)!;
+  return { container, at, open: () => at('[role="tab"][aria-selected="true"]') };
+}
+/** The panel with the route's part of it: which of Comments and Versions is open. */
+function Route(props: Partial<Props>) {
+  const [mode, setMode] = useState<Props["panelMode"]>("inspect");
+  return tree({
+    panelMode: mode,
+    onComments: () => setMode("comments"),
+    onVersions: () => setMode("versions"),
+    onSwitchToInspect: () => setMode("inspect"),
+    panelSlot: mode === "inspect" ? undefined : <div data-testid="slot">{mode}</div>,
+    ...props,
+  });
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  __resetToasts();
   window.matchMedia = ((q: string) => ({
-    matches: q.includes("max-width") ? mobile : false,
+    matches: false,
     media: q,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -36,31 +70,6 @@ function stubMedia(mobile: boolean) {
     dispatchEvent: () => false,
     onchange: null,
   })) as unknown as typeof window.matchMedia;
-}
-
-function tree(props: Partial<React.ComponentProps<typeof PreviewInspector>> = {}) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return (
-    <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <LiveTailPortalProvider>
-          <PreviewInspector
-            kb="docs"
-            doc={DOC}
-            docked
-            onComments={() => undefined}
-            onVersions={() => undefined}
-            {...props}
-          />
-        </LiveTailPortalProvider>
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
-}
-const mount = (props: Partial<React.ComponentProps<typeof PreviewInspector>> = {}) => render(tree(props));
-
-beforeEach(() => {
-  localStorage.clear();
   vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
 });
 afterEach(() => {
@@ -68,102 +77,153 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("PreviewInspector desktop dock (DK-READER)", () => {
-  beforeEach(() => stubMedia(false));
-
-  it("keeps exactly six tabs inside the strip and puts the dock toggle outside it", () => {
-    const { container } = mount();
-    const strip = container.querySelector(".kb-pinsp__icons")!;
-    expect(strip.querySelectorAll("[data-kb-itab]")).toHaveLength(6);
-    const toggle = container.querySelector('[data-kb-act="dock-toggle"]')!;
-    expect(toggle).not.toBeNull();
-    expect(strip.contains(toggle)).toBe(false);
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    expect(toggle.getAttribute("aria-label")).toBe("collapse dock");
-    // comments and versions icons stay in the strip, as before
-    expect(strip.querySelector('[data-kb-act="dock-comments"]')).not.toBeNull();
-    expect(strip.querySelector('[data-kb-act="dock-versions"]')).not.toBeNull();
+describe("the tabs", () => {
+  it("are About, Comments, Links, Folder, Sessions and Versions, and only the open one shows its name", () => {
+    const { container, at } = mount();
+    const tabs = [...container.querySelectorAll('.kb-pinsp__icons [role="tab"]')];
+    expect(tabs.map((t) => t.getAttribute("title"))).toEqual(["About", "Comments", "Links", "Folder", "Sessions", "Versions"]);
+    expect(tabs.map((t) => t.getAttribute("data-kb-itab") ?? t.getAttribute("data-kb-act"))).toEqual([
+      "all",
+      "dock-comments",
+      "links",
+      "folder",
+      "sessions",
+      "dock-versions",
+    ]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["About", "", "", "", "", ""]);
+    // Shrink is no tab.
+    expect(at(".kb-pinsp__icons").contains(at('[data-kb-act="dock-toggle"]'))).toBe(false);
   });
 
-  it("shows the active tab's word beside the strip, and the panel's word in a panel mode", () => {
-    const about = mount();
-    expect(about.container.querySelector(".kb-pinsp__rail-lbl")?.textContent).toBe("About");
-    about.unmount();
-    const comments = mount({ panelMode: "comments", panelSlot: <div data-testid="slot" /> });
-    expect(comments.container.querySelector(".kb-pinsp__rail-lbl")?.textContent).toBe("Comments");
+  it("have no Comments without a way to them, and call the folder of a session's record Work", () => {
+    const { container } = mount(tree({ onComments: undefined, doc: { ...DOC, kb_category: "memory-session" } }));
+    expect([...container.querySelectorAll('[role="tab"]')].map((t) => t.getAttribute("title"))).toEqual([
+      "About",
+      "Links",
+      "Work",
+      "Sessions",
+      "Versions",
+    ]);
   });
 
-  it("collapses to an icon rail, persists the choice, and a remount restores it", () => {
-    const first = mount({ panelMode: "comments", panelSlot: <div data-testid="slot" /> });
-    expect(first.container.querySelector('[data-testid="slot"]')).not.toBeNull();
-    fireEvent.click(first.container.querySelector('[data-kb-act="dock-toggle"]')!);
-    expect(localStorage.getItem(KEY)).toBe("true");
-    const aside = first.container.querySelector("aside.kb-pinsp")!;
-    expect(aside.className).toContain("kb-pinsp--rail");
-    // icon rail only: the body and the panel slot are unmounted, the rail icons stay
-    expect(first.container.querySelector(".kb-pinsp__body")).toBeNull();
-    expect(first.container.querySelector('[data-testid="slot"]')).toBeNull();
-    expect(first.container.querySelector('[data-kb-act="dock-comments"]')).not.toBeNull();
-    expect(first.container.querySelector('[data-kb-act="dock-versions"]')).not.toBeNull();
-    expect(first.container.querySelector('[data-kb-act="dock-toggle"]')!.getAttribute("aria-pressed")).toBe("true");
-    expect(first.container.querySelector(".kb-pinsp__rail-lbl")).toBeNull();
-    first.unmount();
-
-    const again = mount();
-    expect(again.container.querySelector("aside.kb-pinsp")!.className).toContain("kb-pinsp--rail");
-    expect(again.container.querySelector(".kb-pinsp__body")).toBeNull();
-    fireEvent.click(again.container.querySelector('[data-kb-act="dock-toggle"]')!);
-    expect(localStorage.getItem(KEY)).toBe("false");
-    expect(again.container.querySelector(".kb-pinsp__body")).not.toBeNull();
+  it("carry one number: the open comments", () => {
+    const { container, at } = mount(tree({ commentCount: 3 }));
+    expect([...container.querySelectorAll(".kb-panel__badge")].map((b) => b.getAttribute("data-kb-act"))).toEqual(["comments-badge"]);
+    expect(at('[data-kb-act="dock-comments"]').getAttribute("aria-label")).toBe("Comments, 3 open");
   });
 
-  it("a rail icon clicked while collapsed expands the dock", () => {
-    localStorage.setItem(KEY, "true");
-    const onComments = vi.fn();
-    const { container } = mount({ onComments });
-    fireEvent.click(container.querySelector('[data-kb-act="dock-comments"]')!);
-    expect(localStorage.getItem(KEY)).toBe("false");
-    expect(onComments).toHaveBeenCalledTimes(1);
-    act(() => undefined);
-    expect(container.querySelector("aside.kb-pinsp")!.className).not.toContain("kb-pinsp--rail");
+  it("open what was chosen last, also under the name of a tab that is gone", () => {
+    for (const [stored, title] of [["meta", "About"], ["story", "Sessions"], ["folder", "Folder"], ["toString", "About"]] as const) {
+      localStorage.setItem(TAB_KEY, stored);
+      expect(mount().open().getAttribute("title"), stored).toBe(title);
+      cleanup();
+    }
   });
-});
 
-describe("PreviewInspector desktop rail and About", () => {
-  beforeEach(() => stubMedia(false));
-
-  it("is one Tab stop: the arrows move the focus and switch nothing", () => {
-    const { container } = mount();
-    const strip = container.querySelector(".kb-pinsp__icons")!;
-    const tabs = [...strip.querySelectorAll<HTMLElement>('[role="tab"]')];
+  it("are one Tab stop, and the arrows open the next one", () => {
+    const { container, open } = mount(<Route />);
+    const tabs = [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
     expect(tabs.filter((t) => t.tabIndex === 0)).toEqual([tabs[0]]);
     tabs[0]!.focus();
     fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(tabs[1]);
-    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(tabs[1]!, { key: "End" });
-    expect(document.activeElement).toBe(strip.querySelector('[data-kb-act="dock-versions"]'));
+    expect(open().getAttribute("title")).toBe("Comments");
+    expect(document.activeElement).toBe(open());
+    fireEvent.keyDown(open(), { key: "ArrowRight" });
+    expect(open().getAttribute("title")).toBe("Links");
+    expect(container.querySelector('[data-testid="slot"]')).toBeNull();
+    expect(localStorage.getItem(TAB_KEY)).toBe("links");
   });
 
-  it("fills the badge for open comments only, and names the count", () => {
-    const { container } = mount({ commentCount: 3 });
-    expect([...container.querySelectorAll(".kb-pinsp__itab-badge")].map((b) => b.getAttribute("data-kb-act"))).toEqual([
-      "comments-badge",
-    ]);
-    expect(container.querySelector('[data-kb-act="dock-comments"]')!.getAttribute("aria-label")).toBe("comments (3)");
+  it("do nothing when the open one is pressed", () => {
+    const calls = { onComments: vi.fn(), onSwitchToInspect: vi.fn() };
+    const { at } = mount(tree({ panelMode: "comments", panelSlot: <div data-testid="slot" />, ...calls }));
+    fireEvent.click(at('[data-kb-act="dock-comments"]'));
+    expect(calls.onComments).not.toHaveBeenCalled();
+    expect(calls.onSwitchToInspect).not.toHaveBeenCalled();
+    expect(at('[data-testid="slot"]')).not.toBeNull();
   });
+
+  it("have only the open one's body on the page", () => {
+    const { container, at } = mount(<Route />);
+    expect(container.querySelector('[data-testid="rail-passport"]')).not.toBeNull();
+    fireEvent.click(at('[data-kb-itab="sessions"]'));
+    expect(container.querySelector('[data-testid="rail-passport"]')).toBeNull();
+    expect(container.querySelector('[data-testid="rail-story"]')).not.toBeNull();
+    fireEvent.click(at('[data-kb-act="dock-versions"]'));
+    expect(at(".kb-pinsp__body").textContent).toBe("versions");
+    expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+  });
+});
+
+describe("the closed panel", () => {
+  it("is a strip of the same tabs without a body; Shrink and Expand hand each other the focus", () => {
+    const first = mount(<Route />);
+    fireEvent.click(first.at('[data-kb-act="dock-comments"]'));
+    first.at('[data-kb-act="dock-toggle"]').focus();
+    fireEvent.click(first.at('[data-kb-act="dock-toggle"]'));
+    expect(localStorage.getItem(KEY)).toBe("true");
+    expect(first.at("aside.kb-pinsp").className).toContain("kb-pinsp--rail");
+    expect(first.container.querySelector(".kb-pinsp__body, [data-testid=\"slot\"]")).toBeNull();
+    expect(first.container.querySelectorAll("[data-kb-itab], [data-kb-act^=\"dock-\"]:not([data-kb-act=\"dock-toggle\"])")).toHaveLength(6);
+    expect(document.activeElement).toBe(first.at('[data-kb-act="dock-toggle"]'));
+    expect(document.activeElement!.getAttribute("aria-label")).toBe("Expand panels");
+    cleanup();
+
+    const again = mount(<Route />);
+    expect(again.at("aside.kb-pinsp").className).toContain("kb-pinsp--rail");
+    fireEvent.click(again.at('[data-kb-act="dock-toggle"]'));
+    expect(localStorage.getItem(KEY)).toBe("false");
+    expect(again.at(".kb-pinsp__body")).not.toBeNull();
+    expect(document.activeElement!.getAttribute("aria-label")).toBe("Shrink panels");
+  });
+
+  it("opens on the tab whose icon is pressed, with the focus on it", () => {
+    localStorage.setItem(KEY, "true");
+    const { at, open } = mount(<Route />);
+    fireEvent.click(at('[data-kb-act="dock-comments"]'));
+    expect(localStorage.getItem(KEY)).toBe("false");
+    expect(at('[data-testid="slot"]').textContent).toBe("comments");
+    expect(document.activeElement).toBe(open());
+    expect(open().getAttribute("title")).toBe("Comments");
+  });
+});
+
+describe("About", () => {
+  const TAGGED = { ...DOC, tags: ["alpha", "beta"], kb_category: "design" };
 
   it("shows each tag once, with its words in the ink and its hue on the border", () => {
-    const { container } = mount({
-      doc: { ...DOC, tags: ["alpha", "beta"], kb_category: "design" },
-      onMetaChange: () => undefined,
-    });
+    const { container, at } = mount(tree({ doc: TAGGED, onMetaChange: () => undefined }));
     expect([...container.querySelectorAll(".kb-pinsp__tagchip-link")].map((a) => a.textContent)).toEqual(["alpha", "beta"]);
-    const text = container.querySelector(".kb-pinsp__body")!.textContent!;
-    expect(text.split("alpha")).toHaveLength(2);
-    const chip = container.querySelector<HTMLElement>(".kb-pinsp__tagchip")!;
+    expect(at(".kb-pinsp__body").textContent!.split("alpha")).toHaveLength(2);
+    const chip = at(".kb-pinsp__tagchip");
     expect(chip.style.color).toBe("");
     expect(chip.style.borderColor).not.toBe("");
+  });
+
+  it("has the editor behind Edit tags, and no editor for the second document", () => {
+    const { container, at } = mount(tree({ doc: TAGGED, onMetaChange: () => undefined }));
+    expect(container.querySelector('input, [aria-label^="remove tag"]')).toBeNull();
+    fireEvent.click(at('[data-kb-act="edit-tags"]'));
+    expect(at('[aria-label="remove tag alpha"]')).not.toBeNull();
+    expect(at<HTMLInputElement>('input[aria-label="artifact category"]').value).toBe("design");
+    fireEvent.click(at('[data-kb-act="edit-tags"]'));
+    expect(container.querySelector("input")).toBeNull();
+    cleanup();
+    expect(mount(tree({ doc: TAGGED })).container.querySelector('[data-kb-act="edit-tags"]')).toBeNull();
+  });
+
+  it("has at most one main button, and it marks the document as read", () => {
+    const toggle = vi.fn();
+    const { container } = mount(tree({ doc: TAGGED, onMetaChange: () => undefined, readMark: { state: "unread", mark: null, toggle } }));
+    const main = container.querySelectorAll(".kb-panel__btn--main");
+    expect(main).toHaveLength(1);
+    fireEvent.click(main[0]!);
+    expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the contents to the index beside the page", () => {
+    const { container } = mount();
+    expect(container.querySelector('[data-testid="rail-contents"]')).toBeNull();
   });
 
   it("a removed tag can be put back", async () => {
@@ -180,33 +240,19 @@ describe("PreviewInspector desktop rail and About", () => {
         });
       }),
     );
-    __resetToasts();
     // The route owns the document: it takes the patch, as detail.tsx does.
-    function Route() {
+    function Owner() {
       const [doc, setDoc] = useState<DocSummary>({ ...DOC, tags: ["alpha", "beta"] });
       return tree({ doc, onMetaChange: (patch) => setDoc((d) => ({ ...d, ...patch })) });
     }
-    const { container } = render(<Route />);
+    const { container, at } = mount(<Owner />);
     const chips = () => [...container.querySelectorAll(".kb-pinsp__tagchip-link")].map((a) => a.textContent);
-    fireEvent.click(container.querySelector('[aria-label="remove tag alpha"]')!);
+    fireEvent.click(at('[data-kb-act="edit-tags"]'));
+    fireEvent.click(at('[aria-label="remove tag alpha"]'));
     await waitFor(() => expect(peekToasts()).toHaveLength(1));
     expect(chips()).toEqual(["beta"]);
     act(() => peekToasts()[0]!.action!.onClick());
     await waitFor(() => expect(saved).toEqual([["beta"], ["alpha", "beta"]]));
     expect(chips()).toEqual(["alpha", "beta"]);
-  });
-});
-
-describe("PreviewInspector phone sheet is unchanged by the desktop dock", () => {
-  beforeEach(() => stubMedia(true));
-
-  it("renders no toggle, no wrapper, no label and ignores a stored collapsed flag", () => {
-    localStorage.setItem(KEY, "true");
-    const { container } = mount({ asSheet: true, onMobileClose: () => undefined });
-    expect(container.querySelector('[data-kb-act="dock-toggle"]')).toBeNull();
-    expect(container.querySelector(".kb-pinsp__rail")).toBeNull();
-    expect(container.querySelector(".kb-pinsp__rail-lbl")).toBeNull();
-    expect(container.querySelector("aside.kb-pinsp")!.className).toBe("kb-pinsp");
-    expect(container.querySelector(".kb-pinsp__body")).not.toBeNull();
   });
 });

@@ -1,0 +1,26 @@
+{
+  "schema": "kb-agent-steps/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "partial": false,
+  "kind": "check",
+  "total": 2,
+  "more": 0,
+  "steps": [
+    {
+      "n": 41,
+      "at_unix": 1799999500,
+      "tool": "Bash",
+      "target": "cargo test -p demo",
+      "result": "failed",
+      "note": "Exit code 101"
+    },
+    {
+      "n": 52,
+      "at_unix": 1799999600,
+      "tool": "Bash",
+      "target": "cargo test -p demo",
+      "result": "ok"
+    }
+  ]
+}

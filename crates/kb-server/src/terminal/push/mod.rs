@@ -396,6 +396,11 @@ struct Was {
     working: bool,
     /// Background agents were reported when its turn ended.
     agents: bool,
+    /// When the shown question was asked; `None` from an event without it.
+    asked: Option<i64>,
+    /// The end of the turn that was last seen, by its time: a row goes back to
+    /// it when a background agent has its answer.
+    rested: Option<i64>,
 }
 
 /// What each session was at its last `session.state`.
@@ -412,6 +417,8 @@ impl Seen {
             .get("since_unix")
             .and_then(|s| s.as_i64())
             .unwrap_or(0);
+        let asked = payload.get("asked_unix").and_then(|a| a.as_i64());
+        let stopped = payload.get("stopped").and_then(|s| s.as_bool()) == Some(true);
         let over = matches!(state, LiveState::Finished | LiveState::PresumedEnded);
         let was = if over {
             self.0.remove(session)
@@ -420,10 +427,17 @@ impl Seen {
                 self.0.clear();
             }
             let working = matches!(state, LiveState::Working | LiveState::Stalled);
+            let before = self.0.get(session).and_then(|w| w.rested);
             let now = Was {
                 blocked,
                 working,
                 agents,
+                asked,
+                rested: if state == LiveState::Waiting && !agents {
+                    Some(since)
+                } else {
+                    before
+                },
             };
             self.0.insert(session.to_string(), now)
         };
@@ -433,12 +447,22 @@ impl Seen {
         }
         let kind = match was {
             _ if over => None,
-            Some(w) if blocked => (!w.blocked).then_some(Kind::Asks),
+            // By when it was asked: the next question is news, the late report
+            // of the one that was told is not.
+            Some(w) if blocked => {
+                (!w.blocked || (asked.is_some() && w.asked != asked)).then_some(Kind::Asks)
+            }
             None if blocked => (now_unix - since <= FRESH_SECS).then_some(Kind::Asks),
             // While agents work it is not finished. The turn that hears from
             // them can be too short to be seen working.
-            Some(w) => ((w.working || w.agents) && !agents && state == LiveState::Waiting)
-                .then_some(Kind::Finished),
+            // A turn that a person stopped is no news to him, and one that was
+            // told of before a question of a background agent is none again.
+            Some(w) => ((w.working || w.agents)
+                && !agents
+                && !stopped
+                && state == LiveState::Waiting
+                && !(w.blocked && w.rested == Some(since)))
+            .then_some(Kind::Finished),
             None => None,
         }?;
         Some(News {
@@ -598,7 +622,7 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
             let row = state.live_registry.session_for_term(&term, now);
             !gate.blocked
                 && gate.state == Some(LiveState::Waiting)
-                && !row.is_some_and(|(row, _, _)| row.awaits_agents(now))
+                && !row.is_some_and(|(row, _, _)| row.awaits_agents(now) || row.asks.stopped())
         }
         Kind::Told
         | Kind::Limit
@@ -799,7 +823,10 @@ async fn wake(state: &Arc<KbHandles>) {
 fn stand_of(row: &LiveRow, now_unix: i64) -> Stand {
     Stand {
         asks: row.blocked && row.holder != Holder::Ended,
-        rests: !row.blocked && row.holder == Holder::Human && !row.awaits_agents(now_unix),
+        rests: !row.blocked
+            && row.holder == Holder::Human
+            && !row.awaits_agents(now_unix)
+            && !row.asks.stopped(),
     }
 }
 
@@ -1351,6 +1378,81 @@ mod tests {
         );
     }
 
+    fn question(since: i64, asked: i64) -> serde_json::Value {
+        let mut payload = event("working", true, since);
+        payload["asked_unix"] = asked.into();
+        payload
+    }
+
+    /// The first was answered and the next one asked before anything was told.
+    #[test]
+    fn the_next_question_is_news_and_a_late_report_of_the_same_is_not() {
+        let mut seen = Seen::default();
+        let mut hears = |p: serde_json::Value| seen.judge(&p, 1_010).map(|n| n.kind);
+        assert_eq!(hears(event("working", false, 1_000)), None);
+        assert_eq!(hears(question(1_001, 1_001)), Some(Kind::Asks));
+        // Its notification, and kb that is not sure of it.
+        let mut late = question(1_007, 1_001);
+        late["asks_unsure"] = true.into();
+        assert_eq!(hears(late), None);
+        assert_eq!(hears(question(1_009, 1_009)), Some(Kind::Asks));
+    }
+
+    #[test]
+    fn a_turn_that_a_person_stopped_is_no_news_to_him() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.judge(&event("working", false, 1_000), 1_000), None);
+        let mut stopped = event("waiting", false, 1_001);
+        stopped["stopped"] = true.into();
+        assert_eq!(seen.judge(&stopped, 1_001), None);
+        // The next turn is told of when it ends.
+        assert_eq!(seen.judge(&event("working", false, 1_002), 1_002), None);
+        let done = seen.judge(&event("waiting", false, 1_003), 1_003);
+        assert_eq!(done.map(|n| n.kind), Some(Kind::Finished));
+    }
+
+    /// A background agent asked after the end of the turn, and has its answer:
+    /// the row rests again since that end, which was told of.
+    #[test]
+    fn an_answered_background_question_does_not_finish_the_turn_again() {
+        let mut seen = Seen::default();
+        let mut hears = |p: serde_json::Value| seen.judge(&p, 1_010).map(|n| n.kind);
+        assert_eq!(hears(event("working", false, 1_000)), None);
+        let over = event("waiting", false, 1_001);
+        assert_eq!(hears(over.clone()), Some(Kind::Finished));
+        assert_eq!(hears(question(1_005, 1_005)), Some(Kind::Asks));
+        assert_eq!(hears(over), None);
+    }
+
+    /// What the digest after the quiet hours counts.
+    #[test]
+    fn only_an_open_question_stands_as_one() {
+        use crate::live_asks::{AskAct, AskBeat, AskWhich, Asks};
+        let beat = |act, stopped| {
+            Asks::of_beat(AskBeat {
+                act,
+                agent: String::new(),
+                call: None,
+                at_ms: 1_000_000,
+                exact: true,
+                heard_ms: 1_000_000,
+                stopped: Some(stopped),
+            })
+        };
+        let reg = crate::live_registry::LiveRegistry::new();
+        let mut asks = row("s1", 0, 0);
+        asks.holder = Holder::Agent;
+        asks.asks = beat(AskAct::Raise, false);
+        let open = reg.record_beat(asks, 1_000).row;
+        assert!(stand_of(&open, 1_000).asks);
+        let closed = reg.close_questions("s1", &AskWhich::All, 1_001_000, 1_001_000);
+        assert!(!stand_of(&closed.expect("it was open").row, 1_001).asks);
+        let mut end = row("s1", 0, 0);
+        end.asks = beat(AskAct::CloseMain, true);
+        let stopped = reg.record_beat(end, 1_000).row;
+        assert!(!stand_of(&stopped, 1_001).rests, "he knows that it stopped");
+    }
+
     fn row(sid: &str, agents: u8, shell: u8) -> LiveRow {
         LiveRow {
             session_id: sid.to_string(),
@@ -1380,10 +1482,12 @@ mod tests {
             background_known: false,
             term: None,
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request: None,
             first_prompt: None,
             told: None,
+            asks: Default::default(),
         }
     }
 

@@ -222,11 +222,10 @@ describe("Header Code chip", () => {
     expect(client.fetchCodeRefs).not.toHaveBeenCalled();
   });
 
-  it("renders no chip while the rail shows the Code section", async () => {
+  it("shows while the panel is open on About, which lists no code", async () => {
     localStorage.setItem("kb:inspector-collapsed.detail", "false");
     renderAt("/a/k/notes/doc.html?repo=app");
-    await waitFor(() => expect(client.fetchCodeRefs).toHaveBeenCalled());
-    expect(screen.getByTestId("no-chip")).toBeTruthy();
+    expect(await screen.findByTestId("sibling-code-chip")).toBeTruthy();
   });
 
   it("renders no chip at or below 860px (mobile is a reader)", async () => {
@@ -250,7 +249,7 @@ describe("Header Code chip", () => {
     }
   });
 
-  it("renders no chip on the Links tab with the rail open, and appears once the rail collapses", async () => {
+  it("renders no chip while the panel is open on Links, and appears once it is shrunk", async () => {
     localStorage.setItem("kb:inspector-collapsed.detail", "false");
     localStorage.setItem("kb:inspector-tab.detail", "links");
     renderAt("/a/k/notes/doc.html?repo=app");

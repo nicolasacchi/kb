@@ -4,7 +4,7 @@
 // open, title/tags folded behind Options, one Capture button, the same capture-* ids.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 const m = vi.hoisted(() => ({ mobile: true }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: false }) }));
@@ -51,6 +51,23 @@ describe("CaptureSheet phone branch", () => {
     expect(btn.disabled).toBe(true);
     fireEvent.change(screen.getByTestId("capture-text"), { target: { value: "hello" } });
     expect(btn.disabled).toBe(false);
+  });
+  it.each([true, false])("New note opens the notes page in the open folder (phone: %s)", (mobile) => {
+    m.mobile = mobile;
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute("open", "");
+    };
+    const onClose = vi.fn();
+    const Where = () => <output data-testid="where">{`${useLocation().pathname}${useLocation().search}`}</output>;
+    render(
+      <MemoryRouter initialEntries={["/?kb=docs&folder=plans"]}>
+        <CaptureSheet onClose={onClose} />
+        <Where />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("capture-new-note"));
+    expect(screen.getByTestId("where").textContent).toBe("/notes?kb=docs&folder=plans&new=1");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
   it("close calls onClose", () => {
     const onClose = vi.fn();

@@ -20,12 +20,12 @@ function rule(css: string, sel: string): string {
 }
 
 describe("Files tab fields", () => {
-  const css = read("./files/filesRail.css");
+  const css = read("../../../ui/src/sidepanel.css");
   it("a field grows only in a row of tools: in a section, a column, its basis would be a height", () => {
-    expect(rule(css, ".kb-filesrail__section")).toMatch(/flex-direction:\s*column/);
-    expect(rule(css, ".kb-filesrail__input")).toMatch(/min-width:\s*0/);
-    expect(rule(css, ".kb-filesrail__input")).not.toMatch(/flex/);
-    expect(rule(css, ".kb-filesrail__tools > .kb-filesrail__input")).toMatch(/flex:\s*1 1 8rem/);
+    expect(rule(css, ".kb-panel__section")).toMatch(/flex-direction:\s*column/);
+    expect(rule(css, ".kb-panel__field")).toMatch(/min-width:\s*0/);
+    expect(rule(css, ".kb-panel__field")).not.toMatch(/flex/);
+    expect(rule(css, ".kb-panel__tools > .kb-panel__field")).toMatch(/flex:\s*1 1 8rem/);
   });
 });
 
@@ -60,7 +60,7 @@ describe("previews of pictures", () => {
 describe("fields in the phone's sheets", () => {
   // iOS zooms the page when a field under 16 px takes the focus.
   it.each([
-    ["./files/filesRail.css", '[data-kb-term-layout="phone"] .kb-filesrail__input'],
+    ["./files/filesRail.css", '[data-kb-term-layout="phone"] .kb-filesrail .kb-panel__field'],
     ["./rail/conversationRail.css", '[data-kb-term-layout="phone"] .kb-convrail__input'],
     ["./rail/board/boardRail.css", '[data-kb-term-layout="phone"] .kb-boardrail__input'],
     ["./rail/now/nowQueue.css", '[data-kb-term-layout="phone"] .kb-nowq__input'],

@@ -3,25 +3,26 @@ import { describe, expect, it } from "vitest";
 import type { TermAgent } from "../../api/generated/TermAgent";
 import { answer, FIXTURE_AS_OF as NOW } from "./agentsFixture.testutil";
 import {
-  agentFacts,
-  agentNames,
+  agentQuiet,
   AgentOrder,
+  agentStateText,
+  allParts,
   clockOf,
   earlierText,
   groupAgents,
   lineParts,
+  phaseText,
+  rowLine,
+  rowTime,
   runEndText,
   runOfTask,
   runText,
   shortModel,
   span,
-  splitAnswer,
-  stateText,
-  tableRows,
+  splitRuns,
   tokens,
   tryText,
   type AgentGroup,
-  largeFacts,
 } from "./agentsModel";
 
 const open = answer("workflow-open");
@@ -46,11 +47,6 @@ describe("the words", () => {
     expect(["claude-opus-5-6", "opus", "maker/model-a", "model-b"].map(shortModel)).toEqual(["opus", "opus", "model-a", "model-b"]);
   });
   it("tries", () => expect([1, 2, 3, 4].map(tryText)).toEqual(["", "second try", "third try", "try 4"]));
-  it("states: a limit is told apart from an error", () => {
-    expect(stateText({ state: "failed", why: "limit" })).toBe("stopped on a usage limit");
-    expect(stateText({ state: "failed", why: "error" })).toBe("stopped on an error");
-    expect(stateText({ state: "no-end" })).toBe("no end recorded");
-  });
   it("the daemon's clock goes on between two answers, and never back", () => {
     expect(clockOf(NOW, 1000, 6000)).toBe(NOW + 5);
     expect(clockOf(NOW, 6000, 1000)).toBe(NOW);
@@ -58,63 +54,100 @@ describe("the words", () => {
 });
 
 describe("one row", () => {
-  const facts = (label: string) => agentFacts(byLabel(label), NOW, NOW);
-  it("an open call, with how long it runs", () => {
-    expect(facts("judge-security")).toEqual({ doing: "Bash · git grep -n bound_tail", age: "40 s", figures: ["54 calls", "6.6k tokens"] });
+  const line = (label: string) => rowLine(byLabel(label), NOW);
+  const omp = (label: string): TermAgent => answer("omp").direct.find((a) => a.label === label)!;
+
+  it("an open call in plain words, the same for Claude Code and for omp", () => {
+    expect(line("judge-security")).toEqual({ text: "Running: git grep -n bound_tail", tail: "", warn: false });
+    expect(line("explorer").text).toBe("Searching fs_tail");
+    expect(rowLine(omp("Explorer"), NOW).text).toBe("Running: git status");
+    const call = (name: string, target?: string): string => rowLine(mk("x", { pending: { count: 1, name, target } }), NOW).text;
+    expect(["Read", "read"].map((n) => call(n, "a.rs"))).toEqual(["Reading a.rs", "Reading a.rs"]);
+    expect(["Edit", "write", "MultiEdit"].map((n) => call(n, "a.rs"))).toEqual(["Changing a.rs", "Changing a.rs", "Changing a.rs"]);
+    expect(call("SomeTool", "x")).toBe("Using SomeTool");
+    expect(call("Read")).toBe("Using Read");
   });
-  it("many open calls: how many, and the oldest", () => {
-    expect(facts("judge-wire").doing).toBe("3 calls open · oldest Bash");
+  it("several open calls: the oldest, how many more, and how long from a minute on", () => {
+    expect(line("judge-wire")).toEqual({ text: "Running: cargo metadata --no-deps", tail: "and 2 more for 1 min", warn: false });
   });
-  it("no call open and no write for a while: it says so and does not guess why", () => {
-    expect(facts("judge-ui")).toEqual({
-      doing: "no call open · last: Read ConvView.tsx",
-      age: "",
-      figures: ["no news for 2 min", "97 calls", "9.2k tokens"],
-    });
+  it("no call open: the last one, and after a minute that there is no news", () => {
+    expect(line("judge-docs")).toEqual({ text: "Last: searched kb-agents", tail: "", warn: false });
+    expect(line("judge-ui")).toEqual({ text: "Last: read ConvView.tsx", tail: "\u00b7 no news for 2 min", warn: false });
+    const quiet = (secs: number) => rowLine(mk("x", { last_write_unix: NOW - secs, last_tool: { name: "Bash", target: "ls" } }), NOW);
+    expect(quiet(59)).toEqual({ text: "Last: ran ls", tail: "", warn: false });
+    expect(quiet(60).tail).toBe("\u00b7 no news for 1 min");
+    expect([599, 600].map((n) => quiet(n).warn)).toEqual([false, true]);
   });
-  it("a long open call is not called quiet", () => {
-    const a = mk("x", { last_write_unix: NOW - 900, pending: { count: 1, name: "Bash", since_unix: NOW - 900 } });
-    expect(agentFacts(a, NOW, NOW)).toEqual({ doing: "Bash", age: "15 min", figures: [] });
+  it("a long open call is no trouble: it says how long it runs", () => {
+    const a = mk("x", { last_write_unix: NOW - 1200, pending: { count: 1, name: "Bash", target: "just ci", since_unix: NOW - 1200 } });
+    expect(rowLine(a, NOW)).toEqual({ text: "Running: just ci", tail: "for 20 min", warn: false });
   });
-  it("an open call's age is of the moment the files were read; an end goes on ageing", () => {
-    expect(agentFacts(byLabel("judge-security"), NOW, NOW + 60).age).toBe("40 s");
-    expect(agentFacts(byLabel("facts-omp"), NOW, NOW + 60).age).toBe("6 min ago");
+  it("nothing yet", () => expect(rowLine(answer("capped").runs[0].agents[0], NOW)).toEqual({ text: "Starting", tail: "", warn: false }));
+  it("how it ended, with its own first sentence when the daemon sends one", () => {
+    expect(rowLine({ ...byLabel("facts-claude"), said: undefined }, NOW).text).toBe("Finished");
+    expect(rowLine({ ...byLabel("facts-claude"), said: "Two fields differ." }, NOW)).toEqual({ text: "Two fields differ.", tail: "", warn: false });
+    expect(rowLine({ ...byLabel("facts-omp"), said: undefined }, NOW)).toEqual({ text: "Stopped on a usage limit", tail: "", warn: true });
+    expect(rowLine({ ...omp("Reviewer"), said: "The model did not answer." }, NOW).text).toBe("Stopped on an error: The model did not answer.");
+    expect(rowLine(omp("Writer"), NOW)).toEqual({ text: "Stopped", tail: "", warn: false });
+    expect(rowLine(mk("x", { state: "no-end" }), NOW).text).toBe("No end recorded");
   });
-  it("a second try and a usage limit", () => {
-    expect(facts("judge-docs").figures[0]).toBe("second try");
-    expect(facts("facts-omp")).toEqual({ doing: "stopped on a usage limit", age: "5 min ago", figures: ["took 9 min", "40 calls", "5.2k tokens"] });
+  it("the time: since the start while it runs, else how long it took; not known is empty and never 0", () => {
+    expect(rowTime(byLabel("judge-security"), NOW + 60)).toBe("11 min");
+    expect(rowTime(byLabel("facts-omp"), NOW + 60)).toBe("9 min");
+    expect(rowTime(mk("x"), NOW)).toBe("");
   });
-  it("what is not known is left out, never 0", () => {
-    expect(agentFacts(answer("capped").runs[0].agents[0], NOW, NOW)).toEqual({ doing: "running", age: "", figures: [] });
+});
+
+describe("the head and the quiet line of one agent", () => {
+  it("says how it stands", () => {
+    expect(agentStateText(byLabel("judge-security"), NOW)).toBe("Running for 10 min");
+    expect(agentStateText(byLabel("facts-claude"), NOW)).toBe("Finished, took 3 min");
+    expect(agentStateText(byLabel("facts-omp"), NOW)).toBe("Failed after 9 min");
+    expect(agentStateText(mk("x", { state: "no-end" }), NOW)).toBe("No end recorded");
   });
-  it("the size of a context is not called tokens written", () => {
-    expect(agentFacts(answer("workflow-completed").runs[0].agents[0], NOW, NOW).figures).toContain("context 141k");
+  it("the size of a context is not called tokens written, and what is not known is left out", () => {
+    expect(agentQuiet({ ...byLabel("judge-security"), agent_type: "general-purpose" }, NOW)).toEqual(["general-purpose", "opus", "10 min", "6.6k tokens written"]);
+    expect(agentQuiet(answer("workflow-completed").runs[0].agents[0], NOW)).toEqual(["sonnet", "9 min", "context 141k at the end"]);
+    expect(agentQuiet(mk("x"), NOW)).toEqual([]);
   });
 });
 
 describe("the line", () => {
   const said = (name: string, now = NOW): string[] => lineParts(answer(name), now).map((p) => p.text);
-  it("counts what goes on now; an older run is not in it", () => {
-    expect(said("workflow-open")).toEqual(["5 running", "2 finished", "1 stopped on a limit"]);
-    expect(lineParts(open, NOW).map((p) => p.short)).toEqual(["5 running", "2 done", "1 on a limit"]);
+  it("counts what goes on now, what failed right after what runs; a usage limit is a failure", () => {
+    expect(said("workflow-open")).toEqual(["5 running", "1 failed", "2 finished"]);
   });
   it("an agent that ended long ago is not in it", () => {
     expect(said("direct")).toEqual(["1 running", "1 finished"]);
   });
-  it("goes ten minutes after the last end", () => {
-    const end = answer("workflow-completed").runs[0].ended_unix!;
-    expect(said("workflow-completed", end + 599)).toEqual(["3 finished", "1 stopped on a limit", "1 failed"]);
+  it("goes ten minutes after the last end; the line that stays then counts them all", () => {
+    const done = answer("workflow-completed");
+    const end = done.runs[0].ended_unix!;
+    expect(said("workflow-completed", end + 599)).toEqual(["2 failed", "3 finished"]);
     expect(said("workflow-completed", end + 600)).toEqual([]);
+    expect(allParts(done).map((p) => p.text)).toEqual(["2 failed", "5 finished"]);
   });
   it("no agents, no line", () => expect(said("none")).toEqual([]));
 });
 
 describe("the list", () => {
-  it("the phase that works first; running, then failed; finished apart", () => {
-    expect(labels(groupAgents(new AgentOrder(), wave.id, wave.phases, wave.agents))).toEqual([
-      ["Check", ["judge-security", "judge-ui", "judge-wire", "judge-docs"], []],
+  it("the phases in their order, with their number; running, then failed; finished apart", () => {
+    const groups = groupAgents(new AgentOrder(), wave.id, wave.phases, wave.agents);
+    expect(labels(groups)).toEqual([
       ["Study", ["facts-omp"], ["facts-claude", "facts-runner"]],
+      ["Check", ["judge-security", "judge-ui", "judge-wire", "judge-docs"], []],
     ]);
+    expect(groups.map((g) => [g.n, phaseText(g)])).toEqual([
+      [1, "1 failed"],
+      [2, "4 running"],
+    ]);
+  });
+
+  it("a phase in which all finished says how many; agents without a phase have no number", () => {
+    const [g] = groupAgents(new AgentOrder(), "r", [], [mk("a", { state: "finished" }), mk("b", { state: "finished" })]);
+    expect([g.n, phaseText(g)]).toEqual([0, "2 finished"]);
+    const mixed = groupAgents(new AgentOrder(), "r", ["One"], [mk("a", { phase: "One" }), mk("b", { phase: "One", state: "stopped" }), mk("c", { phase: "One", state: "finished" })]);
+    expect(phaseText(mixed[0])).toBe("1 running, 1 stopped");
   });
 
   it("the order of a poll's rows changes nothing", () => {
@@ -153,69 +186,32 @@ describe("the list", () => {
   });
 });
 
-describe("now and earlier", () => {
-  it("an older run and the agents that ended long ago are folded away", () => {
-    const s = splitAnswer(new AgentOrder(), open, NOW);
-    expect(s.runs.map((r) => r.name)).toEqual(["review-wave"]);
-    expect(earlierText(s.earlierRuns)).toBe("1 earlier run · 11 agents finished");
-    const d = splitAnswer(new AgentOrder(), answer("direct"), NOW);
-    expect(d.direct.map((a) => a.label)).toEqual(["Map the routes", "Read one file"]);
-    expect(d.earlierDirect.map((a) => a.label)).toEqual(["Check the docs", "Look for callers"]);
+describe("open and earlier workflows", () => {
+  const names = (rs: { name?: string }[]): unknown[] => rs.map((r) => r.name);
+  it("the newest and every one that runs stand open, however long ago the newest ended", () => {
+    const s = splitRuns(open, new Set());
+    expect(names(s.runs)).toEqual(["review-wave"]);
+    expect(earlierText(s.earlier)).toBe("1 earlier workflow");
+    const done = splitRuns(answer("workflow-completed"), new Set());
+    expect(names(done.runs)).toEqual(["review-wave"]);
+    expect(earlierText(done.earlier)).toBe("2 earlier workflows");
+    const running = { ...open, runs: [{ ...open.runs[1], id: "new" }, open.runs[1], open.runs[0]] };
+    expect(splitRuns(running, new Set()).runs.map((r) => r.id)).toEqual(["new", open.runs[0].id]);
   });
-  it("what is being read stays where it was opened", () => {
-    const order = new AgentOrder();
-    const done = answer("workflow-completed");
-    const late = done.runs[0].ended_unix! + 5000;
-    expect(splitAnswer(order, done, late).runs).toEqual([]);
-    const run = done.runs[0].id;
-    const key = order.key(run, done.runs[0].agents[0]);
-    expect(splitAnswer(order, done, late, { key, run, place: "now" }).runs.map((r) => r.name)).toEqual(["review-wave"]);
-    // The list stops sending the agents of the run once a newer one has begun.
-    const newer = { ...done, runs: done.runs.map((r) => ({ ...r, agents_omitted: true, agents: [] })) };
-    expect(splitAnswer(order, newer, late, { key, run, place: "now" }).runs.map((r) => r.name)).toEqual(["review-wave"]);
-    // Opened in a fold of older runs, it stays in that fold.
-    const older = splitAnswer(order, done, late, { key, run, place: "earlier" });
-    expect(older.runs).toEqual([]);
-    expect(older.earlierRuns).toHaveLength(3);
+  it("one that stood open while the list is looked at stays when a newer one begins", () => {
+    const newer = { ...open, runs: [{ ...open.runs[1], id: "new" }, ...answer("workflow-completed").runs] };
+    expect(splitRuns(newer, new Set([wave.id])).runs.map((r) => r.id)).toEqual(["new", wave.id]);
+    expect(splitRuns(newer, new Set()).runs.map((r) => r.id)).toEqual(["new"]);
   });
-  it("the same for an agent the session started itself", () => {
-    const order = new AgentOrder();
-    const direct = answer("direct");
-    const split = (i: number, place: "now" | "earlier", now: number): string[] =>
-      splitAnswer(order, direct, now, { key: order.key(undefined, direct.direct[i]), run: undefined, place }).direct.map((a) => a.label);
-    expect(split(2, "earlier", NOW)).toEqual(["Map the routes", "Read one file"]);
-    expect(split(1, "now", NOW + 5000)).toEqual(["Map the routes", "Read one file"]);
-  });
-  it("a run in words", () => {
-    expect(runText(wave, NOW)).toBe("open for 14 min");
-    expect(runText(answer("workflow-completed").runs[0], NOW)).toBe("completed · took 16 min · 14 min ago");
-  });
-  it("an agent is known by its earlier ids too", () => {
-    const names = agentNames(open);
-    expect(names.has("a0000000000000004")).toBe(true);
-    expect(names.has("a0000000000000005")).toBe(true);
-    expect(agentNames(null).size).toBe(0);
+  it("a workflow in words", () => {
+    expect(runText(wave, NOW)).toBe("running, 14 min");
+    expect(runText(answer("workflow-completed").runs[0], NOW)).toBe("2 failed, 16 min");
+    expect(runText({ ...answer("workflow-completed").runs[0], counts: undefined }, NOW)).toBe("finished, 16 min");
+    expect(runText(answer("workflow-killed").runs[0], NOW)).toBe("stopped, 20 min");
   });
 });
 
-describe("the head of an agent that is open larger", () => {
-  it("says what it is, how it stands and since when, and what it does", () => {
-    expect(largeFacts(byLabel("judge-security"), NOW, NOW)).toEqual({
-      facts: "Check · opus · running for 10 min · 54 calls · 6.6k tokens",
-      doing: "Bash · git grep -n bound_tail · 40 s",
-    });
-    expect(largeFacts(byLabel("facts-omp"), NOW, NOW)).toEqual({
-      facts: "Study · sonnet · stopped on a usage limit 5 min ago · took 9 min · 40 calls · 5.2k tokens",
-      doing: "last call: Bash ls -la",
-    });
-  });
-  it("leaves out what is not known", () => {
-    expect(largeFacts(mk("a"), NOW, NOW)).toEqual({ facts: "running", doing: "running" });
-    expect(largeFacts(mk("a", { state: "no-end" }), NOW, NOW)).toEqual({ facts: "no end recorded", doing: "" });
-  });
-});
-
-describe("the table of a finished workflow", () => {
+describe("a workflow's line in the conversation", () => {
   const done = answer("workflow-completed");
   it("is found by the task id only", () => {
     expect(runOfTask(done, "w00000001")?.name).toBe("review-wave");
@@ -224,12 +220,9 @@ describe("the table of a finished workflow", () => {
     expect(runOfTask(done, null)).toBeNull();
     expect(runOfTask(null, "w00000001")).toBeNull();
   });
-  it("has the failures first, then the phases in order", () => {
-    expect(tableRows(done.runs[0]).map((a) => a.label)).toEqual(["facts-omp", "facts-old-form", "facts-claude", "judge-docs", "judge-security"]);
-  });
   it("a completed run says that agents failed", () => {
-    expect(runEndText(done.runs[0])).toBe("completed · 2 failed · 3 finished");
-    expect(runEndText(done.runs[1])).toBe("no end recorded · 2 finished");
+    expect(runEndText(done.runs[0])).toBe("completed \u00b7 2 failed \u00b7 3 finished");
+    expect(runEndText(done.runs[1])).toBe("no end recorded \u00b7 2 finished");
     expect(runEndText(done.runs[2])).toBe("ended");
   });
 });

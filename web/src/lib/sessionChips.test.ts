@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   commitBadge,
-  decisionBadge,
   errorBadge,
   formatActiveDuration,
   harnessGlyph,
@@ -54,10 +53,6 @@ describe("badges", () => {
     expect(subagentBadge(1)).toBe("⚑");
   });
 
-  it("decisionBadge (W6 — the project ledger) shows a count only when > 0", () => {
-    expect(decisionBadge(0)).toBeNull();
-    expect(decisionBadge(2)).toBe("⌥2");
-  });
 });
 
 describe("substance", () => {

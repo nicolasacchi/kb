@@ -12,10 +12,11 @@ import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import type { OverlayPut } from "../../api/generated/OverlayPut";
 import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS, saveDraft, type ComposerHandle, type ComposerProps } from "./Composer";
 import type { Drive } from "./driveApi";
-import { answered, until } from "../attach/attach.testkit";
+import { ASKING, INPUT_BOX, answered, until } from "../attach/attach.testkit";
 import { FILE_MAX_BYTES, fetchTransport } from "../files/filesApi";
 import { resetRecent } from "../files/recentStore";
 import { resetUploads, setUploadTransport } from "../files/uploadRunner";
+import { resetStillAskingForTests } from "../needs/stillAsking";
 import { CAPTION } from "./planSend";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { TAKEN_WAIT_MS, forgetSent, notTaken } from "./sendTaken";
@@ -235,6 +236,78 @@ describe("without its terminal on the page (openWith)", () => {
     await settle();
     expect(rig.calls.map((c) => c.json?.text)).toEqual(["run the tests"]);
     expect(input().value).toBe("look at /a/path");
+  });
+});
+
+describe("a question that was answered since its row was read (Claude)", () => {
+  let screen: Promise<{ text: string; prompt: unknown }>;
+  const start = (over: Partial<ComposerProps> = {}): void => {
+    const inner = globalThis.fetch;
+    let row = { session_id: "s1", term: "abcd1234", harness: "claude", state: "working", blocked: true, blocked_since_unix: 5 };
+    const says = (body: unknown): Response => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/live-status")) return says({ sessions: [row] });
+      if (!url.endsWith("/read")) return inner(url, init);
+      const body = await screen;
+      // As the daemon: a read that finds the input box closes the question.
+      if (body.prompt === null) row = { ...row, blocked: false };
+      return says(body);
+    });
+    const qc = new QueryClient();
+    qc.setQueryData(LIVE_SESSIONS_KEY, [row]);
+    function Asked() {
+      const [caption, setCaption] = useState<string | null>(null);
+      return (
+        <QueryClientProvider client={qc}>
+          <MoreActionsContext.Provider value={more}>
+            <Composer drive={mkDrive({ harness: "claude" })} bracketPaste blocked bound caption={caption} onCaption={setCaption} {...over} />
+          </MoreActionsContext.Provider>
+        </QueryClientProvider>
+      );
+    }
+    m = mount(<Asked />);
+  };
+  beforeEach(() => {
+    screen = Promise.resolve(INPUT_BOX);
+  });
+  afterEach(() => {
+    resetStillAskingForTests();
+    forgetSent("abcd1234");
+  });
+
+  it("with the terminal on the page the message goes with its Enter", async () => {
+    start();
+    typeInto(input(), "go on");
+    await send();
+    await settle(20);
+    expect(rig.calls.filter((c) => c.url === PASTE).map((c) => [c.json?.text, c.json?.enter])).toEqual([["go on", true]]);
+    expect(input().value).toBe("");
+  });
+
+  it("what is written while the screen is read stays, and a second press sends nothing", async () => {
+    let show: (body: typeof INPUT_BOX) => void = () => undefined;
+    screen = new Promise((resolve) => (show = resolve));
+    start({ openWith: vi.fn() });
+    typeInto(input(), "go on");
+    await send();
+    expect(texts()).toEqual([]);
+    typeInto(input(), "go on\nand the lint");
+    act(() => void input().form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    show(INPUT_BOX);
+    await settle(20);
+    expect(texts()).toEqual(["go on"]);
+    expect(input().value).toBe("and the lint");
+  });
+
+  it("a question that still stands keeps the message in the field", async () => {
+    screen = Promise.resolve(ASKING);
+    start({ openWith: vi.fn() });
+    typeInto(input(), "go on");
+    await send();
+    await settle(20);
+    expect(texts()).toEqual([]);
+    expect(input().value).toBe("go on");
+    expect(caption()).toBe(CAPTION.answerFirst);
   });
 });
 

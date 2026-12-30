@@ -40,7 +40,8 @@ test.describe("open in a new tab (inside kb)", () => {
     page,
     context,
   }) => {
-    await page.goto(`http://127.0.0.1:${PORT}/`);
+    // The Library has a search field of its own and no launcher in the bar.
+    await page.goto(`http://127.0.0.1:${PORT}/sessions?kb=canon`);
     await page.getByRole("button", { name: /open search/i }).click();
     const dialog = page.getByRole("dialog", { name: "search" });
     await expect(dialog).toBeVisible();
@@ -89,7 +90,7 @@ test.describe("open in a new tab (inside kb)", () => {
     request,
   }) => {
     // Folder siblings moved from the retired FloatingPill popover into
-    // PreviewInspector's Folder section (.kb-pinsp__folder-row). The
+    // the Folder tab of the document's panel (.kb-pinsp__folder-row). The
     // rows are `<Link>` anchors, so ctrl/⌘-click still opens a new tab.
     const pm = await pmSiblings(request);
     expect(pm.length).toBeGreaterThanOrEqual(2);
@@ -97,6 +98,7 @@ test.describe("open in a new tab (inside kb)", () => {
     await expect(
       page.getByRole("navigation", { name: "artifact context" }),
     ).toBeVisible();
+    await page.locator('[data-kb-itab="folder"]').click();
     await expect(page.locator(".kb-pinsp__folder-list")).toBeVisible();
 
     const targetFilename = pm[1].path.split("/").pop()!;

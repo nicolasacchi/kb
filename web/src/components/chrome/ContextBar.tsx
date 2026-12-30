@@ -13,8 +13,7 @@ import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useAnchors } from "../../hooks/useAnchors";
 import { artifactHref } from "../../lib/artifactHref";
-import { withKb } from "../../lib/navItems";
-import { getLastGalleryUrl } from "../../lib/lastGalleryUrl";
+import { returnTarget } from "../../lib/lastGalleryUrl";
 import { flowLabel, truncateLabel, type FlowEntry } from "../../lib/flowStack";
 import AddToListButton from "../lists/AddToListButton";
 import EbookModal from "../EbookModal";
@@ -24,18 +23,16 @@ import FolderCrumbLinks from "../FolderCrumbLinks";
 // v0.10 P1 — Detail-route ContextBar.
 //
 // Replaces the QueryRibbon row on /a/:kb/* with a per-artifact chrome
-// strip: back-to-gallery chip → folder/file breadcrumb (+ optional ⌂
-// index badge) → optional #N of total counter → prev/next buttons →
-// action cluster (anchor / copy link / ↗ open in tab).
+// strip: back → folder / TITLE (the file name is its tooltip, + optional ⌂
+// index badge) → action cluster, whose More starts with the neighbours in
+// the folder ("Next in this folder", `]` / `[`).
 //
 // Lives inside Detail's own DOM (Detail mounts it above the iframe);
 // QueryRibbon stays null on this route so the chrome shell's auto
 // grid row collapses.
 //
-// Prev/next + #N counter are hooks the caller provides — Detail wires
-// them to the current `?q=` selection in P3 / S2; until then the
-// counter is hidden and the nav buttons fall through to anchor-driven
-// j/k handlers (no-op until rebound).
+// `onPrev`/`onNext`/`position`/`total` come from the route, which walks the
+// open document's folder once for these rows and for the keys.
 export default function ContextBar({
   kb,
   id,
@@ -146,6 +143,9 @@ export default function ContextBar({
   };
 }) {
   const navigate = useNavigate();
+  // X1 — the exact results or filtered Library this document was opened from
+  // (filters and scroll slot included), else the Library of its corpus.
+  const back = returnTarget(kb, id);
   // OL R2 — "Exclude from index" moved here from the inspector rail. The
   // confirm modal is the one destructive-prompt host (invariant #32); on
   // success we leave the reader for the kb gallery, since the KeepUserData
@@ -219,21 +219,21 @@ export default function ContextBar({
     const act = (a: string) => ({ "data-kb-act": a });
     // The bar cuts a long title; here it can be read whole.
     const rows: MoreRow[] = [{ kind: "heading", label: title || filename }];
-    if (onPrev)
-      rows.push({
-        label: "Previous artifact",
-        icon: <Icon.ArrowUp aria-hidden="true" />,
-        caption: navCaption,
-        attrs: act("prev"),
-        onSelect: onPrev,
-      });
     if (onNext)
       rows.push({
-        label: "Next artifact",
+        label: "Next in this folder",
         icon: <Icon.ArrowDown aria-hidden="true" />,
         caption: navCaption,
         attrs: act("next"),
         onSelect: onNext,
+      });
+    if (onPrev)
+      rows.push({
+        label: "Previous in this folder",
+        icon: <Icon.ArrowUp aria-hidden="true" />,
+        caption: navCaption,
+        attrs: act("prev"),
+        onSelect: onPrev,
       });
     if (reviewActive && onToggleAnnotate)
       rows.push({
@@ -367,14 +367,10 @@ export default function ContextBar({
       >
         <IconBtn
           className="kb-ctxbar__back"
-          label="back to recent"
-          titleText="back to recent (Esc)"
+          label={back.label}
           onHint={showIconHint}
           icon={<Icon.ArrowLeft aria-hidden="true" />}
-          onClick={() => {
-            const last = getLastGalleryUrl();
-            navigate(last && last.kb === kb ? last.url : withKb("/", kb));
-          }}
+          onClick={() => navigate(back.to)}
         />
         <span className="kb-ctxbar__title" title={title || filename}>
           {title || filename}
@@ -473,6 +469,29 @@ export default function ContextBar({
       : { role: "menuitemcheckbox", "aria-checked": String(on) }),
   });
   const moreItems: MenuItem[] = [];
+  if (onPrev || onNext) {
+    if (position !== undefined && total !== undefined)
+      moreItems.push({ heading: `${position} of ${total.toLocaleString()} in this folder` });
+    if (onNext)
+      moreItems.push({
+        id: "next",
+        label: "Next in this folder",
+        icon: <Icon.ArrowDown aria-hidden="true" />,
+        keys: "]",
+        attrs: deskAct("next"),
+        onSelect: onNext,
+      });
+    if (onPrev)
+      moreItems.push({
+        id: "prev",
+        label: "Previous in this folder",
+        icon: <Icon.ArrowUp aria-hidden="true" />,
+        keys: "[",
+        attrs: deskAct("prev"),
+        onSelect: onPrev,
+      });
+    moreItems.push({ rule: true });
+  }
   if (reading)
     moreItems.push({
       id: "reading",
@@ -582,16 +601,9 @@ export default function ContextBar({
     <div className="kb-ctxbar" role="navigation" aria-label="artifact context">
       <IconBtn
         className="kb-ibtn kb-ctxbar__back"
-        label="back to recent"
-        titleText="Back to recent (Esc)"
+        label={back.label}
         icon={<Icon.ArrowLeft aria-hidden="true" />}
-        onClick={() => {
-          // X1 — return to the exact filtered gallery the reader came from
-          // (restoring filters + the saved scroll slot) when it was for this
-          // artifact's kb; else fall back to the bare recent grid for this kb.
-          const last = getLastGalleryUrl();
-          navigate(last && last.kb === kb ? last.url : withKb("/", kb));
-        }}
+        onClick={() => navigate(back.to)}
       />
       {flow && flow.entries.length > 0 && (
         <FlowChip
@@ -619,34 +631,9 @@ export default function ContextBar({
             <span className="kb-ctxbar__sep">/</span>
           </>
         )}
-        <b title={title}>{filename}</b>
+        <b title={filename}>{title || filename}</b>
         {isIndex && (
           <span className="kb-ctxbar__badge">⌂ index</span>
-        )}
-      </span>
-      <span className="kb-ctxbar__nav">
-        {position !== undefined && total !== undefined && (
-          <span className="kb-ctxbar__pos">
-            #{String(position).padStart(3, "0")} of {total.toLocaleString()}
-          </span>
-        )}
-        {onPrev && (
-          <IconBtn
-            className="kb-ibtn kb-ctxbar__nav-btn"
-            label="previous artifact"
-            keys="j"
-            icon={<Icon.ArrowUp aria-hidden="true" />}
-            onClick={onPrev}
-          />
-        )}
-        {onNext && (
-          <IconBtn
-            className="kb-ibtn kb-ctxbar__nav-btn"
-            label="next artifact"
-            keys="k"
-            icon={<Icon.ArrowDown aria-hidden="true" />}
-            onClick={onNext}
-          />
         )}
       </span>
       <span className="kb-ctxbar__actions">

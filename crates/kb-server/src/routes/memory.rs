@@ -30,7 +30,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod groups;
 mod list;
+mod pairs;
+
+pub use groups::groups;
 
 const DEFAULT_LIMIT: usize = 5;
 const MAX_LIMIT: usize = 50;
@@ -734,6 +738,12 @@ pub(crate) fn in_scope(scope: &str, project: Option<&str>, name: &KbName, ctx: &
         }
         _ => false,
     }
+}
+
+/// The project whose agents alone read this memory corpus; `None` for a global
+/// one.
+fn own_project<'a>(name: &'a KbName, ctx: &KbContext) -> Option<&'a str> {
+    (ctx.memory_scope.as_deref() == Some("project")).then(|| pairs::project_name(name.as_str()))
 }
 
 #[allow(clippy::result_large_err)]
@@ -3516,6 +3526,28 @@ pub struct TriageParams {
     /// Bounded queue size — default `kb_core::triage::DEFAULT_QUEUE_SIZE`
     /// (~10, "an Anki-style ~10 items", not a full audit).
     pub limit: Option<usize>,
+    /// csv of `kb_core::triage::REASON_KINDS`: only items with one of these
+    /// reasons. Absent = every reason; an unknown name is a 400.
+    pub reasons: Option<String>,
+}
+
+/// One memory of a queue item, as a person tells it from its double.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryCopy {
+    pub kb: String,
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub summary: Option<String>,
+    /// Source-root-relative path, as on the item.
+    pub source_relative: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub created_unix: Option<i64>,
+    /// Whose agents get this copy now.
+    pub reach: pairs::Reach,
 }
 
 #[cfg_attr(
@@ -3581,6 +3613,75 @@ pub struct TriageItemOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub recall_count: Option<u32>,
+    /// The memory itself, with what a person needs to decide about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub copy: Option<MemoryCopy>,
+    /// The memory that stays: the double of a `duplicate`, the newer one of a
+    /// `superseded_not_forgotten`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub other: Option<MemoryCopy>,
+    /// `duplicate`: who would no longer get the memory once this copy is
+    /// forgotten and `other_links` are written. Absent = nobody loses it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub lost: Option<pairs::Reach>,
+    /// `duplicate`: the links to write on `other` BEFORE this copy is
+    /// forgotten (`PUT .../links`). Absent = it has them already.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub other_links: Option<super::memory_links::LinksResponse>,
+    /// `flagged`: the comment that says so; resolving it answers "it is right".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub flag_comment_id: Option<String>,
+}
+
+/// What triage read of every memory corpus, one memory at a time.
+struct Shelf<'a> {
+    /// `(kb, id)` to the corpus name and the row.
+    docs: HashMap<(String, String), (&'a str, &'a DocSummary)>,
+    pinned: &'a HashMap<String, HashSet<String>>,
+    floors: &'a HashMap<String, Option<f32>>,
+    links: &'a HashMap<String, HashMap<String, HashSet<String>>>,
+    projects: &'a HashMap<String, Option<String>>,
+    source_paths: &'a HashMap<String, PathBuf>,
+}
+
+impl<'a> Shelf<'a> {
+    fn doc(&self, kb: &str, id: &str) -> Option<(&'a str, &'a DocSummary)> {
+        self.docs.get(&(kb.to_string(), id.to_string())).copied()
+    }
+
+    fn side(&self, kb: &str, id: &str) -> Option<pairs::Side<'a>> {
+        let (kb, doc) = self.doc(kb, id)?;
+        let floor = self.floors.get(kb).copied().flatten();
+        let salience = doc.kb_salience.unwrap_or(DEFAULT_SALIENCE);
+        Some(pairs::Side {
+            kb,
+            id: &doc.id,
+            written: doc.created_unix.or(doc.mtime_unix),
+            pinned: self.pinned.get(kb).is_some_and(|set| set.contains(&doc.id)),
+            project: self.projects.get(kb).and_then(|project| project.as_deref()),
+            links: self.links.get(kb).and_then(|of| of.get(&doc.id)),
+            faint: floor.is_some_and(|floor| salience <= floor),
+        })
+    }
+
+    fn copy(&self, kb: &str, id: &str) -> Option<MemoryCopy> {
+        let side = self.side(kb, id)?;
+        let (kb, doc) = self.doc(kb, id)?;
+        Some(MemoryCopy {
+            kb: kb.to_string(),
+            id: id.to_string(),
+            title: doc.title.clone(),
+            summary: doc.kb_summary.clone(),
+            source_relative: kb_core::paths::doc_rel_path(&doc.path, self.source_paths.get(kb)?),
+            created_unix: side.written,
+            reach: side.reach(),
+        })
+    }
 }
 
 /// Not a `From` impl — `source_relative` isn't on `kb_core::triage::TriageItem`
@@ -3608,6 +3709,11 @@ fn triage_item_out(
         superseded_by: None,
         flag_reason: None,
         recall_count: None,
+        copy: None,
+        other: None,
+        lost: None,
+        other_links: None,
+        flag_comment_id: None,
     };
     match item.reason {
         kb_core::triage::TriageReason::BelowFloorNow { salience, floor } => {
@@ -3646,21 +3752,25 @@ fn triage_item_out(
 #[derive(Debug, Serialize)]
 pub struct TriageResponse {
     pub items: Vec<TriageItemOut>,
+    /// How many items there are before `limit` cuts.
+    pub total: u32,
     /// Total memory artifacts considered (post category-eligibility filter,
     /// pre pinned/forgotten/no-reason exclusion) — NOT `items.len()`, so a
     /// caller can tell "10 items because the corpus is huge" from "10 items
     /// because that's everything".
     pub scanned: u32,
-    /// FIX2 (kb-core/triage.rs duplication risk) — `kb_core::triage::
-    /// HIGH_SALIENCE_THRESHOLD`, wire-supplied so the SPA's salience ×
-    /// recall quadrant scatter (`lib/recallQuadrant.ts`, whose "dead
-    /// weight"/"mis-scored" quadrants must agree with THIS route's
-    /// `high_salience_dormant` reason on what counts as high salience)
-    /// reads the SAME constant instead of hand-duplicating it — the same
-    /// drift risk `decay_k`/`drop_threshold` already avoid on other routes.
+    /// `kb_core::triage::HIGH_SALIENCE_THRESHOLD`: from here up a salience
+    /// counts as high for `high_salience_dormant`.
     pub high_salience_threshold: f32,
-    /// `kb_core::triage::DORMANT_DAYS` — same reasoning.
+    /// `kb_core::triage::DORMANT_DAYS`: as long without a recall is dormant.
     pub dormant_days: f32,
+}
+
+/// The oldest open `[kb-flag]` comment of one artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenFlag {
+    reason: String,
+    comment_id: String,
 }
 
 /// CT-C1 — bounded sync scan for the OPEN `[kb-flag]` comment on every
@@ -3669,13 +3779,13 @@ pub struct TriageResponse {
 /// artifacts in THIS kb actually have a review file at all — never the full
 /// memory corpus, and never one `.review/<id>.json` read per candidate
 /// memory. `dir` not existing yet (no comments anywhere in this kb) is the
-/// common case, not an error. Returns `(artifact_id -> reason text)`, one
+/// common case, not an error. Returns `(artifact_id -> flag)`, one
 /// entry per flagged artifact — its OLDEST open flag comment, ties broken
 /// by comment id, so the result is deterministic across identical scans.
 /// Non-memory artifacts with a flag comment are harmlessly present in the
 /// map too; the caller only ever looks up ids that are ALSO memory
 /// candidates.
-fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, String> {
+fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, OpenFlag> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
@@ -3714,8 +3824,16 @@ fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, String> {
                 best = Some(c);
             }
         }
-        if let Some(reason) = best.and_then(|c| kb_core::memory::flag_reason(&c.body)) {
-            out.insert(stem.to_string(), reason.to_string());
+        if let Some((c, reason)) =
+            best.and_then(|c| Some((c, kb_core::memory::flag_reason(&c.body)?)))
+        {
+            out.insert(
+                stem.to_string(),
+                OpenFlag {
+                    reason: reason.to_string(),
+                    comment_id: c.id.clone(),
+                },
+            );
         }
     }
     out
@@ -3725,13 +3843,13 @@ fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, String> {
 /// (a directory walk + per-file JSON parse is sync IO); a `spawn_blocking`
 /// panic/cancellation degrades to "nothing flagged" rather than failing the
 /// whole triage scan for one corpus (invariant #28's posture).
-async fn scan_flagged_reasons(dir: std::path::PathBuf) -> HashMap<String, String> {
+async fn scan_flagged_reasons(dir: std::path::PathBuf) -> HashMap<String, OpenFlag> {
     tokio::task::spawn_blocking(move || flagged_reasons_in_dir(&dir))
         .await
         .unwrap_or_default()
 }
 
-/// `GET /api/memory/triage[?kb=][&limit=]` — MI-W4.4: the bounded, DERIVED
+/// `GET /api/memory/triage[?kb=][&limit=][&reasons=]` — MI-W4.4: the bounded, DERIVED
 /// hygiene queue (`kb memory triage`'s data source, and the SPA's matching
 /// panel). Gathers candidates from the SAME reads census/dupes/lineage
 /// already use (never a new store): the shared gallery rows +
@@ -3742,7 +3860,9 @@ async fn scan_flagged_reasons(dir: std::path::PathBuf) -> HashMap<String, String
 /// doesn't expose `--threshold`; `kb memory dupes` is the tool for tuning
 /// that), and the recall-usage ledger fan-out (`fetch_recall_stats`, shared
 /// with `recall`/`census`). Scores with `kb_core::triage::build_queue` and
-/// returns AT MOST `limit` items. Never mutates anything.
+/// returns AT MOST `limit` items. A pair of double memories is ONE item, on the
+/// copy to give up (`pairs::plan`), with the copy that stays beside it. Never
+/// mutates anything.
 pub async fn triage(
     State(state): State<Arc<KbHandles>>,
     Query(params): Query<TriageParams>,
@@ -3751,6 +3871,25 @@ pub async fn triage(
         .limit
         .unwrap_or(kb_core::triage::DEFAULT_QUEUE_SIZE)
         .clamp(1, 100);
+    let kinds: Option<Vec<String>> = params.reasons.as_deref().map(|csv| {
+        csv.split(',')
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
+    let kinds = kinds.filter(|asked| !asked.is_empty());
+    let known = kb_core::triage::REASON_KINDS;
+    let unknown = kinds
+        .iter()
+        .flatten()
+        .find(|kind| !known.contains(&kind.as_str()));
+    if let Some(kind) = unknown {
+        return error_to_problem_json(&kb_core::Error::BadRequest(format!(
+            "unknown reason {kind:?}; expected: {}",
+            known.join(", ")
+        )));
+    }
 
     let restrict = match params.kb.as_deref() {
         Some(kb) => {
@@ -3788,28 +3927,37 @@ pub async fn triage(
         /// CT-C1 — `(artifact_id -> flag reason)`, from a bounded `.review/`
         /// directory scan (see `flagged_reasons_in_dir`), NOT one file read
         /// per candidate memory.
-        flagged: HashMap<String, String>,
+        flagged: HashMap<String, OpenFlag>,
+        links: HashMap<String, HashSet<String>>,
+        /// The pins and the links were both read.
+        settled: bool,
+        /// The project whose own corpus this is; `None` = a global one.
+        project: Option<String>,
     }
     let paths = state.paths.clone();
     let mut futs: Vec<super::CorpusFut<'_, (&KbName, TriageArm)>> = Vec::new();
     for (name, ctx, _) in corpora {
         let review_dir = paths.kb_review_dir(name);
         futs.push(Box::pin(async move {
-            let (memories, pinned, flagged) = tokio::join!(
+            let (memories, pinned, flagged, links) = tokio::join!(
                 memory_vectors(ctx),
                 ctx.storage.pinned_memories_set(),
                 scan_flagged_reasons(review_dir),
+                ctx.storage.memory_links_all(),
             );
             let policy = ctx.memory_decay_policy.unwrap_or(daemon_policy);
             let threshold = policy.drop_threshold();
             (
                 name,
                 TriageArm {
+                    settled: pinned.is_ok() && links.is_ok(),
                     memories,
                     pinned: pinned.unwrap_or_default(),
                     floor: threshold.is_finite().then_some(threshold),
                     source_path: ctx.source_path.clone(),
                     flagged,
+                    links: links.unwrap_or_default(),
+                    project: own_project(name, ctx).map(str::to_string),
                 },
             )
         }));
@@ -3830,7 +3978,10 @@ pub async fn triage(
     let mut pinned_by_kb: HashMap<String, HashSet<String>> = HashMap::new();
     let mut source_path_by_kb: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut rows_by_kb: HashMap<String, Arc<Vec<DocRow>>> = HashMap::new();
-    let mut flagged_by_kb: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut flagged_by_kb: HashMap<String, HashMap<String, OpenFlag>> = HashMap::new();
+    let mut links_by_kb: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+    let mut project_by_kb: HashMap<String, Option<String>> = HashMap::new();
+    let mut unread: HashSet<String> = HashSet::new();
     let mut to_compare: Vec<kb_core::memory::DupeCandidate> = Vec::new();
     for (name, arm) in arms {
         let kb_str = name.as_str().to_string();
@@ -3838,50 +3989,97 @@ pub async fn triage(
         pinned_by_kb.insert(kb_str.clone(), arm.pinned);
         source_path_by_kb.insert(kb_str.clone(), arm.source_path);
         flagged_by_kb.insert(kb_str.clone(), arm.flagged);
+        links_by_kb.insert(kb_str.clone(), arm.links);
+        project_by_kb.insert(kb_str.clone(), arm.project);
+        if !arm.settled {
+            unread.insert(kb_str.clone());
+        }
         let rows = Arc::clone(&arm.memories.rows);
         to_compare.extend(dupe_candidates(&kb_str, arm.memories));
         rows_by_kb.insert(kb_str, rows);
     }
 
     // Reverse `kb-supersedes` map, corpus-local (mirrors `census`'s own
-    // `superseded_by` computation) — keyed by (kb, target-id).
+    // `superseded_by` computation) — keyed by (kb, target-id). A superseder
+    // that is itself forgotten replaces nothing: no item sends anyone to
+    // forget the old memory in favour of it.
     let mut superseded_by: HashMap<(String, String), String> = HashMap::new();
+    // What recall leaves out as superseded, from any corpus.
+    let mut replaced: HashSet<&str> = HashSet::new();
+    let mut doc_of: HashMap<(String, String), (&str, &DocSummary)> = HashMap::new();
     for (kb_str, rows) in &rows_by_kb {
         for d in recallable(rows) {
+            doc_of.insert((kb_str.clone(), d.id.clone()), (kb_str.as_str(), d));
             if let Some(target) = &d.kb_supersedes {
-                superseded_by
-                    .entry((kb_str.clone(), target.clone()))
-                    .or_insert_with(|| d.id.clone());
+                replaced.insert(target.trim());
+                if d.kb_status.as_deref() != Some("forgotten") {
+                    superseded_by
+                        .entry((kb_str.clone(), target.clone()))
+                        .or_insert_with(|| d.id.clone());
+                }
             }
         }
     }
+    let shelf = Shelf {
+        docs: doc_of,
+        pinned: &pinned_by_kb,
+        floors: &floor_by_kb,
+        links: &links_by_kb,
+        projects: &project_by_kb,
+        source_paths: &source_path_by_kb,
+    };
 
-    // Duplicate pairs at the report's own default threshold — one flagged
-    // partner per candidate (the pair's OTHER member + cosine), keeping the
-    // HIGHEST-cosine pairing when a memory shows up in more than one pair.
+    // Duplicate pairs at the report's own default threshold. Each pair sits on
+    // ONE of its two memories, the copy to give up, with the other beside it;
+    // a memory to give up in several pairs keeps the HIGHEST-cosine one. A
+    // pair waits while one side is flagged as wrong (that has an item of its
+    // own, and settles which copy is good), and there is no question when one
+    // side is superseded: agents get only the other already. A corpus whose pins
+    // or links could not be read has no pairs: an answer would forget a pinned
+    // copy, or take the memory from a project without saying so.
     let threshold = kb_core::memory::DEFAULT_DUPES_THRESHOLD;
     let pairs = match duplicate_pairs(to_compare, threshold, usize::MAX).await {
         Ok(p) => p,
         Err(e) => return error_to_problem_json(&e),
     };
-    let mut dupe_of: HashMap<(String, String), (String, f32)> = HashMap::new();
+    let known_kbs: HashSet<String> = state.kbs.keys().map(|k| k.to_string()).collect();
+    let unsettled = |kb: &str, id: &str| {
+        unread.contains(kb)
+            || replaced.contains(id)
+            || flagged_by_kb.get(kb).is_some_and(|m| m.contains_key(id))
+    };
+    struct Kept {
+        kb: String,
+        id: String,
+        cosine: f32,
+        plan: pairs::Plan,
+    }
+    let mut kept_of: HashMap<(String, String), Kept> = HashMap::new();
     for p in &pairs {
-        dupe_of
-            .entry((p.kb_a.clone(), p.id_a.clone()))
-            .and_modify(|cur: &mut (String, f32)| {
-                if p.cosine > cur.1 {
-                    *cur = (p.id_b.clone(), p.cosine);
-                }
-            })
-            .or_insert_with(|| (p.id_b.clone(), p.cosine));
-        dupe_of
-            .entry((p.kb_b.clone(), p.id_b.clone()))
-            .and_modify(|cur: &mut (String, f32)| {
-                if p.cosine > cur.1 {
-                    *cur = (p.id_a.clone(), p.cosine);
-                }
-            })
-            .or_insert_with(|| (p.id_a.clone(), p.cosine));
+        if unsettled(&p.kb_a, &p.id_a) || unsettled(&p.kb_b, &p.id_b) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (shelf.side(&p.kb_a, &p.id_a), shelf.side(&p.kb_b, &p.id_b))
+        else {
+            continue;
+        };
+        let Some(plan) = pairs::plan(&a, &b, &known_kbs) else {
+            continue;
+        };
+        let (gone, kept) = if plan.first_goes { (a, b) } else { (b, a) };
+        let key = (gone.kb.to_string(), gone.id.to_string());
+        if kept_of.get(&key).is_some_and(|k| k.cosine >= p.cosine) {
+            continue;
+        }
+        kept_of.insert(
+            key,
+            Kept {
+                kb: kept.kb.to_string(),
+                id: kept.id.to_string(),
+                cosine: p.cosine,
+                plan,
+            },
+        );
     }
 
     // Recall-usage stats fan-out — same helper `recall`/`census` use.
@@ -3926,10 +4124,12 @@ pub async fn triage(
                 recall_checked_count,
                 created_unix: d.created_unix.or(d.mtime_unix),
                 superseded_by: superseded_by.get(&(kb_str.clone(), d.id.clone())).cloned(),
-                dupe_of: dupe_of.get(&(kb_str.clone(), d.id.clone())).cloned(),
+                dupe_of: kept_of
+                    .get(&(kb_str.clone(), d.id.clone()))
+                    .map(|k| (k.id.clone(), k.cosine)),
                 flagged_reason: flagged_by_kb
                     .get(kb_str)
-                    .and_then(|m| m.get(&d.id).cloned()),
+                    .and_then(|m| m.get(&d.id).map(|f| f.reason.clone())),
             });
         }
     }
@@ -3939,7 +4139,13 @@ pub async fn triage(
         .filter_map(|c| Some(((c.kb.clone(), c.id.clone()), c.salience?)))
         .collect();
     let scanned = candidates.len() as u32;
-    let items = kb_core::triage::build_queue(&candidates, now_unix, &floor_by_kb, limit);
+    let (items, total) = kb_core::triage::build_queue_of(
+        &candidates,
+        now_unix,
+        &floor_by_kb,
+        limit,
+        kinds.as_deref(),
+    );
     let items_out: Vec<TriageItemOut> = items
         .into_iter()
         .map(|it| {
@@ -3952,11 +4158,27 @@ pub async fn triage(
             if out.recall_count.is_some() {
                 out.floor = floor_by_kb.get(&key.0).copied().flatten();
             }
+            out.copy = shelf.copy(&key.0, &key.1);
+            if out.duplicate_of.is_some() {
+                if let Some(kept) = kept_of.get(&key) {
+                    out.other = shelf.copy(&kept.kb, &kept.id);
+                    out.lost = Some(kept.plan.lost.clone()).filter(|lost| !lost.is_nobody());
+                    out.other_links = kept.plan.carry.clone();
+                }
+            } else if let Some(newer) = &out.superseded_by {
+                out.other = shelf.copy(&key.0, newer);
+            } else if out.flag_reason.is_some() {
+                out.flag_comment_id = flagged_by_kb
+                    .get(&key.0)
+                    .and_then(|m| m.get(&key.1))
+                    .map(|f| f.comment_id.clone());
+            }
             out
         })
         .collect();
     Json(TriageResponse {
         items: items_out,
+        total: total as u32,
         scanned,
         high_salience_threshold: kb_core::triage::HIGH_SALIENCE_THRESHOLD,
         dormant_days: kb_core::triage::DORMANT_DAYS,
@@ -4801,7 +5023,7 @@ mod tests {
 
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(
-            out.get("aaaaaaaaaaaa").map(String::as_str),
+            out.get("aaaaaaaaaaaa").map(|f| f.reason.as_str()),
             Some("the salience is stale")
         );
     }
@@ -4854,7 +5076,7 @@ mod tests {
             "a private-only flag note must contribute no reason at all: {out:?}"
         );
         assert_eq!(
-            out.get("bbbbbbbbbbbb").map(String::as_str),
+            out.get("bbbbbbbbbbbb").map(|f| f.reason.as_str()),
             Some("the public reason"),
             "the private comment must not win the best-flag race: {out:?}"
         );

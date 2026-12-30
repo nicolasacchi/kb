@@ -230,7 +230,7 @@ rc=$?
 assert_status "trailer: hook exits 0" 0 "$rc"
 assert_contains "trailer: session display_name injected" "$out" "fixed the gizmo race"
 assert_contains "trailer: decision injected" "$out" "use a commit trailer for provenance"
-assert_contains "trailer: kb session link injected" "$out" "$UNUSED_KB_DAEMON/sessions?focus=sess-001"
+assert_contains "trailer: kb session link injected" "$out" "$UNUSED_KB_DAEMON/sessions/sess-001"
 event_name="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)"
 assert_eq "trailer: hookEventName is PreToolUse" "PreToolUse" "$event_name"
 
@@ -327,7 +327,7 @@ start_mock "$port" "$REPOS_JSON" "$TRAILER_WHY_WITH_KB_JSON"
 out="$(run_hook_env "Edit" "$REPO/src/greet.rs" 'println!("hello");' "sess-H" \
   "http://127.0.0.1:$port" "$UNUSED_KB_DAEMON" "$TMPROOT/xdg-8")"
 assert_contains "attribution.kb: kb session link scoped with ?kb=" "$out" \
-  "$UNUSED_KB_DAEMON/sessions?focus=sess-001&kb=memory"
+  "$UNUSED_KB_DAEMON/sessions/sess-001?kb=memory"
 stop_mock
 
 # =======================================================================

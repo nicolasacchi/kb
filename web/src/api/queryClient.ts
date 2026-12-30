@@ -43,6 +43,8 @@ import {
   type DocChurn,
 } from "./eventScope";
 import { sse } from "./sse";
+import type { TermRow } from "./terms";
+import { patchQuery } from "../lib/patchQuery";
 import { onReviewMutation } from "./reviewIntent";
 
 // Flush cache notifications SYNCHRONOUSLY instead of the default
@@ -112,8 +114,8 @@ export const queryClient = new QueryClient({
 //                                  invalidation is enough
 //   ["inbox"]                      fleet-wide open-comments inbox (Z4)
 //   ["inbox", kb]                  W2.5 — kb-scoped comment-mass aggregation
-//                                  for the broadsheet view (`fetchInbox({kb})`,
-//                                  Broadsheet.tsx); a DISTINCT cache entry from
+//                                  for the Front page view (`fetchInbox({kb})`,
+//                                  FrontPage.tsx); a DISTINCT cache entry from
 //                                  the fleet-wide ["inbox"] above (same
 //                                  fetcher, kb-scoped call), but TanStack
 //                                  invalidates by key PREFIX, so the existing
@@ -167,6 +169,8 @@ export const queryClient = new QueryClient({
 //                                  (`{sessionId}`) and, once the recall ledger
 //                                  is written (session.memory_recalls), the
 //                                  entries that show recall counts
+//   ["memories", "links", kb, id]  who gets one memory, for its window; `staleTime`
+//                                  and `gcTime` 0, so each opening reads it
 //   ["memories", "from", kb, id]   CT-A1 (U3 parse-back) — every memory
 //                                  highlighted FROM artifact {kb}/{id}
 //                                  (`GET …/docs/{id}/memories-from`,
@@ -178,16 +182,10 @@ export const queryClient = new QueryClient({
 //   ["sessions", "list", ...params] session list. `useSessions` owns its
 //                                   refetch (see "Deliberately NOT bridged"
 //                                   below); the bridge only marks it stale
-//   ["sessions", "projects" | "funnel" | "research-rollup" | "ledger" |
-//    "work", ...], ["session-threads"], ["session-folders"],
-//   ["artifact-sessions", kb, id], ["why", kb, rel]
+//   ["session-folders"], ["artifact-sessions", kb, id], ["why", kb, rel]
 //                                   aggregates over every capture. Bridged on
 //                                   session.captured / session.deleted behind
 //                                   one burst gate
-//   ["sessions", "recollect", project, q] semantic search over captures.
-//                                   Marked stale by a capture, never refetched
-//                                   under the operator: the next query or visit
-//                                   reads it fresh
 //   ["sessions", "replay", sid, artifactId] W3.R-c — one captured session's
 //                                   `session-replay/1` timeline
 //                                   (`GET /api/sessions/{sid}/replay`,
@@ -218,7 +216,12 @@ export const queryClient = new QueryClient({
 //                                   TRANSITION (never per beat — LSC-2's
 //                                   server doc), so it's exactly as low-rate
 //                                   as board.updated/proposal.* above and
-//                                   needs no burst gate. session.captured
+//                                   needs no burst gate. One more read each
+//                                   time the page gets the focus or is visible
+//                                   again. `lib/answeredHere.ts` takes a
+//                                   question off the cached rows when it was
+//                                   answered on this page; the next read that
+//                                   began 2.5 s later decides. session.captured
 //                                   leaves it alone: the turn end that produced
 //                                   the capture already fired session.state,
 //                                   and the poll covers the rest.
@@ -230,7 +233,10 @@ export const queryClient = new QueryClient({
 //                                   invalidation on
 //                                   `term.created|term.ended|term.state`,
 //                                   which fire only on a lifecycle/state
-//                                   CHANGE (low rate, #24), one refetch when
+//                                   CHANGE (low rate, #24), `blocked` and
+//                                   `state` of a row put in from
+//                                   `session.state` (no request; a live row
+//                                   still wins, `terminal/asks.ts`), one refetch when
 //                                   the tab is visible again
 //                                   (refetchOnWindowFocus, only if older
 //                                   than staleTime), one debounced
@@ -335,7 +341,7 @@ export const queryClient = new QueryClient({
 //                                   only while "Who used it" is open: finite
 //                                   staleTime (1 min), no poll, a Refresh button.
 //                                   `["term","who-used","day",since,until]` is
-//                                   the same of one day, for the Day page
+//                                   the same of one day, for the Worklog
 //                                   (`hooks/useDay.ts`), read with it.
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
@@ -448,11 +454,22 @@ export const queryClient = new QueryClient({
 //                                  fleet-wide search alone (transcripts are not
 //                                  search results unless asked for)
 //   ["search", "probe", ...]       W1.search — bounded zero-hit-recovery
-//                                  probes (other mode / scope=all /
+//                                  probes in the same corpus (other mode /
 //                                  filters-cleared); nested under the
 //                                  ["search"] prefix so artifact churn
 //                                  invalidates them for free, no bridge
 //                                  change needed
+//   ["search-wide", "documents" | "memories", words, options]
+//                                  the wide half of the page Search
+//                                  (`hooks/useWideSearch.ts`): every other
+//                                  corpus, asked after a pause or on Enter.
+//                                  Outside the ["search"] prefix on purpose: it
+//                                  is the dear question, and its rows must not
+//                                  move because a document was written somewhere.
+//                                  Finite staleTime (5 min) and a Try again
+//   ["search-recent", kb, user]    the person's last searches, for the empty
+//                                  page (`components/search/SearchStart.tsx`);
+//                                  staleTime 0, read when it is shown
 //   ["zeroHitQueries", kb, limit]  W1.search — per-kb zero-hit query ring
 //                                  (volatile, resets per daemon boot —
 //                                  staleTime 0, not bridged; same shape
@@ -557,11 +574,12 @@ export const queryClient = new QueryClient({
 //                                  slate.updated and slate.deleted below. No
 //                                  new SSE kind: a capture or a slate append
 //                                  is the only thing that can change it.
-//   ["changes", "day", since, until]  the Day page (`hooks/useDay.ts`), one
-//                                  day of the same route. The gate above
+//   ["changes", "day", since, until, project]  the Worklog
+//                                  (`hooks/useDay.ts`), some days of the same
+//                                  route; null for all projects. The gate above
 //                                  reaches it by prefix. What is open or waits
 //                                  now has no event there, so it is also
-//                                  finite-stale (1 min) and, on a day that is
+//                                  finite-stale (1 min) and, on days that are
 //                                  not over, read again on window focus.
 //   ["slates"]                     SL4 — GET /api/slates: every slate's slug,
 //                                  head seq, topics and per-section counts.
@@ -645,7 +663,7 @@ function docsCooldownMs(kb: string): number {
 
 /// `["sessions", family, …]` reads of a finished capture that a re-capture makes
 /// stale but that must not refetch under whoever is reading them (a whole
-/// transcript, a semantic search).
+/// transcript).
 const CAPTURE_AT_REST: ReadonlySet<unknown> = new Set([
   "replay",
   "outline",
@@ -655,12 +673,6 @@ const CAPTURE_AT_REST: ReadonlySet<unknown> = new Set([
 
 /// Aggregates over every capture: any capture or deletion can move them.
 const CAPTURE_AGGREGATES: ReadonlyArray<readonly string[]> = [
-  ["sessions", "projects"],
-  ["sessions", "funnel"],
-  ["sessions", "research-rollup"],
-  ["sessions", "ledger"],
-  ["sessions", "work"],
-  ["session-threads"],
   ["session-folders"],
   ["artifact-sessions"],
   ["why"],
@@ -680,6 +692,17 @@ export function startSseInvalidationBridge(): () => void {
     typeof p.kb === "string" ? p.kb : undefined;
   const sidOf = (p: Record<string, unknown>): string | null =>
     typeof p.session_id === "string" && p.session_id ? p.session_id : null;
+  const patchTerms = (sid: string, p: Record<string, unknown>): void =>
+    patchQuery<TermRow[]>(queryClient, ["terms"], (rows) => {
+      if (!Array.isArray(rows)) return rows;
+      const next = rows.map((r) => {
+        if (r.session_id !== sid) return r;
+        const blocked = typeof p.blocked === "boolean" ? p.blocked : r.blocked;
+        const state = typeof p.state === "string" ? (p.state as TermRow["state"]) : r.state;
+        return blocked === r.blocked && state === r.state ? r : { ...r, blocked, state };
+      });
+      return next.some((r, i) => r !== rows[i]) ? next : rows;
+    });
   const invalidate = (
     queryKey: readonly unknown[],
     predicate?: (q: Query) => boolean,
@@ -878,7 +901,7 @@ export function startSseInvalidationBridge(): () => void {
   // LSC-4 — session.state fires only on an actual derived-state TRANSITION
   // (never per beat, per LSC-2's server-side doc comment), so a direct
   // (un-gated) invalidation is enough — the same low-rate shape as
-  // board.updated/proposal.* just above. Sharpens the Now band / Header
+  // board.updated/proposal.* just above. Sharpens the lists of what runs and the Header
   // chip the moment a session flips working<->waiting<->finished, rather
   // than waiting out useLiveSessions' own ~10s poll.
   //
@@ -890,6 +913,9 @@ export function startSseInvalidationBridge(): () => void {
   on("session.state", (p) => {
     const sid = sidOf(p);
     invalidate(["sessions", "live"]);
+    // The terminals list copies the question and the state at its own pace: it
+    // gets them from the event, without a request of its own.
+    if (sid !== null) patchTerms(sid, p);
     // A4 — a live-state flip changes the card's `live` + `terminal` lanes.
     if (sid === null) invalidate(["sessions", "card"]);
     else invalidate(["sessions", "card"], (q) => cardFollowsState(q, sid) || sessionReadAged(q));
@@ -1101,9 +1127,9 @@ export function startSseInvalidationBridge(): () => void {
       const family = q.queryKey[1];
       // Which capture is a session's newest changes for its older ones too.
       if (family === "by-artifact") return kb === undefined || q.queryKey[2] === kb;
-      // The list page refetches itself (`useSessions`); this is for coming back
-      // to it after a capture landed while it was not mounted.
-      if (family === "list" || family === "recollect") return true;
+      // A list refetches itself (`useSessions`); this is for coming back to one
+      // after a capture landed while it was not mounted.
+      if (family === "list") return true;
       return (
         CAPTURE_AT_REST.has(family) &&
         (sid === null || q.queryKey.slice(2).some((part) => sameSession(part, sid)))
@@ -1111,7 +1137,7 @@ export function startSseInvalidationBridge(): () => void {
     });
   });
   // The payload names an artifact, not a session, so every session read is
-  // marked; the ones a list page shows are refetched with the aggregates below.
+  // marked; the ones a page shows are refetched with the aggregates below.
   // The live list and the presence probe have their own polls.
   on("session.deleted", () =>
     markStale(["sessions"], (q) => q.queryKey[1] !== "live" && q.queryKey[1] !== "presence"),

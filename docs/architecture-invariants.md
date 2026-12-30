@@ -523,6 +523,14 @@ read for it. `conv_tail::bound_tail`, which the guest tier shares, takes no such
 and must never get one: agents are not part of what a guest may read. The rest of
 the posture is in #11.
 
+*AGENTDATA addendum (2026-12-30): three more `gate_read` reads that take an agent's
+name.* `GET /api/terms/{id}/agents/{agent}/about`, `/asked` and `/steps`
+(`terminal::agents_about`) have the same first statement, and the way from the name to a
+file is the tail's own, one function for all four: `agents_read::named_agent` (the ids, the
+verified binding, the pair in the listing). A new route for one agent goes through it and
+checks nothing by itself. No CLI verb, `Cache-Control: no-store`, and neither the guest
+nor the reader Host has a way to them.
+
 *Plan limits addendum (2026-12-25): one more `gate_read` read.* `GET
 /api/usage-limits` (how much of each plan signed in on the host is used; runner op
 `usage_limits`) is one more `gate_read` route with the same first statement, no
@@ -1768,6 +1776,16 @@ default, squared Euclidean; kb's vectors have unit length, so the cosine is
 `1 - distance / 2` (`cosine_similarity`). An index built with product
 quantisation (20,000 rows and more) makes it an approximation.
 
+**MEMCHECK amendment (2026-12-30): what the Memory page reads is a listing.**
+`GET /api/memory/triage` answers a pair of double memories as ONE item
+(`routes/memory/pairs.rs`): the copy to give up, the copy that stays, and who
+would lose the memory. Who gets a memory (`Reach`) follows `visible_to`, not
+`for_kb`: no link, or `*`, is everybody, and a project's own corpus is read by
+that project only. The links carried over to the copy that stays never narrow
+it. `GET /api/memory/groups` puts the rows of the list by the same rule. None of
+it reaches recall's scoring, and nothing is forgotten, linked or merged without
+a person's answer.
+
 ### 11. Sessions: `<meta name="kb-session">` is the canonical session id
 
 A "session" is one memory-session artifact (`kb-category=memory-session`) in a
@@ -2176,7 +2194,7 @@ transcript itself"), `kb sessions read`
 (`crates/kb-cli/src/commands/session_read.rs`), and
 `GET /api/sessions/{sid}/view` (`routes/sessions.rs`). `TailBlocks`
 (commits/subagents, already extracted from the envelope's tail blocks) is a
-caller-supplied input, never re-parsed by the engine. *FUBRANCH (2026-11-19):* a rewound Claude Code prompt stays in the JSONL on a `parentUuid` branch; `SessionView::rewound` (wire `rewound_turns`) names those turns from the ONE shared chain walker (`sessions/chain.rs`, also the handoff's): derived per read, whole-record, never stored or ranked, no mark on an untrusted chain (cycle, missing parent, no uuids, or a walk that ended before the first conversation record) or after the resumed leaf, and never on the live append path (the equivalence golden covers a rewind fixture); a current auto-compaction whose boundary names the preserved segment's tail (written AFTER the boundary, chained back to it) continues from the last chain record written before the boundary, so the pre-compaction turns are recovered and marked, while every boundary whose target precedes it is walked exactly as before; the digest/evidence-lane exclusion is a recorded follow-up. `ViewCarry` +
+caller-supplied input, never re-parsed by the engine. *FUBRANCH (2026-11-19):* a rewound Claude Code prompt stays in the JSONL on a `parentUuid` branch; `SessionView::rewound` (wire `rewound_turns`) names those turns from the ONE shared chain walker (`sessions/chain.rs`, also the handoff's): derived per read, whole-record, never stored or ranked, no mark on an untrusted chain (cycle, missing parent, no uuids, or a walk that ended before the first conversation record) or after the resumed leaf, and never on the live append path itself (the equivalence golden covers a rewind fixture; the terminal's tail judges beside it, WAYS-LEFT below); a current auto-compaction whose boundary names the preserved segment's tail (written AFTER the boundary, chained back to it) continues from the last chain record written before the boundary, so the pre-compaction turns are recovered and marked, while every boundary whose target precedes it is walked exactly as before (but for a summary of a part, WAYS-LEFT below); the digest and the `code` lane leave these turns out since WAYS-LEFT (below). `ViewCarry` +
 `view_append`/`view_finish`/`view_bootstrap` are the SAME engine's
 incremental constructor — `session_view(jsonl, …)` is defined as
 `view_finish(view_append(ViewCarry::default(), jsonl))`, golden-pinned as an
@@ -2610,7 +2628,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   for a loopback-only gate to protect; a tokenless non-loopback request gets
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
-  blocked)` or of the pending request's fingerprint (GLANCE1) or of the flag `agents_working` (BGDONE, below), or when the session told the operator something (TELL, at most twenty an hour), per invariant #24.** `routes::sessions::beat` builds the frame
+  blocked)` or of the pending request's fingerprint (GLANCE1) or of the flag `agents_working` (BGDONE, below) or of the open questions (`AsksMark`: which one is shown, how many more there are, `asks_unsure`, `stopped`; ASKTRUTH, below), or when the session told the operator something (TELL, at most twenty an hour), per invariant #24.** `routes::sessions::beat` builds the frame
   with `session_state_event`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
@@ -2618,22 +2636,55 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   busy fleet would flood every browser. It fires only from `beat`, from
   `terminal::tell` (the state as it is, nothing about a text) and from a
   verified-bound terminal's end (`terminal::events::end_bound_sessions`, always
-  `finished`), and the
-  new `state` is derived from the beat just recorded (its own `at`, so
-  about 0 s of silence): the payload's `state` is only ever `working`,
-  `waiting` or `finished`. A silence escalation (`stalled`, `cold`,
+  `finished`), and from `emit_asks` (the daemon found out that a question is over,
+  or that it cannot see). From a beat or an end the
+  new `state` is derived at about 0 s of silence, so it is `working`,
+  `waiting` or `finished`; from `emit_asks` it can be `stalled` or `cold` too. A
+  silence escalation (`stalled`, `cold`,
   `presumed_ended`) changes what `live-status` derives but emits no event;
-  no timer, sweep or read emits `session.state`. `blocked` is a sticky flag
-  on an agent-held row, not a new `LiveState` (OL IDEA1): a `blocked` beat sets it,
-  a `tool` beat keeps it (the registry carries it forward under the same lock
-  as the touch ring), and `start|prompt|unblocked|turn_end|end` clear it
-  (`block_effect`). Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
+  no timer, sweep or read emits `session.state` because time passed. `blocked`
+  on an agent-held row is not a new `LiveState` (OL IDEA1): it means that at least
+  one question of the session is open now. Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
   `per_type` (`SESSION_STATE_KEYS`, tied to the builder by a test); payload
   is `{session_id, harness, state, holder, project, since_unix, blocked,
-  blocked_tool?, request_kind?, agents_working?, resent?}` — `blocked_tool` is a validated tool-name token, and the
+  blocked_tool?, request_kind?, agents_working?, asked_unix?, asks_unsure?,
+  stopped?, resent?}` — `blocked_tool` is a validated tool-name token, `asked_unix`
+  (when the shown question was asked) is what tells one question from the next, and the
   payload is deliberately NOT `title`/`last_line`/`detail_reason` (free text
   leaks in only through the request/response bodies above, never the SSE
   broadcast).
+- **ONE TRUTH about questions: the registry holds them, and a question ends when
+  it is answered (ASKTRUTH, 2026-12).** `live_asks::Asks` on the live row is the list
+  of the open questions of a session (at most eight, in memory). `blocked`,
+  `request`, `blocked_tool`, `detail_reason` and `blocked_since_unix` are copies of
+  the one that is SHOWN; the terminals list copies the row and never overrules it.
+  *A question begins by an event only*, has one number and one start time for its
+  whole life, and a later notification confirms it. *It ends by the first of:*
+  (1) an event (`unblocked`, of one call, of one agent or of all; the turn of its
+  thread ended or began; the session or its terminal ended); (2) the daemon's own
+  knowledge (its hook fetched Allow, Deny or an answer, or a standing rule decided);
+  (3) the screen of a VERIFIED Claude terminal (`terminal::asks`). This does not
+  change the rule of this entry: hooks push EVENTS and only `derive_state` decides
+  the STATE. The screen is a sanctioned source for one fact, "this question is
+  over". It needs a POSITIVE proof (the box one types in is the last thing on the
+  screen and no prompt is there, in two reads at least 300 ms apart that both began
+  after the question was heard of, for a question whose prompt was seen or that is
+  older than 3 s, and none that the daemon holds before its dialog). A prompt that was
+  never seen proves less: Claude keeps a dialog back while somebody types in the input
+  line, and that of a background agent while its permission hook waits, so then
+  the box closes nothing (`asks::may_come`). The screen raises no
+  question, it never flips the holder (a row that rested before a background
+  agent asked goes back to that rest, which an event had said), and nothing of
+  it is persisted, logged or sent. Every close is one
+  compare-and-set (`LiveRegistry::close_questions`), so an old proof leaves a newer
+  question alone. *What cannot be read closes nothing:* after 3 s of a screen that
+  shows neither, or 30 s of a question in a session with no readable screen, the row
+  says `asks_unsure`. *Silence never closes one*; it only stops being shown when
+  the session itself is presumed ended. omp reports every answer and is never read
+  for this. The task sleeps while nobody asks. `turn_end` with `detail.stopped` sets
+  `stopped` on the row until something begins: it sends no marked message, tells no
+  device "finished", is no failed turn, and frees no held dispatch message but the
+  interrupt whose own Esc made it.
 - **A turn that left background agents is not told as finished (BGDONE).**
   Presentation and notices only: `derive_state` is unchanged. While a
   human-held row reports `background.agent > 0`, pages and push messages hold
@@ -2693,6 +2744,25 @@ term-to-session map derived from beats only; beat wire stays `v:1`
 (additive, unknown keys already ignored). That `term` field is planned
 (T13). Terminal bytes and pictures are unscrubbable, so they never
 leave this tier.
+
+*ELSEWHERE amendment (2026-12): `place` says where a session runs.* A
+`live-status` hook row may carry `place`: `terminal` (the bound row), `inside`
+(its newest lifecycle beat named a well-formed terminal but the row is not bound:
+a helper, because a child inherits `KB_TERM_ID` and has another pid) or `outside`
+(its newest lifecycle beat named none). Absent means NOT KNOWN: a capture row, an
+ended or presumed-ended one, `[terminal]` off, an unbound claim younger than
+`CLAIM_MEMORY_SECS` (20 s), or a harness nobody has checked to pass the id on
+(`HARNESSES_THAT_CLAIM`; grok is not in it). **A missing `term` never means
+"outside kb"**: before this field a helper and a session in another terminal
+program looked the same. The registry keeps one instant (`claimed_since_unix`)
+and never the claimed id, a `status` beat does not touch it, and it is display
+only: never an input of `derive_state`, order, rank or a notice. It names no
+terminal and no path, so it passes the non-loopback scrub. The place where the
+web app shows what runs outside kb is the group "Running elsewhere" of the
+Terminals page, with helpers in a line of their own; `web/src/terminal/hub/elsewhere.ts`
+is the ONE predicate behind the group, the number in the menu and "Go on". On the
+daemon `LiveRegistry::running_outside` reads the same `place`: a terminal that ended
+is not resumed (`already_open`) while its session runs outside kb.
 
 *KBT2 amendment (2026-11): status, stats and the conversation view are derived,
 surfaced, never scored.* (1) A beat of event `status` carries an optional
@@ -2843,6 +2913,33 @@ when the message ends or is in the transcript (known by omp's own start time of
 it), at a `turn_end` or `end` beat, on another session in the terminal, after 15 s
 of silence and when nobody looks. It is display only: never a `derive_state`
 input, never merged into a turn.
+*WAYS-LEFT amendment (2026-12-30): what a conversation went back from stays, and is
+called so.* The same for Claude Code and omp. (1) The omp capture keeps the messages off
+the live chain that were written after the last `/clear`, at their place in the file, each
+with `leftBehind: {after}` as its last key; the lines of the live chain are byte-identical
+to a capture without them. omp's own `branch_summary` is the text of that place
+(`rewound_notes`), never a turn. A file whose chain does not reach its first entry
+keeps and marks nothing. (2) A closed part of a session stored in parts is never
+rewritten for a go-back: the row `{"type":"left-behind","ids":[…]}` of the open part names
+what is left in the parts before it, and the newest such row decides for every line above
+it. (3) One place decides who was left, `sessions/chain.rs`, for the view, the digest, the
+find and the tail; nobody else works it out. In a Claude file a branch is left at a prompt:
+what hangs beside the chain with no prompt under or above it (the answers of parallel calls)
+is unknown, never "left". "Summarize from here" and "Summarize up to here" are no go-back
+either: the walk goes on over what was summarized or kept
+(`chain::a_summary_of_a_part_leaves_nothing_behind`). (4) Left messages are found by `conv_q` and by
+the text search over captures, labelled; they are in neither the digest nor the chunks nor
+the evidence text of the `code` lane, so recall and search by meaning never return them.
+That lane holds one marker word for a capture that has some, and no word of theirs. Their
+tokens were spent: `usage` counts them. (5) The tail names them for its whole window on
+every answer (`rewound_turns`, `judged_from`), so a branch the person went back TO is part of
+the conversation again at once. (6) omp writes nothing for a go-back until the next message.
+kb's extension reports it (`POST /api/sessions/went-back`, the posture of `writing`): two
+entry ids in memory, which end with the next entry of the file. kb writes no row into the
+person's session file for it. SURFACED, NEVER SCORED (pinned by
+`omp_tail::a_go_back_that_is_not_in_the_file_is_told_and_ends_with_the_next_entry`,
+`view::the_same_go_back_says_the_same_in_claude_and_in_omp` and
+`chain::the_newest_left_behind_row_speaks_for_every_line_before_it`).
 *AGENTS amendment (2026-12-29): the files beside the transcript.* While a session
 works, its harness writes one transcript per agent, and Claude Code a journal and a
 result file per workflow run. The terminal tier reads them live, under the rules of the
@@ -2852,13 +2949,27 @@ and an agent's `.meta.json` are parsed first, so EVERY text that is kept of any 
 go through `agents_facts::clean`, which scrubs it whole before it is cut. In addition: (1) the list
 (`terminal::agents_facts`) holds facts and short names: times, counts, the name of a
 tool and a few words on what it works on. Prompts, results and error texts are never on
-it. (2) A state is what a file says. `open` means that no end is recorded and nothing
+it, but for one sentence (AGENTDATA, below). (2) A state is what a file says. `open` means that no end is recorded and nothing
 more; there is no word for stuck or waiting, and a missing figure is absent, not 0.
 (3) The runner finds the files in the ONE folder beside the session's transcript, by
 fixed shapes, bounded in number and size, and parses no line. (4) The turns of an agent
 come out of the tail's own `Entry`: no second interpreter. They join no capture. (5) The
 layout belongs to the harness and is not documented: what is not understood is a missing
 fact, never an error. SURFACED, NEVER SCORED, and never a `derive_state` input.
+*AGENTDATA amendment (2026-12-30): what one agent was asked, did and gave back.* (1) The
+list carries one sentence, `said`: of the answer of an agent that finished, or of the
+error of an agent or a run that failed. No more of either is on it. (2) A request, a whole
+answer, a whole error and the steps leave only on the three routes for ONE agent
+(`terminal::agents_about`, #4). (3) They come from one fold,
+`kb_core::sessions::agent_about`: by rule from the log and never by a model, so a sentence
+is copied and never written. omp lines go through the tail's translator, and checks and
+pull requests are found by the rules of `sessions::checks`. (4) Lines are scrubbed of
+secrets before the fold and each kept text again as a whole, before it is cut; a text that
+the scrub cannot give back is left out. (5) The fold is in memory only, for four agents,
+and goes after five idle minutes, with its session and with its file. (6) `after` says
+only that a result stands word for word in the request and was there first; that is not
+kept either. SURFACED, NEVER SCORED: no figure of it ranks, sorts or filters anything, and
+none is a `derive_state` input.
 (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. After three killed workers an intent whose transcript still exists is given up only with a failed record. A spooled copy records the corpus it was captured for and is replayed into that one, never into the replayer's. A headless Stop stays synchronous.
 *Addendum TELL (2026-12-27):* the live row's `told` (`{text, at_unix}`, the last line of
 `kb tell`) is a field of the same kind as `request`: memory only, checked at intake and
@@ -2973,6 +3084,22 @@ sessions, no search and no recall reads it, and it feeds no rank. It answers nam
 and folders, the name of a project's last session through the secrets scrub, and
 never prompt or transcript text; nothing of it is logged, evented or persisted (the
 rows are held in memory until a session is written).
+
+*Short runs (PASTPAGE, 2026-12-30).* `GET /api/changes?detail=day&fold=short` sets the
+conversations of at most one request apart (`user_turns` summed over a conversation's own
+parts, a recorded number and never a guess at who started it). It is display only: it
+orders nothing and never reaches search, recall or a digest.
+
+*Where live state is shown (PASTPAGE, 2026-12-30).* The Worklog (`/sessions`) is a page
+of the past. Live rows are on the Terminals page, those outside kb included; a caller
+without terminals has the same list (`ElsewhereGroup`, id `running-elsewhere`) on top of
+the Worklog, so a session that waits is visible to both kinds of caller.
+
+**SEARCHPAGE amendment (2026-12): conversations stand beside documents, never among them.** The page Search
+shows past conversations as a group of its own, asked by itself through `GET /api/sessions/recollect` (digests, every
+harness, the newest capture), next to the documents and the memories. R0 is unchanged: a transcript is in no default
+search and no recall, and no score is compared across the groups; their order is fixed (`web/src/routes/search.tsx`).
+An old address with `category=memory-session` opens that group.
 
 ### 12. Meta edits rewrite the SOURCE
 
@@ -3603,7 +3730,12 @@ parent, root and continued-from session; a corpus event to that corpus. Two
 safety nets keep a view from going stale for good: a `session.state` event
 also refreshes cards and details last read a minute ago or more (some of
 their data changes with no event that names them), and a resync still
-invalidates the world. A HIDDEN tab marks queries stale without fetching and
+invalidates the world. *Answered here (ASKPAGE, 2026-12):* after an answer that went through,
+`markAnswered` takes that question off the CACHED live rows at once. It changes
+nothing else, and the next read of the server confirms or corrects it. A live row
+wins over what the terminals list says of the same session, because that list is a
+copy of an earlier moment. The live rows are read again when the page comes back
+to the front. A HIDDEN tab marks queries stale without fetching and
 refetches each mounted one once when it becomes visible
 (`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
 fetching while hidden, because the tab title, the badge and notifications
@@ -3733,14 +3865,16 @@ never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
 again when the launcher opens on an older answer. The launcher holds the order of
 the first answer until it closes: a refresh moves no row.
 
-*Day page addendum (2026-12-26).* `["changes","day",since,until]` (`GET
-/api/changes?detail=day`, `web/src/hooks/useDay.ts`) is bridged like
-`["changes",since]`: the same prefix, the same burst gate on `session.captured`,
-`slate.updated` and `slate.deleted`. What is open or waits now has no event
-there, so it also has a finite `staleTime` (1 min) and, on a day that is not
-over, one read on window focus when it is stale; no poll.
-`["term","who-used","day",since,until]` is read beside it, finite-stale, for
-admitted callers only.
+*Worklog addendum (2026-12-26, amended 2026-12-30).* `["changes","day",since,until,
+project]` (`GET /api/changes?detail=day&fold=short`, `web/src/hooks/useDay.ts`) is
+bridged like `["changes",since]`: the same prefix, the same burst gate on
+`session.captured`, `slate.updated` and `slate.deleted`. `project` is null for the
+read of all projects, which a chosen project is taken from. It also has a finite
+`staleTime` (1 min) and, on days that are not over, one read on window focus when it
+is stale; no poll. `["term","who-used","day",since,until]` is read beside it for one
+day, finite-stale, for admitted callers only. What runs now is not in it: the page
+reads the shared `["sessions","live"]` and `["terms"]` for one line. The words of its
+search and what they found stay in module memory, never in the cache.
 
 *Heavy jobs addendum (2026-12-26).* `["term","turns"]` (`GET /api/terms/turns`,
 `web/src/terminal/turns/Turns.tsx`) is a no-SSE-tie exception: the jobs keep the queue
@@ -3781,6 +3915,15 @@ a visible tab: every 3 s while an agent runs, more slowly when none does, and at
 once a minute after an answer without a list. The server lists the files at most every
 2 s per terminal and reads only what is new, so several readers cost no more than one.
 
+*AGENTDATA addendum (2026-12-30): the polls of one agent's page.* The server's side of
+them. `/about` every 3 s while the agent is open and its page on screen, or while the
+answer is `partial`; once more when its state leaves `open`, then not again; 10 s after a
+read that failed. It takes the last `rev` and answers `unchanged` without the texts.
+`/steps` when a group is opened, and again when `rev` changes while it is open. `/asked`
+once, when it is opened. The log is read at most every 2 s per agent, and only what is new
+in it; a listing made since that says it grew is read for at once, so that the last poll,
+which follows the list, has the answer. No SSE tie and no event, as for the list.
+
 *AGENTSUI addendum (2026-12-29): the agents of a session.* `["term","agents",termId,
 sid]` (`GET /api/terms/{id}/agents`, `web/src/hooks/useTermAgents.ts`) is a no-SSE-tie
 exception: the agents write files on the host and nobody sends an event. For a verified
@@ -3793,8 +3936,20 @@ session whose harness reports background agents.
 `[..., "run", run]` is an older run, read when it is opened. `[..., "tail", run, agent]`
 is one agent's turns: while they are on screen, every 3 s until the agent ends and once
 more then; a read that failed is tried again after 10 s. An agent that is open larger
-(`?agent=`) reads the same keys, and the list draws no turns meanwhile, so an agent is
+(`?agent=`) reads the same keys, and the list draws no turns, so an agent is
 polled once. No stream is opened (#24) and nothing is persisted.
+
+*AGENTVIEW addendum (2026-12-30): the page of one agent.* Three more keys under the
+list's own (`web/src/hooks/useAgentAbout.ts`), each only while that part is on screen.
+`[..., "about", run, agent]` (what it was asked, did and gave back): every 3 s while the
+agent is open or its answer is `partial`, once more when it ends, then never; 10 s after
+a read that failed. The poll names the `rev` it holds, and `unchanged` keeps the held
+object, so nothing is drawn again. `[..., "steps", run, agent, kind]`: when its line is
+opened, and again when `rev` moves. `[..., "asked", run, agent]`: the whole request, once.
+A 404 is an answer: what the list says is shown, and it is asked no more. The turns
+(`"tail"`) are read only on the side **All turns** of the large view. The list has ONE
+key for the line, the count on the tab and the tab. Which agent and which lines are open
+is kept in memory per terminal and session (`terminal/agents/agentsTab.ts`): ids, no text.
 
 *BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
 row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in
@@ -3871,7 +4026,22 @@ because a key's last call is not an event. The activity feed lives under
 event or timer re-reads it, and a gap or daemon restart re-reads it with
 everything else. It is one more no-SSE-tie exception.
 
+*ELSEWHERE addendum (2026-12).* The Terminals page shows the sessions that run in no
+terminal of kb (`web/src/terminal/hub/ElsewhereGroup.tsx`): this group, and not the Now
+band, is where they are read, and `place` on a `live-status` row (#11) says which of its two
+lists a row belongs to. It adds no query, poll or stream: the group, the count on the
+Terminals door, the number in the tab title and the "Running" words in place of **Go on**
+all read the shared `["sessions","live"]` entry and `["terms"]`; the header's questions and
+decisions read `["slates"]` and the dispatch queries. `WaitingChip` draws nothing for a
+caller with terminals but stays mounted, because it is the observer that keeps the
+live-status poll running on every page.
+
 **PAUSE amendment (BPH-S2, 2026-12).** *PAUSE:* `['term','memory']` is a finite-stale query with no SSE tie except `term.memory` (change-only) and `term.pause`; paused rows ride `['terms']`; no new stream; pins are server-side, so they are not browser-local.
+
+**SEARCHPAGE amendment (2026-12): the wide half of Search has no SSE tie.** `["search-wide", …]`
+(`web/src/hooks/useWideSearch.ts`) asks every other corpus, so it is asked after a pause of 600 ms or on Enter, never
+at each letter, and a document that lands does not ask it again: finite `staleTime` (5 min) and a Try again. It is
+outside the `["search"]` prefix for that reason; the search of the corpus you are in stays inside it.
 
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
@@ -3926,6 +4096,13 @@ redirect to another origin that is readable, a 2xx that is no event stream). A
 tab that gets focus, becomes visible or comes back online calls `wake()`
 (message `wake` to the worker; a later `hello` wakes it too), which retries only
 those waits. Every other disconnect keeps the 30s cap and ignores `wake()`.
+
+*SILENTSTREAM (ASKPAGE, 2026-12): a stream that says nothing is not a live one.* The
+stream carries `metrics.tick` every second, so the core reconnects after 20 s without
+a frame, with the cursor it has: a phone that slept, or a proxy that dropped the
+connection without closing it, would otherwise show an answered question until a
+reload. When the page comes back the live rows are read again (#23), whatever the
+stream says.
 
 *KT amendment (2026-11): terminal WebSocket carve-out.* The
 one-SSE-connection-per-browser rule governs `/api/events`. A terminal
@@ -4362,6 +4539,11 @@ Pins: `fusion.rs` `scored_fuse_*` tests and `end_to_end.rs`
 `federated_search_scope_all_is_deterministic_and_attributes_kbs` now a true
 score tie. The fused `Hit.score` is comparable only within one response.
 
+**SEARCHPAGE amendment (2026-12): a federated search can say whom it asks.** `holds=` (kinds of corpora, csv) and
+`except=` (corpora, csv) on `GET /api/search?scope=all` drop corpora BEFORE the fan-out, so one that is left out costs
+nothing and is not in `degraded[]`; one that was asked and failed or was late still is. An unknown word in `holds` is a
+400. Without the two the answer is what it was.
+
 ### 29. Wikilinks/backlinks ride the existing edge graph; resolution is pure + corpus-local
 
 A note's `[[target]]` / `[[target|alias]]` reference is the connective tissue
@@ -4460,7 +4642,7 @@ same way HTML `<a href>` links always have. Load-bearing shapes:
   `mentions::Applicability` note and `apply` refuses them with a 400, file
   untouched.
 
-### 30. Reader chrome — one home per action; ONE merged inspector rail (v0.20 → v0.23)
+### 30. Reader chrome — one home per action; ONE side panel (v0.20 → v0.23)
 
 Every reader-chrome feature has exactly ONE home, by altitude:
 
@@ -4475,67 +4657,66 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   `data-kb-act` value and shows its key; hotkeys are unchanged (they bypass the
   menu). Mobile keeps `inspect` visible. Copy-link shows a 1.5 s inline
   "copied ✓" swap (`is-ok`/`is-fail`); the failure path surfaces via the F1
-  toast. The six inspector sub-tabs and every other `data-kb-act` value are
-  unchanged; the About stack reads Passport → one Reading line → Tags →
-  Category and on (the phone sheet leads with an open Topics; a wide window has
-  the TocSpy index beside the page instead). **Mark as read / unread**
-  (`data-kb-act="mark-read"`, `x`) has its one home under that Reading line, not
+  toast. Every other `data-kb-act` value is unchanged. **Mark as read / unread**
+  (`data-kb-act="mark-read"`, `x`) has its one home in the Reading part of the panel's About tab, not
   in the ContextBar: it changes the state the line shows. `useReadMark` owns the
   state and the key, for the focused pane. The frame forwards nine bare keys
   (`FWD_KEYS` in `runtime_js`, `FORWARDED_KEYS` in `lib/artifactKeys.ts`, pinned
   equal).
-- **The right dock is a SINGLE icon rail** (`.kb-pinsp__icons`), owned by
-  `PreviewInspector` — now the persistent shell of the column. **v0.21 merged
-  the two old tab rows into one**: the `[inspect|comments|versions]` text pills
-  are GONE (`ReaderDock` is now just the `.kb-dock` column chrome). The rail is
-  one `role=tablist`: **6** inspector sub-tabs (`data-kb-itab`,
-  **About**/Meta/Links/Folder/Sessions) + comments + versions icons
-  (`data-kb-act="dock-{comments,versions}"`), separated by a
-  `.kb-pinsp__rail-gap` divider. **v0.22 reshaped the rail**: the standalone
-  `about` sub-tab was dropped and the merged stack-everything tab (internal key
-  still `"all"`, so `show()` + persisted localStorage are unchanged) is now
-  FIRST and relabeled **About**. Counts follow ONE grammar (`itabBadge(t)`, shown
-  when >0, else the meta error `.kb-pinsp__itab-dot`; on desktop a quiet
-  `.kb-pinsp__itab-n`, with the filled `.kb-pinsp__itab-badge` for open comments
-  only, on the phone the filled badge for all). The tablist is one Tab stop with
-  the arrows inside; focus alone switches nothing:
-  folder (sibling count) · links (out+back) · sessions (related-memories count)
-  · comments (`comments-badge`, open count) · versions (`versions-badge`, index-
-  snapshot count). The comments/versions PANELS no longer carry their own ✕
-  (`cp__close`/`vp__close` removed) — the rail icon toggles them closed.
-  - **`panelMode`** ("inspect"|"comments"|"versions", from detail.tsx's
-    `showPanel`/`showVersions`) selects what the body shows: the inspector
-    sections (`show(tab)` = `tab===t || tab==="all"`; the `"all"` default stacks
-    every section — the single-scroll fallback the e2e relies on) OR the
-    `panelSlot` (the CommentsPanel/VersionsPanel detail.tsx passes in). The slot
-    renders as a direct `.kb-pinsp` child (CSS `.kb-pinsp > .comments-panel`,
-    `flex:1`) BELOW the rail, so it fills the body without a second scrollbar.
-  - All inspector hooks stay unconditional at the top (Rules of Hooks); only the
-    section-body JSX is wrapped behind the `panelMode === "inspect"` guard.
-    `useInspectorTab` (cloned from `useInspectorCollapsed`) persists the chosen
-    sub-tab in localStorage and **defaults to the last-used tab** — a documented
-    #23 carve-out. Clicking an inspector icon also calls `onSwitchToInspect`
-    (clears comments/versions); clicking comments/versions toggles their state.
+- **The panel beside the document is ONE strip of six tabs** (`PreviewInspector`)
+  on the frame the terminals' panel has (`ui/src/SidePanel.tsx`): four of its own
+  (`data-kb-itab`: `all` = **About**, `links`, `folder`, `sessions`) and two that
+  belong to the route (`data-kb-act="dock-{comments,versions}"`). The open tab
+  says its name, the others are icons. The order is About, Comments, Links,
+  Folder (**Work** on the record of a session), Sessions, Versions. A seventh tab
+  breaks this: a new thing goes INTO one of the six.
+  - **One tab, one body.** Only the open tab's body is mounted, and no tab stacks
+    the others. So whatever must outlive a tab change lives in the shell or in a
+    hook it calls: the contents the frame sends ONCE (`kb:toc`), the saving of
+    tags and category with its error and Undo (`useMetaEdit`), the code citations
+    and their drift (`useDocCode`, asked while About or Links is open). The body
+    is keyed by document, so an editor, a fold or a longer list never stays open
+    for the next one.
+  - **One number: open comments** (`comments-badge`; private notes are never in
+    it, #6). What a tab merely holds is not counted. A dot says that something
+    went wrong: a save of tags on About, a drifted citation on Links.
+  - Pressing the open tab does nothing; the arrows OPEN the next tab. A panel is
+    left by opening another tab (`showBody` in detail.tsx, which also puts the
+    pencil away when the comments go). The top bar's Code chip opens Links also over
+    Comments and Versions: the shell hears `setTab`'s own event. A control that goes
+    away when it is pressed hands the focus on.
+  - **`panelMode`** ("inspect"|"comments"|"versions", detail.tsx) says whether the
+    route's part is open; its panel comes in as `panelSlot` and fills the body,
+    with its own scroller. The other four are `useInspectorTab`'s, kept in
+    localStorage and opened again at the next document (a documented #23
+    carve-out; the stored names of tabs that are gone still open the tab that has
+    their content). Hooks stay unconditional above every return.
+  - At most one main button in a tab. A list shows five rows and the rest on
+    demand; "none" is said only once the answer is there, a failure says so and
+    can be asked again.
+  - **Shrunk** (`data-kb-act="dock-toggle"`) it is `PanelMini`: the same six tabs
+    without a body, and an icon opens the panel on its tab. The control that
+    takes the place of the pressed one gets the focus.
+  - A jump goes through the address (`?sec=`, or the third field of `?pane2=`).
+    The section that is there already is asked for again by a counter
+    (`onJumpAgain`), never by a message to the frame from here.
   - **e2e drives panels through `dock-comments`** at 1280×720 (never a mobile
-    ContextBar toggle). On desktop the rail is the always-docked column;
-    **v0.23** collapsed the mobile surface to ONE `kb-ctxbar__act--mobile` button
-    (the surviving `data-kb-act="inspect"`) that raises the SAME merged rail as a
-    single bottom sheet — see the v0.23 subsection below.
+    ContextBar toggle).
   - The dock column is `360px` until the reader drags its edge (`DockGrip`,
     `lib/dockWidth.ts`: 300 to 640 px, never over half the window, kept as
-    `kb:dock-width`), the same for the inspector and both panels, so the rail
-    doesn't reflow when you switch body. In a window up to 1100 px wide it starts
-    as the icon rail (`useInspectorCollapsed` keeps that choice under
+    `kb:dock-width`), the same for every tab, so nothing moves when another one
+    is opened. In a window up to 1100 px wide it starts
+    shrunk (`useInspectorCollapsed` keeps that choice under
     `kb:inspector-collapsed.detail.narrow`); whatever asks for a panel (an anchor,
     a marker, `?panel=`, View changes, the pencil) opens it (`raisePanel`).
 - **v0.22 — metadata is navigation; three explicit viewing modes.** The reader
   became a faceted-discovery surface (see also the gallery deep-link grammar in
   #35):
-  - **Clickable-metadata passport** (the About tab's Identifier block): folder
+  - **Clickable-metadata passport** (the line under the title in About; the id,
+    the dates and the counts are in its Details): folder
     renders as a per-segment breadcrumb of gallery `<Link>`s (shared
     `FolderCrumbLinks`, root → "(root)"), category + mtime + each tag deep-link
-    via `galleryUrl()`, the id copies to clipboard, and a `created` row was
-    added. `TagPill` gained an optional `to` (renders a `<Link>` when set).
+    via `galleryUrl()`, the id copies to clipboard. `TagPill` gained an optional `to` (renders a `<Link>` when set).
   - **Each facet leads to the gallery from the one place it is shown**: folder,
     category and mtime in the Passport, each tag from its chip. Tag and category
     counts come from `useFacetCounts(kb)`: ONE cached fetch each of /tags +
@@ -4544,7 +4725,7 @@ Every reader-chrome feature has exactly ONE home, by altitude:
     (`dst===self`), both from the corpus-local edge graph (#29). The dead
     `doc.backlinks/outlinks` Metrics rows (null on the single-doc GET) are gone.
   - **Related memories are re-anchored** to the artifact (recall `q` = title +
-    summary), shared by the Sessions-tab panel + the rail count badge via the
+    summary), in the Links tab, via the
     `useRelatedMemories(kb, query?)` TanStack hook (under the `['memories']`
     SSE-invalidated prefix). `useVersions`/`useFacetCounts` are likewise TanStack
     queries refreshed by the `docsGate` (now also invalidates
@@ -4566,18 +4747,11 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   It flips `inspectorOpen`, **re-scoped** from "inspector-mode sheet gate" to
   "the mobile sheet is open in ANY panelMode".
   - **The sheet IS `.kb-pinsp`** promoted to `position:fixed; inset:auto 0 0 0`
-    in EVERY panelMode, so the FULL rail (`.kb-pinsp__icons` with `data-kb-itab`
-    + `dock-comments`/`dock-versions`) rides inside it and comments/versions
-    render as the `panelSlot` child below the rail via the existing
-    un-media-scoped `.kb-pinsp > .comments-panel / .versions-panel {flex:1 1 auto;
-    min-height:0}` (no new fill CSS, no double scroll). The old divergent
-    mobile.css block — the `.detail--with-panel/-versions` rail-dissolvers
-    (`.kb-pinsp__icons{display:none}` + `.kb-pinsp{display:contents}`) and the
-    `.comments-panel/.versions-panel{position:fixed}` railless sheets — is
-    DELETED; it was the source of the railless dead-end.
-  - **`panelMode` is orthogonal to `inspectorOpen`:** `handleTogglePanel` /
-    `handleToggleVersions` / `handleToggleAnnotate` no longer call
-    `setInspectorOpen(false)`, so switching bodies keeps the sheet open; the
+    in EVERY panelMode, so all six tabs ride inside it and Comments and Versions
+    fill its body like on a computer. It is half the window high; with the
+    keyboard up the comments get more, so that Send stays in view.
+  - **`panelMode` is orthogonal to `inspectorOpen`:** opening
+    another tab keeps the sheet open; the
     AnnotatorBridge `onComposeAnchor` / `onFocusComment` callbacks call
     `setInspectorOpen(true)` so an in-artifact tap surfaces the sheet on comments.
   - **Slide-in** mirrors `.kb-drawer`: mounted-and-translated
@@ -4591,27 +4765,27 @@ Every reader-chrome feature has exactly ONE home, by altitude:
     OVER the immersive FAB at `--z-float` — the pre-v0.23 sheet sat at
     `--z-popover-hi` (30), BELOW the FAB (35). The FAB is also hidden while
     `.detail--inspector-open`.
-  - **Dismiss** = the labelled ✕ in `.kb-pinsp__sheet-head` (now shown in every
-    mode, with a decorative `.kb-pinsp__grab` pill) + scrim tap + Esc (guarded
+  - **Dismiss** = the handle at its top (`PanelHandle`, a 44 px button named
+    "Close the panel") + scrim tap + Esc (guarded
     against typing, disjoint from the immersive Esc effect) + the platform
     close request (CloseWatcher via `ui/src/useCloseRequest.ts`; Android Back on
     Chrome 126+; never a history entry; a focused artifact iframe is blurred so
     the request reaches the reader) (AH4). `role=dialog` /
     `aria-modal` / `id="kb-reader-sheet"` are gated to mobile via the new
     `asSheet` prop so the desktop docked `<aside>` semantics + e2e are untouched.
-  - **Deferred:** multi-detent drag/snap gestures and any auto-open-to-comments
-    one-shot. Desktop (>860px) is byte-for-byte unchanged
+  - A session in progress is drawn in the PAGE on a phone too (`LiveTailPanel`,
+    at most 30% of the window), not in the sheet: there is no portal between the two.
+  - **Deferred:** multi-detent drag/snap gestures. Desktop (>860px) is byte-for-byte unchanged
     (`.detail--inspector-open` has no desktop rule).
 
-**v0.29 amendment — TWO panes, still ONE rail.** The reader gained a two-pane
-artifact compare mode, and "one home per action" survives it by making the rail
+**v0.29 amendment — TWO panes, still ONE panel.** The reader gained a two-pane
+artifact compare mode, and "one home per action" survives it by making the panel
 focus-keyed rather than pane-local:
 
-  - **ONE `.kb-pinsp` rail for the whole reader**, fed by the FOCUSED pane's
+  - **ONE `.kb-pinsp` for the whole reader**, fed by the FOCUSED pane's
     kb/doc/id. ContextBar IS duplicated per pane (it is per-*artifact* chrome —
-    anchor, add-to-list, copy-link, share, bare, split); the rail is NOT. The
-    sub-tab count stays **6**; a second rail or a 7th sub-tab breaks this
-    invariant.
+    anchor, add-to-list, copy-link, share, bare, split); the panel is NOT: a
+    second one breaks this invariant.
   - **Pane location is derived PURELY from `?pane2=`** (`web/src/lib/paneUrl.ts`,
     golden-pinned, `parsePane2` is TOTAL — malformed ⇒ `null`, never partial).
     There is deliberately no "is a split open" React state to drift out of sync
@@ -4649,15 +4823,16 @@ focus-keyed rather than pane-local:
     **recorded CLI-parity exemption**.
   - *Linkflow amendment (2026-08-07):* the reading-flow return chip
     (`data-kb-act="flow-back"` + its stack popover, `u` keybind) is ContextBar
-    chrome on the PRIMARY pane only — NOT a 7th inspector sub-tab (the rail
-    count stays 6) and never on the compare pane. ONE `PeekCard` component
+    chrome on the PRIMARY pane only — NOT a tab of the panel and never on the compare pane. ONE `PeekCard` component
     serves BOTH peek triggers (the pre-existing Alt-hover on SPA-native `/a/`
     links via `HotkeyRoot`, and the in-artifact hover relay via
     `ArtifactPane`) — two triggers, one home. The flow stack is per-tab
     sessionStorage (like the scroll-restoration tier, not the registers tier)
     and browser-local ⇒ same **recorded CLI-parity exemption** as registers.
 
-*SIBL1 (v0.50):* the shared Spine gained an optional `crossing` slot (not hidden at <=860px) that kb-code's TopBar fills with a Cited-by chip reusing the rail strip's `useDocRefs` query; it is chrome beside the single inspector rail, not a second home for an action, and adds no key binding. *READ2 (v0.50):* reading mode - ContextBar More-menu row (first) + bare `r`, per-pane, per-kb local-pref default, live `kb:read` toggle (server-owned /_kb/reading.css, enums-only payload); orthogonal to `?view=`; never rewrites artifact text or body nodes; an artifact's own `prefers-color-scheme` follows the OS, not the SPA theme (e2e-pinned spike), so only the reading sheet follows the theme. *PH2 (2026-12, phone contract):* on a phone the frame is the Spine, a five-slot tab bar and ONE sheet for reader tools and navigation; every touch target is `var(--touch-min)` (44 px), and phone rules live in `web/src/styles/phone/*` as `:root:root` overrides of the base rules, which are deleted only in a sweep once nothing renders them. The ContextBar's phone visible set is back, title, full screen, comments, tools and More, with every other `data-kb-act` value inside More.
+*SIBL1 (v0.50):* the shared Spine gained an optional `crossing` slot (not hidden at <=860px) that kb-code's TopBar fills with a Cited-by chip reusing the rail strip's `useDocRefs` query; it is chrome beside the one side panel, not a second home for an action, and adds no key binding. *READ2 (v0.50):* reading mode - ContextBar More-menu row (first) + bare `r`, per-pane, per-kb local-pref default, live `kb:read` toggle (server-owned /_kb/reading.css, enums-only payload); orthogonal to `?view=`; never rewrites artifact text or body nodes; an artifact's own `prefers-color-scheme` follows the OS, not the SPA theme (e2e-pinned spike), so only the reading sheet follows the theme. *PH2 (2026-12, phone contract):* on a phone the frame is the Spine, a tab bar of at most five slots and ONE sheet for reader tools and navigation; every touch target is `var(--touch-min)` (44 px), and phone rules live in `web/src/styles/phone/*` as `:root:root` overrides of the base rules, which are deleted only in a sweep once nothing renders them. The ContextBar's phone visible set is back, title, full screen, comments, tools and More, with every other `data-kb-act` value inside More. *KIT (2026-12, one side panel):* the frame of a panel beside a page is ONE shared part, `ui/src/SidePanel.tsx` (tabs, one body in one scroller, the closed strip, a phone sheet's handle row, sections, rows, folds). It only draws: no fetch, timer, stream or storage in it (#23, #24); which tab is open, what is stored and where the focus goes is the page's. The number on a tab is what waits for the reader, never how many things there are. The terminal page is its first user; a page keeps its own class beside the panel's only for place, size and what is its own.
+
+*LIBFIRST (2026-12):* the ContextBar names the document by its TITLE on every width (the file name is the tooltip). The neighbours of the folder have one visible home, the first rows of More (`data-kb-act="next"` / `"prev"`, with "N of M"), and are the walk the keys `]` / `[` make; there is no counter and no arrow in the bar. On `/` the capture sheet has its one home in the page (**Add**, `data-kb-act="capture"`), so the Spine draws neither its capture button nor, on a computer, its search launcher there; every other page keeps them. The Library's filters have one home behind its Filter button: no filter rail beside the page, none in the NavSheet.
 
 ### 31. Scroll restoration keys on the full URL; the in-app back must replay it (X1)
 
@@ -4670,11 +4845,13 @@ event. The Library's virtual lists read the same element
 sessionStorage keyed on `location.pathname + location.search`. Load-bearing:
 
 - **The key is the FULL filtered URL** (every view/filter/query keeps its own
-  slot), so the in-app "back to recent" button MUST return to the *originating*
-  gallery URL — not a bare `/?kb=` — or the key misses and the scroll is
-  silently lost. The gallery records its URL+kb in
-  `web/src/lib/lastGalleryUrl.ts`; the ContextBar back button replays it when
-  it's for this artifact's kb (else the bare grid).
+  slot), so the reader's back arrow MUST return to the *originating* URL — not a
+  bare `/?kb=` — or the key misses and the scroll is silently lost. The gallery
+  records its URL+kb, and the search page its URL+kb with the documents it shows,
+  in `web/src/lib/lastGalleryUrl.ts` (`returnTarget`). The ContextBar's back arrow
+  replays the search when that was the last view and it holds this document ("Back
+  to search results"), else the gallery's when it is for this artifact's kb, else
+  the bare grid ("Back to Library").
 - **Restore is a bounded per-frame retry** (≤`MAX_RESTORE_FRAMES`) that waits
   until the virtualizer has laid out enough height to reach the target, then
   `scrollTo` once — self-terminating, never a standing loop. The
@@ -4685,6 +4862,12 @@ sessionStorage keyed on `location.pathname + location.search`. Load-bearing:
 - `history.scrollRestoration = "manual"` (set in `main.tsx`) makes the hook the
   single source of truth so the native restore doesn't race its rAF.
 
+**LIBFIRST amendment (2026-12): nothing arrives late above the restored rows.** The Library's Continue reading box is a
+read of its own. The browser keeps how many rows it drew last (`kb:library:continue`) and leaves that room while the answer is on
+its way; without a remembered number the documents wait for the answer, at most 1.5 s; an answer that comes
+later is kept for the next visit and not drawn. So a restored offset shows the rows it was
+saved on.
+
 **W3.D/S2 amendment (sessions-rethink, 2026-07-29) — the `ephemeralParams`
 carve-out.** `useScrollRestoration(key, ephemeralParams?)` gained an optional
 second argument: a list of query-param NAMES stripped from the STORAGE key
@@ -4694,13 +4877,11 @@ offset still restores to whatever the live URL shows. This is NOT a general
 "ignore some params" escape hatch: the key still derives PURELY from the URL
 (no new component state to drift), it just canonicalises params that toggle
 **ephemeral UI on top of a stable scrollable view** rather than genuinely
-re-scoping the content. The motivating case: `/sessions?focus=<sid>` (S2's
-mobile-sheet trigger — sheet visibility IS `?focus=` presence) mutates the URL
-on every row tap; without the carve-out, each tap fragments the list's ONE
-scroll position into a new per-`focus` sessionStorage slot, and a back-nav to
-bare `/sessions` misses the saved offset entirely. `sessions.tsx` declares
-`useScrollRestoration(pathname+search, ["focus"])`. Every pre-W3 call site
-(gallery, search) is unaffected — the parameter defaults to `[]`, which
+re-scoping the content. The motivating case was a sheet over the old
+sessions list whose visibility was a query param: each row tap would have
+fragmented the list's ONE scroll position into a new sessionStorage slot. That list
+is gone (2026-12-30: `/sessions` is the Worklog, a row opens the session's page) and
+no route declares an ephemeral param now. The parameter defaults to `[]`, which
 `normalizeScrollKey` short-circuits to a byte-identical return, so this is a
 strict superset of the pre-amendment contract. A future ephemeral param
 (e.g. a sheet-open flag with no URL correlate) would extend the SAME
@@ -4877,8 +5058,8 @@ gate and `from`/`to` are an absolute **`mtime_unix`** window (NOT the
 branch (route-injected, no DSL atom), unit-pinned in `docs_query.rs`. These
 filters are PER-KB (every reader deep-link carries `?kb=`); a fleet variant
 would be NEW work under #28. The category facet that makes a deep-link
-refinable comes from `GET /api/kb/{kb}/facets` (the gallery Sidebar's Category
-control + the reader's category count both read it). **W1.A** extends the same
+refinable comes from `GET /api/kb/{kb}/facets` (the Library's Category
+filter + the reader's category count both read it). **W1.A** extends the same
 builder/wire grammar with a fourth flat param, `?read=` (csv over
 `never-opened|unread|in_progress|read`) — unlike `category`/`from`/`to` it is
 enforced as a route-side set-membership filter in `routes/docs.rs::list` over
@@ -4934,6 +5115,8 @@ together, with goldens.
 **OL TIME1/TIME2 (v0.50).** `at` is NOT an atom of this grammar — `/docs` ignores it (pinned by `docs_ignores_at_param_byte_identical`); `?at=` is reader view state (the artifact's own body as it stood), and the batch per-artifact memento read rides the separate route `GET …/docs/as-of?at=&ids=` (ids capped at 100, 400 over the cap, never truncation).
 
 *IDEA2 (OL):* `read=` on `/docs` gains `changed` (web-opened AND `mtime_unix` newer than the newest web open) — Library only; `/search`'s `read=` drops it as unknown.
+
+*LIBFIRST:* the opening page of the Library is not in the grammar. `/` with no atom of it draws the boxes per folder (`web/src/lib/docGroups.ts`, over the rows of the ordinary list), and each box links with `folder` (plus `folder_exact` when its subfolders have boxes of their own). `?view=` gained no value: the List is the absence of one, and `grid`, `list`, `atlas`, `history`, `press` and `canvas` mean what they meant. A filter an address can carry MUST have its words in `library/ActiveFilters`, because the filters themselves are out of sight.
 
 ## Where to find things
 
@@ -5005,32 +5188,32 @@ together, with goldens.
 | Memory ingest + forget routes | `crates/kb-server/src/routes/artifacts.rs` (`POST` write-only + collision-safe slug; `DELETE`) |
 | Supersede tombstone scan | `crates/kb-core/src/storage/lance.rs` (`list_supersede_targets`) + `actor.rs` (`ListSupersedeTargets`) |
 | Memory CLI verbs | `crates/kb-cli/src/commands/memory.rs` (`Cmd::{Remember,Recall,Forget}` in `main.rs`) |
-| SPA `/memory` view | `web/src/routes/memory.tsx` + `hooks/useMemories.ts` + `hooks/useListPlace.ts` + `components/MemoryActions.tsx` |
+| SPA `/memory` view | `web/src/routes/memory.tsx` + `hooks/useMemories.ts` + `hooks/useListPlace.ts` + `components/memory/` (the question on top, the groups by project, the row, the list, the windows behind "…", `?view=how`) + `components/MemoryActions.tsx` (forget) |
 | Claude Code plugin marketplace | `.claude-plugin/marketplace.json` (lists `kb-memory` + `kb-research` + `kb-comments`) — each self-contained under `plugins/<name>/`. The repo is a *marketplace*, not a single root plugin. |
 | Claude Code memory hooks (LLM-free) + plugin | `plugins/kb-memory/` — `hooks/` (`kb-recall`/`kb-wake`/`kb-capture`.sh + `hooks.json` + `CLAUDE.memory.md`) + `.claude-plugin/plugin.json` |
 | Claude Code research/comments plugins | `plugins/kb-research/` (`kb-artifact` authoring skill + `/kb-tools` command) + `plugins/kb-comments/` (`/kb-comments` + `/kb-comments-watch` commands). Packaging only — every command drives the `kb` CLI; see `docs/extending.md`. |
 | Redesign chrome (Header / Sidebar / ContextBar / HotkeyRoot) | `web/src/components/chrome/{Header,Sidebar,ContextBar,HotkeyRoot}.tsx` + `web/src/styles/{tokens,chrome}.css` |
 | Design tokens + Inter Tight / JetBrains Mono / Source Serif 4 | `web/src/styles/tokens.css` |
 | Atlas inspector + regions strip + canvas refinements | `web/src/components/{AtlasInspector,AtlasView}.tsx` |
-| PreviewInspector right rail + TOC mini-spy | `web/src/components/{PreviewInspector,TocSpy}.tsx` + runtime `kb:toc`/`kb:section` emit in `crates/kb-server/src/routes/artifact.rs::runtime_js` |
+| The document's side panel + TOC mini-spy | `web/src/components/PreviewInspector.tsx` (shell), `web/src/components/inspector/{About,Links,Folder,Sessions}Tab.tsx`, `web/src/hooks/useDocCode.ts`, `web/src/components/TocSpy.tsx` + runtime `kb:toc`/`kb:section` emit in `crates/kb-server/src/routes/artifact.rs::runtime_js` |
 | Anchor corkboard | `crates/kb-core/src/corkboard.rs` + `crates/kb-core/migrations/V0005__corkboard.sql` + `crates/kb-server/src/routes/anchors.rs` + `web/src/{routes/anchors.tsx,hooks/useAnchors.ts}` |
 | Reading lists | `crates/kb-core/src/lists.rs` + `crates/kb-core/migrations/V0015__lists.sql` (V0016 drops the old bookmarks table) + `storage/sqlite.rs` (`list_*`) + `crates/kb-server/src/routes/lists.rs` + `crates/kb-core/src/enrich.rs` (`ListAnchorHook`) (replaces v0.13 bookmarks; orthogonal to corkboard and to artifact-authored `<meta name="kb-status">`) |
-| Sessions | `crates/kb-core/src/sessions.rs` + `crates/kb-core/migrations/V0008__sessions.sql` + `storage/sqlite.rs` (`sessions_*`, compound keyset cursor `(before, before_id)`) + `kb_session` lance column on every projection + `crates/kb-server/src/{routes/sessions.rs,touches_cache.rs}` + `crates/kb-cli/src/commands/sessions.rs` + SPA `web/src/{routes/sessions.tsx,hooks/useSessions.ts,api/sessions.ts,lib/sessionColor.ts,styles/sessions.css}` (semantics: invariant #11) |
+| Sessions | `crates/kb-core/src/sessions.rs` + `crates/kb-core/migrations/V0008__sessions.sql` + `storage/sqlite.rs` (`sessions_*`, compound keyset cursor `(before, before_id)`) + `kb_session` lance column on every projection + `crates/kb-server/src/{routes/sessions.rs,touches_cache.rs}` + `crates/kb-cli/src/commands/sessions.rs` + SPA `web/src/{routes/sessionPage.tsx,routes/worklog.tsx,components/worklog/,hooks/{useDay,useSessions}.ts,api/sessions.ts,lib/{day,sessionsUrl}.ts,styles/{sessions,worklog}.css}` (semantics: invariant #11) |
 | Live-follow (W7, R15) — tailer + resolver | `crates/kb-core/src/sessions/tail.rs` (`TailReader::read_delta`, `resolve_live_transcript`, `read_bootstrap_window`) + `SessionsSection` (`crates/kb-core/src/config.rs`, `[sessions]`) + `sessions::view::{view_bootstrap,view_append,ViewCarry::stats}` |
 | Live-follow — routes + server-side cache | `crates/kb-server/src/routes/sessions.rs` (`presence`, `live`, `build_live_delta`, `locate_capture_cwd_and_ended`) + `crates/kb-server/src/live_tail_cache.rs` (`(sid,inode)`-keyed `ViewCarry` LRU, never load-bearing) + `router.rs` (`/sessions/presence` static, `/sessions/{sid}/live`) (semantics: invariant #11's live-lane corollary) |
 | Live-follow — CLI | `crates/kb-cli/src/commands/session_read.rs` (`run_live`, `follow_raw_loop`, `follow_interpreted_loop`, `live_wire_json`, `live_not_found_hint`) — `kb sessions read --live [--follow]`, direct-disk, zero daemon |
 | Live-follow — SPA | `web/src/hooks/useLiveTail.ts` (ref-accumulated poll loop, NOT a TanStack entry) + `web/src/components/reader/LiveTailPanel.tsx` (the ticker) + `web/src/lib/sessionPresence.ts` (Tier-0/Tier-1 derivation) + `web/src/hooks/useSessions.ts::useSessionPresence` (30s poll, `["sessions","presence"]`) + follow-mode/handoff wiring in `web/src/components/reader/ArtifactPane.tsx` + the Follow chip in `web/src/components/reader/SessionContextCard.tsx` |
 | Notes / todo-lists | `crates/kb-core/src/notes.rs` (pure: paths/compose/split/toggle/append/counts + `NoteSummary`) + `parser.rs` (`task_done`/`task_total` counts) + additive `task_*` lance columns (`storage/{schema,lance}.rs` lance-schema-v17 migration + `list_notes` + `StorageMsg::ListNotes`) + `crates/kb-server/src/routes/notes.rs` (CRUD + `/toggle` + `/tasks` + `note.*` SSE) + `docs_query.rs::DocsQuery.exclude_categories` + `crates/kb-cli/src/commands/notes.rs` + SPA `web/src/{routes/notes.tsx,hooks/useNotes.ts,api/notes.ts,components/{NoteMarkdown,NoteEditor,NotesPanel}.tsx,styles/notes.css}` + native render in `routes/detail.tsx` + gallery rail in `routes/gallery.tsx`; e2e `tests/e2e/spa-notes.spec.ts` (semantics: invariant #16) |
-| Reading-progress | `crates/kb-core/src/reading.rs` (pure classify / summarize, the place rules, `doc_state`) + `crates/kb-core/migrations/V0014__reading_sections.sql` + the `reading_places` migration + `storage/sqlite.rs` (`reading_*`, `history_opens_in_window`, purge wiring) + `storage/actor.rs` (`Reading*` msgs — no `bump_generation`) + `[kb.*] reading_progress` (`config.rs` → `KbContext.reading_progress`) + capture **and** the back-button interceptor in `crates/kb-server/src/routes/artifact.rs::runtime_js` + `routes/history.rs` (`post_reading`, `get_reading`, seed-on-open `OpenResponse.reading`) + recall enrichment `routes/memory.rs` + session readings `routes/sessions.rs::readings` + `plugins/kb-memory/hooks/kb-recall.sh` + `crates/kb-cli/src/commands/reading.rs` + SPA `web/src/{api/reading.ts,hooks/useReading.ts,components/{TocSpy,PreviewInspector}.tsx,routes/{detail,sessions}.tsx}`; e2e `spa-backbutton.spec.ts` + `spa-reading-progress.spec.ts` (semantics: invariants #19, #20) |
+| Reading-progress | `crates/kb-core/src/reading.rs` (pure classify / summarize, the place rules, `doc_state`) + `crates/kb-core/migrations/V0014__reading_sections.sql` + the `reading_places` migration + `storage/sqlite.rs` (`reading_*`, `history_opens_in_window`, purge wiring) + `storage/actor.rs` (`Reading*` msgs — no `bump_generation`) + `[kb.*] reading_progress` (`config.rs` → `KbContext.reading_progress`) + capture **and** the back-button interceptor in `crates/kb-server/src/routes/artifact.rs::runtime_js` + `routes/history.rs` (`post_reading`, `get_reading`, seed-on-open `OpenResponse.reading`) + recall enrichment `routes/memory.rs` + session readings `routes/sessions.rs::readings` + `plugins/kb-memory/hooks/kb-recall.sh` + `crates/kb-cli/src/commands/reading.rs` + SPA `web/src/{api/reading.ts,hooks/useReading.ts,components/{TocSpy,PreviewInspector}.tsx,routes/{detail,sessionPage}.tsx}`; e2e `spa-backbutton.spec.ts` + `spa-reading-progress.spec.ts` (semantics: invariants #19, #20) |
 | Query DSL parser | `crates/kb-core/src/query.rs` (Pratt-style; Expr/Atom/Key; `parse`/`to_docs_query`/`from_docs_query`/`to_url_params`); docs route `?q=` in `crates/kb-server/src/routes/docs.rs` (response carries `ms` + `query_warnings`) |
 | Saved queries (localStorage only) | `web/src/hooks/useSavedQueries.ts` + popover in Header's `SavedQueriesButton`. Daemon-side sync (a migration + per-kb sqlite table) is still open. |
-| Memory pin + DecayPolicy | `crates/kb-core/src/memory.rs` (`DecayPolicy::{Strict,Balanced,Loose}::drop_threshold` + `rerank_with_policy` + `RecallHit.pinned`) + `crates/kb-core/migrations/V0006__pinned_memories.sql` + `crates/kb-server/src/routes/memory.rs` pin/unpin POST/DELETE + `/api/memory/policy` GET/PUT; SPA table in `web/src/routes/memory.tsx` |
+| Memory pin + DecayPolicy | `crates/kb-core/src/memory.rs` (`DecayPolicy::{Strict,Balanced,Loose}::drop_threshold` + `rerank_with_policy` + `RecallHit.pinned`) + `crates/kb-core/migrations/V0006__pinned_memories.sql` + `crates/kb-server/src/routes/memory.rs` pin/unpin POST/DELETE + `/api/memory/policy` GET/PUT; SPA `web/src/components/memory/MemoryHow.tsx` (`/memory?view=how`) |
 | Memory decay-policy persistence | `crates/kb-server/src/state.rs::{load_memory_policy, save_memory_policy}` → `<state>/memory-policy.json` (path helper `KbPaths::memory_policy_file` in `kb_core::paths`) |
 | Cross-cutting hotkeys + KeyHelp overlay | `web/src/components/chrome/HotkeyRoot.tsx` (g-chord 800ms; `j/k/g a/g g/g m/g h/g s/?/Esc`; KeyHelp modal inlined) |
 | Cmdk command rows | `web/src/components/Cmdk.tsx` (`COMMANDS` array; substring-match against label/hint; commands first then search hits) |
 | Live request rate | `web/src/hooks/useMetrics.ts` subscribes to `metrics.tick` SSE (consumers `settings/Live.tsx` and `settings/Traffic.tsx`); pulse flips `is-active` purple with `kb-pulse` keyframe animation |
-| Meta editors (edit tags/category in source) | `crates/kb-core/src/meta_edit.rs` (HTML `<meta>` splice) + `crates/kb-core/src/markdown.rs::set_frontmatter_field` + `parser::slugify_tag`; route `crates/kb-server/src/routes/artifacts.rs::patch_meta` (`PATCH …/artifacts/{id}/meta`); SPA editor in `web/src/components/PreviewInspector.tsx` + `web/src/api/client.ts` (`updateArtifactMeta`) + refetch-on-`artifact.indexed` in `web/src/routes/detail.tsx` (semantics: invariant #12) |
-| Inspector backlinks list | `web/src/components/PreviewInspector.tsx` (`buildBacklinks` from incoming `link` edges) |
+| Meta editors (edit tags/category in source) | `crates/kb-core/src/meta_edit.rs` (HTML `<meta>` splice) + `crates/kb-core/src/markdown.rs::set_frontmatter_field` + `parser::slugify_tag`; route `crates/kb-server/src/routes/artifacts.rs::patch_meta` (`PATCH …/artifacts/{id}/meta`); SPA editor in `web/src/components/inspector/AboutTab.tsx` + `web/src/hooks/useMetaEdit.ts` + `web/src/api/client.ts` (`updateArtifactMeta`) + refetch-on-`artifact.indexed` in `web/src/routes/detail.tsx` (semantics: invariant #12) |
+| Links to and from a document | `web/src/components/inspector/LinksTab.tsx` (over `useEdges`) |
 | Config validate + comment-preserving save | `crates/kb-core/src/config.rs` (`validate`→`ValidationIssue`, `save_preserving`→`merge_changes`/`item_value_differs`, `write_atomic`; `toml_edit` dep) (semantics: invariant #13) |
 | Daemon restart loop + teardown | `crates/kb-server/src/lib.rs` (`ServeOutcome`, `serve_loop`, single-shot `serve_with_paths`, `bind_with_retry`, `teardown_tasks`, watch-aware `shutdown_signal`); `crates/kb-server/src/state.rs` (`KbHandles.{config,config_path,restart_requested,terminate}` + `with_config`); callers `crates/kb-cli/src/commands/daemon.rs` + `crates/kb-server/src/main.rs` |
 | Config GET/PUT route | `crates/kb-server/src/routes/config.rs` (GET running config + env presence + model registry; PUT validate→test-bind addr→`save_preserving`→`daemon.restarting` SSE→restart) + `router.rs` `/config` |
@@ -5038,9 +5221,9 @@ together, with goldens.
 | Versions/Diff — git bridge + diff engine | `crates/kb-core/src/vcs.rs` (`find_git_root`, `git_log`/`git_show` shell-out, `VersionsMode`, `diff_lines` via `similar`) + `parser::text_blocks` (block-structured prose for diffing) (semantics: invariant #14) |
 | Versions/Diff — snapshot store + unified façade | `crates/kb-core/migrations/V0013__artifact_snapshots.sql` + `storage/sqlite.rs` (`snapshot_*`) + `storage/actor.rs` + `enrich.rs` (`SnapshotCaptureHook` + `DEFAULT_SNAPSHOT_KEEP`) + `crates/kb-core/src/versions.rs` (`Version`/`VersionCtx::{list,raw_at,prose_at}`) |
 | Versions/Diff — HTTP route + CLI + SPA | `crates/kb-server/src/routes/versions.rs` (`/artifacts/{id}/versions` + `/diff`) + `KbContext.{git_root,versions_mode}` (state.rs, memoised at `bring_up_kb`) + `crates/kb-cli/src/commands/versions.rs` (`kb versions`/`kb diff`) + `web/src/{api/versions.ts,hooks/useVersions.ts,components/VersionsPanel.tsx,styles/versions.css}` + ContextBar `data-kb-act="versions"` |
-| Reader chrome action-model (v0.20) | `web/src/components/chrome/ContextBar.tsx` (artifact verbs + fullscreen) + `web/src/routes/detail.tsx` (ReaderDock `dock-*` pills, `o`/immersive) + `web/src/components/PreviewInspector.tsx` (`.kb-pinsp__icons` rail) + `web/src/hooks/useInspectorTab.ts` (semantics: invariant #30) |
+| Reader chrome action-model (v0.20) | `web/src/components/chrome/ContextBar.tsx` (artifact verbs + fullscreen) + `web/src/routes/detail.tsx` (`showBody`, `o`/immersive) + `web/src/components/PreviewInspector.tsx` (the six tabs) + `web/src/hooks/useInspectorTab.ts` (semantics: invariant #30) |
 | Resilience: confirm/toast/error-boundary (v0.20) | `web/src/components/ConfirmProvider.tsx` (`useConfirm`) + `web/src/components/settings/ConfirmModal.tsx` (optional `expectedToken`) + `web/src/lib/toast.ts` + `web/src/components/{Toasts,ErrorBoundary}.tsx` (semantics: invariant #32) |
-| Scroll restoration (v0.20) | `web/src/hooks/useScrollRestoration.ts` + `web/src/lib/lastGalleryUrl.ts` (gallery records, ContextBar back replays) + `history.scrollRestoration="manual"` in `web/src/main.tsx` (semantics: invariant #31) |
+| Scroll restoration (v0.20) | `web/src/hooks/useScrollRestoration.ts` + `web/src/lib/lastGalleryUrl.ts` (gallery and search record, ContextBar back replays) + `history.scrollRestoration="manual"` in `web/src/main.tsx` (semantics: invariant #31) |
 | kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `recentKbs`, `rememberKb`) + `web/src/hooks/useRememberedCorpus.ts` (cold-seed) + `web/src/components/chrome/CorpusPicker.tsx` + `web/src/lib/corpusGroups.ts` + `web/src/hooks/useSwitchCorpus.ts` + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/hooks/useDocumentKb.ts` + `web/src/lib/corpora.ts` + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
 | Lazy CodeMirror at composer mount (v0.20) | `web/src/components/LazyMarkdownEditor.tsx` (React.lazy wrapper, forwardRef-preserving) — imported by `CommentsPanel`/`CommentModal`/`NoteEditor`; `editor.css` ships in the `MarkdownEditor` lazy chunk (was eager in `main.tsx`) |
 | Permalink OpenGraph meta (v0.20) | `crates/kb-server/src/routes/spa.rs` (`serve_artifact_shell`/`artifact_meta_tags`/`inject_head_meta`/`escape_html_attr`) (semantics: invariant #34) |

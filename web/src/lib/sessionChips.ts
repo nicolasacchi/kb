@@ -50,13 +50,6 @@ export function subagentBadge(subagentCount: number): string | null {
   return subagentCount > 0 ? "⚑" : null;
 }
 
-/// W6 (moonshots M4) — the project ledger's decisions-per-day count. Distinct
-/// glyph from every other badge here (✓ commits, ✗ errors, ◇ memories, ⚑
-/// subagents, ∅ husk).
-export function decisionBadge(decisionCount: number): string | null {
-  return decisionCount > 0 ? `⌥${decisionCount}` : null;
-}
-
 // ---- substance / husk triage (S1/S7/R4) ---------------------------------
 
 export type Substance = "trivial" | "routine" | "substantive";

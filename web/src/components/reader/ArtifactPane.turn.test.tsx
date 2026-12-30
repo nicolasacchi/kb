@@ -10,9 +10,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // re-posted into an iframe that was REMOUNTED (reloadNonce bump, the
 // artifact.indexed path), and only once per instance".
 
-vi.mock("../../context/LiveTailPortalContext", () => ({
-  useLiveTailPortal: () => ({ mobilePortalNode: null }),
-}));
 vi.mock("../../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
 vi.mock("../../hooks/useKbs", () => ({ useKbs: () => ({ data: [] }) }));
 vi.mock("../../hooks/useSessions", () => ({
@@ -211,5 +208,19 @@ describe("ArtifactPane ?turn= deep link (TURNEND)", () => {
     probe();
     expect(first.jumps()).toHaveLength(0);
     expect(second.jumps()).toHaveLength(0);
+  });
+});
+
+describe("ArtifactPane goes to a section it is asked for again", () => {
+  it("jumps twice to the same section, and not on any other render", () => {
+    const at = (secAgain: number) => tree(props({ turn: null, sec: "two", secAgain }));
+    const { container, rerender } = render(at(0));
+    const f = spyFrame(container);
+    rerender(at(1));
+    expect(f.jumps().map((c) => c[0])).toEqual([{ kind: "kb:scroll-to-id", id: "two", flash: true }]);
+    rerender(at(1));
+    expect(f.jumps()).toHaveLength(1);
+    rerender(at(2));
+    expect(f.jumps()).toHaveLength(2);
   });
 });

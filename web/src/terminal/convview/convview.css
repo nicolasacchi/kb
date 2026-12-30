@@ -1283,6 +1283,75 @@
   border-top: 1px solid var(--kbcv-accent);
 }
 
+/* WAYS-LEFT: where the conversation went back. A dashed rule on both sides of one sentence and its button; the words
+ * wrap on a narrow view and the rules give way first. */
+.kb-convview__left {
+  margin: 0 0 var(--pad-2);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  color: var(--kbcv-dim);
+}
+
+.kb-convview__leftline {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  margin: 0;
+}
+
+.kb-convview__leftline::before,
+.kb-convview__leftline::after {
+  content: "";
+  flex: 1 1 0;
+  border-top: 1px dashed var(--kbcv-dim);
+}
+
+.kb-convview__lefttext {
+  min-width: 0;
+}
+
+.kb-convview__leftbtn {
+  flex: none;
+  padding: 0.25em 0.75em;
+  background: none;
+  color: var(--kbcv-fg);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+
+.kb-convview__leftbtn:hover {
+  border-color: var(--kbcv-accent);
+}
+
+.kb-convview__leftbtn:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: 2px;
+}
+
+/* What the agent wrote about what was left: two lines of it, the whole of it once the messages are shown. */
+.kb-convview__leftnote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: var(--pad-1) 0 0;
+  padding-left: var(--kbcv-gutter);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.kb-convview__left[data-open] .kb-convview__leftnote {
+  display: block;
+}
+
+/* A message that was left behind, once it is shown: a dashed edge as far as they go. */
+.kb-convview__turn--left {
+  border-inline-end: 2px dashed var(--kbcv-dim);
+}
+
 /* The "Showing the last N of M turns" note. */
 .kb-convview__caption {
   margin: 0;

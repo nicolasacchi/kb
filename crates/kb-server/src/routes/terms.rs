@@ -35,7 +35,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::Identity;
 use crate::state::KbHandles;
-use crate::terminal::ask;
 use crate::terminal::files_read::ERR_TERMINAL_RUNNER_TOO_OLD;
 use crate::terminal::gate::{
     gate, gate_read, Problem, ERR_TERMINAL_BAD_REPLY, ERR_TERMINAL_BAD_REQUEST,
@@ -57,6 +56,7 @@ use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{
     takes_model, ExistsData, Harness, Look, Renderer, RunnerReply, RunnerRequest,
 };
+use crate::terminal::{ask, asks};
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
@@ -1577,6 +1577,7 @@ pub async fn paste(
     // Right before the paste and within the turn: opening the viewer can take a
     // moment, and another request may have typed while this one waited.
     if parsed.if_free {
+        asks::settle(&state, &id).await;
         if let Some(refusal) = not_free(&state, &id) {
             return refusal;
         }
@@ -1657,7 +1658,10 @@ async fn paste_then_enter(
         )
     };
     if asks() {
-        return blocked();
+        asks::settle(state, id).await;
+        if asks() {
+            return blocked();
+        }
     }
     let began = Instant::now();
     let req = RunnerRequest::Enter {
@@ -1678,7 +1682,10 @@ async fn paste_then_enter(
     {
         // Right before the key: a question may have come during the wait.
         if asks() {
-            return blocked();
+            asks::settle(state, id).await;
+            if asks() {
+                return blocked();
+            }
         }
         let req = RunnerRequest::Keys {
             id: id.to_string(),
@@ -1758,6 +1765,8 @@ pub async fn enter(
     let Some(turn) = state.terminals.input_turns.wait(&id).await else {
         return runner_down();
     };
+    // What was asked may have its answer: the screen says so before a beat does.
+    asks::settle(&state, &id).await;
     // T13 — a bound-but-blocked terminal refuses with 409 BEFORE the
     // runner relay; an unbound terminal is NOT blocked (state unknown)
     // and gets an `x-kb-term-state: unbound` header on the relayed reply.
@@ -1834,8 +1843,17 @@ const SCREEN_READ: Duration = Duration::from_secs(5);
 /// The screen of terminal `id` as text, for a writer that has to see it and
 /// lets nobody else answer meanwhile. `None` when it cannot be read.
 pub(crate) async fn screen_text(state: &Arc<KbHandles>, id: &str) -> Option<String> {
+    screen_within(state, id, SCREEN_READ).await
+}
+
+/// [`screen_text`] for a caller that waits for `limit` at most.
+pub(crate) async fn screen_within(
+    state: &Arc<KbHandles>,
+    id: &str,
+    limit: Duration,
+) -> Option<String> {
     let read = RunnerRequest::Read { id: id.to_string() };
-    match tokio::time::timeout(SCREEN_READ, call(state, &read)).await {
+    match tokio::time::timeout(limit, call(state, &read)).await {
         Ok(Ok(RunnerReply::Ok { data })) => data.get("text")?.as_str().map(str::to_string),
         _ => None,
     }
@@ -1854,6 +1872,25 @@ fn asked_on(state: &KbHandles, id: &str, screen: &str) -> Result<ask::Prompt, as
         ),
         _ => Err(ask::Unseen::Nothing),
     }
+}
+
+/// Whether the agent in terminal `id` shows that it asks nothing: the box one
+/// types in is there, and no prompt. Of omp only its reports say so.
+fn is_over(
+    state: &KbHandles,
+    id: &str,
+    found: &Result<ask::Prompt, ask::Unseen>,
+    screen: &str,
+) -> bool {
+    let now = chrono::Utc::now().timestamp();
+    let row = state.live_registry.session_for_term(id, now);
+    matches!(found, Err(ask::Unseen::Nothing))
+        && row.is_some_and(|(row, _, _)| row.harness == "claude")
+        && ask::at_input_box(screen)
+        && matches!(
+            ask::find("claude", None, None, screen),
+            Err(ask::Unseen::Nothing)
+        )
 }
 
 pub async fn keys(
@@ -1905,7 +1942,7 @@ pub async fn keys(
         None => None,
         Some(shown) => {
             let mut last = state.terminals.answers.hold(&id).await;
-            let began = Instant::now();
+            let (began, began_ms) = (Instant::now(), chrono::Utc::now().timestamp_millis());
             let Some(screen) = screen_text(&state, &id).await else {
                 return not_sent(
                     crate::terminal::gate::ERR_TERM_SCREEN_UNREAD,
@@ -1914,6 +1951,14 @@ pub async fn keys(
             };
             let found = asked_on(&state, &id, &screen);
             last.saw(&found, began);
+            if is_over(&state, &id, &found, &screen) {
+                drop(last);
+                asks::settle_from(&state, &id, began_ms, Some(screen)).await;
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_ANSWERED,
+                    "this question was answered already: nothing was sent",
+                );
+            }
             let Some(prompt) = found.ok().filter(|now| now.token == shown) else {
                 return not_sent(
                     crate::terminal::gate::ERR_TERM_PROMPT_CHANGED,
@@ -2246,14 +2291,20 @@ pub async fn read(
     if !check_id(&id) {
         return bad_request("invalid terminal id");
     }
-    let began = Instant::now();
+    let (began, began_ms) = (Instant::now(), chrono::Utc::now().timestamp_millis());
     match call(&state, &RunnerRequest::Read { id: id.clone() }).await {
         Err(e) => e,
         Ok(RunnerReply::Ok { mut data }) => {
             // What a key that answers has to name (`KeysBody::prompt`).
             let text = data.get("text").and_then(|t| t.as_str());
-            let found = asked_on(&state, &id, text.unwrap_or_default());
+            let mut found = asked_on(&state, &id, text.unwrap_or_default());
             state.terminals.answers.saw(&id, &found, began);
+            // A page that reads this shows it beside how the session stands: an
+            // answered question is over before the answer goes out.
+            if let Some(text) = text {
+                asks::settle_from(&state, &id, began_ms, Some(text.to_string())).await;
+                found = asked_on(&state, &id, text);
+            }
             if let Some(reply) = data.as_object_mut() {
                 let cut = matches!(found, Err(ask::Unseen::Cut));
                 reply.insert("prompt_cut".to_string(), serde_json::json!(cut));
@@ -2542,6 +2593,18 @@ mod tests {
                 .collect()
         }
 
+        fn asks_now(&self) -> bool {
+            let now = chrono::Utc::now().timestamp();
+            let gate = self.state.live_registry.term_gate("abcd1234", now);
+            gate.blocked
+        }
+
+        /// The reads of the screen so far.
+        fn reads(&self) -> usize {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().filter(|v| v["op"] == "read").count()
+        }
+
         /// Nobody typed there for a while.
         fn is_quiet(&self) {
             self.state.terminals.operator_input.forget("abcd1234");
@@ -2786,12 +2849,14 @@ mod tests {
             background_known: false,
             term: Some("abcd1234".to_string()),
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request: kb_core::sessions::live::BlockedRequest::from_wire(&serde_json::json!({
                 "kind": "permission", "tool": "Bash", "summary": "cargo test",
             })),
             first_prompt: None,
             told: None,
+            asks: Default::default(),
         };
         state
             .live_registry
@@ -3005,6 +3070,248 @@ mod tests {
         format!("Bash({command})\n  Running\n{rule}\n\u{276f} \n{rule}\n  esc to interrupt\n")
     }
 
+    /// Wait up to `limit` until the row says `asks`.
+    async fn row_says(rig: &Rig, asks: bool, limit: Duration) {
+        let end = Instant::now() + limit;
+        while rig.asks_now() != asks {
+            assert!(Instant::now() < end, "the row never said asks={asks}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn asks_row(rig: &Rig) -> crate::live_registry::LiveRow {
+        rig.state.live_registry.row_of("s1").expect("a row")
+    }
+
+    async fn until_seen(rig: &Rig) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !asks_row(rig).asks.open()[0].seen_on_screen {
+            assert!(Instant::now() < end, "nobody looked at the prompt");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn enters(rig: &Rig) -> StatusCode {
+        let (identity, headers) = operator(&rig.state);
+        let id = Path("abcd1234".to_string());
+        let body = axum::body::Bytes::from("{}");
+        enter(State(rig.state.clone()), identity, headers, id, body)
+            .await
+            .status()
+    }
+
+    /// The approved command runs for an hour, and no hook speaks before its end.
+    #[tokio::test]
+    async fn an_approved_question_is_over_in_two_seconds_wherever_it_was_answered() {
+        for host in [false, true] {
+            let rig = rig().await;
+            let mut events = rig.state.bus.subscribe();
+            reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+            rig.shows(&asks("cargo test"));
+            let task = asks::spawn_task(rig.state.clone());
+            until_seen(&rig).await;
+            assert!(rig.asks_now(), "a prompt that is there is open");
+            rig.shows(&runs("cargo test"));
+            if !host {
+                rig.state.terminals.asks.typed("abcd1234");
+            }
+            row_says(&rig, false, Duration::from_secs(2)).await;
+            let mut told = Vec::new();
+            while let Ok(e) = events.try_recv() {
+                if e.type_ == "session.state" {
+                    told.push(e.payload.clone());
+                }
+            }
+            let last = told.last().expect("the pages are told");
+            assert_eq!(last["blocked"], false, "{last}");
+            assert!(!serde_json::json!(told).to_string().contains("cargo"));
+            rig.state.shutdown.send_replace(true);
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_enter_goes_through_once_the_screen_says_that_the_question_is_over() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        assert_eq!(enters(&rig).await, StatusCode::CONFLICT);
+        assert!(rig.writes().is_empty());
+        rig.shows(&runs("cargo test"));
+        assert_eq!(enters(&rig).await, StatusCode::OK);
+        assert_eq!(rig.writes(), ["enter"]);
+        assert!(!rig.asks_now());
+    }
+
+    #[tokio::test]
+    async fn a_read_tells_of_the_answer_before_it_shows_the_screen() {
+        let rig = rig().await;
+        // Never seen, and old enough to have been drawn.
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp() - 10);
+        rig.shows(&runs("cargo test"));
+        assert!(rig.prompt().await.is_null());
+        assert!(!rig.asks_now());
+    }
+
+    #[tokio::test]
+    async fn one_look_alone_closes_nothing() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp() - 10);
+        // Between two frames the input box flashed up.
+        rig.shows(&asks("cargo test"));
+        let began = chrono::Utc::now().timestamp_millis();
+        asks::settle_from(&rig.state, "abcd1234", began, Some(runs("cargo test"))).await;
+        assert_eq!(rig.reads(), 1, "it looked again");
+        assert!(rig.asks_now());
+        // The second look did not come.
+        *rig.screen.lock().unwrap() = None;
+        asks::settle_from(&rig.state, "abcd1234", began, Some(runs("cargo test"))).await;
+        assert!(rig.asks_now());
+    }
+
+    #[tokio::test]
+    async fn a_look_from_before_the_question_does_not_close_it() {
+        let rig = rig().await;
+        rig.shows(&runs("cargo test"));
+        let now = chrono::Utc::now().timestamp();
+        reports(&rig.state, "claude", now);
+        let before = now * 1000 - 5_000;
+        asks::settle_from(&rig.state, "abcd1234", before, Some(runs("cargo test"))).await;
+        assert!(rig.asks_now());
+        assert_eq!(rig.reads(), 0, "it could prove nothing");
+    }
+
+    /// The transcript view of Claude, or an editor, in the place of the prompt.
+    #[tokio::test]
+    async fn a_view_that_hides_the_prompt_closes_nothing_and_kb_says_that_it_is_unsure() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp() - 60);
+        rig.shows("  Showing detailed transcript\n  ctrl+o to toggle\n");
+        let task = asks::spawn_task(rig.state.clone());
+        let end = Instant::now() + Duration::from_secs(10);
+        while !asks_row(&rig).asks.unsure() {
+            assert!(rig.asks_now());
+            assert!(Instant::now() < end, "kb never said that it is unsure");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(rig.asks_now());
+        // The prompt is back: sure again, and the same question.
+        let since = asks_row(&rig).blocked_since_unix;
+        rig.shows(&asks("cargo test"));
+        let end = Instant::now() + Duration::from_secs(5);
+        while asks_row(&rig).asks.unsure() {
+            assert!(Instant::now() < end, "kb stayed unsure");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(asks_row(&rig).blocked_since_unix, since);
+        rig.state.shutdown.send_replace(true);
+        task.await.unwrap();
+    }
+
+    /// The hook of the daemon waits before the dialog: no prompt is no answer.
+    #[tokio::test]
+    async fn a_question_the_daemon_holds_is_not_closed_by_the_screen() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp() - 10);
+        rig.shows(&runs("cargo test"));
+        let book = &rig.state.terminals.asks;
+        book.hold("s1", chrono::Utc::now().timestamp_millis() + 60_000);
+        assert!(rig.prompt().await.is_null());
+        assert_eq!(enters(&rig).await, StatusCode::CONFLICT);
+        assert!(rig.asks_now());
+        // Its hook gave up, and the dialog has a moment to be drawn.
+        book.gave_up("s1");
+        rig.prompt().await;
+        assert!(rig.asks_now());
+        // It has its answer: nothing holds it.
+        book.release("s1");
+        rig.prompt().await;
+        assert!(!rig.asks_now());
+    }
+
+    /// Claude keeps a dialog back while somebody types in the input line, and
+    /// that of a background agent while its permission hook waits: the input
+    /// box is no answer to a question nobody has seen.
+    #[tokio::test]
+    async fn a_question_that_was_not_drawn_yet_is_not_closed_by_the_input_box() {
+        let rig = rig().await;
+        let now = chrono::Utc::now().timestamp();
+        reports(&rig.state, "claude", now - 10);
+        rig.shows(&runs("cargo test"));
+        let typed = &rig.state.terminals.operator_input;
+        typed.stamp("abcd1234", now);
+        rig.prompt().await;
+        assert!(rig.asks_now(), "somebody types");
+        rig.is_quiet();
+
+        let perms = &rig.state.dispatch_start.perms;
+        perms.put_waiting("d-1", "s1", "cargo test", now);
+        rig.prompt().await;
+        assert!(rig.asks_now(), "its card waits on the board");
+        // Another command is another question, and a hook that is gone holds
+        // nothing back.
+        perms.put_waiting("d-1", "s1", "ls", now);
+        perms.put_waiting("d-2", "s1", "cargo test", now - 60);
+        rig.prompt().await;
+        assert!(!rig.asks_now());
+    }
+
+    /// Once its prompt was seen, neither puts the end of a question off.
+    #[tokio::test]
+    async fn a_question_that_was_seen_is_over_while_somebody_types_on() {
+        let rig = rig().await;
+        let now = chrono::Utc::now().timestamp();
+        reports(&rig.state, "claude", now);
+        rig.shows(&asks("cargo test"));
+        rig.prompt().await;
+        rig.shows(&runs("cargo test"));
+        rig.state.terminals.operator_input.stamp("abcd1234", now);
+        let perms = &rig.state.dispatch_start.perms;
+        perms.put_waiting("d-1", "s1", "cargo test", now);
+        rig.prompt().await;
+        assert!(!rig.asks_now());
+    }
+
+    #[tokio::test]
+    async fn no_screen_is_read_when_nobody_asks_nor_for_omp() {
+        for harness in ["claude", "omp"] {
+            let rig = rig().await;
+            rig.shows(&runs("cargo test"));
+            let now = chrono::Utc::now().timestamp();
+            let omp = harness == "omp";
+            if omp {
+                reports(&rig.state, harness, now - 600);
+            } else {
+                works(&rig.state, now);
+            }
+            let task = asks::spawn_task(rig.state.clone());
+            rig.state.terminals.asks.typed("abcd1234");
+            rig.state.terminals.asks.wake();
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            assert_eq!(rig.reads(), 0, "{harness}");
+            assert_eq!(rig.asks_now(), omp, "omp tells of the answer itself");
+            assert!(!asks_row(&rig).asks.unsure());
+            rig.state.shutdown.send_replace(true);
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_nobody_can_see_becomes_unsure_and_stays_open() {
+        let rig = rig().await;
+        reports(&rig.state, "codex", chrono::Utc::now().timestamp() - 40);
+        let task = asks::spawn_task(rig.state.clone());
+        let end = Instant::now() + Duration::from_secs(5);
+        while !asks_row(&rig).asks.unsure() {
+            assert!(Instant::now() < end, "kb never said that it is unsure");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(rig.asks_now());
+        assert_eq!(rig.reads(), 0);
+        rig.state.shutdown.send_replace(true);
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_key_answers_the_prompt_it_was_read_from() {
         let rig = rig().await;
@@ -3029,12 +3336,14 @@ mod tests {
         // Answered at the keyboard: Esc would interrupt the turn now.
         rig.shows(&runs("cargo test"));
         for key in ["Esc", "1"] {
-            rig.refuses(key, &token, "term-prompt-changed").await;
+            rig.refuses(key, &token, "term-prompt-answered").await;
+            assert!(!rig.asks_now(), "the row knows it too");
         }
         assert!(rig.prompt().await.is_null());
         // The next question gets its own token.
         rig.shows(&asks("rm -rf build"));
         rig.refuses("1", &token, "term-prompt-changed").await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
         assert_ne!(rig.token().await, token);
     }
 
@@ -3128,6 +3437,7 @@ mod tests {
         rig.refuses("1", &token, "term-prompt-answered").await;
         rig.shows(&runs("cargo test"));
         assert!(rig.prompt().await.is_null());
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
         rig.shows(&asks("cargo test"));
         let (status, body) = rig.press("1", Some(&token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -3150,7 +3460,8 @@ mod tests {
         rig.refuses("1", &token, "term-prompt-answered").await;
         // ... and after.
         rig.shows(&runs("cargo test"));
-        rig.refuses("1", &token, "term-prompt-changed").await;
+        rig.refuses("1", &token, "term-prompt-answered").await;
+        assert!(!rig.asks_now());
     }
 
     #[tokio::test]

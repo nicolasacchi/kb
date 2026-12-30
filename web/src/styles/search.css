@@ -1,525 +1,175 @@
-/* Track F — the full search page (/search). A deeper, URL-driven companion
- * to the Cmd+K popup: a prominent query box, rich result cards (F4), a
- * search-specific filter rail (F5), and federated corpus groups. Leans on
- * the gallery card tokens; search-only chrome (score bar, snippet
- * highlight, corpus groups) is namespaced `.kb-search*`. Lives inside the
- * RailShell `.view`. */
-
+/* The page Search (routes/search.tsx, components/search/): the Library's look. One field, one row of kinds, then a box
+ * of rows for each group. What the two pages share (the head, the field, chips, buttons) is in library.css under
+ * `kb-lib*`; here is what only Search has. Tokens only. */
 .kb-search {
-  display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
-  gap: var(--gap);
-  align-items: start;
-  padding: var(--pad-3) var(--pad);
-}
-
-.kb-search__main {
   display: flex;
   flex-direction: column;
-  gap: var(--gap);
+  gap: var(--pad-2h);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 0 var(--pad-3) 80px;
+}
+.kb-search__main,
+.kb-search__start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2h);
   min-width: 0;
-  max-width: 920px;
-  /* The box its hidden headings belong to: without one they would stretch the document. */
+  /* The box its hidden status line belongs to: without one it would stretch the document. */
   position: relative;
 }
-.kb-search__results {
-  display: flex;
-  flex-direction: column;
-  gap: inherit;
-  min-width: 0;
-}
 
-/* Query box — a large, focused search field with a leading glyph. Echoes
- * the popup input sizing but inline + persistent. */
-.kb-search__box {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-2);
-  padding: 0 var(--pad-3);
-  height: 48px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-md);
-  color: var(--ink-mute);
-  transition:
-    border-color 0.12s var(--ease),
-    box-shadow 0.12s var(--ease);
-}
-.kb-search__box:focus-within {
-  border-color: var(--accent-bor);
-  box-shadow: 0 0 0 3px var(--accent-bg);
-  color: var(--accent-soft);
-}
-.kb-search__box svg {
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-/* The global `input:focus-visible` ring (app.css) out-specifies the plain
- * class and drew a rectangle INSIDE the rounded box; the container owns the
- * focus indicator instead (:focus-within, token colours, both themes). */
-.kb-search__box:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.kb-search__box .kb-search__input:focus-visible {
-  outline: none;
-}
-.kb-search__input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--ink);
-  font: 500 16px/1.2 var(--font-sans);
-  outline: none;
-}
-.kb-search__input::placeholder {
-  color: var(--ink-dim);
-  font-weight: 400;
-}
-/* Kill the native search clear affordance — the box owns its chrome. */
+/* ── The field ── */
+/* The field has its own X. */
 .kb-search__input::-webkit-search-cancel-button {
-  -webkit-appearance: none;
+  display: none;
   appearance: none;
 }
-
-/* Results header — count · mode · scope · timing. Small mono, muted. */
-.kb-search__meta {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-2);
-  flex-wrap: wrap;
-  font: 500 12px/1 var(--font-mono);
-  color: var(--ink-mute);
-  padding: 0 var(--pad-1);
-}
-.kb-search__count {
-  color: var(--ink);
-}
-
-/* FS8 — search box + saved/recent dropdown row. */
-.kb-search__topbar {
-  display: flex;
-  gap: var(--pad-1);
-  align-items: stretch;
-}
-.kb-search__topbar .kb-search__box {
-  flex: 1;
-}
-/* FS10 — mobile "Filters" button that opens the rail in a drawer. */
-.kb-search__filters-btn {
-  flex: none;
-  padding: 0 12px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  color: var(--ink-mute);
-  font: 500 12px/1 var(--font-mono);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.kb-search__filters-btn:hover {
-  color: var(--ink);
-  border-color: var(--rule-hi);
-}
-.kb-search-saved {
-  position: relative;
-  flex: none;
-}
-.kb-search-saved__btn {
-  height: 100%;
-  padding: 0 12px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  color: var(--ink-mute);
-  font: 500 12px/1 var(--font-mono);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.kb-search-saved__btn:hover {
-  color: var(--ink);
-  border-color: var(--rule-hi);
-}
-.kb-search-saved__backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-scrim);
-  background: transparent;
-  border: none;
-  cursor: default;
-}
-.kb-search-saved__panel {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: var(--z-drawer);
-  min-width: 280px;
-  max-width: 360px;
-  max-height: 60vh;
-  overflow-y: auto;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
-  padding: 6px;
-}
-.kb-search-saved__sect {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font: 600 var(--fs-xs) / 1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-dim);
-  padding: 8px 6px 4px;
-}
-.kb-search-saved__save {
-  border: none;
-  background: transparent;
-  color: var(--accent-soft);
-  font: inherit;
-  cursor: pointer;
-}
-.kb-search-saved__row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.kb-search-saved__apply {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  text-align: left;
-  padding: 6px;
-  border: none;
-  background: transparent;
-  color: var(--ink);
-  font: 500 13px/1.2 var(--font-mono);
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-}
-.kb-search-saved__apply:hover {
-  background: var(--accent-bg);
-}
-.kb-search-saved__recent {
-  color: var(--ink-mute);
-}
-.kb-search-saved__q {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kb-search-saved__hits {
-  color: var(--ink-dim);
-  font: 500 var(--fs-xs) / 1 var(--font-mono);
-  flex: none;
-}
-.kb-search-saved__x {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border: none;
-  background: transparent;
-  color: var(--ink-dim);
-  font-size: var(--fs-md);
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-}
-.kb-search-saved__x:hover {
-  color: var(--ink);
-}
-.kb-search-saved__empty {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  padding: 4px 6px;
-}
-
-/* FS5 — active-filter chip bar. */
-.kb-search-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  padding: 0 var(--pad-1);
-  font: 500 12px/1 var(--font-mono);
-}
-.kb-search-chips__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 2px 8px;
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-bor);
-  border-radius: var(--radius-pill);
-  color: var(--accent-soft);
-}
-.kb-search-chips__x {
+.kb-search__clear {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border: none;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
   background: transparent;
-  border-radius: 50%;
-  color: inherit;
-  font-size: var(--fs-sm);
-  line-height: 1;
+  color: var(--ink-mute);
   cursor: pointer;
 }
-.kb-search-chips__x:hover {
-  background: var(--accent-bor);
-  color: var(--bg);
-}
-.kb-search-chips__clear {
-  border: none;
-  background: transparent;
-  color: var(--ink-dim);
-  font: inherit;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.kb-search-chips__clear:hover {
+.kb-search__clear:hover {
+  background: var(--bg-card-hi);
   color: var(--ink);
 }
-.kb-search__dot {
-  color: var(--ink-dim);
-}
-.kb-search__cache {
-  color: var(--green);
-}
 
-/* F4 — rich result cards. Borrow the gallery card vocabulary (accent
- * spine, card surface/shadow tokens, tag pills, glyphs, reading chip) and
- * add search-only chrome: a relevance score bar + highlighted snippet. */
+/* ── A group: its name, its rows, the way to more ── */
+.kb-search-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-2) var(--pad-2h);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-search-group__name {
+  margin: 0;
+  padding: var(--pad-1);
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
 .kb-search__cards {
   display: flex;
   flex-direction: column;
-  gap: var(--pad-2);
+}
+/* Said once and quietly: what is empty, what is still looked for, what did not answer. */
+.kb-search__quiet,
+.kb-search__wait,
+.kb-search__missing {
+  margin: 0;
+  padding: 0 var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.kb-search__missing {
+  color: var(--warn);
 }
 
+/* ── A row: the name, the sentence the words are in, one quiet line ── */
 .kb-search-card {
   position: relative;
-  display: block;
-  padding: var(--pad-3) var(--pad-3) var(--pad-2) calc(var(--pad-3) + 4px);
-  background: var(--card-bg);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-card);
-  text-decoration: none;
-  color: inherit;
-  transition:
-    border-color 0.12s var(--ease),
-    box-shadow 0.12s var(--ease);
-}
-.kb-search-card::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
-  background: var(--card-accent, var(--accent));
-  opacity: 0.7;
-}
-/* The cursor (`hooks/useRovingCursor.ts`, `routes/search.tsx`) rings the wrapper; the keyboard focus rings the card. */
-.kb-search-card--focused {
-  outline: none;
-  border-radius: var(--radius-md);
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-soft);
-}
-.kb-search-card--focused .kb-search-card {
-  border-color: var(--accent);
+  padding: var(--pad-2);
+  border-radius: var(--radius-sm);
 }
 .kb-search-card:hover {
-  border-color: var(--rule-hi);
-  box-shadow: var(--shadow-card-hover);
+  background: var(--bg-card-hi);
 }
-
+/* The cursor (hooks/useRovingCursor.ts) marks the row; the keyboard focus rings it. */
+.kb-search-card--focused .kb-search-card {
+  background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .kb-search-card:has(.kb-search-card__link:focus-visible) {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* What it is, where it lives and when it changed: the line a result is told apart by. */
-.kb-search-card__head {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-2);
-  min-height: 20px;
-  margin-bottom: 2px;
-  font: 500 var(--fs-xs) / 1.4 var(--font-mono);
-  color: var(--ink-mute);
-}
-.kb-search-card__folder {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kb-search-card__corpus {
-  flex: none;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--accent-soft);
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-bor);
-  border-radius: var(--radius-pill);
-  padding: 2px 7px;
+  outline-offset: -2px;
 }
 .kb-search-card__title {
   margin: 0;
-  font: 600 16px/1.3 var(--font-serif);
   color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.4;
 }
-.kb-search-card__link {
-  color: inherit;
-  text-decoration: none;
-}
+.kb-search-card__link,
 .kb-search-card__link:hover {
+  color: inherit;
   text-decoration: none;
 }
 .kb-search-card__link:focus-visible {
   outline: none;
 }
+/* The whole row is the link. */
 .kb-search-card__link::after {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: var(--radius-md);
 }
 .kb-search-card__snippet {
-  margin: 4px 0 0;
-  font: 400 13px/1.45 var(--font-sans);
-  color: var(--ink-mute);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  margin: 2px 0 0;
   overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.kb-search-card__facts {
+  display: flex;
+  gap: var(--pad-2h);
+  min-width: 0;
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.kb-search-card__folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A conversation can go on: its button stands beside the text, over the row's link. */
+.kb-search-card--talk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--pad-2h);
+}
+.kb-search-card--talk > * {
+  grid-column: 1;
+}
+.kb-search-card--talk > .kb-search-card__go {
+  position: relative;
+  grid-row: 1 / span 3;
+  grid-column: 2;
+  align-self: center;
+  text-decoration: none;
 }
 .kb-hl {
+  padding: 0 1px;
+  border-radius: 2px;
   background: var(--accent-bg);
   color: var(--accent-soft);
-  border-radius: 2px;
-  padding: 0 1px;
 }
 
-.kb-search-card__badge {
-  flex: none;
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--rule-hi);
-  color: var(--ink-mute);
-}
-.kb-search-card__cat {
-  color: var(--ink);
-  background: var(--bg-card-hi);
-}
-.kb-search-card__sev[data-sev="high"],
-.kb-search-card__sev[data-sev="critical"],
-.kb-search-card__sev[data-sev="sev-1"] {
-  color: var(--red);
-  border-color: var(--red);
-}
-.kb-search-card__sev[data-sev="medium"] {
-  color: var(--warn);
-  border-color: var(--warn);
-}
-
-.kb-search-card__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px var(--pad-2);
-  margin-top: 8px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-search-card__glyph {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-.kb-search-card__glyph svg {
-  width: 13px;
-  height: 13px;
-}
-/* Over the link's hit area, which covers the whole card: later in the card, so above it. */
-.kb-search-card__foot .kb-scx {
-  position: relative;
-}
-.kb-search-card__score {
-  width: 72px;
-  height: 4px;
-  border-radius: var(--radius-pill);
-  background: var(--rule);
-  overflow: hidden;
-}
-.kb-search-card__score i {
-  display: block;
-  height: 100%;
-  background: var(--card-accent, var(--accent));
-  border-radius: var(--radius-pill);
-}
-.kb-search-card__age {
-  flex: none;
-  color: var(--ink);
-}
-
-/* Federated corpus section header. */
-.kb-search-group {
-  margin-top: var(--pad-2);
-}
-.kb-search-group__h {
-  display: flex;
-  align-items: baseline;
-  gap: var(--pad-2);
-  padding: var(--pad-1) 2px;
-  border-bottom: 1px solid var(--rule);
-  margin-bottom: var(--pad-2);
-}
-.kb-search-group__name {
-  margin: 0;
-  font: 600 12px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink);
-}
-.kb-search-group__ct {
-  font: 500 var(--fs-xs) / 1 var(--font-mono);
-  color: var(--ink-mute);
-}
-
-/* F5 — search filter rail (mode/scope/category/folder/limit). Mirrors the
- * gallery Sidebar's monospace rhythm; search-specific so it surfaces only
- * backend-supported filters. The FolderTree inside reuses the gallery
- * `.rail-folder*` styles (gallery.css is imported first). */
-.kb-search-rail {
-  position: sticky;
-  top: var(--pad-3);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font: 400 12px/1.3 var(--font-mono);
-}
-.kb-search-rail__sect {
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-dim);
-  margin: 12px 0 4px;
-}
-.kb-search-rail__sect:first-child {
-  margin-top: 0;
-}
+/* ── In the Filter panel: tags that go round, dates, lists ── */
 .kb-search-rail__seg {
   display: flex;
   flex-wrap: wrap;
@@ -560,7 +210,6 @@
 .kb-search-rail__input:focus {
   border-color: var(--accent-bor);
 }
-/* FS7 — session / reading-list pickers. */
 .kb-search-rail__select {
   width: 100%;
   padding: 5px 8px;
@@ -575,66 +224,8 @@
   border-color: var(--accent-bor);
   outline: none;
 }
-.kb-search-rail__folders {
-  max-height: 280px;
-  overflow-y: auto;
-}
 
-/* FS2 — collapsible filter group (<details>/<summary>). */
-.kb-search-rail__group {
-  margin: 12px 0 0;
-}
-.kb-search-rail__grouph {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-dim);
-  padding: 2px 0;
-}
-.kb-search-rail__grouph::-webkit-details-marker {
-  display: none;
-}
-/* Disclosure triangle, rotated when open. */
-.kb-search-rail__grouph::before {
-  content: "›";
-  display: inline-block;
-  font-size: var(--fs-xs);
-  line-height: 1;
-  transition: transform 0.12s var(--ease);
-  color: var(--ink-mute);
-}
-.kb-search-rail__group[open] > .kb-search-rail__grouph::before {
-  transform: rotate(90deg);
-}
-.kb-search-rail__grouph:hover {
-  color: var(--ink);
-}
-.kb-search-rail__badge {
-  margin-left: auto;
-  min-width: 16px;
-  padding: 0 5px;
-  text-align: center;
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-bor);
-  border-radius: var(--radius-pill);
-  color: var(--accent-soft);
-  font-size: var(--fs-xs);
-  line-height: 15px;
-}
-.kb-search-rail__groupbody {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 0 2px;
-}
-
-/* FS3 — tristate tag chips. */
+/* A tag: these, not these, no matter. */
 .kb-search-rail__tags {
   display: flex;
   flex-wrap: wrap;
@@ -707,46 +298,7 @@
   padding: 2px 0;
 }
 
-/* "Show more" — re-query at a higher limit (lance has no offset). */
-.kb-search__more {
-  align-self: center;
-  margin-top: var(--pad-2);
-  padding: 8px 18px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  color: var(--ink-mute);
-  font: 500 12px/1 var(--font-mono);
-  cursor: pointer;
-  transition:
-    border-color 0.1s var(--ease),
-    color 0.1s var(--ease);
-}
-.kb-search__more:hover {
-  border-color: var(--accent-bor);
-  color: var(--ink);
-}
-
-/* The way on to memories and sessions, under the results. */
-.kb-search__elsewhere {
-  margin: var(--pad-3) 0 0;
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
-}
-.kb-search__elsewhere a {
-  color: var(--accent-soft);
-}
-@media (max-width: 860px) {
-  .kb-search__elsewhere a {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: var(--touch-min);
-    min-height: var(--touch-min);
-  }
-}
-
-/* F5 — the Cmd+K popup's "escalate to full search" footer affordance. */
+/* The Cmd+K popup's "escalate to full search" footer affordance. */
 .cmdk__seeall {
   flex: none;
   background: var(--accent-bg);
@@ -765,15 +317,7 @@
   color: var(--ink);
 }
 
-/* W1.search item 2 — a match-passage snippet (server query-time extract)
- * gets a subtle left rule to read as distinct from a plain doc summary;
- * the mono excerpt look otherwise stays identical. */
-.kb-search-card__snippet--match {
-  padding-left: 8px;
-  border-left: 2px solid var(--card-accent, var(--accent));
-}
-
-/* W1.search item 4 — the rail's "read during" temporal scrubber. */
+/* Read during. */
 .kb-search-rail__temporal {
   display: flex;
   flex-direction: column;
@@ -793,9 +337,7 @@
   flex: none;
 }
 
-/* W1.search item 1 — never-empty search recovery (probe strip + museum
- * delta) and the empty-query "recent misses" row. Quiet chrome by
- * design — this replaces a dead end, not a call to action. */
+/* ── Without a match: the same words another way, then a few things to open ── */
 .kb-zero {
   display: flex;
   flex-direction: column;
@@ -841,8 +383,7 @@
   background: var(--rule-hi);
   opacity: 0.6;
 }
-.kb-zero__museum-h,
-.kb-zero-memory__h {
+.kb-zero__museum-h {
   font: 600 var(--fs-sm) / 1.3 var(--font-sans);
   color: var(--ink-mute);
   margin: 0 0 8px;
@@ -884,68 +425,4 @@
 }
 .kb-zero__deck-card:hover {
   border-color: var(--rule-hi);
-}
-.kb-zero-memory {
-  margin-top: var(--pad-1);
-}
-.kb-zero-memory__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.kb-zero-memory__chip {
-  padding: 4px 10px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  color: var(--ink-mute);
-  font: 500 12px/1 var(--font-mono);
-  cursor: pointer;
-}
-.kb-zero-memory__chip:hover {
-  color: var(--ink);
-  border-color: var(--rule-hi);
-}
-
-/* Mobile — collapse the rail above the results (single column). */
-@media (max-width: 860px) {
-  .kb-search {
-    grid-template-columns: 1fr;
-  }
-  .kb-search-rail {
-    position: static;
-  }
-}
-
-/* OL R5 — the ViewBar under the query input (mode, scope, results, sort). */
-.kb-search__viewbar {
-  padding: 0 var(--pad-1);
-}
-/* Nothing inside a control wraps; when the bar runs out of room whole
- * clusters wrap onto a second line instead of clipping (1280 and 1440). */
-.kb-search__viewbar .kb-viewbar {
-  flex-wrap: wrap;
-  row-gap: var(--pad-1);
-}
-.kb-search__viewbar .kb-viewbar__lead:empty {
-  display: none;
-}
-.kb-search__viewbar .kb-viewbar__clusters {
-  flex-wrap: wrap;
-  margin-left: 0;
-  row-gap: var(--pad-1);
-}
-.kb-search__viewbar .kb-viewbar__cluster {
-  flex: none;
-}
-.kb-search__viewbar .kb-viewbar__legend,
-.kb-search__viewbar .kb-viewbar__btn,
-.kb-search__viewbar .kb-viewbar__select,
-.kb-search__viewbar .sort-control__select {
-  white-space: nowrap;
-}
-.kb-search__viewbar-note {
-  margin: var(--pad-1) 0 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
 }

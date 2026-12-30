@@ -1,5 +1,5 @@
-// SNOOZE - the one control that snoozes (and unsnoozes) a waiting or blocked session. Mounted on a Now band row
-// and on the session page. Browser-local attention state: it only quiets the attention surfaces (chip, badge,
+// SNOOZE - the one control that snoozes (and unsnoozes) a waiting or blocked session. Mounted
+// on the session page. Browser-local attention state: it only quiets the attention surfaces (chip, badge,
 // banner, toasts); the session stays in every list. A row that is not waiting on the operator shows nothing.
 
 import { useMemo } from "react";

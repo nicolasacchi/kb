@@ -2486,6 +2486,10 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/abcd1234/agents".to_string());
     v.push("/abcd1234/agents?run=wf_1".to_string());
     v.push("/abcd1234/agents/a1/tail?run=wf_1".to_string());
+    // AGENTDATA: what one of them was asked, did and gave back.
+    v.push("/abcd1234/agents/a1/about?run=wf_1&rev=1-2-3".to_string());
+    v.push("/abcd1234/agents/a1/asked?run=wf_1".to_string());
+    v.push("/abcd1234/agents/a1/steps?run=wf_1&kind=check".to_string());
     // BROWSEROOT: a `browse:<n>` root is behind the same gate, and a refused
     // request never dials the runner whatever the root names.
     v.push("/abcd1234/ls?root=browse:0&path=sub".to_string());

@@ -3,6 +3,7 @@
 // out, and so are the pages about kept files, which have a list of their own.
 
 import type { ReactElement } from "react";
+import { PanelRows, PanelSection } from "@kb/ui/SidePanel";
 import { StateCard } from "@kb/ui/StateCard";
 import type { SessionMemoryHit } from "../../api/generated/SessionMemoryHit";
 import { knownIdentity } from "../../hooks/useArtifactHost";
@@ -13,7 +14,7 @@ import { useTermRail } from "../rail/context";
 import { useKnowledgeMemories } from "../rail/knowledge/useKnowledge";
 import { isDocument } from "../review/seeApi";
 import { displayName } from "./displayName";
-import { RowList, When } from "./railShared";
+import { When } from "./railShared";
 
 /** Where `kb desk` puts a draft, in whatever corpus. */
 const isDraft = (d: SessionMemoryHit): boolean => d.source_relative.startsWith("handoff/");
@@ -37,16 +38,16 @@ function Documents({ sid }: { sid: string }): ReactElement {
   const shown = docs.filter((d) => d.kb !== files && (isDraft(d) || !memories.has(d.kb)));
   if (shown.length === 0) return <StateCard kind="empty" size="inline" title="Nothing yet. The agent can show you a page or a note with kb desk." />;
   return (
-    <RowList
+    <PanelRows
       items={shown}
       what="documents"
       row={(d) => (
-        <li key={`${d.kb}/${d.id}`} className="kb-filesrail__row" data-testid="shown-row">
-          <div className="kb-filesrail__rowhead">
+        <li key={`${d.kb}/${d.id}`} className="kb-panel__row" data-testid="shown-row">
+          <div className="kb-panel__rowhead">
             <a className="kb-filesrail__link" data-act="shown-open" href={artifactHref(d.kb, d.source_relative)} target="_blank" rel="noreferrer noopener">
               {displayName(d.title)}
             </a>
-            <span className="kb-filesrail__meta">
+            <span className="kb-panel__meta">
               {displayName(d.kb)}
               {isDraft(d) ? " · draft" : ""} <When unix={d.mtime_unix ?? 0} />
             </span>
@@ -60,10 +61,9 @@ function Documents({ sid }: { sid: string }): ReactElement {
 export function ShownSection(): ReactElement {
   const { sid, presumed } = useTermRail();
   return (
-    <section className="kb-filesrail__section" aria-label="Shown by this session" data-testid="files-shown">
-      <h3 className="kb-filesrail__h">Shown by this session</h3>
-      {presumed && sid ? <PresumedCaption className="kb-filesrail__hint" /> : null}
+    <PanelSection title="Shown by this session" attrs={{ "data-testid": "files-shown" }}>
+      {presumed && sid ? <PresumedCaption className="kb-panel__hint" /> : null}
       {sid ? <Documents sid={sid} /> : <StateCard kind="empty" size="inline" title="No session linked yet" />}
-    </section>
+    </PanelSection>
   );
 }

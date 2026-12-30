@@ -10,22 +10,25 @@ import { BASE } from "./helpers";
 test.describe("phone frame (390x760)", () => {
   test.use({ viewport: { width: 390, height: 760 }, hasTouch: true });
 
-  test("Spine: one capture node, inside .kb-head; a tap opens the capture dialog", async ({ page }) => {
+  test("one capture node: Add on the Library, the Spine button elsewhere; a tap opens the capture dialog", async ({ page }) => {
     await page.goto(`${BASE}/?kb=canon`);
     await expect(page.locator(".kb-head")).toBeVisible();
     await expect(page.locator('[data-kb-act="capture"]')).toHaveCount(1);
-    await expect(page.locator('.kb-head [data-kb-act="capture"]')).toHaveCount(1);
+    await expect(page.locator('.kb-head [data-kb-act="capture"]')).toHaveCount(0);
     await expect(page.locator('.kb-tabbar [data-kb-act="capture"]')).toHaveCount(0);
-    const cap = page.locator('.kb-head [data-kb-act="capture"]');
+    const cap = page.locator('[data-kb-act="capture"]');
     await expect(cap).toBeVisible();
     const box = (await cap.boundingBox())!;
     expect(box.width).toBeGreaterThanOrEqual(43.5);
     expect(box.height).toBeGreaterThanOrEqual(43.5);
     await cap.click();
     await expect(page.getByRole("dialog", { name: "capture files" })).toBeVisible();
+    await page.goto(`${BASE}/sessions`);
+    await expect(page.locator('[data-kb-act="capture"]')).toHaveCount(1);
+    await expect(page.locator('.kb-head [data-kb-act="capture"]')).toBeVisible();
   });
 
-  test("Spine shows menu, pill without the K tile, Search and Capture; no key-help button", async ({ page }) => {
+  test("Spine shows menu, pill without the K tile, and Search; no key-help button", async ({ page }) => {
     await page.goto(`${BASE}/?kb=canon`);
     await expect(page.locator("[data-kb-spine-menu]")).toBeVisible();
     await expect(page.locator(".kb-head .kb-ws")).toBeVisible();
@@ -86,23 +89,19 @@ test.describe("phone frame (390x760)", () => {
     await expect(page.getByRole("combobox", { name: "Find a corpus" })).not.toBeFocused();
   });
 
-  test("the tab bar is five tabs, each at least 44 wide and tall, and Search/Capture are not among them", async ({ page }) => {
+  test("the tab bar is Worklog, Library, Inbox, More, each at least 44 wide and tall, and Search/Capture are not among them", async ({ page }) => {
     await page.goto(`${BASE}/?kb=canon`);
     const tabs = page.locator(".kb-tabbar .kb-tabbar__tab");
-    await expect(tabs).toHaveCount(5);
+    await expect(tabs.first()).toBeVisible();
+    const names = await tabs.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
+    // An admitted caller has Terminals in front; no other difference.
+    const rest = names[0] === "Terminals" ? names.slice(1) : names;
+    expect(rest.map((n) => n.split(/[ ,]/)[0])).toEqual(["Worklog", "Library", "Inbox", "More"]);
     for (const t of await tabs.all()) {
       const b = (await t.boundingBox())!;
       expect(b.width).toBeGreaterThanOrEqual(43.5);
       expect(b.height).toBeGreaterThanOrEqual(43.5);
     }
-    await expect(tabs.first()).toHaveText("Library");
-    const names = await tabs.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
-    expect(names[0]).toBe("Library");
-    expect(names[1]).toBe("Sessions");
-    // The third slot is Terminals for an admitted caller, otherwise Memory; never both, never neither.
-    expect(["Terminals", "Memory"]).toContain(names[2]);
-    expect(names[3]).toMatch(/^Inbox/);
-    expect(names[4]).toMatch(/^More/);
     const tb = (await page.locator(".kb-tabbar").boundingBox())!;
     expect(tb.height).toBeLessThanOrEqual(48.5);
   });
@@ -180,7 +179,7 @@ test.describe("desktop shell stays (1280x800)", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   test("the old popover, search launcher and key-help button exist; no tab bar or pill", async ({ page }) => {
-    await page.goto(`${BASE}/?kb=canon`);
+    await page.goto(`${BASE}/sessions`);
     await expect(page.locator(".kb-head .kb-search-mini")).toBeVisible();
     await expect(page.locator('.kb-head [data-kb-act="keyhelp"]')).toBeVisible();
     await expect(page.locator('.kb-head [data-kb-act="capture"]')).toHaveCount(1);

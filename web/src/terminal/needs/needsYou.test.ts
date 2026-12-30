@@ -129,6 +129,33 @@ describe("deriveNeeds", () => {
     });
   });
 
+  it("a permission is never replaced by the captured question, nor is a subagent's question", () => {
+    const c = conv(`${SINCE + 5}-2`, { q: "Which db?" });
+    const bash = { kind: "permission" as const, tool: "Bash", summary: "cargo test" };
+    expect(deriveNeeds(live({ request: bash }), c)).toMatchObject({ kind: "permission", text: "cargo test", source: "request" });
+    expect(deriveNeeds(live({ blocked_tool: "Bash", detail_reason: "why" }), c)).toMatchObject({ kind: "permission", text: "why" });
+    const sub = { kind: "question" as const, question: "Which port?", asked_by: "helper" };
+    expect(deriveNeeds(live({ request: sub }), c)).toMatchObject({ text: "Which port?", askedBy: "helper", source: "request" });
+    // A question names its tool too, and is no permission for that.
+    expect(deriveNeeds(live({ blocked_tool: "AskUserQuestion" }), c)).toMatchObject({ kind: "question", text: "Which db?", source: "capture" });
+    expect(deriveNeeds(live({ blocked_tool: "AskUserQuestion" }), undefined)?.kind).toBe("question");
+    expect(deriveNeeds(live({ blocked_tool: "ExitPlanMode" }), undefined)?.kind).toBe("plan");
+  });
+
+  it("a session that has ended asks nothing, whatever its last flag says", () => {
+    for (const state of ["presumed_ended", "finished"] as const) expect(deriveNeeds(live({ state }), undefined)).toBeNull();
+    expect(deriveNeeds(live({ state: "stalled" }), undefined)).not.toBeNull();
+  });
+
+  it("carries that kb is not sure and how many more wait, only when the row says so", () => {
+    const row = (over: object): LiveStatusRow => live(over as Partial<LiveStatusRow>);
+    expect(deriveNeeds(row({ asks_unsure: true, asks_more: 2 }), undefined)).toMatchObject({ unsure: true, more: 2 });
+    for (const over of [{}, { asks_unsure: false, asks_more: 0 }, { asks_unsure: "yes", asks_more: -1 }]) {
+      const n = deriveNeeds(row(over), undefined)!;
+      expect("unsure" in n || "more" in n).toBe(false);
+    }
+  });
+
   it("last_line is secondary and never becomes the text", () => {
     const n = deriveNeeds(live({ last_line: "ran the tests" }), undefined);
     expect(n?.text).toBe(GENERIC_NEEDS_TEXT);

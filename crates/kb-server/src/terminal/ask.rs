@@ -171,6 +171,19 @@ fn is_rule(row: &str) -> bool {
     row.starts_with('\u{2500}') && dashes >= MIN_RULE_CHARS && dashes * 5 >= row.chars().count() * 4
 }
 
+/// The last thing on Claude's `screen` is the box one types in. A question
+/// stands in its place: one may draw a rule above a marked option, but none
+/// below it. That no prompt is there is a question of its own ([`find`]).
+pub(crate) fn at_input_box(screen: &str) -> bool {
+    let rows: Vec<&str> = screen.lines().collect();
+    let rule_before = |end: usize| rows[..end].iter().rposition(|row| is_rule(row));
+    let top = rule_before(rows.len()).and_then(rule_before);
+    top.and_then(|top| rows.get(top + 1)).is_some_and(|row| {
+        row.strip_prefix(['\u{276f}', '!'])
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
+}
+
 /// A row without the box around it; its indent stays.
 fn clean(row: &str) -> &str {
     let row = row.trim_end_matches(|c: char| c.is_whitespace() || is_box(c));
@@ -520,6 +533,30 @@ mod tests {
 
     fn rule() -> String {
         "\u{2500}".repeat(60)
+    }
+
+    /// The examples of `atInputBox` in the web sources.
+    #[test]
+    fn the_input_box_is_the_last_thing_on_the_screen() {
+        let r = "\u{2500}".repeat(40);
+        for screen in [
+            format!("Working\n{r}\n\u{276f}\u{a0}\n{r}\n  hint\n"),
+            format!("{r}\n\u{276f} one\n  two\n{r}\n"),
+            format!("{} name \u{2500}\n\u{276f} \n{r}", "\u{2500}".repeat(36)),
+            format!("{r}\n! ls\n{r}\n"),
+        ] {
+            assert!(at_input_box(&screen), "{screen}");
+        }
+        for screen in [
+            String::new(),
+            format!("{r}\n\u{276f} 1. Yes\n  2. No\n"),
+            format!("{r}\n Which?\n\u{276f} 1. one\n{r}\n  3. Chat about this\n"),
+            format!("{r}\n Which?\n  1. one\n{r}\n\u{276f} 3. Chat about this\n"),
+            format!("{r}\n\u{276f} \n{r}\n text\n{r}\n Proceed?\n \u{276f} 1. Yes\n"),
+            "\u{2500}\u{2500}\u{2500}\n\u{276f} \n\u{2500}\u{2500}\u{2500}".to_string(),
+        ] {
+            assert!(!at_input_box(&screen), "{screen}");
+        }
     }
 
     fn claudes(screen: &str) -> Result<Prompt, Unseen> {

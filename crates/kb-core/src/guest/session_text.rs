@@ -51,6 +51,9 @@ const TOOL_NAME_CHARS: usize = 64;
 /// cap, and the interpreted transcript is already secrets-scrubbed as a whole.
 const PRECUT: usize = 64 * 1024;
 
+/// What the header of a block says that the conversation left behind.
+const LEFT_LABEL: &str = " · left behind";
+
 /// One turn handed to the presenter.
 pub struct TurnRef<'a> {
     pub turn: &'a Turn,
@@ -59,6 +62,8 @@ pub struct TurnRef<'a> {
     pub stable: bool,
     /// True when turns are missing just before this one (the tail gap).
     pub gap_before: bool,
+    /// The conversation went back and left this turn behind (WAYS-LEFT).
+    pub left: bool,
 }
 
 /// Which window of blocks to show.
@@ -574,6 +579,9 @@ fn render_slot(
             if let Some(h) = when(&t.turn.ts) {
                 head.push_str(&format!(" · {h}"));
             }
+            if t.left {
+                head.push_str(LEFT_LABEL);
+            }
             if let Some(c) = &cursor {
                 head.push_str(&format!(" · {c}"));
             }
@@ -808,6 +816,7 @@ mod tests {
                 turn,
                 stable: true,
                 gap_before: false,
+                left: false,
             })
             .collect()
     }
@@ -1080,6 +1089,7 @@ mod tests {
                 turn,
                 stable: i == 0,
                 gap_before: false,
+                left: false,
             })
             .collect();
         let r = run(&rs, Page::After(&format!("{A}.0")), 1024);
@@ -1308,11 +1318,13 @@ mod tests {
                 turn: &ts[0],
                 stable: true,
                 gap_before: false,
+                left: false,
             },
             TurnRef {
                 turn: &ts[1],
                 stable: false,
                 gap_before: true,
+                left: false,
             },
         ];
         let r = run(&rs, Page::Newest, 4096);
@@ -1327,6 +1339,24 @@ mod tests {
             Some(format!("{A}.0")),
             "the newest block that has a cursor"
         );
+    }
+
+    #[test]
+    fn a_block_that_was_left_behind_says_so() {
+        let ts = vec![
+            turn(A, Role::Human, vec![prose("one way")]),
+            turn(B, Role::Human, vec![prose("another way")]),
+        ];
+        let mut rs = refs(&ts);
+        rs[0].left = true;
+        let r = run(&rs, Page::Newest, 4096);
+        let said: Vec<bool> = r
+            .text
+            .lines()
+            .filter(|l| l.starts_with("--- "))
+            .map(|l| l.contains("left behind"))
+            .collect();
+        assert_eq!(said, [true, false], "{}", r.text);
     }
 
     #[test]

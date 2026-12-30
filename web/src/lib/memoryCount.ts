@@ -10,7 +10,7 @@ export const RECALL_CAP = 50;
 export type MemoryCount = {
   /** The rows that are here. */
   shown: number;
-  /** The rows of the whole list; null for a search or a session, which come whole. */
+  /** The rows of the whole list, loaded or not; null for a search or a session, which come whole. */
   total: number | null;
   query: string;
   fromSession: boolean;
@@ -31,14 +31,5 @@ export function memoryCountText(c: MemoryCount): string {
     if (isCapped(c)) return `the ${shown} best matches for ${quoted}`;
     return `${shown} ${shown === 1 ? "matches" : "match"} ${quoted}`;
   }
-  if (total !== null && total > shown) return `${groupedNumber(shown)} of ${memories(total)}`;
-  return memories(shown);
-}
-
-/** What a number that the page works out itself was worked out from: always the rows that are here. */
-export function memoryBasisText(c: MemoryCount): string {
-  const { shown, total } = c;
-  if (isCapped(c)) return `From the ${shown} best matches.`;
-  if (total !== null && total > shown) return `From the ${memories(shown)} loaded so far, of ${groupedNumber(total)}.`;
-  return shown === 1 ? "From the one memory in this list." : `From all ${memories(shown)} in this list.`;
+  return memories(total ?? shown);
 }

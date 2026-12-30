@@ -5,7 +5,7 @@
  */
 export type DaycardSessionItem = { 
 /**
- * Deep-link handle: the SPA resolves `/sessions?focus=<session_id>`.
+ * Deep-link handle: the SPA resolves `/sessions/<session_id>`.
  */
 session_id: string, title: string, 
 /**

@@ -14,6 +14,8 @@ export interface AttnRow {
   askedAt?: number;
   /** The newest question this page has seen on the terminal ({@link keepAsked}). */
   asked?: number;
+  /** A person stopped the turn: it is over, but it did not finish. */
+  stopped?: boolean;
   /** The turn ended but background agents still work (`awaitsAgents`): not finished yet. */
   agents: boolean;
   /** The pane is dead: ended terminals never notify. */
@@ -108,6 +110,11 @@ function askedBefore(r: AttnRow, p: AttnRow): boolean {
   return r.askedAt !== undefined && p.asked !== undefined && r.askedAt <= p.asked;
 }
 
+/** It asked already, and what it asks now was asked later: another question. */
+function asksAnew(r: AttnRow, p: AttnRow): boolean {
+  return p.blocked && r.askedAt !== undefined && p.asked !== undefined && r.askedAt > p.asked;
+}
+
 /**
  * `prev === null` (first snapshot, or a reset after a resync/error) never
  * emits. A transition is judged per terminal id between the two snapshots, so
@@ -138,11 +145,12 @@ export function transitions(
       continue;
     }
     if (r.blocked) {
-      if (!p.blocked && !askedBefore(r, p)) found.push({ kind: "asks", ...base });
+      if ((!p.blocked && !askedBefore(r, p)) || asksAnew(r, p)) found.push({ kind: "asks", ...base });
     } else if (
       p.state !== null &&
       r.state !== null &&
       !r.agents &&
+      r.stopped !== true &&
       // After the agents, the turn that hears from them may be too short to be seen working.
       (WORKING.has(p.state) || p.agents) &&
       TURN_END.has(r.state)

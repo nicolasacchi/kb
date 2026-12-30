@@ -18,7 +18,9 @@
 pub mod agents;
 pub mod anchor;
 pub mod changes;
+pub mod composer;
 pub mod config;
+pub mod desktop;
 pub mod diff;
 pub mod discovery;
 pub mod enter;

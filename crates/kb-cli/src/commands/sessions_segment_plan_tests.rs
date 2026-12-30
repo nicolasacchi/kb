@@ -146,6 +146,7 @@ fn opts(target: u64) -> Opts {
         adapter_ver: "t1".to_string(),
         print_chain: true,
         write_state: true,
+        keep_left: false,
     }
 }
 
@@ -725,6 +726,113 @@ fn a_rewind_behind_a_frozen_boundary_is_reported_and_replanned() {
     assert!(again.json["orphans"].as_array().unwrap().is_empty());
 }
 
+/// The ids `--emit idx` calls left behind in its own lines, and those of the
+/// parts before it (`None` when the line does not say).
+fn left_of(fx: &Fx, r: &PlanResult, idx: usize) -> (Vec<String>, Option<Vec<String>>) {
+    let mut out: Vec<u8> = Vec::new();
+    emit_part(&fx.src(), r, idx, &mut out).unwrap();
+    let mut lines = std::str::from_utf8(&out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let first = lines.next().unwrap();
+    assert_eq!(first["type"], "kb-left-behind");
+    let rows: Vec<Value> = lines.filter(|v| v["type"] != "title").collect();
+    let marked = first["left"].as_object().unwrap().keys();
+    let mut at: Vec<usize> = marked.map(|k| k.parse().unwrap()).collect();
+    at.sort_unstable();
+    let own = at
+        .iter()
+        .map(|&k| rows[k]["id"].as_str().unwrap().to_string())
+        .collect();
+    let earlier = first.get("earlier").map(|v| {
+        let ids = v.as_array().unwrap().iter();
+        ids.map(|v| v.as_str().unwrap().to_string()).collect()
+    });
+    (own, earlier)
+}
+
+#[test]
+fn with_keep_left_a_go_back_leaves_the_frozen_parts_as_they_are() {
+    let o = Opts {
+        keep_left: true,
+        ..opts(2500)
+    };
+    let mut g = Gen::new();
+    for _ in 0..40 {
+        g.user(250);
+        g.assistant(350);
+    }
+    let fx = Fx::new();
+    fx.write(&g);
+    let old = plan_file(&fx.src(), &fx.state(), &o).unwrap();
+    assert!(old.parts.len() >= 5, "{}", old.parts.len());
+    assert_eq!(old.json["chain"]["left_behind"], 0);
+    assert_eq!(left_of(&fx, &old, old.parts.len()), (vec![], None));
+    let frozen = old.parts.iter().filter(|p| p.frozen).count();
+    // Go back to the last message of part 2 and go on from there.
+    let parted = id_value(&old.parts[1].last_id)
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut g2 = Gen {
+        lines: g.lines.clone(),
+        next: g.next,
+        leaf: Some(parted),
+        main: Vec::new(),
+    };
+    let new = g2.user(250);
+    append_new_lines(&fx.src(), &g2, g.lines.len());
+    let r = plan_file(&fx.src(), &fx.state(), &o).unwrap();
+    assert_eq!(shapes(&r)[..frozen], shapes(&old)[..frozen]);
+    assert!(r.json["divergence"].is_null(), "{}", r.json["divergence"]);
+    assert!(r.json["orphans"].as_array().unwrap().is_empty());
+    // The last part names every message left behind in the parts before it.
+    let n = r.parts.len();
+    let (own, earlier) = left_of(&fx, &r, n);
+    let start = r.parts[n - 1].lo;
+    let want: Vec<String> = g.main[r.parts[1].hi..start].to_vec();
+    assert_eq!(earlier, Some(want));
+    assert_eq!(own, g.main[start..].to_vec());
+    assert!(!own.contains(&new));
+    assert_eq!(left_of(&fx, &r, 3).1, None, "only the last part says it");
+}
+
+#[test]
+fn a_late_record_names_the_leaf_and_a_broken_chain_keeps_nothing_beside_it() {
+    let mut g = Gen::new();
+    let first = g.user(200);
+    g.assistant(200);
+    let want = g.main.clone();
+    let late = json!({"type": "model_usage", "activeLeafId": want[1]});
+    g.put(
+        &|n| {
+            let mut v = late.clone();
+            v["pad"] = json!(pad(n));
+            v
+        },
+        Some(first),
+        200,
+    );
+    let fx = Fx::new();
+    fx.write(&g);
+    let o = Opts {
+        keep_left: true,
+        ..opts(DEFAULT_TARGET_BYTES)
+    };
+    let r = plan_file(&fx.src(), &fx.state(), &o).unwrap();
+    assert_eq!(chain_ids(&r), want);
+    assert_eq!((r.kept.len(), r.left.len()), (2, 0));
+    // A parent that is not in the file: what is beside the chain is unknown.
+    g.leaf = Some("nowhere".to_string());
+    let end = g.user(200);
+    let broken = Fx::new();
+    broken.write(&g);
+    let r = plan_file(&broken.src(), &broken.state(), &o).unwrap();
+    assert_eq!(chain_ids(&r), vec![end]);
+    assert_eq!((r.kept.len(), r.left.len()), (1, 0));
+}
+
 #[test]
 fn clear_invalidates_every_part_and_orphans_the_rest() {
     let mut g = long_session(100, 5);
@@ -952,7 +1060,7 @@ fn chain_program() -> String {
         "($live | map(select(.type == \"model_change\") | .model) | last // \"omp\") as $dmodel |";
     let m = p.find(marker).expect("dmodel line") + marker.len();
     format!(
-        "{} {{ids: ($live | map(.id // null)), dmodel: $dmodel}} end",
+        "null as $plan | {} {{ids: ($live | map(.id // null)), dmodel: $dmodel}} end",
         &p[s0..m]
     )
 }
@@ -1011,6 +1119,7 @@ fn planner_view(fixture: &Path) -> Value {
         adapter_ver: String::new(),
         print_chain: true,
         write_state: false,
+        keep_left: false,
     };
     let r = plan_file(fixture, &dir.path().join("s"), &o).unwrap();
     if r.live.is_empty() && r.entries.iter().all(|e| e.kind == Kind::Title) {
@@ -1093,6 +1202,14 @@ fn translating_a_single_part_emit_equals_translating_the_whole_file() {
     let g = long_session(40, 21);
     fx.write(&g);
     files.push(fx.src());
+    let forked = Fx::new();
+    let mut g = Gen::new();
+    g.user(200);
+    g.assistant(300);
+    g.side_branch(3);
+    g.user(200);
+    forked.write(&g);
+    files.push(forked.src());
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         let sdir = tempfile::tempdir().unwrap();
@@ -1101,6 +1218,7 @@ fn translating_a_single_part_emit_equals_translating_the_whole_file() {
             adapter_ver: String::new(),
             print_chain: false,
             write_state: false,
+            keep_left: true,
         };
         let r = plan_file(&f, &sdir.path().join("s"), &o).unwrap();
         let whole = jq_slurp(&prog, &jq_clean(&f), "F");

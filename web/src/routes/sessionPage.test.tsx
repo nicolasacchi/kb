@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
 //
-// A4 — the /sessions/:sid page against fixture cards (the real kb-term
-// lane does not exist yet, so the terminal slot is only exercised by its
-// invariant test). Each behaviour must fail without the change it pins.
+// A4 — the /sessions/:sid page against fixture cards. Each behaviour must fail without the change it pins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import SessionPage, { ChildrenSection } from "./sessionPage";
-import type { SessionDetail } from "../api/sessions";
+import SessionPage, { ChildrenSection, pageState } from "./sessionPage";
+import type { LiveLane, SessionDetail } from "../api/sessions";
 
 // HUBHOST: the Continue door reads the caller's identity (terminal_admitted),
 // not the card, so the identity is a per-test knob.
@@ -314,7 +312,6 @@ describe("SessionPage", () => {
       "session-sec-slate",
       "session-sec-comments",
       "session-sec-segments",
-      "session-sec-resume",
       "session-sec-images",
     ]);
     // Nothing is empty here, so nothing is listed as missing.
@@ -411,28 +408,25 @@ describe("SessionPage", () => {
     }
   });
 
-  it("DK-SESS-A: on a desktop the sections sit in a main column and the id line and chips in a side card", async () => {
-    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+  it("DK-SESS-A: on a desktop the sections sit in a main column, and the request it started from in a side card", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard(), detail: { ...DETAIL, first_user_prompt: "please make me a widget" } }));
     const { container } = renderPage();
-    await waitFor(() => expect(screen.getByTestId("session-sec-outcome")).toBeTruthy());
+    const asked = await screen.findByTestId("session-page-asked");
     const cols = container.querySelector(".kb-sp__cols") as HTMLElement;
-    expect(cols).not.toBeNull();
     const main = cols.querySelector(".kb-sp__main") as HTMLElement;
     const side = screen.getByTestId("session-side-card");
     expect(side.parentElement).toBe(cols);
-    // Every section (and its #sec- id) is in the main column; the id line and chips are not.
-    for (const id of ["outcome", "files", "commits", "resume"]) {
+    expect(side.contains(asked)).toBe(true);
+    // Every section (and its #sec- id) is in the main column.
+    for (const id of ["outcome", "files", "commits"]) {
       expect(main.querySelector(`[data-testid="session-sec-${id}"]`), id).not.toBeNull();
       expect(main.querySelector(`#sec-${id}`), id).not.toBeNull();
     }
-    expect(side.querySelector(".kb-sp__sub")).not.toBeNull();
-    expect(side.querySelector(".kb-sp__chips")).not.toBeNull();
-    expect(main.querySelector(".kb-sp__chips")).toBeNull();
-    // The head keeps the back link and the title; the titlebar and back testids stay.
+    // The head: back, title, the one quiet line.
     const head = container.querySelector(".kb-sp__head") as HTMLElement;
     expect(head.querySelector('[data-testid="session-back"]')).not.toBeNull();
     expect(head.querySelector("h1")).not.toBeNull();
-    expect(head.querySelector(".kb-sp__chips")).toBeNull();
+    expect(head.querySelector('[data-testid="session-facts"]')).not.toBeNull();
   });
 
   it("an unavailable files lane shows its reason while outcome still renders", async () => {
@@ -517,14 +511,20 @@ describe("SessionPage", () => {
     expect(screen.getByTestId("session-files-total").textContent).not.toContain("8");
   });
 
-  it("renders the server's resume string verbatim and builds no claude command", async () => {
+  it("copies the server's resume string verbatim, and draws neither it nor the id on the page", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();
-    await waitFor(() =>
-      expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
-    );
-    expect(container.textContent).toContain("omp -r ROOT-SID");
-    expect(container.textContent).not.toContain("claude -r");
+    const more = await screen.findByTestId("session-more");
+    expect(container.textContent).not.toContain("omp -r ROOT-SID");
+    expect(container.textContent).not.toContain(SID);
+    fireEvent.click(more);
+    fireEvent.click(await screen.findByTestId("session-copy-resume"));
+    expect(writeText).toHaveBeenLastCalledWith("omp -r ROOT-SID");
+    fireEvent.click(more);
+    fireEvent.click(await screen.findByTestId("session-copy-id"));
+    expect(writeText).toHaveBeenLastCalledWith(SID);
   });
 
   it("a 404 card renders a StateCard with the server's reason", async () => {
@@ -552,30 +552,30 @@ describe("SessionPage", () => {
       vi.stubGlobal("fetch", mockFetch({ card }));
       renderPage();
       await waitFor(() =>
-        expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
+        expect(screen.getByTestId("session-page")).toBeTruthy(),
       );
       expect(screen.queryByTestId("session-sec-segments")).toBeNull();
     }
   });
 
-  it("renders no terminal section while the lane is available but unadmitted", async () => {
+  it("offers no terminal while the lane is available but unadmitted", async () => {
     vi.stubGlobal(
       "fetch",
       mockFetch({ card: fullCard({ terminal: { available: true, admitted: false } }) }),
     );
     renderPage();
     await waitFor(() =>
-      expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
+      expect(screen.getByTestId("session-page")).toBeTruthy(),
     );
-    expect(screen.queryByTestId("session-sec-terminal")).toBeNull();
-    expect(screen.queryByTestId("terminal-slot")).toBeNull();
+    expect(screen.queryByTestId("session-term-root-link")).toBeNull();
+    expect(screen.getByTestId("session-page").textContent).not.toContain("Open terminal");
   });
 
   it("uses icons — not unicode glyphs — for the back and transcript links", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();
     await waitFor(() =>
-      expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
+      expect(screen.getByTestId("session-page")).toBeTruthy(),
     );
     const back = screen.getByTestId("session-back");
     expect(back.querySelector("svg")).toBeTruthy();
@@ -583,7 +583,7 @@ describe("SessionPage", () => {
     expect(container.textContent).not.toContain("→");
   });
 
-  it("T14: renders the terminal section for an available+admitted live lane", async () => {
+  it("a session in a terminal has ONE filled button, Open terminal, and no terminal section", async () => {
     vi.stubGlobal(
       "fetch",
       mockFetch({
@@ -592,11 +592,39 @@ describe("SessionPage", () => {
         }),
       }),
     );
-    renderPage();
-    await waitFor(() =>
-      expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
+    const { container } = renderPage();
+    const go = await screen.findByTestId("continue-in-terminal");
+    expect(go.textContent).toBe("Open terminal");
+    expect(go.getAttribute("href")).toBe("/terminals/abc123");
+    expect(container.querySelectorAll(".kb-sp__go")).toHaveLength(1);
+    expect(screen.queryByTestId("session-sec-terminal")).toBeNull();
+    expect(screen.queryByTestId("session-sec-resume")).toBeNull();
+  });
+
+  it("a subagent whose parent runs in a terminal keeps the link to the parent session", async () => {
+    const base = fullCard();
+    vi.stubGlobal(
+      "fetch",
+      mockFetch({
+        card: fullCard({
+          summary: { ...base.summary, root_session_id: "root-0001" },
+          terminal: { available: true, admitted: true, term_id: "abc123", state: "working", via: "root" },
+        }),
+      }),
     );
-    expect(screen.getByTestId("session-sec-terminal")).toBeTruthy();
+    renderPage();
+    const link = await screen.findByTestId("session-term-root-link");
+    expect(link.textContent).toBe("Terminal in parent session");
+    expect(link.getAttribute("href")).toBe("/sessions/root-0001");
+    expect(screen.getByTestId("session-facts").contains(link)).toBe(true);
+  });
+
+  it("the quiet line names the project, the tool, the start and the end", async () => {
+    const base = fullCard();
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard({ summary: { ...base.summary, project_slug: "widgets" } }) }));
+    renderPage();
+    const line = (await screen.findByTestId("session-facts")).textContent!;
+    expect(line).toMatch(/^widgets · .*Claude Code · started .+ · ended .+$/);
   });
 
   it("FXA4: capped-scan caption renders verbatim when the file list is empty", async () => {
@@ -792,13 +820,20 @@ describe("SessionPage", () => {
     expect(screen.getByTestId("session-sec-files")).toBeTruthy();
   });
 
-  it("FXA4: research and live lanes are intentionally not sections", async () => {
-    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
-    renderPage();
-    await waitFor(() =>
-      expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
+  it("Research is a closed section with its number, and the live lane has none", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockFetch({
+        card: fullCard({ research: { available: true, items: [{ kind: "web", query: "how rows are kept", turn_index: 3 }], total: 4 } }),
+      }),
     );
-    expect(screen.queryByTestId("session-sec-research")).toBeNull();
+    renderPage();
+    const sec = await screen.findByTestId("session-sec-research");
+    expect(sec.id).toBe("sec-research");
+    expect((sec as HTMLDetailsElement).open).toBe(false);
+    expect(sec.querySelector("summary")!.textContent).toContain("Research · 4");
+    expect(within(sec).getByTestId("session-research").textContent).toContain("how rows are kept");
+    expect(sec.textContent).toContain("showing 1 of 4");
     expect(screen.queryByTestId("session-sec-live")).toBeNull();
   });
 
@@ -904,7 +939,7 @@ describe("SessionPage", () => {
     vi.stubGlobal("fetch", fetchFn);
     renderPage();
     await waitFor(() =>
-      expect(screen.getByTestId("session-sec-resume")).toBeTruthy(),
+      expect(screen.getByTestId("session-page")).toBeTruthy(),
     );
     // Wait until the code-lane query fires, then inspect its URL.
     await waitFor(() =>
@@ -998,19 +1033,18 @@ describe("SessionPage — live-only card (FUWEBOPEN)", () => {
     expect(screen.getByTestId("session-unsaved").textContent).toContain("kb has no copy");
   });
 
-  it("renders the header, the pending caption, the Terminal and Resume sections, and nothing capture-backed", async () => {
+  it("renders the head, the pending caption, and nothing capture-backed", async () => {
     const f = mockFetch({ card: liveOnlyCard() });
     vi.stubGlobal("fetch", f);
     const { container, qc } = renderLiveOnly();
     await waitFor(() => expect(screen.getByTestId("session-capture-pending")).toBeTruthy());
-    expect(screen.getByTestId("session-live-state").textContent).toContain("waiting");
+    expect(screen.getByTestId("session-live-state").textContent).toContain("idle");
+    expect(screen.getByTestId("continue-in-terminal").textContent).toBe("Open terminal");
     expect(screen.queryByTestId("session-unsaved")).toBeNull();
-    expect(screen.getByTestId("session-sec-terminal")).toBeTruthy();
-    expect(screen.getByTestId("kb-terminal-slot")).toBeTruthy();
     const ids = [...container.querySelectorAll('[data-testid^="session-sec-"]')].map((el) =>
       el.getAttribute("data-testid"),
     );
-    expect(ids).toEqual(["session-sec-terminal", "session-sec-resume"]);
+    expect(ids).toEqual([]);
     // Once the card says live-only the detail bundle (which would only 404
     // for a session with no capture) is held off: a bridge invalidation of
     // the ["session"] prefix (session.state / slate.updated) refetches
@@ -1022,7 +1056,7 @@ describe("SessionPage — live-only card (FUWEBOPEN)", () => {
     expect(urls.some((u) => u.endsWith(`/api/sessions/${SID}`))).toBe(false);
   });
 
-  it("a live-only card with no terminal shows no Terminal section", async () => {
+  it("a live-only card with no terminal of kb goes on in the launcher", async () => {
     vi.stubGlobal(
       "fetch",
       mockFetch({
@@ -1033,7 +1067,7 @@ describe("SessionPage — live-only card (FUWEBOPEN)", () => {
     );
     renderLiveOnly();
     await waitFor(() => expect(screen.getByTestId("session-capture-pending")).toBeTruthy());
-    expect(screen.queryByTestId("session-sec-terminal")).toBeNull();
+    expect(screen.getByTestId("continue-in-terminal").textContent).toBe("Go on");
   });
 
   it("leaves the live-only view by itself when the card query is invalidated and a capture exists", async () => {
@@ -1086,47 +1120,24 @@ describe("SessionPage — live-only card (FUWEBOPEN)", () => {
       }));
     }
 
-    it("opens the Terminal section on mobile (sections otherwise collapsed) and scrolls to it", async () => {
+    it.each([
+      ["before the first capture", liveOnlyCard()],
+      ["after it", fullCard({ terminal: { available: true, admitted: true, term_id: "abc123" } })],
+    ])("an old link to it opens the page at its head, %s", async (_when, card) => {
       mobile();
-      const targets: Element[] = [];
-      const scroll = vi.fn(function (this: Element) {
-        targets.push(this);
-      });
+      const scroll = vi.fn();
       Element.prototype.scrollIntoView = scroll;
-      vi.stubGlobal("fetch", mockFetch({ card: liveOnlyCard() }));
+      vi.stubGlobal("fetch", mockFetch({ card }));
       renderLiveOnly(`/sessions/${SID}#sec-terminal`);
-      const sec = await screen.findByTestId("session-sec-terminal");
-      expect((sec as HTMLDetailsElement).open).toBe(true);
-      // The resume section (not the target) stays collapsed on mobile.
-      expect((screen.getByTestId("session-sec-resume") as HTMLDetailsElement).open).toBe(false);
-      await waitFor(() => expect(scroll).toHaveBeenCalled());
-      // It scrolled THE terminal section, not some other element.
-      expect(targets.every((t) => t.id === "sec-terminal")).toBe(true);
-      expect(targets[0]).toBe(sec);
-      expect(scroll).toHaveBeenCalledWith({ block: "start" });
-    });
-
-    it("restores the scrollIntoView prototype between tests", () => {
-      expect(Element.prototype.scrollIntoView === undefined || !vi.isMockFunction(Element.prototype.scrollIntoView)).toBe(true);
-    });
-
-    it("also opens it on the full page, and stays closed without the hash on mobile", async () => {
-      mobile();
-      vi.stubGlobal("fetch", mockFetch({ card: fullCard({ terminal: { available: true, admitted: true, term_id: "abc123" } }) }));
-      renderLiveOnly(`/sessions/${SID}#sec-terminal`);
-      const sec = await screen.findByTestId("session-sec-terminal");
-      expect((sec as HTMLDetailsElement).open).toBe(true);
-      cleanup();
-      renderLiveOnly(`/sessions/${SID}`);
-      const closed = await screen.findByTestId("session-sec-terminal");
-      expect((closed as HTMLDetailsElement).open).toBe(false);
+      expect((await screen.findByTestId("continue-in-terminal")).getAttribute("href")).toBe("/terminals/abc123");
+      expect(screen.queryByTestId("session-sec-terminal")).toBeNull();
+      expect(scroll).not.toHaveBeenCalled();
     });
   });
 });
 
-// FUWEBLAUNCH — the Resume section's "Resume in a kb terminal" wiring: the
-// page feeds the component the card's terminal lane and the detail's cwd.
-describe("SessionPage resume in a kb terminal", () => {
+// WAYS - the page's one filled button, and the other tool behind "...".
+describe("SessionPage: go on with the session", () => {
   const withCwd = { ...(DETAIL as object), cwd: "/srv/w" };
   // The detail query (the cwd source) has been asked AND its answer rendered: a
   // fetch-call condition plus a few macrotask hops, no fixed-duration sleep.
@@ -1146,17 +1157,72 @@ describe("SessionPage resume in a kb terminal", () => {
     ...extra,
   });
 
-  it("offers the button for an admitted caller, a known cwd and no live terminal", async () => {
+  it("is Go on, one link to the launcher, for an admitted caller and no live terminal", async () => {
     vi.stubGlobal(
       "fetch",
       mockFetch({ card: fullCard({ terminal: admitted() }), detail: withCwd }),
     );
     renderPage();
     const door = await screen.findByTestId("continue-in-terminal");
+    expect(door.textContent).toBe("Go on");
     expect(door.getAttribute("href")).toBe(`/terminals?launch=1&resume=${SID}`);
+    expect(document.querySelectorAll(".kb-sp__go")).toHaveLength(1);
   });
 
-  it("hides it when the tier is disabled for the caller", async () => {
+  it("a later part whose first part has no capture opens the terminal the session runs in", async () => {
+    const base = fullCard();
+    const page = mockFetch({
+      card: fullCard({ summary: { ...base.summary, segment_chain: [] }, terminal: admitted() }),
+      detail: { ...withCwd, segment_of: "raw-session" },
+    });
+    const terms = { terms: [{ id: "t4", session_id: "raw-session" }] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) =>
+        String(url).endsWith("/api/terms")
+          ? new Response(JSON.stringify(terms), { status: 200, headers: { "Content-Type": "application/json" } })
+          : page(url),
+      ),
+    );
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("continue-in-terminal").getAttribute("href")).toBe("/terminals/t4"));
+  });
+
+  // ELSEWHERE
+  it.each([
+    ["outside", "Running outside kb. Go on with it where it runs."],
+    ["inside", "Running inside one of your terminals."],
+  ])("a session that runs %s has a line in place of the button, and the second copy behind ...", async (place, words) => {
+    const page = mockFetch({ card: fullCard({ terminal: admitted() }), detail: withCwd });
+    const live = { session_id: SID, harness: "claude", state: "working", source: "hook", place, since_unix: 1, blocked: false };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) =>
+        String(url).includes("live-status") ? new Response(JSON.stringify({ sessions: [live] }), { status: 200 }) : page(url),
+      ),
+    );
+    renderPage();
+    expect((await screen.findByTestId("running-elsewhere")).textContent).toBe(words);
+    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+    fireEvent.click(screen.getByTestId("session-more"));
+    const anyway = await screen.findByTestId("session-go-anyway");
+    expect(anyway.textContent).toBe("Go on here anyway");
+    expect(document.getElementById(anyway.getAttribute("aria-describedby")!)!.textContent).toBe(
+      "Two copies of one session could then work at the same time.",
+    );
+  });
+
+  it("Go on here anyway is offered only then", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard({ terminal: admitted() }), detail: withCwd }));
+    renderPage();
+    await screen.findByTestId("continue-in-terminal");
+    fireEvent.click(screen.getByTestId("session-more"));
+    await screen.findByTestId("session-copy-id");
+    expect(screen.queryByTestId("session-go-anyway")).toBeNull();
+    expect(screen.queryByTestId("running-elsewhere")).toBeNull();
+  });
+
+  it("has no button and no error for a caller without terminals", async () => {
     idm.admitted = false;
     const f = mockFetch({
       card: fullCard({ terminal: { available: false, reason: "terminal disabled", admitted: false } }),
@@ -1164,30 +1230,52 @@ describe("SessionPage resume in a kb terminal", () => {
     });
     vi.stubGlobal("fetch", f);
     renderPage();
-    await screen.findByTestId("session-sec-resume");
+    await screen.findByTestId("session-page");
     await detailSettled(f);
     expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
   });
 
-  it("hides it when the session already has a live bound terminal", async () => {
-    const f = mockFetch({
-      card: fullCard({
-        terminal: { available: true, admitted: true, term_id: "t1", harness: "claude" },
-      }),
-      detail: withCwd,
-    });
-    vi.stubGlobal("fetch", f);
+  it.each([
+    ["claude", "Continue in omp"],
+    ["omp", "Continue in Claude Code"],
+  ])("a %s session: the other tool is behind ... and opens its window", async (harness, label) => {
+    const had = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute("open", "");
+    };
+    try {
+      const base = fullCard();
+      vi.stubGlobal(
+        "fetch",
+        mockFetch({ card: fullCard({ summary: { ...base.summary, harness }, terminal: admitted() }), detail: withCwd }),
+      );
+      renderPage();
+      const more = await screen.findByTestId("session-more");
+      expect(screen.queryByText(label)).toBeNull();
+      fireEvent.click(more);
+      fireEvent.click(await screen.findByTestId("session-continue-in-other"));
+      const dialog = await screen.findByTestId("session-handoff-dialog");
+      expect(dialog.querySelector("h2")!.textContent).toBe(label);
+      // The session itself goes on the same way in both tools.
+      expect(screen.getByTestId("continue-in-terminal").textContent).toBe("Go on");
+    } finally {
+      if (had) Object.defineProperty(HTMLDialogElement.prototype, "showModal", had);
+      else delete (HTMLDialogElement.prototype as { showModal?: unknown }).showModal;
+    }
+  });
+
+  it("the file to resume elsewhere is behind ...", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard({ terminal: admitted() }) }));
     renderPage();
-    await screen.findByTestId("session-sec-resume");
-    await detailSettled(f);
-    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+    fireEvent.click(await screen.findByTestId("session-more"));
+    expect((await screen.findByTestId("session-download-bundle")).textContent).toContain("Download to resume elsewhere");
   });
 
   it("offers it when the session has no recorded cwd: the launcher asks for one", async () => {
     const f = mockFetch({ card: fullCard({ terminal: admitted() }) });
     vi.stubGlobal("fetch", f);
     renderPage();
-    await screen.findByTestId("session-sec-resume");
+    await screen.findByTestId("session-page");
     await detailSettled(f);
     expect(screen.getByTestId("continue-in-terminal")).toBeTruthy();
   });
@@ -1219,7 +1307,7 @@ describe("SessionPage - phone", () => {
     });
   };
 
-  it("draws one title bar [back][title][mark][copy][More] and no desktop back paragraph", async () => {
+  it("draws one title bar [back][title][mark][More] and no desktop back paragraph", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();
     const bar = await screen.findByTestId("session-titlebar");
@@ -1229,7 +1317,9 @@ describe("SessionPage - phone", () => {
     expect(bar.contains(back)).toBe(true);
     expect(back.getAttribute("aria-label")).toBe("back");
     expect(bar.querySelector('[role="img"]')).not.toBeNull();
-    expect(screen.getByTestId("session-copy-resume").getAttribute("aria-label")).toBe("copy resume command");
+    // The resume command is behind More; the one filled button stands directly below the bar.
+    expect(screen.queryByTestId("session-copy-resume")).toBeNull();
+    expect(bar.nextElementSibling).toBe(screen.getByTestId("continue-in-terminal"));
     expect(screen.getByTestId("session-more").getAttribute("aria-label")).toBe("More");
     expect(container.querySelector(".kb-sp__back")).toBeNull();
   });
@@ -1240,7 +1330,6 @@ describe("SessionPage - phone", () => {
     const outcome = (await screen.findByTestId("session-sec-outcome")) as HTMLDetailsElement;
     expect(outcome.open).toBe(true);
     expect((screen.getByTestId("session-sec-files") as HTMLDetailsElement).open).toBe(false);
-    expect((screen.getByTestId("session-sec-resume") as HTMLDetailsElement).open).toBe(false);
     expect(screen.queryByTestId("session-sec-transcript")).toBeNull();
   });
 
@@ -1257,7 +1346,18 @@ describe("SessionPage - phone", () => {
   });
 });
 
-describe("SessionPage - desktop is unchanged", () => {
+describe("pageState", () => {
+  const word = (live: Partial<LiveLane>) => pageState({ available: true, ...live } as LiveLane).word;
+  it("speaks the words of the Terminals page, and the ended words first", () => {
+    expect(word({ state: "waiting" })).toBe("idle");
+    expect(word({ state: "working" })).toBe("working");
+    expect(word({ state: "finished", blocked: true })).toBe("finished");
+    expect(word({ state: "presumed_ended", blocked: true })).toBe("presumed ended");
+    expect(pageState({ available: false } as LiveLane)).toEqual({ mark: "ended", word: "ended" });
+  });
+});
+
+describe("SessionPage - desktop", () => {
   it("keeps the back paragraph, the Transcript section and an open Outcome", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();

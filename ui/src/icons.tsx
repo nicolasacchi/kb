@@ -76,6 +76,7 @@ export const DEFAULT_ICON_SIZES = {
   Clock: 14,
   File: 14,
   Branch: 14,
+  Agents: 14,
   Panel: 14,
   Entity: 14,
   Facts: 14,
@@ -557,6 +558,16 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
         <circle cx="4" cy="12.5" r="1.5" />
         <circle cx="11" cy="6.5" r="1.5" />
         <path d="M4 5v5.5M4 8c3 0 4-1 7-1.2" strokeLinecap="round" />
+      </svg>
+    ),
+    // The agents of a terminal's session: one larger circle and the two small ones it started. The Branch glyph
+    // beside it has three equal nodes on a left trunk; this one is symmetric and hangs from its top.
+    Agents: (p: P) => (
+      <svg {...base(sz("Agents"))} {...p} strokeLinecap="round">
+        <circle cx="8" cy="4.8" r="3.1" />
+        <circle cx="3.4" cy="12.8" r="1.7" />
+        <circle cx="12.6" cy="12.8" r="1.7" />
+        <path d="M6.4 7.5 4.3 11.3M9.6 7.5l2.1 3.8" />
       </svg>
     ),
     // F5 — the mobile-only "reader tools" sheet entry button (`Reader.tsx`'s

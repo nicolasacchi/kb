@@ -6,14 +6,12 @@
 // truncates with a count rather than growing toward a hairball
 // (`lib/lineageDisplay.ts`'s job, never this component's own logic).
 
-import { useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { fetchMemoryLineage, type MemoryLineageNode } from "../api/client";
+import type { MemoryLineageNode } from "../api/client";
+import { useMemoryLineage } from "../hooks/useMemories";
 import { useMemoryPolicy } from "../hooks/useMemoryPolicy";
 import { planLineageDisplay } from "../lib/lineageDisplay";
 import { computeOverlapWindow, ongoingOverlapDays } from "../lib/lineageOverlap";
 import DecaySparkline from "./DecaySparkline";
-import { Icon } from "@kb/ui/icons";
 import IdsGalleryChip from "./IdsGalleryChip";
 
 function formatDate(unix: number | null | undefined): string {
@@ -81,57 +79,22 @@ function OverlapBadge({
   );
 }
 
-export default function LineageViewer({
-  kb,
-  id,
-  onClose,
-}: {
-  kb: string;
-  id: string;
-  onClose: () => void;
-}) {
-  const dlgRef = useRef<HTMLDialogElement | null>(null);
-  useEffect(() => {
-    const dlg = dlgRef.current;
-    if (dlg && !dlg.open) dlg.showModal();
-  }, []);
-
+/** The older and newer versions of one memory: a part of its Details. */
+export default function LineageViewer({ kb, id }: { kb: string; id: string }) {
   const { dropThreshold } = useMemoryPolicy();
-  const q = useQuery({
-    queryKey: ["memory-lineage", kb, id],
-    queryFn: ({ signal }) => fetchMemoryLineage(kb, id, signal),
-  });
-
+  const q = useMemoryLineage(kb, id);
   const nowUnix = Math.floor(Date.now() / 1000);
 
   return (
-    <dialog
-      ref={dlgRef}
-      className="kb-lineage"
-      data-testid="lineage-viewer"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-    >
-      <header className="kb-lineage__head">
-        <h2>Lineage</h2>
-        <button type="button" className="kb-lineage__close" onClick={onClose} aria-label="close">
-          <Icon.X />
-        </button>
-      </header>
-      <div className="kb-lineage__body">
-        {q.isPending && <p className="kb-lineage__loading">loading…</p>}
-        {q.isError && (
-          <p className="kb-lineage__error" role="alert">
-            lineage failed: {String(q.error)}
-          </p>
-        )}
-        {q.isSuccess && (
-          <LineageChain kb={kb} data={q.data} dropThreshold={dropThreshold} nowUnix={nowUnix} />
-        )}
-      </div>
-    </dialog>
+    <div data-testid="lineage-viewer">
+      {q.isPending && <p className="kb-lineage__loading">loading…</p>}
+      {q.isError && (
+        <p className="kb-lineage__error" role="alert">
+          lineage failed: {String(q.error)}
+        </p>
+      )}
+      {q.isSuccess && <LineageChain kb={kb} data={q.data} dropThreshold={dropThreshold} nowUnix={nowUnix} />}
+    </div>
   );
 }
 

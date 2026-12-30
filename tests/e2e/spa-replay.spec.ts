@@ -257,10 +257,10 @@ test.describe("/replay — the session-replay reader", () => {
     expect(m.sideways).toBeLessThanOrEqual(0);
   });
 
-  test("the sessions view links into the replay", async ({ page }) => {
+  test("the page of a session links into the replay", async ({ page }) => {
     const base = `http://127.0.0.1:${PORT}`;
-    await page.goto(`${base}/sessions?focus=${SESSION_ID}`);
-    const link = page.locator('[data-testid="session-replay-link"]');
+    await page.goto(`${base}/sessions/${SESSION_ID}`);
+    const link = page.locator('[data-testid="session-sec-transcript"] [data-testid="session-transcript-replay"]');
     await expect(link).toBeVisible({ timeout: 15_000 });
     await link.click();
     await expect(page.locator('[data-testid="replay-view"]')).toBeVisible({

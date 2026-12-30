@@ -31,6 +31,10 @@
 //! leave the branch being followed make the poll re-read a fresh window,
 //! once, exactly as a replaced file does.
 //!
+//! **A branch that was left (WAYS-LEFT).** Going back in a conversation removes
+//! nothing here: the turns left behind keep their place in both tools, and
+//! `rewound_turns` names them, by the rule the capture is read with.
+//!
 //! **Source.** The transcript is read on the host by the runner (`fs_tail`),
 //! never through a mount. Every byte the runner returns is secrets-scrubbed
 //! before it reaches the interpreter or the cache (see
@@ -245,6 +249,7 @@ pub(crate) async fn bound_tail(
             Entry::new(&sid)
         };
     }
+    entry.set_went_back(state.terminals.went_back.of(&sid));
     let mut outcome = "cached";
     let mut bytes = 0u64;
     if entry.read_due(now) {
@@ -414,7 +419,7 @@ pub(super) async fn refresh(
             if entry.take_branch_reset() {
                 // OMPTAIL: the appended entries left the branch this entry
                 // followed (a rewind, a fork point, a /clear), so what it
-                // holds is stale, as after a replaced file. Fall through to
+                // holds has to be judged again. Fall through to
                 // ONE fresh window; the bootstrap never returns here, so a
                 // transcript cannot make a poll loop.
                 bootstrap_outcome = "rebranch";

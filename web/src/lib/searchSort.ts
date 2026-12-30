@@ -12,14 +12,14 @@ export type SortDir = "asc" | "desc";
 // default directions for the URL.
 
 export const SEARCH_SORTS: { key: SearchSort; label: string }[] = [
-  { key: "relevance", label: "relevance" },
-  { key: "opened", label: "last opened" },
-  { key: "modified", label: "modified" },
-  { key: "created", label: "created" },
-  { key: "indexed", label: "indexed" },
-  { key: "title", label: "title A→Z" },
-  { key: "words", label: "word count" },
-  { key: "progress", label: "reading progress" },
+  { key: "relevance", label: "Best match" },
+  { key: "modified", label: "Last changed" },
+  { key: "created", label: "Newest" },
+  { key: "opened", label: "Last opened" },
+  { key: "title", label: "Title" },
+  { key: "words", label: "Longest" },
+  { key: "progress", label: "Read the furthest" },
+  { key: "indexed", label: "Last indexed" },
 ];
 
 // Default direction per key: title ascends (A→Z); everything else

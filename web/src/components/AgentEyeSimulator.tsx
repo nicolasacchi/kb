@@ -35,38 +35,36 @@ export default function AgentEyeSimulator() {
   const block = q.data ? formatInjectionBlock(q.data.hits) : null;
 
   return (
-    <section className="kb-mem__simulator" id="mem-simulator" tabIndex={-1} data-testid="agent-eye-simulator">
-      <h2>Agent&rsquo;s-eye simulator</h2>
+    <section className="kb-mem__simulator" data-testid="agent-eye-simulator">
+      <h2>What would Claude and omp get?</h2>
       <p className="kb-mem__simulator-hint">
-        Type a draft prompt to see exactly what the <code>kb-recall</code>{" "}
-        hook would inject into a new turn — same ranking, same limit (
-        {INJECTION_LIMIT}), same rendering. It asks every memory, not the list above.
+        Type a message to see the memories they get with it, at most {INJECTION_LIMIT}. All projects are asked here;
+        in a project they get its own memories and those for every project.
       </p>
       <textarea
         className="kb-mem__simulator-input"
-        placeholder="type a draft prompt…"
-        aria-label="draft prompt"
+        placeholder="Type a message…"
+        aria-label="a message to an agent"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         data-testid="agent-eye-simulator-input"
       />
       {trimmed.length === 0 && (
         <p className="kb-mem__simulator-empty" data-testid="agent-eye-simulator-idle">
-          nothing injects for an empty prompt — the hook exits before ever
-          calling recall.
+          Nothing is given without a message.
         </p>
       )}
       {trimmed.length > 0 && q.isPending && (
-        <p className="kb-mem__simulator-loading">recalling…</p>
+        <p className="kb-mem__simulator-loading">Looking…</p>
       )}
       {trimmed.length > 0 && q.isError && (
         <p className="kb-mem__simulator-error" role="alert">
-          recall failed: {String(q.error)}
+          The memories could not be asked: {String(q.error)}
         </p>
       )}
       {trimmed.length > 0 && q.isSuccess && block === null && (
         <p className="kb-mem__simulator-empty" data-testid="agent-eye-simulator-nohits">
-          no hits — nothing would be injected.
+          No memory fits. They would get nothing.
         </p>
       )}
       {block !== null && (

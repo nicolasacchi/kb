@@ -59,9 +59,9 @@ describe("blockedLane (OL IDEA1)", () => {
   });
 
   it("builds the href from the public url, trimming trailing slashes", () => {
-    expect(blockedLane(blockedOut())?.href).toBe("https://kb.example.com/sessions#kb-now-blocked");
+    expect(blockedLane(blockedOut())?.href).toBe("https://kb.example.com/sessions#running-elsewhere");
     expect(blockedLane(blockedOut({ kb_public_url: "https://kb.example.com///" }))?.href).toBe(
-      "https://kb.example.com/sessions#kb-now-blocked",
+      "https://kb.example.com/sessions#running-elsewhere",
     );
   });
 

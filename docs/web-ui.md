@@ -11,19 +11,19 @@ For the component/hook reference, see
 
 | Route | View |
 |---|---|
-| `/` | Library — the filterable artifact browser (Front page / Shelf / Index / Atlas / Timeline / Canvas, chosen with the View control; see below). |
+| `/` | Library — what you were reading, then your documents by folder; other views (Cards, Map, Timeline, Front page, Table, Canvas) are chosen with **View**; see below. |
 | `/a/<kb>/<path>` | Detail — one artifact, rendered in a sandboxed iframe. The path is the source-relative path, so these are stable, shareable permalinks. |
-| `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
-| `/memory` | Agent memory — every memory agents can recall, in the order you pick, with decay, salience and recall counts. |
-| `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
-| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. **Documents** lists the corpus documents it wrote or edited, each a link; Files is the plain list of every path. |
-| `/day` | One day, project by project (see [Day](#day)). `?d=YYYY-MM-DD` is a day of the browser's own time zone; without it, today. |
-| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
-| `/guests` | The Guests board (only when `[guest]` is on; linked from the Worklog head and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, the two doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
+| `/search` | Search: one field over documents, conversations and memories. The corpus you are in answers first, the rest comes under it. Cmd+K is the quick version. |
+| `/memory` | Agent memory: first the one question that needs a person ("To check"), then the memories agents can recall, newest first and by project: "Every project" leads, each group shows three and "Show all", and `?group=<project>` (`*` = every project) is all of one. Everything one can do with a memory is behind the row's "…"; the order of the list and "How memory works" (the policy, and a preview of what an agent would get) are behind the page's own. |
+| `/sessions` | Worklog — what was done in the last 7 days, or on one day, project by project (see [Worklog](#worklog)). |
+| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. Under the title stands one filled button: **Open terminal** when the session runs in a terminal of kb, else **Go on**, which opens the launcher with the session (nothing starts until you confirm); a caller without terminals has no button, and a session that runs now outside kb, or as a helper inside a terminal, says so in words instead (**Go on here anyway** is then behind "..."). All the rest is behind the "..." menu, on a phone the More sheet: Continue in omp or in Claude Code, Copy resume command, Copy session ID, Download to resume elsewhere, the related sessions and the transcript. **Documents** lists the corpus documents it wrote or edited, each a link; Files is the plain list of every path. |
+| `/day` | Leads to the Worklog with one day shown (`/sessions?days=1`). |
+| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from "..." on the Terminals page, from the Worklog for a caller without terminals, and from Ctrl+K): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the header of the Terminals page says "N to decide", and so does the Worklog for a caller without terminals; it links to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
+| `/guests` | The Guests board (only when `[guest]` is on; linked from Settings, under the daemon's numbers, from Ctrl+K and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, those doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/_review` | To review: every terminal whose agent finished a turn since you last looked, one card each with its last answer and a field to reply (same callers as `/terminals`; see [kb-term.md](kb-term.md#to-review)). |
 | `/terminals/_compare?t=<id>,<id>` | Compare answers: 2 to 6 terminals next to each other with their answers to the last question sent to several (same callers as `/terminals`; see [kb-term.md](kb-term.md#compare-answers)). |
-| `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the seven-tab right rail (open, mini or hidden). With `?beside=<id>` a second terminal stands beside it on desktop (see [kb-term.md](kb-term.md#two-terminals-side-by-side)). `/term/<id>` and `/sessions?term=<id>` redirect here. |
+| `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the eight-tab right rail (open, mini or hidden). With `?beside=<id>` a second terminal stands beside it on desktop (see [kb-term.md](kb-term.md#two-terminals-side-by-side)). `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
@@ -31,8 +31,8 @@ For the component/hook reference, see
 | `/lists` | Reading lists. |
 | `/lists/<kb>/<id>` | One reading list. |
 | `/board/<kb>/<listId>` | A reading list laid out as a board. |
-| `/notes` | Notes (Markdown artifacts). Sits under the Lists door. An agent's answer becomes one with **Save to kb** in the Conversation view (see [kb-term.md](kb-term.md#the-conversation-view)). |
-| `/review-notes` | Your private review notes (operator-only comments). |
+| `/notes` | Notes (Markdown artifacts). Sits under the Library door. An agent's answer becomes one with **Save to kb** in the Conversation view (see [kb-term.md](kb-term.md#the-conversation-view)). |
+| `/review-notes` | Your private review notes (operator-only comments). **Private notes on documents**, at the end of the page Notes, leads here. |
 | `/inbox` | The attention inbox: open comments across every kb, newest first. **Reply** opens the thread in place and sends an answer (or answers and resolves); an unsent answer is kept and is the same draft the reader shows. **Resolve** offers an undo. Comments that came since your last visit are marked "new". It lists the newest 50 and says so. |
 | `/anchors` | Two tabs: **All** (pinned artifacts, the default) and **Stale** (`?filter=stale`, comments whose anchors broke on reindex). |
 | `/stale-anchors` | Redirects to `/anchors?filter=stale`. |
@@ -55,9 +55,6 @@ when `[dispatch]` is off or the caller may not read it):
   and read disabled with the board's read-only wording when the terminal tier is
   not admitted. The banner sits in normal flow above the pane, so on a phone it
   never covers the input bar or the choice bar.
-- **Controlled chip** — a Now band row on `/sessions` shows a `controlled` chip
-  linking to `/dispatch?session=<sid>` while an act addressed to its session is
-  queued or waiting for you. One shared read serves every row.
 
 ## Chrome
 
@@ -105,71 +102,96 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   "2 errors", "1 warning", "limited search", or "3 problems" when there are
   several causes, which the tooltip and the popover list. Open errors link to
   Settings, Errors. On a phone the status row in the menu sheet opens the same detail.
-- **Five doors, six for a terminal-admitted caller.** The nav is five labelled
-  doors with `aria-current="page"`:
-  **Library** (`/`, and the reader), **Search**, **Memory**, **Worklog**
-  (sessions, slates, replays) and **Lists** (lists, notes). When the terminal
-  tier admits you a sixth door, **Terminals** (`/terminals`), appears with a
-  badge counting blocked terminals. Worklog and Lists
-  show a sub-nav row (Sessions · Slates, Lists · Notes) so a door's family
-  stays one click apart. The Library's views are not doors; they are picked with
-  the View control. On a phone the Spine's menu button opens a sheet with the
-  same doors plus the filters.
+- **Five doors, four without terminals.** The nav is labelled doors with
+  `aria-current="page"`, in this order: **Terminals** (`/terminals`, only when
+  the terminal tier admits you), **Worklog** (sessions, slates, replays),
+  **Library** (`/`, the reader, lists, boards and notes), **Search** and
+  **Memory**. The Terminals badge is the terminals that need you plus the
+  sessions elsewhere that ask for something. That is the one number, so the
+  header's waiting chip is only for a caller without terminals. A board
+  (`/slates`) lights Terminals for such a caller. This browser remembers that it
+  had the Terminals door and draws it at once the next time, so the others do not
+  move when `/api/identity` answers. The Library's views are not doors; they are
+  picked with the View control. On a phone the Spine's menu button opens a sheet
+  with the same doors plus the filters.
+- **Lists and Notes** have no door. The Library has one quiet link, **Lists and
+  notes** (on a phone in the page's `...`), both pages say **Library** at the top
+  as the way back, and a row of two tabs (Lists · Notes) joins them; `g l` and
+  `g n` go there from anywhere.
+  **Lists** first shows **Continue**: the next document of the list you looked at
+  last in this browser, with the page's one filled button, **Continue reading**.
+  Under it every list is one row (title, corpus, how far you are), pinned first,
+  Archived closed; a row's `...` holds Pin and Archive; **New list** opens the
+  form when asked. **One list** has Continue reading, **Add document** (the field
+  opens when asked) and `...` (Pin, Archive, Open as board, Export as Markdown or
+  JSON, Make an ebook, Share as zip, Clean up missing, Delete list); the next
+  document is marked **Next**.
 - **A corpus is a place of documents.** Memories and sessions have their own
   pages, so their corpora are not listed among the corpora: a page whose
   address names none opens the first corpus of documents, and Capture, a new
   list, a new note, saving an answer and promoting a memory offer only those.
   With a memory or a session open, the doors lead back to the document corpus
-  used last, and Memory always opens on every memory. A search in all corpora
-  shows the documents first and the memories in one section; a line under the
-  results leads to Memory and Sessions with the same words. On the Memory page
-  the scope "project" has a select for one project. Settings list every corpus,
+  used last, and Memory always opens on every memory. Search finds all of them,
+  each kind in a group of its own. The Memory page
+  follows `?scope=`, `?project=`, `?kb=` and `?session=`, says in one line what
+  it leaves out, and has "Show all" beside it. Settings list every corpus,
   grouped by what it holds. Addresses that name a memory or sessions corpus
   (`/?kb=`, `/a/`, `/search?kb=`, `/memory?kb=`) open as before. How the daemon
   tells them apart: "What a corpus holds" in [configuration.md](configuration.md).
-- **Library ViewBar.** The Library has one control row at the top of its body:
-  the scope and the count ("M matches", or "showing N of M" while pages
-  are still loading), a labelled **View as** control (Front page ·
-  Shelf · Index · Atlas · Timeline · Canvas, which are `?view=` `press` · `grid`
-  · `list` · `atlas` · `history` · `canvas`, URLs unchanged), then **Arrange**
-  (sort, group) and **Density** on the Shelf and the Index. Active filters show
-  as removable chips on a line that exists only while a filter does. **Notes** is a
-  control in the same bar. The unfiltered Library has no page header of its own
-  (the Front Page masthead is its title); on desktop the breadcrumb and "this
-  folder only" sit in the bar and rename and zip in its More, and a header
-  remains only for a tag-only view or a folder note. A phone keeps the header.
-  On a phone the bar shows two buttons, **Sort** and **View**, each opening a
-  sheet.
-- **Semantic zoom.** Atlas, Index and Shelf form a density ladder, most overview
-  first. A trackpad pinch (or Ctrl-wheel) over the Library content steps one
-  rung per gesture (pinch out moves toward the Shelf), and `-` / `=` do the same
-  from the keyboard. Three ticks beside the View control show the position and
-  are hidden on Timeline and Canvas, where zoom does nothing; the Front Page
-  band is not a view, so it does not change them. The browser's own zoom is left
-  alone at either end of the ladder, on a phone, and when Settings, Preferences,
-  "Pinch to change Library view" is off. In the Atlas, a pinch out leaves the
-  map for the Index; use the mouse wheel to zoom the map.
-- **Front Page band.** The unfiltered Library (Shelf or Index view, no filter or
-  query, `sort=recent`) opens with one serif band: a masthead (the kb name or
-  "All corpora", the date, an edition line), a lead story whose dateline says
-  why it surfaces, two to four features (what changed since your last visit,
-  otherwise the top-ranked), "On this day" briefs, and a quiet "Continuing
-  coverage" column (inbox, desk, slate NOW lines, the session worklog, reading
-  queue). It hides as soon as you filter, search, sort or change view, and comes
-  back with the browser Back button. **Collapse** shrinks it to the masthead
-  line, remembered per kb. Counts it cannot state honestly are left out rather
-  than guessed ("no earlier visit on record here" on a first visit). On a
-  return visit a "Since you left" strip tops the column: per project, what
-  sessions ran, what they committed and what was posted on its slate since the
-  watermark (`GET /api/changes`), with a link to Ambient for the corpus side;
-  it has no dismiss control and is absent on a first visit, an empty window or
-  a failed fetch. It replaced the corpus lobby, sessions strip, resurface strip, echo strip and
-  pinned index card.
-- **Cards.** Shelf cards are calmer: a serif title, a two-line excerpt, at most
+- **The Library.** `/` opens on your documents. First **Continue reading**: up to
+  three documents you began and did not finish, the last opened first, from every
+  corpus of documents (absent when there are none). Then one box per folder, the
+  folder with the newest document first, each with its three newest documents and
+  "All N in this folder". A folder that holds more than half of the documents is
+  shown by its subfolders. When everything is in one place there is one list. A
+  row is the title, where you are with it (`new`, `reading 40 %`, `read`, or
+  nothing) and the day it changed; its `...` holds Download and Hide from kb.
+  Above the documents: the name of the corpus and its count, the one filled
+  button **Add** (a new note, or a file), the field **Search documents** (its
+  answers are on the Search page, for this corpus), the folders, and two buttons,
+  **Filter** and **View**. An order, a filter or an open folder turns the boxes
+  into one list; the filters in force are named under the tools, each can be taken
+  away, and **Clear filter** takes all of them. Beside them is the quiet link **Lists and notes**. The page's `...` holds Notes and,
+  in a folder, This folder only, Rename folder, Download folder and Make an ebook.
+  On this page the top bar has neither the search field nor the capture button.
+  On a phone **Add** floats over the tab bar, **Filter** is an icon beside the
+  title, and the views and the order are in the page's `...`.
+- **Search.** One field, then the answers in groups with a fixed order: **In** the
+  corpus you are in (the one the top bar names), **In other corpora**,
+  **Conversations** (Claude Code and omp alike) and **Memories**. The first group is there at
+  once. The others are asked when you stop typing for a moment or press Enter, and
+  come under it; a group is shown only when every group above it is complete, so
+  what you read does not move. Meanwhile one line says "Looking in the other
+  places". The chips **All**, **Documents**, **Conversations** and **Memories** choose the
+  kind (`kind=` in the address); All shows a few of each, with one press to the
+  rest. A chip is there only when this kb has a corpus of that kind. A corpus that gives no answer, or not within 8 seconds, is named
+  ("No answer from: ...") with **Try again**. A conversation's row leads to its page
+  and, where terminals are allowed, has **Go on** (or **Open terminal**).
+  **Filter** holds Folder, Tags, Read and Date, then More filters: the order (and its reverse), the
+  way of searching (words and meaning, exact words only, meaning only), what a
+  document contains, when you read it, a reading list, a session, exact values.
+  Filters are about documents: with one in force All shows documents only, and says
+  so. With a folder, a list or a session in force only this corpus is asked.
+  Without words the page offers your last five searches and the saved ones.
+  `scope=all` in the address asks every corpus at once, with no first one. An old
+  address with `category=memory-session` and words opens Conversations.
+- **Front page.** `?view=press` (View, More views) draws the same documents as a
+  newspaper: a masthead (the kb name or "All corpora", the date, an edition line),
+  a lead story whose dateline says why it surfaces, two to four features (what
+  changed since your last visit, otherwise the top-ranked), "On this day" briefs,
+  and a quiet "Continuing coverage" column (inbox, desk, slate NOW lines, the
+  session worklog, reading queue). It follows the filters in force. Counts it
+  cannot state honestly are left out rather than guessed ("no earlier visit on
+  record here" on a first visit). On a return visit a "Since you left" strip tops
+  the column: per project, what sessions ran, what they committed and what was
+  posted on its slate since the watermark (`GET /api/changes`), with a link to
+  Ambient for the corpus side; it has no dismiss control and is absent on a first
+  visit, an empty window or a failed fetch.
+- **Cards.** `?view=grid`: a serif title, a two-line excerpt, at most
   two tags, one meta line and a 2px reading-progress bar. Excerpts skip
   skip-links, navigation and page headers; artifacts indexed before v0.50 keep
   the old excerpt until `kb reindex`.
-- **Index view.** `?view=list` is the dense home: a sticky header with sortable
+- **Table.** `?view=list` is the dense view: a sticky header with sortable
   columns and 32px rows. Ten columns exist (Title, Folder, Category, Words,
   Links, Refs, Kept, Capabilities, Read, Age); Title, Folder, Words, Read and
   Age show by default. The **Columns** chooser in the header row toggles the
@@ -177,17 +199,28 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   sorts; the other headers are plain labels because the sort grammar has no such
   key.
 - **Reader context bar.** Four visible actions (annotate while a review is
-  active, add to list, share, **More**). More holds Reading mode (`r`), Anchor
+  active, add to list, share, **More**) beside the title of the document (its
+  file name is the tooltip). More starts with **Next in this folder** (`]`) and
+  **Previous in this folder** (`[`), then holds Reading mode (`r`), Anchor
   (`a`), Copy link, Open beside or Close this pane (`w v` / `w q`), Folio
-  reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. The
-  rail's About tab reads top-down: a two-line Passport (folder
-  · category · mtime, then the id; a Details disclosure holds the rest), one
-  Reading line with the read state and **Mark as read / unread** (`x`) under it,
-  then **which session wrote it** (a link to its page, or "No session known"),
-  then tags (with how many documents share each), category and folder. The rail's
-  counts sit on the tab icon, not on the stretched tab button. Drag the dock's
+  reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. See the panel below.
+- **The panel beside a document.** Six tabs; the open one says its name. **About**:
+  the title, what the document is about, where it is filed and when it changed,
+  **which session wrote it** (a link to its page, or "No session known"); how far
+  you are, where you stopped (press it to go there) and **Mark as read / unread**
+  (`x`); the tags, with **Edit tags** for them and the category; and Details with
+  the rest. **Comments**, the only tab with a number: the open ones. **Links**: the
+  documents it links to and those that link here, the code it cites, the memories
+  taken from it or related to it. **Folder**: the files around it, to walk through
+  while the document stays open, and Move or rename. **Sessions**: who worked on it,
+  what happened to it, and the request it came from. **Versions**: what changed.
+  A dot on About means that a tag was not saved, one on Links that cited code has
+  moved. The arrow keys go from tab to tab. Drag the panel's
   left edge, or use the arrow keys on it, to change its width; double click for
-  the usual one. In a window up to 1100 px wide the dock starts as its icon rail.
+  the usual one. The arrow at the end of the tabs shrinks it to a strip of icons;
+  in a window up to 1100 px wide it starts that way. On a phone it is a sheet over
+  the lower half of the page, closed by the bar at its top, a tap beside it or
+  Back; About begins with your reading and the contents.
 - **Topics index.** With room beside the page it stands in its own gutter (`g t`
   shrinks it to a thin rail). Without room it is the thin rail; opened there it
   lies over the page until you jump, press Escape or press outside. A page with
@@ -205,24 +238,17 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   not only the loaded ones, and answers with the 50 best. Each number says what
   it counts: the total, this list, or the rows loaded so far. The tools under
   the list are one press away in the statistics column (on a phone, in the bar);
-  after that jump the list waits for its button before it loads more. Worklog
-  uses one control row (View · Filters · Find) with
-  the funnel as a muted line; rows are title, outcome and one facts line, which
-  ends in the server's one sentence about the checks after the session's last
-  edit ("cargo test passed after the last edit", words only; the inspector's
-  Checks section lists them). Its
-  live strip says what it counts ("N active in this list", where active means
-  captured in the last 10 minutes), and the waiting lane is captioned "Across
-  all projects, not just this list". Search puts its controls in one labelled row
-  and says up front, in one muted caption under the bar, when the kb has no
-  embedding model (the model-dependent modes are disabled). Lists, Notes and
+  after that jump the list waits for its button before it loads more. The
+  Worklog has its own section below. A session's page says in one sentence how
+  the checks after its last edit ended ("cargo test passed after the last edit",
+  words only) and lists them. Lists, Notes and
   Settings share one centred page frame.
-- **On a phone.** A bottom tab bar offers Library, Sessions, Terminals (Memory when the
-  terminal tier does not admit you), Inbox and More; it is hidden in the reader.
-  More opens the menu sheet; Search and Capture are icons in the Spine. The Library band is one column with the lead title at the
+- **On a phone.** A bottom tab bar offers Terminals (when the terminal tier admits you),
+  Worklog, Library, Inbox and More; it is hidden in the reader. More opens the
+  menu sheet, which holds Memory and Search too; Search and Capture are icons in the Spine (on the Library, Add takes the place of Capture). The Front page is one column with the lead title at the
   title size and the coverage below it; ViewBars take at most two rows with 44px
   controls. On any touch device (`pointer: coarse`, whatever the width) cards and
-  Index rows carry no action buttons; Download and Exclude live in the reader's
+  Table rows carry no action buttons; Download and Exclude live in the reader's
   More menu, one tap deeper. On Chrome for Android 126+, system Back or
   swipe-back closes an open sheet or drawer first; Safari and iOS keep the
   close button, scrim and Esc.
@@ -243,7 +269,9 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   the installed app's badge follows where supported (same live-status query as
   the waiting chip). With kb closed, a device can get a message instead: see
   [Push messages](kb-term.md#push-messages).
-- **The Now band on `/sessions`.** Live sessions sit grouped by folder (or by state) in one-line rows that fill the viewport height, in columns from 1280px wide, with a sticky counts bar (not sticky on a phone) and only a session waiting on you taking a second line. On a phone the band is part of the page scroll rather than a scroller of its own, and folders start collapsed except those with a session waiting on you; each header shows the folder name, its session count and a need-you count.
+- **What runs now is on the Terminals page**, the sessions outside kb included (see
+  [kb-term.md](kb-term.md#the-terminals-hub)). A caller without terminals has the same list open at the top of the
+  Worklog, under "Running now".
 - **Themes.** The theme family comes from the shared kbc-theme/1 generator: the
   default **kb-classic** plus 13 other families (29 themes, each with dark and
   light variants where the family has them). The choice is stored in this
@@ -281,34 +309,41 @@ pays for a renderer it never calls.
 
 ## Gallery
 
-Six views, chosen with the **View as** control (`?view=`; the `g` chords also jump to them):
+Seven views, chosen with the **View** button (`?view=`; the `g` chords also jump to some of them). The first three are
+on the panel, the others under **More views**:
 
-- **Front page** (`?view=press`) — the broadsheet: the current filter set packed into a deterministic front page. Not to be confused with the Front Page *band* that tops the unfiltered Shelf and Index (see Chrome).
-- **Shelf** (grid) / **Index** (list) — virtualized so large corpora stay
-  smooth. Shelf cards show title, excerpt, tags, age and a reading-progress
-  bar; the Index is a sortable table.
-- **Atlas** — the 2-D semantic map (see below).
-- **Timeline** — the activity timeline (see below).
-- **Canvas** — the reflection canvas (see below).
+- **List** (no `?view=`): the documents by folder, described under Chrome.
+- **Cards** (`grid`) and **Table** (`list`): virtualized so large corpora stay
+  smooth. Cards show title, excerpt, tags, age and a reading-progress
+  bar; the Table is sortable by its headings.
+- **Front page** (`press`): the newspaper, see Chrome.
+- **Map** (`atlas`): the 2-D semantic map (see below).
+- **Timeline** (`history`): the activity timeline (see below).
+- **Canvas** (`canvas`): the reflection canvas (see below).
 
-Filter via the left rail and arrange via the Library's ViewBar:
+**Filter** opens the filters (a panel on the computer, a sheet on a phone); it says how many are in force, and it stays
+open while you choose:
 
-- **Tags** — click chips to filter (any-of). Counts come from
-  `/api/kb/{kb}/tags`.
-- **Folders** — a breadcrumb trail + an expandable folder tree;
-  selecting a folder filters to it and its descendants.
-- **Capabilities**, **date range** (7d / 30d / all), and an
-  **index-only** toggle.
-- **Reading** — all / never opened / in progress / read / **changed since
-  visit** (`?read=changed`): artifacts you opened and that
+- **Folder**: the folder tree; a folder also holds the documents of its
+  subfolders. The path of the open folder stands above the list.
+- **Tags**: any of the chosen ones. Counts come from `/api/kb/{kb}/tags`.
+- **Read**: all / not opened / reading / read / **changed since you read it**
+  (`?read=changed`): documents you opened and that
   were modified after your newest visit. Library only. Every
   Reading token, the reading badges, search's read filter and the desk's
   never-opened / changed-since-read state count your own visits only, here or
   through a [reader link](configuration.md#reader) that reads as you:
   an agent `kb cat`/`get`/`read` leaves an artifact never opened. The same
   index-snapshot caveats as the reader's since-visit banner apply.
-- **Sort** by recent / indexed / created / title / words, with a direction toggle.
-- **Group** flat or by folder.
+- **Date**: the last 7 days, the last 30, any time.
+- **More filters**: category, what a document contains (drawings, code, things to
+  click, a long text), index pages only; and the ways to the drafts and to the
+  memories of this corpus.
+
+**View** also holds the order (newest first, title, longest first; an address can
+also ask for `sort=indexed` or `sort=created`), **Reverse order**, **By folder** for the cards and
+the table, and **Compact rows**, which is the density of the preferences.
+
 - **Search** — open the command palette (the magnifying glass or
   ⌘K/Ctrl-K). Pick a mode: **hybrid** (BM25 + vector, the default),
   **keyword** (BM25 only), or **semantic** (vector only). Hybrid and
@@ -321,7 +356,7 @@ creation, reading, sessions, comments — sharing one draggable brush, so
 you can see a burst of activity across all four facets at a glance
 instead of one timeline at a time. Reached via `?view=canvas` directly,
 or the "the same days as four density tracks →" crosslink on the Timeline
-view, or Canvas in the View as control. Drag (or use the keyboard —
+view, or Canvas under View, More views. Drag (or use the keyboard —
 each end of the brush is a `role="slider"` handle, arrows/PageUp/
 PageDown/Home/End) to select a range, then pivot into a normal gallery
 list scoped to exactly what's brushed. The brush itself never refetches;
@@ -333,10 +368,13 @@ silently truncating — see invariant #35.
 ### Map-home shell (`?shell=map`)
 
 An alternative gallery home that makes the atlas the primary navigation
-surface instead of the grid: the map fills the view, and a side panel
-lists whatever's selected (lasso or click), with a pivot into a normal
+surface instead of the grid: the map fills the view, with one side panel
+beside it. The panel shows the details of the clicked dot at the top (the
+same as in the Atlas view, without the shrink button) and, below, the
+**Chosen documents**: the lasso's set as cards, with a pivot into a normal
 gallery list via the same `ids=` filter atom the atlas lasso already
-uses. **This is opt-in and OFF by default** — reachable only via an
+uses. With nothing chosen it says how to choose and links to the list.
+**This is opt-in and OFF by default** — reachable only via an
 explicit `?shell=map` URL or the Settings → Preferences "home" toggle.
 It is deliberately not promoted anywhere else in the nav: it's an
 evidence-gated experiment (a local usage census decides whether it's
@@ -361,7 +399,7 @@ the following features apply:
   document again never lowers it. Scrolling to the end makes it 100%; a document
   that fits on one screen counts as read only after half its reading time, at
   most 20 seconds.
-- **Mark as read / unread** — in the inspector's About tab, or `x`, with Undo.
+- **Mark as read / unread** — in the About tab of the panel beside it, or `x`, with Undo.
   A mark decides the state in every list until you clear it. Marked unread, a
   document starts over; reading on clears that mark.
 - **Since your last visit** — a one-line banner above the artifact when
@@ -408,7 +446,7 @@ primary artifact's own permalink), so it's shareable and survives
 back/forward like everything else in the reader; only an artifact can
 occupy the second pane, not a search/gallery/list view. Each pane keeps
 its own ContextBar (per-artifact chrome — anchor, add-to-list, share,
-comments), but there is still exactly one inspector rail for the whole
+comments), but there is still exactly one side panel for the whole
 reader, keyed to whichever pane has focus.
 
 Separately, **provenance registers** (`"` then a–z to store, `'` then
@@ -432,6 +470,17 @@ stream progress over SSE. Configure the default cluster count / layout
 per kb in [`configuration.md`](configuration.md). Everything below reads
 the same map, whether you're looking at it in the Gallery's **Atlas**
 view or in the map-home shell above.
+
+A click on a dot shows that document's details in a panel beside the map,
+in the look of the terminals' side panel: the title, **Open** (the main
+button), **Open in a new tab**, **Anchor**, **Clear selection** and
+**Shrink panel**; then the summary, **Tags**, **Similar documents** (in the
+daemon's order, the similarity number in each card's tooltip, and how many
+of them are drawn far away on the map), **Your place on the map** (with My
+field on), **Sessions** (with the sessions overlay on) and a closed
+**Details**. Shrunk, it is a narrow strip with one Expand button, and the
+choice is remembered. On a phone the details come up as a bottom sheet over
+the map, closed with Clear selection, a tap outside or Back.
 
 **Time-lapse** turns Atlas history into a scrubber. Every recompute/
 recluster records a frame (the daemon prunes to the newest 24), and
@@ -481,7 +530,7 @@ comment rows, scroll to the comment).
 ## Session replay
 
 Reached from a "replay" link on a session's row (the sessions view, and
-an artifact's Biography inspector tab, for a session that touched it).
+the Sessions tab of a document, for a session that touched it).
 `/replay/<kb>/<sid>` puts the session's transcript and the artifact it
 touched under one playhead:
 a left rail lists the session's narrative beats in order (grouped into
@@ -500,42 +549,56 @@ jump segment, `Home`/`End`). Scrubbing through a replay is explicitly
 the artifacts it passes through, so browsing a 200-beat session never
 pollutes what you've actually opened.
 
-## Day
+## Worklog
 
-`/day` answers "what happened today": one card per project, the one with the
-latest activity first. Doors: the **Day** tab beside Sessions and Slates, a link
-in the header of the Terminals page, and the command palette. **Previous**,
-**Next** and **Today** move between days, `[` and `]` do the same (off with
-"Single-key shortcuts"), and there is nothing after today. The line under the
-date has the sums: projects, conversations, commits, checks, time at work, how
-much waits for you.
+`/sessions` is the page of past work: what was done in the last 7 days, one
+group for each project, the one with the latest work first. **Day** and
+**7 days** choose how many days are shown, the arrows (or `[` and `]`) go to the
+days before and after, and there is nothing after today.
 
-A card is open when a check failed or something waits for you, and when it is the
-only one; the others show their sums until you unfold them. In it:
+Beside a project's name stand its sums: conversations, commits, documents. Each
+conversation is one row of three lines: its name, the last thing the agent said,
+and when it ran, in what, with how many commits and failed checks. The row opens
+the session's page; the button beside it goes on with the session in a terminal,
+or says where it runs already. `j` and `k`, or the arrows, move between the rows.
+A session that was saved in parts is one conversation. One that ran in a working
+copy of the repository (a git worktree) stands under the repository; the name of
+its folder is beside the title where two rows have one name.
 
-- **Waiting for you** (today only): the sessions blocked on a question, with the
-  question and a link to their terminal, and the open questions to you on the
-  project's slate.
-- **Conversations**, latest first, up to 40: the name (a link to the session
-  page), its state and terminal while it is open, when it ran, how long it was at
-  work, its checks, its closing line and its commits (up to 60 a project). A
-  session that was saved in parts, or that ran subagents, is one conversation.
-  One that ran in a working copy of the repository (a git worktree) stands under
-  the repository, with the name of its folder beside the title.
-- **Written down**: how many memories and documents its sessions wrote, with the
-  newest five as links.
-- What the project used of the plan, in tokens and as a share of the day, for
-  callers the terminal tier admits.
+Three lines under the rows stay closed until you open them:
 
-What is cut is counted ("8 more conversations, with 12 commits"), and what kb
-could not read is named above the cards. kb does not know when a commit was made:
-commits stand under the conversation that recorded them. A conversation that also
-worked on another day says so, and its time is then "at most". A check counts once,
-by how it ended last that day. Nothing is scored, and no text is written by a
-model: everything is counted or quoted.
+- **What was written down**: how many memories and documents, with the newest five
+  as links.
+- **The commits**, by title, when one day is shown. kb does not know when a commit
+  was made: it stands under the conversation that recorded it.
+- **Short runs**: sessions with one request only, often started by another agent.
+  Their commits are in the sum of the project.
 
-**Copy** puts the day on the clipboard as Markdown. `kb changes --day` prints the
-same in a terminal.
+With one day shown, a caller the terminal tier admits also sees what each project
+used of the plan. What is cut is counted ("8 more conversations"), and what kb
+could not read is named above the list. Nothing is scored, and no text is written
+by a model: everything is counted or quoted.
+
+**Search past conversations** searches what was said in all of them, not only in
+these days. For a caller with terminals it is the same search as on the Terminals
+page; for any other it searches the saved sessions. The words are never put in the
+address; `?q=` in a link fills the field in and asks.
+
+What runs now is not on this page: one line, "2 running now, 1 needs you", leads to
+the Terminals page while something runs. A caller without terminals has the list
+itself here, with the links to the boards and to Dispatch.
+
+**Copy as text** in "..." puts what is shown on the clipboard as Markdown, with the
+checks and the hours. `kb changes --day` prints one day in a terminal.
+
+Addresses: `?d=YYYY-MM-DD` is the last day shown, a day of the browser's own time
+zone (without it, today), `&days=1` one day, `&project=` one project, by its id or
+its name. The pages that were here before lead to where their content is:
+`/day` to one day, `?focus=<sid>` to the session's page, `?folder=` to the project
+called like the folder, `?term=<id>` to the terminal. The views of the old list
+(threads, projects, work) and its funnel have no page now; the daemon still
+answers them (`GET /api/sessions/threads`, `/projects`, `/work`, `/funnel`), and
+`kb sessions` has verbs for the threads, the ledger and the funnel.
 
 ## Slates (the board)
 
@@ -624,8 +687,9 @@ It is attribution, never a read receipt, and it is never a rank term.
   an opaque origin (no cookies, no storage, no parent DOM) and the SPA
   document gains no raw-HTML sink.
 - The **history drawer** (`h`, or `?history=1`) is the one place a wiped post
-  still exists: dropped and superseded posts, struck through, with who hid
-  them and why.
+  still exists: dropped and superseded posts as cards, the text struck
+  through, with the reason in words, which post replaced or removed it, why,
+  who and when. A failed load offers **Try again**.
 - **Keyboard**: `j`/`k` move the focus across NOW rows and cards in reading order, `Enter` unfolds,
   `m` mark, `x` drop, `e` edit, `p` pin, `c` compose, `t` topic filter,
   `h` history.
@@ -644,11 +708,16 @@ its group; a launcher (New session: your projects from past sessions, each one
 press away from a new one, a new project from its name alone, with its folder made on
 the host, a check for what is typed anew, the older sessions, and
 the launches you saved, which are the same on every device); a search for one text in all terminals and in the past conversations (on
-Enter; each line found opens its terminal, or its turn on the session's page, where Resume
-goes on with it in a terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
+Enter; each line found opens its terminal, or its turn on the session's page, where **Go on**
+opens the launcher with it); and row actions (pin, rename, End or Remove, Restart, Duplicate,
 Clear completed). A row shows the terminal's name, a run badge (state mark,
 state word and time in that state), a one-line activity headline and, on
 desktop, a line of facts (model, branch, cost, context use, when it started).
+Under the projects stand the sessions that run in no terminal of kb
+([kb-term.md](kb-term.md#sessions-that-run-elsewhere)). The header says how many
+questions wait on the boards of your projects and how many messages wait for your
+decision, each a link and absent at zero; a project with a board has a **Board** link
+beside its name, and "..." (on a phone, More) leads to all boards and to Dispatch.
 Completed terminals are only those the runner still holds: once removed a
 terminal is gone. Only the captures of its sessions still hold its id
 ([kb-term.md](kb-term.md#finding-a-session-by-its-terminal)).
@@ -681,8 +750,8 @@ hub; the terminals this tab keeps open lead it as an **Open** group once there
 are two, in the order you opened them, and in the list each has a Disconnect
 control that never ends the terminal); the pane; a one-row header (the name, the state as a pill with its word,
 status chips and an icon toolbar that holds every action, the switcher and Commands included, and folds into More when narrow); a needs-you banner (a one-line, per-ask
-dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of seven
-tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
+dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of eight
+tabs in this order: **Now, Conversation, Agents, Changes, Files, Knowledge, Board,
 Commands**. The rail is open, shrunk to a 44 px mini strip (run state, context
 ring, cost, background tasks, one icon per tab with its badge) or hidden; the
 modes are remembered in this browser (`kb-term-rail-open`, `kb-term-rail-mini`,

@@ -712,7 +712,7 @@ describe("SseCore — auth-suspect detection (CT)", () => {
     core.stop();
   });
 
-  it("wake() leaves an ordinary reconnect alone", async () => {
+  it("wake() cuts an ordinary wait once per return, a second after the last attempt at the soonest", async () => {
     vi.useFakeTimers();
     const d = loginWall();
     d.wall.status = 500;
@@ -724,10 +724,23 @@ describe("SseCore — auth-suspect detection (CT)", () => {
     });
     core.setDaemons([URL_A]);
     await settle();
+    // At 0, 1, 3 and 7 s; the next one is due at 15 s.
+    await vi.advanceTimersByTimeAsync(7_000);
+    await settle();
+    expect(d.wall.calls).toBe(4);
+    core.wake();
+    core.wake(); // visible and focus: one return
+    await settle();
+    expect(d.wall.calls).toBe(4);
+    await expectNextAttemptAt(d.wall, 1000);
+    // The backoff went on as before: 16 s, and the same return cuts nothing more.
+    core.wake();
+    await expectNextAttemptAt(d.wall, 16_000);
+    // Another return, long after the last attempt: at once.
+    await vi.advanceTimersByTimeAsync(5_000);
     core.wake();
     await settle();
-    expect(d.wall.calls).toBe(1);
-    await expectNextAttemptAt(d.wall, 1000);
+    expect(d.wall.calls).toBe(7);
     core.stop();
   });
 
@@ -744,6 +757,75 @@ describe("SseCore — auth-suspect detection (CT)", () => {
     await settle();
 
     expect(core.snapshots()[0].authSuspect).toBe(true);
+    core.stop();
+  });
+});
+
+describe("SseCore and a line that went silent", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const open = async () => {
+    vi.useFakeTimers();
+    const d = fakeDaemon();
+    const r = recorder();
+    const core = new SseCore({
+      cursors: memoryCursorStore(),
+      sink: r.sink,
+      fetchImpl: d.fetchImpl,
+      random: () => 0.5,
+    });
+    core.setDaemons([URL_A]);
+    await settle();
+    return { d, r, core };
+  };
+
+  it("20 s without a byte: it says that it is not connected and opens again; the old stream is over", async () => {
+    const { d, r, core } = await open();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(d.conns).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(r.statuses.at(-1)?.connected).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(d.conns).toHaveLength(2);
+    expect(r.statuses.at(-1)?.connected).toBe(true);
+    core.stop();
+  });
+
+  it("a keep-alive comment is enough", async () => {
+    const { d, core } = await open();
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      d.conns[0].push(":keep-alive\n\n");
+      await settle();
+    }
+    expect(d.conns).toHaveLength(1);
+    core.stop();
+  });
+
+  it("wake() looks at once: a machine that slept did not run the timer", async () => {
+    const { d, core } = await open();
+    vi.setSystemTime(Date.now() + 60_000);
+    core.wake();
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(d.conns).toHaveLength(2);
+    // A line that is alive is left alone.
+    core.wake();
+    await settle();
+    expect(d.conns).toHaveLength(2);
+    core.stop();
+  });
+
+  it("one that was closed on purpose stays closed", async () => {
+    const { d, core } = await open();
+    core.setDaemons([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(d.conns).toHaveLength(1);
     core.stop();
   });
 });

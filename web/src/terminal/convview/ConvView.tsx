@@ -36,13 +36,11 @@ import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel"
 import type { Turn } from "../../api/generated/Turn";
 import { useConvTail } from "../../hooks/useConvTail";
 import { useConvTurns } from "../../hooks/useConvTurns";
-import { useConvSubagents } from "../../hooks/useConvSubagents";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
 import { ConvFullContext } from "./ConvToolLine";
 import { ConvHighlightContext, copyTextOk, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
-import { ConvWorkflowRuns } from "./ConvWorkflowRuns";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
@@ -53,7 +51,7 @@ import { countByKind, groupTurns, KIND_CHIPS, kindLabel, type ChipKind } from ".
 import { readerFont, stepReaderFont } from "./readerFont";
 import { promptKey, readerMove, type ReaderMove } from "./readerKeys";
 import { toast } from "../../lib/toast";
-import { AgentsFeed, CapturedSubagents } from "../agents/AgentsFeed";
+import { AgentsFeed } from "../agents/AgentsFeed";
 import { ConvAgentsLine } from "../agents/ConvAgentsLine";
 import { useLargeAgent } from "../agents/agentLarge";
 import { useConvLinkCtx } from "./useConvLinkCtx";
@@ -79,6 +77,7 @@ import { useConvTheme } from "./convTheme";
 import { heldCount } from "./mergeTurns";
 import { SaveAnswerSheet, type AnswerToSave } from "./save/SaveAnswerSheet";
 import { ConvSaveContext } from "./save/saveContext";
+import { UNSURE_WORDS, askFacts } from "../needs/askFacts";
 import { turnText } from "../quote/domText";
 import { quoteOnPrompt } from "../quote/quote";
 import { QuoteButton } from "../quote/QuoteButton";
@@ -87,6 +86,7 @@ import { useQuoteKey } from "../quote/quoteKey";
 import { tidyQuote } from "../quote/quoteText";
 import { useSelectionOffer } from "../quote/useSelectionOffer";
 import { blockTurns } from "./convRows";
+import { isRunOpen, leftIds, leftLines, leftRuns, sameLeft, type LeftLine, type ListLeft } from "./leftBehind";
 import { DriveError, paste } from "../phone/driveApi";
 import { useKeepPoints } from "../ideas/useIdeas";
 import { AnswerPoints } from "../points/AnswerPoints";
@@ -167,6 +167,13 @@ export function clearConvPlaces(): void {
 
 const readPicked = (range: Range): string => tidyQuote(turnText(range));
 
+/** The turn the operator has text selected in. */
+function selectedTurn(): string | undefined {
+  const sel = document.getSelection();
+  const at = sel && !sel.isCollapsed ? sel.anchorNode : null;
+  return (at instanceof Element ? at : at?.parentElement)?.closest<HTMLElement>("[data-turn]")?.dataset.turn;
+}
+
 type ConvBlocks = ReturnType<typeof groupTurns>["blocks"];
 
 /** How many exchanges lie below the turn the reader is at (0 when that turn is no longer in the list). */
@@ -197,7 +204,7 @@ const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Brain" | "Terminal" | "Wre
 const AGENTS_LINE_MIN_PX = 140;
 
 /** The parts of the view that scroll by themselves: a wheel anywhere else over it scrolls the list. */
-const OWN_SCROLLERS = ".kb-convview__scroll, .kb-convfind__panel, .kb-convsub__list, .kb-agents__panel";
+const OWN_SCROLLERS = ".kb-convview__scroll, .kb-convfind__panel";
 
 /** One icon button of the bar. `aria-disabled`, not `disabled`: a disabled button would let a press take the keyboard. */
 function BarButton(p: {
@@ -255,8 +262,6 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
   // turns request has the connection to itself (a phone on mobile data).
   const refsOn = turns.value !== undefined;
-  // SUBAG: the session's subagents, read after the first window like the link lists.
-  const subagents = useConvSubagents(sid, refsOn);
   const { rows: liveRows } = useLiveSessions();
   const live = liveRows.find((r) => r.session_id === sid);
   const stored = useConvViewPrefs();
@@ -326,10 +331,77 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     [kind, tail.result, writing, live?.since_unix, tail.receivedAt],
   );
   const liveTurns = useMemo(() => [...merged.replacements.values(), ...merged.turns], [merged]);
+  const allTurns = useMemo(
+    () =>
+      merged.turns.length === 0 && merged.replacements.size === 0
+        ? captured
+        : [...captured.map((t) => merged.replacements.get(t.id) ?? t), ...merged.turns],
+    [captured, merged],
+  );
+  // WAYS-LEFT: what the conversation went back from is one line at its place, until the reader opens it there.
+  const heldLeft = turns.value?.left;
+  const older = turns.loadedFrom !== undefined && turns.loadedFrom > 0 && heldCount(turns.value) < turns.total;
+  const left = useMemo(() => leftIds(allTurns, captured, heldLeft, tail.result, sid), [allTurns, captured, heldLeft, tail.result, sid]);
+  const runs = useMemo(() => leftRuns(allTurns, left, heldLeft, older), [allTurns, left, heldLeft, older]);
+  const [openLeft, setOpenLeft] = useState<ReadonlySet<string>>(() => new Set());
+  // What is being read is not folded away under the reader: a run that is new here and holds that place starts open.
+  const edgeRef = useRef<ConvPlace | null>(null);
+  const atEndRef = useRef(atEnd);
+  atEndRef.current = atEnd;
+  const knownLeft = useRef<ReadonlySet<string>>(new Set());
+  const keptOpen = useRef<Set<string>>(new Set());
+  const open = useMemo(() => {
+    const reading = [atEndRef.current ? undefined : (edgeRef.current?.at ?? edgeRef.current?.turnId), selectedTurn()];
+    for (const run of runs) {
+      if (run.ids.some((id) => knownLeft.current.has(id))) continue;
+      const at = reading.find((id) => id !== undefined && run.ids.includes(id));
+      if (at !== undefined) keptOpen.current.add(at);
+    }
+    knownLeft.current = left;
+    return keptOpen.current.size === 0 ? openLeft : new Set([...openLeft, ...keptOpen.current]);
+  }, [runs, left, openLeft]);
+  const prevLeft = useRef<ListLeft | null>(null);
+  const listLeft = useMemo(() => {
+    const next = leftLines(runs, left, open);
+    if (!sameLeft(prevLeft.current, next)) prevLeft.current = next;
+    return prevLeft.current;
+  }, [runs, left, open]);
+  const folded = useMemo(() => runs.filter((r) => !isRunOpen(r, open)), [runs, open]);
   const grouped = useMemo(() => {
-    if (merged.turns.length === 0 && merged.replacements.size === 0) return groupTurns(captured);
-    return groupTurns([...captured.map((t) => merged.replacements.get(t.id) ?? t), ...merged.turns]);
-  }, [captured, merged]);
+    if (folded.length === 0) return groupTurns(allTurns);
+    const hidden = new Set(folded.flatMap((r) => r.ids));
+    return groupTurns(allTurns.filter((t) => !hidden.has(t.id)));
+  }, [allTurns, folded]);
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+  const onLeft = useCallback((line: LeftLine): void => {
+    const ids = runsRef.current.find((r) => `left:${r.ids[r.ids.length - 1]}` === line.key)?.ids ?? [];
+    for (const id of ids) keptOpen.current.delete(id);
+    setOpenLeft((s) => {
+      const n = new Set(s);
+      for (const id of ids) {
+        if (line.open) n.delete(id);
+        else n.add(id);
+      }
+      return n;
+    });
+  }, []);
+  /** Go to a turn. One that is folded away as left behind is opened first, and gone to once it is drawn. */
+  const foldedRef = useRef(folded);
+  foldedRef.current = folded;
+  const goingTo = useRef<{ id: string; toMark: boolean } | null>(null);
+  const goToTurn = useCallback((id: string, toMark = false): boolean => {
+    const run = foldedRef.current.find((r) => r.ids.includes(id));
+    if (run === undefined) return listRef.current?.jumpTo(id, toMark) ?? false;
+    goingTo.current = { id, toMark };
+    setOpenLeft((s) => new Set([...s, ...run.ids]));
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    const to = goingTo.current;
+    goingTo.current = null;
+    if (to !== null) listRef.current?.jumpTo(to.id, to.toMark);
+  }, [grouped]);
   // Moves when the end of the conversation changed: the tail's turns (the one being written grows in
   // place) or the newest captured one. An older window loaded above moves nothing, nor does an idle poll.
   const endRev = useRef(0);
@@ -343,13 +415,13 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   useImperativeHandle(
     ref,
     () => ({
-      jumpTo: (id) => listRef.current?.jumpTo(id) ?? false,
+      jumpTo: (id) => goToTurn(id),
       forwardWheel: (dy) => listRef.current?.scrollByPx(dy),
       move: (to) => listRef.current?.move(to),
       scrollToEnd: () => listRef.current?.scrollToEnd(),
       openFind: () => rootRef.current?.querySelector<HTMLElement>('[data-testid="convview-find-input"]')?.focus(),
     }),
-    [],
+    [goToTurn],
   );
 
   // A wheel over the list scrolls it natively; over the bar and the footer it scrolls the list too.
@@ -367,6 +439,13 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // The place this terminal was left at. Its turn may have left the query cache meanwhile: it is read
   // again before the list is placed.
   const [place] = useState(() => places.get(termId) ?? null);
+  // It may be in messages that were left behind meanwhile: the line that stands for them is the place then.
+  const shownPlace = useMemo((): ConvPlace | null => {
+    const run = place === null ? undefined : folded.find((r) => r.ids.includes(place.at ?? place.turnId));
+    if (place === null || run === undefined) return place;
+    const next = allTurns.find((t) => t.id === run.next);
+    return next === undefined ? null : { turnId: next.id, ordinal: next.ordinal, at: next.id, path: [], above: 0, gap: 0 };
+  }, [place, folded, allTurns]);
   const placeHeld = place === null || captured.some((t) => t.id === place.turnId);
   const [placeGivenUp, setPlaceGivenUp] = useState(false);
   const placePending = !placeHeld && !placeGivenUp;
@@ -394,7 +473,6 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   blocksRef.current = grouped.blocks;
   // The last reported reading place: new turns arriving must move the Latest badge without a scroll.
   const lastPlaceRef = useRef<string | null>(null);
-  const edgeRef = useRef<ConvPlace | null>(null);
   /** Look again whether the line "New since you looked" is above what shows. */
   const lineRef = useRef<() => void>(() => undefined);
   const onPlace = useCallback(
@@ -480,7 +558,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   };
 
   const copyAll = (): void => {
-    const all = conversationMarkdown(grouped.blocks, props.harness, merged.provisionalId);
+    const all = conversationMarkdown(left.size === 0 ? grouped.blocks : groupTurns(shownTurns).blocks, props.harness, merged.provisionalId);
     if (all.turns === 0) {
       toast.info("No turns to copy yet");
       return;
@@ -492,11 +570,12 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   };
 
   const total = turns.total;
-  const canLoadOlder = turns.loadedFrom !== undefined && turns.loadedFrom > 0 && heldCount(turns.value) < total;
+  const canLoadOlder = older;
 
   // What is new since the operator last looked at this session (`looked.ts`), and whether they see the end of it
   // now. A guessed session has neither.
-  const shownTurns = useMemo(() => grouped.blocks.flatMap(blockTurns), [grouped.blocks]);
+  // What was left behind is not part of the conversation, also while it is open.
+  const shownTurns = useMemo(() => grouped.blocks.flatMap(blockTurns).filter((t) => !left.has(t.id)), [grouped.blocks, left]);
   const visit = useVisit(props.presumed ? undefined : sid);
   const since = useMemo(() => newSince(shownTurns, visit, canLoadOlder, "turn"), [shownTurns, visit, canLoadOlder]);
   const sinceId = since?.id ?? null;
@@ -623,7 +702,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const empty = !failed && !turns.query.isPending && grouped.blocks.length === 0 && writing === undefined;
 
   let footerText: string;
-  if (kind === "blocked") footerText = alone ? askingFooter(props.harness) : blockedFooter(props.harness);
+  if (kind === "blocked") footerText = live !== undefined && askFacts(live).unsure ? UNSURE_WORDS : alone ? askingFooter(props.harness) : blockedFooter(props.harness);
   else if (kind === "working") footerText = live?.last_line ? `In progress: ${live.last_line}` : "In progress";
   else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
   else if (kind === "capture-refused") footerText = captureFailureText(capFail ?? { state: "failed" }, captureGen, now);
@@ -714,7 +793,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       <ConvViewFind
         sid={sid}
         onHighlight={setHighlight}
-        jumpTo={(id: string) => listRef.current?.jumpTo(id, true) ?? false}
+        jumpTo={(id: string) => goToTurn(id, true)}
+        {...(left.size > 0 ? { left } : {})}
         {...(liveTurns.length > 0 ? { liveTurns } : {})}
         {...(phone ? { phone: true } : {})}
       />
@@ -913,13 +993,6 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               </p>
             )
           ) : null}
-          {/* SUBAG: session-level chrome above the list; the compact phone view has no room for it. */}
-          {compact ? null : (
-            <>
-              <CapturedSubagents cards={subagents.cards} reader={subagents.reader} sessionId={sid} linkCtx={linkCtx} harness={props.harness} />
-              <ConvWorkflowRuns workflows={subagents.workflows} />
-            </>
-          )}
           {failed ? (
             // The press on Retry leaves the keyboard where it is.
             // eslint-disable-next-line jsx-a11y/no-static-element-interactions
@@ -959,10 +1032,12 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             states={states}
             linkCtx={linkCtx}
             presumed={props.presumed}
-            place={place}
+            place={shownPlace}
             placePending={placePending}
             textKey={layoutKey}
             line={line}
+            left={listLeft}
+            onLeft={onLeft}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
             onOwnScroll={stopSeeking}
@@ -985,14 +1060,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             </p>
           ) : null}
           {compact && props.height < AGENTS_LINE_MIN_PX ? null : (
-            <ConvAgentsLine
-              phone={phone}
-              background={live?.background?.agent ?? 0}
-              cards={subagents.cards}
-              reader={subagents.reader}
-              linkCtx={linkCtx}
-              harness={props.harness}
-            />
+            <ConvAgentsLine phone={phone} background={live?.background?.agent ?? 0} />
           )}
           {phone ? toLine : null}
           {phone ? (

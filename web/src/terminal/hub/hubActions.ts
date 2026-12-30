@@ -89,6 +89,11 @@ function restartPlan(row: HubRow): RestartPlan {
   }
   const refusal = resumeRefusal({ session_id: sid });
   if (refusal !== null) return { ok: false, why: refusal, door: null };
+  // A second program on one session is never one press away: the launcher says what it would mean.
+  if (row.outside === true || row.term.ended?.resume.unavailable === "already_open") {
+    const why = row.outside === true ? "its session runs outside kb now" : "its session is open in another terminal";
+    return { ok: false, why, door: buildHubUrl({ launch: true, resume: sid }) };
+  }
   if (isLaunchHarness(harness) && cwd !== null && validateCwd(cwd) === null) return { ok: true, sid };
   return { ok: false, why: "choose where its session goes on", door: buildHubUrl({ launch: true, resume: sid }) };
 }

@@ -62,27 +62,16 @@ async function gotoArtifact(page: Page, sourceRelative: string) {
   await expect(
     page.getByRole("navigation", { name: "artifact context" }),
   ).toBeVisible();
-  // PF-F1 — wait for the Folder section's CURRENT-ARTIFACT ROW, not just
-  // its container. `.kb-pinsp__folder-list` itself renders as soon as
-  // `doc` resolves (PreviewInspector's `showFolderBrowser` is already true
-  // via `browserWired && doc.folder !== ""`, independently of whether the
-  // descendants/siblings fetch has landed) — so the list can be visible
-  // but EMPTY for a beat while `folderRows` is still `[]`. ArtifactPane's
-  // `[`/`]` hotkey handler reads that SAME descendants query and
-  // early-returns as a silent no-op while it's empty (`direct.length <=
-  // 1`), which is the race behind the "wraps to the last" flake: the key
-  // gets pressed before the handler has any siblings to walk, so no
-  // navigation ever fires and `toHaveURL` times out. The current-row
-  // marker only renders once descendants has actually landed, so it's a
-  // ready signal for BOTH the panel and the hotkey handler. Off-route
-  // tests that don't need the section can skip this — only the
-  // inspector-aware cases call this helper.
+  // PF-F1 — wait for the CURRENT document's row, not just for the list, which
+  // is there before its files are. ArtifactPane's `[`/`]` handler reads the same
+  // files and does nothing while it has none; the row says that both are ready.
+  await page.locator('[data-kb-itab="folder"]').click();
   await expect(page.locator(".kb-pinsp__folder-row.is-current")).toHaveCount(1);
 }
 
 // Workers share a browser context; localStorage is per-origin and
 // persists across tests within one worker. Reset BOTH the inspector
-// collapsed state (so the Folder section is visible) AND `kb:siblings`
+// collapsed state (so the Folder tab can be opened) AND `kb:siblings`
 // (so persistence-sensitive cases start from a known state).
 test.beforeEach(async ({ page }) => {
   await page.goto(`http://127.0.0.1:${PORT}/`);

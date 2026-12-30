@@ -7,7 +7,7 @@ import { PORT } from "./helpers";
 // the path. The old click-to-copy of the bare relative path is gone.
 //
 // What still holds true and is worth covering:
-//   * crumb shows `<folder>` separator + bold filename (or just filename
+//   * crumb shows `<folder>` separator + bold title, its tooltip the filename (or just the title
 //     when folder is "")
 //   * `[data-kb-act="copy-link"]` puts the full /a/<kb>/<path> URL on
 //     the clipboard
@@ -23,6 +23,7 @@ test.describe("spa contextbar path + copy-link", () => {
     const docs = (await r.json()) as Array<{
       id: string;
       path: string;
+      title: string;
       source_relative: string;
       folder: string;
     }>;
@@ -31,7 +32,7 @@ test.describe("spa contextbar path + copy-link", () => {
     return hit!;
   }
 
-  test("root-level artifact: crumb shows just the filename; copy-link copies the permalink", async ({
+  test("root-level artifact: crumb shows just the title; copy-link copies the permalink", async ({
     context,
     page,
     request,
@@ -48,7 +49,8 @@ test.describe("spa contextbar path + copy-link", () => {
     await expect(ctxbar).toBeVisible();
 
     const crumb = ctxbar.locator(".kb-ctxbar__crumb");
-    await expect(crumb).toContainText(filename);
+    await expect(crumb.locator("b")).toHaveText(doc.title);
+    await expect(crumb.locator("b")).toHaveAttribute("title", filename);
     // No folder separator for a root-level artifact.
     await expect(crumb.locator(".kb-ctxbar__sep")).toHaveCount(0);
 
@@ -60,7 +62,7 @@ test.describe("spa contextbar path + copy-link", () => {
     );
   });
 
-  test("nested artifact: crumb shows <folder>/<filename>", async ({
+  test("nested artifact: crumb shows <folder>/<title>", async ({
     page,
     request,
   }) => {
@@ -72,7 +74,8 @@ test.describe("spa contextbar path + copy-link", () => {
       .getByRole("navigation", { name: "artifact context" })
       .locator(".kb-ctxbar__crumb");
     await expect(crumb).toContainText(doc.folder);
-    await expect(crumb).toContainText(filename);
+    await expect(crumb.locator("b")).toHaveText(doc.title);
+    await expect(crumb.locator("b")).toHaveAttribute("title", filename);
     await expect(crumb.locator(".kb-ctxbar__sep")).toHaveCount(1);
   });
 });

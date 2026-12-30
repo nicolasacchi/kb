@@ -116,6 +116,12 @@ if [ "${1:-}" = "sessions" ]; then
       case " $* " in
         *" --emit "*) [ -n "${KB_EMIT_SLEEP:-}" ] && { echo "emit $$" >>"$KB_LOG"; sleep "$KB_EMIT_SLEEP"; } ;;
       esac
+      if [ -n "${KB_OLD_PLANNER:-}" ]; then
+        case " $* " in
+          *" --keep-left "*) echo "error: unexpected argument '--keep-left' found" >&2; exit 2 ;;
+          *" --help "*) echo "no such flag here"; exit 0 ;;
+        esac
+      fi
       if [ -n "$REAL_PLANNER" ]; then exec "$REAL_KB" "$@"; fi
       shift 2
       exec python3 "$FAKE_PLAN" "$@"
@@ -661,31 +667,69 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 7. Rewind / fork behind a frozen boundary: re-land in place, delete orphans.
+# 7. WAYS-LEFT: going back across a closed part leaves that part as it is. The
+#    open part names what was left behind in the parts before it.
+#    Entry ids in omp's own form (8 hex characters), or no line has a uuid.
+hexed() { sed -E 's/"t([0-9]{5})u"/"a0\11"/g; s/"t([0-9]{5})a"/"a0\12"/g; s/"t([0-9]{5})s"/"a0\13"/g; s/"t([0-9]{5})r"/"a0\14"/g
+  s/"f([0-9]{5})u"/"b0\11"/g; s/"f([0-9]{5})a"/"b0\12"/g; s/"f([0-9]{5})s"/"b0\13"/g; s/"f([0-9]{5})r"/"b0\14"/g
+  s/"b([0-9]{5})u"/"d0\11"/g; s/"b([0-9]{5})a"/"d0\12"/g; s/"b([0-9]{5})s"/"d0\13"/g; s/"b([0-9]{5})r"/"d0\14"/g
+  s/"m00001"/"c0000010"/g' "$S.raw" >"$S"; }
+cat_all() { local id; for id in $(part_ids); do pre_of "$(html_of "$id")"; done; }
+part_sums() { local id; for id in $(part_ids | head -n "$1"); do sha256sum "$(html_of "$id")"; done | sha256sum; }
 fresh
-python3 "$GEN" create "$S" "$SID" 60 --blob 300
+python3 "$GEN" create "$S.raw" "$SID" 60 --blob 300
+hexed
 hook_fg
 Nf="$(n_parts)"
-# fork off an early turn (inside part 2) and add a short new branch
-fork_parent="t00012r"
-python3 "$GEN" append "$S" 4 --parent "$fork_parent" --tag f --blob 300
+sums_before="$(part_sums $((Nf - 1)))"
+# go back to an early turn (inside part 2) and go on from there
+python3 "$GEN" append "$S.raw" 4 --parent t00012r --tag f --blob 300
+hexed
 : >"$KB_CAPTURE_TRACE"
 hook_fg
 Nafter="$(n_parts)"
-orph="$(grep -c '^drop part=' "$KB_CAPTURE_TRACE")"
-if [ "$Nafter" -lt "$Nf" ] && [ "$orph" = $((Nf - Nafter)) ] && [ "$(tab_rows)" = "$Nafter" ]; then
-  ok "a fork behind a frozen boundary: $Nf -> $Nafter parts, $orph orphan part(s) deleted through kb ('sessions drop-part'), table matches"
+if [ "$Nf" -ge 4 ] && [ "$Nafter" -ge "$Nf" ] && [ "$sums_before" = "$(part_sums $((Nf - 1)))" ] \
+  && ! grep -q '^drop part=' "$KB_CAPTURE_TRACE" && ! grep -qE "^convert part=[1-$((Nf - 1))] " "$KB_CAPTURE_TRACE"; then
+  ok "going back across closed parts: $((Nf - 1)) closed part(s) are byte for byte as before, none is converted again and none is deleted"
 else
-  bad "fork: parts $Nf -> $Nafter, drops=$orph, rows=$(tab_rows)"
+  bad "go-back: parts $Nf -> $Nafter, trace: $(grep -E '^(convert|drop)' "$KB_CAPTURE_TRACE" | tr '\n' ' ')"
 fi
-if ! grep -q "^convert part=1 " "$KB_CAPTURE_TRACE" && pre_of "$(html_of "$(pid_of "$Nafter")")" | grep -q 'TURN-f00004'; then
-  ok "...parts before the fork are untouched; the part holding the fork is re-landed in place and carries the new branch"
+tail_body() { pre_of "$(html_of "$(pid_of "$(n_parts)")")"; }
+marker="$(tail_body | jq -c 'select(.type == "left-behind")')"
+UT="${SID:8}"
+if [ "$(printf '%s\n' "$marker" | grep -c .)" = 1 ] \
+  && printf '%s' "$marker" | jq -e --arg u "$UT" '(.ids | index("a0000131" + $u)) != null and (.ids | index("a0000124" + $u)) == null and (.ids | length) > 9' >/dev/null; then
+  ok "...the open part names the messages left behind in them, from the turn after the one gone back to"
 else
-  bad "fork: wrong parts reconverted: $(grep '^convert' "$KB_CAPTURE_TRACE" | tr '\n' ' ')"
+  bad "marker: $(printf '%s' "$marker" | head -c 300)"
 fi
-leftover=0
-for k in $(seq $((Nafter + 1)) "$Nf"); do [ -n "$(html_of "$(pid_of "$k")")" ] && leftover=1; done
-[ "$leftover" = 0 ] && ok "...and no orphan part file is left in the corpus" || bad "an orphan part is still in the corpus: $(part_ids | tr '\n' ' ')"
+if tail_body | jq -e -s '[.[] | select(tostring | contains("TURN-f00004")) | has("leftBehind")] == [false]' >/dev/null \
+  && tail_body | jq -e -s '[.[] | select(tostring | contains("TURN-t00060")) | has("leftBehind")] | all' >/dev/null; then
+  ok "...the new branch carries no mark, a left message of the open part does"
+else
+  bad "marks in the open part: $(tail_body | jq -c '[.uuid, .leftBehind]' | tr '\n' ' ' | head -c 400)"
+fi
+# Back to the branch that was left first: the newest marker decides again.
+python3 "$GEN" append "$S.raw" 2 --parent t00060r --tag b --blob 300
+hexed
+hook_fg
+marker="$(tail_body | jq -c 'select(.type == "left-behind")')"
+if [ -n "$marker" ] && printf '%s' "$marker" | jq -e --arg u "$UT" '(.ids | index("a0000131" + $u)) == null' >/dev/null; then
+  ok "...and going back to the first branch takes its messages off the list again"
+else
+  bad "marker after coming back: $(printf '%s' "$marker" | head -c 300)"
+fi
+# A planner from before --keep-left: the live chain alone, as before.
+fresh
+python3 "$GEN" create "$S.raw" "$SID" 60 --blob 300
+python3 "$GEN" append "$S.raw" 4 --parent t00012r --tag f --blob 300
+hexed
+KB_OLD_PLANNER=1 hook_fg
+if [ "$(n_parts)" -ge 2 ] && [ "$(n_parts)" -lt "$Nf" ] && ! cat_all | grep -qE 'leftBehind|left-behind|kb-left|TURN-t00013'; then
+  ok "with a kb whose planner does not know --keep-left the parts hold the live chain alone"
+else
+  bad "old planner: $(n_parts) parts"
+fi
 
 # /clear: everything before the reset is hidden; the session is one part again.
 fresh
@@ -712,7 +756,8 @@ python3 "$GEN" create "$S" "$SID" 60 --blob 300
 hook_fg
 Nf2="$(n_parts)"
 done_before="$(cat "$KB_CAPTURE_LOCKS"/*.done 2>/dev/null)"
-python3 "$GEN" append "$S" 4 --parent t00012r --tag f --blob 300
+python3 "$GEN" reset "$S"
+python3 "$GEN" append "$S" 25 --tag c --blob 300
 : >"$KB_DROP_FAIL"
 hook_fg
 N_failed="$(n_parts)"
@@ -725,7 +770,7 @@ N_retry="$(n_parts)"
 if [ "$N_failed" = "$Nf2" ] && [ "$done_after_fail" = 0 ] && [ "$N_retry" -lt "$Nf2" ] \
   && [ "$(tab_rows)" = "$N_retry" ] && [ "$(grep -c '^drop part=' "$KB_CAPTURE_TRACE")" -ge 1 ] \
   && [ -n "$done_before" ] && [ "$(cat "$KB_CAPTURE_LOCKS"/*.done 2>/dev/null)" != "$done_before" ]; then
-  ok "segmented fork: a failed drop-part leaves the input unrecorded (no .done, $rows_failed rows kept); the next UNCHANGED trigger retries it ($Nf2 -> $N_retry parts) and then records"
+  ok "a /clear that leaves fewer parts: a failed drop-part leaves the input unrecorded (no .done, $rows_failed rows kept); the next UNCHANGED trigger retries it ($Nf2 -> $N_retry parts) and then records"
 else
   bad "segmented drop retry: parts $Nf2 -> $N_failed -> $N_retry, .done advanced after failure=$done_after_fail, rows=$(tab_rows), err=$(head -c 200 "$TMPROOT/last.err")"
 fi
@@ -914,13 +959,14 @@ if [ -n "$REAL_KB" ] && "$REAL_KB" sessions capture --help 2>&1 | grep -q -- '--
   else
     bad "[real engine] parts=$Nr err=$(head -c 300 "$TMPROOT/last.err")"
   fi
-  python3 "$GEN" append "$S" 4 --parent t00012r --tag f --blob 300
+  python3 "$GEN" reset "$S"
+  python3 "$GEN" append "$S" 25 --tag c --blob 300
   hook_fg
   Nra="$(n_parts)"
   if [ "$Nra" -lt "$Nr" ] && [ "$(tab_rows)" = "$Nra" ] && [ -n "$(html_of "$SID")" ]; then
-    ok "[real engine] a fork behind a frozen boundary: $Nr -> $Nra parts, the orphans are gone from the corpus (drop-part: ${REAL_DROP:-offline stand-in})"
+    ok "[real engine] a /clear that leaves fewer parts: $Nr -> $Nra parts, the orphans are gone from the corpus (drop-part: ${REAL_DROP:-offline stand-in})"
   else
-    bad "[real engine] fork: $Nr -> $Nra parts, rows=$(tab_rows), err=$(head -c 300 "$TMPROOT/last.err")"
+    bad "[real engine] /clear: $Nr -> $Nra parts, rows=$(tab_rows), err=$(head -c 300 "$TMPROOT/last.err")"
   fi
   unset KB_REAL_CAPTURE
 else

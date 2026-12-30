@@ -14,9 +14,10 @@
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { isLaunchHarness } from "../../lib/termLaunch";
+import { termAsks, termState } from "../asks";
 import { describeActivity, isUnplaced } from "./activity";
 import { resolveTitle, type AutoNameEntry } from "./autoName";
-import { runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
+import { runningNow, runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
 
 export type HubTier = "needs" | "pinned" | "working" | "idle" | "ended";
 
@@ -43,6 +44,8 @@ export interface HubRow {
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
   needsSince: number | null;
+  /** True when the row ended and its session runs outside kb now. */
+  outside?: boolean | undefined;
 }
 
 export interface HubFilter {
@@ -173,11 +176,6 @@ export function cwdProject(cwd: string | null | undefined): string {
   return parts.length === 0 ? "/" : parts[parts.length - 1];
 }
 
-function isBlocked(term: TermRow, live: LiveStatusRow | null): boolean {
-  // The term row and the live row poll at different cadences: either flag counts.
-  return term.blocked === true || live?.blocked === true;
-}
-
 /** Own-property read: a term id such as "constructor" must not reach the prototype. */
 function own<T>(rec: Readonly<Record<string, T>> | undefined, id: string): T | undefined {
   return rec !== undefined && Object.prototype.hasOwnProperty.call(rec, id) ? rec[id] : undefined;
@@ -185,13 +183,10 @@ function own<T>(rec: Readonly<Record<string, T>> | undefined, id: string): T | u
 
 function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean, ended: boolean): HubTier {
   if (ended) return "ended";
-  if (isBlocked(term, live)) return "needs";
+  if (termAsks(term, live)) return "needs";
   if (pinned) return "pinned";
-  const s = live?.state ?? term.state ?? null;
-  if (s === "working" || s === "stalled" || term.state === "working" || term.state === "stalled") {
-    return "working";
-  }
-  return "idle";
+  const s = termState(term, live);
+  return s === "working" || s === "stalled" ? "working" : "idle";
 }
 
 /** Pure left join: one HubRow per term, input order; first live match wins. */
@@ -221,8 +216,8 @@ export function joinHub(
     const tier = tierOf(term, lv, pinned, ended);
     const run = runOf({
       paneDead: ended,
-      blocked: isBlocked(term, lv),
-      state: lv?.state ?? term.state ?? null,
+      blocked: termAsks(term, lv),
+      state: termState(term, lv),
       bound: sid !== null,
     });
     const { title, source: titleSource } = resolveTitle({
@@ -245,7 +240,9 @@ export function joinHub(
         ? ((lv?.blocked ? (lv.blocked_since_unix ?? lv.since_unix) : null) ?? term.started_unix)
         : null;
     const activity = describeActivity(term, lv, run, needsSince);
-    return { term, live: lv, tier, run, activity, label, pinned, title, titleSource, project, needsSince };
+    const goesOn = ended ? bySid.get(sid ?? last ?? term.resume_sid ?? "") : undefined;
+    const outside = goesOn?.place === "outside" && runningNow(goesOn) ? true : undefined;
+    return { term, live: lv, tier, run, activity, label, pinned, title, titleSource, project, needsSince, outside };
   });
 }
 

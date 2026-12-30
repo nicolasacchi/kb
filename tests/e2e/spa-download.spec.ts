@@ -35,9 +35,9 @@ async function pmDocs(
 
 test.describe("spa download controls", () => {
   test("gallery folder header downloads the folder .zip", async ({ page }) => {
-    // A folder filter is active → the ViewBar's More holds the folder verbs (DK-LIB-A).
+    // A folder is open: the Library's own "..." holds its verbs.
     await page.goto(`http://127.0.0.1:${PORT}/?kb=canon&folder=pm`);
-    await page.locator("[data-kb-viewbar-more]").click();
+    await page.locator(".kb-lib__head").getByRole("button", { name: "More", exact: true }).click();
     const dl = page.locator('[data-kb-act="folder-zip"]');
     await expect(dl).toBeVisible();
 

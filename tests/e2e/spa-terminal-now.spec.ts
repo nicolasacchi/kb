@@ -74,7 +74,7 @@ test.describe("RAILNOW Now tab", () => {
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const tab = page.locator('[data-testid="term-tab-now"]');
     await expect(page.getByRole("tab").first()).toHaveAttribute("data-testid", "term-tab-now");
-    await expect(tab.locator(".kb-termshell__badge")).toHaveText("1", { timeout: 20_000 });
+    await expect(tab.locator(".kb-panel__badge")).toHaveText("1", { timeout: 20_000 });
     await tab.click();
 
     await expect(page.locator('[data-testid="now-sec-needs"]')).toBeVisible();
@@ -113,14 +113,15 @@ test.describe("RAILNOW Now tab", () => {
     }
 
     state.blocked = false;
-    await expect(tab.locator(".kb-termshell__badge")).toHaveCount(0, { timeout: 25_000 });
+    await expect(tab.locator(".kb-panel__badge")).toHaveCount(0, { timeout: 25_000 });
     await expect(page.locator('[data-testid="now-sec-needs"]')).toHaveCount(0);
     expect(state.livePaths).toEqual([]);
   });
 
   // TERMUI: the rail shrunk to its strip still says the terminal needs you: the Now icon carries the tab's
-  // badge, and the state block is the jump to the request (the full rail on Conversation).
-  test("mini strip: the Now icon carries the badge and the needs-you state jumps to the request", async ({ page }) => {
+  // badge, and the state block is the way to the request. No capture has this one: it is in the terminal, so the
+  // keyboard goes there and the rail stays the strip it is (ASKBAR).
+  test("mini strip: the Now icon carries the badge and the needs-you state gives the keyboard to the terminal", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
     await page.route("**/api/sessions/live-status", (route) =>
@@ -149,13 +150,15 @@ test.describe("RAILNOW Now tab", () => {
     await expect(page.locator('[data-testid="mini-context"]')).toContainText("41");
 
     await state.click();
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(shell).toHaveAttribute("data-rail", "mini");
+    await now.click();
     await expect(shell).toHaveAttribute("data-rail", "open");
-    await expect(page.locator('[data-testid="term-tab-conversation"]')).toHaveAttribute("aria-selected", "true");
     // The Now tab of the full rail shows the same count the icon did.
-    await expect(page.locator('[data-testid="term-tab-now"] .kb-termshell__badge')).toHaveText("1");
+    await expect(page.locator('[data-testid="term-tab-now"] .kb-panel__badge')).toHaveText("1");
   });
 
-  test("NOWSUB: the subagents line expands to read-only rows from the card; no children or live request", async ({ page }) => {
+  test("one line says how many agents the last save has and opens their tab; no children or live request", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
     const seen: string[] = [];
@@ -175,16 +178,14 @@ test.describe("RAILNOW Now tab", () => {
     );
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await page.locator('[data-testid="term-tab-now"]').click();
-    const sum = page.locator('[data-testid="now-subagents"]');
-    await expect(sum).toHaveText("Subagents: 2", { timeout: 20_000 });
-    // A native <details>: collapsed rows stay in the DOM but are not rendered.
-    await expect(page.locator("details.kb-nowrail__subs")).not.toHaveAttribute("open", /.*/);
-    await expect(page.locator('[data-testid="now-subagent-row"]').first()).toBeHidden();
-    await sum.click();
-    await expect(page.locator('[data-testid="now-subagent-row"]')).toHaveCount(2);
-    await expect(page.locator('[data-testid="now-subagent-row"]').first()).toBeVisible();
-    await expect(page.locator('[data-testid="now-subagent-errors"]')).toHaveText("2 errors");
-    await expect(page.locator('[data-testid="now-subagent-row"]').nth(1)).toHaveAttribute("data-state", "no end recorded");
+    const line = page.locator('[data-testid="now-rail"] [data-testid="agents-line"]');
+    await expect(line).toHaveText("Agents: 2 in the last save", { timeout: 20_000 });
+    await expect(page.locator('[data-testid="now-rail"]')).not.toContainText("Subagents");
+    await line.click();
+    await expect(page.locator('[data-testid="term-tab-agents"]')).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator('[data-testid="agents-last-save"]')).toContainText("From the last save");
+    await page.locator('[data-testid="agents-last-save"] [data-testid="convview-subagents-head"]').click();
+    await expect(page.locator('[data-testid="agents-last-save"] [data-testid="convview-subagent-name"]')).toHaveText(["synthetic agent 1", "synthetic agent 2"]);
     expect(seen).toEqual([]);
   });
 });

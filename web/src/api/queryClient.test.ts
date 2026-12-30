@@ -194,12 +194,6 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     ["sessions", "commits"],
     ["term", "pulls"],
     ["sessions"],
-    ["sessions", "projects"],
-    ["sessions", "funnel"],
-    ["sessions", "research-rollup"],
-    ["sessions", "ledger"],
-    ["sessions", "work"],
-    ["session-threads"],
     ["session-folders"],
     ["artifact-sessions"],
     ["why"],
@@ -423,10 +417,10 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     queryClient.removeQueries({ queryKey: ["sessions", "card"] });
   });
 
-  // The Day page keeps its answers under the same prefix as the strip.
+  // The Worklog keeps its answers under the same prefix as the strip.
   it.each(["session.captured", "slate.updated"])("real cache: %s reaches a day that is held", (t) => {
     spy.mockRestore();
-    const day = ["changes", "day", 100, 86_500];
+    const day = ["changes", "day", 100, 86_500, null];
     queryClient.setQueryData(day, { projects: [] });
     emit(t, { kb: "demo", session_id: "s1", slug: "kb" });
     expect(queryClient.getQueryState(day)?.isInvalidated).toBe(true);
@@ -552,6 +546,25 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     emit("session.state", { session_id: "s1", kb: "demo" });
     expect(queryClient.getQueryState(["sessions", "card", "s1"])?.isInvalidated).toBe(true);
     queryClient.removeQueries({ queryKey: ["sessions", "card", "s1"] });
+  });
+
+  it("real cache: the terminals list takes the question and the state from session.state, without a request", () => {
+    const rows = [
+      { id: "a", session_id: "s1", blocked: true, state: "working" },
+      { id: "b", session_id: "s2", blocked: true, state: "working" },
+    ];
+    queryClient.setQueryData(["terms"], rows);
+    const blocked = (): unknown[] => (queryClient.getQueryData<typeof rows>(["terms"]) ?? []).map((r) => [r.blocked, r.state]);
+    emit("session.state", { session_id: "s1", state: "waiting", blocked: false });
+    expect(blocked()).toEqual([[false, "waiting"], [true, "working"]]);
+    expect(queryClient.getQueryData<typeof rows>(["terms"])?.[1]).toBe(rows[1]);
+    // An event that says neither, or of a session without a terminal, changes nothing.
+    const held = queryClient.getQueryData(["terms"]);
+    emit("session.state", { session_id: "s1" });
+    emit("session.state", { session_id: "s9", blocked: true });
+    expect(queryClient.getQueryData(["terms"])).toBe(held);
+    expect(keys()).not.toContainEqual(["terms"]);
+    queryClient.removeQueries({ queryKey: ["terms"] });
   });
 
   it("real cache: a seeded ['session','s1'] detail is invalidated by session.state", () => {
@@ -717,7 +730,6 @@ describe("what one session event reaches", () => {
     const replay = mounted(["sessions", "replay", "b", ""]);
     const images = mounted(["sessions", "images", "b"]);
     const knowledge = mounted(["sessions", "knowledge", "recalls", "b"]);
-    const search = mounted(["sessions", "recollect", "", "query"]);
     seed(
       at("sessions", "outline", "b"),
       at("sessions", "outline", "a"),
@@ -728,13 +740,12 @@ describe("what one session event reaches", () => {
     );
     emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
     await settle();
-    for (const read of [replay, images, knowledge, search]) expect(read).not.toHaveBeenCalled();
+    for (const read of [replay, images, knowledge]) expect(read).not.toHaveBeenCalled();
     expect(stale()).toEqual(
       json(
         ["sessions", "replay", "b", ""],
         ["sessions", "images", "b"],
         ["sessions", "knowledge", "recalls", "b"],
-        ["sessions", "recollect", "", "query"],
         ["sessions", "outline", "b"],
         ["sessions", "by-artifact", "transcripts", "x"],
       ),
@@ -742,13 +753,13 @@ describe("what one session event reaches", () => {
   });
 
   it("twenty captures inside one window refetch each aggregate twice", async () => {
-    const projects = mounted(["sessions", "projects"]);
+    const folders = mounted(["session-folders"]);
     const why = mounted(["why", "notes", "a.html"]);
     for (let i = 0; i < 20; i++) {
       emit("session.captured", { kb: "transcripts", artifact_id: `x${i}`, session_id: `s${i}` });
     }
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(projects).toHaveBeenCalledTimes(2);
+    expect(folders).toHaveBeenCalledTimes(2);
     expect(why).toHaveBeenCalledTimes(2);
   });
 
@@ -1085,14 +1096,7 @@ describe("every bridged family still follows an event", () => {
     ["session.captured", capture, ["sessions", "images", "s"]],
     ["session.captured", capture, ["sessions", "knowledge", "recalls", "s"]],
     ["session.captured", capture, ["sessions", "by-artifact", "transcripts", "y"]],
-    ["session.captured", capture, ["sessions", "recollect", "", "q"]],
-    ["session.captured", capture, ["sessions", "projects"]],
-    ["session.captured", capture, ["sessions", "funnel", null, null]],
-    ["session.captured", capture, ["sessions", "research-rollup", null, 50, null]],
-    ["session.captured", capture, ["sessions", "ledger", "p", 7]],
-    ["session.captured", capture, ["sessions", "work", ""]],
     ["session.captured", capture, ["session", "s"]],
-    ["session.captured", capture, ["session-threads"]],
     ["session.captured", capture, ["session-folders"]],
     ["session.captured", capture, ["artifact-sessions", "demo", "a"]],
     ["session.captured", capture, ["why", "demo", "a.html"]],

@@ -128,3 +128,87 @@ async fn a_stop_saves_the_counts_and_the_next_start_goes_on() {
     }
     assert_eq!(calls, [1, 2]);
 }
+
+#[tokio::test]
+async fn a_page_opening_is_counted_under_its_word_and_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = KbPaths::rooted_at(tmp.path(), "usage");
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(config(true), paths)
+        .await
+        .unwrap();
+    let base = format!("http://{addr}");
+    let url = format!("{base}/api/metrics/page");
+    let client = reqwest::Client::new();
+
+    let long = format!(
+        r#"{{"page":"worklog","device":"phone"{}}}"#,
+        " ".repeat(256)
+    );
+    for bad in [
+        r#"{"page":"private-page","device":"phone"}"#,
+        r#"{"page":"worklog","device":"private-device"}"#,
+        r#"{"page":"worklog","device":"phone","path":"/a/private"}"#,
+        "private words",
+        long.as_str(),
+    ] {
+        let answer = client.post(&url).body(bad.to_string()).send().await;
+        assert_eq!(answer.unwrap().status(), 400, "{bad}");
+    }
+    // A page that shows an artifact may not say what the operator opened.
+    let artifact = client
+        .post(&url)
+        .header("origin", "http://kb--abc.artifacts.localhost")
+        .json(&serde_json::json!({"page": "worklog", "device": "phone"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(artifact.status(), 403);
+    assert_eq!(usage(&base).await["pages"], serde_json::json!([]));
+
+    for device in ["computer", "computer", "phone"] {
+        let ok = client
+            .post(&url)
+            .header("x-requested-by", "kb-spa")
+            .json(&serde_json::json!({"page": "worklog", "device": device}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 204);
+    }
+    let body = usage(&base).await;
+    let pages = body["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "{body}");
+    assert_eq!(pages[0]["page"], "worklog");
+    assert_eq!(pages[0]["opens"], 3);
+    assert_eq!(
+        pages[0]["devices"],
+        serde_json::json!({"phone": 1, "computer": 2})
+    );
+    assert_eq!(pages[0]["days"][body["to"].as_str().unwrap()], 3);
+    assert!(row(&body, "PAGE worklog").is_none());
+    let unused = body["unused"].as_array().unwrap();
+    assert!(!unused
+        .iter()
+        .any(|r| r.as_str().unwrap().starts_with("PAGE")));
+    assert!(!body.to_string().contains("private"), "{body}");
+}
+
+#[tokio::test]
+async fn switched_off_a_page_opening_is_taken_and_not_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = KbPaths::rooted_at(tmp.path(), "usage");
+    let dir = paths.usage_counts_dir();
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(config(false), paths)
+        .await
+        .unwrap();
+    let base = format!("http://{addr}");
+    let answer = reqwest::Client::new()
+        .post(format!("{base}/api/metrics/page"))
+        .json(&serde_json::json!({"page": "worklog", "device": "phone"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 204);
+    assert_eq!(usage(&base).await["pages"], serde_json::json!([]));
+    assert!(!dir.exists());
+}

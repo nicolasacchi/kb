@@ -60,27 +60,17 @@
     padding: 0 var(--pad-2);
     color: var(--ink);
   }
-  :root:root .kb-ctxbar .kb-ctxbar__nav {
-    gap: var(--pad-1);
-  }
   :root:root .kb-ctxbar .kb-ctxbar__actions {
     align-items: center;
     gap: var(--pad-1);
     flex: none;
   }
-  /* The crumb is the part that gives way in a narrow pane (two-pane at 1280): it shrinks and clips; the nav
-   * and actions keep their size and sit at the right edge. */
+  /* The crumb is the part that gives way in a narrow pane (two-pane at 1280): it shrinks and clips; the
+   * actions keep their size and sit at the right edge. */
   :root:root .kb-ctxbar .kb-ctxbar__crumb {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
-  }
-  :root:root .kb-ctxbar .kb-ctxbar__nav {
-    margin-left: auto;
-    flex: none;
-  }
-  :root:root .kb-ctxbar .kb-ctxbar__pos {
-    white-space: nowrap;
   }
 
   /* More: the shared Menu surface. A pressed row reads as on, a danger row is the shared red. */
@@ -99,77 +89,7 @@
     content: " \2713" / "";
   }
 
-  /* ── The rail: icons, the active word, the dock toggle (DK-READER) ───────
-   * `.kb-pinsp__rail` wraps the tab strip, the active tab's word and the toggle (desktop only; the phone
-   * sheet has no wrapper). The strip keeps its own class and its six tabs; the toggle is outside it. */
-  :root:root .kb-pinsp__rail {
-    display: flex;
-    align-items: center;
-    flex: none;
-    gap: var(--pad-1);
-    padding-right: var(--pad-2);
-    border-bottom: 1px solid var(--rule);
-  }
-  :root:root .kb-pinsp__rail .kb-pinsp__icons {
-    flex: 1 1 auto;
-    min-width: 0;
-    border-bottom: 0;
-  }
-  /* A count that asks for nothing is a quiet number beside the icon: a filled pill (kept for open comments)
-   * lies over the next icon. */
-  :root:root .kb-pinsp__itab-n {
-    position: absolute;
-    top: calc(var(--pad-2) * -1);
-    left: calc(100% - var(--pad-1));
-    font-size: var(--fs-xs);
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-mute);
-    pointer-events: none;
-  }
-  :root:root .kb-pinsp__rail-lbl {
-    flex: none;
-    font-size: var(--fs-xs);
-    color: var(--accent-soft);
-    white-space: nowrap;
-  }
-  :root:root .kb-pinsp__dock-toggle {
-    flex: none;
-    box-sizing: border-box;
-    height: var(--ctl-h);
-    min-width: var(--ctl-h);
-    justify-content: center;
-    color: var(--ink-mute);
-  }
-
-  /* Collapsed (docked): an icon rail, a single column of the same buttons. */
-  :root:root .kb-pinsp--rail .kb-pinsp__rail {
-    flex: 1 1 auto;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-    padding: var(--pad-2) 0;
-    border-bottom: 0;
-    overflow-y: auto;
-  }
-  :root:root .kb-pinsp--rail .kb-pinsp__rail .kb-pinsp__icons {
-    flex: none;
-    flex-direction: column;
-    align-items: center;
-    padding: 0 var(--pad-2);
-  }
-  :root:root .kb-pinsp--rail .kb-pinsp__itab {
-    flex: none;
-    width: var(--ctl-h);
-  }
-  :root:root .kb-pinsp--rail .kb-pinsp__rail-gap {
-    width: var(--pad-3);
-    height: 1px;
-    margin: var(--pad-1) 0;
-  }
-  :root:root .kb-pinsp--rail .kb-pinsp__dock-toggle {
-    order: -1;
-  }
+  /* ── The panel beside the document ───────────────────────────────────── */
   /* The dock's width is the reader's choice (DockGrip writes the property), never more than half the window. */
   :root:root .detail--with-inspector,
   :root:root .detail--with-panel,
@@ -204,24 +124,11 @@
     pointer-events: none;
   }
 
-  /* The column shrinks to the rail: one control cell plus the strip's own padding and the dock border. */
+  /* Shrunk, the panel is a strip as wide as a touch target. */
   :root:root .detail--with-inspector:has(.kb-pinsp--rail),
   :root:root .detail--with-panel:has(.kb-pinsp--rail),
   :root:root .detail--with-versions:has(.kb-pinsp--rail) {
-    grid-template-columns: 1fr calc(var(--ctl-h) + 2 * var(--pad-2) + 1px);
-  }
-
-  /* One gutter across About; section headings at the small step, weight 600, no tracking. The base rule in
-   * chrome.css is shared with the phone sheet and stays until the shell sweep. */
-  :root:root .kb-pinsp .kb-pinsp__body {
-    padding: var(--pad-3);
-  }
-  :root:root .kb-pinsp h4 {
-    font-size: var(--fs-sm);
-    font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
-    color: var(--ink-mute);
+    grid-template-columns: minmax(0, 1fr) calc(var(--touch-min) + 2 * var(--pad-2));
   }
 
   /* ── Banners: since-visit and as-of are Notices (DK-READER) ──────────────

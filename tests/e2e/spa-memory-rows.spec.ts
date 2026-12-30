@@ -1,45 +1,42 @@
 import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
-// OL R3 — memory rows lead with the memory: a full-title row, one quiet meta
-// line, actions behind hover/focus and a ⋯ button, and the decay policy said
-// once in the page header rather than on every row.
-test.describe("memory rows (OL R3)", () => {
-  test("the half-life caption lives in the header, not on each row", async ({ page }) => {
-    await page.goto(`http://127.0.0.1:${PORT}/memory`);
-    const items = page.getByTestId("memory-item");
-    await expect(items.first()).toBeVisible({ timeout: 10_000 });
+// A memory is its name, one quiet line, and "...". Everything technical is behind the page's own "...".
+const LIST = `http://127.0.0.1:${PORT}/memory?scope=global`;
 
-    await expect(page.getByTestId("memory-halflife")).toContainText("score halves every");
-    // No row repeats the caption (the sparkline keeps it in its tooltip only).
-    await expect(items.getByText("score halves every")).toHaveCount(0);
-  });
-
-  test("a row carries one meta line and a ⋯ button that opens the actions", async ({ page }) => {
-    await page.goto(`http://127.0.0.1:${PORT}/memory`);
+test.describe("memory rows", () => {
+  test("a row is as high as the page takes it for, and opens the memory wherever it is pressed", async ({ page }) => {
+    await page.goto(LIST);
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
-
-    await expect(row.getByTestId("memory-meta")).toContainText("salience");
-
-    const more = row.getByRole("button", { name: "more actions" });
-    await expect(more).toHaveAttribute("aria-expanded", "false");
-    await more.click();
-    await expect(more).toHaveAttribute("aria-expanded", "true");
-    await expect(row.getByRole("button", { name: "provenance" })).toBeVisible();
-    await expect(row.getByTestId("memory-forget")).toBeVisible();
-    await more.press("Escape");
-    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(row.getByTestId("memory-meta")).toContainText("given");
+    const box = (await row.boundingBox())!;
+    expect(box.height).toBe(52);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 6);
+    await expect(page).toHaveURL(/\/a\/mem\//);
   });
 
-  test("the strip is quiet until the row is hovered", async ({ page }) => {
-    await page.goto(`http://127.0.0.1:${PORT}/memory`);
+  test("the row menu stands over the rows under it and closes with Escape", async ({ page }) => {
+    await page.goto(LIST);
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
-    const strip = row.locator(".kb-mem__strip");
-    await page.mouse.move(0, 0);
-    await expect(strip).toHaveCSS("opacity", "0");
-    await row.hover();
-    await expect(strip).toHaveCSS("opacity", "1");
+    await row.getByTestId("memory-more").click();
+    // A click only lands when nothing covers it.
+    await page.getByTestId("memory-act-forget").click({ trial: true });
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("memory-act-forget")).toHaveCount(0);
+  });
+
+  test("the reader's place in the address: another order, and Back from a memory", async ({ page }) => {
+    await page.goto(LIST);
+    await expect(page.getByTestId("memory-item").first()).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId("memory-menu").click();
+    await page.getByTestId("memory-sort-strongest").click();
+    await expect(page).toHaveURL(/scope=global&sort=strongest$/);
+    await page.getByTestId("memory-item").first().getByRole("link").click();
+    await expect(page).toHaveURL(/\/a\/mem\//);
+    await page.goBack();
+    await expect(page).toHaveURL(/scope=global&sort=strongest$/);
+    await expect(page.getByTestId("memory-item").first()).toBeVisible({ timeout: 10_000 });
   });
 });

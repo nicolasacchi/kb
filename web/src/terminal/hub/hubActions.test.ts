@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermRow } from "../../api/terms";
 import { joinHub, type HubRow } from "./termHub";
 import { clearCompletedPlan, isEndedRow, problemDetail, resumeToken, rowActions } from "./hubActions";
@@ -110,6 +111,21 @@ describe("rowActions", () => {
   it("restart is disabled, with a reason, without a token", () => {
     const a = rowActions(row({ pane_dead: true }));
     expect(a.restart).toEqual({ ok: false, why: expect.stringMatching(/session/), door: "/terminals?launch=1&past=1" });
+  });
+
+  it.each(["claude", "omp"])("while its session runs outside kb, Restart asks in the launcher and starts nothing (%s)", (harness) => {
+    const live = { session_id: "s-1", harness, source: "hook", state: "working", blocked: false, place: "outside" } as LiveStatusRow;
+    const ended = term({ harness, pane_dead: true, resume_sid: "s-1" });
+    const plan = (l: LiveStatusRow) => rowActions(joinHub([ended], [l], { labels: {}, pins: new Set() })[0]).restart;
+    expect(plan(live)).toEqual({ ok: false, why: "its session runs outside kb now", door: "/terminals?launch=1&resume=s-1" });
+    expect(plan({ ...live, state: "finished" })).toEqual({ ok: true, sid: "s-1" });
+    expect(plan({ ...live, place: undefined })).toEqual({ ok: true, sid: "s-1" });
+  });
+
+  it("a session the daemon says is open elsewhere is not one press from a second copy", () => {
+    const resume = { available: false, unavailable: "already_open", resume_sid: "s-1", harness: "claude", cwd: "/w/alpha", renderer: null };
+    const r = row({ stale: true, ended: { reason: "paused_memory", resume } as unknown as TermRow["ended"], resume_sid: "s-1" });
+    expect(rowActions(r).restart).toMatchObject({ ok: false, door: "/terminals?launch=1&resume=s-1" });
   });
 
   it("a row that lacks a tool, a folder or the session leads to the launcher; a shell's has no session to choose", () => {

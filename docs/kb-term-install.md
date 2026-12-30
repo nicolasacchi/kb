@@ -280,6 +280,7 @@ it always went.
 | a question answered from outside (`/api/dispatch/question`) | `kb-ask.sh` | terminals |
 | a permission or plan request (`/api/dispatch/perm`) | `kb-perm.sh`, `kb-omp.ts` | terminals |
 | the words of the answer being written (`/api/sessions/writing`) | `kb-omp.ts` | terminals |
+| a go-back in omp (`/api/sessions/went-back`) | `kb-omp.ts` | terminals |
 | `kb dispatch` in every form | an agent, `kb-omp.ts` outside a kb terminal | terminals |
 | `kb tell` | an agent | terminals |
 | `kb idea` | an agent | terminals |

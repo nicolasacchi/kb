@@ -4,7 +4,6 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import App from "./app";
 import { UI_PROBE } from "@kb/ui/probe";
-import { LiveTailPortalProvider } from "./context/LiveTailPortalContext";
 import { applyPrefs, followOtherTabs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
 import { sse } from "./api/sse";
@@ -68,7 +67,6 @@ import "./styles/phone/boardcols.css";
 import "./styles/desk/shell.css";
 import "./styles/desk/shell-overlays.css";
 import "./styles/desk/library.css";
-import "./styles/desk/search.css";
 import "./styles/desk/reader.css";
 import "./styles/desk/comments.css";
 import "./styles/desk/sessions.css";
@@ -134,13 +132,11 @@ const render = (): void => reactRoot.render(
       renderFallback={(error) => <ShellCrashCard error={error} />}
     >
       <BootMark />
-      <LiveTailPortalProvider>
-        <BrowserRouter>
-          <QueryClientProvider client={queryClient}>
-            <App />
-          </QueryClientProvider>
-        </BrowserRouter>
-      </LiveTailPortalProvider>
+      <BrowserRouter>
+        <QueryClientProvider client={queryClient}>
+          <App />
+        </QueryClientProvider>
+      </BrowserRouter>
     </ErrorBoundary>
   </React.StrictMode>,
 );

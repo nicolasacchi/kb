@@ -1,20 +1,20 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
+import { PanelFold } from "@kb/ui/SidePanel";
 
-// OL R2 — Topics: the artifact's own headings as a jump list, behind a
-// "Topics (N)" header: the phone sheet's contents (a wide window has the index
-// beside the page, TocSpy). The open state persists in localStorage. Data still comes from the `kb:toc` postMessage subscription in
-// PreviewInspector (origin-guarded there); this component only renders.
+// Contents: the document's own headings, for the phone's sheet (a wide window
+// has them beside the page, TocSpy). Open, unless it was closed by hand: that is
+// kept in localStorage. The list comes from the document's frame
+// (PreviewInspector asks for the exact origin); this only draws it.
 
 export type TopicHeading = { id: string; text: string; level: number };
 
 export const TOPICS_OPEN_KEY = "kb:inspector-topics-open";
 
 function readOpen(): boolean {
-  if (typeof localStorage === "undefined") return false;
   try {
-    return localStorage.getItem(TOPICS_OPEN_KEY) === "1";
+    return localStorage.getItem(TOPICS_OPEN_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -22,60 +22,42 @@ export default function TopicsSection({
   items,
   activeId,
   onJump,
-  defaultOpen = false,
 }: {
   items: readonly TopicHeading[];
   activeId: string | null;
   onJump: (id: string) => void;
-  /** PH2-TOOLS-A: start open on the phone sheet (Contents leads About) instead of the persisted state. */
-  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(() => defaultOpen || readOpen());
-  const toggle = useCallback(() => {
-    setOpen((o) => {
-      const next = !o;
-      try {
-        localStorage.setItem(TOPICS_OPEN_KEY, next ? "1" : "0");
-      } catch {
-        // localStorage denied — state still updates this session.
-      }
-      return next;
-    });
-  }, []);
+  const [open, setOpen] = useState(readOpen);
   // One heading is the document's own title, and none may only mean that the
-  // runtime has not posted `kb:toc` yet: nothing to list, so no header.
+  // frame has not sent them yet: nothing to list, so no header.
   if (items.length < 2) return null;
   return (
-    <>
-      <h4 className="kb-pinsp__topics-h">
-        <button
-          type="button"
-          className="kb-pinsp__topics-toggle"
-          aria-expanded={open}
-          aria-controls="kb-pinsp-topics"
-          data-kb-act="topics-toggle"
-          onClick={toggle}
-        >
-          Topics ({items.length})
-        </button>
-      </h4>
-      {open && (
-        <div className="kb-pinsp__toc" id="kb-pinsp-topics">
-          {items.map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              className={`kb-pinsp__toc-row kb-pinsp__toc-row--l${h.level}${
-                h.id === activeId ? " is-on" : ""
-              }`}
-              onClick={() => onJump(h.id)}
-              title={h.text}
-            >
-              {h.text}
-            </button>
-          ))}
-        </div>
-      )}
-    </>
+    <PanelFold
+      title={`Contents (${items.length})`}
+      testId="rail-contents"
+      open={open}
+      onOpen={(next) => {
+        setOpen(next);
+        try {
+          localStorage.setItem(TOPICS_OPEN_KEY, next ? "1" : "0");
+        } catch {
+          // localStorage denied — state still updates this session.
+        }
+      }}
+    >
+      <div className="kb-pinsp__toc">
+        {items.map((h) => (
+          <button
+            key={h.id}
+            type="button"
+            className={`kb-pinsp__toc-row kb-pinsp__toc-row--l${h.level}${h.id === activeId ? " is-on" : ""}`}
+            aria-current={h.id === activeId ? "location" : undefined}
+            onClick={() => onJump(h.id)}
+          >
+            {h.text}
+          </button>
+        ))}
+      </div>
+    </PanelFold>
   );
 }

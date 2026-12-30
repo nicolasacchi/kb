@@ -5,6 +5,7 @@
 // The newest pictures of the first rows are shown whole, across their row; the others there have a small one.
 
 import { useEffect, useRef, type ReactElement } from "react";
+import { PanelRows, PanelSection, ROWS_SHOWN } from "@kb/ui/SidePanel";
 import { StateCard } from "@kb/ui/StateCard";
 import type { FsEntry } from "../../api/generated/FsEntry";
 import type { TermLsAnswer } from "../../api/generated/TermLsAnswer";
@@ -18,7 +19,7 @@ import { FileName, useFileOpen, type FileOpener, type OpenFile } from "./fileOpe
 import { absPath, downloadFile, fileHref } from "./filesApi";
 import { attachedShown, useWantAttached } from "./justAttachedStore";
 import { pictureNote, Preview, Thumb, useNear, usePicture } from "./picturePreview";
-import { errText, fmtBytes, PasteButton, RowList, ROWS_SHOWN, When } from "./railShared";
+import { errText, fmtBytes, PasteButton, When } from "./railShared";
 import { useFilesListing } from "./useFilesListing";
 
 const NONE: readonly FsEntry[] = [];
@@ -57,17 +58,17 @@ function Row({ termId, dir, e, size, opener }: { termId: string; dir: string; e:
   // In the box of a whole picture the line has its place already.
   const note = look === null || size === "none" || (size === "whole" && drawn) ? null : pictureNote(look);
   return (
-    <li className="kb-filesrail__row" data-testid="attached-row" ref={row}>
+    <li className="kb-panel__row" data-testid="attached-row" ref={row}>
       {drawn && size === "whole" ? <Preview look={look} name={name} onOpen={() => opener.open(file)} /> : null}
-      <div className="kb-filesrail__rowhead">
+      <div className="kb-panel__rowhead">
         {drawn && size === "small" ? <Thumb look={look} /> : null}
         <FileName file={file} label={name} open={opener.open} />
-        <span className="kb-filesrail__meta">
+        <span className="kb-panel__meta">
           {fmtBytes(e.bytes)} <When unix={e.mtime_unix} />
         </span>
       </div>
-      {note === null ? null : <p className="kb-filesrail__hint">{note}</p>}
-      <div className="kb-filesrail__tools">
+      {note === null ? null : <p className="kb-panel__hint">{note}</p>}
+      <div className="kb-panel__tools">
         <PasteButton termId={termId} text={path} answer={{ path, name, kind: refKind(e.name), bytes: e.bytes }} />
       </div>
     </li>
@@ -81,8 +82,8 @@ function List({ termId, data, opener }: { termId: string; data: TermLsAnswer; op
   const size = (e: FsEntry): PictureSize => (whole.includes(e) ? "whole" : first.includes(e) ? "small" : "none");
   return (
     <>
-      <RowList items={files} what="attached files" row={(e) => <Row key={e.name} termId={termId} dir={data.dir} e={e} size={size(e)} opener={opener} />} />
-      {data.truncated ? <p className="kb-filesrail__hint">The list is cut off: more files are attached than are shown.</p> : null}
+      <PanelRows items={files} what="attached files" row={(e) => <Row key={e.name} termId={termId} dir={data.dir} e={e} size={size(e)} opener={opener} />} />
+      {data.truncated ? <p className="kb-panel__hint">The list is cut off: more files are attached than are shown.</p> : null}
     </>
   );
 }
@@ -107,10 +108,9 @@ export function AttachedSection({ termId, mediaOptions }: { termId: string; medi
   } else if (q.isError || attachedFiles(q.data.entries).length === 0) body = <StateCard kind="empty" size="inline" title="Nothing attached yet." />;
   else body = <List termId={termId} data={q.data} opener={opener} />;
   return (
-    <section className="kb-filesrail__section" aria-label="Attached to this terminal" data-testid="files-attached" ref={section}>
-      <h3 className="kb-filesrail__h">Attached to this terminal</h3>
+    <PanelSection title="Attached to this terminal" boxRef={section} attrs={{ "data-testid": "files-attached" }}>
       {body}
       {opener.layer}
-    </section>
+    </PanelSection>
   );
 }

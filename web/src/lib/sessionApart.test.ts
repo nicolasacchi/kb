@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apartHints, sessionApartHints, wordsWhereTheyPart } from "./sessionApart";
-import type { SessionRow } from "../api/sessions";
+import { apartHints, wordsWhereTheyPart } from "./sessionApart";
 
 const SAME = "You are a builder for a larger piece of work; the orchestrator is another session";
 
@@ -55,17 +54,5 @@ describe("apartHints", () => {
         { ...base, id: "bbbbbbbb2222", prompt: SAME },
       ]),
     ).toEqual(["#aaaaaaaa", "#bbbbbbbb"]);
-  });
-});
-
-describe("sessionApartHints", () => {
-  it("holds only the rows that need a hint, keyed like the list", () => {
-    const row = (id: string, name: string, folder: string) =>
-      ({ kb: "kb", artifact_id: id, session_id: id, display_name: name, folder }) as unknown as SessionRow;
-    const hints = sessionApartHints([row("a", SAME, "alpha"), row("b", SAME, "beta"), row("c", "Its own name", "gamma")]);
-    expect([...hints]).toEqual([
-      ["kb:a", "alpha"],
-      ["kb:b", "beta"],
-    ]);
   });
 });

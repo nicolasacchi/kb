@@ -50,8 +50,10 @@ import { corpusJumps } from "../lib/corpusGroups";
 import { withKb } from "../lib/navItems";
 import { useNavItems } from "../hooks/useNavState";
 import { navCommands } from "../lib/navCommands";
+import { sessionsUrl } from "../lib/sessionsUrl";
 import { cycleTheme } from "../api/prefs";
 import { useIdentity } from "../hooks/useArtifactHost";
+import { useDispatchEnabled } from "../hooks/useDispatch";
 import UserChip from "./UserChip";
 
 // X2 — per federated group cap (matches RECENT_VISIBLE feel).
@@ -145,6 +147,8 @@ type Command = {
   glyph: ComponentType<SVGProps<SVGSVGElement>>;
   /// Acts on the artifact in the reader; does nothing on any other page.
   needsArtifact?: boolean;
+  /// Only while this part of the daemon is on.
+  needs?: "dispatch" | "guests";
   run: (deps: CommandDeps) => void;
 };
 // `kb` is the document corpus the page is about (`useNavKb`, no first-kb
@@ -240,10 +244,11 @@ const COMMANDS: Command[] = [
   },
   {
     id: "go-sessions",
-    label: "Sessions — captured agent transcripts",
+    // The hint keeps the row under the word "sessions".
+    label: "Worklog: what was done",
     hint: "/sessions",
     kbd: "g s",
-    glyph: Icon.Terminal,
+    glyph: Icon.Calendar,
     run: ({ navigate, onClose, kb }) => {
       navigate(withKb("/sessions", kb));
       onClose();
@@ -251,11 +256,45 @@ const COMMANDS: Command[] = [
   },
   {
     id: "go-day",
-    label: "Day: what happened today, project by project",
-    hint: "/day",
+    label: "Day: what was done today, project by project",
+    hint: "/sessions?days=1",
     glyph: Icon.Clock,
     run: ({ navigate, onClose }) => {
-      navigate("/day");
+      navigate(sessionsUrl({ days: 1 }));
+      onClose();
+    },
+  },
+  {
+    id: "go-boards",
+    // The hint keeps the row under the word "slates".
+    label: "Boards: what the sessions of a project wrote",
+    hint: "/slates",
+    kbd: "g b",
+    glyph: Icon.Slate,
+    run: ({ navigate, onClose }) => {
+      navigate("/slates");
+      onClose();
+    },
+  },
+  {
+    id: "go-dispatch",
+    label: "Dispatch: who told which session what",
+    hint: "/dispatch",
+    glyph: Icon.Send,
+    needs: "dispatch",
+    run: ({ navigate, onClose }) => {
+      navigate("/dispatch");
+      onClose();
+    },
+  },
+  {
+    id: "go-guests",
+    label: "Guests: who holds a key, and the stop button",
+    hint: "/guests",
+    glyph: Icon.Lock,
+    needs: "guests",
+    run: ({ navigate, onClose }) => {
+      navigate("/guests");
       onClose();
     },
   },
@@ -344,6 +383,10 @@ export default function Cmdk({
   const [exact, setExact] = useState<ExactPin | null>(null);
   const identity = useIdentity();
   const me = identity?.user;
+  // Read when the palette opens, and shared with the pages that show the same doors.
+  const dispatchOn = useDispatchEnabled();
+  const guestsOn = identity?.guest?.enabled === true;
+  const on = useMemo(() => ({ dispatch: dispatchOn, guests: guestsOn }), [dispatchOn, guestsOn]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // PH2SHELLB: on a phone the palette is a full-height page that Back closes.
   const mobile = useIsMobile();
@@ -516,7 +559,7 @@ export default function Cmdk({
     // Door rows (badge/visible-aware) append AFTER the static rows. A command
     // that needs an open artifact is only offered over one.
     const all: Command[] = [
-      ...COMMANDS.filter((c) => !c.needsArtifact || currentRel),
+      ...COMMANDS.filter((c) => (!c.needsArtifact || currentRel) && (c.needs === undefined || on[c.needs])),
       ...navCommands(navItems),
     ];
     if (!needle) return all;
@@ -525,7 +568,7 @@ export default function Cmdk({
         c.label.toLowerCase().includes(needle) ||
         c.hint.toLowerCase().includes(needle),
     );
-  }, [q, navItems, currentRel]);
+  }, [q, navItems, currentRel, on]);
 
   // "Go to corpus NAME": a pick in the corpus menu, but one that always ends at the corpus.
   const { data: kbs } = useKbs();

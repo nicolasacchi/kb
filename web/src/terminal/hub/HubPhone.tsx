@@ -11,6 +11,7 @@ import { canChoose } from "../many/manyModel";
 import { openMany } from "../many/manyStore";
 import { EndAllLive } from "./EndAllLive";
 import { HubSheet } from "./HubSheet";
+import { MoreItems } from "./HubMore";
 import { useAtCap } from "./TermLimitNote";
 import type { HubRow } from "./termHub";
 import "./hubActions.css";
@@ -49,6 +50,7 @@ export function HubMenuSheet({
           ) : null}
           <IdeasItem leave={dismiss} />
           <CompareItem leave={dismiss} />
+          <MoreItems leave={dismiss} />
           <EndAllLive rows={rows} admitted filtered={filtered} onDone={onDone} variant="item" onActivate={() => dismiss()} />
         </div>
       )}

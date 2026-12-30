@@ -17,6 +17,7 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { QueryClientContext } from "@tanstack/react-query";
 import type { TermRow } from "../../api/terms";
 import { useConfirm } from "../../components/ConfirmProvider";
 import { cwdBase } from "../../components/TermControls";
@@ -46,6 +47,8 @@ import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
 import { ModelSwitchContext } from "../model/context";
 import { ATTACH_VERB, CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
+import { UNSURE_WORDS, askFacts, rowAsks, surelyAsks } from "../needs/askFacts";
+import { asksNow, foundAnswered, liveRowOf } from "../needs/stillAsking";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
 import { coloursItem, useTerminalLook } from "../useTerminalLook";
@@ -119,10 +122,13 @@ function useBoxHeight(box: HTMLElement | null): number | null {
 function Ask({ row, harness, onTerminal }: { row: HubRow; harness: string; onTerminal: () => void }): ReactElement {
   const asking = askingOf(row);
   const held = useDispatchHolds(asking?.live.session_id ?? "");
+  const unsure = row.live !== null && askFacts(row.live).unsure;
   return (
     <div className="kb-convpanel__ask" data-testid="convpanel-ask">
       <TermAnswer row={row} place="panel" />
-      {asking === null ? <p className="kb-convpanel__note">{agentName(harness)} is waiting for you.</p> : null}
+      {asking === null ? (
+        <p className="kb-convpanel__note">{unsure ? `${UNSURE_WORDS}.` : `${agentName(harness)} is waiting for you.`}</p>
+      ) : null}
       {asking !== null && held === true ? (
         <p className="kb-convpanel__note" data-testid="convpanel-dispatch">
           This question waits on the <Link to="/dispatch">Dispatch page</Link>.
@@ -135,13 +141,39 @@ function Ask({ row, harness, onTerminal }: { row: HubRow; harness: string; onTer
   );
 }
 
-function StopButton({ drive, off, title }: { drive: Drive; off: boolean; title: string }): ReactElement {
+interface StopProps {
+  drive: Drive;
+  off: boolean;
+  title: string;
+  /** Only an open question keeps it off: whether that still stands, read again at the press. */
+  recheck: (() => boolean | Promise<boolean>) | null;
+}
+
+function StopButton({ drive, off, title, recheck }: StopProps): ReactElement {
   const [sent, setSent] = useState(false);
+  const checking = useRef(false);
   useEffect(() => {
     if (!sent) return;
     const timer = window.setTimeout(() => setSent(false), STOP_AGAIN_MS);
     return () => window.clearTimeout(timer);
   }, [sent]);
+  const press = async (): Promise<void> => {
+    if (sent || checking.current || (off && recheck === null)) return;
+    if (off && recheck !== null) {
+      // Esc answers an open question with no, so it goes only when there is none.
+      checking.current = true;
+      try {
+        if (await recheck()) return;
+      } finally {
+        checking.current = false;
+      }
+    }
+    setSent(true);
+    sendKey(drive, "Esc").catch((e: unknown) => {
+      setSent(false);
+      sendFailed(e);
+    });
+  };
   return (
     <button
       type="button"
@@ -150,14 +182,7 @@ function StopButton({ drive, off, title }: { drive: Drive; off: boolean; title: 
       // Not `disabled`: the button that was pressed keeps the keyboard.
       aria-disabled={off || sent}
       title={sent ? "Stop was sent" : title}
-      onClick={() => {
-        if (off || sent) return;
-        setSent(true);
-        sendKey(drive, "Esc").catch((e: unknown) => {
-          setSent(false);
-          sendFailed(e);
-        });
-      }}
+      onClick={() => void press()}
     >
       <Icon.Stop aria-hidden="true" />
       Stop
@@ -226,6 +251,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
 
   const alive = !row.pane_dead && !row.stale;
   const blocked = alive && live?.blocked === true;
+  // A question that surely stands. One that may have been answered keeps nothing off.
+  const asks = blocked && surelyAsks(live) && !foundAnswered(live, termId);
   const running = live?.state === "working" || live?.state === "stalled";
   const working = alive && live?.state === "working";
   const status = liveRows.find((r) => r.session_id === sid)?.status;
@@ -259,16 +286,23 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   // Read when a file is to be written: the agent may ask something by then.
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
+  const qc = useContext(QueryClientContext);
   useLayoutEffect(() => {
     if (!alive) return;
     return composeHere(termId, {
       insert: (text) => composer.current?.insert(text),
       send: (text) => composer.current?.send(text),
       openTerminal: (why) => terminal.current(why),
-      refuses: () => (blockedRef.current ? "The agent waits for your answer." : null),
+      refuses: () => {
+        const now = liveRowOf(qc, termId);
+        if (now === undefined ? !blockedRef.current : !rowAsks(now) || foundAnswered(now, termId)) return null;
+        // The row may be old: "Try again" goes by what this finds.
+        void asksNow(qc, termId, true);
+        return "The agent waits for your answer.";
+      },
       attached: (label, count) => composer.current?.attached(label, count),
     });
-  }, [termId, alive]);
+  }, [termId, alive, qc]);
   // A quote goes into the message too, where it is seen before it goes.
   const bracketsRef = useRef(row.bracket_paste_flag);
   bracketsRef.current = row.bracket_paste_flag;
@@ -369,7 +403,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     </div>
   );
 
-  const stopTitle = blocked ? "The agent waits for your answer" : live !== undefined && !running ? "The agent is not working" : "Stop the agent";
+  const idle = live !== undefined && !running && !blocked;
+  const stopTitle = asks ? "The agent waits for your answer" : idle ? "The agent is not working" : "Stop the agent";
   const dock = alive ? (
     <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
@@ -390,7 +425,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       />
       <div className="kb-convpanel__row" role="group" aria-label="Agent">
         {/* Unknown whether it works: one Esc to an agent that does not is harmless. */}
-        <StopButton drive={drive} off={blocked || (live !== undefined && !running)} title={stopTitle} />
+        <StopButton drive={drive} off={asks || idle} title={stopTitle} recheck={asks ? () => asksNow(qc, termId, true) : null} />
         {phone ? <CommandsOpener drive={drive} /> : null}
         <button type="button" className="kb-convpanel__btn kb-convpanel__btn--end" data-testid="convpanel-show-terminal" onClick={showTerminal}>
           <Icon.Terminal aria-hidden="true" />

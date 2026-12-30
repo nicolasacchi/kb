@@ -480,6 +480,21 @@ describe("a session that lacks something", () => {
     await screen.findByTestId("launch-cwd");
   };
 
+  it.each([
+    ["outside", "It runs outside kb now."],
+    ["inside", "It runs inside one of your terminals now."],
+  ] as const)("one that runs %s says so before a second copy starts", async (where, words) => {
+    details.sid1 = detail();
+    mount({ prefill: { resumeSid: "sid1" }, busy: new Map([["sid1", where]]) });
+    expect((await screen.findByTestId("launch-runs-elsewhere")).textContent).toBe(
+      `${words} Two copies of one session could then work at the same time.`,
+    );
+    cleanup();
+    mount({ prefill: { resumeSid: "sid1" }, busy: new Map([["other", where]]) });
+    await screen.findByTestId("launch-cwd");
+    expect(screen.queryByTestId("launch-runs-elsewhere")).toBeNull();
+  });
+
   it("one of a tool that is not here any more goes on in Claude Code or omp, from kb's copy", async () => {
     details.sid1 = detail({ harness: "kimi" });
     await open();

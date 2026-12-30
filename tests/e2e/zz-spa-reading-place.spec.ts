@@ -102,7 +102,7 @@ test("a document of one screen becomes read, and a mark by hand can be undone", 
     htmlPage("Place Short", "<p>Two short lines, all of them on the screen.</p>"),
     async (_id, url) => {
       await page.goto(url);
-      const state = page.locator(".kb-pinsp__readby--mark");
+      const state = page.getByTestId("rail-reading");
       // Opening it is not reading it.
       await expect(state).toBeVisible();
       await expect(state).not.toContainText("Mark as unread");
@@ -120,7 +120,7 @@ test("a document of one screen becomes read, and a mark by hand can be undone", 
       await expect(state).toContainText("Read (marked by you)");
 
       // The library says so too.
-      await page.goto(`${BASE}/?kb=canon&folder=`);
+      await page.goto(`${BASE}/?kb=canon&folder=&view=grid`);
       const card = page.locator(".kb-card").filter({
         has: page.getByRole("link", { name: /^Open Place Short/ }),
       });

@@ -1,8 +1,8 @@
 // CT-B6 → CT-E4 — the ONE agent-hot-human-cold condition (and its exact
 // wording): agents keep getting a memory injected while the human has never
 // opened it. Shipped first on the provenance dossier's Attention section
-// (CT-B6, ProvenanceThread); CT-E4 reuses it verbatim for the /memory row
-// badge and the ?sort=unverified ordering, so the three surfaces can never
+// (CT-B6, ProvenanceThread); CT-E4 reuses it verbatim for the
+// ?sort=unverified ordering of /memory, so the two surfaces can never
 // disagree on which rows are "unverified". `read_pct` is the recall wire's
 // integer scroll percent — absent and 0 both mean "never meaningfully
 // opened", matching the server-side `never_opened_by_human` twin in the

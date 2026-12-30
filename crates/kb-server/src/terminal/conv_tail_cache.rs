@@ -43,10 +43,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
-use kb_core::sessions::omp_tail::OmpTailTranslator;
+use kb_core::sessions::omp_tail::{OmpTailTranslator, WentBack};
 use kb_core::sessions::tail::swap_inline_images;
 use kb_core::sessions::view::{
-    view_append, view_snapshot, InputView, Item, Turn, TurnStability, ViewCarry, ViewEvent,
+    view_append, view_snapshot, InputView, Item, RewoundLog, Turn, TurnStability, ViewCarry,
+    ViewEvent,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -82,13 +83,16 @@ pub struct TailTurn {
     /// turn has in a capture. An unstable id (ordinal-derived, restarting
     /// after a bootstrap) must never be matched against a capture.
     pub stable: bool,
+    /// The lines of the window the turn was made of. Never on the wire: they
+    /// count from the window start.
+    lines: Vec<u32>,
 }
 
 impl TailTurn {
-    /// Line indices count from the window start and nothing reads a tail
-    /// call's raw input (its typed `view` stays), so neither is kept.
+    /// Nothing reads a tail call's raw input (its typed `view` stays), so it
+    /// is not kept.
     fn new(mut turn: Turn, provisional: bool, stable: bool) -> Self {
-        turn.raw_lines = Vec::new();
+        let lines = std::mem::take(&mut turn.raw_lines);
         for item in &mut turn.items {
             if let Item::ToolCall { input_view, .. } = item {
                 *input_view = InputView::Small {
@@ -100,6 +104,7 @@ impl TailTurn {
             turn,
             provisional,
             stable,
+            lines,
         }
     }
 }
@@ -140,6 +145,16 @@ pub struct TailAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub turns: Vec<TailTurn>,
+    /// WAYS-LEFT: the turns the conversation went back from, by the rule of the
+    /// capture's `rewound_turns`. Every answer names all of them that are in
+    /// the window, one with no turn too, also those only a capture showed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rewound_turns: Vec<String>,
+    /// The oldest turn that `rewound_turns` speaks for: from there on a turn it
+    /// does not name is part of the conversation, whatever an older capture
+    /// said. Absent when the transcript does not tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judged_from: Option<String>,
     /// The newest turn id of the last landed capture, when the daemon has
     /// that capture's view at hand; `null` otherwise.
     pub capture_newest_turn_id: Option<String>,
@@ -184,6 +199,8 @@ impl TailAnswer {
             reason: Some(reason),
             session_id,
             turns: Vec::new(),
+            rewound_turns: Vec::new(),
+            judged_from: None,
             capture_newest_turn_id: None,
             next_from: 0,
             size: 0,
@@ -275,6 +292,8 @@ pub struct Entry {
     window_start: u64,
     carry: ViewCarry,
     stability: TurnStability,
+    /// WAYS-LEFT: which turns the conversation left behind.
+    rewound: RewoundLog,
     closed: VecDeque<(TailTurn, usize)>,
     closed_bytes: usize,
     /// Every turn closed in this window, the trimmed ones included.
@@ -298,6 +317,8 @@ pub struct Entry {
     /// OMPTAIL: the last ingest found entries that leave the branch this
     /// entry was following; what it holds is stale until a fresh window.
     branch_reset: bool,
+    /// WAYS-LEFT: the go-back omp reported and has not written. Survives a reset.
+    went_back: Option<WentBack>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -345,6 +366,15 @@ impl Entry {
     /// reading the flag clears it.
     pub fn take_branch_reset(&mut self) -> bool {
         std::mem::take(&mut self.branch_reset)
+    }
+
+    /// Take what omp reported last. Another report than before asks for a
+    /// fresh window: the same lines say something else now.
+    pub fn set_went_back(&mut self, went_back: Option<WentBack>) {
+        if self.is_omp() && self.went_back != went_back {
+            self.went_back = went_back;
+            self.primed = false;
+        }
     }
 
     pub fn is_primed(&self) -> bool {
@@ -406,10 +436,12 @@ impl Entry {
         let read_unix = self.read_unix;
         let capture_newest = self.capture_newest.take();
         let omp_cwd = self.omp_cwd.take();
+        let went_back = self.went_back.take();
         let generation = self.generation + 1;
         *self = Self {
             sid,
             omp_cwd,
+            went_back,
             last_read,
             read_unix,
             capture_newest,
@@ -432,6 +464,9 @@ impl Entry {
 
     pub fn set_window_start(&mut self, start: u64) {
         self.window_start = start;
+        if start > 0 {
+            self.rewound.starts_in_the_middle();
+        }
     }
 
     pub fn window_start(&self) -> u64 {
@@ -461,7 +496,8 @@ impl Entry {
         }
         if let Some(cwd) = &self.omp_cwd {
             if self.omp.is_none() {
-                self.omp = Some(OmpTailTranslator::new(&self.sid, cwd));
+                let fresh = OmpTailTranslator::new(&self.sid, cwd);
+                self.omp = Some(fresh.told(self.went_back.clone()));
             }
         }
         let translated = self.omp.as_mut().map(|t| t.push(raw));
@@ -481,6 +517,7 @@ impl Entry {
         let (scrubbed, _report) = scrub_transcript(&swapped, &ScrubOptions::secrets_only());
         self.stability.observe(&scrubbed);
         self.note_times(&scrubbed);
+        self.rewound.push(&scrubbed);
         let carry = std::mem::take(&mut self.carry);
         let (events, carry) = view_append(carry, &scrubbed);
         self.carry = carry;
@@ -560,6 +597,37 @@ impl Entry {
             .collect()
     }
 
+    /// The oldest turn of the window with an id of its own, when the window
+    /// says of every turn where it stands.
+    fn judged_from(&self) -> Option<String> {
+        if !self.rewound.known() {
+            return None;
+        }
+        let mut closed = self.closed.iter().map(|(t, _)| t);
+        let first = closed.find(|t| t.stable).map(|t| t.turn.id.clone());
+        first.or_else(|| {
+            let mut open = view_snapshot(&self.carry).into_iter().map(|t| t.id);
+            open.find(|id| self.stability.is_stable(id))
+        })
+    }
+
+    /// The turns of the window that were left behind, oldest first.
+    fn rewound_turns(&self) -> Vec<String> {
+        if !self.rewound.any() {
+            return Vec::new();
+        }
+        let open = view_snapshot(&self.carry);
+        let open = open.iter().map(|t| (t, &t.raw_lines));
+        self.closed
+            .iter()
+            .map(|(t, _)| (&t.turn, &t.lines))
+            .chain(open)
+            .filter(|(t, _)| !t.sidechain && self.stability.is_stable(&t.id))
+            .filter(|(t, lines)| self.rewound.is_left(&t.id, lines))
+            .map(|(t, _)| t.id.clone())
+            .collect()
+    }
+
     /// Where the answer for a capture ending at `after` starts, counted over
     /// the retained closed turns followed by `open`; `None` when the window
     /// does not hold `after`. Strictly after the capture's newest turn,
@@ -601,6 +669,8 @@ impl Entry {
             reason: None,
             session_id: Some(self.sid.clone()),
             turns,
+            rewound_turns: self.rewound_turns(),
+            judged_from: self.judged_from(),
             capture_newest_turn_id: self.capture_newest.clone(),
             next_from: self.next_offset,
             size: self.size,
@@ -977,6 +1047,72 @@ mod tests {
         assert!(a.gap);
     }
 
+    /// `line` with a `parentUuid`: record `n` hangs off record `parent`.
+    fn under(parent: Option<u32>, line: String) -> String {
+        let link = parent.map_or("null".to_string(), |p| format!("\"{}\"", uu(p)));
+        line.replacen('{', &format!("{{\"parentUuid\":{link},"), 1)
+    }
+
+    #[test]
+    fn turns_that_were_left_behind_are_named_and_stay() {
+        let mut e = Entry::new("s1");
+        e.ingest(
+            &[
+                under(None, user(1, "q1")),
+                under(Some(1), asst(2, "m1", "a1")),
+                under(Some(2), user(3, "one way")),
+                under(Some(3), asst(4, "m2", "went it")),
+            ]
+            .concat(),
+        );
+        let a = e.compose(None);
+        assert!(a.rewound_turns.is_empty());
+        assert!(!serde_json::to_string(&*a).unwrap().contains("rewound"));
+        // The next message hangs off answer 1: turns 3 and 4 were left.
+        e.ingest(&under(Some(2), user(5, "another way")));
+        let b = e.compose_since(None, a.cursor.as_deref());
+        assert!(b.delta);
+        assert_eq!(b.rewound_turns, vec![tid(3), tid(4)]);
+        assert_eq!(b.judged_from, Some(tid(1)));
+        // An answer with no turn says it too, and so does one for a capture
+        // that ended inside the branch.
+        let idle = e.compose_since(None, b.cursor.as_deref());
+        assert!(idle.unchanged);
+        assert_eq!(idle.rewound_turns, b.rewound_turns);
+        let c = e.compose(Some(tid(4).as_str()));
+        assert!(!c.gap);
+        assert_eq!(ids(&c), vec![(tid(5), false, true)]);
+        assert_eq!(c.rewound_turns, b.rewound_turns);
+    }
+
+    #[test]
+    fn a_window_whose_branching_point_is_not_in_it_marks_nothing() {
+        // The new message hangs off a record before the window.
+        let mut e = Entry::new("s1");
+        e.ingest(
+            &[
+                under(Some(40), user(41, "q")),
+                under(Some(39), user(42, "elsewhere")),
+            ]
+            .concat(),
+        );
+        e.set_window_start(1);
+        let a = e.compose(None);
+        assert!(a.rewound_turns.is_empty() && a.judged_from.is_none());
+        // One that starts in the middle and holds the point does.
+        let mut e = Entry::new("s1");
+        e.ingest(
+            &[
+                under(Some(40), user(41, "q")),
+                under(Some(41), user(42, "one way")),
+                under(Some(41), user(43, "another way")),
+            ]
+            .concat(),
+        );
+        e.set_window_start(1);
+        assert_eq!(e.compose(None).rewound_turns, vec![tid(42)]);
+    }
+
     #[test]
     fn composing_twice_without_a_change_reuses_the_answer() {
         let mut e = Entry::new("s1");
@@ -1262,7 +1398,8 @@ mod tests {
         assert!(e.take_branch_reset());
         assert!(!e.take_branch_reset(), "reading the flag clears it");
         // A reset keeps the entry an omp one; the fresh window resolves the
-        // live branch (the abandoned answer is gone) without a second flag.
+        // live branch without a second flag. The abandoned answer stays, and is
+        // named as left behind.
         e.reset_state();
         assert!(e.is_omp());
         e.ingest(&format!("{first}{rewind}"));
@@ -1270,10 +1407,15 @@ mod tests {
         let a = e.compose(None);
         assert_eq!(
             ids(&a),
-            vec![(omp_tid(1), false, true), (omp_tid(3), false, true)],
+            vec![
+                (omp_tid(1), false, true),
+                (omp_tid(2), false, true),
+                (omp_tid(3), false, true)
+            ],
             "{:?}",
             ids(&a)
         );
+        assert_eq!(a.rewound_turns, vec![omp_tid(2)]);
     }
 
     #[tokio::test]

@@ -148,6 +148,11 @@ describe("the keys card", () => {
 describe("Needs you with keys cards", () => {
   const base = { acts: [], canAct: true, actions: actions(), onApprove: vi.fn(), onDeny: vi.fn(), now: 1000 };
 
+  it("the heading counts both kinds of card", () => {
+    render(<NeedsYou {...base} keys={[{ offer: OFFER, name: "demo" }]} />);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Needs you 1");
+  });
+
   it("draws a keys card instead of the empty line, and no card without an offer", () => {
     const { rerender } = render(<NeedsYou {...base} keys={[{ offer: OFFER, name: "demo" }]} />);
     expect(screen.getByTestId("dispatch-keys-card")).toBeTruthy();

@@ -208,16 +208,16 @@ case "$spy" in
   *) bad "kb slate open carries --hybrid --budget 2000 --json (got: $spy)" ;;
 esac
 
-# --- 6. hooks.json / settings.sample.json carry the compact matcher -------
-if grep -q '"matcher": "startup|resume|clear|compact"' "$HOOKS_DIR/hooks.json"; then
-  ok "hooks.json SessionStart matcher gains compact"
+# --- 6. hooks.json / settings.sample.json carry the compact and fork matchers
+if grep -q '"matcher": "startup|resume|clear|compact|fork"' "$HOOKS_DIR/hooks.json"; then
+  ok "hooks.json SessionStart matcher has compact and fork"
 else
-  bad "hooks.json SessionStart matcher gains compact"
+  bad "hooks.json SessionStart matcher has compact and fork"
 fi
-if grep -q '"matcher": "startup|resume|clear|compact"' "$HOOKS_DIR/settings.sample.json"; then
-  ok "settings.sample.json SessionStart matcher gains compact"
+if grep -q '"matcher": "startup|resume|clear|compact|fork"' "$HOOKS_DIR/settings.sample.json"; then
+  ok "settings.sample.json SessionStart matcher has compact and fork"
 else
-  bad "settings.sample.json SessionStart matcher gains compact"
+  bad "settings.sample.json SessionStart matcher has compact and fork"
 fi
 
 echo

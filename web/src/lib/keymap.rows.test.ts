@@ -11,7 +11,7 @@ describe("toKeyView (which-key adapter)", () => {
       m: "Memory",
       l: "Reading lists",
       n: "Notes",
-      s: "Sessions",
+      s: "Worklog",
       b: "Slates (the board)",
       h: "History",
       t: "Topics rail: expand / shrink",

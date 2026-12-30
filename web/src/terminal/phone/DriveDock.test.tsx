@@ -620,13 +620,14 @@ describe("DriveDock ATTACH: files and the clipboard while typing goes straight i
     expect(rig.urls()).not.toContain(PASTE);
   });
 
-  it("Paste writes after a permission was refused in Claude, which does not report it", async () => {
+  it.each(["claude", "omp"])("Paste writes when the daemon looks and finds that %s asks no more", async (harness) => {
     clipboard(holds("text/plain", { text: async () => "from the clipboard" } as Blob));
-    const qc = dock(row({ harness: "claude" }), () => MEASURE, { direct: mkDirect(), harness: "claude" });
-    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "sid-1", harness: "claude", term: "abcd1234", blocked: true }]));
+    const qc = dock(row({ harness }), () => MEASURE, { direct: mkDirect(), harness });
+    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "sid-1", harness, term: "abcd1234", blocked: true }]));
     rig.reply(200, INPUT_BOX);
+    rig.reply(200, { sessions: [{ session_id: "sid-1", harness, term: "abcd1234", state: "working", blocked: false }] });
     pasteKey();
-    await until(() => expect(rig.urls()).toEqual(["/api/terms/abcd1234/read", PASTE]));
+    await until(() => expect(rig.urls()).toEqual(["/api/terms/abcd1234/read", "/api/sessions/live-status", PASTE]));
   });
 
   it("Paste uploads the clipboard's picture", async () => {

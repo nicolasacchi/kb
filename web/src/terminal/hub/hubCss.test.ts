@@ -254,3 +254,10 @@ describe("switcher popover surface (DK-HUB)", () => {
     }
   });
 });
+
+describe("ELSEWHERE: the line of questions and the Board link", () => {
+  it("are 44 px on touch", () => {
+    const touch = hub.slice(hub.indexOf(".kb-hub__board {"));
+    expect(touch).toMatch(/@media \(pointer: coarse\), \(max-width: 860px\)\s*\{\s*\.kb-hub__asks > a,\s*\.kb-hub__board\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
+  });
+});

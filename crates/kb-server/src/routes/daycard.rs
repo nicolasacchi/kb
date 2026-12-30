@@ -171,7 +171,7 @@ pub struct DaycardParams {
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Serialize)]
 pub struct DaycardSessionItem {
-    /// Deep-link handle: the SPA resolves `/sessions?focus=<session_id>`.
+    /// Deep-link handle: the SPA resolves `/sessions/<session_id>`.
     pub session_id: String,
     pub title: String,
     /// Raw wire value — `None` means un-backfilled history; every reader

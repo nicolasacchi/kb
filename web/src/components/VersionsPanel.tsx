@@ -319,7 +319,6 @@ export default function VersionsPanel({
         </header>
       ) : (
       <header className="vp__head" ref={headRef}>
-        <span className="vp__title">Versions</span>
         {mode && <span className="vp__mode" title={`versions come from: ${mode}`}>{mode}</span>}
         <div className="vp__toggle" role="group" aria-label="diff mode">
           <button
@@ -363,8 +362,6 @@ export default function VersionsPanel({
           />
         )}
         {onOpenAsOf && openAsOfShown && <div className="vp__openas-pop" role="dialog" aria-label="open as of">{openAsOfForm}</div>}
-        {/* v0.22 — the redundant ✕ is gone: the rail's versions icon toggles
-            the panel (click again to close). */}
       </header>
       )}
 

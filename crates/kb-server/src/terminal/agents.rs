@@ -1,8 +1,10 @@
 //! What the agents of a terminal's session do (AGENTS): the answer types of
 //! `GET /api/terms/{id}/agents` (`kb-agents/1`) and of
 //! `GET /api/terms/{id}/agents/{agent}/tail`, which is the live tail's answer
-//! ([`conv_tail_cache::SCHEMA`]) for one agent. `docs/http-api.md` says what
-//! each field means; `tests/fixtures/agents/` holds an example of each answer,
+//! ([`conv_tail_cache::SCHEMA`]) for one agent, and those of its sisters
+//! `/about`, `/asked` and `/steps` (AGENTDATA), whose inner types are the fold's
+//! own (`kb_core::sessions::agent_about`). `docs/http-api.md` says what each
+//! field means; `tests/fixtures/agents/` holds an example of each answer,
 //! which the web app's tests read too.
 //!
 //! Every value is a fact read from a file on the host. What is not known is
@@ -13,12 +15,22 @@
 
 use std::fmt;
 
+use kb_core::sessions::agent_about::{
+    TermAgentDid, TermAgentGave, TermAgentLater, TermAgentStep, TermAgentStepKind, TermAgentText,
+    TermAgentWords,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::terminal::conv_tail_cache::{TailAnswer, TailTurn};
 
 /// The wire schema string of the list.
 pub const SCHEMA: &str = "kb-agents/1";
+/// The wire schema string of the answer about one agent.
+pub const ABOUT_SCHEMA: &str = "kb-agent-about/1";
+/// The wire schema string of one agent's whole request.
+pub const ASKED_SCHEMA: &str = "kb-agent-asked/1";
+/// The wire schema string of one group of an agent's steps.
+pub const STEPS_SCHEMA: &str = "kb-agent-steps/1";
 
 // (Plain comments on the exported types, not doc comments: ts-rs would copy a
 // doc comment into the generated TS file.)
@@ -81,7 +93,8 @@ pub enum TermAgentsReason {
 
 // One workflow run. `agents_omitted`: an older run that has ended, told by its
 // figures only; `?run=` asks for its agents. `duration_ms` is the harness's own.
-// `counts` is absent until the run's file is read.
+// `counts` is absent until the run's file is read. `said`: one sentence of the
+// run's own error, only when it failed.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermAgentRun {
@@ -108,6 +121,9 @@ pub struct TermAgentRun {
     pub counts: Option<TermAgentCounts>,
     pub agents_omitted: bool,
     pub agents: Vec<TermAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub said: Option<String>,
 }
 
 // How a run stands. `no-end`: no end is recorded and nothing was written for an
@@ -146,7 +162,8 @@ fn is_zero(n: &u32) -> bool {
 // One agent. An agent that was tried again is ONE row under its newest id;
 // `earlier_ids` are the ids it had. `readable`: its turns can be asked for.
 // `output_tokens` is what it wrote, `context_tokens` the harness's own figure
-// for its context at the end: the two are never added up.
+// for its context at the end: the two are never added up. `said`: one sentence
+// of its answer when it finished, or of its error when it failed.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermAgent {
@@ -201,6 +218,9 @@ pub struct TermAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub last_tool: Option<TermAgentTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub said: Option<String>,
 }
 
 // How an agent stands. `open`: no end is recorded, which is all that is known.
@@ -380,8 +400,265 @@ impl TermAgentTailAnswer {
     }
 }
 
+// The answer of `GET /api/terms/{id}/agents/{agent}/about`: one agent at a
+// glance. `rev`: send it back, and an answer that is the same is `unchanged` and
+// has nothing else in it. `partial`: more of the log is still to be read. What
+// is absent is not known.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAgentAbout {
+    pub schema: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub reason: Option<TermAgentsReason>,
+    pub as_of_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub rev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "true"))]
+    pub unchanged: Option<bool>,
+    pub partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub asked: Option<TermAgentAsked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub did: Option<TermAgentDid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub gave: Option<TermAgentGave>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub words: Option<TermAgentWords>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub trouble: Option<TermAgentTrouble>,
+}
+
+impl TermAgentAbout {
+    /// An answer that has nothing to say about the agent yet.
+    pub fn empty(as_of_unix: i64) -> Self {
+        Self {
+            schema: ABOUT_SCHEMA.to_string(),
+            available: true,
+            reason: None,
+            as_of_unix,
+            rev: None,
+            unchanged: None,
+            partial: false,
+            asked: None,
+            did: None,
+            gave: None,
+            words: None,
+            trouble: None,
+        }
+    }
+
+    pub fn unavailable(reason: TermAgentsReason, as_of_unix: i64) -> Self {
+        Self {
+            available: false,
+            reason: Some(reason),
+            ..Self::empty(as_of_unix)
+        }
+    }
+
+    /// The caller has the answer with this `rev` already.
+    pub fn unchanged(rev: String, as_of_unix: i64) -> Self {
+        Self {
+            rev: Some(rev),
+            unchanged: Some(true),
+            ..Self::empty(as_of_unix)
+        }
+    }
+}
+
+// What the agent was asked. `text` is the start of the request and `chars` the
+// length of all of it. `operator`: the operator's words in the first message of
+// a workflow agent. `context`: what omp shares with all agents of a batch.
+// `later`: the newest messages that came while it worked, oldest first. `after`:
+// the agents of the same run whose result stands in the request word for word.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAgentAsked {
+    pub first: String,
+    pub text: String,
+    pub cut: bool,
+    pub chars: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub operator: Option<TermAgentText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub context: Option<TermAgentText>,
+    pub later: Vec<TermAgentLater>,
+    pub later_more: u32,
+    pub after: Vec<TermAgentRef>,
+}
+
+// Another agent of the same run, by its id and the name the list has for it.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAgentRef {
+    pub id: String,
+    pub label: String,
+}
+
+// The error that is the last thing in the agent's log.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAgentTrouble {
+    pub why: TermAgentWhy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub at_unix: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub text: Option<String>,
+}
+
+// The answer of `GET /api/terms/{id}/agents/{agent}/asked`: the whole request.
+// No `text` in an available answer: none was found in what is read so far.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAgentAskedText {
+    pub schema: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub reason: Option<TermAgentsReason>,
+    pub as_of_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub text: Option<String>,
+    pub cut: bool,
+}
+
+impl TermAgentAskedText {
+    pub fn unavailable(reason: TermAgentsReason, as_of_unix: i64) -> Self {
+        Self {
+            schema: ASKED_SCHEMA.to_string(),
+            available: false,
+            reason: Some(reason),
+            as_of_unix,
+            text: None,
+            cut: false,
+        }
+    }
+}
+
+// The answer of `GET /api/terms/{id}/agents/{agent}/steps`: the newest steps of
+// one group, oldest first. `total` is the group's `calls`, `more` how many older
+// ones were left out.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAgentSteps {
+    pub schema: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub reason: Option<TermAgentsReason>,
+    pub as_of_unix: i64,
+    pub partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub kind: Option<TermAgentStepKind>,
+    pub total: u32,
+    pub more: u32,
+    pub steps: Vec<TermAgentStep>,
+}
+
+impl TermAgentSteps {
+    pub fn unavailable(reason: TermAgentsReason, as_of_unix: i64) -> Self {
+        Self {
+            schema: STEPS_SCHEMA.to_string(),
+            available: false,
+            reason: Some(reason),
+            as_of_unix,
+            partial: false,
+            kind: None,
+            total: 0,
+            more: 0,
+            steps: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for TermAgentAbout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TermAgentAbout")
+            .field("available", &self.available)
+            .field("reason", &self.reason)
+            .field("unchanged", &self.unchanged)
+            .field("partial", &self.partial)
+            .field("asked", &self.asked)
+            .field("did", &self.did)
+            .field("gave", &self.gave)
+            .field("words", &self.words)
+            .field("trouble", &self.trouble)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for TermAgentAsked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TermAgentAsked")
+            .field("chars", &self.chars)
+            .field("cut", &self.cut)
+            .field("operator", &self.operator)
+            .field("context", &self.context)
+            .field("later", &self.later)
+            .field("later_more", &self.later_more)
+            .field("after", &self.after)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for TermAgentRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TermAgentRef").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for TermAgentTrouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TermAgentTrouble")
+            .field("why", &self.why)
+            .field("at_unix", &self.at_unix)
+            .field("bytes", &self.text.as_ref().map(String::len))
+            .finish()
+    }
+}
+
+impl fmt::Debug for TermAgentAskedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TermAgentAskedText")
+            .field("available", &self.available)
+            .field("reason", &self.reason)
+            .field("bytes", &self.text.as_ref().map(String::len))
+            .field("cut", &self.cut)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for TermAgentSteps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TermAgentSteps")
+            .field("available", &self.available)
+            .field("reason", &self.reason)
+            .field("partial", &self.partial)
+            .field("kind", &self.kind)
+            .field("total", &self.total)
+            .field("more", &self.more)
+            .field("steps", &self.steps)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use kb_core::sessions::agent_about::SAID_MAX;
     use serde_json::Value;
 
     use super::*;
@@ -456,6 +733,10 @@ mod tests {
                 let at = format!("{name} {}", agent.id);
                 let failed = agent.state == TermAgentState::Failed;
                 assert_eq!(agent.why.is_some(), failed, "{at}");
+                let told = failed || agent.state == TermAgentState::Finished;
+                assert_eq!(agent.said.is_some(), told, "{at}");
+                let long = agent.said.as_ref().map_or(0, |s| s.chars().count());
+                assert!(long <= SAID_MAX, "{at}");
                 assert!(agent.tries as usize > agent.earlier_ids.len(), "{at}");
                 if agent.state != TermAgentState::Open && agent.state != TermAgentState::NoEnd {
                     assert!(agent.pending.is_none(), "{at}");
@@ -485,6 +766,83 @@ mod tests {
         let as_of = want["as_of_unix"].as_i64().unwrap();
         let got = TermAgentTailAnswer::new(&answer, as_of);
         assert_eq!(serde_json::to_value(got).unwrap(), want);
+    }
+
+    fn example(name: &str) -> &'static str {
+        match name {
+            "finished" => include_str!("../../tests/fixtures/agents/about-finished.json"),
+            "omp" => include_str!("../../tests/fixtures/agents/about-omp.json"),
+            "limit" => include_str!("../../tests/fixtures/agents/about-limit.json"),
+            "unchanged" => include_str!("../../tests/fixtures/agents/about-unchanged.json"),
+            "steps" => include_str!("../../tests/fixtures/agents/steps-check.json"),
+            "asked" => include_str!("../../tests/fixtures/agents/asked.json"),
+            _ => panic!("{name}"),
+        }
+    }
+
+    /// Read an example into its type and write it again. Answers its debug form.
+    fn there_and_back<T>(name: &str) -> String
+    where
+        T: serde::de::DeserializeOwned + Serialize + fmt::Debug,
+    {
+        let want: Value = serde_json::from_str(example(name)).expect(name);
+        let read: T = serde_json::from_str(example(name)).expect(name);
+        assert_eq!(serde_json::to_value(&read).expect(name), want, "{name}");
+        format!("{read:?}")
+    }
+
+    fn texts_of(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|v| texts_of(v, out)),
+            Value::Object(o) => o.values().for_each(|v| texts_of(v, out)),
+            _ => {}
+        }
+    }
+
+    // invariant:11 no text of an agent gets into a log line or a panic message
+    #[test]
+    fn the_answers_about_one_agent_are_the_examples_and_their_debug_form_has_no_text() {
+        let shown = [
+            ("finished", there_and_back::<TermAgentAbout>("finished")),
+            ("omp", there_and_back::<TermAgentAbout>("omp")),
+            ("limit", there_and_back::<TermAgentAbout>("limit")),
+            ("unchanged", there_and_back::<TermAgentAbout>("unchanged")),
+            ("steps", there_and_back::<TermAgentSteps>("steps")),
+            ("asked", there_and_back::<TermAgentAskedText>("asked")),
+        ];
+        for (name, dbg) in shown {
+            let mut texts = Vec::new();
+            texts_of(&serde_json::from_str(example(name)).unwrap(), &mut texts);
+            // The words of the wire itself have no space, no dot and no slash.
+            texts.retain(|t| t.contains([' ', '.']) && !t.starts_with("kb-agent"));
+            assert_eq!(texts.is_empty(), name == "unchanged", "{name}");
+            for text in texts {
+                assert!(!dbg.contains(&text), "{name}: {text} in {dbg}");
+            }
+            assert!(!dbg.contains("study-wire") && !dbg.contains("Docs"));
+        }
+    }
+
+    #[test]
+    fn an_answer_without_an_agent_has_a_reason_and_nothing_else() {
+        let reason = TermAgentsReason::Unbound;
+        let about = TermAgentAbout::unavailable(reason, 7);
+        let want = serde_json::json!({"schema": ABOUT_SCHEMA, "available": false,
+            "reason": "unbound", "as_of_unix": 7, "partial": false});
+        assert_eq!(serde_json::to_value(about).unwrap(), want);
+        let asked = TermAgentAskedText::unavailable(reason, 7);
+        let want = serde_json::json!({"schema": ASKED_SCHEMA, "available": false,
+            "reason": "unbound", "as_of_unix": 7, "cut": false});
+        assert_eq!(serde_json::to_value(asked).unwrap(), want);
+        let steps = TermAgentSteps::unavailable(reason, 7);
+        let want = serde_json::json!({"schema": STEPS_SCHEMA, "available": false,
+            "reason": "unbound", "as_of_unix": 7, "partial": false, "total": 0, "more": 0,
+            "steps": []});
+        assert_eq!(serde_json::to_value(steps).unwrap(), want);
+        let same = TermAgentAbout::unchanged("90-20110-0".to_string(), 1_800_000_003);
+        let want: Value = serde_json::from_str(example("unchanged")).unwrap();
+        assert_eq!(serde_json::to_value(same).unwrap(), want);
     }
 
     #[test]

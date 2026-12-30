@@ -91,7 +91,7 @@ function install(turns: Turn[]): Rig {
   return rig;
 }
 
-const match = (n: number, id = idOf(n)): ConvMatch => ({ n, id, field: "prompt", excerpt: `excerpt for turn ${n}` });
+const match = (n: number, id = idOf(n)): ConvMatch => ({ n, id, field: "prompt", excerpt: `excerpt for turn ${n}`, left_behind: false });
 
 interface Harness {
   qc: QueryClient;

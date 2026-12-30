@@ -498,9 +498,11 @@ describe("tier table", () => {
     for (const b of blockedSrc)
       for (const pinned of [false, true])
         for (const st of states) {
+          // The list's own word counts only for a terminal without a live row.
+          const asks = b === "live" || (b === "term" && st === null);
           const expected = dead
             ? "ended"
-            : b !== "none"
+            : asks
               ? "needs"
               : pinned
                 ? "pinned"
@@ -510,7 +512,7 @@ describe("tier table", () => {
           // The run state ignores the pin and keeps stalled apart from working.
           const expectedRun = dead
             ? "ended"
-            : b !== "none"
+            : asks
               ? "needs"
               : st === "working" || st === "stalled"
                 ? st
@@ -530,14 +532,20 @@ describe("tier table", () => {
     expect(r.tier).toBe("working");
   });
 
-  it("term working beats live waiting (disagreement)", () => {
-    const [r] = joinHub([term("a", { state: "working" })], [live("s-a", { state: "waiting" })], NOPREFS);
-    expect(r.tier).toBe("working");
+  it("the live row wins over the list where they say different things, both ways", () => {
+    const join = (t: Partial<TermRow>, l: Partial<LiveStatusRow>): HubRow => joinHub([term("a", t)], [live("s-a", l)], NOPREFS)[0];
+    expect(join({ state: "working" }, { state: "waiting" })).toMatchObject({ tier: "idle", run: "idle" });
+    expect(join({ state: "waiting" }, { state: "working" })).toMatchObject({ tier: "working", run: "working" });
+    // Answered: the list still has the question.
+    expect(join({ blocked: true, state: "working" }, { state: "working" })).toMatchObject({ tier: "working", run: "working", needsSince: null });
+    expect(needsYouIds([join({ blocked: true }, {})])).toEqual([]);
+    // Asked: the list does not have it yet.
+    expect(join({ blocked: false }, { blocked: true })).toMatchObject({ tier: "needs", run: "needs" });
   });
 
-  it("term-blocked with an unblocked live row uses started_unix, not live since", () => {
-    const [r] = joinHub([term("a", { blocked: true, started_unix: 7 })], [live("s-a")], NOPREFS);
-    expect(r.needsSince).toBe(7);
+  it("a question that kb cannot confirm says so in place of the command", () => {
+    const [r] = joinHub([term("a")], [live("s-a", { blocked: true, blocked_tool: "Bash", asks_unsure: true } as Partial<LiveStatusRow>)], NOPREFS);
+    expect(r.activity.headline).toBe("May still be waiting for you");
   });
 
   it("needsSince falls back blocked_since -> since -> started", () => {

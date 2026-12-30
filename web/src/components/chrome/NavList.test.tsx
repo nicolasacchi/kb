@@ -19,7 +19,7 @@ vi.mock("../../hooks/useNavState", () => ({
   useNavItems: () =>
     navState.extra
       ? navState.extra()
-      : resolveNavItems(NAV_ITEMS, { terminalAdmitted: false, blockedTerms: 0 }),
+      : resolveNavItems(NAV_ITEMS, { terminalAdmitted: ph.admitted, blockedTerms: ph.blocked }),
 }));
 
 vi.mock("../../hooks/useDocumentKb", () => ({ useNavKb: () => null }));
@@ -33,11 +33,13 @@ const ph = vi.hoisted(() => ({
   user: "alice" as string | null,
   desk: 0,
   questions: 0,
+  admitted: false,
+  blocked: 0,
   phase: "idle",
   cycle: vi.fn(() => "light"),
 }));
 vi.mock("../../hooks/useArtifactHost", () => ({
-  useIdentity: () => (ph.user ? { user: ph.user } : null),
+  useIdentity: () => (ph.user ? { user: ph.user, terminal_admitted: ph.admitted } : null),
 }));
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: ph.rows, loading: false }),
@@ -64,6 +66,8 @@ afterEach(() => {
   cleanup();
   ph.rows = [];
   ph.questions = 0;
+  ph.admitted = false;
+  ph.blocked = 0;
   vi.clearAllMocks();
 });
 
@@ -78,11 +82,10 @@ describe("NavList (mobile sheet)", () => {
       </MemoryRouter>,
     );
     expect(labels()).toEqual([
+      "Worklog",
       "Library",
       "Search",
       "Memory",
-      "Worklog",
-      "Lists",
       "Inbox",
       "Anchors",
       "Saved queries",
@@ -142,7 +145,7 @@ describe("NavList (mobile sheet)", () => {
     expect(labels()[0]).toBe("Waiting on you");
     const row = screen.getByTestId("navlist-waiting");
     expect(row.textContent).toContain("2");
-    expect(row.getAttribute("href")).toBe("/sessions#kb-now-waiting");
+    expect(row.getAttribute("href")).toBe("/sessions#running-elsewhere");
     expect(row.previousElementSibling?.getAttribute("data-testid")).toBe("navlist-identity");
     ph.rows = [
       { session_id: "c", state: "working", blocked: true },
@@ -154,7 +157,7 @@ describe("NavList (mobile sheet)", () => {
         <NavList onNavigate={() => {}} />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("navlist-waiting").getAttribute("href")).toBe("/sessions#kb-now-blocked");
+    expect(screen.getByTestId("navlist-waiting").getAttribute("href")).toBe("/sessions#running-elsewhere");
     expect(screen.getByTestId("navlist-waiting-sub").textContent).toContain("1 waiting");
     ph.rows = [];
     cleanup();
@@ -279,5 +282,43 @@ describe("NavList Waiting row and snooze", () => {
     act(() => removeSnooze("a"));
     expect(screen.getByTestId("navlist-waiting").textContent).toContain("2");
     __resetSnoozes();
+  });
+});
+
+// ELSEWHERE - with terminals, what waits stands on the Terminals row: one row, two numbers, each said in words.
+describe("NavList for a caller with terminals", () => {
+  const show = () =>
+    render(
+      <MemoryRouter initialEntries={["/slates"]}>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+
+  it("has no Waiting row", () => {
+    ph.admitted = true;
+    ph.rows = [{ session_id: "c", state: "working", blocked: true }];
+    show();
+    expect(screen.queryByTestId("navlist-waiting")).toBeNull();
+  });
+
+  it("the boards' number is beside the blocked one on Terminals, never on Worklog", () => {
+    ph.admitted = true;
+    ph.blocked = 3;
+    ph.questions = 2;
+    show();
+    const row = screen.getByRole("link", { name: "Terminals, 3 need attention, 2 questions for you" });
+    expect(row.contains(screen.getByTestId("navlist-badge-terminals"))).toBe(true);
+    expect(row.contains(screen.getByTestId("navlist-badge-slates"))).toBe(true);
+    expect(screen.getByTestId("navlist-badge-terminals").textContent).toBe("3");
+    expect(screen.getByRole("link", { name: "Worklog" })).toBeTruthy();
+    // The boards are reached from there, so that row is the lit one on them.
+    expect(row.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("without terminals the number is on Worklog only", () => {
+    ph.questions = 2;
+    show();
+    expect(screen.getAllByTestId("navlist-badge-slates")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Worklog, 2 questions for you" }).getAttribute("aria-current")).toBe("page");
   });
 });

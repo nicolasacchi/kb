@@ -856,8 +856,16 @@ GET  /api/kb/{kb}/artifacts/{id}/reading[?lite=true]
                                             recorded under it.
 GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             [&scope=one|all][&limit=N][&detail=full]
-                                            [&deadline_ms=N]
+                                            [&deadline_ms=N][&holds=…][&except=…]
                                             limit defaults to 20 and is capped at 200.
+                                            holds and except choose the corpora of a
+                                            scope=all search before anything is asked:
+                                            holds (csv of documents|files|memory|
+                                            sessions, another word is 400) keeps those
+                                            of these kinds (`kind` on GET /api/kbs),
+                                            except (csv of names) leaves some out. What
+                                            is left out is not in degraded[]. The files
+                                            corpus keeps its own rule.
                                             deadline_ms is an optional federated budget
                                             in ms: an arm that misses it is dropped and
                                             named in degraded[] (error_class: timeout);
@@ -958,11 +966,40 @@ GET  /api/metrics/usage                     which routes are called, kept across
                                             not a person: the web app also asks
                                             by itself, and `cli` includes hooks
                                             that run `kb`. `unknown` = neither
-                                            the kb command nor a browser. Pages
-                                            of the web app are not counted, only
-                                            what they ask of `/api`. Off with
+                                            the kb command nor a browser. `pages`
+                                            says which pages of the web app were
+                                            opened, most opened first: `page`,
+                                            `opens`, `devices` {`phone`,
+                                            `computer`}, `days`. A page is never
+                                            among `routes` or `unused`. Off with
                                             [server] usage_counts = false.
                                             Never sent anywhere.
+POST /api/metrics/page                      the web app says that it opened a
+                                            page: `{"page": word, "device":
+                                            "phone"|"computer"}`, 204. `page` is
+                                            one of front, library, document,
+                                            search, memory, worklog, session,
+                                            day, slates, slate, terminals,
+                                            terminal, lists, list, notes, inbox,
+                                            dispatch, guests, settings, other.
+                                            `front` is `/` with no corpus in the
+                                            address (the Library on its default
+                                            corpus), `library` is `/?kb=`.
+                                            Any other word or field, or a body
+                                            over 256 bytes, is 400 and counts
+                                            nothing. Kept: the page word, the
+                                            device word and the UTC day. Not
+                                            kept: the address, a query, an id, a
+                                            title, a corpus, a person. The app
+                                            sends one for a page that stayed for
+                                            a second in a visible tab (a reload
+                                            is one opening; a changed filter or
+                                            search is none), and nothing in safe
+                                            mode or under an automated browser.
+                                            Same auth and Origin rule as other
+                                            writes, 60 a minute for a caller not
+                                            on this machine. With usage_counts
+                                            off: 204 and nothing kept.
 GET  /metrics                               the same snapshot as Prometheus text
                                             0.0.4 (top-level, same auth). Also
                                             carries BPH-B2's
@@ -1614,9 +1651,8 @@ GET  /api/sessions/projects                 W3.A/P4 — one card per
                                             same folder name are one card. A
                                             folder without a slug is its own
                                             auto-project (`id = project_key`,
-                                            `label = basename`). Powers the SPA
-                                            projects home
-                                            (`/sessions?view=projects`).
+                                            `label = basename`). No page of the
+                                            web UI reads it now.
 GET  /api/sessions/{session_id}             Single session + memory_ids list.
                                             404 when no kb holds a matching
                                             enrichment row. v0.46 SEG-A — for a
@@ -2108,7 +2144,8 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             not), `{q, scope: all|prompt,
                                             total_matches, truncated,
                                             matches: [{n, id, field:
-                                            prompt|answer|ask, excerpt}]}`
+                                            prompt|answer|ask, excerpt,
+                                            left_behind}]}`
                                             with at most 100 matches (in the
                                             order of time: the oldest 100,
                                             or the newest with
@@ -2126,9 +2163,8 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             `fields=…,lean` (TURNSLIM, opt-in,
                                             never part of the default) is the
                                             Conversation view's slim `turns`:
-                                            no `raw_lines`, `side_lanes`,
-                                            `rewound_turns` or per-call
-                                            `input_view`, and on a WINDOWED
+                                            no `raw_lines`, `side_lanes` or
+                                            per-call `input_view`, and on a WINDOWED
                                             read a tool result body over 8192
                                             bytes becomes `raw: ""` with
                                             `raw_truncated: true` and
@@ -2201,24 +2237,42 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             session); `kb sessions recover
                                             <id> --chain` concatenates the
                                             parts' `/raw` bodies in order.
-                                            Rewound branches: a Claude Code prompt that was
-                                            rewound or edited stays in the transcript on a
-                                            branch the conversation left. The response
-                                            carries `rewound_turns: [turn id, …]` (additive,
-                                            windowed like `turns`, absent when empty) naming
-                                            turns that sit entirely on such a branch; the
-                                            HTML reader and `kb sessions read` caption them
-                                            "rewound - not in the final conversation" and
-                                            still render them in full. Derived per read from
-                                            the same `parentUuid` walk the handoff uses, never
-                                            stored, ranked or filtered on; the digest, chunks
-                                            and the `code` evidence lane still include those
-                                            turns (follow-up). No mark when the chain cannot
-                                            be trusted (no uuids, a cycle, a missing parent),
-                                            and none for records written after the resumed
-                                            leaf. The live `/live` lane never marks (a later
-                                            rewind can flip an earlier turn; the capture
-                                            wins). Measured 2026-11-19 over the sessions
+                                            Left behind (WAYS-LEFT): messages the
+                                            conversation went back from stay in the
+                                            transcript, the same for Claude Code and omp.
+                                            `rewound_turns: [turn id, …]` names the turns
+                                            of the answer that sit entirely on a branch
+                                            that was left (additive, windowed like
+                                            `turns`, absent when empty, also with `lean`);
+                                            `rewound_notes: [{turn_id, text}]` is what the
+                                            agent itself wrote about a branch (omp, when
+                                            its option is on); `rewound_elsewhere: [turn
+                                            id, …]` comes with `fields=turns,lean` alone
+                                            and names the left turns of the session that
+                                            are not among `turns`, so a reader that keeps
+                                            older turns can mark them. The HTML reader and
+                                            `kb sessions read` caption them "rewound - not
+                                            in the final conversation" and still render
+                                            them in full. Derived per read, never stored,
+                                            ranked or filtered on: for Claude Code from
+                                            the same `parentUuid` walk the handoff uses,
+                                            for omp from the mark `leftBehind` its capture
+                                            writes on each such line (and, in a session
+                                            stored in parts, the row `left-behind` of the
+                                            open part, which speaks for the parts before
+                                            it). The digest, the chunks and the `code`
+                                            evidence lane leave these turns out, so recall
+                                            and search by meaning do not find them;
+                                            `conv_q` and `POST /api/terms/search/past` do,
+                                            and label them. No mark when the chain cannot
+                                            be trusted (no uuids, a cycle, a missing
+                                            parent), and none for Claude Code records
+                                            written after the resumed leaf, beside the
+                                            chain with no prompt of a person, or summarized
+                                            by "Summarize from here" / "up to here". The
+                                            live `/live` lane never marks; the terminal's tail
+                                            does.
+                                            Measured 2026-11-19 over the sessions
                                             corpus (257 Claude Code sessions with a clean
                                             chain walk, 4001 real prompts, newest capture
                                             per session): 72 prompts (1.8%) in 24 sessions
@@ -2309,7 +2363,7 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             `kb_core::sessions::live::
                                             derive_state`. Body `{v,
                                             session_id, harness, event, at,
-                                            host?, pid?, cwd?, model?,
+                                            at_ms?, host?, pid?, cwd?, model?,
                                             lease_secs?, title?, last_line?,
                                             term?, detail?}`; unknown keys ignored
                                             (hook/daemon version-skew is
@@ -2383,16 +2437,23 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             registry (LF-7), 7-day TTL, capped
                                             at 4096 sessions. Fires
                                             `session.state` SSE only when the
-                                            derived view `(state, blocked)`
-                                            or the pending-request fingerprint
-                                            actually CHANGES (never per beat,
+                                            derived view `(state, blocked)`,
+                                            the pending-request fingerprint
+                                            or the open questions
+                                            actually CHANGE (never per beat,
                                             #24); the payload is
                                             `{session_id, harness, state,
                                             holder, project, since_unix,
                                             blocked, blocked_tool?,
-                                            request_kind?,
+                                            request_kind?, asked_unix?,
+                                            asks_unsure?, stopped?,
                                             agents_working?, resent?}`, never
-                                            free text. `resent` is `true` when
+                                            free text. `asked_unix` (blocked
+                                            only) is when the shown question
+                                            was asked and tells one question
+                                            from the next; `asks_unsure` and
+                                            `stopped` are as on
+                                            `live-status`. `resent` is `true` when
                                             a session said it again after a
                                             restart: not news, and
                                             `[webhooks]` leaves it out.
@@ -2400,11 +2461,38 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             `true` while a turn ended with
                                             background agents still reported
                                             (no count), and a change of it
-                                            fires the event too. `blocked` is STICKY
-                                            (OL IDEA1): a `blocked` beat sets
-                                            it, a `tool` beat keeps it,
-                                            `start|prompt|unblocked|turn_end|
-                                            end` clear it. On a `blocked`
+                                            fires the event too. `blocked` means
+                                            that a question is open now
+                                            (ASKTRUTH; [live-sessions.md](live-sessions.md#blocked-on-you)).
+                                            A `blocked` beat raises one, a
+                                            `tool` beat keeps it. All of the
+                                            next are optional, and a malformed
+                                            one is dropped with the beat kept:
+                                            `at_ms` (unix ms, when the hook
+                                            started), `detail.agent` (a
+                                            subagent, 1..128 of
+                                            `[A-Za-z0-9_.:-]`; absent = the main
+                                            thread), `detail.call` (the call that
+                                            asks, 1..200 of the same set),
+                                            `detail.confirm: true` on `blocked`
+                                            (a notification of a question that
+                                            was told of: it keeps that one and
+                                            its start), `detail.scope:
+                                            "call"|"agent"` on `unblocked` (ends
+                                            the question of that call, or those
+                                            of that agent; absent = all),
+                                            `detail.stopped: true` on `turn_end`
+                                            (a person stopped the turn). `prompt`
+                                            and `turn_end` end the questions of
+                                            the main thread (all of them outside
+                                            a verified Claude terminal),
+                                            `start` and `end` all. A `blocked`
+                                            beat not newer than the end of its
+                                            own call, heard within 10 s, asks
+                                            nothing. A question also ends by a
+                                            decision of `/api/dispatch/perm` and
+                                            on the screen of a verified Claude
+                                            terminal. On a `blocked`
                                             beat `detail.reason` is capped at
                                             120 chars and `detail.tool` is
                                             kept only as a plain token
@@ -2460,9 +2548,8 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             WHOLE request/prompt (a malformed
                                             shape is dropped silently, never a
                                             400). A later `blocked` beat with
-                                            no request keeps it; the unblock,
-                                            `end` or any other event clears
-                                            it. A `status` beat may carry a
+                                            no request keeps it; it goes with
+                                            its question. A `status` beat may carry a
                                             top-level `title` (the harness's
                                             native session name). Unknown
                                             fields (body or `detail`) are
@@ -2487,6 +2574,22 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             timeout, unconditional exit 0 —
                                             see
                                             docs/live-sessions.md).
+POST /api/sessions/went-back                WAYS-LEFT — kb's omp extension says that the
+                                            person went back in omp's session tree. omp
+                                            writes nothing about it until the next
+                                            message, and kb writes no row into the session
+                                            file. Body `{session_id, leaf, last}`: the omp
+                                            entry the conversation stands at now (`null`:
+                                            before the first message) and the newest entry
+                                            of the session at that moment; unknown keys
+                                            are ignored, a body off this shape is 400.
+                                            Answers `{taken}`: false for any other
+                                            harness, a session that is not the VERIFIED
+                                            binding of a terminal, and with terminals off.
+                                            Two ids per session, no text, in memory only,
+                                            64 sessions; it ends when the transcript holds
+                                            a newer entry. Read by the terminal's live
+                                            tail alone. Posture of `/sessions/writing`.
 POST /api/sessions/writing                  LIVEWORDS — kb's omp extension reports
                                             the message omp is writing, which is in
                                             no transcript until it is finished. Body
@@ -2559,8 +2662,13 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             secret shape either; a token that
                                             survives the scrub drops the field.
                                             A blocked row also carries
-                                            `blocked_tool?` and
-                                            `blocked_since_unix?`, and
+                                            `blocked_tool?`,
+                                            `blocked_since_unix?` (when the
+                                            question was asked, the same for its
+                                            whole life), `asks_unsure?` (`true`:
+                                            kb cannot see whether it still
+                                            waits), `asks_more?` (how many more
+                                            are open), and
                                             GLANCE1 `request?` (kind, tool?,
                                             asked_by?, summary?, question?, options?;
                                             re-scrubbed off loopback, dropped
@@ -2605,6 +2713,19 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             forced-scrub floor because it is
                                             an opaque validated id (names no
                                             path and no host; grants nothing).
+                                            A hook row may carry `place?`: where
+                                            the session runs. `terminal` = the
+                                            bound row; `inside` = it says it runs
+                                            in a kb terminal but is not its program
+                                            (a helper an agent started there);
+                                            `outside` = it says it runs in none.
+                                            Absent = not known (a capture row, an
+                                            ended one, `[terminal]` off, a claim
+                                            younger than 20 s, or a harness not
+                                            known to pass the id on, today grok):
+                                            a missing `term` alone never means
+                                            "outside". Display only, no id and no
+                                            path, also for a non-loopback caller.
                                             `?blocked=1|true|on` keeps only
                                             rows blocked on the operator
                                             (not `presumed_ended`) and skips
@@ -3560,7 +3681,9 @@ GET    /api/terms/{id}/agents               What the agents of this terminal's s
                                             every age from it and not from the browser's clock.
                                             `runs`, newest first: `{id, name?, task_id?, status,
                                             phases, started_unix?, ended_unix?, duration_ms?,
-                                            counts?, agents_omitted, agents}`. `name` is the
+                                            counts?, agents_omitted, agents, said?}`. `said` is
+                                            one sentence of the run's own error, only when its
+                                            `status` is `failed`. `name` is the
                                             workflow's. `task_id` is known once the run has
                                             ended, and equals the `task_id` of the
                                             `WorkflowCard` item in the conversation: that joins
@@ -3595,7 +3718,8 @@ GET    /api/terms/{id}/agents               What the agents of this terminal's s
                                             model?, parent?, tries, earlier_ids, state, why?,
                                             readable, started_unix?, ended_unix?, duration_ms?,
                                             last_write_unix?, tools?, errors?, output_tokens?,
-                                            context_tokens?, pending?, last_tool?}`. `label` is
+                                            context_tokens?, pending?, last_tool?, said?}`.
+                                            `label` is
                                             the name it was given, else its type, else its id.
                                             `model` is the harness's name for it, short (`opus`)
                                             until the agent's first answer is read. Texts are
@@ -3610,8 +3734,12 @@ GET    /api/terms/{id}/agents               What the agents of this terminal's s
                                             for thinking, waiting or stuck, and no total or
                                             percentage: none of them is on disk.
                                             `why` is there for `failed` and only then: `limit`
-                                            (a usage limit) or `error` (anything else). The
-                                            error's text is not sent.
+                                            (a usage limit) or `error` (anything else).
+                                            `said` is one sentence, at most 160 characters: of
+                                            the answer of a `finished` agent (the same as
+                                            `gave.first` below), or of the error of a `failed`
+                                            one. It is absent in every other state, and when no
+                                            such text was found.
                                             An agent that was tried again is ONE row under its
                                             newest `id`: `tries` counts the tries, 1 being the
                                             first, and `earlier_ids` are the ids it had before,
@@ -3638,7 +3766,9 @@ GET    /api/terms/{id}/agents               What the agents of this terminal's s
                                             at_unix?}` is the call started last, with or without
                                             a result. `target` is a file's name without its
                                             folder, a search pattern, a host, or for a command
-                                            its description, else the first line of the command.
+                                            its description or omp's short intent, else the
+                                            first line of the command. An omp edit names the
+                                            first file it opens.
                                             Secrets are removed; paths inside a command are not.
                                             The table of a finished workflow needs only this
                                             route: the run with the card's `task_id` (asked for
@@ -3656,8 +3786,110 @@ GET    /api/terms/{id}/agents               What the agents of this terminal's s
                                             in the background). The files are read at most once
                                             in 2 s per terminal, so asking faster gains nothing.
                                             Derived per request, facts kept in memory only, no
-                                            SSE event, no history row. Prompts, results and
-                                            errors are never on this route.
+                                            SSE event, no history row. No request, answer or
+                                            error is on this route; one sentence of an answer or
+                                            an error is (`said`). The rest is at `/about`.
+GET    /api/terms/{id}/agents/{agent}/about
+                                            One agent at a glance: what it was asked, did and
+                                            gave back. `{agent}`, `run`, the gate, the binding,
+                                            the check of the pair (404), `no-store` and the 400s
+                                            are as for `/tail`. Query `?run=<run id>&rev=<rev>`
+                                            only.
+                                            Answers `kb-agent-about/1`: `{schema, available,
+                                            reason?, as_of_unix, rev?, unchanged?, partial,
+                                            asked?, did?, gave?, words?, trouble?}`. An expected
+                                            state is 200 with `available:false` and the list's
+                                            `reason`. A field marked `?` is ABSENT when it is
+                                            not known. All of it is taken from the agent's log
+                                            by rule: a sentence is copied, never written, and no
+                                            model reads it. Texts are scrubbed of secrets as a
+                                            whole and then cut; `cut:true` says so. The rest of
+                                            a path, a request or an answer is sent as it is:
+                                            this is private text, behind the terminal gate.
+                                            `rev` is opaque. Send the last one back: when
+                                            nothing changed the answer is `{schema, available,
+                                            as_of_unix, rev, unchanged:true, partial:false}` and
+                                            what is held stays. `partial:true`: a long log is
+                                            read in parts (at most 8 MiB or 1.5 s per request)
+                                            and a later poll knows more; such an answer is never
+                                            `unchanged`. The request stands at the start of the
+                                            log, so it is there at once.
+                                            `asked` `{first, text, cut, chars, operator?,
+                                            context?, later, later_more, after}`. `first`: the
+                                            first plain sentences (at most 400 characters).
+                                            `text`: the start of the request (at most 8,000),
+                                            `chars` the length of all of it; `/asked` gives the
+                                            rest. `operator` `{text, cut}`: the operator's words
+                                            that a workflow puts before a task. `context`
+                                            `{text, cut}`: what omp shares with all agents of a
+                                            batch. `later`: the newest 8 messages that came
+                                            while it worked, `{at_unix?, from?, text, cut}`,
+                                            oldest first, `from` only when another agent sent
+                                            it; `later_more` counts the older ones. `after`
+                                            `[{id, label}]`: agents of the same run whose result
+                                            stands in the request word for word and was there
+                                            before this agent was started, at most 12. One that
+                                            got a result in other words is not in it, and omp
+                                            has none.
+                                            `did` `{steps, groups}`: `steps` counts the tool
+                                            calls, the handing over of the answer left out. A
+                                            group is `{kind, count, calls, failed}`, in this
+                                            order and only when it has calls: `changed` (files),
+                                            `check` (tests, builds, linters), `commit`, `pull`
+                                            (pull requests opened), `read` (files), `look`
+                                            (searches and commands that only read), `web`,
+                                            `agent`, `command`, `other`. `count` is different
+                                            files for `changed` and `read`, commits, or pull
+                                            requests; else it is `calls`. One command can be in
+                                            several groups and one edit can change several
+                                            files, so the groups do not add up. A file that a
+                                            command changes is not in `changed`. A `failed` step
+                                            is ordinary work.
+                                            `gave` `{at_unix?, times, worked_on, first, text?,
+                                            fields?, cut}`: the last answer. `text`, or `fields`
+                                            for a structured one: `{name, label, value}` with
+                                            `value.kind` `text` `{text}`, `flag` `{on}`,
+                                            `number` `{text}`, `list` `{items, more}`, `records`
+                                            `{records, more}`, `record` `{fields}` or `empty`.
+                                            `times`: how often it answered. `worked_on:true`: it
+                                            went on after that.
+                                            `words` `{at_unix?, text}`: its newest words that
+                                            are not the answer. `trouble` `{why, at_unix?,
+                                            text?}`: the error that is the last thing in its
+                                            log, `why` as in the list.
+                                            Poll every 3 s while the agent's page is on screen
+                                            and it is `open` or the answer `partial`; once more
+                                            when its state leaves `open`, then not again; 10 s
+                                            after a read that failed. The log is read at most
+                                            once in 2 s per agent, and once more when a newer
+                                            listing says that it grew. Kept in memory only: no
+                                            SSE event, no history row, no CLI verb, never served
+                                            to a guest or a reader.
+GET    /api/terms/{id}/agents/{agent}/asked
+                                            The whole request of that agent, `kb-agent-asked/1`:
+                                            `{schema, available, reason?, as_of_unix, text?,
+                                            cut}`, at most 200,000 characters. Query `?run=`
+                                            only. No `text` in an available answer: no request
+                                            was found in what is read so far. Ask once, when it
+                                            is opened. The rest as for `/about`.
+GET    /api/terms/{id}/agents/{agent}/steps
+                                            The steps of one group, `kb-agent-steps/1`:
+                                            `{schema, available, reason?, as_of_unix, partial,
+                                            kind?, total, more, steps}`. Query `?run=&kind=`
+                                            only; `kind` is one of the ten above and is
+                                            required, anything else is 400. The newest 200,
+                                            oldest first; `total` is the group's `calls` and
+                                            `more` how many older ones were left out.
+                                            A step is `{n, at_unix?, tool, target?, result,
+                                            note?}`: `n` its number in the agent's own work,
+                                            `target` the file as it was written, the pattern,
+                                            the host, or what the command is for, `result` `ok`,
+                                            `failed`, `open` (no result yet) or `unclear` (none
+                                            ever came, or a check whose output does not say).
+                                            `note` is the line that says what failed, or the
+                                            commit, or the pull request.
+                                            Ask when a group is opened, and again when `rev`
+                                            changes while it is open. The rest as for `/about`.
 GET    /api/terms/{id}/agents/{agent}/tail  The turns of one agent, read-only, while it works
                                             and after. `{agent}` is an `id` (or one of the
                                             `earlier_ids`) of the list above. Query `?run=<run
@@ -3720,10 +3952,23 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             always 200 with `Cache-Control:
                                             no-store` for an expected state:
                                             `{schema, available, reason?,
-                                            session_id?, turns, capture_newest_turn_id,
+                                            session_id?, turns, rewound_turns?,
+                                            judged_from?, capture_newest_turn_id,
                                             next_from, size, gap, cursor?, unchanged?,
                                             delta?, as_of_unix, last_entry_unix?,
                                             last_answer_unix?, writing?}`.
+                                            `rewound_turns` names the turns of the window
+                                            that the conversation went back from, on every
+                                            answer, sent turns or not; absent when there
+                                            is none. `judged_from` is the oldest turn it
+                                            speaks for: from there on a turn it does not
+                                            name is part of the conversation, whatever an
+                                            older capture said. Absent when the transcript
+                                            does not tell, as in a window of more than
+                                            20,000 records. In omp a go-back shows at once
+                                            when kb's extension reports it (`POST
+                                            /api/sessions/went-back`), in Claude Code with
+                                            the next message.
                                             `last_entry_unix` and `last_answer_unix`
                                             say when the newest entry of the
                                             transcript, and the newest one of the
@@ -3781,8 +4026,8 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             be matched against a capture and is
                                             dropped by the client once a capture
                                             passes its `ts`). `ordinal` is local to
-                                            the window, `raw_lines` is empty, and a
-                                            rewind is not marked. The tail contributes
+                                            the window and `raw_lines` is empty.
+                                            The tail contributes
                                             only turns strictly after `after` (default:
                                             the newest turn of the last capture when
                                             the daemon already holds that capture's
@@ -3890,6 +4135,13 @@ POST   /api/terms/{id}/enter                Body `{viewer?}`. While the
                                             is treated as not blocked
                                             and its reply carries
                                             `x-kb-term-state: unbound`.
+                                            A Claude session that asks is
+                                            looked at first: when its
+                                            screen proves that the
+                                            question has its answer, the
+                                            Enter goes. The same holds
+                                            for `paste` with `enter` or
+                                            `if_free`.
                                             The runner then waits for
                                             the pane to be quiet (400 ms
                                             by default) and answers
@@ -3932,8 +4184,9 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?,
                                             A screen that cannot be read is 409
                                             `urn:kb:errors:term-screen-unread`;
                                             a prompt that got its answer in the
-                                            last 30 s, and that no read since has
-                                            seen gone, is 409
+                                            last 30 s and that no read since has
+                                            seen gone, or in whose place Claude's
+                                            input box is back, is 409
                                             `urn:kb:errors:term-prompt-answered`;
                                             a prompt whose program shows only a part
                                             of what it asks about takes `Esc` alone,
@@ -4086,7 +4339,8 @@ POST   /api/terms/search/past               Look for one text in the
                                             "title", "project",
                                             "harness", "ended_unix",
                                             "open_term", "lines":
-                                            [{"turn", "role", "text"}]}],
+                                            [{"turn", "role", "text",
+                                            "left_behind"}]}],
                                             "more", "partial"}`. At most
                                             12 conversations, newest
                                             first, each once: its newest
@@ -4101,6 +4355,8 @@ POST   /api/terms/search/past               Look for one text in the
                                             `assistant` or `tool`, `turn`
                                             the stable turn id
                                             (`/sessions/{id}#t-...`).
+                                            `left_behind`: the conversation
+                                            went back from this message.
                                             `project` and `open_term` (the
                                             terminal it runs in now) can
                                             be null. The keyword lane
@@ -4198,7 +4454,8 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
                                             which session ran in it;
                                             `harness_unsupported`: a shell;
                                             `already_open`: its session runs in
-                                            another terminal since), 409
+                                            another terminal since, or outside
+                                            kb), 409
                                             `resume-cwd-missing`, 409
                                             `pause-in-progress`, 409
                                             `runner-too-old`. Nothing resumes by
@@ -4965,7 +5222,7 @@ POST /api/dispatch/{id}/report              the omp extension seam (DISP35), LOO
 POST /api/dispatch/pause                    pause all dispatch (a `policy` row, reason `pause`); `state` is `paused`.
 POST /api/dispatch/resume                   lift the pause (reason `unpause`); `state` is `running`.
 POST /api/dispatch/hands-off                body `{session_id, on}` (`session_id` a plain token: letters, digits, `-` `_` `.`, at most 128; anything else is a 400): mark one session hands-off or lift it (a `policy` row, reason `hands-off`/`hands-on`, `to.session_id`).
-POST /api/dispatch/perm                     DISP42, the Claude permission hook (`plugins/kb-memory/hooks/kb-perm.sh`), LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon): body `{session_id, tool_name, tool_input, wait_secs?}` (unknown fields refused; `wait_secs` is the wait the hook will use, clamped to 5..300, default 120). An optional query `?asked_by=<name>` names the subagent that asks (scrubbed, at most 64 characters, kept in memory only); the waiting act then carries `asked_by`. It is a query and not a body field so that an older daemon, which refuses unknown body fields, ignores it. A bodiless 404 (before the body is read) unless `[dispatch] enabled` AND `[dispatch] permission_hook` are on. The caller is always a CLAIMED agent session, never the operator. Refusals in order: 403 `loopback-only` (XFF walked), 400 on a bad body (session id and tool name must be plain tokens), 503 `dispatch-paused`, 409 `hands-off`, 429 `rate-cap` (shared with claim and report; a permission request counts once, so twelve a minute pass and the thirteenth is refused), then the standing rules are consulted (DISP43, see `POST /api/dispatch/rules`), then 503 `queue-full`, and ONE `answer` row is appended: `consent: operator`, `from` the session, `to` that session, `reason: permission`, `answers{tool, args_scrubbed, args_sha}` and no text body. `args` is the Bash `command`, the path of a file tool, else a one-line summary of the input's keys and string values. The path is read from the key the harness reads: `file_path` for the Claude names (Write, Edit, Read, MultiEdit; `notebook_path` for NotebookEdit), `path` for omp's lower-case names. When a file tool's input names another place too (the other key, a rename target, a list of paths, or omp's text `input`), kb cannot tell which file the call acts on: the card shows every place as `key=value` lines, the act carries `target_unclear: true`, and no standing rule answers it. Invisible characters (zero-width, bidirectional overrides and the like) are shown as `\u{202E}`, and no allow rule answers a call that holds one. When the scrub changed the text the act carries `text_redacted: true` and cannot be allowed here (see `perm-decision`). The text is scrubbed with the secrets floor FIRST and then capped (2000 bytes, 200 for a summary, a visible `...[truncated]` marker). Raw `tool_input` is never stored. A Bash call that carries `dangerouslyDisableSandbox: true` (the JSON boolean, nothing else) is NEVER answered by an allow rule (a deny rule still applies, and a matching allow rule leaves the request `pending-operator`): the stored argument ends with ` [sandbox off]` and the card carries a fixed `consent_note` saying the call asks to run outside the sandbox. `run_in_background: true` does not change the verdict (the rule answers the same command); the stored argument ends with ` [background]` so the board and `kb dispatch show` name it. Both words are appended after the cap and are not part of the argument rules match on. `202 {id, state: "pending-operator"}`; when a standing rule answers it, `202 {id, state: "allow"|"deny", rule_id}` and no card is ever queued (see the rules below). A second identical command is a NEW request; a newer request of the same session closes every older one still waiting `ended` with `outcome{ended, answered-natively}`. A daemon restart ends every request still waiting at BOOT (`outcome{expired, restart}`, so no card outlives it; a poll answers `gone`). The daemon also closes a request itself 10 s after the `wait_secs` the hook announced (`outcome{expired, hook-lost}`), so a killed hook cannot leave a live card. The consent window is five minutes. DISP44 adds an optional body field `harness` (`claude` or `omp`, anything else 400): it labels the card's target only when the live registry knows no harness for the session (the registry wins), so an omp extension that posts before its first beat shows as omp; omp's lower-case `bash` (`command`) and file tools (`path`) show their argument like the Claude ones. DISP44 also adds an optional `truncated` boolean (default false): the caller sets it whenever it cut or dropped any part of the input before posting, and the daemon then treats the argument as incomplete whatever its length (no standing rule can answer it, and the card shows the `...[truncated]` marker). The omp extension (`kb-omp.ts`) posts from `tool_approval_requested`, which fires only when a native omp prompt exists, and applies the operator's Allow once or Deny to that prompt with `resolveToolApproval` (one call, never a session grant; the deny message cannot be delivered that way and the omp card does not offer one). The human answering in the terminal first wins and closes the card `answered-natively`.
+POST /api/dispatch/perm                     DISP42, the Claude permission hook (`plugins/kb-memory/hooks/kb-perm.sh`), LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon): body `{session_id, tool_name, tool_input, wait_secs?}` (unknown fields refused; `wait_secs` is the wait the hook will use, clamped to 5..300, default 120). An optional query `?asked_by=<name>` names the subagent that asks (scrubbed, at most 64 characters, kept in memory only); the waiting act then carries `asked_by`. An optional `?call=<name>` (1..200 of `[A-Za-z0-9_.:-]`) names the call that asks, as the `blocked` beat of the same question does, so the decision ends that question and no other. Both are query parameters and not body fields so that an older daemon, which refuses unknown body fields, ignores them. A bodiless 404 (before the body is read) unless `[dispatch] enabled` AND `[dispatch] permission_hook` are on. The caller is always a CLAIMED agent session, never the operator. Refusals in order: 403 `loopback-only` (XFF walked), 400 on a bad body (session id and tool name must be plain tokens), 503 `dispatch-paused`, 409 `hands-off`, 429 `rate-cap` (shared with claim and report; a permission request counts once, so twelve a minute pass and the thirteenth is refused), then the standing rules are consulted (DISP43, see `POST /api/dispatch/rules`), then 503 `queue-full`, and ONE `answer` row is appended: `consent: operator`, `from` the session, `to` that session, `reason: permission`, `answers{tool, args_scrubbed, args_sha}` and no text body. `args` is the Bash `command`, the path of a file tool, else a one-line summary of the input's keys and string values. The path is read from the key the harness reads: `file_path` for the Claude names (Write, Edit, Read, MultiEdit; `notebook_path` for NotebookEdit), `path` for omp's lower-case names. When a file tool's input names another place too (the other key, a rename target, a list of paths, or omp's text `input`), kb cannot tell which file the call acts on: the card shows every place as `key=value` lines, the act carries `target_unclear: true`, and no standing rule answers it. Invisible characters (zero-width, bidirectional overrides and the like) are shown as `\u{202E}`, and no allow rule answers a call that holds one. When the scrub changed the text the act carries `text_redacted: true` and cannot be allowed here (see `perm-decision`). The text is scrubbed with the secrets floor FIRST and then capped (2000 bytes, 200 for a summary, a visible `...[truncated]` marker). Raw `tool_input` is never stored. A Bash call that carries `dangerouslyDisableSandbox: true` (the JSON boolean, nothing else) is NEVER answered by an allow rule (a deny rule still applies, and a matching allow rule leaves the request `pending-operator`): the stored argument ends with ` [sandbox off]` and the card carries a fixed `consent_note` saying the call asks to run outside the sandbox. `run_in_background: true` does not change the verdict (the rule answers the same command); the stored argument ends with ` [background]` so the board and `kb dispatch show` name it. Both words are appended after the cap and are not part of the argument rules match on. `202 {id, state: "pending-operator"}`; when a standing rule answers it, `202 {id, state: "allow"|"deny", rule_id}` and no card is ever queued (see the rules below). A second identical command is a NEW request; a newer request of the same session closes an older one still waiting `ended` with `outcome{ended, answered-natively}`, unless the question of the older one is open still (subagents ask side by side). When the hook has its answer, or a rule gave it, the question of the request ends on `live-status` at once. A daemon restart ends every request still waiting at BOOT (`outcome{expired, restart}`, so no card outlives it; a poll answers `gone`). The daemon also closes a request itself 10 s after the `wait_secs` the hook announced (`outcome{expired, hook-lost}`), so a killed hook cannot leave a live card. The consent window is five minutes. DISP44 adds an optional body field `harness` (`claude` or `omp`, anything else 400): it labels the card's target only when the live registry knows no harness for the session (the registry wins), so an omp extension that posts before its first beat shows as omp; omp's lower-case `bash` (`command`) and file tools (`path`) show their argument like the Claude ones. DISP44 also adds an optional `truncated` boolean (default false): the caller sets it whenever it cut or dropped any part of the input before posting, and the daemon then treats the argument as incomplete whatever its length (no standing rule can answer it, and the card shows the `...[truncated]` marker). The omp extension (`kb-omp.ts`) posts from `tool_approval_requested`, which fires only when a native omp prompt exists, and applies the operator's Allow once or Deny to that prompt with `resolveToolApproval` (one call, never a session grant; the deny message cannot be delivered that way and the omp card does not offer one). The human answering in the terminal first wins and closes the card `answered-natively`.
 GET  /api/dispatch/perm/{id}?session_id=    DISP42, LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon), same 404 rule: the hook's poll, `{state: "pending"|"allow"|"deny"|"gone", message?}`. `allow` covers ONE call (the first read of it appends `outcome{delivered}` once); `deny` carries the operator's one-line message (scrubbed, 200 chars, in memory only, never written to the ledger) when there is one; `gone` means nothing can answer it here any more: the act was closed, replaced by a newer request, expired, or the session's registry row went from blocked to not blocked (the human answered at the native dialog; the daemon then appends `outcome{ended, answered-natively}` once). A request is only judged answered natively after its row was seen blocked at least once, so a blocked beat that arrives late cannot close it. A global pause does NOT turn a waiting request `gone`: the operator may still tap. A session id that does not match the request is a 404.
 POST /api/dispatch/perm/{id}/giveup         DISP42, LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon), same 404 rule: body `{session_id}`. The hook is leaving without an answer (its deadline, its parent gone, a signal, a poll error). It is a FINAL POLL, so a decision tapped in the last second is returned (`{state: "allow"|"deny", message?}`) instead of lost; a request still waiting is closed `outcome{expired, hook-timeout}` and answers `gone`, so its card leaves Needs you and a later tap is refused 409 `stale-block`. A request already answered natively is closed `answered-natively` as for a poll. A request that is already closed answers `gone` and writes nothing more; another session's id is a 404.
 POST /api/dispatch/{id}/perm-decision       DISP42, OPERATOR ONLY (the terminal-tier gate, like approve and deny: token callers refused, no loopback bypass): body `{decision: "allow"|"deny", tool, args_sha, message?}` (a message goes with a deny only). `{id}` is the permission request, or an agent's proposal on it (then the decision applies to the request). `allow` on a request that carries `text_redacted` is 409 `text-redacted` with nothing written: the card hides a part of the call, so answer in the terminal or deny it here. Compare-and-set under the start lock: the act must still be `pending-operator` and `{id, tool, args_sha}` must equal the stored row, else 409 `stale-block` with nothing written (also for a request answered natively, replaced, or lost to a restart); an expired one is 409 `expired`. `allow` appends the operator's `approve` row, `deny` the `deny` row. A generic `POST /api/dispatch/{id}/approve` on a permission request is 409 `perm-needs-decision` (it has no compare-and-set); a generic deny still closes it. `200 {ids, state}`.
@@ -5325,7 +5582,7 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             answer. No re-ranking.
 
 # OL IDEA5 — "since you left", the PROJECT axis
-GET  /api/changes?since=<unix>[&until=<unix>&detail=day
+GET  /api/changes?since=<unix>[&until=<unix>&detail=day&fold=short
                     &project=ID_OR_LABEL&session=SID]
                                             what happened across PROJECTS
                                             since a time: the sessions that
@@ -5500,9 +5757,37 @@ GET  /api/changes?since=<unix>[&until=<unix>&detail=day
                                             the day used of a plan is terminal
                                             tier and not here: GET
                                             /api/usage-by-session?window=day.
+                                            `fold=short` (the only value, and only
+                                            with `detail=day`; anything else is a
+                                            400) is for a window of many days. A
+                                            conversation then also has `requests`,
+                                            what was asked in it over its own parts
+                                            of the window, without its subagents,
+                                            and `conversation`, the id it is known
+                                            by while it runs, when that is not
+                                            `session_id` (a later part).
+                                            One with at most one request that is not
+                                            open now, or that runs as a helper
+                                            inside one of kb's terminals, leaves
+                                            `sessions[]` before the cut at 40 and
+                                            stands in `short_runs` {total, commits,
+                                            sessions[40]}, latest first, with
+                                            `commits_total` and an empty
+                                            `commits[]`. `talks_total` counts the
+                                            others and `sessions_truncated` is about
+                                            them. A conversation of which only later
+                                            parts are in the window is never short:
+                                            what was asked before is not counted; `sessions_total`, `commit_count`
+                                            and `totals` still count all. Slates and
+                                            `waiting` are left out, and a project
+                                            with neither a conversation nor
+                                            something written is not a group. The
+                                            fold is for the eye: it orders nothing
+                                            and reaches no search and no recall.
                                             Without `until` and `detail` the
-                                            body is what it was. CLI: `kb
-                                            changes --day`; page: `/day`.
+                                            body is what it was, and without `fold`
+                                            a day is. CLI: `kb changes --day`; page:
+                                            `/sessions` (Worklog).
 
 # v0.38 CT-D1 — the ONE context pack
 GET  /api/context?q=…[&cwd=PATH&budget=N&session=SID&no_floor=true
@@ -5796,6 +6081,23 @@ GET    /api/memory/recall?sort=ORDER[&cursor=…&limit=N&scope=…&project=…&f
                                             `degraded`. 400 for a `q`, an
                                             unknown `sort`, an unreadable
                                             cursor or one of another `sort`.
+                                            `group=NAME` asks for the list too, and
+                                            leaves only one group of
+                                            `/api/memory/groups` (`*` = the memories
+                                            every project gets).
+GET    /api/memory/groups[?sort=ORDER&each=N&scope=…&project=…&for_kb=…]
+                                            the same memories by project (what the
+                                            /memory page opens with):
+                                            {groups:[{name, total, hits}], total,
+                                            ms, degraded?}. `*` (the memories every
+                                            project gets) comes first, then the
+                                            projects, the one with the newest memory
+                                            first; a memory of two projects stands
+                                            in both and counts once in `total`.
+                                            `each` (3, at most 10) rows come along,
+                                            in the order of `sort` (`newest` when
+                                            absent). A listing: nothing in it
+                                            touches recall.
 GET    /api/memory/census?kb=NAME[&offset=N&limit=N&type=TYPE&sort=unverified]
                                             MI-W1.2 — single-kb, uncapped-total
                                             paginated scan of ONE memory
@@ -5946,7 +6248,8 @@ GET    /api/kb/{kb}/memories/{id}/commits   CT-F1 — the memory↔commit EXACT-
                                             session_id, sha_full, sha?,
                                             subject?, repo_root?,
                                             recorded_at}]}.
-GET    /api/memory/triage[?kb=NAME&limit=N] MI-W4.4 — the bounded, DERIVED
+GET    /api/memory/triage[?kb=NAME&limit=N&reasons=CSV]
+                                            MI-W4.4 — the bounded, DERIVED
                                             hygiene queue (`kb memory
                                             triage`'s data source). Gathers
                                             candidates from the SAME reads
@@ -5976,7 +6279,37 @@ GET    /api/memory/triage[?kb=NAME&limit=N] MI-W4.4 — the bounded, DERIVED
                                             {items:[{kb, id, title,
                                             source_relative, reason_kind,
                                             reason, urgency, …the ranking
-                                            terms behind reason}], scanned}.
+                                            terms behind reason, copy?, other?,
+                                            lost?, other_links?,
+                                            flag_comment_id?}], total, scanned}.
+                                            `reasons` (the names of `reason_kind`)
+                                            leaves only items with one of them; it
+                                            is read before the most urgent reason is
+                                            picked, so a stronger one hides nothing;
+                                            an unknown name is a 400. `total` counts
+                                            the items before `limit` cuts.
+                                            A pair of double memories is ONE item,
+                                            on the copy to give up: the older one,
+                                            unless only that way a project would
+                                            lose the memory; never a pinned one.
+                                            `copy` is that memory and `other` the
+                                            one that stays (for
+                                            `superseded_not_forgotten`: the newer
+                                            one), each {kb, id, title, summary?,
+                                            source_relative, created_unix?,
+                                            reach:{every_project, projects}}.
+                                            `other_links` are the links to PUT on
+                                            `other` BEFORE `copy` is forgotten, and
+                                            `lost` (a reach) is who still would no
+                                            longer get the memory; both are absent
+                                            when there is nothing to say. A pair
+                                            waits while one side is flagged, and is
+                                            no question when one side is superseded.
+                                            A corpus whose pins or links could not
+                                            be read has no pairs in the answer.
+                                            `flag_comment_id` is the open
+                                            `[kb-flag]` comment: resolving it says
+                                            the memory is right.
 GET    /api/memory/tombstone-era           MI-W2.4c — EPOCH HONESTY marker:
                                             {started_unix} — the moment this
                                             daemon became able to soft-forget
@@ -6349,6 +6682,9 @@ GET    /api/terms/{id}/changes              the changed files of the launch cwd 
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD (or the branch's start) in the launch cwd, typed states [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/agents               the agents of the session: state, open tool call, figures, kb-agents/1 [terminal]
+GET    /api/terms/{id}/agents/{agent}/about  one agent at a glance: asked, did, gave, kb-agent-about/1 [terminal]
+GET    /api/terms/{id}/agents/{agent}/asked  one agent's whole request, kb-agent-asked/1 [terminal]
+GET    /api/terms/{id}/agents/{agent}/steps  the steps of one kind of one agent, kb-agent-steps/1 [terminal]
 GET    /api/terms/{id}/agents/{agent}/tail  one agent's turns, live and read-only, kb-conv-tail/1 [terminal]
 GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, the message being written, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
@@ -6426,7 +6762,8 @@ POST   /api/term-prompts/{project}/{item}/send
                                             agents work on), `unlinked`,
                                             `no-turn-yet`, `unreachable`,
                                             `earlier`, `stopped` (the turn
-                                            failed); absent: for the end of the
+                                            failed), `you-stopped` (a person
+                                            stopped it); absent: for the end of the
                                             turn), `sending`, `unsure` (may have
                                             been sent; never sent again),
                                             `written` (in the input line, Enter

@@ -70,7 +70,8 @@
           "duration_ms": 590000,
           "last_write_unix": 1799999090,
           "tools": 47,
-          "context_tokens": 133000
+          "context_tokens": 133000,
+          "said": "The work is split in three parts."
         }
       ]
     }

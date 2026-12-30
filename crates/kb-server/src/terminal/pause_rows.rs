@@ -48,6 +48,8 @@ pub(crate) struct PauseInputs<'a> {
     pub(crate) planned: &'a HashMap<String, (i64, TermEndedBy)>,
     /// Terminals with a pause or resume running now.
     pub(crate) busy: &'a HashSet<String>,
+    /// Sessions that run now outside kb.
+    pub(crate) outside: &'a HashSet<String>,
     pub(crate) now: i64,
 }
 
@@ -269,13 +271,13 @@ pub(crate) fn merge_pause_facts(mut items: Vec<TermItem>, inp: &PauseInputs<'_>)
             items.push(ledger_only_item(rec, ended));
         }
     }
-    close_reopened(&mut items);
+    close_reopened(&mut items, inp.outside);
     items
 }
 
-/// A session runs in one terminal at a time: the one that ended is not offered
-/// for a resume while its session goes on in another.
-fn close_reopened(items: &mut [TermItem]) {
+/// A session runs in one place at a time: the terminal that ended is not
+/// offered for a resume while its session goes on in another, or outside kb.
+fn close_reopened(items: &mut [TermItem], outside: &HashSet<String>) {
     let running: HashSet<String> = items
         .iter()
         .filter(|i| !i.stale && !i.pane_dead && i.ended.is_none())
@@ -284,7 +286,8 @@ fn close_reopened(items: &mut [TermItem]) {
     for ended in items.iter_mut().filter_map(|i| i.ended.as_mut()) {
         let resume = &mut ended.resume;
         let sid = resume.resume_sid.as_ref();
-        if resume.available && sid.is_some_and(|sid| running.contains(sid)) {
+        if resume.available && sid.is_some_and(|sid| running.contains(sid) || outside.contains(sid))
+        {
             resume.available = false;
             resume.unavailable = Some(TermResumeUnavailable::AlreadyOpen);
         }
@@ -309,6 +312,7 @@ pub(crate) fn merge_for_list(
         .map(|(k, v)| (k.clone(), (v.deadline_unix, TermEndedBy::Policy)))
         .collect();
     let busy = pause::busy_ids(state);
+    let outside = state.live_registry.running_outside(now);
     merge_pause_facts(
         items,
         &PauseInputs {
@@ -316,6 +320,7 @@ pub(crate) fn merge_for_list(
             fold: &fold,
             planned: &planned,
             busy: &busy,
+            outside: &outside,
             now,
         },
     )
@@ -372,6 +377,17 @@ mod tests {
         ledger: &[serde_json::Value],
         now: i64,
     ) -> Vec<serde_json::Value> {
+        merged_beside(&HashSet::new(), runner, enrichment, ledger, now)
+    }
+
+    /// The same while the sessions of `outside` run outside kb.
+    fn merged_beside(
+        outside: &HashSet<String>,
+        runner: Option<&serde_json::Value>,
+        enrichment: Option<&serde_json::Value>,
+        ledger: &[serde_json::Value],
+        now: i64,
+    ) -> Vec<serde_json::Value> {
         let mut data = serde_json::json!([]);
         if let Some(r) = runner {
             data = serde_json::json!([r.clone()]);
@@ -395,6 +411,7 @@ mod tests {
                 fold: &fold,
                 planned: &planned,
                 busy: &busy,
+                outside,
                 now,
             },
         );
@@ -498,6 +515,14 @@ mod tests {
         assert_eq!(resume_beside(sid)["available"], false);
         assert_eq!(resume_beside(sid)["unavailable"], "already_open");
         assert_eq!(resume_beside(&"another".into())["available"], true);
+        // It goes on outside kb.
+        for (id, open) in [(sid.as_str().unwrap(), true), ("another", false)] {
+            let outside = HashSet::from([id.to_string()]);
+            let out = merged_beside(&outside, None, None, ledger, 1_766_500_000);
+            let resume = &out[0]["ended"]["resume"];
+            assert_eq!(resume["available"], !open, "{id}");
+            assert_eq!(resume["unavailable"] == "already_open", open, "{id}");
+        }
     }
 
     /// A reap writes a `remove` row: the ledger must stop resurrecting it.
@@ -588,6 +613,7 @@ mod tests {
                 fold: &fold,
                 planned: &planned,
                 busy: &busy,
+                outside: &HashSet::new(),
                 now: 480,
             },
         );

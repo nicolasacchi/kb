@@ -384,7 +384,8 @@ hook_blocked_tool_field() {
 
 # hook_inferred_unblock <harness> - exit 0 for a harness whose hook surface
 # has a permission-request event but NO resolution event, so the unblock is
-# inferred from the first PostToolUse after the block (claude, codex, grok).
+# inferred from the first PostToolUse after the block (codex, grok), or from the
+# end of the call that asked (claude, see hook_asks).
 # omp and opencode report the resolution explicitly.
 hook_inferred_unblock() {
   case "$1" in claude | codex | grok) return 0 ;; esac
@@ -419,6 +420,7 @@ hook_marker_seen() {
 
 # hook_tool_input - read the PreToolUse / PostToolUse payload from stdin. Sets
 #   in_sid in_tool in_agent in_tpath   the fields the gates need ('' if absent)
+#   in_hook in_interrupt               the event's name; 1 when a person cut the call off
 #   in_payload                         the payload for kb-beat.sh, one line,
 #                                      without the tool's result
 # rc 1 = no JSON object. jq reads the hook's stdin itself: a harness may hand
@@ -428,18 +430,147 @@ hook_marker_seen() {
 # field into the next one.
 hook_tool_input() {
   local out head
-  in_sid="" in_tool="" in_agent="" in_tpath="" in_payload=""
+  in_sid="" in_tool="" in_agent="" in_tpath="" in_hook="" in_interrupt="" in_payload=""
   out="$(jq -r '
     def s: if type == "string" then gsub("[\n\u001f]"; "") else "" end;
     if type != "object" then empty else
-      ([(.session_id // .sessionId), (.tool_name // .toolName), .agent_id, .transcript_path]
+      ([(.session_id // .sessionId), (.tool_name // .toolName), .agent_id, .transcript_path,
+        .hook_event_name, (if .is_interrupt == true then "1" else "" end)]
         | map(s) | join("\u001f")),
-      (del(.tool_response, .toolResponse, .tool_result, .toolResult) | tojson)
+      (del(.tool_response, .toolResponse, .tool_result, .toolResult, .tool_calls, .error) | tojson)
     end' 2>/dev/null)" || true
   [ -n "$out" ] || return 1
   head="${out%%$'\n'*}"
   in_payload="${out#*$'\n'}"
-  IFS=$'\x1f' read -r in_sid in_tool in_agent in_tpath <<<"$head" || true
+  IFS=$'\x1f' read -r in_sid in_tool in_agent in_tpath in_hook in_interrupt <<<"$head" || true
+  return 0
+}
+
+# --- which question an answer belongs to (Claude Code) ------------------------
+# Claude says that it asks, but not that it was answered: the end of the call
+# says so. The questions that are open are kept in one file per session,
+# beat-blocked-<sid>, one line each: agent TAB call. The agent is empty for the
+# main thread. The call is empty when nobody said which call asks (a sandboxed
+# command that wants the network is announced by the Notification alone).
+
+# The call of an MCP form. Neither its notification nor its end says which form.
+HOOK_FORM_CALL="elicitation:-"
+
+# hook_call_key - print the name of the call in the hook payload on stdin:
+# <tool>:<16 hex over the sorted tool_input>. PermissionRequest carries no
+# tool_use_id, so the input is what it shares with the end of the call. The
+# answers change the input of the two tools that ask by themselves: they have no
+# hash. Prints nothing without a tool name or a sha256 program.
+hook_call_key() {
+  local out tool h
+  out="$(jq -cS 'objects | (.tool_name | strings), (.tool_input // {})' 2>/dev/null)" || return 0
+  tool="${out%%$'\n'*}"
+  tool="${tool#\"}"
+  tool="${tool%\"}"
+  [[ "$tool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]] || return 0
+  case "$tool" in
+    AskUserQuestion | ExitPlanMode)
+      printf '%s:-' "$tool"
+      return 0
+      ;;
+  esac
+  h="$(printf '%s' "${out#*$'\n'}" | { sha256sum || shasum -a 256; } 2>/dev/null)" || h=""
+  h="${h:0:16}"
+  [[ "$h" =~ ^[0-9a-f]{16}$ ]] || return 0
+  printf '%s:%s' "$tool" "$h"
+}
+
+# hook_asks <file> <op> [agent] [call] - change the file of open questions.
+#   add    one more question. Without a call (a question that may be one kb
+#          knows already) only when none is open; one of a tool that asks by
+#          itself (`:-`) once. Two calls with one input ask twice under one name.
+#          Keeps the last 8.
+#   call   the call of this agent ended. Of two under one name, one is left, and
+#          nothing is said yet. A question without a call is not ended by it: a
+#          call that ran beside it says nothing about it, the end of the batch does.
+#   agent  every question of this agent is over.
+#   form   the oldest MCP form was answered, whoever asked.
+# rc 0 = added, or something is over. After a removal ASK_SCOPE (call | agent), ASK_AGENT
+# and ASK_CALL say what is over. Several hooks run at once, so the file is read
+# and replaced under a lock.
+hook_asks() {
+  local f="$1" op="$2" agent="${3:-}" call="${4:-}" tab=$'\t' line i hit="" named=0 left=0
+  local -a all=() keep=()
+  ASK_SCOPE="" ASK_AGENT="" ASK_CALL=""
+  [ "$op" = add ] || [ -e "$f" ] || return 1
+  [ -w "${f%/*}" ] || return 1
+  # A holder that died leaves the lock: after half a second it is taken over.
+  for ((i = 0; i < 25; i++)); do
+    (set -C && : >"$f.lock") 2>/dev/null && break
+    sleep 0.02
+  done
+  if [ -e "$f" ]; then
+    # A file from before 0.15 holds the agent alone, without a tab, and is empty
+    # for the main thread. Its question ends with any call of that agent: "*".
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in *"$tab"*) ;; *) line="$line$tab*" ;; esac
+      all+=("$line")
+    done 2>/dev/null <"$f"
+    [ "${#all[@]}" -gt 0 ] || all=("$tab*")
+  fi
+  case "$op" in
+    add)
+      [ -n "$call" ] || [ "${#all[@]}" -eq 0 ] || hit=1
+      case "$call" in
+        *:-) for line in ${all[@]+"${all[@]}"}; do [ "$line" != "$agent$tab$call" ] || hit=1; done ;;
+      esac
+      if [ -n "$hit" ]; then
+        rm -f "$f.lock"
+        return 1
+      fi
+      keep=(${all[@]+"${all[@]}"} "$agent$tab$call")
+      [ "${#keep[@]}" -le 8 ] || keep=("${keep[@]:$((${#keep[@]} - 8))}")
+      ;;
+    call)
+      for line in ${all[@]+"${all[@]}"}; do
+        case "$line" in "$agent$tab*") ;; "$agent$tab"?*) named=1 ;; esac
+        if [ -n "$call" ] && [ "$line" = "$agent$tab$call" ]; then hit="$line"; fi
+      done
+      if [ -n "$hit" ]; then
+        ASK_SCOPE=call ASK_CALL="$call"
+      elif [ "$named" = 0 ]; then
+        ASK_SCOPE=agent hit="$agent$tab*"
+      fi
+      ASK_AGENT="$agent"
+      i=0
+      for line in ${all[@]+"${all[@]}"}; do
+        if [ "$line" != "$hit" ]; then keep+=("$line")
+        elif [ "$i" = 0 ]; then i=1
+        else keep+=("$line") left=1; fi
+      done
+      ;;
+    agent)
+      ASK_SCOPE=agent ASK_AGENT="$agent"
+      for line in ${all[@]+"${all[@]}"}; do [ "${line%%"$tab"*}" = "$agent" ] || keep+=("$line"); done
+      ;;
+    form)
+      for line in ${all[@]+"${all[@]}"}; do
+        if [ -z "$hit" ] && [ "${line#*"$tab"}" = "$HOOK_FORM_CALL" ]; then
+          hit=1 ASK_SCOPE=call ASK_CALL="$HOOK_FORM_CALL" ASK_AGENT="${line%%"$tab"*}"
+        else keep+=("$line"); fi
+      done
+      ;;
+  esac
+  if [ "$op" != add ] && [ "${#keep[@]}" -eq "${#all[@]}" ]; then
+    ASK_SCOPE=""
+    rm -f "$f.lock"
+    return 1
+  fi
+  if [ "${#keep[@]}" -eq 0 ]; then
+    rm -f "$f" "$f.lock"
+  else
+    { printf '%s\n' "${keep[@]}" >"$f.$$" && mv -f "$f.$$" "$f"; } 2>/dev/null
+    rm -f "$f.$$" "$f.lock"
+  fi
+  if [ "$left" = 1 ]; then
+    ASK_SCOPE=""
+    return 1
+  fi
   return 0
 }
 

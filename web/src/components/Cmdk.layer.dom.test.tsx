@@ -11,6 +11,7 @@ import { fetchSessions } from "../api/sessions";
 const search = vi.hoisted(() => ({
   state: { hits: [] as unknown[], ms: 0, embedMs: 0, cacheHit: false, loading: false, error: null as string | null },
 }));
+const doors = vi.hoisted(() => ({ dispatch: false, guests: false }));
 vi.mock("../hooks/useSearch", () => ({ useSearch: () => search.state }));
 vi.mock("../hooks/useDocumentKb", () => ({ useNavKb: () => "docs" }));
 vi.mock("../hooks/useKbs", () => ({
@@ -24,7 +25,8 @@ vi.mock("../hooks/useKbs", () => ({
 }));
 vi.mock("../hooks/useCodeUrlForKb", () => ({ useCodeUrlForKb: () => null }));
 vi.mock("../hooks/useNavState", () => ({ useNavItems: () => [] }));
-vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
+vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => ({ guest: { enabled: doors.guests } }) }));
+vi.mock("../hooks/useDispatch", () => ({ useDispatchEnabled: () => doors.dispatch }));
 vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
 vi.mock("../api/client", () => ({
   fetchKbs: vi.fn(async () => []),
@@ -209,6 +211,28 @@ describe("the command palette as a layer", () => {
       fireEvent.keyDown(input(), { key: "Enter" });
       expect(screen.getByTestId("where").textContent).toBe("/sessions/s%201");
     });
+  });
+
+  // ELSEWHERE - the boards are found by their old word too; the other two only while that part is on.
+  it("goes to the boards, and to Dispatch and Guests only when they are on", () => {
+    const find = (q: string) => {
+      fireEvent.change(input(), { target: { value: q } });
+      return document.querySelector(".cmdk")!.textContent!;
+    };
+    render(<App />);
+    openIt();
+    expect(find("slates")).toContain("Boards: what the sessions of a project wrote");
+    expect(find("dispatch")).not.toContain("Dispatch: who told which session what");
+    expect(find("guests")).not.toContain("Guests: who holds a key");
+    cleanup();
+    doors.dispatch = true;
+    doors.guests = true;
+    render(<App />);
+    openIt();
+    expect(find("dispatch")).toContain("Dispatch: who told which session what");
+    expect(find("guests")).toContain("Guests: who holds a key");
+    doors.dispatch = false;
+    doors.guests = false;
   });
 
   it("a search the kb cannot run offers the one it can", () => {

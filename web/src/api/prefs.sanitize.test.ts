@@ -43,9 +43,6 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
         lastKb: 5,
         recentKbs: { notes: true },
         home: "nowhere",
-        lastSessionsView: null,
-        hideSessionsTrivial: "yes",
-        pinchZoom: false,
         ebookToKindle: "yes",
         readingDefault: "pages",
         lastTermHarness: 3,
@@ -63,9 +60,6 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.lastKb).toBeNull();
     expect(p.recentKbs).toEqual([]);
     expect(p.home).toBe("grid");
-    expect(p.lastSessionsView).toBe("list");
-    expect(p.hideSessionsTrivial).toBe(false);
-    expect(p.pinchZoom).toBe(false);
     expect(p.ebookToKindle).toBe(false);
     expect(p.readingDefault).toEqual({});
     expect(p.lastTermHarness).toBeUndefined();

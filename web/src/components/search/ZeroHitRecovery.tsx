@@ -8,40 +8,22 @@ import {
   search,
   type DocSummary,
   type SearchMode,
-  type SearchScope,
 } from "../../api/client";
 import { artifactHref } from "../../lib/artifactHref";
+import { wayLabel } from "../../lib/searchControls";
+import { NO_SEARCH_FILTERS, type SearchFilters } from "../../lib/searchFilters";
 
 const SEARCH_MODES: SearchMode[] = ["hybrid", "keyword", "semantic"];
 const PROBE_LIMIT = 8;
 const SAMPLE_DECK_SIZE = 6;
 
-export type ZeroHitFilters = {
-  category?: string;
-  folder?: string;
-  tags?: string[];
-  excludeTags?: string[];
-  status?: string[];
-  severity?: string[];
-  caps?: string[];
-  since?: string;
-  sinceField?: "created" | "modified";
-  session?: string;
-  list?: string;
-  readFrom?: number;
-  readTo?: number;
-};
-
 export type ZeroHitRecoveryProps = {
   q: string;
   mode: SearchMode;
-  scope: SearchScope;
-  /// Wire kb (`undefined` on scope=all — federated fan-out).
-  kb?: string;
-  /// Resolved kb for facet/sample-deck reads, which are always single-kb
-  /// even when the failing search itself was federated.
-  activeKb?: string;
-  filters: ZeroHitFilters;
+  /// The corpus that was asked. Without one (a search in every corpus) there is
+  /// nothing near to offer and nothing is asked: a wide search is too slow to try twice.
+  kb: string | undefined;
+  filters: SearchFilters;
   hasFilters: boolean;
   /// No embedding model: hybrid and semantic would only be refused, so they are
   /// neither tried nor offered.
@@ -58,73 +40,23 @@ type ProbeChipDef = {
   onClick: () => void;
 };
 
-// One bounded, abortable, cached probe search — nested under the
-// existing `["search", ...]` query-key prefix (see queryClient.ts's key
-// contract) so the artifact-churn burst gate invalidates these for free,
-// with no bridge changes needed. `dropFilters` runs the SAME query/mode/
-// scope with every facet removed (the "without filters" probe); the
-// other probes keep every filter and vary only mode or scope.
-function useProbe(
-  enabled: boolean,
-  q: string,
-  mode: SearchMode,
-  scope: SearchScope,
-  kb: string | undefined,
-  filters: ZeroHitFilters,
-  dropFilters: boolean,
-) {
+// One small, cached try of the same words in the same corpus, another way or without the filters. Its key is under
+// `["search", ...]` (queryClient.ts, which reads the corpus out of it), so a changed document makes it stale with the rest.
+function useProbe(enabled: boolean, q: string, mode: SearchMode, kb: string | undefined, filters: SearchFilters | null) {
   return useQuery({
-    queryKey: [
-      "search",
-      "probe",
-      q,
-      mode,
-      scope,
-      kb ?? null,
-      dropFilters ? null : filters,
-    ] as const,
-    enabled,
-    queryFn: ({ signal }) =>
-      search(q, {
-        mode,
-        scope,
-        kb,
-        limit: PROBE_LIMIT,
-        signal,
-        ...(dropFilters
-          ? {}
-          : {
-              category: filters.category,
-              folder: filters.folder,
-              tags: filters.tags,
-              excludeTags: filters.excludeTags,
-              status: filters.status,
-              severity: filters.severity,
-              caps: filters.caps,
-              since: filters.since,
-              sinceField: filters.sinceField,
-              session: filters.session,
-              list: filters.list,
-              readFrom: filters.readFrom,
-              readTo: filters.readTo,
-            }),
-      }),
+    queryKey: ["search", "probe", q, mode, "one", kb ?? null, filters] as const,
+    enabled: enabled && kb !== undefined,
+    queryFn: ({ signal }) => search(q, { ...(filters ?? {}), mode, scope: "one", kb, limit: PROBE_LIMIT, signal }),
     staleTime: Infinity,
   });
 }
 
-// W1.search — the never-empty search recovery surface (board B2 core +
-// museum delta). Renders in place of the old dead-end zero-hit
-// EmptyState: a probe strip with honest, bounded counts for nearby
-// escapes (other modes / broader scope / dropped filters), plus a
-// "try instead" block (top live facet values + a deterministic sample
-// deck) so there is always something clickable, never a true dead end.
+// What stands under "No matches": the same words asked another way, each with what it would find, then a few things
+// to open. Never a dead end.
 export default function ZeroHitRecovery({
   q,
   mode,
-  scope,
   kb,
-  activeKb,
   filters,
   hasFilters,
   noModel = false,
@@ -137,29 +69,13 @@ export default function ZeroHitRecovery({
     [mode],
   );
 
-  const modeAProbe = useProbe(hasQuery && !(noModel && otherModes[0] !== "keyword"), q, otherModes[0], scope, kb, filters, false);
-  const modeBProbe = useProbe(hasQuery && !(noModel && otherModes[1] !== "keyword"), q, otherModes[1], scope, kb, filters, false);
-  const scopeAllProbe = useProbe(
-    hasQuery && scope === "one",
-    q,
-    mode,
-    "all",
-    undefined,
-    filters,
-    false,
-  );
-  const noFiltersProbe = useProbe(
-    hasQuery && hasFilters,
-    q,
-    mode,
-    scope,
-    kb,
-    filters,
-    true,
-  );
+  const tried = hasQuery && kb !== undefined;
+  const modeAProbe = useProbe(tried && !(noModel && otherModes[0] !== "keyword"), q, otherModes[0], kb, filters);
+  const modeBProbe = useProbe(tried && !(noModel && otherModes[1] !== "keyword"), q, otherModes[1], kb, filters);
+  const noFiltersProbe = useProbe(tried && hasFilters, q, mode, kb, null);
 
   const chips: ProbeChipDef[] = [];
-  if (hasQuery) {
+  if (tried) {
     for (const [other, probe] of [
       [otherModes[0], modeAProbe],
       [otherModes[1], modeBProbe],
@@ -168,75 +84,40 @@ export default function ZeroHitRecovery({
       if ((noModel && other !== "keyword") || probe.isError) continue;
       chips.push({
         key: `mode:${other}`,
-        label: `${other} search`,
+        label: wayLabel(other),
         count: probe.data?.hits.length,
         loading: probe.isFetching,
         onClick: () => set("mode", other === "hybrid" ? null : other),
       });
     }
-    if (scope === "one") {
-      chips.push({
-        key: "scope:all",
-        label: "all corpora",
-        count: scopeAllProbe.data?.hits.length,
-        loading: scopeAllProbe.isFetching,
-        // Mirrors SearchRail's onScope: switching to federated drops the
-        // single-kb-only facets in the same navigate.
-        onClick: () =>
-          setMany({
-            scope: "all",
-            category: null,
-            folder: null,
-            tags: null,
-            exclude_tags: null,
-            session: null,
-            list: null,
-          }),
-      });
-    }
     if (hasFilters) {
       chips.push({
         key: "filters:clear",
-        label: "without filters",
+        label: "Without the filters",
         count: noFiltersProbe.data?.hits.length,
         loading: noFiltersProbe.isFetching,
-        onClick: () =>
-          setMany({
-            category: null,
-            folder: null,
-            tags: null,
-            exclude_tags: null,
-            status: null,
-            severity: null,
-            caps: null,
-            since: null,
-            since_field: null,
-            session: null,
-            list: null,
-            read_from: null,
-            read_to: null,
-          }),
+        onClick: () => setMany(NO_SEARCH_FILTERS),
       });
     }
   }
 
   const tagsQ = useQuery({
-    queryKey: ["tags", activeKb],
-    enabled: !!activeKb,
-    queryFn: ({ signal }) => fetchTags(activeKb as string, signal),
+    queryKey: ["tags", kb],
+    enabled: !!kb,
+    queryFn: ({ signal }) => fetchTags(kb as string, signal),
     staleTime: Infinity,
   });
   const facetsQ = useQuery({
-    queryKey: ["facets", activeKb],
-    enabled: !!activeKb,
-    queryFn: ({ signal }) => fetchFacets(activeKb as string, signal),
+    queryKey: ["facets", kb],
+    enabled: !!kb,
+    queryFn: ({ signal }) => fetchFacets(kb as string, signal),
     staleTime: Infinity,
   });
   const sampleQ = useQuery({
-    queryKey: ["docs", activeKb, "zero-hit-sample", SAMPLE_DECK_SIZE] as const,
-    enabled: !!activeKb,
+    queryKey: ["docs", kb, "zero-hit-sample", SAMPLE_DECK_SIZE] as const,
+    enabled: !!kb,
     queryFn: ({ signal }) =>
-      fetchDocsPage(activeKb as string, {
+      fetchDocsPage(kb as string, {
         offset: 0,
         limit: SAMPLE_DECK_SIZE,
         sort: "recent",
@@ -268,7 +149,7 @@ export default function ZeroHitRecovery({
         <div
           className="kb-zero__probes"
           role="group"
-          aria-label="try a different search"
+          aria-label="Search another way"
         >
           {chips.map((c) => {
             const pending = c.loading && c.count == null;
@@ -296,7 +177,7 @@ export default function ZeroHitRecovery({
         </div>
       )}
 
-      {hasMuseum && activeKb && (
+      {hasMuseum && kb && (
         <div className="kb-zero__museum">
           <h2 className="kb-zero__museum-h">Or look at these</h2>
           {hasExamples && (
@@ -308,7 +189,7 @@ export default function ZeroHitRecovery({
                   className="kb-zero__example"
                   onClick={() => setMany({ q: null, tags: t.name, category: null })}
                 >
-                  tag: {t.name}
+                  Tag: {t.name}
                 </button>
               ))}
               {topCategories.map((c) => (
@@ -328,7 +209,7 @@ export default function ZeroHitRecovery({
               {sampleDocs.map((d) => (
                 <Link
                   key={d.id}
-                  to={artifactHref(activeKb, d.source_relative)}
+                  to={artifactHref(kb, d.source_relative)}
                   className="kb-zero__deck-card"
                   title={d.title || undefined}
                 >

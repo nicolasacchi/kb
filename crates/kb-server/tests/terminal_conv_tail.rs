@@ -673,12 +673,18 @@ async fn an_omp_branch_switch_in_the_appended_bytes_rereads_once_and_still_answe
         vec![
             (omp_tid(1), false, true),
             (omp_tid(2), false, true),
+            (omp_tid(3), false, true),
+            (omp_tid(4), false, true),
             (omp_tid(5), false, true),
             (omp_tid(6), true, true)
         ],
-        "the abandoned branch is gone: {v}"
+        "what was left behind stays where it was: {v}"
     );
-    assert!(!v.to_string().contains("a dead end"), "{v}");
+    assert_eq!(
+        v["rewound_turns"],
+        serde_json::json!([omp_tid(3), omp_tid(4)]),
+        "and the answer says that it was left: {v}"
+    );
     let reqs = fake.tail_requests();
     assert_eq!(reqs.len(), 3, "a window, a delta, then ONE fresh window");
     assert!(reqs[1].get("from").is_some());
@@ -689,9 +695,80 @@ async fn an_omp_branch_switch_in_the_appended_bytes_rereads_once_and_still_answe
     fake.append(&omp_msg(7, Some(6), "user", "thanks"));
     let v = get_json(addr, &format!("?after={}", omp_tid(6))).await;
     assert_eq!(turn_ids(&v), vec![(omp_tid(7), false, true)], "{v}");
+    assert_eq!(
+        v["rewound_turns"],
+        serde_json::json!([omp_tid(3), omp_tid(4)]),
+        "still said when none of them is sent: {v}"
+    );
     let reqs = fake.tail_requests();
     assert_eq!(reqs.len(), 4);
     assert!(reqs[3].get("from").is_some(), "a delta again");
+}
+
+/// WAYS-LEFT: what the omp extension says of a go-back; whether it was taken.
+async fn went_back(addr: std::net::SocketAddr, leaf: Option<String>, last: String) -> bool {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/went-back"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&serde_json::json!({"v": 1, "session_id": SID, "leaf": leaf, "last": last}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    v["taken"].as_bool().unwrap()
+}
+
+#[tokio::test]
+async fn an_omp_go_back_is_shown_at_once_and_the_file_wins_afterwards() {
+    let (fake, _tmp, addr) = omp_stack().await;
+    let rows = [
+        omp_msg(1, None, "user", "q1"),
+        omp_msg(2, Some(1), "assistant", "a1"),
+        omp_msg(3, Some(2), "user", "a dead end"),
+        omp_msg(4, Some(3), "assistant", "abandoned"),
+    ];
+    let entry_id = |row: &str| -> String {
+        let v: serde_json::Value = serde_json::from_str(row).unwrap();
+        v["id"].as_str().unwrap().to_string()
+    };
+    fake.write(&format!("{}{}", omp_header(), rows.concat()));
+    let v = get_json(addr, "").await;
+    assert!(v.get("rewound_turns").is_none(), "{v}");
+    assert_eq!(v["judged_from"], omp_tid(1), "{v}");
+
+    // The file did not change. The extension says where omp stands.
+    assert!(went_back(addr, Some(entry_id(&rows[1])), entry_id(&rows[3])).await);
+    past_the_read_interval().await;
+    let v = get_json(addr, "").await;
+    let left = serde_json::json!([omp_tid(3), omp_tid(4)]);
+    assert_eq!(v["rewound_turns"], left, "{v}");
+    assert_eq!(turn_ids(&v).len(), 4, "nothing disappeared: {v}");
+
+    // The next message follows by an ordinary delta.
+    past_the_read_interval().await;
+    fake.append(&omp_msg(5, Some(2), "user", "another way"));
+    let v = get_json(addr, "").await;
+    assert_eq!(v["rewound_turns"], left, "{v}");
+    assert_eq!(turn_ids(&v).len(), 5, "{v}");
+}
+
+#[tokio::test]
+async fn a_go_back_is_taken_for_a_verified_omp_session_only() {
+    let (_fake, _tmp, addr) = bound_stack().await;
+    assert!(!went_back(addr, None, "e1".into()).await, "Claude");
+    let fake = spawn_fake();
+    let (_tmp, addr) = boot(&fake.socket, true).await;
+    bind(addr, SID, "omp", 777, true).await;
+    assert!(!went_back(addr, None, "e1".into()).await, "not verified");
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/went-back"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&serde_json::json!({"session_id": SID, "leaf": null, "last": "x".repeat(200)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
 }
 
 // ---- the words in progress (LIVEWORDS) ---------------------------------------------
@@ -1137,6 +1214,10 @@ fn the_tail_modules_write_no_file_and_emit_no_event() {
         (
             "agents_facts.rs",
             include_str!("../src/terminal/agents_facts.rs"),
+        ),
+        (
+            "agents_about.rs",
+            include_str!("../src/terminal/agents_about.rs"),
         ),
     ] {
         let code = non_test(src);

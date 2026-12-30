@@ -12,6 +12,7 @@ import { anchorLocationLabel, linkUser } from "./commentFmt";
 // `lib/registers.ts`. Type-only import, so this module stays pure and the
 // two files have no runtime cycle.
 import type { Ref } from "./registers";
+import { sessionTurnUrl } from "./sessionsUrl";
 
 /// A comment body can run to paragraphs; the citation blockquote is one
 /// line, so quoted text is whitespace-collapsed and capped here.
@@ -198,13 +199,6 @@ export function buildProvenanceBlock(input: ProvenanceInput): string {
 // the store module. Every kind's rendering is golden-pinned in
 // `quote.test.ts`.
 
-/// The permalink for a session register — the `/sessions?focus=<id>` deep
-/// link the memory route already emits for "origin session" rows. Split
-/// out (and exported) so the golden test pins the grammar once.
-export function sessionFocusHref(sessionId: string): string {
-  return `/sessions?focus=${encodeURIComponent(sessionId)}`;
-}
-
 /// Render one register's reference as pasteable text. Artifact and
 /// selection kinds delegate to the two builders above verbatim — the whole
 /// point of the subsumption is that `" a` and `y p` produce the SAME
@@ -242,7 +236,7 @@ export function renderRegister(ref: Ref, origin?: string): string {
         origin ?? (typeof window !== "undefined" ? window.location.origin : "");
       return [
         ref.title || ref.sessionId,
-        `${base}${sessionFocusHref(ref.sessionId)}`,
+        `${base}${sessionTurnUrl(ref.sessionId, null)}`,
         `session: ${ref.sessionId}`,
       ].join("\n");
     }

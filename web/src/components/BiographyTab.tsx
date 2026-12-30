@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import type { DocSummary } from "../api/client";
 import {
   assembleBiography,
@@ -8,41 +9,27 @@ import {
 } from "../lib/biography";
 import { sessionColorFor } from "../lib/sessionColor";
 import { relativeAge } from "../lib/time";
+import { sessionTurnUrl } from "../lib/sessionsUrl";
 import { toast } from "../lib/toast";
 import { useArtifactSessions } from "../hooks/useSessions";
 import { useReview } from "../hooks/useReview";
 import { useVersions } from "../hooks/useVersions";
-import PromptPanel from "./PromptPanel";
 
-// W2.1 — the reader inspector's "Story" tab: a single quiet vertical
-// timeline merging the artifact's origin session, every session that later
-// touched it (with its steering decisions + git commits), a per-artifact
-// comments beat, and its version history. Every row deep-links to an
-// EXISTING surface — invariant #30 (a new sub-tab, never a second rail): no
-// new endpoints, no new panel. Mirrors SessionsTouchedPanel/
-// RelatedMemoriesPanel — self-fetching, mounted only inside `show("story")`
-// (including the merged "all" tab). `onCountChange` reports the assembled
-// length up to PreviewInspector's rail badge so the count stays correct
-// without a second, duplicate fetch at the top level.
-//
-// The generating prompt (`<template id="kb-prompt">`) — DEFERRED through
-// W2.10, now real (W2.11): `PromptPanel` renders at the head of this tab,
-// self-fetching `GET /api/kb/{kb}/artifacts/{id}/prompt`. It stays outside
-// `events`/`onCountChange` on purpose — it isn't a dated timeline beat like
-// a session/decision/commit, it's the artifact's own birth bundle, always
-// pinned above the (chronological) story rather than sorted into it.
+// Everything that happened to the document, newest first: the session it came
+// from, every session that touched it later (with its decisions and commits),
+// its comments and its versions. Every row leads to a page or tab there is
+// already (invariant #30); nothing here has an endpoint of its own. The Sessions
+// tab mounts it only while its part is open.
 export default function BiographyTab({
   kb,
   doc,
   onComments,
   onVersions,
-  onCountChange,
 }: {
   kb: string;
   doc: DocSummary;
   onComments?: () => void;
   onVersions?: () => void;
-  onCountChange?: (n: number) => void;
 }) {
   const { sessions, loading: sessionsLoading } = useArtifactSessions(
     kb,
@@ -63,40 +50,21 @@ export default function BiographyTab({
     [sessions, review.file, versions],
   );
 
-  useEffect(() => {
-    onCountChange?.(events.length);
-  }, [events.length, onCountChange]);
-
   const [expanded, setExpanded] = useState(false);
   const { visible, collapsed } = splitBiography(events);
   const shown = expanded ? events : visible;
   const loading = sessionsLoading || review.loading || versionsLoading;
 
-  if (loading && events.length === 0) {
-    return (
-      <>
-        <h4>Story</h4>
-        <PromptPanel kb={kb} artifactId={doc.id} />
-        <div className="kb-pinsp__hint">loading…</div>
-      </>
-    );
-  }
   if (events.length === 0) {
-    return (
-      <>
-        <h4>Story</h4>
-        <PromptPanel kb={kb} artifactId={doc.id} />
-        <div className="kb-pinsp__hint">
-          No sessions, comments, or versions recorded for this artifact yet.
-        </div>
-      </>
+    return loading ? (
+      <LoadingRows rows={4} rowHeight="48px" label="Loading what happened" />
+    ) : (
+      <p className="kb-panel__hint">Nothing is known of this document's past yet.</p>
     );
   }
 
   return (
     <>
-      <h4>Story</h4>
-      <PromptPanel kb={kb} artifactId={doc.id} />
       <ol className="kb-bio">
         {shown.map((e) => (
           <BioRow
@@ -110,7 +78,7 @@ export default function BiographyTab({
       {!expanded && collapsed.length > 0 && (
         <button
           type="button"
-          className="kb-bio__more"
+          className="kb-panel__btn kb-panel__btn--quiet"
           data-kb-act="story-expand"
           onClick={() => setExpanded(true)}
         >
@@ -119,10 +87,6 @@ export default function BiographyTab({
       )}
     </>
   );
-}
-
-function sessionFocusUrl(sessionKb: string, sessionId: string): string {
-  return `/sessions?kb=${encodeURIComponent(sessionKb)}&focus=${encodeURIComponent(sessionId)}`;
 }
 
 // dot + rail line; content varies by kind below. Only session-rooted kinds
@@ -177,7 +141,7 @@ function BioRowContent({
   switch (event.kind) {
     case "origin":
     case "session": {
-      const url = sessionFocusUrl(event.kb, event.sessionId);
+      const url = sessionTurnUrl(event.sessionId, null);
       const label = event.kind === "origin" ? "Origin" : "Session";
       return (
         <>
@@ -194,11 +158,9 @@ function BioRowContent({
             <span className="kb-bio__title">{event.displayName}</span>
           </Link>
           <div className="kb-bio__row2">
-            <BioActionChips
-              read={event.read}
-              wrote={event.wrote}
-              edited={event.edited}
-            />
+            <span>
+              {[event.wrote && "Wrote", event.edited && "Edited", event.read && "Read"].filter(Boolean).join(", ")}
+            </span>
             {/* W3.R-c — jump straight from the artifact's biography into the
                 replay of the session that touched it. */}
             <Link
@@ -217,7 +179,7 @@ function BioRowContent({
       );
     }
     case "decision": {
-      const url = sessionFocusUrl(event.kb, event.sessionId);
+      const url = sessionTurnUrl(event.sessionId, null);
       return (
         <>
           <Link
@@ -236,7 +198,7 @@ function BioRowContent({
       );
     }
     case "commit": {
-      const url = sessionFocusUrl(event.kb, event.sessionId);
+      const url = sessionTurnUrl(event.sessionId, null);
       return (
         <>
           <div className="kb-bio__head">
@@ -308,36 +270,7 @@ function BioRowContent({
   }
 }
 
-// The W/E/R action badges — same visual language + CSS classes as
-// PreviewInspector's SessionsTouchedPanel rows (`.kb-pinsp__act-chip*`),
-// reused here rather than duplicated.
-function BioActionChips({
-  read,
-  wrote,
-  edited,
-}: {
-  read: boolean;
-  wrote: boolean;
-  edited: boolean;
-}) {
-  if (!read && !wrote && !edited) return null;
-  return (
-    <span className="kb-pinsp__act-chips" aria-hidden>
-      {wrote && (
-        <span className="kb-pinsp__act-chip kb-pinsp__act-chip--wrote">W</span>
-      )}
-      {edited && (
-        <span className="kb-pinsp__act-chip kb-pinsp__act-chip--edited">E</span>
-      )}
-      {read && (
-        <span className="kb-pinsp__act-chip kb-pinsp__act-chip--read">R</span>
-      )}
-    </span>
-  );
-}
-
-// v0.22's IdCopy pattern (PreviewInspector.tsx), mirrored here for the
-// commit sha — copies the FULL prefix shown to the clipboard with toast
+// The commit sha: copies the FULL prefix shown to the clipboard with toast
 // feedback (invariant #32).
 function CopyShaChip({ sha }: { sha: string }) {
   return (

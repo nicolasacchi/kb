@@ -43,7 +43,6 @@
     white-space: nowrap;
     border: 0;
     border-radius: var(--radius-sm);
-    background: transparent;
   }
   :root:root .comments-panel .cp__filter-btn:not(:first-child) {
     border-left: 0;
@@ -51,12 +50,6 @@
   :root:root .comments-panel .cp__filter-btn:hover:not(.is-active) {
     background: var(--bg-card-hi);
     color: var(--ink);
-  }
-  /* On an accent tint the accent itself is too pale for a word: the tint and the line say "on", the ink reads. */
-  :root:root .comments-panel .cp__filter-btn.is-active {
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--ink);
-    box-shadow: inset 0 -2px 0 var(--accent);
   }
   :root:root .comments-panel .cp__head-actions {
     flex: none;

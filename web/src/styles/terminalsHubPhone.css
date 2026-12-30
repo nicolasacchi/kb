@@ -178,6 +178,10 @@
     border-radius: var(--radius-md) 0 0 var(--radius-md);
     background: transparent;
   }
+  /* A row without an action beside it is the whole card. */
+  .kb-hub__item--phone > .kb-hub__row:only-child {
+    border-radius: var(--radius-md);
+  }
   .kb-hub__item--phone > .kb-hub__row:hover {
     background: var(--bg-card-hi);
   }

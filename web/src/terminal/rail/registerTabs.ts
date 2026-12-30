@@ -7,6 +7,8 @@
 import { createElement } from "react";
 import { registerRailTab } from "./registry";
 import { ConversationRail } from "./ConversationRail";
+import { AgentsRail } from "./agents/AgentsRail";
+import { useAgentsBadge } from "./agents/useAgentsBadge";
 import { ChangesRail } from "./changes/ChangesRail";
 import { BoardRail } from "./board/BoardRail";
 import { useBoardBadge } from "./board/useBoardBadge";
@@ -22,6 +24,8 @@ registerRailTab({
   badge: undefined,
   node: createElement(ConversationRail),
 });
+
+registerRailTab({ id: "agents", label: "Agents", useBadge: useAgentsBadge, badgeKind: "running", node: createElement(AgentsRail) });
 
 registerRailTab({
   id: "changes",

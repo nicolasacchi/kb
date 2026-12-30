@@ -1,26 +1,26 @@
 import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
-// OL P6 — the solid accent fill (`--accent-fill`, behind the reader rail's
+// OL P6 — the solid accent fill (`--accent-fill`, behind the side panel's
 // count badges and every other AA-repaired fill) must paint. The values are
 // logged so a failure names the computed state it saw.
 const BASE = `http://127.0.0.1:${PORT}`;
 
 // The filled badge is only drawn for open comments, which this page may not
-// have: measure one of its own beside the rail's icon.
+// have: measure one of its own beside a tab's icon.
 async function addBadge(page: import("@playwright/test").Page): Promise<void> {
-  await expect(page.locator(".kb-pinsp__itab-ico").first()).toBeVisible();
+  await expect(page.locator(".kb-pinsp__icons .kb-panel__tab-icon").first()).toBeVisible();
   await page.evaluate(() => {
     const el = document.createElement("span");
     el.id = "badge-probe";
-    el.className = "kb-pinsp__itab-badge";
+    el.className = "kb-panel__badge";
     el.textContent = "3";
-    document.querySelector(".kb-pinsp__itab-ico")!.appendChild(el);
+    document.querySelector(".kb-pinsp__icons .kb-panel__tab-icon")!.appendChild(el);
   });
 }
 
 for (const theme of ["dark", "light"] as const) {
-  test(`the rail count badge has a solid fill (${theme})`, async ({ page }) => {
+  test(`the tab count badge has a solid fill (${theme})`, async ({ page }) => {
     await page.addInitScript((t) => {
       localStorage.setItem("kb:prefs", JSON.stringify({ theme: t }));
     }, theme);

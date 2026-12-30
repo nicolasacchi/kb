@@ -27,7 +27,7 @@ describe("orderLoaded", () => {
 describe("memorySortOf", () => {
   it("reads an address, and falls back to the default order", () => {
     expect(memorySortOf("last-recalled")).toBe("last-recalled");
-    expect(memorySortOf(null)).toBe("strongest");
-    expect(memorySortOf("loudest")).toBe("strongest");
+    expect(memorySortOf(null)).toBe("newest");
+    expect(memorySortOf("loudest")).toBe("newest");
   });
 });

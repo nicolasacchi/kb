@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 //
-// OL R2 — Passport: two lines (folder · category · mtime; id) and a Details
-// disclosure holding file / created / indexed / metrics.
+// Where a document is filed: one line of links. The rest is in the rows of Details, without the empty ones.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { DocSummary } from "../../api/client";
-import Passport from "./Passport";
+import type { ReadingSummary } from "../../api/reading";
+import Passport, { DocFacts } from "./Passport";
 
 afterEach(cleanup);
 
@@ -26,24 +26,35 @@ const doc = {
 } as unknown as DocSummary;
 
 describe("Passport", () => {
-  it("shows two lines up front and keeps the rest under Details", () => {
+  it("is one line: folder, category and last change, each a link into the Library", () => {
     const { container } = render(
       <MemoryRouter>
-        <Passport kb="k" doc={doc} />
+        <Passport kb="k" doc={doc} categoryCount={7} />
       </MemoryRouter>,
     );
     const lines = container.querySelectorAll(".kb-pinsp__passport-line");
-    expect(lines).toHaveLength(2);
-    expect(lines[0].textContent).toContain("design");
-    expect(lines[1].textContent).toContain("c765f4e41d6c");
-    const details = container.querySelector("details.kb-pinsp__details")!;
-    expect(details.hasAttribute("open")).toBe(false);
-    const t = details.textContent!;
-    for (const w of ["file", "created", "indexed", "words", "svgs", "code blocks"]) {
-      expect(t).toContain(w);
-    }
-    expect(t).not.toContain("tables");
-    // nothing from Details leaks into the two lines
-    expect(lines[0].textContent).not.toContain("created");
+    expect(lines).toHaveLength(1);
+    const text = lines[0]!.textContent!;
+    for (const w of ["notes", "design", "changed"]) expect(text).toContain(w);
+    expect(text).not.toContain("c765f4e41d6c");
+    expect(container.querySelector('a[href*="category=design"]')!.getAttribute("title")).toBe("all design documents (7)");
+  });
+});
+
+describe("DocFacts", () => {
+  const names = (c: HTMLElement) => [...c.querySelectorAll("dt")].map((d) => d.textContent);
+
+  it("lists what the document has, and leaves out what it has none of", () => {
+    const { container } = render(<DocFacts doc={doc} />);
+    expect(names(container)).toEqual(["File", "Id", "Created", "Indexed", "Words", "Drawings", "Code blocks"]);
+    expect(container.textContent).toContain("a-file.html");
+    expect(container.textContent).toContain("c765f4e41d6c");
+  });
+
+  it("holds the numbers of the reading that the sentence leaves out", () => {
+    const seen = { read_pct: 55, active_ms_total: 75_000, visit_count: 2 } as unknown as ReadingSummary;
+    const { container } = render(<DocFacts doc={doc} summary={seen} />);
+    expect(names(container).slice(-3)).toEqual(["Read at reading pace", "Active time", "Visits"]);
+    expect(container.textContent).toContain("1m 15s");
   });
 });

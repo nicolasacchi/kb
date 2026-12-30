@@ -1,9 +1,9 @@
 // MI-W4.1 — shared daemon-wide decay-policy query. Was previously a
-// component-local `useEffect`/`useState` fetch inside `DecayRail`; hoisted
+// component-local fetch; hoisted
 // to a `useQuery` (TQ3 — invariant #23's `staleTime: Infinity` default, no
-// hand-rolled fetch/subscribe plumbing) so `DecayRail`, every row's
-// `DecaySparkline` (the floor reference line), and the MI-W4.3 lineage
-// viewer all share ONE cached read instead of each re-fetching. Any number
+// hand-rolled fetch/subscribe plumbing) so "How memory works"
+// (`components/memory/MemoryHow.tsx`) and the older and newer versions of a
+// memory (the floor line of `DecaySparkline`) share ONE cached read instead of each re-fetching. Any number
 // of components calling this hook with the same query key still issues
 // exactly one network request — TanStack Query's normal dedup, not
 // something this hook has to implement itself.
@@ -19,8 +19,7 @@ export type UseMemoryPolicy = {
   dropThreshold: number | null;
   loading: boolean;
   error: string | null;
-  /** Optimistic flip with rollback on failure — mirrors the pre-hook
-   * `DecayRail.flipPolicy` behaviour exactly. */
+  /** Optimistic flip with rollback on failure. */
   flip: (next: DecayPolicy) => Promise<void>;
 };
 

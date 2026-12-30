@@ -4,8 +4,8 @@
 // still true — lineage, open flags, code-citation freshness) and attention
 // (agent recalls vs. human reading), with the original why-chain kept
 // intact below. Follows invariant #30's one-home-per-action rule: the SAME
-// modal-overlay pattern `LineageViewer` already uses (a `<dialog>`
-// triggered from the row's action strip), not a second dock.
+// dialog opens from the row's "..." as "Details"; the older and newer
+// versions of a memory (`LineageViewer`) are a part of it.
 //
 // Session identity is rendered from the SAME pure chip helpers
 // `SessionContextCard` uses (`harnessGlyph`/`outcomeLine`/`commitBadge`,
@@ -37,7 +37,7 @@ import { useDocLens, useDocLensScorecard } from "../hooks/useDocLens";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { commitBadge, harnessGlyph, outcomeLine } from "../lib/sessionChips";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
-import { replayUrl, sessionsUrl, sessionsWorklogUrl } from "../lib/sessionsUrl";
+import { replayUrl, sessionTurnUrl } from "../lib/sessionsUrl";
 import { fileStalenessLabel } from "../lib/provenanceStaleness";
 import { isAgentHotHumanCold, tensionLabel } from "../lib/attention";
 import { relativeAge } from "../lib/time";
@@ -47,12 +47,14 @@ import type {
   MemoryRecalledByRow,
   RecallHit,
 } from "../api/client";
+import InjectionHistogram from "./InjectionHistogram";
+import LineageViewer from "./LineageViewer";
 import ProvenanceChip from "./ProvenanceChip";
 import { COMPOUND_UNAVAILABLE } from "./CodeRefsSection";
 import { Icon } from "@kb/ui/icons";
 
 /// CT-B2 — one row of the "Recall history" section below. Links go to the
-/// recalling session at the SESSION level only (`sessionsUrl({ focus })`,
+/// recalling session at the SESSION level only (`sessionTurnUrl`,
 /// the SAME builder `memory.tsx`'s inline `from session:` chip uses for
 /// the reverse direction) — a per-turn deep link would need the session's
 /// OWN artifact identity (kb + source_relative), which this row doesn't
@@ -67,7 +69,7 @@ function RecalledByRow({ row }: { row: MemoryRecalledByRow }) {
     : null;
   return (
     <li className="kb-prov__recall" data-testid="provenance-recall-row">
-      <Link className="kb-prov__link" to={sessionsUrl({ focus: row.session_id })}>
+      <Link className="kb-prov__link" to={sessionTurnUrl(row.session_id, null)}>
         {row.session_title ?? shortSid}
       </Link>{" "}
       <code className="kb-prov__recall-sid">{shortSid}</code>
@@ -238,6 +240,7 @@ function codeErrLabel(error: unknown): { text: string; title: string } {
 /// pin, drift is honestly "unchecked", never guessed.
 function CurrencySection({ kb, id, hit }: { kb: string; id: string; hit: RecallHit }) {
   const lineage = useMemoryLineage(kb, id);
+  const [versions, setVersions] = useState(false);
   const codeUrl = useCodeUrlForKb(kb);
   const codeRefsQuery = useCodeRefs(kb, id, true);
   const refCount = codeRefsQuery.data?.ref_count ?? 0;
@@ -293,6 +296,16 @@ function CurrencySection({ kb, id, hit }: { kb: string; id: string; hit: RecallH
               : " — no supersede lineage"}
           </p>
         ))}
+      {(newer.length > 0 || older.length > 0) && (
+        <details
+          className="kb-prov__versions"
+          data-testid="provenance-versions"
+          onToggle={(e) => setVersions(e.currentTarget.open)}
+        >
+          <summary>Older and newer versions</summary>
+          {versions && <LineageViewer kb={kb} id={id} />}
+        </details>
+      )}
       {hasHints && (
         <p className="kb-prov__code-line" data-testid="provenance-code">
           <span>
@@ -470,7 +483,7 @@ export default function ProvenanceThread({
       }}
     >
       <header className="kb-prov__head">
-        <h2>Provenance</h2>
+        <h2>Details</h2>
         <button type="button" className="kb-prov__close" onClick={onClose} aria-label="close">
           <Icon.X />
         </button>
@@ -501,6 +514,9 @@ export default function ProvenanceThread({
                 {hit.recall_count} {hit.recall_count === 1 ? "recall" : "recalls"} ·{" "}
                 {hit.recall_used_count} referenced
               </p>
+            )}
+            {hit && hit.recall_count >= 1 && (
+              <InjectionHistogram weekly={hit.recall_weekly} usedCount={hit.recall_used_count} />
             )}
             {hit &&
               (showTension ? (
@@ -586,9 +602,9 @@ export default function ProvenanceThread({
                 </Link>
                 <Link
                   className="kb-prov__link"
-                  to={sessionsWorklogUrl(detail.session_id, detail.project ?? detail.project_key)}
+                  to={sessionTurnUrl(detail.session_id, null)}
                 >
-                  worklog →
+                  session →
                 </Link>
               </div>
             </section>

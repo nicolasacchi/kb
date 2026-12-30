@@ -17,7 +17,8 @@
 //!   session that was bound again after a restart reads as idle there although
 //!   nobody knows what it does. While its background agents work the agent is
 //!   not done. After a message of ours the next one waits for the end of the
-//!   turn that one started.
+//!   turn that one started. A turn that a person stopped is not work that is
+//!   done either: the message waits for the end of the next one.
 //! - **Never into another text.** It waits while the input line may hold
 //!   something: a line somebody began to type, a message of ours that did not go,
 //!   or one of dispatch.
@@ -630,10 +631,19 @@ fn judge(state: &KbHandles, mark: &WhenDone, asked: bool) -> Verdict {
                 Ok(()) if !asked && state.terminals.go_on.has_failed(term) => {
                     Verdict::Wait(Some(WhenDoneWhy::Stopped))
                 }
+                Ok(()) if !asked && was_stopped(state, term) => {
+                    Verdict::Wait(Some(WhenDoneWhy::YouStopped))
+                }
                 Ok(()) => Verdict::Go,
             }
         }
     }
+}
+
+/// Whether a person stopped the last turn in `term` and none began since.
+fn was_stopped(state: &KbHandles, term: &str) -> bool {
+    let row = state.live_registry.session_for_term(term, now_unix());
+    row.is_some_and(|(row, _, _)| row.asks.stopped())
 }
 
 /// Whether a text of dispatch may stand in the input line of `term`.
@@ -1194,10 +1204,12 @@ pub(super) mod tests {
             background_known: false,
             term: Some(TERM.to_string()),
             term_bound_unix: None,
+            claimed_since_unix: None,
             status: None,
             request: None,
             first_prompt: None,
             told: None,
+            asks: Default::default(),
         };
         let effect = if event == "blocked" {
             BlockEffect::Set
@@ -1432,6 +1444,30 @@ pub(super) mod tests {
         later(state, SETTLE_SECS);
         pass(state).await;
         assert_eq!(rig.sent(), ["go on!", "and on!"]);
+    }
+
+    /// He pressed Esc: what he had marked does not go into what he does next.
+    #[tokio::test]
+    async fn a_turn_that_a_person_stopped_sends_nothing() {
+        let rig = rig().await;
+        let state = &rig.state;
+        hears(state, "prompt", serde_json::Value::Null).await;
+        let id = arm(state, "go on").await;
+        hears(state, "turn_end", serde_json::json!({"stopped": true})).await;
+        later(state, SETTLE_SECS);
+        pass(state).await;
+        assert!(rig.sent().is_empty());
+        assert_eq!(
+            stands(state, &id),
+            (WhenDoneState::Armed, Some(WhenDoneWhy::YouStopped))
+        );
+
+        later(state, 1);
+        hears(state, "prompt", serde_json::Value::Null).await;
+        hears(state, "turn_end", serde_json::Value::Null).await;
+        later(state, SETTLE_SECS);
+        pass(state).await;
+        assert_eq!(rig.sent(), ["go on!"]);
     }
 
     /// omp says nothing of a compaction, so no end of a turn follows it.

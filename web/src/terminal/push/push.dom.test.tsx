@@ -12,6 +12,8 @@ import type { TermPushQuietWrite } from "../../api/generated/TermPushQuietWrite"
 const identity = vi.hoisted(() => ({ admitted: true }));
 vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: identity.admitted }) }));
 
+import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
+import { peekToasts } from "../../lib/toast";
 import PushHost from "./PushHost";
 import PushSection, { CANNOT, TEST_SAID, quietNow } from "./PushSection";
 import { PUSH_KEY, deviceName, deviceZone, keepSubscribed, registered } from "./device";
@@ -364,6 +366,27 @@ describe("PushHost", () => {
     expect(at).toBe("/terminals");
     tap({ type: "kb-open-terminal", term: null, review: true });
     expect(at).toBe("/terminals/_review");
+  });
+
+  it("a notification of a question that was answered since goes nowhere and says so", async () => {
+    const qc = new QueryClient();
+    const rows = [{ session_id: "s1", term: "t1", blocked: false }];
+    qc.setQueryData(LIVE_SESSIONS_KEY, rows);
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ sessions: rows }));
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <PushHost />
+          <Where />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    tap({ type: "kb-open-terminal", term: "t1", kind: "asks" });
+    await waitFor(() => expect(peekToasts().map((t) => t.msg)).toContain("Already answered."));
+    expect(at).toBe("/terminals");
+    // What finished is there to be looked at.
+    tap({ type: "kb-open-terminal", term: "t1" });
+    expect(at).toBe("/terminals/t1");
   });
 
   it("listens to nobody for a caller without terminals", () => {

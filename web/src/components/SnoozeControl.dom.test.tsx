@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
-// SNOOZE - the row action, the chip and Unsnooze on the Now band and the folder row; names; keyboard.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+// SNOOZE - the row action, the chip and Unsnooze as a session's page shows them; names; keyboard.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
-import LiveSessionRow from "./LiveSessionRow";
-import LiveSessionsNowBand from "./LiveSessionsNowBand";
-import { conversationKey } from "../hooks/useConversation";
-import { NOW_VIEW_KEY } from "../lib/nowViewPref";
+import SnoozeControl, { SessionSnooze } from "./SnoozeControl";
 import { __resetSnoozes, peekSnoozes } from "../lib/snoozeStore";
-import type { ConversationResult, LiveStatusRow } from "../api/sessions";
+import type { LiveStatusRow } from "../api/sessions";
+
+const m = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: m.rows }) }));
 
 const NOW_SECS = 1_800_000_000;
-const NOW_MS = NOW_SECS * 1000;
 
 function row(o: Partial<LiveStatusRow> & Pick<LiveStatusRow, "session_id">): LiveStatusRow {
   return {
@@ -32,7 +29,6 @@ function row(o: Partial<LiveStatusRow> & Pick<LiveStatusRow, "session_id">): Liv
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem(NOW_VIEW_KEY, "state");
   __resetSnoozes();
 });
 afterEach(() => {
@@ -41,33 +37,21 @@ afterEach(() => {
   __resetSnoozes();
 });
 
-function band(rows: LiveStatusRow[]) {
+function show(rows: LiveStatusRow[]) {
   return render(
-    <MemoryRouter>
-      <LiveSessionsNowBand rows={rows} now={NOW_MS} />
-    </MemoryRouter>,
-  );
-}
-
-function folderRow(r: LiveStatusRow) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  qc.setQueryData(conversationKey(r.session_id), { kind: "none" } as ConversationResult);
-  return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <ol>
-          <LiveSessionRow row={r} now={NOW_MS} terminalAdmitted={false} phone={false} />
-        </ol>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <>
+      {rows.map((r) => (
+        <SnoozeControl key={r.session_id} row={r} />
+      ))}
+    </>,
   );
 }
 
 const CHIP = /^snoozed until (tomorrow )?\d{2}:\d{2}$/;
 
-describe("SnoozeControl on the Now band", () => {
+describe("SnoozeControl", () => {
   it("a waiting row has a named Snooze button; a working or finished row has none", () => {
-    band([
+    show([
       row({ session_id: "w1" }),
       row({ session_id: "k1", state: "working", holder: "agent", project: "busy" }),
       row({ session_id: "f1", state: "finished", project: "done" }),
@@ -77,7 +61,7 @@ describe("SnoozeControl on the Now band", () => {
   });
 
   it("opens a menu of the four presets and closes on Escape, returning focus to the button", () => {
-    band([row({ session_id: "w1" })]);
+    show([row({ session_id: "w1" })]);
     const btn = screen.getByRole("button", { name: "Snooze demo" });
     expect(btn.getAttribute("aria-haspopup")).toBe("menu");
     fireEvent.click(btn);
@@ -93,12 +77,11 @@ describe("SnoozeControl on the Now band", () => {
     expect(document.activeElement).toBe(btn);
   });
 
-  it("snoozing keeps the row listed with a 'snoozed until' chip and an Unsnooze button that clears it", () => {
-    band([row({ session_id: "w1" })]);
+  it("snoozing leaves a 'snoozed until' chip and an Unsnooze button that clears it", () => {
+    show([row({ session_id: "w1" })]);
     fireEvent.click(screen.getByRole("button", { name: "Snooze demo" }));
     fireEvent.click(screen.getByTestId("nowf-snooze-15m"));
     expect(peekSnoozes().map((e) => e.sid)).toEqual(["w1"]);
-    expect(screen.getAllByTestId("now-row")).toHaveLength(1);
     expect(screen.getByTestId("nowf-snoozed").textContent).toMatch(CHIP);
     expect(screen.queryByTestId("nowf-snooze")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Unsnooze demo" }));
@@ -108,31 +91,28 @@ describe("SnoozeControl on the Now band", () => {
   });
 
   it("'Until it changes' says so in the chip", () => {
-    band([row({ session_id: "w1" })]);
+    show([row({ session_id: "w1" })]);
     fireEvent.click(screen.getByRole("button", { name: "Snooze demo" }));
     fireEvent.click(screen.getByTestId("nowf-snooze-change"));
     expect(screen.getByTestId("nowf-snoozed").textContent).toBe("snoozed until it changes");
   });
 
   it("a blocked row can be snoozed too", () => {
-    band([row({ session_id: "b1", state: "working", holder: "agent", blocked: true, blocked_since_unix: NOW_SECS - 30 })]);
+    show([row({ session_id: "b1", state: "working", holder: "agent", blocked: true, blocked_since_unix: NOW_SECS - 30 })]);
     expect(screen.getByRole("button", { name: "Snooze demo" })).toBeTruthy();
   });
 });
 
-describe("SnoozeControl on the folder row", () => {
-  it("snooze, chip and unsnooze work on the By folder row as well", () => {
-    folderRow(row({ session_id: "w1" }));
+describe("SessionSnooze", () => {
+  it("finds the session's own live row, and is nothing without one", () => {
+    m.rows = [row({ session_id: "w1" })];
+    render(<SessionSnooze sid="w1" />);
     fireEvent.click(screen.getByTestId("nowf-snooze"));
     fireEvent.click(screen.getByTestId("nowf-snooze-1h"));
-    expect(screen.getByTestId("nowf-row")).toBeTruthy();
     expect(screen.getByTestId("nowf-snoozed").textContent).toMatch(CHIP);
     fireEvent.click(screen.getByTestId("nowf-unsnooze"));
     expect(screen.queryByTestId("nowf-snoozed")).toBeNull();
-  });
-
-  it("a finished row has no Snooze button", () => {
-    folderRow(row({ session_id: "f1", state: "finished" }));
-    expect(screen.queryByTestId("nowf-snooze")).toBeNull();
+    cleanup();
+    expect(render(<SessionSnooze sid="other" />).container.innerHTML).toBe("");
   });
 });

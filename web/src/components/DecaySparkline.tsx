@@ -1,9 +1,8 @@
-// MI-W4.1 — the /memory row's inline health-timeline sparkline: a compact
-// (~120px) projection of this memory's decaying SCORE over the next 90
+// MI-W4.1 — a memory's health-timeline sparkline: a compact
+// (~120px) projection of its decaying SCORE over the next 90
 // days, with the ACTIVE DecayPolicy's drop threshold drawn as a horizontal
-// reference line. Reused verbatim by the MI-W4.3 lineage viewer's per-node
-// sparkline — same props shape, same module — so the two surfaces can't
-// visually drift apart.
+// reference line. Drawn for each older and newer version in a memory's
+// Details (LineageViewer).
 //
 // MI-W4.1(revision) — GROUND TRUTH: the decay-policy floor tests the RAW,
 // UNDECAYED salience, never the curve this sparkline plots — so the floor

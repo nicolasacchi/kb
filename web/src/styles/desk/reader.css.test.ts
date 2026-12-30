@@ -1,5 +1,5 @@
 // DK-READER - source-text checks for the reader stylesheet: every rule desktop-only and written `:root:root`,
-// no raw colour and no raw font size, no tracked headings in the reader rail, and the dock-collapse rule that
+// no raw colour and no raw font size, and the rule that
 // shrinks the grid column.
 import { describe, expect, it } from "vitest";
 
@@ -30,19 +30,11 @@ describe("desk/reader.css", () => {
     expect(css).not.toMatch(/font-size:\s*\d/);
   });
 
-  it("sets no tracking on the rail headings and reads them at the small step, weight 600", () => {
-    expect(css).not.toContain("0.16em");
-    const h4 = css.match(/\.kb-pinsp h4\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(h4).toContain("font-size: var(--fs-sm)");
-    expect(h4).toContain("font-weight: 600");
-    expect(h4).toContain("letter-spacing: 0");
-  });
-
-  it("shrinks the dock column to the rail on every dock modifier when collapsed", () => {
+  it("shrinks the dock column to the strip on every dock modifier when the panel is shrunk", () => {
     for (const m of ["inspector", "panel", "versions"]) {
       expect(css).toContain(`.detail--with-${m}:has(.kb-pinsp--rail)`);
     }
-    expect(css).toMatch(/grid-template-columns:\s*1fr calc\(var\(--ctl-h\)/);
+    expect(css).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\) calc\(var\(--touch-min\)/);
   });
 
   it("reserves a gutter beside the Topics index so it never paints over the artifact frame", () => {

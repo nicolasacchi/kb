@@ -56,126 +56,53 @@
   }
 
   /* ── Memory ─────────────────────────────────────────────────────────────────────────────────────────── */
-  :root:root .kb-mem {
-    --mem-row-h: 150px;
+  :root:root .kb-mempage {
+    --memrow-h: 60px;
+    padding: var(--pad-2) var(--pad-3);
   }
-  :root:root .kb-mem__main {
-    padding-top: var(--pad-2);
+  :root:root .kb-mempage__search,
+  :root:root .kb-mem__simulator-input {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
   }
-  /* The head is one line: the title step, then the count, which ellipsises rather than wraps. */
-  :root:root .kb-mem__head {
+  :root:root .kb-mempage .kb-menu__item,
+  :root:root .kb-mempage__more,
+  :root:root .kb-memchk__both {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-memrow__more {
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
+  :root:root .kb-memrow {
+    padding: 0 0 0 var(--pad-1);
+  }
+  /* One line to swipe. */
+  :root:root .kb-memgrp__chips {
     flex-wrap: nowrap;
-    align-items: baseline;
-    gap: var(--pad-2);
-    margin-bottom: var(--pad-2);
-    min-width: 0;
-  }
-  :root:root .kb-mem__head h1 {
-    flex: none;
-    font-size: var(--fs-title);
-  }
-  :root:root .kb-mem__head-meta {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* Scope tabs scroll sideways in one 44 px row beside the filter and sort icons. */
-  :root:root .kb-mem__bar {
-    display: flex;
-    align-items: center;
-    gap: var(--pad-1);
-    margin-bottom: var(--pad-2);
-  }
-  :root:root .kb-mem__bar .kb-mem__scope {
-    flex: 1 1 0;
-    min-width: 0;
-    flex-wrap: nowrap;
-    margin: 0;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  :root:root .kb-mem__bar .kb-mem__scope::-webkit-scrollbar {
-    display: none;
-  }
-  :root:root .kb-mem__bar .kb-mem__scope button {
-    flex: none;
-    min-height: var(--touch-min);
-    padding: 0 var(--pad-3);
-  }
-  :root:root .kb-mem__project {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: var(--touch-min);
-    margin-bottom: var(--pad-2);
-    font-size: var(--fs-input);
-  }
-  :root:root .kb-mem__search {
-    box-sizing: border-box;
-    width: 100%;
-    max-width: none;
-    min-height: var(--touch-min);
-    margin-bottom: var(--pad-2);
-    font-size: var(--fs-input);
-    text-align: left;
-  }
-  :root:root .kb-mem__lens-clear {
-    min-width: var(--touch-min);
+  :root:root .kb-memgrp__chip {
     min-height: var(--touch-min);
   }
-  /* A row: the memory leads and is NOT squeezed by a strip; Pin and More are two 44 px icons at its right. */
-  :root:root .kb-mem__row {
-    padding: var(--pad-2h);
-    column-gap: var(--pad-1);
+  /* The main answer first and as wide as the card, the quiet one under it. */
+  :root:root .kb-memchk__acts {
+    flex-direction: column;
   }
-  :root:root .kb-mem__actions--phone {
-    display: flex;
-    align-items: flex-start;
-    gap: 0;
-  }
-  :root:root .kb-mem__row .kb-mem__title {
+  :root:root .kb-memchk__yes,
+  :root:root .kb-memchk__no {
     min-height: var(--touch-min);
-    box-sizing: border-box;
-    align-content: center;
   }
-  :root:root .kb-mem__decay-ctl button,
-  :root:root .kb-mem__rollup a,
-  :root:root .kb-mem__next,
-  :root:root .kb-mem__bar .kb-menu__item,
-  :root:root .kb-mem__hygiene-title,
-  :root:root .kb-mem__hygiene-actions button {
+  :root:root .kb-memchk__link,
+  :root:root .kb-memhow__back {
     display: inline-flex;
     align-items: center;
     min-height: var(--touch-min);
-    box-sizing: border-box;
   }
-  :root:root .kb-mem__hygiene-actions button {
-    padding: 0 var(--pad-3);
-  }
-  :root:root .kb-scopeup__row {
-    min-height: var(--touch-min);
-  }
-  /* The chips stay as small as the line they sit in; a finger gets 44 px of them. The margin takes back what the
-     button adds, so the row is as tall as before. */
-  :root:root .kb-mem__links-trigger {
-    min-width: var(--touch-min);
-    min-height: var(--touch-min);
-    margin-block: calc((27px - var(--touch-min)) / 2);
-  }
-  /* The link editor opens under the memory's text, not under the chips: they may stand at the right edge. */
-  :root:root .kb-mem__titlecell {
-    position: relative;
-  }
-  :root:root .kb-mem__links {
-    position: static;
-  }
-  :root:root .kb-mem__links-pop {
-    width: calc(100vw - 2 * var(--pad-4));
-    max-width: 320px;
-  }
-  :root:root .kb-mem__links-row,
-  :root:root .kb-mem__links-actions button {
+  :root:root .kb-memdlg__row,
+  :root:root .kb-memhow__choice,
+  :root:root .kb-memdlg__range {
     min-height: var(--touch-min);
   }
 
@@ -231,15 +158,12 @@
     min-width: 0;
     line-height: var(--touch-min);
   }
-  :root:root .kb-list-card--phone .kb-list-card__desc {
-    margin-bottom: var(--pad-1);
-  }
   :root:root .kb-list-card--phone .kb-list-card__foot {
     min-height: var(--touch-min);
   }
-  :root:root .kb-list-card__continue.kb-triage-ibtn {
-    border: 1px solid var(--accent-bor);
-    color: var(--accent-soft);
+  :root:root .kb-lists__go {
+    min-height: var(--touch-min);
+    width: 100%;
   }
 
   /* ── A list's detail ────────────────────────────────────────────────────────────────────────────────── */
@@ -312,12 +236,10 @@
   :root:root .kb-listd__progressrow .kb-list-card__stats {
     flex: 1 1 auto;
   }
-  :root:root .kb-listd__progressrow a.kb-list-card__continue {
-    display: inline-flex;
-    align-items: center;
-    box-sizing: border-box;
+  :root:root .kb-listd__phoneadd .kb-lists__quiet {
     min-height: var(--touch-min);
-    padding: 0 var(--pad-3);
+    width: 100%;
+    margin-top: var(--pad-2);
   }
   :root:root .kb-listd__add-input {
     box-sizing: border-box;
@@ -481,6 +403,9 @@
   }
   :root:root .kb-notes-panel__new,
   :root:root .kb-notes-panel__start {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-notes__private {
     min-height: var(--touch-min);
   }
   :root:root .kb-notes__back {

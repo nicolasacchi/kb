@@ -95,8 +95,13 @@ fn registry_facts(state: &KbHandles, sid: &str) -> Option<DialogFacts> {
 }
 
 /// Whether a hook permission request for `sid` is still waiting for the
-/// operator (the hook path wins over keys).
+/// operator, or has his answer and not handed it to the hook yet (the hook path
+/// wins over keys).
 async fn hook_pending(state: &Arc<KbHandles>, sid: &str) -> Result<bool, ()> {
+    let now = chrono::Utc::now().timestamp();
+    if state.dispatch_start.perms.hands_over(sid, now) {
+        return Ok(true);
+    }
     let ledger = open_ledger(state).await?;
     let rows = read_rows(&ledger).await.map_err(|e| {
         tracing::warn!(error = %e, "dispatch ledger could not be read");
@@ -389,6 +394,8 @@ pub async fn answer(
     let prompt = match found {
         Ok(prompt) => prompt,
         Err(ask::Unseen::Nothing) => {
+            // It may have its answer: the row says so after a look.
+            state.terminals.asks.typed(&term);
             audit(&sid, &term, &tool, "keys-refused:stale-dialog");
             return stale("the terminal shows no question: nothing was sent");
         }
@@ -444,6 +451,7 @@ pub async fn answer(
     drop(last);
     match out {
         KeySend::Sent => {
+            state.terminals.asks.typed(&term);
             audit(
                 &sid,
                 &term,

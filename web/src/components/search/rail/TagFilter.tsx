@@ -41,10 +41,10 @@ export default function TagFilter({ tags, include, exclude, onCycle }: Props) {
             : "none";
         const hint =
           state === "include"
-            ? "Only artifacts with this tag. Click to leave them out instead."
+            ? "Only documents with this tag. Click to leave them out instead."
             : state === "exclude"
-              ? "Artifacts with this tag are left out. Click to clear."
-              : `${t.count} artifact${t.count === 1 ? "" : "s"}. Click to show only these.`;
+              ? "Documents with this tag are left out. Click to clear."
+              : `${t.count} document${t.count === 1 ? "" : "s"}. Click to show only these.`;
         return (
           <button
             key={t.name}

@@ -58,28 +58,6 @@ export function promptPastes(harness: string, files: readonly RefFile[], touches
   return planPastes(harness, files, touches).map((p) => p.text);
 }
 
-/** Mostly dashes from the first column on: the lines above and below Claude's input box (one may hold a title). */
-function isRule(row: string): boolean {
-  const chars = [...row.trimEnd()];
-  const dashes = chars.filter((c) => c === "\u2500").length;
-  return chars[0] === "\u2500" && dashes >= 20 && dashes * 5 >= chars.length * 4;
-}
-
-/**
- * The last thing on Claude's `screen` is the box one types in. A question stands in its place: one may draw a rule
- * above a marked option, but none below it.
- */
-export function atInputBox(screen: string): boolean {
-  const rows = screen.split("\n");
-  const ruleBefore = (end: number): number => {
-    let at = end - 1;
-    while (at >= 0 && !isRule(rows[at])) at -= 1;
-    return at;
-  };
-  const top = ruleBefore(ruleBefore(rows.length));
-  return top >= 0 && /^[\u276f!](\s|$)/.test(rows[top + 1]);
-}
-
 /** The slice of a terminal this reads (xterm's own shape). */
 export interface CursorTerm {
   readonly buffer: {

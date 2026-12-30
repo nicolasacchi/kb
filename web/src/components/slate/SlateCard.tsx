@@ -14,6 +14,7 @@ import {
   STATE_GLYPHS,
 } from "../../lib/slateGlyphs";
 import { codeSearchUrl } from "../../lib/codeLensUrl";
+import { sessionTurnUrl } from "../../lib/sessionsUrl";
 import { seenChipFor } from "../../lib/slateLanes";
 import {
   captionsOn,
@@ -234,7 +235,7 @@ function RefChip({
   }
   if (raw.startsWith("session:")) {
     return (
-      <Link className={cls} to={`/sessions?focus=${encodeURIComponent(raw.slice(8))}`}>
+      <Link className={cls} to={sessionTurnUrl(raw.slice(8), null)}>
         {label}
       </Link>
     );

@@ -17,7 +17,8 @@ const h = vi.hoisted(() => ({
   setReadOverride: vi.fn(async () => undefined),
 }));
 
-vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
+const screenOf = vi.hoisted(() => ({ phone: false }));
+vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => screenOf.phone }));
 vi.mock("../hooks/useLists", () => ({
   useListDetail: () => ({
     list: LIST,
@@ -77,6 +78,7 @@ beforeEach(() => {
   h.entries = [entry(0), entry(1, { note: "the end first", read_override: "read", read_state: "read" }), entry(2)];
 });
 afterEach(() => {
+  screenOf.phone = false;
   cleanup();
   __resetToasts();
   vi.clearAllMocks();
@@ -129,5 +131,35 @@ describe("reading list page", () => {
     await waitFor(() => expect(h.removeEntry).toHaveBeenCalledTimes(2));
     await Promise.resolve();
     expect(peekToasts()).toHaveLength(0);
+  });
+
+  it("has one filled button, marks the next document, and keeps the rest behind Add document and ...", () => {
+    const { container } = mount();
+    expect(container.querySelectorAll(".kb-lists__go")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Continue reading" })).toBeTruthy();
+    expect(container.querySelectorAll(".kb-listd__next")).toHaveLength(1);
+    expect(screen.queryByLabelText("add entry")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add document" }));
+    expect(screen.getByLabelText("add entry")).toBeTruthy();
+    for (const rare of ["Delete list", "Export as JSON", "Open as board"]) expect(screen.queryByText(rare)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "more actions" }));
+    for (const rare of ["Delete list", "Export as JSON", "Open as board"]) expect(screen.getByText(rare)).toBeTruthy();
+  });
+
+  it("on a phone the field opens beside its button, under the list", () => {
+    screenOf.phone = true;
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Add document" }));
+    const field = screen.getByLabelText("add entry");
+    expect(rows()[2].compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it.each([true, false])("an empty list has the field open, without the keyboard and without a button that does nothing (phone: %s)", (phone) => {
+    screenOf.phone = phone;
+    h.entries = [];
+    mount();
+    expect(document.activeElement).not.toBe(screen.getByLabelText("add entry"));
+    expect(screen.queryByRole("button", { name: "Add document" })).toBeNull();
   });
 });

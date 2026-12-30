@@ -209,7 +209,7 @@ describe("useTermAgents", () => {
     fake.list = listOf(0, { available: false, reason: "unavailable", session_id: undefined });
     await advance(10_000 + BIT);
     expect(fake.lists).toHaveLength(2);
-    expect(result.current).toEqual(before);
+    expect(result.current).toEqual({ ...before, stale: true });
     fake.list = listOf(2);
     await advance(10_000 + BIT);
     expect(fake.lists).toHaveLength(3);

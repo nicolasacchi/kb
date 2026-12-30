@@ -382,6 +382,25 @@ fn is_turn_id(id: &str) -> bool {
     session_text::parse_cursor(&format!("{id}.0")).is_some()
 }
 
+/// The turns the conversation left behind. The capture (`turns`, of which it
+/// says `before`) knows what was left before it; the live tail (`since`) knows
+/// the rest, and from the turn it judges on it alone says so: the person can
+/// have gone back to a branch the capture still calls left.
+fn left_turns<'a>(
+    turns: &'a [Turn],
+    before: &'a [String],
+    judged_from: Option<&str>,
+    since: &'a [String],
+) -> HashSet<&'a str> {
+    let mut left: HashSet<&str> = before.iter().map(String::as_str).collect();
+    let at = judged_from.and_then(|id| turns.iter().position(|t| t.id == id));
+    for t in &turns[at.unwrap_or(turns.len())..] {
+        left.remove(t.id.as_str());
+    }
+    left.extend(since.iter().map(String::as_str));
+    left
+}
+
 /// `GET /g/v1/sessions/{id}`.
 pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
     let mut row = call.row(Verb::Session);
@@ -481,6 +500,15 @@ pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
     let page_after = p.after;
     let built = tokio::task::spawn_blocking(move || {
         let mut turns: Vec<TurnRef<'_>> = Vec::new();
+        let (seen, before): (&[Turn], &[String]) = match &captured {
+            Some(c) => (&c.view.turns, &c.view.rewound),
+            None => (&[], &[]),
+        };
+        let (from, since): (Option<&str>, &[String]) = match &tail {
+            Some(t) => (t.judged_from.as_deref(), &t.rewound_turns),
+            None => (None, &[]),
+        };
+        let left = left_turns(seen, before, from, since);
         let tail_turns: Vec<&Turn> = tail
             .as_ref()
             .map(|t| t.turns.iter().map(|x| &x.turn).collect())
@@ -496,6 +524,7 @@ pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
                     turn: t,
                     stable: true,
                     gap_before: false,
+                    left: left.contains(t.id.as_str()),
                 });
             }
         }
@@ -505,6 +534,7 @@ pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
                     turn: &t.turn,
                     stable: t.stable,
                     gap_before: i == 0 && gap,
+                    left: left.contains(t.turn.id.as_str()),
                 });
             }
         }
@@ -549,6 +579,31 @@ pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_the_person_went_back_to_is_not_called_left() {
+        let turns: Vec<Turn> = ["t1", "t2", "t3", "t4"]
+            .iter()
+            .map(|id| Turn {
+                id: id.to_string(),
+                ordinal: 0,
+                role: kb_core::sessions::view::Role::Human,
+                ts: None,
+                sidechain: false,
+                agent_id: None,
+                items: Vec::new(),
+                raw_lines: Vec::new(),
+            })
+            .collect();
+        let ids = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        // The capture: t1 and t2 were left. The tail, from t2 on: t3 was.
+        let (before, since) = (ids(&["t1", "t2"]), ids(&["t3"]));
+        let left = left_turns(&turns, &before, Some("t2"), &since);
+        assert_eq!(left, HashSet::from(["t1", "t3"]));
+        // A tail that cannot tell takes nothing back.
+        let left = left_turns(&turns, &before, None, &[]);
+        assert_eq!(left, HashSet::from(["t1", "t2"]));
+    }
 
     fn item(id: &str, state: &str, since: i64, waiting: bool) -> SessionItem {
         SessionItem {

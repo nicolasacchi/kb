@@ -10,6 +10,7 @@
 // an href. No xterm import.
 
 import { useEffect, useState, type ReactElement } from "react";
+import { PanelRows, PanelSection } from "@kb/ui/SidePanel";
 import { StateCard } from "@kb/ui/StateCard";
 import type { FsRecentEntry } from "../../api/generated/FsRecentEntry";
 import { toast } from "../../lib/toast";
@@ -20,7 +21,7 @@ import { dirOf, freshness } from "./agentRecentApi";
 import { displayName } from "./displayName";
 import { FileName, useFileOpen, type OpenFile } from "./fileOpen";
 import { absPath, downloadFile, ERR_RUNNER_TOO_OLD, FILE_CAP_MESSAGE, FILE_MAX_BYTES, fileHref } from "./filesApi";
-import { errText, fmtBytes, PasteButton, RowList, When } from "./railShared";
+import { errText, fmtBytes, PasteButton, When } from "./railShared";
 import { useAgentRecent } from "./useAgentRecent";
 import "./agentRecent.css";
 
@@ -45,19 +46,19 @@ function RecentRow({ termId, cwd, e, open }: { termId: string; cwd?: string; e: 
   const dir = dirOf(e.path);
   const file: OpenFile = { name: e.name, bytes: e.bytes, href: fileHref(termId, "cwd", e.path), save: download };
   return (
-    <li className="kb-filesrail__row" data-testid="agent-recent-row">
-      <div className="kb-filesrail__rowhead">
+    <li className="kb-panel__row" data-testid="agent-recent-row">
+      <div className="kb-panel__rowhead">
         <FileName file={file} open={open} />
-        <span className="kb-filesrail__meta">
+        <span className="kb-panel__meta">
           {fmtBytes(e.bytes)} <When unix={e.mtime_unix} />
         </span>
       </div>
       {dir !== "" ? <span className="kb-agentrecent__dir">{displayName(dir)}/</span> : null}
-      <div className="kb-filesrail__tools">
+      <div className="kb-panel__tools">
         {cwd ? <PasteButton termId={termId} text={absPath(cwd, e.path)} /> : null}
         <button
           type="button"
-          className="kb-filesrail__btn"
+          className="kb-panel__btn"
           data-act="download"
           disabled={pct !== null}
           title={tooBig ? FILE_CAP_MESSAGE : undefined}
@@ -66,7 +67,7 @@ function RecentRow({ termId, cwd, e, open }: { termId: string; cwd?: string; e: 
           Download
         </button>
       </div>
-      {tooBig ? <p className="kb-filesrail__hint">{FILE_CAP_MESSAGE}</p> : null}
+      {tooBig ? <p className="kb-panel__hint">{FILE_CAP_MESSAGE}</p> : null}
       {pct !== null ? <progress className="kb-filesrail__bar" max={100} value={pct} aria-label="Downloading" data-testid="agent-recent-progress" /> : null}
     </li>
   );
@@ -88,7 +89,7 @@ export function AgentRecentSection({ termId, mediaOptions }: { termId: string; m
     body = <StateCard kind="loading" size="inline" title="Looking for changed files" />;
   } else if (tooOld) {
     body = (
-      <p className="kb-filesrail__hint" role="status" data-testid="agent-recent-too-old">
+      <p className="kb-panel__hint" role="status" data-testid="agent-recent-too-old">
         Update the host runner to see recent files
       </p>
     );
@@ -99,30 +100,29 @@ export function AgentRecentSection({ termId, mediaOptions }: { termId: string; m
     body = <StateCard kind="empty" size="inline" title="No changed files in the first three folder levels" />;
   } else {
     body = (
-      <RowList items={q.data.entries} what="changed files" row={(e) => <RecentRow key={e.path} termId={termId} cwd={cwd} e={e} open={opener.open} />} />
+      <PanelRows items={q.data.entries} what="changed files" row={(e) => <RecentRow key={e.path} termId={termId} cwd={cwd} e={e} open={opener.open} />} />
     );
   }
   return (
-    <section className="kb-filesrail__section" aria-label="Changed in this folder" data-testid="files-agent-recent">
-      <h3 className="kb-filesrail__h">Changed in this folder</h3>
-      <p className="kb-filesrail__hint">
+    <PanelSection title="Changed in this folder" attrs={{ "data-testid": "files-agent-recent" }}>
+      <p className="kb-panel__hint">
         Since this terminal was last started, up to three folders deep.{" "}
         {q.dataUpdatedAt > 0 && !tooOld ? <span data-testid="agent-recent-fresh">{freshness(now - q.dataUpdatedAt)}</span> : null}
       </p>
       {q.data?.truncated ? (
-        <p className="kb-filesrail__hint" data-testid="agent-recent-truncated">
+        <p className="kb-panel__hint" data-testid="agent-recent-truncated">
           The list is cut off: more files exist than are shown.
         </p>
       ) : null}
       {body}
       {selectTab !== undefined ? (
-        <div className="kb-filesrail__tools">
-          <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="to-changes" onClick={() => selectTab("changes")}>
+        <div className="kb-panel__tools">
+          <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-act="to-changes" onClick={() => selectTab("changes")}>
             Edited files are also in Changes
           </button>
         </div>
       ) : null}
       {opener.layer}
-    </section>
+    </PanelSection>
   );
 }

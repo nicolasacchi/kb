@@ -18,6 +18,7 @@ import Traffic from "../components/settings/Traffic";
 import Users from "../components/settings/Users";
 import VitalSigns from "../components/VitalSigns";
 import { useConfirm } from "../components/ConfirmProvider";
+import { GuestsSettingsRow } from "../components/guests/GuestsDoors";
 import {
   fetchIdentity,
   fetchZeroHitQueries,
@@ -383,6 +384,7 @@ export default function Settings() {
       </header>
 
       <VitalSigns kb={activeKb} />
+      <GuestsSettingsRow />
 
       {/* Keyed on admission and on the Folio: both arrive after first paint,
           and a remount re-reads `#terminal-commands` or `#ebooks` once that

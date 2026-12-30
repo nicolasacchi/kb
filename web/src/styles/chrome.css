@@ -431,7 +431,6 @@
   font-style: italic;
 }
 
-
 /* search launcher — flex-grows to fill the command bar (kb2 redesign). */
 .kb-search-mini {
   flex: 1;
@@ -478,6 +477,25 @@
   }
   .kb-identity {
     max-width: 6em;
+  }
+}
+
+/* MENU5 - the way back to the Library from Lists and Notes (components/nav/LibraryBack.tsx). */
+.kb-libback {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+.kb-libback:hover {
+  color: var(--accent-soft);
+}
+@media (max-width: 860px) {
+  .kb-libback {
+    min-height: var(--touch-min);
   }
 }
 
@@ -781,162 +799,19 @@
   }
 }
 
-/* ── Library view row (OL L7) ─────────────────────────────────────────
- * The ViewBar (scope · matches · View · Arrange · Density) sits at the top
- * of the Library body; active filters wrap onto one extra line only while
- * there are any. The filter chips below are the old context line's tokens. */
-.kb-gallery-viewbar {
-  min-width: 0;
-}
-.kb-gallery-viewbar .kb-viewbar {
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  flex-wrap: wrap;
-  row-gap: var(--pad-1);
-  padding-top: var(--pad-1);
-  padding-bottom: var(--pad-1);
-}
-.kb-gallery-viewbar__filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px var(--pad-3);
-  border-bottom: 1px solid var(--rule);
-  background: var(--bg-panel-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-.kb-gallery-viewbar__warn {
-  color: var(--warn);
-  cursor: help;
-}
-.kb-fchip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.kb-fchip__tok {
-  padding: 2px 7px;
-  border-radius: 5px;
-  font-size: var(--fs-xs);
-}
-.kb-fchip__tok.k {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--rule);
-}
-.kb-fchip__tok.v {
-  color: var(--accent-soft);
-  background: color-mix(in oklab, var(--accent) 10%, transparent);
-  border: 1px solid color-mix(in oklab, var(--accent) 25%, transparent);
-}
-.kb-fchip__tok--removable {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding-right: 4px;
-}
-.kb-fchip__tok--editable .kb-fchip__val {
-  cursor: text;
-}
-.kb-fchip__tok--editable:hover .kb-fchip__val {
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
-}
-.kb-fchip__edit {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: var(--bg);
-  border: 1px solid var(--accent-bor);
-  color: var(--accent-soft);
-  outline: none;
-  min-width: 60px;
-}
-.kb-fchip__x {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-mute);
-  cursor: pointer;
-  font-size: var(--fs-sm);
-  line-height: 1;
-  opacity: 0;
-  transition: opacity 100ms var(--ease), color 100ms var(--ease);
-  display: grid;
-  place-items: center;
-  padding: 0;
-}
-.kb-fchip__tok--removable:hover .kb-fchip__x {
-  opacity: 1;
-}
-.kb-fchip__x:hover {
-  color: var(--red);
-  background: color-mix(in oklab, var(--red) 12%, transparent);
-}
-.kb-fchip__x:focus-visible {
-  opacity: 1;
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-.kb-fchip__op {
-  color: var(--ink-dim);
-  font-weight: 600;
-  font-size: var(--fs-xs);
-}
-@media (pointer: coarse) {
-  .kb-fchip__x {
-    opacity: 1;
-  }
-}
-
 /* ── sidebar (D4 — replaces v0.6 LeftRail) ───────────────────────── */
 .kb-side {
-  border-right: 1px solid var(--rule);
-  padding: 14px 0 14px 14px;
-  overflow-y: auto;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  background: var(--bg);
-  /* Sidebar lives in the route's body--with-rail grid cell — fills it. */
-  height: 100%;
-  min-height: 0;
+  font-size: var(--fs-sm);
 }
-.kb-side__sect {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.14em;
-  margin: 14px 8px 6px 0;
-  text-transform: uppercase;
-}
-.kb-side__sect:first-child {
-  margin-top: 0;
-}
-/* DK-LIB-A — desktop sections are `Disclosure`s: the heading takes the old section label's face, the body keeps
- * the rows' own spacing. The rail's right gutter is the aside's, so a section never adds one. */
+/* Its sections are `Disclosure`s; one inside another ("More filters") steps in. */
 .kb-side__disc {
-  margin: 0 8px 6px 0;
-}
-.kb-side__disc > .kb-disclosure__head {
-  color: var(--ink-dim);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  padding-left: 0;
-}
-.kb-side__disc > .kb-disclosure__head:hover {
-  color: var(--ink);
-}
-.kb-side__disc > .kb-disclosure__head .kb-disclosure__count {
-  letter-spacing: 0;
+  margin: 0 0 var(--pad-1);
 }
 .kb-side__disc > .kb-disclosure__body {
   padding-top: var(--pad-1);
+}
+.kb-side__disc .kb-side__disc {
+  margin-left: var(--pad-2);
 }
 .kb-side__more {
   margin: 2px 0 0;
@@ -955,6 +830,11 @@
   outline-offset: 1px;
 }
 .kb-side__row {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
   display: grid;
   grid-template-columns: 10px 1fr auto;
   gap: 8px;
@@ -1002,9 +882,6 @@
 }
 
 /* FolderTree adapter — restyle its existing class names to the v0.10 look. */
-.kb-side__folders {
-  margin-right: 14px;
-}
 .kb-side__folders .rail-folders,
 .kb-side__folders .rail-folders--nested {
   list-style: none;
@@ -1110,19 +987,18 @@
 /* date segment */
 .kb-side__dates {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
-  padding: 0 14px 0 2px;
 }
 .kb-side__dates button {
-  flex: 1;
-  height: 26px;
+  height: var(--ctl-h);
+  padding: 0 var(--pad-2);
   border-radius: 6px;
   background: var(--bg-panel);
   border: 1px solid var(--rule);
   color: var(--ink-mute);
   cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font: inherit;
 }
 .kb-side__dates button:hover {
   border-color: var(--rule-hi);
@@ -1132,16 +1008,6 @@
   background: var(--accent-bg);
   border-color: var(--accent-bor);
   color: var(--accent-soft);
-}
-
-.kb-side__foot {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  padding: 14px 0 0 2px;
-  border-top: 1px solid var(--rule);
-  margin-top: 14px;
-  margin-right: 14px;
 }
 
 /* (the .virtual-grid's column count is computed in JS by VirtualGrid;
@@ -1544,413 +1410,135 @@
   z-index: 2;
 }
 
-/* ── preview inspector (P2 + v0.13.2 collapse) ────────────────────── */
+/* ── the panel beside a document ─────────────────────────────────────
+ * PreviewInspector.tsx on the shared frame (ui/src/sidepanel.css), with type one step larger than the frame's
+ * own. Here is only what a document's panel has and the frame has not. */
 .kb-pinsp {
-  border-left: 1px solid var(--rule);
-  background: var(--bg-panel-2);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  --panel-fs: var(--fs-md);
+  --panel-fs-small: var(--fs-sm);
+  --panel-btn-h: 32px;
+  color: var(--ink);
+}
+.kb-pinsp code {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+}
+/* Links inside a text, and buttons that read as one. */
+.kb-pinsp a.kb-panel__name,
+.kb-pinsp__kv-link,
+.kb-pinsp__link,
+.kb-pinsp__written a {
   color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-hi);
+  text-underline-offset: 2px;
 }
-.kb-pinsp__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--rule);
-}
-/* Phone-only dismiss header for the inspector bottom sheet — hidden on
- * desktop where the rail is a docked column (revealed in mobile.css). */
-.kb-pinsp__sheet-head {
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--rule);
-  flex: none;
-}
-/* v0.23 — decorative grab pill; only shown inside the mobile bottom sheet
- * (mobile.css), free on desktop where the sheet-head is display:none. */
-.kb-pinsp__grab {
-  display: none;
-}
-.kb-pinsp__sheet-x {
-  width: 28px;
-  height: 28px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-.kb-pinsp__sheet-x:hover {
-  color: var(--ink);
-  background: var(--bg-card-hi);
-}
-.kb-pinsp__lab {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-.kb-pinsp__collapse {
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  font-size: var(--fs-md);
-  line-height: 1;
-}
-.kb-pinsp__collapse:hover {
-  color: var(--ink);
-  background: var(--bg-card-hi);
-}
-/* Collapsed rail — 32px-wide vertical strip with the expand button. */
-.kb-pinsp--collapsed {
-  align-items: center;
-  justify-content: flex-start;
-  padding-top: 14px;
-}
-.kb-pinsp__expand {
-  width: 24px;
-  height: 28px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  font-size: var(--fs-md);
-  line-height: 1;
-}
-.kb-pinsp__expand:hover {
-  color: var(--ink);
-  background: var(--bg-card-hi);
-}
-/* I1 — inspector sub-tab icon rail (above the body). Reuses the dock-pill
- * token vocabulary; icon-first, 6 tabs (about/meta/links/folder/sessions/all). */
-.kb-pinsp__icons {
-  display: flex;
-  gap: 2px;
-  flex: none;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--rule);
-}
-/* v0.21 — thin divider between the inspector sub-tabs and the comments/versions
-   panel icons in the merged rail. */
-.kb-pinsp__rail-gap {
-  flex: none;
-  align-self: center;
-  width: 1px;
-  height: 16px;
-  margin: 0 3px;
-  background: var(--rule);
-}
-.kb-pinsp__itab {
-  flex: 1;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-mute);
-  cursor: pointer;
-}
-.kb-pinsp__itab:hover {
-  color: var(--ink);
-}
-.kb-pinsp__itab.is-on {
-  background: var(--accent-bg);
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
-}
-/* The icon wrapper is the badge's positioning context, so the count hangs on
- * the icon's own top-right corner rather than the (stretched) button's. */
-.kb-pinsp__itab-ico {
-  position: relative;
-  display: inline-flex;
-}
-.kb-pinsp__itab-badge {
-  position: absolute;
-  top: calc(var(--pad-2) * -1);
-  left: calc(100% - var(--pad-1) - 2px);
-  min-width: 16px;
-  height: 16px;
-  padding: 0 var(--pad-1);
-  box-sizing: border-box;
-  border-radius: var(--radius-pill);
-  background: var(--accent-fill);
-  color: var(--accent-fill-fg);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  line-height: 1;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-}
-/* W5/R9b/LF-1 Tier 0 — the outcome section header's staleness/presence
-   chip (SessionProducedSection). Static, honest, never a spinner. */
-.kb-pinsp__session-presence {
-  font: 500 10px/1 var(--font-mono, ui-monospace);
-  color: var(--ink-mute, #999);
-}
-.kb-pinsp__session-presence--active {
+.kb-pinsp a.kb-panel__name:hover,
+.kb-pinsp__kv-link:hover,
+.kb-pinsp__link:hover,
+.kb-pinsp__written a:hover {
   color: var(--accent);
 }
-.kb-pinsp__itab-dot {
-  position: absolute;
-  top: 2px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--err);
-}
-/* CT-E3 — the Links icon's verified-drift indicator: a warning, not an
- * error (the citations still resolve, they just moved). */
-.kb-pinsp__itab-dot--drift {
-  background: var(--warn);
-}
-.kb-pinsp__body {
-  padding: 18px 18px;
-  overflow-y: auto;
-  flex: 1;
-}
-.kb-pinsp h4 {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
-  margin: 18px 0 8px;
-  font-weight: 500;
-}
-.kb-pinsp h4:first-child {
-  margin-top: 0;
-}
-/* SH.B3 — Topics: the About stack's heading/TOC jump list. Same look as
- * `.kb-toc-spy__item` (mono-adjacent, dim, accent-left-border on the
- * active row) but living INSIDE the rail's own scroll rhythm — a bordered
- * scroll box like `.kb-pinsp__folder-list`, not TocSpy's absolutely-
- * positioned overlay — since this is the reader sheet's only section-nav
- * affordance on mobile now that TocSpy is hidden at ≤860px (SH.B2). */
-.kb-pinsp__toc {
-  display: flex;
-  flex-direction: column;
-  max-height: 220px;
-  overflow-y: auto;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--bg);
-}
-.kb-pinsp__toc-row {
-  text-align: left;
-  background: transparent;
+.kb-pinsp__link {
+  padding: 0;
   border: 0;
-  border-left: 2px solid transparent;
-  color: var(--ink-dim);
-  cursor: pointer;
-  padding: 5px 8px;
+  background: transparent;
   font: inherit;
-  font-size: var(--fs-xs);
-  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+}
+/* Text that is only a hint of what the row is about: two lines of it. */
+.kb-pinsp__clamp,
+.kb-pinsp__doc-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.kb-pinsp__doc-title,
+.kb-pinsp__doc-summary {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.kb-pinsp__doc-title {
+  font-weight: 600;
+}
+.kb-pinsp__doc-summary {
+  -webkit-line-clamp: 3;
+}
+.kb-pinsp__passport-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-1) var(--pad-2h);
+}
+/* One line high from the start, whatever the answer: the name is what gives way. */
+.kb-pinsp__written {
+  display: flex;
+  align-items: center;
+  min-height: 1.5em;
+  line-height: 1.5;
+  white-space: pre;
+}
+.kb-pinsp__written a {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.kb-pinsp__toc-row:hover {
+/* Two lines: what the sentence takes at the usual width. */
+.kb-pinsp__reading {
+  min-height: calc(2 * 1.5em);
+}
+.kb-pinsp__readby {
+  margin: 0;
+  line-height: 1.5;
+}
+.kb-pinsp__progress {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--rule);
+}
+.kb-pinsp__progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+}
+.kb-pinsp__marks {
+  min-height: var(--panel-btn-h);
+}
+.kb-pinsp__toc {
+  display: flex;
+  flex-direction: column;
+}
+.kb-pinsp__toc-row {
+  padding: var(--pad-1) var(--pad-2);
+  border: 0;
+  border-left: 2px solid var(--rule);
+  background: transparent;
   color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-pinsp__toc-row:hover {
   background: var(--bg-card-hi);
 }
 .kb-pinsp__toc-row.is-on {
-  color: var(--accent-soft);
   border-left-color: var(--accent);
   background: var(--accent-bg);
 }
 .kb-pinsp__toc-row--l2 {
-  padding-left: 18px;
+  padding-left: var(--pad-3);
 }
 .kb-pinsp__toc-row--l3 {
-  padding-left: 26px;
-}
-/* SH.B1's precedent (below, `.kb-pinsp__kv-link`/
- * `.kb-pinsp__id-copy`) — 44px MB5 touch-target floor, kept here since
- * chrome.css owns `.kb-pinsp` selectors. */
-@media (pointer: coarse) {
-  .kb-pinsp__toc-row {
-    min-height: 44px;
-    display: flex;
-    align-items: center;
-  }
-}
-.kb-pinsp__reading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink-mute);
-  padding: 8px 12px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--bg);
-}
-.kb-pinsp__reading b {
-  color: var(--ink);
-  font-weight: 500;
-}
-.kb-pinsp__pct {
-  color: var(--accent-soft) !important;
-}
-.kb-pinsp__sep {
-  color: var(--ink-dim);
-}
-.kb-pinsp__progress {
-  height: 4px;
-  background: var(--rule);
-  border-radius: 2px;
-  margin-top: 8px;
-  position: relative;
-  overflow: hidden;
-}
-.kb-pinsp__progress i {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  background: var(--accent);
-  border-radius: 2px;
-}
-/* RP-track — "Read by you" sub-lines under the inspector Reading block. */
-.kb-pinsp__readby {
-  margin-top: 4px;
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-}
-.kb-pinsp__readby--mark {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--pad-2);
-  font-size: var(--fs-sm);
-  color: var(--ink-mute);
-}
-/* Which session wrote the document. */
-.kb-pinsp__written {
-  margin: 14px 0 0;
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.kb-pinsp__written a {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-@media (pointer: coarse) {
-  /* The whole height of the line takes the tap. */
-  .kb-pinsp__written a {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--touch-min);
-  }
-}
-.kb-pinsp__mark {
-  min-height: var(--ctl-h);
-  padding: 0 var(--pad-2);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-.kb-pinsp__mark:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-@media (pointer: coarse) {
-  .kb-pinsp__mark {
-    min-height: var(--touch-min);
-  }
-}
-.kb-pinsp__readby--stop {
-  /* SH.A1 — was a hardcoded gold literal. */
-  color: color-mix(in srgb, var(--warn) 80%, var(--ink-dim));
-}
-.kb-pinsp__kv {
-  display: flex;
-  justify-content: space-between;
-  padding: 5px 0;
-  border-bottom: 1px dashed var(--rule);
-  color: var(--ink-mute);
-  gap: 12px;
-}
-.kb-pinsp__kv b {
-  color: var(--ink);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 60%;
-  text-align: right;
-}
-/* v0.22 passport — clickable metadata in the Identifier KV rows (folder
-   segments, category, mtime) + the id copy button. They sit inside the
-   right-aligned <b>, inheriting its clamp/ellipsis. */
-.kb-pinsp__kv-link,
-.kb-pinsp__id-copy {
-  color: var(--ink);
-  text-decoration: none;
-  border-bottom: 1px dotted var(--ink-dim);
-  cursor: pointer;
-}
-.kb-pinsp__kv-link:hover,
-.kb-pinsp__id-copy:hover {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-}
-.kb-pinsp__id-copy {
-  padding: 0;
-  border-top: 0;
-  border-left: 0;
-  border-right: 0;
-  background: transparent;
-  font: inherit;
+  padding-left: var(--pad-4);
 }
 /* Per-segment folder breadcrumb separator (FolderCrumbLinks), shared by the
-   passport + the ContextBar crumb. */
+   reader panel and the ContextBar. */
 .kb-crumb__sep {
   color: var(--ink-dim);
   margin: 0 2px;
-}
-/* SH.B1 — the metadata-passport touch targets the MB5 pass missed: these
- * read as plain text (folder/category/mtime links, the id-copy button) at
- * their natural line-height, well under a comfortable tap target. 44px
- * floor, matching the MB5 convention
- * (`.kb-iconbtn`/… in mobile.css's own `pointer:
- * coarse` block) — kept here since chrome.css owns these selectors. */
-@media (pointer: coarse) {
-  .kb-pinsp__kv-link,
-  .kb-pinsp__id-copy {
-    min-width: 44px;
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-  }
 }
 /* CT-B3 — `IdsGalleryChip`: the "show in gallery" exit shared by every
    cross-entity list that resolves to artifact ids (session files/recalls,
@@ -1980,44 +1568,28 @@ a.kb-idschip:hover {
   border-style: dashed;
   cursor: not-allowed;
 }
-/* v0.22 — the editable tag chip's LABEL is now a gallery deep-link; the × beside
-   it still removes. */
-.kb-pinsp__tagchip-link {
-  color: inherit;
-  text-decoration: none;
-  cursor: pointer;
-}
-.kb-pinsp__tagchip-link:hover {
-  text-decoration: underline;
-}
 .kb-pinsp__tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 0;
-}
-/* E3 — editable tags + category */
-.kb-pinsp__tags--edit {
-  align-items: center;
-}
-.kb-pinsp__tags-empty {
-  color: var(--ink-dim);
-  font-style: italic;
-  font-size: var(--fs-xs);
+  gap: var(--pad-1);
 }
 .kb-pinsp__tagchip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 3px 0 7px;
+  gap: var(--pad-1);
+  min-height: 24px;
+  padding: 0 var(--pad-2);
   /* The tag's hue is the border's (set on the element); as text it is too pale to read on a light ground. */
   border: 1px solid var(--rule);
-  border-radius: 3px;
-  color: var(--ink);
-  font-size: var(--fs-xs);
-  line-height: 1;
-  background: transparent;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+}
+.kb-pinsp__tagchip-link {
+  color: inherit;
+  text-decoration: none;
+}
+.kb-pinsp__tagchip-link:hover {
+  text-decoration: underline;
 }
 /* Always there, so a chip keeps its width when the counts arrive. */
 .kb-pinsp__tagchip-n {
@@ -2030,364 +1602,156 @@ a.kb-idschip:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
+  margin-right: calc(var(--pad-2) * -1);
   padding: 0;
   border: 0;
-  border-radius: 2px;
   background: transparent;
   color: inherit;
-  font-size: var(--fs-sm);
-  line-height: 1;
   cursor: pointer;
-  opacity: 0.7;
 }
 .kb-pinsp__tagx:hover {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 22%, transparent);
+  background: var(--bg-card-hi);
 }
 .kb-pinsp__tagx:disabled {
   opacity: 0.35;
   cursor: default;
 }
-.kb-pinsp__taginput,
-.kb-pinsp__catinput {
-  width: 100%;
-  margin-top: 6px;
-  padding: 5px 7px;
-  border: 1px solid var(--rule);
-  border-radius: 3px;
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-xs);
+.kb-pinsp__edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
 }
-.kb-pinsp__taginput:focus,
-.kb-pinsp__catinput:focus {
-  outline: none;
-  border-color: var(--accent);
+.kb-pinsp__edit label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
-.kb-pinsp__taginput:disabled,
-.kb-pinsp__catinput:disabled {
-  opacity: 0.6;
+.kb-pinsp__facts {
+  margin: 0;
 }
-.kb-pinsp__meta-err {
-  margin-top: 6px;
-  color: var(--warn);
-  font-size: var(--fs-xs);
-}
-.kb-pinsp__nbr {
-  display: grid;
-  grid-template-columns: 6px 1fr auto;
-  gap: 8px;
+.kb-pinsp__facts > div {
+  display: flex;
   align-items: center;
-  padding: 5px 0;
-  color: var(--ink);
-  text-decoration: none;
-  border-bottom: 1px dashed var(--rule);
+  justify-content: space-between;
+  gap: var(--pad-2h);
+  padding: var(--pad-1) 0;
+  border-bottom: 1px solid var(--rule);
 }
-.kb-pinsp__nbr:hover {
-  color: var(--accent-soft);
-  text-decoration: none;
+.kb-pinsp__facts dt {
+  flex: none;
+  color: var(--ink-mute);
 }
-.kb-pinsp__nbr-dot {
-  width: 6px;
-  height: 6px;
+.kb-pinsp__facts dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.kb-panel__row.kb-pinsp__nbr {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--pad-2);
+}
+.kb-pinsp__nbr-dot,
+.kb-pinsp__session-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
 }
-.kb-pinsp__nbr-title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kb-panel__rowhead.kb-pinsp__sess-head {
+  flex-wrap: nowrap;
 }
-.kb-pinsp__nbr-d {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-}
-.kb-pinsp__hint {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  font-style: italic;
-}
-/* OL R2 — Passport (two lines + Details disclosure), the single reading
- * line, and the collapsible Topics header. */
-.kb-pinsp__passport-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 0;
-  color: var(--ink-mute);
-}
-.kb-pinsp__passport-lbl {
-  color: var(--ink-dim);
-}
-.kb-pinsp__details {
-  margin-top: 6px;
-}
-.kb-pinsp__details > summary {
-  cursor: pointer;
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  padding: 4px 0;
-}
-.kb-pinsp__details[open] > summary {
-  color: var(--ink-mute);
-}
-.kb-pinsp__reading.kb-pinsp__readby {
-  /* Three lines: the most it takes at the dock's usual width. */
-  box-sizing: border-box;
-  min-height: calc(3 * 1.5em + 18px);
-  align-content: flex-start;
-  line-height: 1.5;
-  flex-wrap: wrap;
-  gap: 0;
-  margin-top: 0;
-  font-size: inherit;
-  color: var(--ink-mute);
-}
-.kb-pinsp__reading-part {
-  display: inline-flex;
-  white-space: pre;
-}
-.kb-pinsp__topics-h {
-  padding: 0;
-}
-.kb-pinsp__topics-toggle {
-  all: unset;
-  cursor: pointer;
-  display: block;
-  width: 100%;
-}
-.kb-pinsp__topics-toggle:hover,
-.kb-pinsp__topics-toggle:focus-visible {
-  color: var(--ink);
-}
-.kb-pinsp__topics-toggle:focus-visible {
-  outline: 2px solid var(--accent);
+.kb-pinsp__pin {
+  margin-left: auto;
 }
 .kb-pinsp__folder-pos {
-  color: var(--ink-mute);
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-}
-/* F2 — panel-local folder browser chrome (breadcrumb + gallery/here). */
-.kb-pinsp__folder-nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 10px;
-  padding: 2px 0 4px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
+  font-weight: 400;
 }
 .kb-pinsp__folder-crumbs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0;
-  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.kb-pinsp__folder-crumb-wrap {
-  display: inline-flex;
-  align-items: baseline;
-}
-.kb-pinsp__folder-crumb-sep {
-  color: var(--ink-dim);
-  margin: 0 1px;
-  user-select: none;
-}
-.kb-pinsp__folder-crumb {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  background: none;
-  border: none;
-  padding: 0 1px;
-  cursor: pointer;
-  max-width: 9em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kb-pinsp__folder-crumb:hover:not(:disabled) {
-  color: var(--accent-soft);
-  text-decoration: underline;
-}
-.kb-pinsp__folder-crumb.is-here {
-  color: var(--ink);
-  font-weight: 500;
-  cursor: default;
+.kb-pinsp__folder-crumbs [aria-current] {
+  font-weight: 600;
   text-decoration: none;
 }
-.kb-pinsp__folder-crumb:disabled {
-  cursor: default;
-}
-.kb-pinsp__folder-nav-acts {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.kb-pinsp__folder-here,
-.kb-pinsp__folder-move,
-.kb-pinsp__folder-note,
-.kb-pinsp__folder-gallery {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  text-decoration: none;
-}
-.kb-pinsp__folder-here:hover,
-.kb-pinsp__folder-move:hover,
-.kb-pinsp__folder-note:hover,
-.kb-pinsp__folder-gallery:hover {
-  color: var(--accent-soft);
-  text-decoration: underline;
-}
-.kb-pinsp__folder-meta {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 0 6px;
-  color: var(--ink-mute);
-}
-.kb-pinsp__folder-sort {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink);
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  padding: 2px 6px;
-  cursor: pointer;
+.kb-panel__tools > .kb-panel__field.kb-pinsp__folder-sort {
+  flex: none;
 }
 .kb-pinsp__folder-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: var(--fs-xs);
+  gap: var(--pad-1);
+  font-size: var(--fs-sm);
   cursor: pointer;
-  user-select: none;
 }
 .kb-pinsp__folder-toggle input {
   margin: 0;
-  cursor: pointer;
 }
 .kb-pinsp__folder-list {
   display: flex;
   flex-direction: column;
-  max-height: 280px;
-  overflow-y: auto;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--bg);
+  gap: var(--pad-1);
 }
 .kb-pinsp__folder-row {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--pad-2);
   align-items: center;
-  padding: 6px 8px;
-  border-bottom: 1px dashed var(--rule);
-  color: var(--ink);
-  text-decoration: none;
-  /* reset button chrome for dir rows */
+  box-sizing: border-box;
   width: 100%;
-  text-align: left;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
   font: inherit;
-  background: none;
-  border-left: none;
-  border-right: none;
-  border-top: none;
+  text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
-.kb-pinsp__folder-row:last-child {
-  border-bottom: none;
-}
 .kb-pinsp__folder-row:hover {
-  background: var(--bg-card-hi);
+  border-color: var(--accent);
   text-decoration: none;
 }
 .kb-pinsp__folder-row.is-current {
+  border-color: var(--accent);
   background: var(--accent-bg);
-  border-left: 3px solid var(--accent-bor);
-  padding-left: 5px;
-}
-.kb-pinsp__folder-row.is-current .kb-pinsp__folder-name {
-  color: var(--accent-soft);
-  font-weight: 500;
-}
-.kb-pinsp__folder-row--dir .kb-pinsp__folder-name {
-  color: var(--ink);
-  font-weight: 500;
-}
-.kb-pinsp__folder-glyph {
-  color: var(--ink-dim);
-  margin-right: 4px;
-  font-size: var(--fs-xs);
-}
-.kb-pinsp__folder-count {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  font-variant-numeric: tabular-nums;
-}
-.kb-pinsp__folder-empty {
-  padding: 8px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  text-align: center;
 }
 .kb-pinsp__folder-text {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 2px;
+}
+/* Where a title is known it is what one looks for: the file's name comes under it. */
+.kb-pinsp__folder-title {
+  order: -1;
+}
+.kb-pinsp__folder-name,
+.kb-pinsp__folder-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kb-pinsp__folder-name {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
 }
-.kb-pinsp__folder-prefix {
-  color: var(--ink-dim);
-  margin-right: 2px;
-}
-.kb-pinsp__folder-title {
-  font-size: var(--fs-xs);
+.kb-pinsp__folder-name:not(:last-child),
+.kb-pinsp__folder-prefix,
+.kb-pinsp__folder-aside {
   color: var(--ink-mute);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .kb-pinsp__folder-aside {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.kb-pinsp__folder-date {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  white-space: nowrap;
+  gap: var(--pad-2);
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
-.kb-pinsp__folder-chip {
-  display: inline-flex;
-  align-items: center;
-}
-/* (I1 removed the inspector footer — its .kb-pinsp__actions/.kb-pinsp__btn
- * rules are deleted as orphaned dead CSS; the actions live on the ContextBar.) */
 
 /* ── Atlas regions strip (A2) ────────────────────────────────────── */
 .atlas-regions {
@@ -2700,15 +2064,21 @@ a.kb-idschip:hover {
 }
 
 /* ── Atlas inspector (A1) ────────────────────────────────────────── */
+/* The box, sections, cards and buttons are the shared side panel's
+ * (ui/src/sidepanel.css); here are its place and what only the atlas has. */
 .atlas.atlas--with-insp {
   display: grid;
-  grid-template-columns: 1fr 320px;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--pad-2);
   min-height: 0;
   height: 100%;
 }
-/* v0.13.2 — shrink the inspector column when collapsed. */
 .atlas.atlas--with-insp:has(.kb-atlas-insp--collapsed) {
-  grid-template-columns: 1fr 32px;
+  grid-template-columns: minmax(0, 1fr) 44px;
+}
+/* In the map-home shell the details are in the shell's column, not here. */
+.atlas.atlas--with-insp.atlas--bleed {
+  grid-template-columns: minmax(0, 1fr);
 }
 .atlas--with-insp .atlas__main {
   display: flex;
@@ -2717,240 +2087,108 @@ a.kb-idschip:hover {
   min-height: 0;
 }
 .kb-atlas-insp {
-  border-left: 1px solid var(--rule);
-  background: var(--bg-panel-2);
+  --panel-fs: var(--fs-md);
+  --panel-fs-small: var(--fs-sm);
+  --panel-btn-h: 32px;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--panel-fs);
+}
+.kb-atlas-insp__in {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  gap: var(--pad-3);
 }
 .kb-atlas-insp__head {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--rule);
+  flex-direction: column;
+  gap: var(--pad-2);
 }
-.kb-atlas-insp__live {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--insp-accent, var(--accent));
-  box-shadow: 0 0 0 4px color-mix(in oklab, var(--insp-accent, var(--accent)) 18%, transparent);
-}
-.kb-atlas-insp__lab {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-.kb-atlas-insp__close {
+.kb-atlas-insp__end {
+  display: inline-flex;
+  justify-content: flex-end;
+  gap: var(--pad-2);
   margin-left: auto;
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
 }
-.kb-atlas-insp__close:hover {
-  color: var(--ink);
-}
-.kb-atlas-insp__body {
-  padding: 16px;
-  overflow-y: auto;
-  flex: 1;
-  color: var(--ink);
-}
-.kb-atlas-insp__crumb {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kb-atlas-insp__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--panel-btn-h);
 }
 .kb-atlas-insp__title {
-  font-family: var(--font-serif);
-  font-weight: 400;
-  font-size: var(--fs-title);
-  margin: 8px 0 10px;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
+  margin: 0;
+  font-size: var(--fs-lg);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
-.kb-atlas-insp__excerpt {
-  font-size: var(--fs-sm);
-  line-height: 1.55;
-  color: var(--ink-mute);
-  margin: 0 0 14px;
-}
-.kb-atlas-insp__stat {
-  display: flex;
-  justify-content: space-between;
-  padding: 7px 0;
-  border-top: 1px solid var(--rule);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-}
-.kb-atlas-insp__stat b {
-  color: var(--ink);
-  font-weight: 500;
-}
-.kb-atlas-insp h4 {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
-  margin: 18px 0 6px;
-  font-weight: 500;
+.kb-atlas-insp__summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 0;
+  line-height: 1.5;
 }
 .kb-atlas-insp__tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--pad-1);
 }
-
-/* W2.3b — true-neighbors rail (TrueNeighborsSection). One row per
- * neighbor: title, a 0..1 cosine bar, and the mono value — same
- * "explainable score" feel as ClusterTermExplain/ScoreExplain above. */
-.kb-atlas-insp__neighbors {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+.kb-atlas-insp__tags .tag-pill {
+  font-family: inherit;
+  font-size: var(--panel-fs-small);
 }
 .kb-atlas-insp__neighbor {
   width: 100%;
-  display: grid;
-  grid-template-columns: 1fr 48px auto;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
   color: var(--ink);
-  font: inherit;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 80ms ease, border-color 80ms ease;
 }
-.kb-atlas-insp__neighbor:hover {
-  background: var(--bg-card-hi);
-  border-color: var(--rule);
+.kb-atlas-insp__neighbor:hover,
+.kb-panel__row.kb-atlas-insp__session:hover {
+  border-color: var(--accent);
 }
-.kb-atlas-insp__neighbor-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kb-atlas-insp__neighbor-bar {
+.kb-atlas-insp__bar {
   display: block;
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-pill);
   background: var(--rule);
   overflow: hidden;
 }
-.kb-atlas-insp__neighbor-fill {
+.kb-atlas-insp__fill {
   display: block;
   height: 100%;
   background: var(--accent);
-  border-radius: 2px;
 }
-.kb-atlas-insp__neighbor-val {
-  color: var(--ink-dim);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.kb-atlas-insp__stress {
-  margin: 6px 0 0;
-  font-size: var(--fs-xs);
-  line-height: 1.4;
-  color: var(--ink-mute);
-  font-style: italic;
-  cursor: help;
-}
-
-.kb-atlas-insp__actions {
-  padding: 12px 16px;
-  border-top: 1px solid var(--rule);
-  display: flex;
-  gap: 6px;
-  background: var(--bg);
-}
-.kb-atlas-insp__btn {
-  flex: 1;
-  padding: 7px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--rule);
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-  display: inline-flex;
+.kb-panel__row.kb-atlas-insp__session {
+  flex-direction: row;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
+  gap: var(--pad-2);
+  color: var(--ink);
   text-decoration: none;
 }
-.kb-atlas-insp__btn:hover {
-  background: var(--bg-card-hi);
-  text-decoration: none;
+.kb-atlas-insp__swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
 }
-.kb-atlas-insp__btn--primary {
-  background: var(--accent-bg);
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
+.kb-atlas-insp__facts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.8;
 }
-.kb-atlas-insp__btn--anchor {
-  flex: 0 0 auto;
-  width: 36px;
-}
-.kb-atlas-insp__btn--anchor.is-on {
-  color: var(--warn);
-  border-color: color-mix(in oklab, var(--warn) 45%, var(--rule));
-}
-.kb-atlas-insp__hint {
-  color: var(--ink-mute);
-  font-style: italic;
-  line-height: 1.55;
-  font-size: var(--fs-xs);
-}
-.kb-atlas-insp--empty {
-  background: var(--bg-panel-2);
-}
-/* v0.13.2 — collapsed atlas inspector rail (32px vertical strip). */
-.kb-atlas-insp--collapsed {
-  align-items: center;
-  justify-content: flex-start;
-  padding-top: 14px;
-}
-.kb-atlas-insp__expand {
-  width: 24px;
-  height: 28px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  font-size: var(--fs-md);
-  line-height: 1;
-}
-.kb-atlas-insp__expand:hover {
-  color: var(--ink);
-  background: var(--bg-card-hi);
+@media (pointer: coarse) {
+  .kb-atlas-insp__neighbor,
+  .kb-panel__row.kb-atlas-insp__session {
+    min-height: var(--touch-min);
+  }
+  .kb-atlas-insp .kb-atlas-insp__icon {
+    min-width: var(--touch-min);
+  }
 }
 
 /* ── Cmdk section + command rows (S3) ────────────────────────────── */
@@ -3189,7 +2427,7 @@ a.kb-idschip:hover {
 /* link-flow — the card is INTERACTIVE now (Open / Open beside), so it takes
    pointer events; both triggers hold a grace timer so the pointer can cross
    the gap onto it. It stays on `--z-popover`, the anchored-popover layer the
-   other genuinely clickable cards (.kb-selact, .kb-mem__links-pop) use. */
+   other genuinely clickable cards (.kb-selact) use. */
 .kb-peek {
   pointer-events: auto;
   max-width: calc(100vw - 16px);
@@ -4037,616 +3275,7 @@ a.kb-idschip:hover {
   position: relative;
 }
 
-/* ── /memory view (M3) ───────────────────────────────────────────── */
-.kb-mem {
-  /* What a row comes to with a two-line title and gloss: the placeholder rows
-   * take the same room, so the list does not jump when it arrives. */
-  --mem-row-h: 120px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
-  height: 100%;
-  min-height: 0;
-}
-.kb-mem--norail {
-  grid-template-columns: minmax(0, 1fr);
-}
-.kb-mem__main {
-  overflow-y: auto;
-  padding: 20px 26px 0;
-}
-.kb-mem__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 14px;
-}
-.kb-mem__head h1 {
-  font-family: var(--font-serif);
-  font-weight: 400;
-  font-size: var(--fs-hero);
-  margin: 0;
-  letter-spacing: -0.01em;
-}
-.kb-mem__head-meta {
-  color: var(--ink-mute);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-.kb-mem__controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-bottom: 14px;
-}
-.kb-mem__scope {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.kb-mem__scope button,
-.kb-mem__sortbtn {
-  padding: 4px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-}
-.kb-mem__project {
-  max-width: 100%;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-sm);
-}
-.kb-mem__scope button:hover,
-.kb-mem__sortbtn:hover {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-/* Pressed is a tint AND an underline, never the colour alone. */
-.kb-mem__scope button.is-on,
-.kb-mem__sortbtn.is-on {
-  background: var(--accent-bg);
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-.kb-mem__railbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-.kb-mem__orderbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.kb-mem__tick {
-  display: inline-flex;
-  width: 14px;
-  height: 14px;
-}
-.kb-mem__search {
-  flex: 1;
-  max-width: 280px;
-  padding: 5px 10px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-sm);
-}
-
-.kb-mem__thead,
-.kb-mem__row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 140px 44px;
-  align-items: center;
-  gap: 14px;
-}
-/* OL P4 — no row has health data: the table drops the column. Placed before
- * the phone block so its own grid-template-columns still wins there. */
-.kb-mem__row--nohealth {
-  grid-template-columns: minmax(0, 1fr) 44px;
-}
-/* MI-W4.1/W4.2a — the health column: decay projection + injection
- * histogram, stacked. */
-.kb-mem__healthcell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  /* SH.B1 — grid item safety: without this the cell's intrinsic min-width
-   * (driven by the decay label below) can push the 140px track wider than
-   * intended, which is exactly how it started overlapping the neighbor
-   * cells in the first place. */
-  min-width: 0;
-}
-.kb-mem__thead {
-  padding: 0 18px;
-  height: 30px;
-  border-bottom: 1px solid var(--rule);
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  font-family: var(--font-mono);
-  position: sticky;
-  top: 0;
-  background: var(--bg);
-  z-index: 2;
-}
-/* The rows are placed one by one: only those near the window are in the page. */
-.kb-mem__rows {
-  position: relative;
-}
-.kb-mem__vrow {
-  position: absolute;
-  left: 0;
-  width: 100%;
-}
-.kb-mem__row {
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--rule);
-  transition: background 120ms var(--ease);
-}
-.kb-mem__row:hover {
-  background: var(--bg-card);
-}
-.kb-mem__row.pinned {
-  background: color-mix(in oklab, var(--accent) 4%, transparent);
-}
-.kb-mem__pinned {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--accent-soft);
-  font-weight: 600;
-}
-.kb-mem__title {
-  color: var(--ink);
-  font-size: var(--fs-lg);
-  font-weight: 500;
-  line-height: 1.35;
-  cursor: pointer;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  text-decoration: none;
-}
-.kb-mem__title:hover {
-  color: var(--accent-soft);
-  text-decoration: none;
-}
-.kb-mem__salbar {
-  flex: none;
-  align-self: center;
-  width: 48px;
-  height: 4px;
-  background: var(--rule);
-  border-radius: 3px;
-  position: relative;
-  overflow: hidden;
-}
-.kb-mem__salbar i {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  background: var(--accent);
-  border-radius: 3px;
-}
-.kb-mem__salnum {
-  color: var(--ink);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
-  min-width: 32px;
-  text-align: right;
-}
-/* MI-W3.2b — the salience number doubles as an edit trigger. */
-button.kb-mem__salnum--edit {
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  cursor: pointer;
-  padding: 1px 3px;
-  font: inherit;
-  text-decoration: underline dotted var(--ink-mute);
-  text-underline-offset: 3px;
-}
-button.kb-mem__salnum--edit:hover,
-button.kb-mem__salnum--edit:focus-visible {
-  border-color: var(--rule);
-  background: var(--bg-panel);
-}
-.kb-mem__salinput {
-  width: 52px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  border: 1px solid var(--accent-bor);
-  border-radius: 3px;
-  background: var(--bg-panel);
-  color: var(--ink);
-  padding: 1px 3px;
-}
-.kb-mem__salience-err {
-  color: var(--warn);
-  font-size: var(--fs-xs);
-  padding: 4px 0;
-}
-.kb-mem__actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  position: relative;
-}
-/* Actions are present in the DOM but quiet until the row is hovered or the ⋯
- * button has opened them (which also puts them in the Tab order). Opacity only:
- * the buttons stay hit-testable so automation can reach them. The strip lies
- * over the row's end on a ground of its own, so no text shows through it. */
-.kb-mem__strip {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
-  position: absolute;
-  right: 40px;
-  background: var(--bg-card-hi);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  padding: 4px;
-  z-index: 3;
-}
-.kb-mem__row:hover .kb-mem__strip,
-.kb-mem__strip:focus-within,
-.kb-mem__actions.is-open .kb-mem__strip {
-  opacity: 1;
-}
-.kb-mem__more {
-  padding: 5px 7px;
-}
-/* No hover to show it: only the ⋯ button does, and until then a touch must not
- * land on a button nobody can see. */
-@media (hover: none) {
-  .kb-mem__strip {
-    visibility: hidden;
-  }
-  .kb-mem__actions.is-open .kb-mem__strip {
-    visibility: visible;
-  }
-}
-/* One quiet meta line under the gloss. */
-.kb-mem__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 12px;
-  margin-top: 2px;
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-mute);
-}
-.kb-mem__metaitem {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-}
-.kb-mem__halflife {
-  margin-left: 14px;
-}
-.kb-mem__act {
-  padding: 5px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.kb-mem__act:hover {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-.kb-mem__act.is-on {
-  color: var(--accent-soft);
-  background: var(--accent-bg);
-  border-color: var(--accent-bor);
-}
-/* Under the rows: the button for the next ones, or why there are no more. */
-.kb-mem__rest {
-  margin: 0;
-  padding: 14px 18px;
-  max-width: 88ch;
-  font-size: var(--fs-sm);
-  line-height: 1.6;
-  color: var(--ink-mute);
-}
-.kb-mem__next {
-  padding: 4px 12px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-}
-.kb-mem__next:hover {
-  background: var(--bg-card-hi);
-}
-.kb-mem__next[aria-disabled="true"] {
-  color: var(--ink-mute);
-  cursor: default;
-}
-/* Which memories the numbers beside it were worked out from. */
-.kb-mem__basis {
-  margin: 0 0 8px;
-  max-width: 60ch;
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  color: var(--ink-mute);
-}
-.kb-mem__kv + .kb-mem__basis {
-  margin: 8px 0 0;
-}
-.kb-mem__tools {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.kb-mem__tools button {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 6px;
-  margin: 0 -6px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-xs);
-  text-align: left;
-  cursor: pointer;
-}
-.kb-mem__tools button:hover {
-  background: var(--bg-card-hi);
-}
-.kb-mem__tools b {
-  color: var(--ink-mute);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-/* A jump from the statistics column lands a little under the edge. */
-.kb-mem__hygiene,
-.kb-mem__quadrant,
-.kb-mem__simulator,
-.kb-scopeup {
-  scroll-margin-top: 12px;
-}
-
-.kb-mem__rail {
-  border-left: 1px solid var(--rule);
-  background: var(--bg-panel-2);
-  padding: 18px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.kb-mem__panel h2 {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
-  margin: 0 0 10px;
-  font-weight: 500;
-}
-.kb-mem__kv {
-  display: flex;
-  justify-content: space-between;
-  padding: 5px 0;
-  border-bottom: 1px dashed var(--rule);
-  color: var(--ink-mute);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-.kb-mem__kv b {
-  color: var(--ink);
-  font-weight: 500;
-}
-.kb-mem__distro {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 48px;
-  margin: 6px 0 4px;
-}
-.kb-mem__distro .b {
-  flex: 1;
-  background: var(--accent);
-  opacity: 0.4;
-  border-radius: 2px 2px 0 0;
-}
-.kb-mem__distro .b.high {
-  opacity: 0.9;
-}
-.kb-mem__distroaxis {
-  display: flex;
-  justify-content: space-between;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  letter-spacing: 0.08em;
-}
-.kb-mem__decay {
-  padding: 14px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-md);
-  background: var(--bg);
-}
-.kb-mem__decay h2 {
-  margin: 0 0 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink);
-}
-.kb-mem__decay p {
-  margin: 0 0 10px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  line-height: 1.55;
-}
-.kb-mem__decay-ctl {
-  display: flex;
-  gap: 6px;
-}
-.kb-mem__decay-ctl button {
-  flex: 1;
-  padding: 5px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: transparent;
-  color: var(--ink-mute);
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-.kb-mem__decay-ctl button:hover {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-.kb-mem__decay-ctl button.on {
-  background: var(--accent-bg);
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
-}
-.kb-mem__decay-err {
-  margin-top: 8px;
-  color: var(--red);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-
-/* A narrow desktop window: the health charts go under the memory's text, whose
- * column is the first to suffer. */
-@media (min-width: 861px) and (max-width: 1199px) {
-  .kb-mem__thead {
-    display: none;
-  }
-  .kb-mem__row {
-    grid-template-columns: minmax(0, 1fr) 44px;
-    row-gap: 6px;
-  }
-  .kb-mem__healthcell {
-    grid-row: 2;
-    grid-column: 1;
-    flex-direction: row;
-    align-items: center;
-    gap: 14px;
-  }
-}
-
-/* SH.B1 — /memory mobile (≤860px). Mirrors /sessions' collapse
- * (`.kb-ses`, sessions.css): one column, natural page scroll instead of
- * two independently-scrolling panes. Unlike sessions — which drops its
- * rail entirely on mobile in favor of a bottom sheet, since that rail is
- * a read-only inspector — the memory rail carries actionable controls
- * (decay policy) worth keeping reachable inline, so it stacks BELOW main
- * as full-width sections instead of hiding behind a sheet. DOM order is
- * already main-first: memory.tsx renders <main> before the promote/
- * lineage/provenance dialogs (native <dialog>, excluded from grid flow
- * open or closed) and before <DecayRail>, so no JSX reorder was needed —
- * desktop's `.kb-mem { grid-template-columns: 1fr 280px }` above is
- * untouched. */
-@media (max-width: 860px) {
-  .kb-mem {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-    min-height: 0;
-  }
-  .kb-mem__main {
-    overflow-y: visible;
-    padding: 16px 14px 0;
-  }
-  .kb-mem__head {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .kb-mem__search {
-    max-width: none;
-    flex: 1 1 100%;
-  }
-
-  .kb-mem__rail {
-    border-left: 0;
-    border-top: 1px solid var(--rule);
-    padding: 16px 14px;
-    overflow-y: visible;
-  }
-
-  /* Rows are cards at phone width: the memory (title, gloss, meta) leads and
-   * the health sparkline follows. */
-  .kb-mem__thead {
-    display: none;
-  }
-  .kb-mem__row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "title   actions"
-      "health  health";
-    column-gap: 10px;
-    row-gap: 6px;
-    padding: 14px 16px;
-    align-items: start;
-  }
-  .kb-mem__titlecell {
-    grid-area: title;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-  .kb-mem__healthcell {
-    grid-area: health;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px;
-    min-width: 0;
-    margin-top: 2px;
-  }
-  .kb-mem__healthcell:empty {
-    display: none;
-  }
-  .kb-mem__actions {
-    grid-area: actions;
-  }
-}
-
-/* ── MI-W4.1 — decay-projection sparkline (row + lineage viewer) ────── */
+/* ── MI-W4.1 — decay-projection sparkline (lineage viewer) ────── */
 .kb-decayspark {
   display: inline-flex;
   align-items: center;
@@ -4706,27 +3335,6 @@ button.kb-mem__salnum--edit:focus-visible {
   color: var(--danger);
   font-weight: 600;
 }
-/* SH.B1 — the /memory row's health cell is a fixed 140px column, but the
- * shared DecaySparkline lays svg + label out side by side (~120px svg +
- * a "score halves every ~Nd" label) — wider than the column, so the
- * label overflowed rightward into the links/score cells (clipped-looking
- * digits, both themes). Scoped to the row context only so the Lineage
- * viewer's reuse of the same component (`.kb-lineage__node-meta`, a
- * different wrapper) is untouched: stack the label under the svg instead
- * of beside it, ellipsis it if it's still too wide for the column (the
- * wrapping span's `title` attribute already carries the full text on
- * hover, unaffected by this). */
-.kb-mem__healthcell .kb-decayspark {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  max-width: 100%;
-}
-.kb-mem__healthcell .kb-decayspark__label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* ── MI-W4.2a — per-memory injection histogram ───────────────────── */
 .kb-injecthist {
@@ -4763,289 +3371,7 @@ button.kb-mem__salnum--edit:focus-visible {
   white-space: nowrap;
 }
 
-/* ── MI-W4.2d — Agent's-eye simulator ────────────────────────────── */
-.kb-mem__simulator {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 1px solid var(--rule);
-}
-.kb-mem__simulator h2 {
-  margin: 0 0 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-mute);
-}
-.kb-mem__simulator-hint {
-  margin: 0 0 10px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  max-width: 60em;
-}
-.kb-mem__simulator-input {
-  width: 100%;
-  min-height: 56px;
-  resize: vertical;
-  background: var(--bg-card);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  color: var(--ink);
-  padding: 8px 10px;
-  font-family: var(--font-sans);
-  font-size: var(--fs-sm);
-}
-.kb-mem__simulator-loading,
-.kb-mem__simulator-empty {
-  margin-top: 8px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-mem__simulator-error {
-  margin-top: 8px;
-  color: var(--red);
-  font-size: var(--fs-xs);
-}
-.kb-mem__simulator-block {
-  margin-top: 10px;
-  padding: 10px 12px;
-  background: var(--bg-card);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  color: var(--ink);
-  max-width: 60em;
-}
-
-/* ── MI-W4.2b — recall quadrant scatter ──────────────────────────── */
-.kb-mem__quadrant {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 1px solid var(--rule);
-}
-.kb-mem__quadrant h2 {
-  margin: 0 0 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-mute);
-}
-.kb-mem__quadrant-svg {
-  max-width: 100%;
-  height: auto;
-  background: var(--bg-card);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-}
-.kb-mem__quadrant-quad-label {
-  fill: var(--ink-dim);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-}
-.kb-mem__quadrant-point {
-  fill: var(--ink-mute);
-  stroke: var(--bg-card);
-  stroke-width: 1;
-  cursor: pointer;
-}
-.kb-mem__quadrant-point--dead-weight,
-.kb-mem__quadrant-point--mis-scored {
-  fill: var(--warn);
-}
-.kb-mem__quadrant-point.is-focused {
-  fill: var(--accent);
-  stroke: var(--accent-fg);
-}
-/* FIX4 — the points are real `role="button"` controls now (keyboard +
-   screen-reader operable, not mouse-only); give keyboard focus a visible
-   ring. `outline` (not `border`/`box-shadow`, which don't apply the same
-   way to SVG shapes) with a radius-matching offset. */
-.kb-mem__quadrant-point:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.kb-mem__quadrant-legend {
-  margin-top: 6px;
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-mem__quadrant-focus {
-  margin-top: 8px;
-  font-size: var(--fs-xs);
-}
-.kb-mem__quadrant-focus a {
-  color: var(--accent-soft);
-}
-
-/* ── MI-W4.4 — hygiene queue ─────────────────────────────────────── */
-.kb-mem__hygiene {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 1px solid var(--rule);
-}
-.kb-mem__hygiene h2 {
-  margin: 0 0 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-mute);
-}
-.kb-mem__hygiene-scanned {
-  margin: 0 0 10px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-mem__hygiene-empty {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-mem__hygiene-err,
-.kb-mem__hygiene-item-err {
-  color: var(--red);
-  font-size: var(--fs-xs);
-  margin: 4px 0;
-}
-.kb-mem__hygiene-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.kb-mem__hygiene-item {
-  background: var(--bg-card);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
-}
-.kb-mem__hygiene-item-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.kb-mem__hygiene-urgency {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--warn);
-  min-width: 3em;
-}
-.kb-mem__hygiene-title {
-  font-weight: 600;
-  color: var(--ink);
-  flex: 1;
-}
-.kb-mem__hygiene-kb {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-}
-.kb-mem__hygiene-reason {
-  margin: 4px 0 8px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-mem__hygiene-actions {
-  display: flex;
-  gap: 6px;
-}
-.kb-mem__hygiene-actions button {
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: 5px;
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 4px 9px;
-  cursor: pointer;
-}
-.kb-mem__hygiene-actions button:hover:not(:disabled) {
-  border-color: var(--rule-hi);
-}
-.kb-mem__hygiene-actions button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* ── MI-W4.1 — DecayRail "soonest crossing" rollup ───────────────── */
-.kb-mem__rollup {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.kb-mem__rollup li {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.kb-mem__rollup a {
-  color: var(--ink);
-  font-size: var(--fs-xs);
-}
-.kb-mem__rollup-label {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--warn);
-}
-.kb-mem__rollup-empty {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-
-/* ── MI-W4.3 — lineage viewer ─────────────────────────────────────── */
-.kb-lineage {
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  background: var(--bg-panel);
-  color: var(--ink);
-  padding: 0;
-  max-width: 480px;
-  width: calc(100vw - 48px);
-  max-height: 82vh;
-  display: flex;
-  flex-direction: column;
-}
-.kb-lineage::backdrop {
-  background: var(--backdrop);
-  backdrop-filter: blur(6px);
-}
-.kb-lineage__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 20px 0;
-}
-.kb-lineage__head h2 {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-weight: 400;
-  font-size: var(--fs-title);
-}
-.kb-lineage__close {
-  background: none;
-  border: none;
-  color: var(--ink-mute);
-  font-size: var(--fs-title);
-  line-height: 1;
-  cursor: pointer;
-}
-.kb-lineage__body {
-  padding: 14px 20px 20px;
-  overflow-y: auto;
-}
+/* ── MI-W4.3 — the older and newer versions of a memory, in its Details ── */
 .kb-lineage__loading,
 .kb-lineage__none {
   color: var(--ink-mute);
@@ -5407,94 +3733,6 @@ button.kb-mem__salnum--edit:focus-visible {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--ink-dim);
-}
-
-/* ── MI-W4.7 — scope overlap (UpSet-style) ───────────────────────── */
-.kb-scopeup {
-  margin-top: 20px;
-}
-.kb-scopeup__title {
-  margin: 0 0 8px;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--ink-mute);
-}
-.kb-scopeup__empty {
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-}
-.kb-scopeup__rows {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.kb-scopeup__row {
-  display: grid;
-  grid-template-columns: minmax(90px, auto) 1fr 32px auto;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 4px 6px;
-  cursor: pointer;
-  text-align: left;
-  color: var(--ink);
-}
-.kb-scopeup__row:hover:not(:disabled) {
-  background: var(--bg-card);
-  border-color: var(--rule);
-}
-.kb-scopeup__row:disabled {
-  cursor: default;
-  color: var(--ink-mute);
-}
-.kb-scopeup__row--global .kb-scopeup__label {
-  color: var(--warn);
-}
-.kb-scopeup__label {
-  font-size: var(--fs-xs);
-  font-family: var(--font-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.kb-scopeup__bar-track {
-  position: relative;
-  height: 8px;
-  background: var(--bg-card);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-.kb-scopeup__bar {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--accent);
-  border-radius: var(--radius-sm);
-}
-.kb-scopeup__count {
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  text-align: right;
-}
-.kb-scopeup__dots {
-  display: flex;
-  gap: 4px;
-}
-.kb-scopeup__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--rule);
-}
-.kb-scopeup__dot.is-on {
-  background: var(--accent);
-}
-.kb-scopeup__dot--all {
-  width: 16px;
-  border-radius: var(--radius-sm);
-  background: var(--warn);
 }
 
 /* ── /anchors view (K3) ──────────────────────────────────────────── */
@@ -6320,31 +4558,6 @@ a.proposal-row__chip:hover {
   font-size: var(--fs-xs);
   margin-left: 6px;
 }
-.kb-ctxbar__nav {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.kb-ctxbar__pos {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  margin-right: 4px;
-  font-variant-numeric: tabular-nums;
-}
-.kb-ctxbar__nav-btn {
-  padding: 3px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-xs);
-}
-.kb-ctxbar__nav-btn:hover {
-  background: var(--bg-card-hi);
-}
 .kb-ctxbar__key {
   color: var(--ink-dim);
 }
@@ -6544,132 +4757,6 @@ a.proposal-row__chip:hover {
   }
 }
 
-/* L9 — memory ↔ kb link chips + popover editor on /memory rows. */
-.kb-mem__links {
-  position: relative;
-  display: inline-flex;
-}
-.kb-mem__links-trigger {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  max-width: 100%;
-}
-.kb-mem__links-trigger:hover,
-.kb-mem__links-trigger[aria-expanded="true"] {
-  border-color: var(--rule);
-  background: var(--bg-card);
-}
-.kb-mem__chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 3px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 1.4;
-  white-space: nowrap;
-}
-.kb-mem__chip--global {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-color: var(--accent-bor);
-  background: var(--accent-bg);
-  color: var(--accent-soft);
-}
-.kb-mem__chip--empty {
-  color: var(--ink-dim);
-  font-style: italic;
-  border-style: dashed;
-}
-.kb-mem__chip--more {
-  color: var(--ink-mute);
-}
-.kb-mem__links-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: var(--z-popover);
-  min-width: 260px;
-  max-width: 320px;
-  padding: 10px 12px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  /* SH.A1 — theme-aware float shadow (static popover; was a hardcoded
-     dark-mode black). */
-  box-shadow: var(--shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.kb-mem__links-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 2px 0;
-}
-.kb-mem__links-sep {
-  height: 1px;
-  background: var(--rule);
-  margin: 4px 0;
-}
-.kb-mem__links-list {
-  display: flex;
-  flex-direction: column;
-  max-height: 220px;
-  overflow-y: auto;
-}
-.kb-mem__links-loading,
-.kb-mem__links-empty {
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  padding: 4px 0;
-}
-.kb-mem__links-err {
-  color: var(--red);
-  font-size: var(--fs-xs);
-}
-.kb-mem__links-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-.kb-mem__links-actions button {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--rule);
-  background: var(--bg-card);
-  color: var(--ink);
-  cursor: pointer;
-}
-.kb-mem__links-actions button:disabled {
-  opacity: 0.6;
-  cursor: progress;
-}
-.kb-mem__links-actions button.is-primary {
-  border-color: var(--accent-bor);
-  background: var(--accent-bg);
-  color: var(--accent-soft);
-}
 .kb-side__memlink {
   display: block;
   padding: 4px 8px;
@@ -6684,195 +4771,11 @@ a.proposal-row__chip:hover {
   color: var(--ink);
 }
 
-/* L10 — Related memories rail inside PreviewInspector. */
-.kb-pinsp__memlist {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-/* A7 — "Sessions that touched this file" rows in the reader inspector. */
-.kb-pinsp__session-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 0;
-  text-decoration: none;
-  color: var(--ink);
-  min-width: 0;
-}
-.kb-insp-session-self {
-  display: inline-block;
-  padding: 4px 0;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--accent);
-  text-decoration: none;
-}
-.kb-insp-session-self:hover {
-  text-decoration: underline;
-}
-.kb-pinsp__session-row:hover .kb-pinsp__session-name {
-  text-decoration: underline;
-}
-.kb-pinsp__session-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.kb-pinsp__session-name {
-  font-family: var(--font-sans);
-  font-size: var(--fs-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.kb-pinsp__session-act {
-  flex: none;
-  font: 600 10px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--ink-mute);
-}
-
-/* R2 — the "why is this like this" row: a prompt line + a reasoning snippet. */
-.kb-pinsp__why-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 5px 0;
-  text-decoration: none;
-  color: var(--ink);
-  min-width: 0;
-}
-.kb-pinsp__why-row:hover .kb-pinsp__session-name {
-  text-decoration: underline;
-}
-.kb-pinsp__why-row .kb-pinsp__session-dot {
-  margin-top: 4px;
-}
-.kb-pinsp__why-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  flex: 1;
-}
-.kb-pinsp__why-prompt {
-  font-family: var(--font-sans);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kb-pinsp__why-snippet {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--accent);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* AS — the "Sessions" panel: read/write filter pills + per-session action
- * badges (W/E/R) + an origin badge. Reuses .kb-pinsp__why-row for the rows. */
-.kb-pinsp__sess-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 2px 0 8px;
-}
-.kb-pinsp__sess-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  font: 600 11px/1.4 var(--font-sans);
-  cursor: pointer;
-}
-.kb-pinsp__sess-pill:hover {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-.kb-pinsp__sess-pill.is-on {
-  background: var(--accent-bg);
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
-}
-.kb-pinsp__sess-pill-n {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-.kb-pinsp__sess-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.kb-pinsp__origin-badge {
-  flex: none;
-  font: 600 9.5px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--accent-soft);
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-bor);
-  border-radius: var(--radius-sm);
-  padding: 2px 4px;
-}
-.kb-pinsp__sess-meta {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
-}
-.kb-pinsp__act-chips {
-  display: inline-flex;
-  gap: 3px;
-}
-.kb-pinsp__act-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  font: 700 9px/1 var(--font-mono);
-  color: var(--bg);
-}
-.kb-pinsp__act-chip--wrote {
-  background: var(--accent);
-}
-.kb-pinsp__act-chip--edited {
-  background: var(--warn);
-}
-.kb-pinsp__act-chip--read {
-  background: var(--ink-mute);
-}
-.kb-pinsp__sess-ago {
-  font: 500 10px/1 var(--font-mono);
-  color: var(--ink-mute);
-  white-space: nowrap;
-}
-
-/* W2.1 — the "Story" tab: a quiet vertical timeline (dot + rail line)
- * merging origin/session/decision/commit/comments/version beats. No
- * standing rail/spine exists elsewhere (HistoryTimeline is a flat day-
- * grouped grid, not a rail — recon §5); this is the net-new connector.
- * Rows otherwise borrow the `.kb-pinsp__why-row`/session-dot/act-chip
- * vocabulary above rather than inventing a second visual language. */
+/* Everything that happened to a document (BiographyTab): a line with a dot for each thing. */
 .kb-bio {
-  list-style: none;
-  margin: 4px 0 0;
+  margin: 0 0 var(--pad-2);
   padding: 0;
+  list-style: none;
 }
 .kb-bio__row {
   display: grid;
@@ -6934,20 +4837,12 @@ a.proposal-row__chip:hover {
 }
 .kb-bio__kindlbl {
   flex: none;
-  font: 600 9.5px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--ink-mute);
-}
-.kb-bio__kindlbl--origin {
-  color: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 600;
 }
 .kb-bio__title {
   flex: 1;
   min-width: 0;
-  font-family: var(--font-sans);
-  font-size: var(--fs-xs);
-  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6955,41 +4850,28 @@ a.proposal-row__chip:hover {
 .kb-bio__row2 {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
-/* W3.R-c — "replay" link on a session-rooted biography row. */
 .kb-bio__replay {
   flex: none;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  text-decoration: none;
-}
-.kb-bio__replay:hover {
-  color: var(--accent-soft);
-  text-decoration: underline;
+  color: inherit;
 }
 .kb-bio__excerpt,
 .kb-bio__answer {
   margin: 0;
-  font-family: var(--font-serif);
-  line-height: 1.4;
   overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.kb-bio__excerpt {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-bio__answer {
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
 }
 .kb-bio__ago {
   flex: none;
   margin-left: auto;
-  font: 500 10px/1 var(--font-mono);
   color: var(--ink-mute);
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 .kb-bio__sha {
@@ -7013,70 +4895,22 @@ a.proposal-row__chip:hover {
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   color: var(--ink-mute);
-  font: 600 9px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  font-size: var(--fs-xs);
 }
 .kb-bio__chip--resolved {
   color: var(--green);
   border-color: var(--green);
 }
-.kb-bio__more {
-  margin-top: 6px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--accent);
-  font: 600 11px/1 var(--font-sans);
-  cursor: pointer;
-}
-.kb-bio__more:hover {
-  text-decoration: underline;
-}
-
-/* W2.11 — the generation-prompt block at the head of the Story tab
- * (`PromptPanel`). Collapsed by default (a button, not a permanently-open
- * panel — calm computing: most artifacts have a short prompt nobody needs
- * to see every visit). */
-.kb-promptpanel {
-  margin-bottom: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--rule);
-}
-.kb-promptpanel__toggle {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--ink-mute);
-  font: 600 11px/1 var(--font-mono);
-  text-align: left;
-  cursor: pointer;
-}
-.kb-promptpanel__toggle:hover {
-  color: var(--ink);
-}
-.kb-promptpanel__withheld {
-  margin: 0;
-  color: var(--ink-mute);
-  font-family: var(--font-sans);
-  font-size: var(--fs-xs);
-  font-style: italic;
-}
-.kb-promptpanel__body {
+/* The request a document was made from (PromptPanel). */
+.kb-promptpanel,
+.kb-promptpanel__compare {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 6px;
+  gap: var(--pad-2);
 }
 .kb-promptpanel__text {
-  max-height: 260px;
   margin: 0;
   padding: 8px;
-  overflow: auto;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background: var(--bg-panel);
@@ -7087,59 +4921,7 @@ a.proposal-row__chip:hover {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.kb-promptpanel__actions {
-  display: flex;
-  gap: 8px;
-}
-.kb-promptpanel__act {
-  padding: 3px 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  font: 600 11px/1 var(--font-sans);
-  cursor: pointer;
-}
-.kb-promptpanel__act:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--bg-card-hi);
-}
-.kb-promptpanel__act:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.kb-promptpanel__compare {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-}
-.kb-promptpanel__comparerow {
-  display: flex;
-  gap: 6px;
-}
-.kb-promptpanel__compareinput {
-  flex: 1;
-  min-width: 0;
-  padding: 3px 6px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-}
-.kb-promptpanel__err {
-  color: var(--red);
-  font-family: var(--font-sans);
-  font-size: var(--fs-xs);
-}
 .kb-promptpanel__diff {
-  max-height: 260px;
-  overflow: auto;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
@@ -7174,86 +4956,6 @@ a.proposal-row__chip:hover {
 }
 .kb-promptpanel__diffline--equal {
   color: var(--ink-mute);
-}
-
-.kb-pinsp__memrow {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--rule);
-}
-.kb-pinsp__memrow:last-child {
-  border-bottom: 0;
-}
-.kb-pinsp__memtitle {
-  font-family: var(--font-sans);
-  font-size: var(--fs-sm);
-  color: var(--ink);
-  text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-.kb-pinsp__memtitle:hover {
-  text-decoration: underline;
-}
-/* RA4 — one-line summary gloss beneath a related-memory title. */
-.kb-pinsp__memsummary {
-  font-family: var(--font-sans);
-  font-size: var(--fs-xs);
-  line-height: 1.35;
-  color: var(--ink-mute);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-.kb-pinsp__memmeta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-pinsp__memkb {
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--bg-card);
-  color: var(--ink);
-  border: 1px solid var(--rule);
-}
-.kb-pinsp__memsal {
-  color: var(--ink-dim);
-}
-.kb-pinsp__mempin {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 2px 8px;
-  border-radius: 3px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-}
-.kb-pinsp__mempin:hover {
-  border-color: color-mix(in oklab, var(--accent) 50%, var(--rule));
-  color: var(--accent);
-}
-.kb-pinsp__mempin:disabled {
-  opacity: 0.6;
-  cursor: progress;
-}
-.kb-pinsp__memlink {
-  color: var(--accent);
-  text-decoration: none;
-}
-.kb-pinsp__memlink:hover {
-  text-decoration: underline;
 }
 
 /* W2.15a — three-state review verdict strip, a second row inside
@@ -7291,7 +4993,6 @@ a.proposal-row__chip:hover {
   font: inherit;
   font-size: var(--fs-xs);
   color: var(--ink-mute);
-  text-transform: lowercase;
 }
 .cp__verdict-btn:not(:first-child) {
   border-left: 1px solid var(--rule);
@@ -7325,14 +5026,11 @@ a.proposal-row__chip:hover {
   color: var(--err);
 }
 .cp__verdict-meta {
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--ink-mute);
-  text-transform: lowercase;
 }
 .cp__verdict-note {
   color: var(--ink);
-  text-transform: none;
 }
 .cp__verdict-mustfix {
   align-self: flex-start;
@@ -7444,174 +5142,68 @@ a.proposal-row__chip:hover {
   opacity: 1;
 }
 
-/* DCB W1.D — the Code section (CodeRefsSection.tsx) inside PreviewInspector's
- * Links tab. `.kb-pinsp__coderef*` namespace, matching the existing BEM-ish
- * `.kb-pinsp__*` convention throughout this component. */
-.kb-pinsp__coderef-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-/* W1.D.R #4 — the truncation/partial-resolution caption, right under the
- * heading; same quiet-metadata treatment as `.kb-pinsp__coderef-resolved`
- * (below), one line. */
-.kb-pinsp__coderef-truncated {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  margin: 0 0 8px;
-}
-/* CT-E3 — the honest-staleness summary line (tier a/b), directly under the
- * heading; same quiet-metadata treatment as the truncation caption. The
- * `.is-drifted` emphasis fires ONLY on a verified drifted > 0 lens result
- * (never on a degrade/unpinned rung — those keep the dim tier-(a) tone). */
-.kb-pinsp__coderef-fresh {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  margin: 0 0 8px;
-}
+/* The Code part of the reader panel's Links tab (CodeRefsSection.tsx). Only a citation known to have moved is in
+ * the warning's colour. */
 .kb-pinsp__coderef-fresh.is-drifted {
   color: var(--warn);
 }
-.kb-pinsp__coderef-head-acts {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  text-transform: none;
-  letter-spacing: normal;
-}
-.kb-pinsp__coderef-refresh {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  border: 1px solid var(--rule);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  font-size: var(--fs-xs);
-  line-height: 1;
-  flex: none;
-}
-.kb-pinsp__coderef-refresh:hover {
-  color: var(--ink);
-  background: var(--bg-card-hi);
-}
-.kb-pinsp__coderef-lens-link {
-  color: var(--ink-mute);
-  text-decoration: none;
-  font-size: var(--fs-xs);
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  white-space: nowrap;
-}
-.kb-pinsp__coderef-lens-link:hover {
-  color: var(--accent-soft);
-}
-/* Repo-picker strip. `overflow-x: auto` + `flex-wrap: nowrap` so >=3 repo
- * buttons scroll horizontally on the mobile bottom sheet instead of forcing
- * the sheet wider than the viewport (mirrors `.kb-pinsp__sess-filters`'
- * horizontal treatment on narrow chrome). */
-.kb-pinsp__coderef-scorecard {
-  display: flex;
+/* One line that scrolls sideways: many checkouts must not push the citations down. */
+.kb-panel__tools.kb-pinsp__coderef-scorecard {
   flex-wrap: nowrap;
   overflow-x: auto;
-  gap: 6px;
-  margin: 4px 0 10px;
-  padding-bottom: 2px;
 }
 .kb-pinsp__coderef-repo {
-  flex: none;
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  font: 600 11px/1.4 var(--font-sans);
-  cursor: pointer;
+  gap: var(--pad-1);
   white-space: nowrap;
 }
-.kb-pinsp__coderef-repo:hover:not(:disabled) {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-.kb-pinsp__coderef-repo:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-.kb-pinsp__coderef-repo.is-on {
+.kb-panel__btn.kb-pinsp__coderef-repo.is-on {
+  border-color: var(--accent);
   background: var(--accent-bg);
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
 }
-.kb-pinsp__coderef-repo.is-dirty {
-  border-color: color-mix(in oklab, var(--warn) 45%, var(--rule));
-}
-.kb-pinsp__coderef-repo-name {
+.kb-pinsp__coderef-repo-name,
+.kb-pinsp__coderef-row {
   font-family: var(--font-mono);
 }
 .kb-pinsp__coderef-repo-n {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  color: var(--ink-mute);
 }
 .kb-pinsp__coderef-dirty-dot {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--warn);
-  flex: none;
 }
 .kb-pinsp__coderef-dirty-banner {
-  color: var(--warn);
+  padding: var(--pad-1) var(--pad-2);
   border-left: 2px solid var(--warn);
-  padding: 4px 8px;
-  margin: 4px 0 8px;
-  font-size: var(--fs-xs);
+  color: var(--warn);
+  font-size: var(--fs-sm);
 }
-.kb-pinsp__coderef-resolved {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  margin: 0 0 10px;
+.kb-pinsp__coderef-group {
+  margin: var(--pad-2) 0 var(--pad-1);
+  font-size: var(--fs-sm);
+  font-weight: 600;
 }
-.kb-pinsp h5.kb-pinsp__coderef-group {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
-  margin: 14px 0 6px;
-  font-weight: 500;
+.kb-pinsp__coderef-group a,
+.kb-pinsp__coderef-row a {
+  color: var(--ink);
 }
-.kb-pinsp__coderef-group a {
-  color: inherit;
-  text-decoration: none;
-}
-.kb-pinsp__coderef-group a:hover {
-  color: var(--accent-soft);
+.kb-pinsp__coderef-group a:hover,
+.kb-pinsp__coderef-row a:hover {
+  color: var(--accent);
 }
 .kb-pinsp__coderef-row {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 5px 0 5px 8px;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
   border-left: 2px solid var(--rule);
-  border-bottom: 1px dashed var(--rule);
-  font-size: var(--fs-xs);
-}
-.kb-pinsp__coderef-row a {
-  color: var(--ink);
-  text-decoration: none;
-}
-.kb-pinsp__coderef-row a:hover {
-  color: var(--accent-soft);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
 }
 .kb-pinsp__coderef-row.is-present {
   border-left-color: var(--accent);
@@ -7621,84 +5213,30 @@ a.proposal-row__chip:hover {
 }
 .kb-pinsp__coderef-row.is-absent,
 .kb-pinsp__coderef-row.is-external {
-  border-left-color: var(--ink-dim);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 .kb-pinsp__coderef-line {
   align-self: flex-start;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  padding: 1px 5px;
+  padding: 0 var(--pad-1);
   border-radius: var(--radius-sm);
+  font-weight: 600;
 }
 .kb-pinsp__coderef-line--confirmed {
-  color: var(--success);
   background: color-mix(in oklab, var(--success) 14%, transparent);
+  color: var(--success);
 }
 .kb-pinsp__coderef-line--drifted {
-  color: var(--warn);
   background: color-mix(in oklab, var(--warn) 14%, transparent);
+  color: var(--warn);
 }
 .kb-pinsp__coderef-line--unverifiable {
-  color: var(--ink-dim);
-  background: color-mix(in oklab, var(--ink-dim) 14%, transparent);
+  background: color-mix(in oklab, var(--ink-mute) 14%, transparent);
+  color: var(--ink-mute);
 }
 .kb-pinsp__coderef-candidates {
+  margin: 0;
+  padding: 0 0 0 var(--pad-2);
   list-style: none;
-  margin: 2px 0 0;
-  padding: 0 0 0 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.kb-pinsp__coderef-search {
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-}
-.kb-pinsp__coderef-search:hover {
-  color: var(--accent-soft);
-}
-.kb-pinsp__coderef-note {
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-  font-style: italic;
-}
-.kb-pinsp__coderef-external-tag {
-  align-self: flex-start;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  padding: 0 4px;
-}
-
-/* Semantic-zoom position (OL FX4): three ticks beside the View choice. */
-.kb-zoomind {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: var(--pad-2);
-}
-.kb-zoomind__tick {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  border: 1px solid var(--rule);
-  background: transparent;
-}
-.kb-zoomind__tick.is-on {
-  background: var(--accent-soft);
-  border-color: var(--accent-soft);
-}
-.kb-zoom-live {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
 }
 
 /* HUBNAV/HUBDOOR - the spoken form of an attention count (the visible count is

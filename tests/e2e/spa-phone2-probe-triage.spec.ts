@@ -2,11 +2,11 @@ import { expect, test, type Page } from "./test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASE } from "./helpers";
-import { SIZES, answer, attachAggregate, noHorizontalOverflow, probeSurface, sweepTargets, type Region, type Row } from "./fixtures/phone2-probe";
+import { SIZES, attachAggregate, noHorizontalOverflow, probeSurface, sweepTargets, type Region, type Row } from "./fixtures/phone2-probe";
 import { cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fixtures";
 
 // PHUI2 unit 0b - triage surfaces probe (web): inbox, memory, notes, lists, list detail, ambient and the
-// corkboard. Answers Q7 (the Memory row's title width at 390 with its link strip open).
+// corkboard.
 //
 // PH2-TRIAGE-A: the memory, notes, lists and list-detail surfaces now ENFORCE the caps their rows own in
 // `fixtures/phone2-caps.json` (owner TRIAGE-A, field `enforced`; all `hold`: no region may grow). The inbox,
@@ -64,30 +64,16 @@ test("triage: inbox (unread comments seeded)", async ({ page }, info) => {
   });
 });
 
-test("triage: memory, Q7 row title with the strip open", async ({ page }, info) => {
+test("triage: memory", async ({ page }, info) => {
   const rows = await probeSurface(page, info, {
     surface: "memory",
-    open: goto("/memory", '[data-testid="memory-view"]'),
+    open: goto("/memory", '[data-testid="memory-item"]'),
     regions: {
       spine: SPINE,
       page: { sel: '[data-testid="memory-view"]' },
-      rows: { sel: ".kb-mem__row", all: true },
-      "row title": { sel: ".kb-mem__title" },
-      "row link strip": { sel: ".kb-mem__links" },
+      rows: { sel: ".kb-memrow", all: true },
+      "row title": { sel: ".kb-memrow__title" },
       "tab bar": TABBAR,
-    },
-    after: async (p, size) => {
-      const sz = `${size.width}x${size.height}`;
-      const closed = await p.evaluate(() => Math.round(document.querySelector<HTMLElement>(".kb-mem__title")?.getBoundingClientRect().width ?? -1));
-      await p.locator(".kb-mem__links-trigger").first().click({ timeout: 3000 }).catch(() => undefined);
-      await p.waitForTimeout(300);
-      const open = await p.evaluate(() => {
-        const t = document.querySelector<HTMLElement>(".kb-mem__title");
-        const pop = document.querySelector<HTMLElement>(".kb-mem__links-pop");
-        return { title: t ? Math.round(t.getBoundingClientRect().width) : -1, pop: !!pop };
-      });
-      answer(7, `web ${sz} memory row title width ${closed < 0 ? null : closed}px (strip closed) -> ${open.title < 0 ? null : open.title}px (strip ${open.pop ? "open" : "did not open"})`);
-      await p.keyboard.press("Escape").catch(() => undefined);
     },
   });
   assertCaps(rows, "memory");

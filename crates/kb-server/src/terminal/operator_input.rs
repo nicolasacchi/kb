@@ -135,6 +135,7 @@ pub(crate) fn note(state: &KbHandles, term: &str, what: Typed) {
         && state.live_registry.term_gate(term, now).blocked;
     let book = &state.terminals.operator_input;
     book.typed(term, now, what, asks);
+    state.terminals.asks.typed(term);
     // An Enter that answers a question takes no text of dispatch with it.
     if what == Typed::Enter && !asks {
         if let Some(svc) = state.dispatch_start.current() {

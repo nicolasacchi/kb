@@ -98,7 +98,9 @@
 #                                 by closed bucket) even when available.
 #   (blocked, claude) a Notification of type permission_prompt |
 #                                 elicitation_dialog | elicitation_url_dialog
-#                                 beats `blocked`; any other type sends nothing.
+#                                 beats `blocked`; elicitation_complete |
+#                                 elicitation_response beat `unblocked` while an MCP
+#                                 form is open; any other type sends nothing.
 #   (blocked, claude + omp) a hook-built `kb_request` object on stdin
 #                                 ({kind permission|question|plan, tool?, summary?,
 #                                 question?, options?}) is re-validated and re-capped
@@ -107,6 +109,20 @@
 #                                 hook_event_name is PermissionRequest, or that carries a
 #                                 valid kb_request, passes the Notification filter below.
 #                                 kb_request is read on a blocked beat only.
+#   (blocked + unblocked, claude + omp) which question it is about: `detail.agent`
+#                                 (claude: the subagent that asks; absent = the main
+#                                 thread) and `detail.call` (from `kb_call` on stdin:
+#                                 claude <tool>:<hash of the input>, omp
+#                                 <kind>:<id>; an MCP form is elicitation:-).
+#                                 `unblocked` says how much is over in `detail.scope`:
+#                                 "call" or "agent" (`kb_scope`); without it, all.
+#                                 Claude's permission_prompt Notification comes about 6 s
+#                                 after the PermissionRequest hook told the same
+#                                 question, so it carries `detail.confirm: true`.
+#   (turn_end, claude + omp) `detail.stopped: true` = a person ended the turn: claude's
+#                                 Interrupt event with source user, or `kb_stopped` from
+#                                 the omp extension. Interrupt runs instead of Stop; it
+#                                 has no last answer and starts no other work here.
 #   (turn_end, claude + omp) a turn that ended in an error sends `detail.failed`:
 #                                 {why limit|server|other, until? (unix seconds, in
 #                                 the future, at most 8 days away)}. omp's extension
@@ -161,6 +177,11 @@
 #                                 by the two tool-call gates, which send detached
 #                                 (kb-hook-lib.sh hook_beat_detached). Becomes `at` of
 #                                 a `tool` beat; ignored on every other event.
+#   KB_BEAT_AT_MS                internal: the unix millisecond the event happened, set
+#                                 by the script (or omp) that saw it first; `at_ms`
+#                                 of every beat but status. A question and its answer
+#                                 travel in processes of their own, and this says which
+#                                 came first. Without it: when this script started.
 #   KB_SAVE_CHECK=0              do not watch whether the transcript still grows
 #                                 (claude prompt / turn_end, beat_save_watch).
 #   KB_BEAT_STATUS=0             disable every status send (tee, companion, omp).
@@ -178,6 +199,9 @@ esac
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 command -v curl >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
+
+_us="${EPOCHREALTIME:-}" _us="${_us/[.,]/}"
+started_ms="${_us:0:13}"
 
 harness="${1:-}"
 event="${2:-}"
@@ -260,7 +284,7 @@ _beat_t1() {
 # answer, the prompt) and the structured ones are read where they are used.
 in_sid="" in_cwd="" in_model="" in_tool="" in_tpath="" in_agent=""
 in_trigger="" in_source="" in_pmode="" in_ntype="" in_gtype="" in_hook_event="" in_message="" in_reason=""
-in_failed="" in_resent="" in_resent_at=""
+in_failed="" in_resent="" in_resent_at="" in_call="" in_scope="" in_stopped=""
 _fields="$(printf '%s' "$input" | jq -r '
   def tidy: gsub("\u001f"; "") | sub("\n+\\z"; "");
   def raw: if . == null or . == false then "" elif type == "string" then tidy else (tostring | tidy) end;
@@ -273,14 +297,15 @@ _fields="$(printf '%s' "$input" | jq -r '
     (if (.kb_failed | type) == "object" then "1" else "" end),
     (.resent_event | str),
     (.resent_at | if type == "number" and . == floor and . >= 1000000000 and . <= 9999999999
-      then todate else "" end), "" ]
+      then todate else "" end),
+    (.kb_call | str), (.kb_scope | str), (if .kb_stopped == true then "1" else "" end), "" ]
   | join("\u001f")' 2>/dev/null)" || true
 # Not a JSON object: nothing to send. A read of the empty text would put its
 # newline into the first field.
 [ -n "$_fields" ] || exit 0
 IFS=$'\x1f' read -r -d '' in_sid in_cwd in_model in_tool in_tpath in_agent in_trigger in_source \
   in_pmode in_ntype in_gtype in_hook_event in_message in_reason in_failed in_resent in_resent_at \
-  _ <<<"$_fields" || true
+  in_call in_scope in_stopped _ <<<"$_fields" || true
 
 # A resend is built as the event it says again; only its wire name and `at` differ.
 resent_event=""
@@ -334,6 +359,16 @@ if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] && [ "$in_hook_event" 
   _beat_stop_failure=1
 fi
 
+# Claude's Interrupt runs instead of Stop when somebody or something cut the main
+# thread's turn off.
+_beat_interrupt=0
+if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] && [ "$in_hook_event" = "Interrupt" ]; then
+  [ -z "$in_agent" ] || exit 0
+  _beat_interrupt=1
+  in_stopped=""
+  case "$in_source" in '' | user) in_stopped=1 ;; esac
+fi
+
 cwd="$in_cwd"
 model="$in_model"
 
@@ -344,6 +379,17 @@ _beat_dir="${BASH_SOURCE[0]%/*}"
 [ "$_beat_dir" != "${BASH_SOURCE[0]}" ] || _beat_dir=.
 if [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
   . "$_beat_dir/kb-hook-lib.sh" 2>/dev/null || true
+fi
+
+# An MCP form was answered, or its page is done: over, if kb was told of one.
+if [ "$harness" = "claude" ] && [ "$event" = "blocked" ]; then
+  case "$in_ntype" in
+    elicitation_complete | elicitation_response)
+      command -v hook_asks >/dev/null 2>&1 \
+        && hook_asks "${XDG_CACHE_HOME:-$HOME/.cache}/kb/beat-blocked-$(hook_sid_key "$session_id")" form || exit 0
+      event=unblocked in_agent="$ASK_AGENT" in_call="$ASK_CALL" in_scope="$ASK_SCOPE"
+      ;;
+  esac
 fi
 
 # DISPSLASH2: PreCompact is an argv-only word of this script, NEVER sent on the
@@ -387,7 +433,7 @@ elif [ "$harness" = "claude" ]; then
 fi
 last_line=""
 if [ "$_beat_last_line_ok" -eq 1 ] && [ "$event" = "turn_end" ] \
-   && [ "$_beat_stop_failure" -eq 0 ] && [ "${KB_BEAT_CONTENT:-}" != "0" ]; then
+   && [ "$_beat_stop_failure$_beat_interrupt" = 00 ] && [ "${KB_BEAT_CONTENT:-}" != "0" ]; then
   last_line="$(jq_field '.last_assistant_message // empty' "$input")"
   last_line="${last_line:0:240}"
 fi
@@ -497,6 +543,7 @@ case "$event" in
       # other start or an end the kept counts are stale.
       [ "$event" = "start" ] && [ "$in_source" = "compact" ] || _forget+=("$_cache_kb/background-$_key")
       # GLANCE5: a resume/compact start keeps the SAME session id, so its first prompt stays the first.
+      # A `fork` has a new id: everything begins anew, its first prompt too.
       _start_src=""
       [ "$event" != "start" ] || _start_src="$in_source"
       case "$_start_src" in
@@ -525,7 +572,7 @@ esac
 # work, and kb would read that as "the agents are back". It repeats the counts of
 # the last real Stop instead.
 if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ] \
-   && command -v hook_sid_key >/dev/null 2>&1; then
+   && [ "$_beat_interrupt" -eq 0 ] && command -v hook_sid_key >/dev/null 2>&1; then
   _bg_file="$_cache_kb/background-$(hook_sid_key "$session_id")"
   if [ "${_beat_synth_turn_end:-0}" -eq 1 ]; then
     # Anything but one object is dropped: a bad --argjson would lose the beat.
@@ -539,7 +586,9 @@ if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGR
 fi
 
 # hook_inferred_unblock (claude, codex, grok): a harness with a permission-
-# request hook but no resolution hook; the throttle resolves the block.
+# request hook but no resolution hook; the throttle resolves the block. The end of
+# a turn or a new prompt ends what the main thread of a Claude session asked; a
+# subagent asks on.
 _beat_inferred=0
 if command -v hook_inferred_unblock >/dev/null 2>&1 && hook_inferred_unblock "$harness"; then
   _beat_inferred=1
@@ -550,7 +599,12 @@ if [ "$_beat_inferred" -eq 1 ]; then
   fi
   case "$event" in
     start | prompt | turn_end | end)
-      [ -z "$beat_marker" ] || [ ! -e "$beat_marker" ] || rm -f "$beat_marker" 2>/dev/null
+      if [ -n "$beat_marker" ] && [ -e "$beat_marker" ]; then
+        case "$harness:$event" in
+          claude:prompt | claude:turn_end) hook_asks "$beat_marker" agent "" || true ;;
+          *) rm -f "$beat_marker" 2>/dev/null ;;
+        esac
+      fi
       ;;
   esac
 fi
@@ -605,6 +659,7 @@ fi
 # unfiltered path.
 detail_reason=""
 blocked_tool=""
+detail_confirm=false
 if [ "$event" = "blocked" ]; then
   # codex payloads carry free text that can describe the pending
   # operation (codex's tool_input): never forwarded; the
@@ -655,12 +710,32 @@ if [ "$event" = "blocked" ]; then
           ;;
         *) exit 0 ;;
       esac
+      case "$in_ntype" in
+        elicitation_*) in_call="${HOOK_FORM_CALL:-}" ;;
+        *) detail_confirm=true in_call="" ;;
+      esac
       if [[ "$in_message" =~ ^Claude\ needs\ your\ permission\ to\ use\ ([A-Za-z0-9_.:-]{1,128})$ ]]; then
         blocked_tool="${BASH_REMATCH[1]}"
       fi
     fi
   fi
 fi
+
+# detail.agent / detail.call / detail.scope — which question. Plain tokens only.
+detail_agent=""
+detail_call=""
+detail_scope=""
+case "$harness:$event" in
+  claude:blocked | claude:unblocked | omp:blocked | omp:unblocked)
+    [ "$harness" = "omp" ] || [[ ! "$in_agent" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]] || detail_agent="$in_agent"
+    [[ ! "$in_call" =~ ^[A-Za-z0-9_.:-]{1,200}$ ]] || detail_call="$in_call"
+    if [ "$event" = unblocked ]; then
+      case "$in_scope" in call | agent) detail_scope="$in_scope" ;; esac
+    fi
+    ;;
+esac
+detail_stopped=false
+case "$harness:$event:$in_stopped" in claude:turn_end:1 | omp:turn_end:1) detail_stopped=true ;; esac
 
 # detail.tool / detail.paths / detail.root / detail.project / detail.worktree — a
 # write-tool beat ONLY (event=tool, tool_name in the harness's write-tool set,
@@ -952,6 +1027,8 @@ beat_save_watch_start() {
   [ "$harness" = "claude" ] && [ "${KB_SAVE_CHECK:-}" != "0" ] || return 0
   case "$event" in prompt | turn_end) ;; *) return 0 ;; esac
   [ "${_beat_synth_turn_end:-0}" != "1" ] || return 0
+  # A turn that was cut off may have added nothing.
+  [ "$_beat_interrupt" -eq 0 ] || return 0
   [ -n "$in_tpath" ] && [ -z "$in_agent" ] || return 0
   command -v hook_unsaved_dir >/dev/null 2>&1 || return 0
   if [ "${KB_BEAT_DRYRUN:-}" = "1" ]; then
@@ -998,7 +1075,9 @@ case "$pid" in '' | *[!0-9]*) pid=0 ;; esac
 
 # T13 — the kb-term launcher exports KB_TERM_ID into the pane. A beat echoes it as
 # an optional top-level `term` so the daemon can bind terminal <-> session (it
-# verifies pid against the runner's pane_pid; the hook asserts nothing).
+# verifies pid against the runner's pane_pid; the hook asserts nothing). A Claude
+# session that `/fork` put in the background inherits the id but runs under a
+# process of its own, so its pid keeps it from taking the terminal.
 term="${KB_TERM_ID:-}"
 case "$term" in '' | *[!a-z0-9]*) term="" ;; esac
 [ "${#term}" -le 32 ] || term=""
@@ -1014,6 +1093,13 @@ else
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || at=""
 fi
 [ -n "$at" ] || exit 0
+# A beat that is said again keeps the time its caller names, or has none.
+at_ms=0
+if [ "$event" != "status" ]; then
+  at_ms="${KB_BEAT_AT_MS:-}"
+  [ -n "$at_ms" ] || [ -n "$resent_event" ] || at_ms="$started_ms"
+  [[ "$at_ms" =~ ^[1-9][0-9]{12}$ ]] || at_ms=0
+fi
 lease_secs="${KB_BEAT_LEASE_SECS:-900}"
 case "$lease_secs" in '' | *[!0-9]*) lease_secs=900 ;; esac
 
@@ -1032,6 +1118,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --arg resent_event "$resent_event" \
   --arg at "$at" \
   --arg host "$host" \
+  --argjson at_ms "$at_ms" \
   --argjson pid "$pid" \
   --arg term "$term" \
   --arg cwd "$cwd" \
@@ -1043,6 +1130,11 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --argjson detail_background_known "$detail_background_known" \
   --argjson failed_json "$failed_json" \
   --arg detail_phase "$detail_phase" \
+  --arg detail_agent "$detail_agent" \
+  --arg detail_call "$detail_call" \
+  --arg detail_scope "$detail_scope" \
+  --argjson detail_confirm "$detail_confirm" \
+  --argjson detail_stopped "$detail_stopped" \
   --arg detail_root "$detail_root" \
   --arg detail_project "$detail_project" \
   --arg detail_worktree "$detail_worktree" \
@@ -1054,6 +1146,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
    | $text[3] as $title
    | $text[4] as $last_line
    | {v: 1, session_id: $session_id, harness: $harness, event: $event, at: $at}
+   + (if $at_ms > 0 then {at_ms: $at_ms} else {} end)
    + (if $resent_event != "" then {resent_event: $resent_event} else {} end)
    + (if $host != "" then {host: $host} else {} end)
    + (if $pid > 0 then {pid: $pid} else {} end)
@@ -1065,6 +1158,11 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
    + ( ( (if $detail_reason != "" then {reason: $detail_reason} else {} end)
        + (if $detail_tool != "" then {tool: $detail_tool} else {} end)
        + (if $detail_phase != "" then {phase: $detail_phase} else {} end)
+       + (if $detail_agent != "" then {agent: $detail_agent} else {} end)
+       + (if $detail_call != "" then {call: $detail_call} else {} end)
+       + (if $detail_scope != "" then {scope: $detail_scope} else {} end)
+       + (if $detail_confirm then {confirm: true} else {} end)
+       + (if $detail_stopped then {stopped: true} else {} end)
        + (if $detail_background != null then {background: $detail_background} else {} end)
        + (if $detail_background_known then {background_known: true} else {} end)
        + (if $failed_json != null then {failed: $failed_json} else {} end)
@@ -1080,12 +1178,17 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   ' 2>/dev/null)"
 [ -n "$body" ] || exit 0
 
-# Blocked marker: records which agent (empty = main thread) owns the pending
-# prompt, so kb-beat-throttle.sh can emit `unblocked` on that agent's next
-# PostToolUse. Written even in DRYRUN so the harness can test it.
+# Blocked marker: which questions are open, so that kb-beat-throttle.sh knows the
+# end of which call answers one (claude: hook_asks), or which agent asked last
+# (codex, grok: the agent alone, empty = main thread; its next PostToolUse
+# answers). Written even in DRYRUN so the harness can test it.
 if [ "$_beat_inferred" -eq 1 ] && [ "$event" = "blocked" ] && [ -n "$beat_marker" ]; then
   if [ -d "$_cache_kb" ] || mkdir -p "$_cache_kb" 2>/dev/null; then
-    printf '%s' "$in_agent" 2>/dev/null >"$beat_marker" || true
+    if [ "$harness" = "claude" ]; then
+      hook_asks "$beat_marker" add "$detail_agent" "$detail_call" || true
+    else
+      printf '%s' "$in_agent" 2>/dev/null >"$beat_marker" || true
+    fi
   fi
 fi
 

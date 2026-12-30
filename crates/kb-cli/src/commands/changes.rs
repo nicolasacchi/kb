@@ -13,7 +13,7 @@
 //!
 //! `--day` asks for one day of THIS host's time zone (`until=`,
 //! `detail=day`): the daemon has no time zone, so both ends are worked out
-//! here. The `/day` page of the web UI shows the same answer.
+//! here. The Worklog of the web UI (`/sessions?days=1`) shows the same answer.
 
 use crate::commands::context::more_line;
 use crate::http;

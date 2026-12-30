@@ -3,6 +3,10 @@ import type { MemoryTriageItem } from "./MemoryTriageItem";
 
 export type MemoryTriageResponse = { items: Array<MemoryTriageItem>, 
 /**
+ * How many items there are before `limit` cuts.
+ */
+total: number, 
+/**
  * Total memory artifacts considered (post category-eligibility filter,
  * pre pinned/forgotten/no-reason exclusion) — NOT `items.len()`, so a
  * caller can tell "10 items because the corpus is huge" from "10 items
@@ -10,16 +14,11 @@ export type MemoryTriageResponse = { items: Array<MemoryTriageItem>,
  */
 scanned: number, 
 /**
- * FIX2 (kb-core/triage.rs duplication risk) — `kb_core::triage::
- * HIGH_SALIENCE_THRESHOLD`, wire-supplied so the SPA's salience ×
- * recall quadrant scatter (`lib/recallQuadrant.ts`, whose "dead
- * weight"/"mis-scored" quadrants must agree with THIS route's
- * `high_salience_dormant` reason on what counts as high salience)
- * reads the SAME constant instead of hand-duplicating it — the same
- * drift risk `decay_k`/`drop_threshold` already avoid on other routes.
+ * `kb_core::triage::HIGH_SALIENCE_THRESHOLD`: from here up a salience
+ * counts as high for `high_salience_dormant`.
  */
 high_salience_threshold: number, 
 /**
- * `kb_core::triage::DORMANT_DAYS` — same reasoning.
+ * `kb_core::triage::DORMANT_DAYS`: as long without a recall is dormant.
  */
 dormant_days: number, };

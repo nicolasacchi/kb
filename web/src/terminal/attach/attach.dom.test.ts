@@ -24,6 +24,8 @@ let urls: string[];
 /** What a read of the terminal's screen answers, and how many there were. */
 let screen: unknown;
 let reads: number;
+/** What the daemon's rows say after that read; null: they cannot be read. */
+let asksNow: boolean | null;
 
 beforeEach(() => {
   pastes = [];
@@ -31,12 +33,17 @@ beforeEach(() => {
   urls = [];
   screen = ASKING;
   reads = 0;
+  asksNow = true;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
       if (url.endsWith("/read")) {
         reads += 1;
         return new Response(JSON.stringify(screen), { status: 200 });
+      }
+      if (url.endsWith("/live-status")) {
+        const sessions = [{ session_id: "s1", harness: "claude", term: T, state: "working", blocked: asksNow }];
+        return asksNow === null ? new Response("", { status: 503 }) : new Response(JSON.stringify({ sessions }), { status: 200 });
       }
       const no = refuse.shift();
       if (no) return new Response(JSON.stringify(no.body), { status: no.status });
@@ -261,43 +268,42 @@ describe.each(["claude", "omp"])("the terminal on show while %s asks", (harness)
   });
 });
 
-describe("a status that is older than the answer", () => {
-  const blocked = (harness: string): QueryClient => {
+describe.each(["claude", "omp"])("a status that is older than the answer (%s)", (harness) => {
+  const blocked = (): QueryClient => {
     const qc = new QueryClient();
     qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", harness, term: T, blocked: true }]);
     return qc;
   };
 
-  it("Claude does not say that a permission was refused: with its input box on the screen the file is written", async () => {
+  it("the daemon looks, and says that nothing is asked: the file is written", async () => {
     screen = INPUT_BOX;
-    const r = await attachFiles(T, [png()], { harness: "claude", qc: blocked("claude") });
+    asksNow = false;
+    const r = await attachFiles(T, [png()], { harness, qc: blocked() });
     expect(r.written).toHaveLength(1);
     expect(texts()).toEqual(["/up/p.png "]);
     expect(says()).toEqual([]);
+    expect(reads).toBe(1);
   });
 
-  it.each([
-    ["a part of a question", { ...INPUT_BOX, prompt_cut: true }],
-    ["a question beside a box", { ...INPUT_BOX, prompt: ASKING.prompt }],
-    ["neither", { text: "a form\n  Name: \n", truncated: false }],
-    ["nothing that can be read", {}],
-  ])("a screen with %s holds the file back", async (_what, shown) => {
-    screen = shown;
-    const r = await attachFiles(T, [png()], { harness: "claude", qc: blocked("claude") });
+  it("its word counts, whatever the screen looks like here", async () => {
+    screen = INPUT_BOX;
+    const r = await attachFiles(T, [png()], { harness, qc: blocked() });
     expect(r.written).toEqual([]);
-    expect(pastes).toEqual([]);
     expect(says()).toEqual(["Uploaded. The agent waits for your answer."]);
   });
 
-  it("omp says when it was answered: its screen is not read", async () => {
+  it("a screen or rows that cannot be read hold the file back", async () => {
+    asksNow = false;
+    screen = {};
+    expect((await attachFiles(T, [png()], { harness, qc: blocked() })).written).toEqual([]);
     screen = INPUT_BOX;
-    expect((await attachFiles(T, [png()], { harness: "omp", qc: blocked("omp") })).written).toEqual([]);
+    asksNow = null;
+    expect((await attachFiles(T, [png()], { harness, qc: blocked() })).written).toEqual([]);
     expect(pastes).toEqual([]);
-    expect(reads).toBe(0);
   });
 
   it("no screen is read while nothing is asked", async () => {
-    await attachFiles(T, [png()], { harness: "claude", qc: new QueryClient() });
+    await attachFiles(T, [png()], { harness, qc: new QueryClient() });
     expect(texts()).toEqual(["/up/p.png "]);
     expect(reads).toBe(0);
   });

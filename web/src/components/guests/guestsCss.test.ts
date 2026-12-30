@@ -21,7 +21,7 @@ describe("guests.css", () => {
 
   it("sizes every control to the touch token", () => {
     expect(code).toMatch(/\.kb-guests__btn\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
-    expect(code).toMatch(/\.kb-guests-link\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
+    expect(code).toMatch(/\.kb-guests-row > a\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
     expect(code).toMatch(/\.kb-guests__select\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
     expect(code).toMatch(/\.kb-guests__field--check\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
     expect(code).toMatch(/\.kb-guests__btn--icon\s*\{[^}]*min-width:\s*var\(--touch-min\)/);

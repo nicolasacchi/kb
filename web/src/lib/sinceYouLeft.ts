@@ -6,6 +6,7 @@
 
 import type { ChangesProject, ChangesResponse } from "../api/changes";
 import { humanizeDuration } from "./time";
+import { sessionsUrl, sessionTurnUrl } from "./sessionsUrl";
 
 export type SinceDetailKind = "attention" | "commit" | "session";
 
@@ -46,18 +47,11 @@ function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-function sessionsHref(kb: string, sessionId: string): string {
-  const q = new URLSearchParams();
-  q.set("kb", kb);
-  q.set("focus", sessionId);
-  return `/sessions?${q.toString()}`;
-}
-
-/// A group's link: its slate when the group IS a slate, else the Sessions list
-/// filtered to the project (`/sessions?project=` accepts the same id).
+/// A group's link: its slate when the group IS a slate, else the Worklog
+/// of the project (`/sessions?project=` accepts the same id).
 export function projectHref(p: Pick<ChangesProject, "project" | "source">): string {
   if (p.source === "slate") return `/slates/${encodeURIComponent(p.project)}`;
-  return p.project ? `/sessions?project=${encodeURIComponent(p.project)}` : "/sessions";
+  return sessionsUrl({ project: p.project });
 }
 
 /// "3 sessions · 7 commits · slate 2 new", from server totals only.
@@ -94,7 +88,7 @@ function detailsFor(p: ChangesProject, max: number): SinceDetail[] {
       const sha = c.sha ? c.sha.slice(0, SHORT_SHA) : "";
       const subject = c.subject ?? "";
       const text = [sha, subject].filter(Boolean).join(" ");
-      if (text) push({ kind: "commit", text, href: sessionsHref(s.kb, s.session_id) });
+      if (text) push({ kind: "commit", text, href: sessionTurnUrl(s.session_id, null) });
     }
   }
   // 3. the newest sessions, with how they closed.
@@ -102,7 +96,7 @@ function detailsFor(p: ChangesProject, max: number): SinceDetail[] {
     push({
       kind: "session",
       text: s.closing ? `${s.display_name} — ${s.closing}` : s.display_name,
-      href: sessionsHref(s.kb, s.session_id),
+      href: sessionTurnUrl(s.session_id, null),
     });
   }
   return out;

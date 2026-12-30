@@ -40,6 +40,8 @@ export KB_CAPTURE_CALLS="$TMPROOT/capture.log"
 export KB_PUSH_CALLS="$TMPROOT/push.log"
 export KB_INJECT_CALLS="$TMPROOT/inject.log"
 export KB_BEAT_PPID_LOG="$TMPROOT/ppid.log"
+export KB_BEAT_AT_LOG="$TMPROOT/at.log"
+: >"$KB_BEAT_AT_LOG"
 : >"$KB_BEAT_PPID_LOG"
 : >"$KB_BEAT_CALLS"
 : >"$KB_CAPTURE_CALLS"
@@ -89,9 +91,11 @@ for h in kb-beat.sh kb-beat-throttle.sh kb-beat-pretool.sh; do
 # one atomic append: two stubs run concurrently and piecewise writes interleave
 body="$(cat | tr -d '\n')"
 # A slow start, for the order of what comes after it.
+[ -n "${KB_STUB_SLOW:-}" ] && [ "${2:-}" = "${KB_STUB_SLOW% *}" ] && sleep "${KB_STUB_SLOW#* }"
 [ "${2:-}" = start ] && [ -n "${KB_STUB_START_SLEEP:-}" ] && sleep "$KB_STUB_START_SLEEP"
 printf 'CALL %s %s %s\n' "$(basename "$0")" "$*" "$body" >>"$KB_BEAT_CALLS"
 printf 'PPID=%s TERM=%s\n' "$PPID" "${KB_TERM_ID:-}" >>"$KB_BEAT_PPID_LOG"
+printf '%s %s\n' "$*" "${KB_BEAT_AT_MS:-none}" >>"$KB_BEAT_AT_LOG"
 exit "${KB_STUB_RC:-0}"
 STUB
   chmod +x "$TMPROOT/hooks/$h"
@@ -512,6 +516,24 @@ test("a new daemon run hears the last state again; a subagent, a broken stream a
       expect(p.resent_at).toBeLessThanOrEqual(ended);
       expect(p.resent_at).toBeGreaterThan(ended - 10);
     }
+
+    // Two questions, the newer one answered: the older one still waits.
+    writeFileSync(CALLS, "");
+    writeFileSync(process.env.KB_BEAT_AT_LOG!, "");
+    await h.get("tool_approval_requested")(apprReq("old"), c);
+    await h.get("tool_call")(askEvt("new"), c);
+    await h.get("tool_result")(askRes("new"), c);
+    await Bun.sleep(500);
+    const asked = readFileSync(process.env.KB_BEAT_AT_LOG!, "utf8").split("\n").find((l) => l.startsWith("omp blocked "))!.split(" ")[2];
+    say("2020-01-02T12:00:00+00:00");
+    await Bun.sleep(3_500);
+    const again = (await resends()).map(payload);
+    expect(again.length).toBe(2);
+    for (const p of again) {
+      expect([p.resent_event, p.kb_call, p.tool_name]).toEqual(["blocked", "approval:old", "bash"]);
+      expect(p.resent_at).toBe(Math.floor(Number(asked) / 1000));
+    }
+    expect(readFileSync(process.env.KB_BEAT_AT_LOG!, "utf8")).toContain(`omp resend ${asked}`);
 
     await h.get("session_shutdown")({}, c);
     say("2020-01-03T00:00:00+00:00");
@@ -1412,24 +1434,32 @@ test("the matching tool_result clears the ask block once; others and repeats do 
   expect(await h.get("tool_result")({ type: "tool_result", toolName: "bash", toolCallId: "x" }, subCtx)).toBeUndefined();
 });
 
-test("approval and ask overlap: unblocked only when the last one closes, either order", async () => {
+// The names of the questions the unblocked beats end, in the order they were sent.
+const endedOf = (l: string[]) =>
+  unblockedOf(l).map(payload).map((p) => {
+    expect(p.kb_scope).toBe("call");
+    return p.kb_call;
+  });
+
+test("approval and ask overlap: each is told by name when it closes, either order", async () => {
   await resetLog();
   let h = makePi();
   await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
   await h.get("tool_call")(askEvt("call-1"), mainCtx);
   await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(0);
+  expect(endedOf(await calls())).toEqual(["approval:a1"]);
   await h.get("tool_result")(askRes("call-1"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(endedOf(await calls())).toEqual(["approval:a1", "ask:call-1"]);
+  expect(blockedOf(await calls()).map((x) => payload(x).kb_call)).toEqual(["approval:a1", "ask:call-1"]);
 
   await resetLog();
   h = makePi();
   await h.get("tool_approval_requested")(apprReq("a2"), mainCtx);
   await h.get("tool_call")(askEvt("call-2"), mainCtx);
   await h.get("tool_result")(askRes("call-2"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(0);
+  expect(endedOf(await calls())).toEqual(["ask:call-2"]);
   await h.get("tool_approval_resolved")(apprRes("a2"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(endedOf(await calls())).toEqual(["ask:call-2", "approval:a2"]);
 });
 
 test("KB_BEAT_ASK=0 takes today's path for ask; approvals still block", async () => {
@@ -1513,35 +1543,158 @@ test("plan review raises one blocked beat and one unblocked, and never reads its
   expect(readFileSync(CAPTURE_CALLS, "utf8")).not.toContain("PLAN-");
 });
 
-test("plan review and ask overlap: unblocked only when the last closes, either order", async () => {
+test("plan review and ask overlap: each is told by name when it closes, either order", async () => {
   await resetLog();
   let h = makePi();
   await h.get("tool_call")(askEvt("call-1"), mainCtx);
   await h.get("plan_review_requested")(planReq("r1"), mainCtx);
   await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(0);
+  expect(endedOf(await calls())).toEqual(["plan:r1"]);
   await h.get("tool_result")(askRes("call-1"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(endedOf(await calls())).toEqual(["plan:r1", "ask:call-1"]);
 
   await resetLog();
   h = makePi();
   await h.get("tool_call")(askEvt("call-2"), mainCtx);
   await h.get("plan_review_requested")(planReq("r2"), mainCtx);
   await h.get("tool_result")(askRes("call-2"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(0);
+  expect(endedOf(await calls())).toEqual(["ask:call-2"]);
   await h.get("plan_review_resolved")(planRes("r2"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(endedOf(await calls())).toEqual(["ask:call-2", "plan:r2"]);
 });
 
-test("plan review and approval overlap: one unblocked after both close", async () => {
+test("plan review and approval overlap: each is told by name", async () => {
   await resetLog();
   const h = makePi();
   await h.get("plan_review_requested")(planReq("r1"), mainCtx);
   await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
   await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(0);
+  expect(endedOf(await calls())).toEqual(["plan:r1"]);
   await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
-  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(endedOf(await calls())).toEqual(["plan:r1", "approval:a1"]);
+});
+
+// ---- HOOKEND: order, a turn that was cut off, the oldest question again ----
+test("the name of a question holds plain letters only", () => {
+  expect(M.askCall("approval:toolu_01.a-b")).toBe("approval:toolu_01.a-b");
+  expect(M.askCall("ask:a|b c/é")).toBe("ask:a_b_c__");
+  expect(M.askCall("ask:" + "x".repeat(300)).length).toBe(200);
+});
+
+test("an answer never overtakes a slow question, each has its own time, and no handler waits", async () => {
+  await resetLog();
+  writeFileSync(process.env.KB_BEAT_AT_LOG!, "");
+  process.env.KB_STUB_SLOW = "blocked 1";
+  try {
+    const h = makePi();
+    const t0 = Date.now();
+    await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+    await Bun.sleep(50);
+    await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+    expect(Date.now() - t0).toBeLessThan(700);
+    await Bun.sleep(1_500);
+    expect((await calls()).map((l) => l.split(" ")[3])).toEqual(["blocked", "unblocked"]);
+    const at = readFileSync(process.env.KB_BEAT_AT_LOG!, "utf8").trim().split("\n").map((l) => Number(l.split(" ")[2]));
+    expect(at[0]).toBeGreaterThanOrEqual(t0);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(40);
+    expect(at[1] - at[0]).toBeLessThan(700); // when it was answered, not when it was sent
+  } finally {
+    delete process.env.KB_STUB_SLOW;
+  }
+});
+
+test("a beat that hangs holds the next one for 2 seconds at most", async () => {
+  await resetLog();
+  process.env.KB_STUB_SLOW = "blocked 4";
+  try {
+    const h = makePi();
+    await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+    await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+    await Bun.sleep(1_200);
+    expect(logLines(readFileSync(CALLS, "utf8"))).toEqual([]);
+    await Bun.sleep(1_500);
+    expect(unblockedOf(logLines(readFileSync(CALLS, "utf8"))).length).toBe(1);
+    await Bun.sleep(2_000); // the slow one lands before the next test
+  } finally {
+    delete process.env.KB_STUB_SLOW;
+  }
+});
+
+const runEnd = (last: any, more: any = {}): any => ({
+  type: "agent_end",
+  messages: [{ role: "user", content: "x" }, last, { role: "toolResult", content: [] }],
+  ...more,
+});
+const cut = (errorMessage?: string): any => ({
+  role: "assistant", content: [{ type: "text", text: "CUT-TEXT" }], stopReason: "aborted", ...(errorMessage ? { errorMessage } : {}),
+});
+const turnEndsOf = async () => (await calls()).filter((l) => l.includes("kb-beat.sh omp turn_end")).map(payload);
+
+test("a turn a person aborts is one stopped turn_end, and a session_stop after all adds none", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("agent_start")({ type: "agent_start" }, mainCtx);
+  await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+  await h.get("agent_end")(runEnd(cut(), { willContinue: true }), mainCtx);
+  expect(await turnEndsOf()).toEqual([]);
+  await h.get("agent_end")(runEnd(cut("Interrupted by user")), subCtx);
+  expect(await turnEndsOf()).toEqual([]);
+  await h.get("agent_end")(runEnd(cut("Interrupted by user")), mainCtx);
+  await h.get("agent_end")(runEnd(cut("Interrupted by user")), mainCtx);
+  await h.get("session_stop")({ ...turnStop, last_assistant_message: cut() }, mainCtx);
+  let ends = await turnEndsOf();
+  expect(ends.length).toBe(1);
+  expect(ends[0].kb_stopped).toBe(true);
+  expect(JSON.stringify(ends[0])).not.toContain("CUT-TEXT");
+  // The question went with the turn: its late answer says nothing.
+  await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+  // The next turn ends as usual.
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("agent_start")({ type: "agent_start" }, mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  await h.get("agent_end")(runEnd({ role: "assistant", content: [], stopReason: "stop" }), mainCtx);
+  ends = await turnEndsOf();
+  expect(ends.length).toBe(2);
+  expect("kb_stopped" in ends[1]).toBe(false);
+});
+
+test("an abort that no person made ends the turn without stopped", async () => {
+  expect(M.stoppedByPerson(cut())).toBe(true);
+  expect(M.stoppedByPerson(cut("Request was aborted"))).toBe(true);
+  expect(M.stoppedByPerson(cut("Stopped before model call"))).toBe(false);
+  expect(M.stoppedByPerson({ role: "assistant", stopReason: "error" })).toBe(false);
+  expect(M.lastAssistant("no")).toBeUndefined();
+  await resetLog();
+  const h = makePi();
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("agent_end")(runEnd(cut("Stopped before model call")), mainCtx);
+  const ends = await turnEndsOf();
+  expect(ends.length).toBe(1);
+  expect("kb_stopped" in ends[0]).toBe(false);
+});
+
+test("the late end of a run does not end the turn of a newer prompt", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("agent_start")({ type: "agent_start" }, mainCtx);
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("agent_end")(runEnd(cut("Interrupted by user")), mainCtx);
+  expect(await turnEndsOf()).toEqual([]);
+});
+
+test("an aborted turn under an open plan review tells the ask by name and no turn_end", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("agent_end")(runEnd(cut("Interrupted by user")), mainCtx);
+  const l = await calls();
+  expect(clearingOf(l).length).toBe(1);
+  expect(endedOf(l)).toEqual(["ask:call-1"]);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
 });
 
 // The daemon clears the blocked flag on every lifecycle beat except `blocked`
@@ -1585,11 +1738,13 @@ test("session_stop under an open plan review drops the turn's ask block and keep
   await h.get("tool_call")(askEvt("call-1"), mainCtx);
   await h.get("session_stop")(turnStop, mainCtx);
   // The ask died with its turn: its late result closes nothing.
+  // No turn_end tells that while the plan waits, so the ask is told by name.
   await h.get("tool_result")(askRes("call-1"), mainCtx);
-  expect(clearingOf(await calls())).toEqual([]);
+  expect(clearingOf(await calls()).length).toBe(1);
+  expect(endedOf(await calls())).toEqual(["ask:call-1"]);
   await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
   const l = await calls();
-  expect(unblockedOf(l).length).toBe(1);
+  expect(endedOf(l)).toEqual(["ask:call-1", "plan:r1"]);
   expect(countOf(l, "turn_end")).toBe(0);
 });
 
@@ -2252,7 +2407,7 @@ if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_
   ok "bun test: tool_call path hand-off, blocked/unblocked beats"
 else
   bad "bun test failed"
-  sed -n '1,80p' "$TMPROOT/bun.log"
+  grep -v '^(pass)' "$TMPROOT/bun.log" | sed -n '1,120p'
 fi
 grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun.log" | sed 's/^/        /'
 

@@ -36,10 +36,8 @@ test.describe("mobile library landing (OL L6)", () => {
         },
       }),
     );
-    await page.goto(`${base()}/?kb=canon`);
-    const band = page.locator('[data-testid="frontpage"]');
-    await expect(band).toBeVisible();
-    await expect(page.locator(".kb-card").first()).toBeVisible();
+    await page.goto(`${base()}/?kb=canon&view=press`);
+    await expect(page.locator('[data-testid="frontpage"]')).toBeVisible();
     await expectNoHorizontalScroll(page);
 
     const cols = await page.locator(".kb-fp__page").evaluate(
@@ -67,40 +65,29 @@ test.describe("mobile library landing (OL L6)", () => {
     await expect.poll(gap, { message: "the coverage column sits under the main one" }).toBeGreaterThanOrEqual(-1);
   });
 
-  test("ViewBar controls and Front Page tools are >=44px; the bar is one row", async ({ page }) => {
-    await page.goto(`${base()}/?kb=canon`);
-    await expect(page.locator("[data-kb-viewbar]").first()).toBeVisible();
-    const targets = [
-      page.locator("[data-kb-viewbar] .kb-viewbar__btn"),
-      page.locator("[data-kb-viewbar] .kb-viewbar__select"),
-      page.locator(".kb-fp__tool"),
-      page.locator("[data-kb-spine-menu]"),
-      page.locator(".kb-head .kb-ws"),
-      page.locator('.kb-head [data-testid="spine-search"]'),
-    ];
+  test("the controls of the Library, of its Front page and of the Spine are >=44px", async ({ page }) => {
     let seen = 0;
-    for (const loc of targets) {
-      for (const el of await loc.all()) {
-        if (!(await el.isVisible())) continue;
-        const box = await el.boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(43.5);
-        seen++;
+    const measure = async (selectors: string[]) => {
+      for (const sel of selectors) {
+        for (const el of await page.locator(sel).all()) {
+          if (!(await el.isVisible())) continue;
+          const box = await el.boundingBox();
+          expect(box?.height ?? 0, sel).toBeGreaterThanOrEqual(43.5);
+          seen++;
+        }
       }
-    }
-    expect(seen).toBeGreaterThan(2);
-
-    const rows = await page.locator("[data-kb-viewbar]").first().evaluate((bar) => {
-      const tops = new Set<number>();
-      for (const c of Array.from(bar.querySelectorAll<HTMLElement>(".kb-viewbar__lead, .kb-viewbar__clusters"))) {
-        tops.add(Math.round(c.getBoundingClientRect().top));
-      }
-      return tops.size;
-    });
-    expect(rows).toBeLessThanOrEqual(1);
+    };
+    await page.goto(`${base()}/?kb=canon`);
+    await expect(page.getByTestId("library-groups")).toBeVisible();
+    await measure([".kb-lib__head button", ".kb-lib__more", ".kb-lib__all", "[data-kb-spine-menu]", ".kb-head .kb-ws", '.kb-head [data-testid="spine-search"]']);
+    expect(seen).toBeGreaterThan(5);
+    await page.goto(`${base()}/?kb=canon&view=press`);
+    await expect(page.locator('[data-testid="frontpage"]')).toBeVisible();
+    await measure([".kb-fp__tool"]);
   });
 
   test("touch cards carry no action buttons; Download lives in the reader More menu", async ({ page }) => {
-    await page.goto(`${base()}/?kb=canon&folder=pm&sort=title&dir=asc`);
+    await page.goto(`${base()}/?kb=canon&folder=pm&sort=title&dir=asc&view=grid`);
     await expect(page.locator(".kb-card").first()).toBeVisible();
     const actions = await page.locator(".kb-card__action").all();
     expect(actions.length).toBeGreaterThan(0);

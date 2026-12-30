@@ -237,50 +237,6 @@ export function splitQuiet(
   };
 }
 
-/// What one live session holds, across every slate.
-export type SessionTake = {
-  /// The newest take's subject, or its line when it names none.
-  subject: string;
-  slug: string;
-  /// When the newest one was posted.
-  atUnix: number;
-  /// How many OTHER takes the session holds.
-  more: number;
-};
-
-/// Index the live takes of `GET /api/slates` by their exact session id. Never
-/// joined by project or name. `fetchedAtMs` is when the list was read: the
-/// ages on the wire count back from it.
-export function takesBySession(
-  slates: readonly SlateSummary[] | undefined,
-  fetchedAtMs: number,
-): Map<string, SessionTake> {
-  const byId = new Map<string, { age: number; seq: number; slug: string; subject: string; n: number }>();
-  for (const s of slates ?? []) {
-    for (const t of s.live_takes ?? []) {
-      const held = byId.get(t.session_id);
-      const n = (held?.n ?? 0) + 1;
-      const newer = !held || t.age_secs < held.age || (t.age_secs === held.age && t.seq > held.seq);
-      byId.set(
-        t.session_id,
-        held && !newer
-          ? { ...held, n }
-          : { age: t.age_secs, seq: t.seq, slug: s.slug, subject: t.subject || t.line, n },
-      );
-    }
-  }
-  const out = new Map<string, SessionTake>();
-  for (const [id, h] of byId) {
-    out.set(id, {
-      subject: h.subject,
-      slug: h.slug,
-      atUnix: Math.floor(fetchedAtMs / 1000) - h.age,
-      more: h.n - 1,
-    });
-  }
-  return out;
-}
-
 // ── reading order (the j/k cursor) ───────────────────────────────────────
 
 /// Every card the board renders, in READING order: the NOW band (now rows

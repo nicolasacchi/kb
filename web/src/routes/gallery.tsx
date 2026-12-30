@@ -10,8 +10,6 @@ import {
 } from "../api/client";
 import NotesPanel from "../components/NotesPanel";
 import { sse } from "../api/sse";
-import GalleryViewBar from "../components/GalleryViewBar";
-import { useReportQueryStats } from "../components/chrome/queryStats";
 // Lazy: the atlas canvas (+ AtlasInspector) is heavy and only renders in the
 // atlas view, so keep it out of the gallery/initial chunk until ?view=atlas.
 const AtlasView = lazy(() => import("../components/AtlasView"));
@@ -20,12 +18,21 @@ const AtlasView = lazy(() => import("../components/AtlasView"));
 const MapShell = lazy(() => import("../components/MapShell"));
 import HistoryTimeline from "../components/HistoryTimeline";
 import ReflectionCanvas from "../components/ReflectionCanvas";
-import Broadsheet from "../components/Broadsheet";
 import GallerySection from "../components/GallerySection";
 import FrontPage from "../components/FrontPage";
-import { showsFrontPage } from "../lib/frontpage";
 import EmptyState from "../components/EmptyState";
-import { CardPlaceholders, FrontPagePlaceholder } from "../components/LibraryPlaceholders";
+import { CardPlaceholders } from "../components/LibraryPlaceholders";
+import ActiveFilters, { activeFilters } from "../components/library/ActiveFilters";
+import ContinueReading, { rememberedRows } from "../components/library/ContinueReading";
+import { shownRows, useLooseRows } from "../components/library/DocGroups";
+import type { DocListHandle } from "../components/library/DocList";
+import FolderChips from "../components/library/FolderChips";
+import LibraryHead, { type LibraryAction } from "../components/library/LibraryHead";
+import LibraryRows from "../components/library/LibraryRows";
+import { docRowHeight } from "../components/library/rowHeight";
+import "../styles/library.css";
+import { loadPrefs } from "../api/prefs";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { Notice } from "@kb/ui/Notice";
 import { StateCard } from "@kb/ui/StateCard";
 import VirtualGrid, { type VirtualGridHandle } from "../components/VirtualGrid";
@@ -41,13 +48,15 @@ import { useDocs } from "../hooks/useDocs";
 import { useKbs } from "../hooks/useKbs";
 import { useAtlasPoints } from "../hooks/useAtlasPoints";
 import { useRovingCursor } from "../hooks/useRovingCursor";
-import { useSessions, useSessionFolders } from "../hooks/useSessions";
+import { useSessions } from "../hooks/useSessions";
 import type { SessionRow } from "../api/sessions";
 import { useUrl } from "../hooks/useUrl";
 import { useIsMobile } from "../hooks/useIsMobile";
-import { useSemanticZoom } from "../hooks/useSemanticZoom";
-import { viewToParam } from "../lib/galleryControls";
-import { ZOOM_LABEL, type ZoomView } from "../lib/semanticZoom";
+import { useContinueReading } from "../hooks/useContinueReading";
+import { useFoldersState } from "../hooks/useFolders";
+import { parseGalleryView } from "../lib/galleryControls";
+import { countFolders, findFolder, groupDocs } from "../lib/docGroups";
+import { documents, isFiltered, isPlainLibrary, NO_FILTERS } from "../lib/library";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { defaultKb } from "../lib/corpora";
 import { setLastGalleryUrl } from "../lib/lastGalleryUrl";
@@ -70,21 +79,13 @@ const NO_KBS: KbSummary[] = [];
 // the shell-to-route-chunk gap of a cold load, which must stay one request.
 const KBS_REVALIDATE_MS = 30_000;
 
-// W2.5 — "press" is the broadsheet home: a fifth mode (`?view=press`)
-// packing the CURRENT filter set into a deterministic front page (see
-// components/Broadsheet.tsx); its nav tab lives in lib/navItems.ts.
 // W2.6a — hover/focus prefetch delay, mirrored from Card.tsx's own
 // PREFETCH_DELAY_MS (the roving cursor warms the same TanStack key
 // independently rather than reaching into Card's private timer).
 const CURSOR_PREFETCH_DELAY_MS = 300;
 
-// W3.C-b — "canvas" is the multi-facet reflection canvas: four synchronized
-// day tracks (created · read · sessions · comments) sharing one brush, whose
-// brushed set pivots back into this gallery through the ALREADY-SHIPPED
-// `?ids=` / `?from=`+`?to=` atoms (invariant #35 — the canvas adds none).
-// Like `history` it owns its whole body and needs no docs page, so it is
-// suppressed from the grid/list chrome the same way (see `chromelessView`).
-type View = "grid" | "list" | "atlas" | "history" | "press" | "canvas";
+// How long the documents wait for "Continue reading" when no room was kept for it. Then they come without it.
+const CONTINUE_WAIT_MS = 1500;
 
 const SINCE_SECS: Record<string, number | null> = {
   "7d": 7 * 86400,
@@ -92,13 +93,11 @@ const SINCE_SECS: Record<string, number | null> = {
   all: null,
 };
 
-// Gallery — dynamic h1 + filtered grid/list/atlas. The view toggle
-// and kb-selector live in the TopBar (F2); the LeftRail owns the
-// tags/capabilities/date filter UI (F2 / F4). All filter state lives
-// in URL params (?view, ?kb, ?tags, ?caps, ?since) so reload + share
-// links work.
+// The Library: what you were reading, then the newest documents by folder. Filters, another order and an open folder
+// turn that into one list; the other views (cards, map, timeline, front page, table, canvas) draw the same rows. All of
+// it is in the address (?view, ?kb, ?folder, ?tags, ?caps, ?since, …), so reload and links work.
 export default function Gallery() {
-  const { params, set } = useUrl();
+  const { params, set, setMany } = useUrl();
   const navigate = useNavigate();
   const loc = useLocation();
   // X1 — restore the page's scroll offset when returning to this exact filter
@@ -111,7 +110,7 @@ export default function Gallery() {
   // F4 — rename the active ?folder= filter via RenameFolderModal.
   const [renameFolderOpen, setRenameFolderOpen] = useState(false);
   const [ebookOpen, setEbookOpen] = useState(false);
-  const view = (params.get("view") as View) || "grid";
+  const view = parseGalleryView(params.get("view"));
   // W3.M-d — the map-home shell (`components/MapShell.tsx`): a full-bleed
   // atlas with the gallery as the LIST PROJECTION of the map's selection.
   //
@@ -128,26 +127,15 @@ export default function Gallery() {
   // reader contract, so the flag degrades to the ordinary gallery.
   const isMobile = useIsMobile();
   const shellMap = params.get("shell") === "map" && !isMobile;
-  // OL FX4 — semantic zoom: ctrl-wheel / `-` `=` step atlas, index, shelf
-  // through the same `?view=` write the View control makes.
-  const [zoomNode, setZoomNode] = useState<HTMLElement | null>(null);
-  const [zoomNote, setZoomNote] = useState("");
-  useSemanticZoom({
-    node: zoomNode,
-    view,
-    gesture: !isMobile,
-    onStep: (v: ZoomView) => {
-      set("view", viewToParam(v));
-      // Clear first so announcing the same text twice still re-announces.
-      setZoomNote("");
-      window.setTimeout(() => setZoomNote(`Library view: ${ZOOM_LABEL[v]}`), 50);
-    },
-  });
+  const [density, setDensity] = useState(() => loadPrefs().density);
+  // Another tab changed it: the page follows (`followOtherTabs`), so its rows have to.
   useEffect(() => {
-    if (!zoomNote) return;
-    const t = window.setTimeout(() => setZoomNote(""), 1500);
-    return () => window.clearTimeout(t);
-  }, [zoomNote]);
+    const sync = () => setDensity(loadPrefs().density);
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  const rowHeight = docRowHeight(density, isMobile);
+  const pageRef = useRef<HTMLDivElement>(null);
   // Views that own their whole body and are NOT a projection of the docs
   // row-set: the count/notes controls, the empty states and every result
   // strip are suppressed for them (W3.C-b added `canvas` beside `history` —
@@ -177,7 +165,10 @@ export default function Gallery() {
   const indexOnly = params.get("index") === "1";
   const q = params.get("q") || "";
   const { sort, dir }: { sort: SortKey; dir: SortDir } = parseSortParams(params);
-  const group: GroupKey = params.get("group") === "folder" ? "folder" : "none";
+  // Only the cards and the table have a "By folder". The other views read the rows newest first: a `group` left in the
+  // address would have the daemon answer folder by folder, and the List's boxes would then stand in that order.
+  const group: GroupKey =
+    (view === "grid" || view === "list") && params.get("group") === "folder" ? "folder" : "none";
   // v0.22 — positive category include + absolute mtime window (the reader's
   // clickable-category and "modified around this time" deep-links land here).
   const category = params.get("category") || "";
@@ -230,11 +221,11 @@ export default function Gallery() {
   // The one place this page decides its corpus (the live updates, the atlas and
   // the day views below follow it): the address, else the first document corpus.
   const activeKb = kbFilter || defaultKb(kbs);
-  // X1 — remember this filtered gallery URL (+ its kb) so Detail's "back to
-  // recent" returns here instead of the bare grid, restoring filters + scroll.
+  // X1 — remember this filtered gallery URL (+ its kb) so the reader's back
+  // arrow returns here instead of the bare grid, restoring filters + scroll.
   //
   // W3.M-d, invariant #31 — DECISION: the map shell does NOT record itself.
-  // `lastGalleryUrl` is the reader's "back to recent" target and the key
+  // `lastGalleryUrl` is the reader's back target and the key
   // `useScrollRestoration` restores against; recording `/?shell=map` would
   // (a) send the reader's back button to a map instead of a list, and (b)
   // miss the scroll key entirely (the shell is a full-bleed canvas that
@@ -290,19 +281,7 @@ export default function Gallery() {
   // tab. With a filter active, AtlasView keeps its pre-existing behaviour
   // (draw whatever page `useDocs` loaded); the status line still reports
   // that honestly via `docsTotal` below.
-  const hasActiveGalleryFilter =
-    !!activeFolder ||
-    activeTags.size > 0 ||
-    activeCaps.size > 0 ||
-    since !== "all" ||
-    indexOnly ||
-    !!q ||
-    !!category ||
-    fromUnix != null ||
-    toUnix != null ||
-    !!readFilter ||
-    !!idsFilter ||
-    draftView;
+  const hasActiveGalleryFilter = isFiltered(params);
   const atlasPointsQuery = useAtlasPoints(
     (view === "atlas" || shellMap) && docsKb ? docsKb : undefined,
   );
@@ -316,11 +295,10 @@ export default function Gallery() {
   // readable session record instead of the timestamped filename. Gated on
   // `hasSessionDocs` so non-session corpora never fire /api/sessions.
   const hasSessionDocs = useMemo(
-    () => docs.some((d) => d.kb_category === "memory-session"),
-    [docs],
+    () => view === "grid" && docs.some((d) => d.kb_category === "memory-session"),
+    [docs, view],
   );
   const sessionList = useSessions(undefined, undefined, hasSessionDocs);
-  const sessionFolders = useSessionFolders(hasSessionDocs);
   // Eager-fill the join map so cards below the first session page still match.
   // Bounded (≤20 pages = 1000 sessions) to stay cheap on huge corpora; cards
   // past that fall back to the generic render.
@@ -351,25 +329,6 @@ export default function Gallery() {
     for (const r of sessionList.rows) m.set(r.artifact_id, r);
     return m;
   }, [hasSessionDocs, sessionList.rows]);
-  // Corpus-wide rollup for the first-class sessions landing strip.
-  const sessionRollup = useMemo(() => {
-    if (!hasSessionDocs || sessionFolders.length === 0) return null;
-    return {
-      sessions: sessionFolders.reduce((a, f) => a + f.count, 0),
-      folders: sessionFolders.length,
-      edited: sessionFolders.reduce((a, f) => a + f.edited_total, 0),
-    };
-  }, [hasSessionDocs, sessionFolders]);
-  // Q2 — feed the ViewBar's match counter + ms timing + parser warnings.
-  useReportQueryStats(
-    scaleHook.ms !== undefined
-      ? {
-          total: scaleHook.total,
-          ms: scaleHook.ms,
-          warnings: scaleHook.queryWarnings,
-        }
-      : undefined,
-  );
   // Bumped by AtlasView after a successful recompute so the docs fetch
   // re-runs and picks up the freshly-written atlas_x/y/cluster fields.
   const [recomputeTick, setRecomputeTick] = useState(0);
@@ -384,28 +343,15 @@ export default function Gallery() {
     if (activeTags.size) return `tagged ${[...activeTags].join(", ")}`;
     if (category) return category;
     if (fromUnix != null || toUnix != null) return "modified around";
-    if (view === "atlas") return "Atlas";
-    if (view === "history") return "History";
-    if (view === "canvas") return "Reflection";
-    if (view === "press") return "Front Page";
+    if (view === "atlas") return "Map";
+    if (view === "history") return "Timeline";
+    if (view === "canvas") return "Canvas";
+    if (view === "press") return "Front page";
     return null;
   }, [activeFolder, activeTags, category, fromUnix, toUnix, view]);
   useDocumentTitle(titlePart);
-  const frontPage = showsFrontPage({
-    activeFolder,
-    tagCount: activeTags.size,
-    capCount: activeCaps.size,
-    q,
-    category,
-    readFilter,
-    since,
-    fromUnix,
-    toUnix,
-    sort,
-    view,
-  });
-  // The page header names the folder on a phone, and the tags everywhere.
-  const namedHeader = activeFolder ? isMobile : activeTags.size > 0;
+  // The opening page of the Library: nothing asked for yet.
+  const plain = isPlainLibrary(params);
 
   // Track the kb name useDocs is loaded against so downstream views
   // (history, atlas-edges fetch) key off the right name.
@@ -586,40 +532,72 @@ export default function Gallery() {
   const atlasHasRenderableData =
     filtered.length > 0 || (atlasFullPoints?.points.length ?? 0) > 0;
 
+  // The folders: how the opening page groups its rows, and the ones to go to from there or from an open folder.
+  const { folders } = useFoldersState(activeKb);
+  const groups = useMemo(() => (plain ? groupDocs(filtered) : null), [plain, filtered]);
+  const [loose, setLoose] = useLooseRows(activeKb);
+  const boxes = view === "docs" ? groups : null;
+  const openFolder = activeFolder ? findFolder(folders, activeFolder) : null;
+  const places = useMemo(
+    () =>
+      openFolder
+        ? openFolder.children.map((c) => ({ folder: c.path, exact: false }))
+        : (groups ?? []).filter((g) => g.folder).map((g) => ({ folder: g.folder, exact: g.exact })),
+    [openFolder, groups],
+  );
+
+  // What was begun and not finished. When this browser has no room to keep for it (it never showed any), the documents
+  // wait for the answer a moment, so it does not push them down.
+  // Until the corpora are known it cannot be asked for, and with a corpus in the address the documents can be here first.
+  const opening = view === "docs" && plain && !shellMap;
+  const continuing = useContinueReading(kbs, opening && kbsQuery.data !== undefined);
+  const continuePending = kbsQuery.isPending || continuing.pending;
+  const [roomKept] = useState(() => (rememberedRows() ?? 0) > 0);
+  const [waited, setWaited] = useState(false);
+  const holding = opening && continuePending && !roomKept && !waited;
+  useEffect(() => setWaited(false), [opening, activeKb]);
+  useEffect(() => {
+    if (!holding) return;
+    const t = window.setTimeout(() => setWaited(true), CONTINUE_WAIT_MS);
+    return () => window.clearTimeout(t);
+  }, [holding]);
+  const [nowMs] = useState(() => Date.now());
+
   const sections = useMemo(() => {
     if (group !== "folder" || view === "atlas") return null;
     return groupByFolder(filtered, sort, dir);
   }, [filtered, group, view, sort, dir]);
 
-  // W2.6a — the roving cursor over the flat (non-grouped) grid/list. The
-  // folder-grouped `sections` render path (`GallerySection`, one
-  // `docs.map(Card)` per folder bucket) is honestly SKIPPED here: turning
-  // its per-section local index into one flat cursor index would need a
-  // running-offset prop threaded through `GallerySection.tsx`, which isn't
-  // an owned file this phase — see the phase's reported concerns.
+  // W2.6a — the roving cursor over the rows on show: the boxes of the opening page counted as one list, else the flat
+  // list, cards or table. Cards and table BY FOLDER (`sections`, `GallerySection`) have none: their per-section index
+  // is not one flat index.
   const queryClient = useQueryClient();
   const gridRef = useRef<VirtualGridHandle>(null);
   const listRef = useRef<VirtualListHandle>(null);
+  const docListRef = useRef<DocListHandle>(null);
   const [gridCols, setGridCols] = useState(1);
+  const rows = useMemo(() => (boxes ? shownRows(boxes, loose) : filtered), [boxes, loose, filtered]);
   const cursorEnabled =
-    !sections && !!docsKb && (view === "grid" || view === "list") && filtered.length > 0;
+    (view === "docs" ? !holding : !sections && (view === "grid" || view === "list")) && !!docsKb && rows.length > 0;
 
   const activateFocused = useCallback(
     (index: number) => {
-      const d = filtered[index];
+      const d = rows[index];
       if (d && docsKb) navigate(artifactHref(docsKb, d.source_relative));
     },
-    [filtered, docsKb, navigate],
+    [rows, docsKb, navigate],
   );
   const scrollCursorToIndex = useCallback(
     (index: number) => {
       if (view === "grid") gridRef.current?.scrollToIndex(index);
-      else listRef.current?.scrollToIndex(index);
+      else if (view === "list") listRef.current?.scrollToIndex(index);
+      else if (docListRef.current) docListRef.current.scrollToIndex(index);
+      else pageRef.current?.querySelector(`[data-kb-index="${index}"]`)?.scrollIntoView?.({ block: "nearest" });
     },
     [view],
   );
   const cursor = useRovingCursor({
-    rows: filtered.length,
+    rows: rows.length,
     cols: view === "grid" ? gridCols : 1,
     onActivate: activateFocused,
     scrollToIndex: scrollCursorToIndex,
@@ -633,7 +611,7 @@ export default function Gallery() {
   const cursorPrefetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!cursorEnabled || cursor.focusedIndex < 0 || !docsKb) return;
-    const d = filtered[cursor.focusedIndex];
+    const d = rows[cursor.focusedIndex];
     if (!d) return;
     cursorPrefetchTimer.current = setTimeout(() => {
       cursorPrefetchTimer.current = null;
@@ -650,7 +628,7 @@ export default function Gallery() {
         cursorPrefetchTimer.current = null;
       }
     };
-  }, [cursorEnabled, cursor.focusedIndex, filtered, docsKb, queryClient]);
+  }, [cursorEnabled, cursor.focusedIndex, rows, docsKb, queryClient]);
 
   // W3.M-d — the map-home shell replaces the whole gallery body (header,
   // strips, grid) with a full-bleed map + its list projection. Placed AFTER
@@ -677,108 +655,88 @@ export default function Gallery() {
     );
   }
 
+  const actions: LibraryAction[] = [];
+  if (!chromelessView) {
+    actions.push({ id: "notes", label: "Notes", icon: <Icon.Note />, on: notesOpen, onSelect: () => setNotesOpen((o) => !o) });
+    if (activeFolder && activeKb) {
+      actions.push(
+        {
+          id: "folder-exact",
+          label: "This folder only",
+          icon: <Icon.Folder />,
+          on: folderExact,
+          onSelect: () => set("folder_exact", folderExact ? null : "1"),
+        },
+        { id: "rename-folder", label: "Rename folder", icon: <Icon.Pen />, onSelect: () => setRenameFolderOpen(true) },
+        {
+          id: "folder-zip",
+          label: "Download folder",
+          icon: <Icon.Download />,
+          onSelect: () => triggerDownload(folderDownloadUrl(activeKb, activeFolder)),
+        },
+        { id: "folder-ebook", label: "Make an ebook", icon: <Icon.OpenInReader />, onSelect: () => setEbookOpen(true) },
+      );
+    }
+  }
+  const counted = !chromelessView && !error && (docs.length > 0 || !loading) && activeKb;
+  const chips = !chromelessView && activeKb && places.length > 0 && (
+    <FolderChips
+      places={places}
+      inside={activeFolder}
+      total={countFolders(openFolder ? openFolder.children : folders)}
+      kb={activeKb}
+      phone={isMobile}
+    />
+  );
+
   return (
     <div className={notesOpen ? "gallery-shell gallery-shell--notes" : "gallery-shell"}>
-    <div className="gallery" ref={setZoomNode}>
-      <span className="kb-zoom-live" role="status" aria-live="polite" data-testid="zoom-live">
-        {zoomNote}
-      </span>
-      <GalleryViewBar
-        scope={activeKb ?? docsKb ?? (kbsQuery.isPending ? "\u00a0" : null)}
-        chromeless={chromelessView}
-        notesOpen={notesOpen}
-        onToggleNotes={() => setNotesOpen((o) => !o)}
-        shown={filtered.length}
-        folderPath={isMobile ? null : activeFolder}
-        folder={
-          !chromelessView && activeFolder && activeKb
-            ? {
-                exact: folderExact,
-                onExact: () => set("folder_exact", folderExact ? null : "1"),
-                onRename: () => setRenameFolderOpen(true),
-                onDownload: () => triggerDownload(folderDownloadUrl(activeKb, activeFolder)),
-                onEbook: () => setEbookOpen(true),
-              }
-            : undefined
-        }
-      />
-      {/* The unfiltered Library has no header of its own: the Front Page
-          masthead is the title and the ViewBar carries the count. */}
-      {/* Desktop (DK-LIB-A): the folder breadcrumb and its verbs live in the ViewBar above (breadcrumb in the lead,
-          "this folder only" a toggle, the other verbs in More), so this header exists only for what the bar
-          cannot say: the tag-only title and the folder-note strip. A phone keeps the whole header as it was
-          (its verbs ride the View sheet). */}
-      {(isMobile
-        ? !!activeFolder || activeTags.size > 0
-        : (!activeFolder && activeTags.size > 0) || (!!activeFolder && !!folderNote && !!activeKb)) && (
-      <header className="gallery__header">
-        {(isMobile || !activeFolder) && (
-        <h1 className="gallery-h1">
-          {activeFolder ? (
-            <>
-              <span className="gallery-h1-in">in</span>{" "}
-              <FolderBreadcrumb
-                path={activeFolder}
-                onNavigate={(f) => set("folder", f)}
-              />
-            </>
-          ) : (
-            <>
-              <span className="gallery-h1-in">tagged</span>{" "}
-              <span className="gallery-h1-accent">
-                {[...activeTags].join(" + ")}
-              </span>
-            </>
-          )}
-        </h1>
+    <div className="gallery kb-lib" ref={pageRef} data-view={view} data-rows={density === "compact" ? "compact" : undefined}>
+      <LibraryHead
+        kb={activeKb}
+        meta={[activeKb, counted ? documents(scaleHook.total) : ""].filter(Boolean).join(", ") || "\u00a0"}
+        phone={isMobile}
+        lists={!chromelessView}
+        filters={activeFilters(params, nowMs).length}
+        density={density}
+        onDensity={setDensity}
+        actions={actions}
+      >
+        {!chromelessView && activeFolder ? (
+          <>
+            <FolderBreadcrumb path={activeFolder} onNavigate={(f) => setMany({ folder: f, folder_exact: null })} />
+            {chips}
+          </>
+        ) : (
+          chips
         )}
-        {/* v0.33 Y4 — compact folder-note strip (title + summary → artifact). */}
-        {activeFolder && folderNote && activeKb && (
-          <Link
-            className="gallery-folder-note"
-            to={artifactHref(activeKb, folderNote.source_relative)}
-            data-kb-act="folder-note"
-            title={folderNote.summary ?? folderNote.title}
-          >
-            <Icon.Note />
-            <span className="gallery-folder-note__title">
-              {folderNote.title || "folder note"}
-            </span>
-            {folderNote.summary ? (
-              <span className="gallery-folder-note__excerpt">
-                {folderNote.summary}
-              </span>
-            ) : null}
-          </Link>
-        )}
-      </header>
+      </LibraryHead>
+      {!chromelessView && <ActiveFilters nowMs={nowMs} warnings={scaleHook.queryWarnings} />}
+      {/* v0.33 Y4 — the note of the open folder (title + summary → artifact). */}
+      {!chromelessView && activeFolder && folderNote && activeKb && (
+        <Link
+          className="gallery-folder-note"
+          to={artifactHref(activeKb, folderNote.source_relative)}
+          data-kb-act="folder-note"
+          title={folderNote.summary ?? folderNote.title}
+        >
+          <Icon.Note />
+          <span className="gallery-folder-note__title">{folderNote.title || "folder note"}</span>
+          {folderNote.summary ? <span className="gallery-folder-note__excerpt">{folderNote.summary}</span> : null}
+        </Link>
       )}
 
-      {!(frontPage && (docs.length > 0 || loading || kbsQuery.isPending)) && !namedHeader && view !== "press" && (
-        <h1 className="gallery-sr">{titlePart ? `Library: ${titlePart}` : "Library"}</h1>
+      {view === "docs" && plain && !error && (
+        <ContinueReading
+          rows={continuing.rows}
+          pending={continuePending}
+          late={waited}
+          kb={activeKb}
+          nowMs={nowMs}
+          rowHeight={rowHeight}
+          phone={isMobile}
+        />
       )}
-
-      {/* The Front Page (OL L3) — ONE band for the unfiltered Library,
-          replacing the corpus lobby, sessions, resurface and echo strips and
-          the pinned index card. Same gate the lobby had (`showsFrontPage`):
-          any filter, query or sort is intent and hides it. W2.8: an
-          unfiltered state implies `!draftView`, so `docs` already went
-          through composeDraftExclusion server-side. Cards stay below. */}
-      {frontPage && !activeKb && kbsQuery.isPending && <FrontPagePlaceholder kb={kbFilter || null} />}
-      {frontPage &&
-        activeKb &&
-        (docs.length > 0 || loading) && (
-          <FrontPage
-            key={kbFilter || "*"}
-            kb={kbFilter || null}
-            kbs={kbs}
-            rows={docs}
-            total={scaleHook.total}
-            hasMore={scaleHook.hasMore}
-            loading={loading}
-            sessions={sessionRollup}
-          />
-        )}
 
       {error ? (
         <LoadFailed
@@ -791,7 +749,7 @@ export default function Gallery() {
         scaleHook.error &&
         !loading &&
         (docs.length === 0 ? (
-          <LoadFailed what="The artifacts could not be read" error={scaleHook.error} onRetry={scaleHook.refresh} />
+          <LoadFailed what="The documents could not be read" error={scaleHook.error} onRetry={scaleHook.refresh} />
         ) : (
           <Notice
             tone="warn"
@@ -805,35 +763,13 @@ export default function Gallery() {
           </Notice>
         ))
       )}
-      {waiting && (view === "grid" || view === "list") && <CardPlaceholders list={view === "list"} />}
-      {waiting && ((view === "atlas" && !atlasHasRenderableData) || view === "press") && (
-        <div className="empty gallery__wait" role="status" aria-busy="true">
-          {view === "atlas" ? "Loading the map…" : "Loading the front page…"}
-        </div>
+      {(waiting || (holding && filtered.length > 0)) && view === "docs" && (
+        <LoadingRows rows={8} rowHeight={`${rowHeight}px`} label="Loading documents" />
       )}
-
-      {/* Antilibrary framing (calm-computing contract: a reserve, never a
-          backlog — no percentage, no progress bar, just the plain count).
-          `filtered.length` is the best available count in this worktree —
-          see the WIRE CAVEAT above on why `scaleHook.total` (the spec'd
-          server-authoritative envelope total) isn't wired yet here. */}
-      {(view === "grid" || view === "list") &&
-        readFilter === "never-opened" &&
-        !waiting && (
-          <div className="gallery-antilibrary-note" role="status">
-            {filtered.length.toLocaleString()} artifact{filtered.length === 1 ? "" : "s"} you have not
-            opened yet
-          </div>
-        )}
-
-      {/* W2.8 — the draft view's one-line header (see lib/draft.ts). Calm
-          framing — a staging shelf, not a backlog nudge; no count target,
-          just the plain count (`scaleHook.total` is authoritative here —
-          `tags` is a server-filtered axis, unlike `read` above). */}
-      {(view === "grid" || view === "list") && draftView && !waiting && (
-        <div className="gallery-draft-note" role="status">
-          {scaleHook.total.toLocaleString()} draft{scaleHook.total === 1 ? "" : "s"}: captured, not filed
-          yet
+      {waiting && (view === "grid" || view === "list") && <CardPlaceholders list={view === "list"} />}
+      {waiting && view === "atlas" && !atlasHasRenderableData && (
+        <div className="empty gallery__wait" role="status" aria-busy="true">
+          Loading the map…
         </div>
       )}
 
@@ -844,17 +780,25 @@ export default function Gallery() {
         !scaleHook.error &&
         filtered.length === 0 &&
         docs.length === 0 &&
-        !hasActiveGalleryFilter && (
+        !hasActiveGalleryFilter &&
+        (activeKb ? (
           <EmptyState
             icon={<Icon.Grid />}
-            title="No artifacts yet"
-            hint="Put an HTML or Markdown file in this knowledge base's folder, add one with the command below, or set up another knowledge base in Settings."
+            title="No documents here yet"
+            hint="Add one, or let a session write one."
+          />
+        ) : (
+          // Without a corpus Add has nowhere to put a document.
+          <EmptyState
+            icon={<Icon.Grid />}
+            title="No place for documents yet"
+            hint="Choose a folder of HTML or Markdown files in Settings, or with the command below."
             action={{ label: "Add a knowledge base", to: "/settings#config" }}
             cli="kb add <path>"
           />
-        )}
+        ))}
 
-      {/* An empty answer to a filter is "no matches", not an empty knowledge base. */}
+      {/* An empty answer to a filter is "no matches", not an empty Library. */}
       {!chromelessView &&
         !loading &&
         !waiting &&
@@ -866,11 +810,32 @@ export default function Gallery() {
             icon={<Icon.Search />}
             title="No matches"
             hint="Nothing here matches all the active filters."
-            action={{ label: "Show everything", to: galleryUrl(activeKb) }}
+            action={{
+              label: "Clear filter",
+              onClick: () => setMany({ ...NO_FILTERS, folder: null, folder_exact: null }),
+            }}
           />
         )}
 
-      {view === "grid" && filtered.length > 0 && <h2 className="gallery-sr">Artifacts</h2>}
+      {view === "docs" && docsKb && filtered.length > 0 && !holding && (
+        <LibraryRows
+          key={docsKb}
+          groups={boxes}
+          docs={filtered}
+          folders={folders}
+          kb={docsKb}
+          rowHeight={rowHeight}
+          phone={isMobile}
+          hasMore={scaleHook.hasMore}
+          loadingMore={scaleHook.isLoading}
+          onMore={scaleHook.loadMore}
+          loose={loose}
+          onLoose={setLoose}
+          focusedIndex={cursor.focusedIndex}
+          listRef={docListRef}
+        />
+      )}
+      {view === "grid" && filtered.length > 0 && <h2 className="gallery-sr">Documents</h2>}
       {view === "grid" && docsKb && filtered.length > 0 && (
         sections ? (
           // S7 — sections rendering. Server returns rows sorted by
@@ -878,7 +843,7 @@ export default function Gallery() {
           // groupByFolder() runs idempotently and we can render
           // section-per-section. An explicit load-more button drives
           // pagination (no scroll sentinel inside grouped sections).
-          <div className="gallery-sections" role="group" aria-label={`${filtered.length} artifacts in ${docsKb}, grouped by folder`}>
+          <div className="gallery-sections" role="group" aria-label={`${filtered.length} documents in ${docsKb}, grouped by folder`}>
             {sections.map((s) => (
               <GallerySection key={s.folder} folder={s.folder} docs={s.docs} kb={docsKb} view="grid" progress={progress} sessions={sessionByArtifact} />
             ))}
@@ -909,7 +874,7 @@ export default function Gallery() {
       )}
       {view === "list" && docsKb && filtered.length > 0 && (
         sections ? (
-          <div className="gallery-sections gallery-sections--list" role="group" aria-label={`${filtered.length} artifacts in ${docsKb}, grouped by folder`}>
+          <div className="gallery-sections gallery-sections--list" role="group" aria-label={`${filtered.length} documents in ${docsKb}, grouped by folder`}>
             {sections.map((s) => (
               <GallerySection key={s.folder} folder={s.folder} docs={s.docs} kb={docsKb} view="list" progress={progress} />
             ))}
@@ -935,16 +900,16 @@ export default function Gallery() {
           />
         )
       )}
-      {/* W2.5 — the broadsheet home. Renders unconditionally on docsKb (no
-          filtered.length gate) so the masthead's census line is honest even
-          at zero rows — "the broadsheet IS a projection of the current
-          filter set". The generic EmptyState above already covers the
-          zero-artifact case for every non-history view. */}
-      {view === "press" && docsKb && (
-        <Broadsheet
+      {/* The newspaper: one edition over the same documents, or over every corpus when the address names none. */}
+      {view === "press" && activeKb && !error && (
+        <FrontPage
+          key={kbFilter || "*"}
+          kb={kbFilter || null}
+          kbs={kbs}
           rows={filtered}
-          kb={docsKb}
-          docCount={kbs.find((k) => k.name === docsKb)?.doc_count ?? null}
+          total={scaleHook.total}
+          hasMore={scaleHook.hasMore}
+          loading={loading}
         />
       )}
       {view === "atlas" && docsKb && atlasHasRenderableData && (

@@ -1,9 +1,9 @@
 import { Link, useLocation } from "react-router-dom";
 import { useNavKb } from "../../hooks/useDocumentKb";
-import { LISTS_TABS, WORKLOG_TABS, type SectionTab } from "../../lib/navItems";
+import { LISTS_TABS, type SectionTab } from "../../lib/navItems";
 
 // OL-L2 — a labelled sub-nav row for a door that owns more than one page
-// (Worklog: Sessions · Slates, Lists: Lists · Notes). The active tab carries
+// (Lists: Lists · Notes). The active tab carries
 // `aria-current="page"`; the row is a landmark named after its door.
 export function SectionTabs({
   label,
@@ -34,5 +34,4 @@ export function SectionTabs({
   );
 }
 
-export const WorklogTabs = () => <SectionTabs label="Worklog" tabs={WORKLOG_TABS} />;
 export const ListsTabs = () => <SectionTabs label="Lists" tabs={LISTS_TABS} />;

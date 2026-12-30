@@ -3,7 +3,7 @@
 Claude Code memory via the kb daemon. Three surfaces:
 
 - **Hooks** (`hooks/`) — deterministic, **LLM-free** hooks (the plugin's
-  `hooks.json` registers 19 commands on 10 events) that wire kb in
+  `hooks.json` registers 24 commands on 15 events) that wire kb in
   as Claude Code's memory. The core four are: `UserPromptSubmit` recall, `SessionStart` protocol
   re-injection, verbatim `Stop`-hook transcript capture, and a `Stop`-hook
   reminder to save durable facts when commits were made since the last saved
@@ -13,7 +13,9 @@ Claude Code memory via the kb daemon. Three surfaces:
   `install-omp-hooks.sh`. Full detail, install modes, and the memory protocol
   are in [`hooks/README.md`](hooks/README.md). For omp, one step: run that
   script (it also links the skills and commands below for omp), fast-forward
-  the checkout to update, and restart the omp sessions.
+  the checkout to update, and restart the omp sessions. For Claude Code,
+  update the plugin (`/plugin update kb-memory@kb-plugins`); running Claude
+  sessions keep the old hooks until they restart.
 - **`/kb-distill`** (`skills/kb-distill/SKILL.md`) — the episodic→semantic
   bridge: distills one captured session (or a `--since` window) into 1–3
   durable, provenance-stamped memories — what was decided, what shipped, what

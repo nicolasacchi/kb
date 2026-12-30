@@ -2,7 +2,7 @@ import { test, expect, type Browser, type BrowserContext, type Locator, type Pag
 import { BASE } from "./helpers";
 import { fakeTermMeta, installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
-// HUBDOOR — the Terminals door (sixth Spine door, admitted callers only), the
+// HUBDOOR — the Terminals door (first Spine door, admitted callers only), the
 // /terminals hub list and the /term/:id redirect. Transport is the fake tap;
 // the fixture's identity is terminal-admitted, and the term list is re-routed
 // here to carry a second, blocked terminal. CHROMIUM desktop only.
@@ -111,7 +111,7 @@ test.describe("HUBDOOR Terminals door and hub", () => {
   });
 
   for (const width of [861, 915, 1000]) {
-    test(`six doors fit at ${width}px: no sideways page scroll, bar inside the viewport`, async ({ page }) => {
+    test(`five doors fit at ${width}px: no sideways page scroll, bar inside the viewport`, async ({ page }) => {
       await page.setViewportSize({ width, height: 720 });
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
       await twoTerms(page, TERM_ID);
@@ -1328,5 +1328,90 @@ test.describe("ROAM labels, pins and program titles are the same in every browse
       expect(await neverReloaded(p)).toBe(true);
     }
     expect(meta.patches, "a title is never saved as a label").toEqual([]);
+  });
+});
+
+// ELSEWHERE - one session outside kb and one helper inside a terminal, as the daemon names them (`place`).
+const OUT_SID = "sid-e2e-outside";
+const HELPER_SID = "sid-e2e-helper";
+
+function liveRow(sid: string, o: Record<string, unknown> = {}) {
+  return {
+    session_id: sid,
+    harness: "claude",
+    holder: "human",
+    state: "waiting",
+    source: "hook",
+    confidence: "observed",
+    since_unix: 1760000000,
+    since_secs: 10,
+    resume: "",
+    blocked: false,
+    ...o,
+  };
+}
+
+/** The session outside kb is idle, or asks; the helper works. Call after the fake terminal, whose own answer this replaces. */
+async function elsewhere(page: Page, asks: () => boolean): Promise<void> {
+  await page.route("**/api/sessions/live-status", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        sessions: [
+          liveRow(OUT_SID, {
+            place: "outside",
+            name: "Synthetic outside session",
+            project: "synthetic",
+            ...(asks()
+              ? { holder: "agent", state: "working", blocked: true, blocked_since_unix: 1760000000, request: { kind: "question", question: "Which synthetic colour?" } }
+              : { last_line: "The synthetic work is done." }),
+          }),
+          liveRow(HELPER_SID, { place: "inside", name: "Synthetic helper", harness: "omp", holder: "agent", state: "working" }),
+        ],
+      }),
+    }),
+  );
+}
+
+test.describe("ELSEWHERE: what runs in no terminal of kb", () => {
+  test("a closed line under the projects; a question opens it and counts once in the menu; the row leads to the session", async ({ page }) => {
+    let asks = false;
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await twoTerms(page, null);
+    await elsewhere(page, () => asks);
+    await page.goto(`${BASE}/terminals`);
+    const group = page.locator('[data-testid="hub-elsewhere"]');
+    await expect(group.locator("summary")).toHaveText("Running elsewhere (1)", { timeout: 20_000 });
+    await expect(group).not.toHaveAttribute("open", /.*/);
+    const helpers = page.locator('[data-testid="hub-helpers"]');
+    await expect(helpers.locator("summary")).toHaveText("1 helper inside your terminals");
+    await expect(helpers).not.toHaveAttribute("open", /.*/);
+    await expect(page.locator('[data-testid="door-badge-terminals"]')).toHaveCount(0);
+
+    // From the keyboard, like any other line that folds.
+    await group.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(group.getByText("The synthetic work is done.")).toBeVisible();
+    await expect(group.getByRole("button")).toHaveCount(0);
+
+    asks = true;
+    await page.reload();
+    await expect(group.getByText("Which synthetic colour?")).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('[data-testid="door-badge-terminals"]')).toHaveText("1");
+    await expect(page.locator('[data-testid="header-waiting"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="hub-needs-filter"]')).toHaveAccessibleName("Needs you, 1");
+    await group.locator('[data-testid="elsewhere-row"]').click();
+    await expect(page).toHaveURL(new RegExp(`/sessions/${OUT_SID}$`));
+  });
+
+  test("the small menu leads to the boards, and the lit door there is Terminals", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await twoTerms(page, null);
+    await page.goto(`${BASE}/terminals`);
+    await page.locator('[data-testid="hub-more"]').click();
+    await page.locator('[data-testid="hub-boards"]').click();
+    await expect(page).toHaveURL(/\/slates$/);
+    await expect(page.locator(DOOR)).toHaveAttribute("aria-current", "page");
   });
 });

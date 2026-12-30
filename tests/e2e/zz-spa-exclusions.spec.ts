@@ -79,7 +79,7 @@ test.describe("per-file exclusion (X4)", () => {
     const cardLink = page.getByRole("link", { name: new RegExp(PROBE_TITLE) });
     const card = page.locator(".kb-card").filter({ has: cardLink });
 
-    await page.goto(`http://127.0.0.1:${PORT}/`);
+    await page.goto(`http://127.0.0.1:${PORT}/?view=grid`);
     await expect(
       page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),
     ).toBeVisible();
@@ -130,7 +130,7 @@ test.describe("per-file exclusion (X4)", () => {
 
     // Back in the gallery the doc returns (include = reindex nudge →
     // artifact.indexed → docsGate).
-    await page.goto(`http://127.0.0.1:${PORT}/`);
+    await page.goto(`http://127.0.0.1:${PORT}/?view=grid`);
     await expect(card).toBeVisible({ timeout: 20_000 });
 
     // The comment survived the roundtrip (KeepUserData cascade, D3).
@@ -152,7 +152,7 @@ test.describe("per-file exclusion (X4)", () => {
     const cardLink = page.getByRole("link", { name: new RegExp(PROBE_TITLE) });
     const card = page.locator(".kb-card").filter({ has: cardLink });
 
-    await page.goto(`http://127.0.0.1:${PORT}/`);
+    await page.goto(`http://127.0.0.1:${PORT}/?view=grid`);
     await expect(
       page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),
     ).toBeVisible();
@@ -169,7 +169,9 @@ test.describe("per-file exclusion (X4)", () => {
 
     // Success navigates back to the kb gallery (the doc is about to 404)…
     await expect(page).toHaveURL(/\/\?kb=canon/, { timeout: 10_000 });
-    // …where the probe card is gone but the canon baseline is intact.
+    // …where, in its Cards view, the probe card is gone but the canon baseline is intact.
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("button", { name: "Cards", exact: true }).click();
     await expect(card).toHaveCount(0, { timeout: 20_000 });
     await expect(
       page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),

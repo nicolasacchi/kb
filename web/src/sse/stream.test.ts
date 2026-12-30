@@ -135,6 +135,20 @@ describe("readSseStream", () => {
     expect(seen).toEqual(["a", "b"]);
   });
 
+  it("tells of every chunk, a keep-alive comment too", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(enc.encode(":keep-alive\n\n"));
+        controller.enqueue(enc.encode("event: a\ndata: 1\n\n"));
+        controller.close();
+      },
+    });
+    let chunks = 0;
+    const seen: string[] = [];
+    await readSseStream(body, (f) => seen.push(f.event), () => (chunks += 1));
+    expect([chunks, seen]).toEqual([2, ["a"]]);
+  });
+
   it("rejects when the reader errors (network drop / abort)", async () => {
     // Pull-based so the first chunk is READ before the error lands —
     // controller.error() discards anything still queued.

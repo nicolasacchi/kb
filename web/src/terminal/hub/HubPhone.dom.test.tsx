@@ -204,6 +204,12 @@ describe("hub header (phone)", () => {
     expect(within(screen.getByTestId("hub-menu-sheet")).queryByText(/Clear ended/)).toBeNull();
   });
 
+  it("has the boards (ELSEWHERE)", () => {
+    mount();
+    fireEvent.click(screen.getByTestId("hub-menu"));
+    expect(within(screen.getByTestId("hub-menu-sheet")).getByTestId("hub-boards").textContent).toBe("All boards");
+  });
+
   it("below the cap the heading is quiet", () => {
     setTermsLimit({ max: 8, live: 2 });
     mount();

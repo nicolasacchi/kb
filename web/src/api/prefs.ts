@@ -58,25 +58,6 @@ export type Prefs = {
   // not a server noun — nothing about it exists daemon-side, exactly like
   // theme/accent/density/lastKb, none of which have a CLI verb either.
   home?: Home;
-  // W3.C/D3 — the remembered `/sessions` view (projects home vs the default
-  // list). Same class as `lastKb`/`home`: a per-browser nav preference,
-  // deliberately OUT of the patchSettings allow-list. D3 (synthesis-memo
-  // R12): the DEFAULT landing stays "list" — the remembered preference only
-  // ever promotes to "projects" once the operator has chosen it once; a bare
-  // `/sessions` (no `?view=`) reads this ONCE on cold entry, exactly like
-  // `lastKb` seeds the kb pill.
-  lastSessionsView?: "projects" | "list";
-  // F2 — the /sessions "hide trivial" toggle. Same class as `lastSessionsView`:
-  // a per-browser nav preference, deliberately OUT of the patchSettings
-  // allow-list. false (default) shows all sessions; true hides
-  // substance=trivial rows. User choice is remembered via the URL query param
-  // (`?substance=routine,substantive`), but the preference also tracks the
-  // toggle state to restore it on return to /sessions.
-  hideSessionsTrivial?: boolean;
-  // OL FX4 — "Pinch to change Library view": ctrl-wheel / trackpad pinch over
-  // the Library steps atlas, index, shelf. Default on (absent = on); browser-local
-  // like the other display prefs, OUT of the patchSettings allow-list.
-  pinchZoom?: boolean;
   // The "and to my Kindle" box of the ebook dialog, as it was last left. Default
   // off; browser-local, OUT of the patchSettings allow-list.
   ebookToKindle?: boolean;
@@ -124,12 +105,6 @@ export const DEFAULT_PREFS: Prefs = {
   lastKb: null,
   // The gate: grid is home until the census says otherwise.
   home: "grid",
-  // D3: list stays the /sessions default until the operator visits projects
-  // home at least once.
-  lastSessionsView: "list",
-  // F2: hide-trivial defaults to false (show all sessions)
-  hideSessionsTrivial: false,
-  pinchZoom: true,
   ebookToKindle: false,
 };
 
@@ -166,9 +141,6 @@ export function sanitizePrefs(parsed: unknown): Prefs {
     themeFamily: loadFamilyFrom(p.themeFamily),
     lastKb: typeof p.lastKb === "string" ? p.lastKb : null,
     home: p.home === "map" ? "map" : "grid",
-    lastSessionsView: p.lastSessionsView === "projects" ? "projects" : "list",
-    hideSessionsTrivial: p.hideSessionsTrivial === true,
-    pinchZoom: p.pinchZoom !== false,
     ebookToKindle: p.ebookToKindle === true,
   };
   if (p.readingDefault !== undefined) {
@@ -322,47 +294,6 @@ export function coldSeedShell(opts: {
   return "map";
 }
 
-// W3.C/D3 — remembered `/sessions` view. Reads/writes ride the same prefs
-// blob as `lastKb`/`home`; an unknown/absent value degrades to "list" (the
-// D3-ratified default) so a hand-edited or older localStorage entry never
-// strands the operator on a view they didn't choose.
-export function loadLastSessionsView(): "projects" | "list" {
-  return loadPrefs().lastSessionsView === "projects" ? "projects" : "list";
-}
-
-export function saveLastSessionsView(view: "projects" | "list") {
-  const cur = loadPrefs();
-  if (cur.lastSessionsView === view) return;
-  savePrefs({ ...cur, lastSessionsView: view });
-}
-
-// W3.C/D3 — decide whether a cold `/sessions` entry should promote to the
-// projects home. Pure (the `coldSeedKb`/`coldSeedShell` shape) so the gating
-// is unit-tested without a router. Conservative like `coldSeedShell`: only a
-// TRULY bare `/sessions` (no query string at all) is eligible — a deep link
-// carrying `?focus=`/`?q=`/anything else was asked for explicitly and must
-// land exactly where it points, never redirected.
-export function coldSeedSessionsView(opts: {
-  search: string; // location.search, leading "?" included (or "")
-  lastSessionsView: "projects" | "list";
-}): "projects" | null {
-  const { search, lastSessionsView } = opts;
-  if (lastSessionsView !== "projects") return null;
-  if (search !== "" && search !== "?") return null;
-  return "projects";
-}
-
-// F2 — hide-trivial sessions preference. Mirrors `lastSessionsView`: a per-browser
-// nav preference, deliberately OUT of the patchSettings allow-list. false (default)
-// shows all sessions; true hides substance=trivial rows.
-export function loadHideSessionsTrivial(): boolean {
-  return loadPrefs().hideSessionsTrivial ?? false;
-}
-
-export function loadPinchZoom(): boolean {
-  return loadPrefs().pinchZoom !== false;
-}
-
 export function loadEbookToKindle(): boolean {
   return loadPrefs().ebookToKindle === true;
 }
@@ -371,12 +302,6 @@ export function saveEbookToKindle(on: boolean) {
   const cur = loadPrefs();
   if (cur.ebookToKindle === on) return;
   savePrefs({ ...cur, ebookToKindle: on });
-}
-
-export function saveHideSessionsTrivial(hide: boolean) {
-  const cur = loadPrefs();
-  if (cur.hideSessionsTrivial === hide) return;
-  savePrefs({ ...cur, hideSessionsTrivial: hide });
 }
 
 // OL READ2 — per-kb "open artifacts in reading mode". Only a literal `true`
@@ -439,20 +364,13 @@ export function cycleTheme(): Theme {
   return next;
 }
 
-// Inline density cycle (kb2 redesign — the context-line ⊟ toggle). Mirrors
-// cycleTheme: writes the same pref the Settings → Preferences control owns,
-// so localStorage + the daemon copy stay in sync. Returns the chosen density.
-const DENSITY_CYCLE: Density[] = ["comfy", "compact", "spacious"];
-
-export function cycleDensity(): Density {
-  const cur = loadPrefs();
-  const next =
-    DENSITY_CYCLE[(DENSITY_CYCLE.indexOf(cur.density) + 1) % DENSITY_CYCLE.length];
-  const updated = { ...cur, density: next };
+// The Library's "Compact rows" switch. Writes the same pref the Settings → Preferences control owns, so localStorage and
+// the daemon copy stay in sync.
+export function setDensity(density: Density): void {
+  const updated = { ...loadPrefs(), density };
   savePrefs(updated);
   applyPrefs(updated);
   patchSettingsDebounced(updated);
-  return next;
 }
 
 let patchTimer: ReturnType<typeof setTimeout> | null = null;

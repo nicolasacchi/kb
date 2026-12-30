@@ -1,9 +1,9 @@
 // AGENTSUI - the polls of the Agents panel (`GET /api/terms/{id}/agents`, `kb-agents/1`).
 //
 // Invariant #23: `["term","agents",termId,sid]` is a finite-stale poll with no SSE tie: the agents write files on
-// the host and nobody sends an event. Every 3 s while the list is on screen, every 10 s for the one line; only
-// while the page is visible, and only while the session works or an agent is open (a session that waits for a
-// workflow is itself idle). One read when that ends, which brings the last states.
+// the host and nobody sends an event. Every 3 s while the list is on screen, every 10 s for the one line and for the
+// count on the tab; only while the page is visible, and only while the session works or an agent is open (a session
+// that waits for a workflow is itself idle). One read when that ends, which brings the last states.
 //
 // Slower: 10 s after a read that failed (what was read stays) and while files are still to be read; 60 s after an
 // answer without a list, and for an idle session whose harness reports background agents that the list does not
@@ -16,6 +16,7 @@ import { fetchAgentTail, fetchTermAgents } from "../api/termAgents";
 import { unavailableTail, type TailAnswer, type TailReason, type TailResult } from "../api/convTail";
 import type { TermAgentRun } from "../api/generated/TermAgentRun";
 import type { TermAgentsAnswer } from "../api/generated/TermAgentsAnswer";
+import type { TermAgentsReason } from "../api/generated/TermAgentsReason";
 import { completeTail } from "./useConvTail";
 
 export const AGENTS_LIST_MS = 3_000;
@@ -31,13 +32,13 @@ export const agentTailKey = (termId: string, sid: string, run: string | undefine
 
 let inert: QueryClient | null = null;
 /** With no provider (a bare render) the hooks are inert: their queries are never enabled. */
-const inertClient = (): QueryClient => (inert ??= new QueryClient());
+export const inertClient = (): QueryClient => (inert ??= new QueryClient());
 
-function subscribeVisibility(cb: () => void): () => void {
+export function subscribeVisibility(cb: () => void): () => void {
   document.addEventListener("visibilitychange", cb);
   return () => document.removeEventListener("visibilitychange", cb);
 }
-const isVisible = (): boolean => document.visibilityState !== "hidden";
+export const isVisible = (): boolean => document.visibilityState !== "hidden";
 
 /** An answer of another session (the terminal was bound anew) says nothing about this one. */
 const isOf = (a: TermAgentsAnswer, sid: string): boolean => a.available && (a.session_id === undefined || a.session_id === sid);
@@ -51,6 +52,10 @@ export interface TermAgents {
   receivedAt: number;
   /** There was an answer or a failure, and still no list: not merely "not read yet". */
   failed?: boolean;
+  /** `answer` is an older one: the last read failed. */
+  stale?: boolean;
+  /** Why there is no list, as the daemon said it. */
+  reason?: TermAgentsReason;
 }
 
 export const NO_AGENTS: TermAgents = { answer: null, tooOld: false, receivedAt: 0 };
@@ -123,7 +128,14 @@ export function useTermAgents(termId: string, sid: string | undefined, o: TermAg
   }, [live, last]);
 
   if (q.data === undefined || q.data === null) return q.data === null || q.isError ? UNREAD_AGENTS : NO_AGENTS;
-  return { answer: good ? q.data : null, tooOld: q.data.reason === "runner-too-old", receivedAt: q.dataUpdatedAt };
+  const { reason } = q.data;
+  return {
+    answer: good ? q.data : null,
+    tooOld: reason === "runner-too-old",
+    receivedAt: q.dataUpdatedAt,
+    ...(good && q.isError ? { stale: true } : {}),
+    ...(!good && reason !== undefined ? { reason } : {}),
+  };
 }
 
 /** The agents of an older run, which the list sends as one line. It has ended, so it is read once and kept. */

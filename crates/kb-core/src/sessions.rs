@@ -109,6 +109,10 @@ pub mod starts;
 /// link). The route owns the storage reads; this module owns the story.
 pub mod narrative;
 
+/// One agent of a session at a glance, folded from its transcript line by line:
+/// what it was asked, what it did, what it gave back. Pure; surfaced, never
+/// scored (invariant #11).
+pub mod agent_about;
 /// OL IDEA3 -- the session evidence card: the closed-grammar verification
 /// commands a session ran, their outcomes, and the read-time verdict "was the
 /// code checked after its last edit". Pure; SURFACED, never scored.
@@ -478,7 +482,46 @@ impl SessionActivity {
 pub struct SessionParse {
     pub facts: SessionFacts,
     pub activity: SessionActivity,
+    /// WAYS-LEFT — the same without the messages the conversation left behind;
+    /// `None` when it left none. The digest is made from this one: what was left
+    /// is not what the session was about. `activity` keeps everything, since the
+    /// tokens were spent and the files were changed.
+    pub live: Option<Box<SessionActivity>>,
 }
+
+impl SessionParse {
+    /// What the session says of itself: its live conversation.
+    fn told(&self) -> &SessionActivity {
+        self.live.as_deref().unwrap_or(&self.activity)
+    }
+}
+
+/// The `code` lane text of a capture without the messages its conversation left
+/// behind. `html` is the capture; a line is dropped only where the lane holds it
+/// exactly as the transcript has it.
+pub fn code_without_left_behind(html: &str, code: &str) -> String {
+    let Some(jsonl) = extract_pre(html).map(|raw| html_unescape(&raw)) else {
+        return code.to_string();
+    };
+    let left = chain::left_behind_lines(&jsonl);
+    let gone: std::collections::HashSet<&str> = jsonl
+        .lines()
+        .enumerate()
+        .filter(|(n, _)| left.contains(&(*n as u32)))
+        .map(|(_, line)| line.trim())
+        .collect();
+    let kept: Vec<&str> = code
+        .lines()
+        .filter(|line| !gone.contains(line.trim()))
+        .collect();
+    kept.join("\n")
+}
+
+/// The one word the `code` lane of a capture carries when a part of its
+/// conversation was left behind. The text of that part is in no lane, so this is
+/// how the text search of the Terminals page finds the captures to look into.
+/// One word of letters, like [`term_index_word`].
+pub const LEFT_INDEX_WORD: &str = "kbleftbehindmessages";
 
 /// Parse a memory-session HTML artifact into its enrichment row.
 ///
@@ -504,9 +547,37 @@ pub fn parse_session_html(html: &str, filename: &str, mtime_unix: i64) -> Sessio
 pub fn parse_session_html_full(html: &str, filename: &str, mtime_unix: i64) -> SessionParse {
     let started_at = filename_timestamp(filename).unwrap_or(mtime_unix);
 
-    let activity = extract_pre(html)
-        .map(|raw| parse_session_activity(&html_unescape(&raw)))
+    let jsonl = extract_pre(html).map(|raw| html_unescape(&raw));
+    let mut activity = jsonl
+        .as_deref()
+        .map(parse_session_activity)
         .unwrap_or_default();
+    let left = jsonl.as_deref().map(chain::left_behind_lines);
+    let live = left.filter(|left| !left.is_empty()).map(|left| {
+        let lines = jsonl.as_deref().unwrap_or_default().lines().enumerate();
+        let told = lines
+            .filter(|(n, _)| !left.contains(&(*n as u32)))
+            .map(|(_, line)| line);
+        let (mut live, _) = parse_session_activity_lines(told);
+        // The edited set is one record about the whole session: a file only a
+        // left message touched is not part of what the session tells.
+        let kept: std::collections::HashSet<&str> =
+            live.files.iter().map(|f| f.path.as_str()).collect();
+        let only_left: std::collections::HashSet<&str> = activity
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|p| !kept.contains(p))
+            .collect();
+        live.edited_paths
+            .retain(|p| !only_left.contains(p.as_str()));
+        Box::new(live)
+    });
+    if let Some(live) = &live {
+        // The columns the lists show are what the digest says.
+        activity.first_user_prompt = live.first_user_prompt.clone();
+        activity.last_assistant_text = live.last_assistant_text.clone();
+    }
 
     // Prefer the transcript's own `sessionId` (the authoritative Claude id) over
     // the `<meta name="kb-session">` — a buggy capture hook truncated the meta to
@@ -526,7 +597,11 @@ pub fn parse_session_html_full(html: &str, filename: &str, mtime_unix: i64) -> S
         message_count: activity.message_count,
         first_user_prompt: activity.first_user_prompt.clone(),
     };
-    SessionParse { facts, activity }
+    SessionParse {
+        facts,
+        activity,
+        live,
+    }
 }
 
 /// Cap on the digest's `body_text_excerpt` form — matches the parser's
@@ -546,7 +621,7 @@ const DIGEST_EXCERPT_MAX_CHARS: usize = 400;
 /// index matches against changes. Deterministic given the bytes (no clock,
 /// no I/O) — golden-tested. R4 extends this with extracted research queries.
 pub fn session_digest(parse: &SessionParse) -> String {
-    let a = &parse.activity;
+    let a = parse.told();
     let mut lines: Vec<String> = Vec::new();
     let nonempty = |s: &str| {
         let t = s.trim();
@@ -665,7 +740,7 @@ const DIGEST_CLOSED_LINE_MAX_CHARS: usize = 200;
 /// digest body actually contains, and the excerpt's own line order is
 /// independent of the digest body's.
 pub fn session_digest_excerpt(parse: &SessionParse) -> String {
-    let a = &parse.activity;
+    let a = parse.told();
     let nonempty = |s: &str| {
         let t = s.trim();
         (!t.is_empty()).then(|| t.to_string())
@@ -1829,7 +1904,7 @@ fn git_action_of(cmd: &str) -> Vec<(String, Option<String>)> {
 /// first line (the caller splits on `\n` before this is reached), which is
 /// enough for a plain `-m "subject"` but not for a heredoc body that spans
 /// several lines.
-fn extract_commit_message(after_commit: &str, full_cmd: &str) -> Option<Option<String>> {
+pub(crate) fn extract_commit_message(after_commit: &str, full_cmd: &str) -> Option<Option<String>> {
     if let Some(idx) = after_commit.find("-m") {
         let tail = after_commit[idx + 2..].trim_start();
         // Heredoc form: `-m "$(cat <<'EOF' … EOF)"` (agents commonly wrap long,
@@ -1876,7 +1951,7 @@ fn extract_commit_message(after_commit: &str, full_cmd: &str) -> Option<Option<S
 /// (`<<EOF`); `<<-` (indent-stripping heredocs) is also recognised. `None`
 /// when `tail` isn't a heredoc at all, or the delimiter's terminator line is
 /// found before any body content.
-fn extract_heredoc_subject(tail: &str, full_cmd: &str) -> Option<String> {
+pub(crate) fn extract_heredoc_subject(tail: &str, full_cmd: &str) -> Option<String> {
     let after_op = tail.find("<<")?;
     let mut rest = &tail[after_op + 2..];
     rest = rest.strip_prefix('-').unwrap_or(rest); // <<- indented form
@@ -3980,6 +4055,7 @@ mod tests {
                 last_assistant_text: Some("Fixed the root cause; tests green.".into()),
                 ..Default::default()
             },
+            live: None,
         };
         let dig = session_digest(&parse);
         assert!(dig.contains("Fix the flaky parser"), "{dig}");
@@ -4033,6 +4109,7 @@ mod tests {
                 }],
                 ..Default::default()
             },
+            live: None,
         };
         let mut with_grok = base.clone();
         with_grok.activity.research.push(Research {

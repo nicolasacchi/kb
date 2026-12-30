@@ -21,7 +21,8 @@ vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: state.live, loading: state.liveLoading }),
 }));
 const toastInfo = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: vi.fn() } }));
+const toastGone = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: vi.fn() }, dismissToast: toastGone }));
 
 import NotifyHost from "./NotifyHost";
 import { peekMarks, __resetMarks } from "./attention";
@@ -82,6 +83,7 @@ beforeEach(() => {
   state.live = [lv("a"), lv("b")];
   state.isLoading = state.isError = state.liveLoading = false;
   toastInfo.mockReset();
+  toastGone.mockReset();
   __resetMarks();
   setHidden(false);
   localStorage.clear();
@@ -729,6 +731,113 @@ describe("NotifyHost and a restart of the daemon", () => {
 });
 
 // SNOOZE - a snoozed blocked session asks nobody until it wakes.
+describe("NotifyHost and a question that is over", () => {
+  const P = "/terminals/a";
+  const asks = (at = 1_000) => [lv("a"), lv("b", { blocked: true, blocked_since_unix: at })];
+  const quiet = () => [lv("a"), lv("b")];
+  beforeEach(() => {
+    let n = 40;
+    toastInfo.mockImplementation(() => (n += 1));
+  });
+
+  it("answered elsewhere: its toast goes; one that is still asked keeps it", () => {
+    const r = render(ui(P));
+    change(r, P, asks());
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    change(r, P, asks());
+    expect(toastGone).not.toHaveBeenCalled();
+    change(r, P, quiet());
+    expect(toastGone.mock.calls).toEqual([[41]]);
+  });
+
+  it("the live row says that it is answered while the terminals list is behind: no question, no toast", () => {
+    const r = render(ui(P));
+    change(r, P, quiet(), [term("a"), term("b", { blocked: true })]);
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(peekMarks().b).toBeUndefined();
+  });
+
+  it("another question takes the place of the first", () => {
+    const r = render(ui(P));
+    change(r, P, asks(1_000));
+    change(r, P, asks(1_050));
+    expect(toastInfo).toHaveBeenCalledTimes(2);
+    expect(toastGone.mock.calls).toEqual([[41]]);
+  });
+
+  it("opening the terminal takes its toast away; a read that its holder missed does not", () => {
+    const r = render(ui(P));
+    change(r, P, asks());
+    change(r, P, asks(), [term("a"), term("b", { stale: true })]);
+    expect(toastGone).not.toHaveBeenCalled();
+    change(r, P, asks(), [term("a"), term("b")]);
+    act(() => go("/terminals/b"));
+    expect(toastGone.mock.calls).toEqual([[41]]);
+  });
+
+  it("a burst stays until none of its terminals asks", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    const all = (n: number) => ids.map((i, k) => lv(i, { blocked: k > 0 && k <= n }));
+    state.terms = ids.map((i) => term(i));
+    state.live = all(0);
+    const r = render(ui(P));
+    change(r, P, all(4));
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    change(r, P, all(1));
+    expect(toastGone).not.toHaveBeenCalled();
+    change(r, P, all(0));
+    expect(toastGone.mock.calls).toEqual([[41]]);
+  });
+
+  it("a turn that a person stopped is not told as finished", () => {
+    const r = render(ui(P));
+    change(r, P, [lv("a"), lv("b", { state: "waiting", stopped: true })]);
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(peekMarks().b).toBeUndefined();
+  });
+
+  it("the desktop's notification is closed with it", () => {
+    const closed = vi.fn();
+    class Fake {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      close = closed;
+    }
+    vi.stubGlobal("Notification", Fake);
+    localStorage.setItem(NOTIFY_KEY, "1");
+    setHidden(true);
+    const r = render(ui(P));
+    change(r, P, asks());
+    expect(closed).not.toHaveBeenCalled();
+    change(r, P, quiet());
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("of what the service worker shows, only questions of terminals that ask no more are closed", async () => {
+    const shown = [
+      { data: { kind: "asks", term: "a" }, close: vi.fn() },
+      { data: { kind: "asks", term: "b" }, close: vi.fn() },
+      { data: { kind: "finished", term: "a" }, close: vi.fn() },
+      { data: { term: "a" }, close: vi.fn() },
+    ];
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => shown }) } });
+    const flush = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
+    try {
+      state.live = asks();
+      const r = render(ui(P));
+      await flush();
+      expect(shown.map((n) => n.close.mock.calls.length > 0)).toEqual([true, false, false, false]);
+      change(r, P, quiet());
+      await flush();
+      expect(shown[1].close).toHaveBeenCalledTimes(1);
+      expect(shown[2].close).not.toHaveBeenCalled();
+      expect(shown[3].close).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+});
+
 describe("NotifyHost and snooze", () => {
   it("no toast and no asks mark while snoozed; the ask fires when the snooze is lifted", () => {
     __resetSnoozes();

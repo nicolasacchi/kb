@@ -1,6 +1,6 @@
 /* RL-track (v0.18) — reading lists.
  *
- * /lists index: .kb-lists* (header + new-list form + card grid),
+ * /lists index: .kb-lists* (header + new-list form + continue box + rows),
  * .kb-list-card*, .kb-list-progress*.
  * /lists/:kb/:id detail (RLs3): .kb-listd*.
  * Trail queue bar (RLs5): .kb-queuebar*.
@@ -13,6 +13,9 @@
  * than the frame the content keeps a gutter; the tab bar stays edge to edge. */
 @media (max-width: 1140px) {
   .kb-lists > :not(.kb-sectiontabs, .kb-statecard) {
+    margin-inline: var(--pad-3);
+  }
+  .kb-notes > .kb-libback {
     margin-inline: var(--pad-3);
   }
   .kb-lists > .kb-statecard {
@@ -54,10 +57,10 @@
   font: inherit;
 }
 .kb-lists__new-btn {
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-bor);
+  background: none;
+  border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
-  color: var(--accent-soft);
+  color: var(--ink);
   padding: 5px 10px;
   font: inherit;
   cursor: pointer;
@@ -67,7 +70,7 @@
   cursor: default;
 }
 .kb-lists__new-btn:not(:disabled):hover {
-  color: var(--accent-fg);
+  border-color: var(--accent-bor);
 }
 .kb-lists__new-err {
   color: var(--warn);
@@ -76,9 +79,6 @@
 .kb-lists__error {
   color: var(--warn);
   margin-bottom: var(--pad-2);
-}
-.kb-lists__section {
-  margin-bottom: var(--pad-3);
 }
 .kb-lists__section-title {
   font-size: var(--fs-xs);
@@ -100,15 +100,84 @@
 .kb-lists__archived .kb-list-card {
   background: transparent;
 }
-.kb-lists__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: var(--gap);
+.kb-lists__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+.kb-lists__quiet {
+  flex: none;
+  background: none;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.kb-lists__quiet:hover {
+  border-color: var(--accent-bor);
+}
+/* The one filled button of the two list pages. */
+.kb-lists__go {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--accent-fill);
+  border-radius: var(--radius-md);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.kb-lists__go:hover {
+  text-decoration: none;
+}
+.kb-lists__cont {
+  margin-bottom: var(--pad-3);
+}
+.kb-lists__contbox {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  min-height: 72px;
+  padding: var(--pad-2) var(--pad-3);
+  background: var(--bg-panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+}
+.kb-lists__contbox > .kb-loadrows {
+  flex: 1;
+}
+.kb-lists__conttext {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.kb-lists__conttitle {
+  margin: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-lists__contline {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
 }
 
-/* ── list card ────────────────────────────────────────────────────── */
+/* ── list row ─────────────────────────────────────────────────────── */
 
 .kb-list-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--pad-1);
@@ -131,6 +200,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.kb-list-card__title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.kb-list-card__menu {
+  position: relative;
+  flex: none;
+}
+.kb-list-card__more {
+  background: none;
+  border: 0;
+  color: var(--ink-mute);
+  cursor: pointer;
+  padding: 0 4px;
+}
+.kb-list-card__pinned {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
 .kb-list-card__title:hover {
   color: var(--accent-soft);
 }
@@ -145,58 +235,17 @@
 .kb-list-card__spacer {
   flex: 1;
 }
-.kb-list-card__act {
-  flex: none;
-  background: none;
-  border: 0;
-  color: var(--ink-mute);
-  font: inherit;
-  font-size: var(--fs-xs);
-  cursor: pointer;
-  padding: 0 2px;
-}
-.kb-list-card__act:hover,
-.kb-list-card__act.is-on {
-  color: var(--accent-soft);
-}
-.kb-list-card__desc {
-  margin: 0;
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 .kb-list-card__foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--pad-1);
+  gap: var(--pad-2);
+}
+.kb-list-card__foot .kb-list-progress {
+  flex: 0 1 14rem;
 }
 .kb-list-card__stats {
   font-size: var(--fs-xs);
   color: var(--ink-mute);
-}
-.kb-list-card__continue {
-  background: none;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-xs);
-  padding: 3px 8px;
-  cursor: pointer;
-  text-decoration: none;
-}
-.kb-list-card__continue:not(:disabled):hover {
-  border-color: var(--accent-bor);
-  color: var(--accent-soft);
-  text-decoration: none;
-}
-.kb-list-card__continue:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 /* ── segmented progress bar (read | in-progress | unread) ─────────── */
@@ -240,7 +289,7 @@
 }
 .kb-listd__titlerow {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--pad-2);
   min-width: 0;
 }
@@ -252,6 +301,7 @@
   white-space: nowrap;
 }
 .kb-listd__title-h {
+  flex: 0 1 auto;
   min-width: 0;
   margin: 0;
   font-size: inherit;
@@ -288,9 +338,6 @@
   font-size: var(--fs-xl);
   font-weight: 600;
 }
-.kb-listd__delete:hover {
-  color: var(--warn);
-}
 .kb-listd__desc {
   background: none;
   border: 0;
@@ -306,28 +353,14 @@
 }
 .kb-listd__progressrow {
   display: grid;
-  /* W2.4 added a 4th (optional-preceding) slot for the quiet
-     "open as board" link — see .kb-listd__board-link below. */
-  grid-template-columns: 1fr auto auto auto;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: var(--pad-2);
   margin-top: var(--pad-1);
 }
-.kb-listd__progressrow .kb-list-card__continue {
-  text-decoration: none;
-}
-/* W2.4 — quiet, no-ceremony link: same visual weight as the stats
-   text next to it, not a button (creating nothing here — the board
-   route's GET default makes a fresh board implicit). */
-.kb-listd__board-link {
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.kb-listd__board-link:hover {
+.kb-listd__next {
   color: var(--accent-soft);
-  text-decoration: underline;
+  font-weight: 600;
 }
 .kb-listd__error {
   padding: var(--pad-3);
@@ -599,33 +632,6 @@ span.kb-listd__title.is-dead {
 .kb-listd__act--rm:hover {
   color: var(--warn);
   border-color: var(--warn);
-}
-
-/* footer */
-.kb-listd__foot {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-1);
-  margin-top: var(--pad-3);
-  font-size: var(--fs-xs);
-}
-.kb-listd__export-lbl {
-  color: var(--ink-mute);
-}
-.kb-listd__export {
-  padding: 2px 4px;
-  border: 0;
-  background: none;
-  color: var(--accent-soft);
-  font: inherit;
-  cursor: pointer;
-}
-.kb-listd__export:hover {
-  text-decoration: underline;
-}
-.kb-listd__export:disabled {
-  color: var(--ink-mute);
-  cursor: default;
 }
 
 /* ── add-to-list popover (ContextBar / inspector / TocSpy rows) ───── */

@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   fetchMemoryCommittedIn,
+  fetchMemoryGroups,
   fetchMemoryLineage,
   fetchMemoryList,
   fetchMemoryRecalledBy,
@@ -47,7 +48,7 @@ type Page = { hits: RecallHit[]; total: number | null; next: string | null; miss
 
 /// A corpus that answered from keywords alone is in `degraded` too, under
 /// another lane: nothing of it is missing.
-function missingIn(degraded: DegradedLane[] | undefined): string[] {
+export function missingIn(degraded: DegradedLane[] | undefined): string[] {
   return (degraded ?? []).filter((d) => d.lane === "recall").map((d) => d.kb);
 }
 
@@ -63,7 +64,8 @@ function missingIn(degraded: DegradedLane[] | undefined): string[] {
 /// The last two come whole and in their own order; the caller sorts them.
 /// `forKb` narrows the first two to memories whose V0010 link set contains `*`
 /// (global) or `forKb`. `project` narrows the first two to the memories STORED
-/// in that one project's memory corpus (with `scope: "project"`).
+/// in that one project's memory corpus (with `scope: "project"`). `group` leaves
+/// one group of `useMemoryGroups` in the list; a search has none.
 ///
 /// A refetch re-reads every loaded page, each with the cursor of the fresh page
 /// before it, so the pages always belong to one another.
@@ -74,6 +76,8 @@ export function useMemories(
   forKb: string | null,
   sort: MemorySort,
   project: string | null = null,
+  group: string | null = null,
+  enabled = true,
 ): UseMemories {
   const queryClient = useQueryClient();
   const query = useInfiniteQuery({
@@ -85,9 +89,11 @@ export function useMemories(
         sessionId: sessionId ?? undefined,
         forKb: forKb ?? undefined,
         project: project ?? undefined,
+        group: q || sessionId ? undefined : (group ?? undefined),
         sort: q || sessionId ? undefined : sort,
       },
     ] as const,
+    enabled,
     initialPageParam: null as string | null,
     getNextPageParam: (last: Page) => last.next,
     queryFn: async ({ pageParam, signal }): Promise<Page> => {
@@ -124,7 +130,15 @@ export function useMemories(
       }
       if (!q) {
         const r = await fetchMemoryList(
-          { scope, sort, project: project ?? undefined, forKb: forKb ?? undefined, cursor: pageParam, limit: RECALL_CAP },
+          {
+            scope,
+            sort,
+            project: project ?? undefined,
+            forKb: forKb ?? undefined,
+            group: group ?? undefined,
+            cursor: pageParam,
+            limit: RECALL_CAP,
+          },
           signal,
         );
         return { hits: r.hits, total: r.total, next: r.next_cursor ?? null, missing: missingIn(r.degraded) };
@@ -192,6 +206,18 @@ export function useMemories(
   };
 }
 
+/// The memories by project (`GET /api/memory/groups`), which the Memory page opens
+/// with. Under the `["memories"]` prefix like the list.
+export function useMemoryGroups(sort: MemorySort, enabled: boolean) {
+  return useQuery({
+    queryKey: ["memories", "groups", sort] as const,
+    queryFn: ({ signal }) => fetchMemoryGroups(sort, signal),
+    // Another order keeps the groups on screen until the new ones are here.
+    placeholderData: keepPreviousData,
+    enabled,
+  });
+}
+
 const EMPTY_RECALLED_BY: MemoryRecalledByRow[] = [];
 
 export type UseMemoryRecalledBy = {
@@ -257,13 +283,11 @@ export function useMemoryCommittedIn(
   };
 }
 
-/// CT-B6 — the supersede chain for the dossier's Currency section
-/// (`GET /api/kb/{kb}/memories/{id}/lineage`, the SAME endpoint
-/// `LineageViewer` queries inline). Keyed under the `["memories", …]`
-/// prefix — like `useMemoryRecalledBy` above — so the SSE bridge's
-/// memory.* burst-gate invalidation covers a supersede landing while the
-/// dossier is open (LineageViewer's own `["memory-lineage", kb, id]` key
-/// predates that pattern and is a separate cache entry).
+/// CT-B6 — the supersede chain of one memory
+/// (`GET /api/kb/{kb}/memories/{id}/lineage`), for the Currency section of the
+/// Details and its older and newer versions. Keyed under the `["memories", …]`
+/// prefix, so the SSE bridge's memory.* invalidation covers a supersede landing
+/// while the dialog is open.
 export function useMemoryLineage(kb: string | null, id: string | null, enabled = true) {
   return useQuery({
     queryKey: ["memories", "lineage", kb ?? "", id ?? ""],

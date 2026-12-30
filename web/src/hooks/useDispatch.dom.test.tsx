@@ -12,7 +12,7 @@ vi.mock("../api/dispatch", () => ({
   fetchDispatchRules: vi.fn(),
 }));
 
-import { useDispatch } from "./useDispatch";
+import { useDispatch, useDispatchHolds } from "./useDispatch";
 
 const page = { kind: "ok", data: { items: [{ seq: 1, id: "d-1", state: "pending-operator" }], next_cursor: null } };
 
@@ -57,5 +57,30 @@ describe("useDispatch when a read fails", () => {
     api.list.mockResolvedValue(page);
     act(() => result.current.retry());
     await waitFor(() => expect(result.current.status).toBe("ready"));
+  });
+});
+
+describe("useDispatchHolds", () => {
+  it("lets go of a session whose decision no hook came for, without another event", async () => {
+    const decided = {
+      seq: 1,
+      id: "d-1",
+      kind: "answer",
+      state: "queued",
+      // The ten seconds end about a second from now.
+      state_at: Date.now() / 1000 - 9,
+      parent: null,
+      actor: { id: "s-a" },
+      to: { session_id: "s-a" },
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed: "cargo test" },
+    };
+    api.list.mockResolvedValue({ kind: "ok", data: { items: [decided], next_cursor: null } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    const { result } = renderHook(() => useDispatchHolds("s-a"), { wrapper });
+    await waitFor(() => expect(result.current).toBe(true));
+    const reads = api.list.mock.calls.length;
+    await waitFor(() => expect(result.current).toBe(false), { timeout: 4_000 });
+    expect(api.list.mock.calls.length).toBe(reads);
   });
 });

@@ -249,7 +249,7 @@ test.describe("code refs (desktop)", () => {
     await openLinksTab(page, "canon", rel);
     await expect(page.locator(".kb-pinsp__coderef-head")).toHaveCount(0);
     await expect(
-      page.locator(".kb-pinsp__hint", { hasText: "No links to or from" }),
+      page.locator(".kb-panel__hint", { hasText: "This document has no links yet." }),
     ).toBeVisible();
   });
 
@@ -318,7 +318,7 @@ test.describe("code refs (desktop)", () => {
     // Deliberately NO page.route() handler for **/api/doc-lens* — the real
     // request against the unlistened 127.0.0.1:4747 fails naturally.
     await openLinksTab(page, "canon", rel);
-    const hint = page.locator(".kb-pinsp__hint", {
+    const hint = page.locator(".kb-panel__hint", {
       hasText: "Code bridge unavailable from this origin",
     });
     await expect(hint).toBeVisible({ timeout: 15_000 });
@@ -340,7 +340,7 @@ test.describe("code refs (desktop)", () => {
     );
     await openLinksTab(page, "nocode", rel);
     await expect(
-      page.locator(".kb-pinsp__hint", { hasText: "Not linked to a code repo" }),
+      page.locator(".kb-panel__hint", { hasText: "Not linked to a code repo" }),
     ).toBeVisible();
     expect(hit).toBe(false);
   });
@@ -689,20 +689,20 @@ test.describe("code refs (desktop)", () => {
       page.locator('[data-kb-coderef-fresh="never-scanned"]'),
     ).toHaveText("code refs never scanned");
     await expect(
-      page.locator(".kb-pinsp__hint", { hasText: "kb reindex" }),
+      page.locator(".kb-panel__hint", { hasText: "kb reindex" }),
     ).toBeVisible();
     await expect(page.locator(".kb-pinsp__body")).not.toContainText("no code refs");
     expect(doclensHit).toBe(false);
 
     // Flip to a genuinely-scanned, zero-ref doc — the section must render
     // NOTHING (the two arms of §3.2 are opposite, not aliases) and the
-    // "No links…" hint must return.
+    // "no links yet" sentence must return.
     neverScanned = false;
     await page.reload();
     await page.locator('[data-kb-itab="links"]').click();
     await expect(page.locator(".kb-pinsp__coderef-head")).toHaveCount(0);
     await expect(
-      page.locator(".kb-pinsp__hint", { hasText: "No links to or from" }),
+      page.locator(".kb-panel__hint", { hasText: "This document has no links yet." }),
     ).toBeVisible();
   });
 

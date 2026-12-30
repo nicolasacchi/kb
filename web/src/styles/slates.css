@@ -19,6 +19,27 @@
   margin: 0 auto;
   padding: 20px 20px 64px;
 }
+.slates-view__back {
+  margin: 0 0 var(--pad-1);
+  min-height: 28px;
+  font-size: var(--fs-sm);
+}
+.slates-view__back a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 28px;
+  color: var(--ink-mute);
+}
+.slates-view__back a:hover {
+  color: var(--ink);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .slates-view__back,
+  .slates-view__back a {
+    min-height: var(--touch-min);
+  }
+}
 .slates-view__title {
   margin: 0 0 4px;
   font-size: var(--fs-title);
@@ -842,8 +863,7 @@
   font-weight: 650;
   color: var(--ink-strong);
 }
-.slate-composer__close,
-.slate-hist__close {
+.slate-composer__close {
   border: 0;
   background: transparent;
   color: var(--ink-mute);
@@ -957,52 +977,15 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
-.slate-hist__rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.slate-hist__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--rule);
-  border-radius: 7px;
-  font-size: var(--fs-xs);
+/* The rows, type and buttons are the shared side panel's (ui/src/sidepanel.css). */
+.slate-hist {
+  --panel-fs: var(--fs-md);
+  --panel-fs-small: var(--fs-sm);
+  --panel-btn-h: 32px;
 }
 .slate-hist__kind {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
+  gap: var(--pad-1);
   font-weight: 650;
-  font-size: var(--fs-xs);
-  letter-spacing: 0.05em;
-  color: var(--ink-mute);
-}
-.slate-hist__seq {
-  color: var(--ink-dim);
-  font-variant-numeric: tabular-nums;
-}
-.slate-hist__line {
-  flex: 1 1 100%;
-  color: var(--ink-mute);
-}
-.slate-hist__why {
-  flex: 1 1 100%;
-  color: var(--ink-dim);
-  font-size: var(--fs-xs);
-}
-.slate-hist__empty,
-.slate-hist__error {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.slate-hist__error {
-  color: var(--danger);
 }

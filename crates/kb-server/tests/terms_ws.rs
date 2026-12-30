@@ -2278,6 +2278,41 @@ async fn killing_the_old_terminal_spares_a_session_resumed_elsewhere() {
     assert_eq!(rows["outside"]["state"], "working", "{rows:?}");
 }
 
+/// A helper started inside a terminal names it like the session of the terminal
+/// does, but is another program. It is never told as one that runs outside.
+#[tokio::test]
+async fn live_status_says_where_a_session_runs() {
+    const HELPER_ID: &str = "claimed0";
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_stream_fake(tmp.path(), two_terms_that_can_be_killed(), vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "main", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "helper", "start", Some(HELPER_ID), 77).await;
+    beat(addr, "outside", "start", None, 78).await;
+    beat(addr, "malformed", "start", Some("Not An Id"), 79).await;
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["main"]["place"], "terminal", "{rows:?}");
+    assert_eq!(rows["outside"]["place"], "outside", "{rows:?}");
+    assert_eq!(rows["malformed"]["place"], "outside", "{rows:?}");
+    // Its claim is seconds old: kb does not know yet, and says nothing.
+    assert!(rows["helper"].get("place").is_none(), "{rows:?}");
+    assert!(rows["helper"].get("term").is_none(), "{rows:?}");
+    let wire = serde_json::to_string(&rows).unwrap();
+    assert!(!wire.contains(HELPER_ID), "{wire}");
+}
+
+#[tokio::test]
+async fn live_status_names_no_place_while_terminals_are_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_stream_fake(tmp.path(), HashMap::new(), vec![], true);
+    let (_tmp, addr) = boot(Default::default(), &fake).await;
+    beat(addr, "loose", "start", None, 78).await;
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["loose"]["state"], "working", "{rows:?}");
+    assert!(rows["loose"].get("place").is_none(), "{rows:?}");
+}
+
 // --------------------------------------------------------------------------
 // Review round 1: gate negatives, stream-error mapping, shutdown twin.
 // --------------------------------------------------------------------------

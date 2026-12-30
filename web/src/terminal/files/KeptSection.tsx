@@ -10,7 +10,8 @@
 // through `displayName`.
 
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { PanelRows, PanelSection } from "@kb/ui/SidePanel";
 import { StateCard } from "@kb/ui/StateCard";
 import { invalidateNow } from "../../api/eventRefresh";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
@@ -34,7 +35,7 @@ import { keptOrigin, type KeptOrigin, type KeptRow as Kept } from "./keptOrigin"
 import { sendKeptToTerminal } from "./keptSend";
 import { addRecent } from "./recentStore";
 import { currentUploadTransport } from "./uploadRunner";
-import { DownloadKept, errText, fmtBytes, PasteButton, RowList, When } from "./railShared";
+import { DownloadKept, errText, fmtBytes, PasteButton, When } from "./railShared";
 
 const SEND_CANCELLED = "Send cancelled. The file may already be in up/.";
 
@@ -101,15 +102,15 @@ function KeptRow({ termId, kb, f, origin, blocked, open }: { termId: string; kb:
     }
   };
   return (
-    <li className="kb-filesrail__row" data-testid="kept-row" data-id={f.id}>
-      <div className="kb-filesrail__rowhead">
+    <li className="kb-panel__row" data-testid="kept-row" data-id={f.id}>
+      <div className="kb-panel__rowhead">
         <FileName file={file} open={open} />
-        <span className="kb-filesrail__meta">
+        <span className="kb-panel__meta">
           {fmtBytes(f.size)} <When unix={f.kept_at} />
           {f.indexed ? " · content indexed" : ""}
         </span>
       </div>
-      <p className="kb-filesrail__meta" data-testid="kept-origin">
+      <p className="kb-panel__meta" data-testid="kept-origin">
         From: {origin.from}
         {origin.session !== null ? (
           <>
@@ -120,29 +121,29 @@ function KeptRow({ termId, kb, f, origin, blocked, open }: { termId: string; kb:
           </>
         ) : null}
       </p>
-      <div className="kb-filesrail__tools">
-        <button type="button" className="kb-filesrail__btn" data-act="kept-send" disabled={busy || blocked !== undefined} title={blocked} onClick={() => void send()}>
+      <div className="kb-panel__tools">
+        <button type="button" className="kb-panel__btn" data-act="kept-send" disabled={busy || blocked !== undefined} title={blocked} onClick={() => void send()}>
           Send to this terminal
         </button>
         {busy ? (
-          <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="kept-send-cancel" onClick={() => abort.current?.abort()}>
+          <button type="button" className="kb-panel__btn kb-panel__btn--quiet" data-act="kept-send-cancel" onClick={() => abort.current?.abort()}>
             Cancel
           </button>
         ) : null}
         <DownloadKept termId={termId} id={f.id} name={f.name} label="Download" act="kept-download" />
         {kb !== "" && f.stub_rel !== "" ? (
-          <a className="kb-filesrail__btn" data-act="kept-open" href={artifactHref(kb, f.stub_rel)} target="_blank" rel="noreferrer noopener">
+          <a className="kb-panel__btn" data-act="kept-open" href={artifactHref(kb, f.stub_rel)} target="_blank" rel="noreferrer noopener">
             Page in kb
           </a>
         ) : null}
       </div>
-      {tooBig ? <p className="kb-filesrail__hint">{FILE_CAP_MESSAGE}</p> : null}
+      {tooBig ? <p className="kb-panel__hint">{FILE_CAP_MESSAGE}</p> : null}
       {err === SEND_CANCELLED ? (
-        <p className="kb-filesrail__hint" role="status" data-testid="kept-send-cancelled">
+        <p className="kb-panel__hint" role="status" data-testid="kept-send-cancelled">
           {err}
         </p>
       ) : err !== null ? (
-        <p className="kb-filesrail__err" role="alert" data-testid="kept-send-error">
+        <p className="kb-panel__err" role="alert" data-testid="kept-send-error">
           {displayName(err)}
         </p>
       ) : null}
@@ -175,22 +176,15 @@ export function KeptSection(props: KeptSectionProps): ReactElement {
   // The daemon has said that it has no files corpus: the list could only be refused.
   if (knownIdentity()?.terminal?.files === null) {
     return (
-      <Section heading="Kept in kb, all sessions">
+      <PanelSection title="Kept in kb, all sessions" attrs={KEPT_ATTRS}>
         <StateCard kind="empty" size="inline" title={NO_PLACE} />
-      </Section>
+      </PanelSection>
     );
   }
   return <KeptList {...props} />;
 }
 
-function Section({ heading, children }: { heading: string; children: ReactNode }): ReactElement {
-  return (
-    <section className="kb-filesrail__section" aria-label={heading} data-testid="kept-section">
-      <h3 className="kb-filesrail__h">{heading}</h3>
-      {children}
-    </section>
-  );
-}
+const KEPT_ATTRS = { "data-testid": "kept-section" };
 
 function KeptList({ termId, terms = null, attached = null, blocked, mediaOptions }: KeptSectionProps): ReactElement {
   const { sid, presumed } = useTermRail();
@@ -215,8 +209,8 @@ function KeptList({ termId, terms = null, attached = null, blocked, mediaOptions
   const needle = filter.trim().toLowerCase();
   const shown = needle === "" ? rows : rows.filter((r) => r.name.toLowerCase().includes(needle));
   const more = q.hasNextPage ? (
-    <div className="kb-filesrail__tools">
-      <button type="button" className="kb-filesrail__btn" data-testid="kept-more" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
+    <div className="kb-panel__tools">
+      <button type="button" className="kb-panel__btn" data-testid="kept-more" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
         Load more
       </button>
     </div>
@@ -249,7 +243,7 @@ function KeptList({ termId, terms = null, attached = null, blocked, mediaOptions
     );
   } else {
     body = (
-      <RowList
+      <PanelRows
         items={shown}
         what="kept files"
         testId="kept-list"
@@ -259,10 +253,10 @@ function KeptList({ termId, terms = null, attached = null, blocked, mediaOptions
     );
   }
   return (
-    <Section heading={heading}>
+    <PanelSection title={heading} attrs={KEPT_ATTRS}>
       <input
         type="search"
-        className="kb-filesrail__input"
+        className="kb-panel__field"
         data-testid="kept-filter"
         aria-label="Filter kept files by name"
         placeholder="Filter by name"
@@ -271,12 +265,12 @@ function KeptList({ termId, terms = null, attached = null, blocked, mediaOptions
       />
       {body}
       {truncated ? (
-        <p className="kb-filesrail__hint" data-testid="kept-truncated">
+        <p className="kb-panel__hint" data-testid="kept-truncated">
           Showing the newest {KEPT_ROWS_CAP} kept files
         </p>
       ) : null}
-      {needle !== "" && q.hasNextPage ? <p className="kb-filesrail__hint">The filter looks only at the files loaded so far.</p> : null}
+      {needle !== "" && q.hasNextPage ? <p className="kb-panel__hint">The filter looks only at the files loaded so far.</p> : null}
       {opener.layer}
-    </Section>
+    </PanelSection>
   );
 }

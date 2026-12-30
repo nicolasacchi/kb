@@ -1,9 +1,7 @@
-// Track V — load an artifact's version timeline. v0.22 — moved onto TanStack
-// Query (keyed ["versions", kb, id]) so the VersionsPanel (the full timeline)
-// and the rail's versions-count badge SHARE one fetch, and so the SSE bridge
-// can refresh both on `artifact.indexed` (there is no version.* event). The
-// timeline is a per-artifact read; the badge enables it eagerly for the open
-// doc, the panel re-uses the cached result the moment it opens.
+// Track V — an artifact's version timeline (TanStack Query, keyed
+// ["versions", kb, id]). The Versions tab and the timeline of the Sessions tab
+// share one fetch, and the SSE bridge refreshes it on `artifact.indexed` (there
+// is no version.* event).
 
 import { useQuery } from "@tanstack/react-query";
 import { fetchVersions, type Version } from "../api/versions";

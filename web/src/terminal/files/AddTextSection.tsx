@@ -56,13 +56,13 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
     });
   };
   return (
-    <section className="kb-filesrail__section" aria-label="Add link or text" data-testid="files-addtext">
-      <p className="kb-filesrail__hint" id={`${id}-tl`}>
+    <section className="kb-panel__section" aria-label="Add link or text" data-testid="files-addtext">
+      <p className="kb-panel__hint" id={`${id}-tl`}>
         Link or text
       </p>
       <textarea
         aria-labelledby={`${id}-tl`}
-        className="kb-filesrail__input kb-filesrail__textarea"
+        className="kb-panel__field kb-filesrail__textarea"
         rows={4}
         value={content}
         data-testid="addtext-content"
@@ -72,21 +72,21 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
           setSaid(null);
         }}
       />
-      <p className="kb-filesrail__hint" id={`${id}-d`}>
+      <p className="kb-panel__hint" id={`${id}-d`}>
         Saved as a text file attached to this terminal; a link is never opened.{" "}
         <span data-testid="addtext-bytes">{fmtBytes(size)}</span>
       </p>
       {over ? (
-        <p className="kb-filesrail__err" role="alert" data-testid="addtext-over">
+        <p className="kb-panel__err" role="alert" data-testid="addtext-over">
           {FILE_CAP_MESSAGE}
         </p>
       ) : null}
-      <p className="kb-filesrail__hint" id={`${id}-nl`}>
+      <p className="kb-panel__hint" id={`${id}-nl`}>
         File name
       </p>
       <input
         aria-labelledby={`${id}-nl`}
-        className="kb-filesrail__input"
+        className="kb-panel__field"
         type="text"
         value={name}
         maxLength={200}
@@ -104,12 +104,12 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         <input id={`${id}-i`} type="checkbox" checked={index} data-testid="addtext-index" onChange={(e) => setIndex(e.target.checked)} />
         Make the text searchable in kb
       </label>
-      <div className="kb-filesrail__tools">
-        <button type="button" className="kb-filesrail__btn" data-testid="addtext-save" disabled={blank || over || saving} onClick={save}>
+      <div className="kb-panel__tools">
+        <button type="button" className="kb-panel__btn" data-testid="addtext-save" disabled={blank || over || saving} onClick={save}>
           Save to kb
         </button>
         {saving || said !== null ? (
-          <span className="kb-filesrail__meta" role="status" data-testid="addtext-status">
+          <span className="kb-panel__meta" role="status" data-testid="addtext-status">
             {saving ? "Saving" : said}
           </span>
         ) : null}

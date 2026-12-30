@@ -158,9 +158,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  :root:root .kb-navsheet__filters .kb-disclosure__head {
-    min-height: var(--touch-min);
-  }
 
   /* ── Panels that replace the NavSheet (saved queries, guide, status) ─── */
   :root:root .kb-saved-pop__row {

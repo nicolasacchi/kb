@@ -1084,3 +1084,90 @@ async fn triage_lists_a_memory_recalled_often_and_never_referenced() {
     assert_eq!(item["salience"], 0.5, "{item}");
     assert!(item["floor"].is_number(), "{item}");
 }
+
+/// A memory written at `created`, given only to the corpora in `links`.
+fn linked_memory(file: &str, created: i64, links: &str, body: &str) -> (String, String) {
+    let (file, html) = memory(file, "Rebase before merging", "0.6", body);
+    let links = format!("<meta name=\"kb-linked-kbs\" content=\"{links}\"></head>");
+    let html = html
+        .replace("4102444800", &created.to_string())
+        .replace("</head>", &links);
+    (file, html)
+}
+
+/// Two copies of one memory are one item, on the older copy, with what the
+/// newer one needs before the older can go. Doing that empties the queue, and
+/// no project has lost the memory.
+#[tokio::test]
+async fn a_pair_of_doubles_is_one_item_and_forgetting_it_loses_no_project() {
+    let named = |name| Corpus {
+        name,
+        memory: false,
+        model: None,
+        files: vec![page("p.html", "A page", "text")],
+    };
+    let mem = Corpus {
+        name: "mem",
+        memory: true,
+        model: Some(SMALL),
+        files: vec![
+            linked_memory("old.html", 1_600_000_000, "alpha", "rebase it before"),
+            linked_memory("new.html", 1_700_000_000, "beta", "rebase it before."),
+        ],
+    };
+    let d = boot(vec![named("alpha"), named("beta"), mem]).await;
+    d.settle().await;
+    let url = "/api/memory/triage?reasons=duplicate";
+    let got = common::poll_until("the pair, with its links", || async {
+        let got = d.get(url).await;
+        got["items"][0]["other_links"].is_object().then_some(got)
+    })
+    .await;
+    assert_eq!(got["total"], 1, "{got}");
+    assert_eq!(got["items"].as_array().unwrap().len(), 1, "{got}");
+    let item = &got["items"][0];
+    assert_eq!(item["source_relative"], "old.html", "{item}");
+    assert_eq!(
+        item["copy"]["reach"]["projects"],
+        serde_json::json!(["alpha"])
+    );
+    assert_eq!(item["other"]["source_relative"], "new.html", "{item}");
+    assert_eq!(
+        item["other"]["reach"]["projects"],
+        serde_json::json!(["beta"])
+    );
+    assert_eq!(
+        item["other_links"],
+        serde_json::json!({"global": false, "linked_kbs": ["alpha", "beta"]})
+    );
+    assert!(item.get("lost").is_none(), "{item}");
+    // No other reason holds for either, so nothing else is listed at all.
+    let flagged = d.get("/api/memory/triage?reasons=flagged").await;
+    assert_eq!(flagged["total"], 0, "{flagged}");
+
+    let (old, new) = (&item["id"], &item["other"]["id"]);
+    let base = format!("http://{}/api/kb/mem", d.addr);
+    let client = reqwest::Client::new();
+    let links = format!("{base}/memories/{}/links", new.as_str().unwrap());
+    let sent = client.put(links).json(&item["other_links"]).send().await;
+    assert!(sent.unwrap().status().is_success());
+    let gone = format!("{base}/artifacts/{}", old.as_str().unwrap());
+    let sent = client.delete(gone).send().await.unwrap();
+    assert!(sent.status().is_success());
+    common::poll_until("the pair to be settled", || async {
+        (d.get(url).await["total"] == 0).then_some(())
+    })
+    .await;
+    for project in ["alpha", "beta"] {
+        let path = format!("/api/memory/recall?sort=newest&for_kb={project}");
+        let list = d.get(&path).await;
+        assert_eq!(
+            ids(&list["hits"], "source_relative"),
+            ["new.html"],
+            "{project}"
+        );
+    }
+
+    let unknown = format!("http://{}/api/memory/triage?reasons=boring", d.addr);
+    assert_eq!(reqwest::get(unknown).await.unwrap().status(), 400);
+}

@@ -1296,6 +1296,49 @@ pub fn host_state_checks(
     checks
 }
 
+/// Whether a new terminal's programs can open a window on the desk of this
+/// machine. Names and the source only: no value is ever printed.
+pub fn desktop_check(host: &dyn HostProbe) -> Check {
+    use crate::runner::desktop;
+    let id = "desktop";
+    // Without a running `kb-termd` only the user manager and the sockets speak.
+    let env = probe_runner_env_with(host).unwrap_or_else(|| {
+        let mut own = current_env();
+        own.retain(|(k, _)| k == "XDG_RUNTIME_DIR");
+        own
+    });
+    let off = env
+        .iter()
+        .any(|(k, v)| k == desktop::SWITCH_ENV && desktop::switched_off(v));
+    if off {
+        return Check::skip(
+            id,
+            format!(
+                "windows on the desk are switched off ({})",
+                desktop::SWITCH_ENV
+            ),
+        );
+    }
+    let block = host
+        .systemctl_user(&["show-environment"])
+        .filter(|(ok, _, _)| *ok)
+        .map(|(_, stdout, _)| stdout);
+    match desktop::for_doctor(block.as_deref(), &env) {
+        Some(desk) => Check::pass(
+            id,
+            format!(
+                "a desk was found in {}; a terminal started now gets {}",
+                desk.source.as_str(),
+                desk.names()
+            ),
+        ),
+        None => Check::skip(
+            id,
+            "no desk was found, so a program in a terminal opens no window (as it should be on a server; else see \"Windows on the desk\" in the kb-term docs)",
+        ),
+    }
+}
+
 /// Where the OOM daemon looks for prekill hooks (systemd-oomd, varlink hook
 /// directory). Reported only; installing a hook is a separate, optional step.
 pub const OOMD_PREKILL_HOOK_DIR: &str = "/run/systemd/oomd.prekill.hook";
@@ -1800,6 +1843,7 @@ pub fn run_checks() -> Vec<Check> {
     }
     // boot enablement + the runner's own environment
     checks.extend(host_state_checks(&RealHost, &local_harness_bins()));
+    checks.push(desktop_check(&RealHost));
     // memory substrate (BPH-S1)
     checks.extend(decide_memory_substrate(&probe_memory_substrate(
         &crate::runner::memory::Roots::system(),

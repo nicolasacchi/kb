@@ -91,13 +91,23 @@ impl Fake {
     fn mark(&self) -> usize {
         self.reqs.lock().unwrap().len()
     }
-    /// The ops after `mark`, without the directory listings.
+    /// The ops after `mark`, without the directory listings and the reads: the
+    /// daemon looks at a screen that asks by itself.
     fn ops_since(&self, mark: usize) -> Vec<String> {
         self.ops()
             .into_iter()
             .skip(mark)
-            .filter(|o| o != "list")
+            .filter(|o| o != "list" && o != "read")
             .collect()
+    }
+    /// The screen was read between the viewer and the key.
+    fn looked_before_the_key(&self, mark: usize) -> bool {
+        let ops = self.ops().split_off(mark);
+        let at = |op: &str| ops.iter().position(|o| o == op);
+        let (Some(open), Some(key)) = (at("viewer_open"), at("keys")) else {
+            return false;
+        };
+        open < key && ops[open..key].iter().any(|o| o == "read")
     }
     /// Every `keys` request's key names, in order.
     fn keys(&self) -> Vec<Vec<String>> {
@@ -571,7 +581,8 @@ async fn allow_once_sends_exactly_one_one_after_the_viewer_open() {
     let (st, v) = answer(s.addr, SID, "allow", &o).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v, json!({"state": "sent", "decision": "allow"}));
-    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "read", "keys"]);
+    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "keys"]);
+    assert!(s.fake.looked_before_the_key(mark));
     assert_eq!(s.fake.keys(), [vec!["1".to_string()]]);
     // No argument text reached the audit line, and the line names the act.
     let log = captured();
@@ -596,7 +607,8 @@ async fn deny_sends_esc_and_never_a_number() {
     let (st, v) = answer(s.addr, SID, "deny", &o).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["decision"], "deny");
-    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "read", "keys"]);
+    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "keys"]);
+    assert!(s.fake.looked_before_the_key(mark));
     assert_eq!(s.fake.keys(), [vec!["Esc".to_string()]]);
     assert!(captured().contains("keys-denied"));
 }

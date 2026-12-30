@@ -58,7 +58,7 @@ describe("SessionContextCard on a phone", () => {
     const { container } = card({ onJumpToOutcome });
     fireEvent.click(container.querySelector('[data-testid="session-context-toggle"]')!);
     expect(container.querySelector('[data-testid="session-context-replay"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="session-context-worklog"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="session-context-page"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="session-context-presence"]')).not.toBeNull();
     fireEvent.click(container.querySelector('[data-testid="session-jump-outcome"]')!);
     expect(onJumpToOutcome).toHaveBeenCalledTimes(1);

@@ -1,4 +1,4 @@
-// A2/A3 — the readable name for a session row, shared by the /sessions list,
+// A2/A3 — the readable name for a session row, shared by the search,
 // the inspector, and the SessionPicker so every surface agrees. The daemon
 // already computes `display_name` server-side (SessionOut::from_row); this is
 // the client mirror + fallback for any older payload that predates it.

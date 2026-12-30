@@ -4,4 +4,4 @@ import type { TermAgentState } from "./TermAgentState";
 import type { TermAgentTool } from "./TermAgentTool";
 import type { TermAgentWhy } from "./TermAgentWhy";
 
-export type TermAgent = { id: string, label: string, phase?: string, agent_type?: string, model?: string, parent?: string, tries: number, earlier_ids: Array<string>, state: TermAgentState, why?: TermAgentWhy, readable: boolean, started_unix?: number, ended_unix?: number, duration_ms?: number, last_write_unix?: number, tools?: number, errors?: number, output_tokens?: number, context_tokens?: number, pending?: TermAgentPending, last_tool?: TermAgentTool, };
+export type TermAgent = { id: string, label: string, phase?: string, agent_type?: string, model?: string, parent?: string, tries: number, earlier_ids: Array<string>, state: TermAgentState, why?: TermAgentWhy, readable: boolean, started_unix?: number, ended_unix?: number, duration_ms?: number, last_write_unix?: number, tools?: number, errors?: number, output_tokens?: number, context_tokens?: number, pending?: TermAgentPending, last_tool?: TermAgentTool, said?: string, };

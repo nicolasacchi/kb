@@ -78,6 +78,12 @@ describe("ChoiceBar", () => {
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: a prompt");
   });
 
+  it("says that it may be over when kb cannot confirm the question", () => {
+    rows = [{ ...ASKS, blocked_tool: "Bash", asks_unsure: true } as Partial<LiveStatusRow>];
+    show();
+    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("May still be waiting for you: Bash");
+  });
+
   it("discloses 5-9 behind a button", () => {
     rows = [ASKS];
     show();

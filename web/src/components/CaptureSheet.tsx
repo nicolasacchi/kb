@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ClipboardEvent as RClipboardEvent, DragEvent as RDragEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { captureUpload } from "../api/capture";
 import { useKbs } from "../hooks/useKbs";
 import { useDocumentKb } from "../hooks/useDocumentKb";
@@ -41,6 +41,7 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
+  const { pathname, search } = useLocation();
   const { data: allKbs } = useKbs();
   const kbs = documentCorpora(allKbs ?? []);
   // Derived, never seeded into state: the first render can come before the kb
@@ -159,6 +160,30 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
           ? `capture ${picked.length} file${picked.length === 1 ? "" : "s"}`
           : "capture";
 
+  // Add on the Library starts here: a note is written, everything else is a file.
+  const newNote = () => {
+    const next = new URLSearchParams();
+    if (kb) next.set("kb", kb);
+    const folder = pathname === "/" && !chosenKb ? new URLSearchParams(search).get("folder") : null;
+    if (folder) next.set("folder", folder);
+    next.set("new", "1");
+    onClose();
+    navigate(`/notes?${next.toString()}`);
+  };
+  // On a phone it stands beside Files: a row of its own would take the room of the paste area.
+  const newNoteButton = (
+    <button
+      type="button"
+      className={isMobile ? "capture-phone__file" : "capture-sheet__note"}
+      data-testid="capture-new-note"
+      onClick={newNote}
+      disabled={!kb || busy}
+    >
+      <Icon.Note aria-hidden="true" />
+      <span>New note</span>
+    </button>
+  );
+
   if (isMobile) {
     return (
       <Sheet
@@ -242,6 +267,7 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
           )}
 
           <div className="capture-phone__row">
+            {newNoteButton}
             <button
               type="button"
               className="capture-phone__file"
@@ -387,6 +413,7 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
         </header>
 
         <div className="cp__modal-body capture-sheet__body">
+          {newNoteButton}
           {/* SHAREFILES: any file into a terminal's kept-files path (terminal tier only). */}
           <UploadEntry onNavigate={onClose} />
           <div

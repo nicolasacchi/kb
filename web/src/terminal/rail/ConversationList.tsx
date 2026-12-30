@@ -93,6 +93,8 @@ interface Props {
   mine: boolean;
   matches: ReadonlySet<string>;
   current: string | null;
+  /** The turn that asks what the agent asks now: only that one is marked "Pending". */
+  pendingId?: string | null;
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
   /** CONVCOPY: fetches one turn's full answer on click; absent hides "Copy answer". */
@@ -123,6 +125,7 @@ interface RowProps {
   resend: ResendApi;
   mine: boolean;
   mark: MatchMark;
+  asking: boolean;
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
   copyAnswer?: CopyAnswer;
@@ -135,7 +138,7 @@ interface RowProps {
   measureRef?: Ref<HTMLLIElement>;
 }
 
-const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, line, lineAfter = false, windowedIndex, start, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ termId, row, href, resend, mine, mark, asking, bookmarks, notes, copyAnswer, line, lineAfter = false, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
@@ -394,7 +397,7 @@ const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks
               <li key={i} className="kb-convrail__ask" data-testid="conv-ask" data-kind={a.kind}>
                 <span className="kb-convrail__q">{a.q}</span>
                 {a.options.length > 0 ? <span className="kb-convrail__opts">{a.options.join(" · ")}</span> : null}
-                {a.pending ? (
+                {a.pending && asking ? (
                   <span className="kb-convrail__chip kb-convrail__chip--pending" data-pending="true">
                     Pending
                   </span>
@@ -482,7 +485,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions" | "older"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer, line, newestFirst },
+  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, pendingId, bookmarks, notes, copyAnswer, line, newestFirst },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -520,6 +523,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             resend={resend}
             mine={mine}
             mark={markOf(r.id)}
+            asking={r.id === pendingId}
             bookmarks={bookmarks}
             notes={notes}
             copyAnswer={copyAnswer}
@@ -568,7 +572,7 @@ class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
 }
 
 const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, line, newestFirst = false, older, virtualOptions },
+  { termId, rows, hrefFor, resend, mine, matches, current, pendingId, bookmarks, notes, copyAnswer, line, newestFirst = false, older, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -828,6 +832,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
           scrollerRef={scrollerRef}
           overrides={virtualOptions}
           markOf={markOf}
+          pendingId={pendingId}
           bookmarks={bookmarks}
           notes={notes}
           copyAnswer={copyAnswer}
@@ -838,7 +843,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} lineAfter={newestFirst} />
+            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} asking={r.id === pendingId} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} lineAfter={newestFirst} />
           ))}
         </ul>
       )}

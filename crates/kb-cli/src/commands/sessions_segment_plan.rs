@@ -47,6 +47,15 @@
 //! `--emit <idx>` the raw source lines of one part (header + title slot +
 //! the part's chain lines) for the adapter to pipe into TRANSLATE.
 //!
+//! WAYS-LEFT: with `--keep-left` the cuts are planned over every entry after the
+//! last on-chain reset in FILE order, the ones off the leaf chain included, so
+//! a go-back across a frozen part leaves that part as it is. `--emit` then puts
+//! one line `{"type":"kb-left-behind","left":{"<n>":"<parted after>"|null},
+//! "earlier":[ids]}` first: `left` counts the emitted non-title lines from 0, and
+//! `earlier` (the last part only) names the messages left behind in the parts
+//! before it. When the chain does not reach the first entry nothing is known
+//! about the entries beside it and none is kept.
+//!
 //! The planner is harness-agnostic where free, but the leaf-chain rules are
 //! omp's (`id`/`parentId` tree, `reset_boundary`, `compaction`).
 
@@ -81,6 +90,8 @@ pub enum Kind {
     Reset,
     /// A `model_change`; `aux` is the JSON text of its `model`.
     Model,
+    /// Anything else; `aux` is the JSON text of an `activeLeafId` that names
+    /// another entry (omp's late `model_usage`), else empty.
     Other,
 }
 
@@ -225,7 +236,13 @@ fn classify(v: &Value) -> Option<Classified> {
                 _ => Kind::Other,
             }
         }
-        _ => Kind::Other,
+        _ => {
+            if let Some(leaf) = canon_id(obj.get("activeLeafId")).filter(|l| Some(l) != id.as_ref())
+            {
+                aux = leaf;
+            }
+            Kind::Other
+        }
     };
     Some((kind, id, parent, aux))
 }
@@ -325,17 +342,95 @@ pub(crate) fn first_line_sha(f: &mut File) -> Result<String> {
     Ok(sha_hex(&buf))
 }
 
-/// The live leaf chain, as indices into `entries` in ascending file order.
-/// Exactly the TRANSLATE walk (see the module doc); the walk itself lives in
-/// kb-core (`handoff::omp::live_chain_by`) so the handoff reader shares it.
-pub fn live_chain(entries: &[Entry]) -> Vec<usize> {
-    kb_core::sessions::handoff::omp::live_chain_by(
+/// The leaf: the last non-title entry, or the entry it names as the current one
+/// (`activeLeafId`), when the file has that.
+fn leaf_of(entries: &[Entry]) -> Option<usize> {
+    let last = entries.iter().rposition(|e| e.kind != Kind::Title)?;
+    let e = &entries[last];
+    if e.kind != Kind::Other || e.aux.is_empty() {
+        return Some(last);
+    }
+    let named = entries[..last]
+        .iter()
+        .rposition(|x| x.kind != Kind::Title && x.id.as_deref() == Some(e.aux.as_str()));
+    Some(named.unwrap_or(last))
+}
+
+/// The leaf chain from its first entry on, before the reset rule cuts it.
+fn whole_chain(entries: &[Entry]) -> Vec<usize> {
+    let Some(leaf) = leaf_of(entries) else {
+        return Vec::new();
+    };
+    kb_core::sessions::handoff::omp::live_chain_from(
         entries,
+        leaf,
         |e| e.id.as_deref(),
         |e| e.parent.as_deref(),
         |e| e.kind == Kind::Title,
-        |e| e.kind == Kind::Reset,
+        |_| false,
     )
+}
+
+/// Where the live part of `chain` starts: after its last reset.
+fn after_reset(entries: &[Entry], chain: &[usize]) -> usize {
+    chain
+        .iter()
+        .rposition(|&i| entries[i].kind == Kind::Reset)
+        .map_or(0, |p| p + 1)
+}
+
+/// The live leaf chain, as indices into `entries` in ascending file order.
+/// Exactly the TRANSLATE walk (see the module doc); the walk itself lives in
+/// kb-core (`handoff::omp::live_chain_from`) so the handoff reader shares it.
+pub fn live_chain(entries: &[Entry]) -> Vec<usize> {
+    let mut chain = whole_chain(entries);
+    chain.split_off(after_reset(entries, &chain))
+}
+
+/// Entries off the leaf chain, by index: the id (JSON text) of the entry their
+/// branch parted from, `None` when it started before the first message.
+pub type LeftEntries = std::collections::BTreeMap<usize, Option<String>>;
+
+/// Every entry after the last on-chain reset in file order, and which of them
+/// are off the chain (WAYS-LEFT). Mirrors `$kept` of TRANSLATE.
+fn kept_entries(entries: &[Entry]) -> (Vec<usize>, LeftEntries) {
+    let mut chain = whole_chain(entries);
+    let cut = after_reset(entries, &chain);
+    let header = entries.iter().find(|e| e.kind == Kind::Session);
+    let whole = chain.first().is_some_and(|&i| {
+        let parent = entries[i].parent.as_deref();
+        parent.is_none() || header.is_some_and(|h| h.id.as_deref() == parent)
+    });
+    let from = if cut == 0 { 0 } else { chain[cut - 1] + 1 };
+    let live = chain.split_off(cut);
+    if !whole {
+        return (live, LeftEntries::new());
+    }
+    let mut kept = Vec::with_capacity(live.len());
+    let mut left = LeftEntries::new();
+    let mut next = live.iter().copied().peekable();
+    // The left entry just before, and the entry its branch parted from.
+    let mut run: Option<(Option<&str>, Option<String>)> = None;
+    for (i, e) in entries.iter().enumerate().skip(from) {
+        if next.peek() == Some(&i) {
+            next.next();
+            kept.push(i);
+            run = None;
+            continue;
+        }
+        let late = e.kind == Kind::Other && !e.aux.is_empty();
+        if matches!(e.kind, Kind::Title | Kind::Session) || late {
+            continue;
+        }
+        let after = match run.take() {
+            Some((prev, after)) if prev.is_some() && prev == e.parent.as_deref() => after,
+            _ => e.parent.clone(),
+        };
+        run = Some((e.id.as_deref(), after.clone()));
+        kept.push(i);
+        left.insert(i, after);
+    }
+    (kept, left)
 }
 
 #[derive(Clone, Debug)]
@@ -711,6 +806,8 @@ pub struct Opts {
     pub adapter_ver: String,
     pub print_chain: bool,
     pub write_state: bool,
+    /// Plan over the entries off the leaf chain too (WAYS-LEFT).
+    pub keep_left: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -725,7 +822,7 @@ pub struct Part {
     pub bytes: u64,
     pub cut: &'static str,
     pub reused: bool,
-    /// Positions in the live chain: `[lo, hi)`.
+    /// Positions in `PlanResult::kept`: `[lo, hi)`.
     pub lo: usize,
     pub hi: usize,
     /// The default model for records of this part: the last `model_change` on
@@ -739,7 +836,16 @@ pub struct Part {
 pub struct PlanResult {
     pub json: Value,
     pub entries: Vec<Entry>,
+    /// The live chain. `kept` is what the parts are cut from; only the tests
+    /// compare the two.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub live: Vec<usize>,
+    /// What the parts hold: the live chain, or with `keep_left` every entry
+    /// after the last on-chain reset.
+    pub kept: Vec<usize>,
+    /// The entries of `kept` that are off the live chain.
+    pub left: LeftEntries,
+    pub keep_left: bool,
     pub parts: Vec<Part>,
 }
 
@@ -756,13 +862,14 @@ pub(crate) fn truthy_str(v: &Value) -> Option<String> {
     }
 }
 
-/// TRANSLATE's `$dmodel` over `live[..=upto]`: jq's `last // "omp"` over the
-/// `model_change` models - the LAST one, falling back to `"omp"` when there is
-/// none or that last one is null/false (earlier ones are not consulted).
-fn dmodel_upto(entries: &[Entry], live: &[usize], upto: usize) -> Value {
-    live.iter()
+/// TRANSLATE's `$dmodel` over `kept[..=upto]`: jq's `last // "omp"` over the
+/// live `model_change` models - the LAST one, falling back to `"omp"` when there
+/// is none or that last one is null/false (earlier ones are not consulted).
+fn dmodel_upto(entries: &[Entry], kept: &[usize], left: &LeftEntries, upto: usize) -> Value {
+    kept.iter()
         .take(upto.saturating_add(1))
         .rev()
+        .filter(|&i| !left.contains_key(i))
         .map(|&i| &entries[i])
         .find(|e| e.kind == Kind::Model)
         .and_then(|e| serde_json::from_str::<Value>(&e.aux).ok())
@@ -821,17 +928,22 @@ pub fn plan_file(source: &Path, state_path: &Path, opts: &Opts) -> Result<PlanRe
 
     // 2. chain + cuts.
     let live = live_chain(&entries);
-    let cuts = plan_cuts(&entries, &live, opts.target_bytes);
-    let mut cum_bytes: Vec<u64> = Vec::with_capacity(live.len() + 1);
+    let (kept, left) = if opts.keep_left {
+        kept_entries(&entries)
+    } else {
+        (live.clone(), LeftEntries::new())
+    };
+    let cuts = plan_cuts(&entries, &kept, opts.target_bytes);
+    let mut cum_bytes: Vec<u64> = Vec::with_capacity(kept.len() + 1);
     cum_bytes.push(0);
-    for &i in &live {
+    for &i in &kept {
         let last = cum_bytes[cum_bytes.len() - 1];
         cum_bytes.push(last + entries[i].len);
     }
     let mut parts: Vec<Part> = Vec::with_capacity(cuts.len());
     for (k, c) in cuts.iter().enumerate() {
-        let first = &entries[live[c.start]];
-        let last = &entries[live[c.end - 1]];
+        let first = &entries[kept[c.start]];
+        let last = &entries[kept[c.end - 1]];
         parts.push(Part {
             idx: k as u64 + 1,
             frozen: c.frozen,
@@ -845,7 +957,7 @@ pub fn plan_file(source: &Path, state_path: &Path, opts: &Opts) -> Result<PlanRe
             reused: false,
             lo: c.start,
             hi: c.end,
-            dmodel: dmodel_upto(&entries, &live, c.start),
+            dmodel: dmodel_upto(&entries, &kept, &left, c.start),
         });
     }
 
@@ -914,7 +1026,7 @@ pub fn plan_file(source: &Path, state_path: &Path, opts: &Opts) -> Result<PlanRe
         .and_then(|v| v.get("title").and_then(Value::as_str).map(str::to_string))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let dmodel = dmodel_upto(&entries, &live, live.len().saturating_sub(1));
+    let dmodel = dmodel_upto(&entries, &kept, &left, kept.len().saturating_sub(1));
 
     // 5. persist the checkpoint (derived data: safe to lose).
     let new_stored: Vec<StoredPart> = parts
@@ -999,12 +1111,15 @@ pub fn plan_file(source: &Path, state_path: &Path, opts: &Opts) -> Result<PlanRe
         },
         "chain": {
             "entries": live.len(),
-            "bytes": cum_bytes[cum_bytes.len() - 1],
+            "bytes": live.iter().map(|&i| entries[i].len).sum::<u64>(),
         },
         "parts": parts_json,
         "divergence": divergence,
         "orphans": orphans,
     });
+    if opts.keep_left {
+        doc["chain"]["left_behind"] = json!(left.len());
+    }
     if opts.print_chain {
         let ids: Vec<Value> = live
             .iter()
@@ -1016,6 +1131,9 @@ pub fn plan_file(source: &Path, state_path: &Path, opts: &Opts) -> Result<PlanRe
         json: doc,
         entries,
         live,
+        kept,
+        left,
+        keep_left: opts.keep_left,
         parts,
     })
 }
@@ -1028,6 +1146,37 @@ fn write_line(out: &mut impl Write, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The first line of an emitted part with `keep_left` (see the module doc).
+/// `lead` is how many non-title lines are written before the part's own.
+fn left_line(res: &PlanResult, idx: usize, lead: usize) -> Value {
+    let part = &res.parts[idx - 1];
+    let mut left = serde_json::Map::new();
+    for (n, i) in res.kept[part.lo..part.hi].iter().enumerate() {
+        if let Some(after) = res.left.get(i) {
+            let after = after.as_deref().map_or(Value::Null, id_value);
+            left.insert((lead + n).to_string(), after);
+        }
+    }
+    let mut line = json!({"type": "kb-left-behind", "left": left});
+    // A message is left somewhere: the last part says which of those before it
+    // are, also when none is (the person went back to a branch they had left).
+    let message = |i: &usize| {
+        matches!(
+            res.entries[*i].kind,
+            Kind::User | Kind::Assistant | Kind::ToolResult | Kind::Compaction
+        )
+    };
+    if idx > 1 && idx == res.parts.len() && res.left.keys().any(message) {
+        let earlier: Vec<Value> = res.kept[..part.lo]
+            .iter()
+            .filter(|&i| res.left.contains_key(i) && message(i))
+            .filter_map(|&i| res.entries[i].id.as_deref().map(id_value))
+            .collect();
+        line["earlier"] = Value::Array(earlier);
+    }
+    line
+}
+
 /// Stream the raw source lines of part `idx` (1-based): the session header and
 /// the title slot first (unless they are part of the chain), then the part's
 /// chain lines in file order. Feeding this to TRANSLATE yields the part's
@@ -1037,7 +1186,7 @@ pub fn emit_part(source: &Path, res: &PlanResult, idx: usize, out: &mut impl Wri
         bail!("no part {idx}: the plan has {} part(s)", res.parts.len());
     }
     let part = &res.parts[idx - 1];
-    let wanted: Vec<u64> = res.live[part.lo..part.hi]
+    let wanted: Vec<u64> = res.kept[part.lo..part.hi]
         .iter()
         .map(|&i| res.entries[i].offset)
         .collect();
@@ -1051,6 +1200,10 @@ pub fn emit_part(source: &Path, res: &PlanResult, idx: usize, out: &mut impl Wri
         }
     }
     lead.sort_by_key(|e| e.offset);
+    if res.keep_left {
+        let before = lead.iter().filter(|e| e.kind != Kind::Title).count();
+        write_line(out, left_line(res, idx, before).to_string().as_bytes())?;
+    }
     for e in lead {
         let bytes = read_range(&mut f, e.offset, e.len)?;
         write_line(out, &bytes)?;
@@ -1087,6 +1240,7 @@ pub fn run(
     emit: Option<usize>,
     print_chain: bool,
     no_write: bool,
+    keep_left: bool,
     harness: &str,
 ) -> Result<()> {
     let claude = match harness {
@@ -1107,6 +1261,9 @@ pub fn run(
     if target == 0 {
         bail!("--target-bytes must be at least 1");
     }
+    if claude && keep_left {
+        bail!("--keep-left is for omp sessions: a Claude session file has its left messages in it");
+    }
     if claude {
         return super::sessions_segment_plan_claude::run(
             &source,
@@ -1123,6 +1280,7 @@ pub fn run(
         adapter_ver,
         print_chain,
         write_state: !no_write,
+        keep_left,
     };
     let res = plan_file(&source, &state, &opts)?;
     let mut out = BufWriter::new(kb_core::stdio::stdout());

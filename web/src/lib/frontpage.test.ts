@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DocSummary, EchoOut, ResurfaceItem } from "../api/client";
-import { composePage } from "./broadsheet";
-import { collapsedKey, visitKey } from "./frontpageKeys";
+import { scoreDoc } from "./broadsheet";
+import { visitKey } from "./frontpageKeys";
 import {
   composeFrontPage,
   countNewSince,
@@ -16,8 +16,6 @@ import {
   pickIndexHero,
   rotateVisit,
   rowKey,
-  showsFrontPage,
-  type FrontPageGate,
   type FrontRow,
 } from "./frontpage";
 
@@ -48,46 +46,6 @@ function item(id: string, score: number, reasons: string[] = ["2 open comments"]
     reasons,
   } as ResurfaceItem;
 }
-
-const OPEN: FrontPageGate = {
-  activeFolder: null,
-  tagCount: 0,
-  capCount: 0,
-  q: "",
-  category: "",
-  readFilter: null,
-  since: "all",
-  fromUnix: null,
-  toUnix: null,
-  sort: "recent",
-  view: "grid",
-};
-
-describe("showsFrontPage (the unfiltered-Library predicate)", () => {
-  it("shows on the bare grid and list", () => {
-    expect(showsFrontPage(OPEN)).toBe(true);
-    expect(showsFrontPage({ ...OPEN, view: "list" })).toBe(true);
-  });
-  it.each([
-    ["folder", { activeFolder: "pm" }],
-    ["tag", { tagCount: 1 }],
-    ["cap", { capCount: 1 }],
-    ["q", { q: "x" }],
-    ["category", { category: "note" }],
-    ["read", { readFilter: ["unread"] }],
-    ["since", { since: "7d" }],
-    ["from", { fromUnix: 1 }],
-    ["to", { toUnix: 1 }],
-    ["sort", { sort: "title" }],
-    ["press view", { view: "press" }],
-    ["atlas view", { view: "atlas" }],
-  ] as [string, Partial<FrontPageGate>][])("hides on %s", (_n, patch) => {
-    expect(showsFrontPage({ ...OPEN, ...patch })).toBe(false);
-  });
-  it("hides for the visual-golden URL (folder + title sort)", () => {
-    expect(showsFrontPage({ ...OPEN, activeFolder: "pm", sort: "title" })).toBe(false);
-  });
-});
 
 describe("fleetKbs", () => {
   it("caps at the daemon fan-out and keeps to the corpora that hold documents", () => {
@@ -126,7 +84,6 @@ describe("rotateVisit", () => {
   });
   it("keys are per scope", () => {
     expect(visitKey("a")).not.toBe(visitKey(null));
-    expect(collapsedKey("a")).not.toBe(collapsedKey("b"));
   });
 });
 
@@ -202,16 +159,14 @@ describe("composeFrontPage", () => {
     expect(m.features.map((f) => f.doc.id)).not.toContain("n3");
   });
 
-  it("falls back to the broadsheet's own lead when the queue is empty", () => {
+  it("falls back to the best ranked row when the queue is empty", () => {
     const m = composeFrontPage({ ...base, since: null });
-    const bs = composePage(
-      rows.map((r) => r.doc),
-      new Map(),
-      NOW,
-    );
+    const ranked = rows
+      .map((r) => r.doc)
+      .sort((a, b) => scoreDoc(b, 0, NOW).score - scoreDoc(a, 0, NOW).score || a.id.localeCompare(b.id));
     expect(m.lead?.from).toBe("ranked");
-    expect(m.lead?.id).toBe(bs.lead?.doc.id);
-    expect(m.features.map((f) => f.doc.id)).toEqual(bs.features.map((d) => d.id));
+    expect(m.lead?.id).toBe(ranked[0].id);
+    expect(m.features.map((f) => f.doc.id)).toEqual(ranked.slice(1, 5).map((d) => d.id));
   });
 
   it("features are the new-since-visit items when at least two exist", () => {
@@ -257,7 +212,7 @@ describe("echoes + index hero", () => {
     const art = { kind: "created", months_ago: 12, title: "t", detail: "", source_relative: "a/b.html" } as EchoOut;
     expect(echoTarget("k", art, href)).toBe("/a/k/a/b.html");
     const ses = { kind: "worked", months_ago: 12, title: "t", detail: "", session_id: "s 1" } as EchoOut;
-    expect(echoTarget("k", ses, href)).toBe("/sessions?kb=k&focus=s%201");
+    expect(echoTarget("k", ses, href)).toBe("/sessions/s%201");
     expect(echoTarget("k", { ...ses, session_id: undefined } as EchoOut, href)).toBeNull();
   });
   it("pickIndexHero prefers the root index.html", () => {

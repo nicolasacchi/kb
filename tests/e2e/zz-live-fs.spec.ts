@@ -48,7 +48,7 @@ test.describe("live filesystem updates", () => {
     const probePath = join(CORPUS as string, probe.name);
     const card = page.getByRole("link", { name: new RegExp(probe.title) });
 
-    await page.goto(`http://127.0.0.1:${PORT}/`);
+    await page.goto(`http://127.0.0.1:${PORT}/?view=grid`);
     // Gallery is up (a known canon card is visible) and the probe
     // artifact is not present yet.
     await expect(

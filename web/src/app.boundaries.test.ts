@@ -110,6 +110,7 @@ const REQUIRED = [
   "notify",
   "pulse",
   "peek",
+  "page-count",
 ];
 
 describe("app.tsx boundaries (BPH-A1, invariant #32)", () => {
@@ -134,6 +135,7 @@ describe("app.tsx boundaries (BPH-A1, invariant #32)", () => {
   it("safe mode skips the optional hosts and shows the strip only in safe mode", () => {
     const by = (l: string) => hosts.find((h) => h.label === l)!;
     expect(by("notify").skippedInSafe).toBe(true);
+    expect(by("page-count").skippedInSafe).toBe(true);
     expect(by("pulse").skippedInSafe).toBe(true);
     expect(by("peek").skippedInSafe).toBe(true);
     expect(by("new-build-notice").skippedInSafe).toBe(true);

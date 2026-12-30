@@ -142,14 +142,12 @@ async function resetReaderChrome(page: Page) {
   });
 }
 
-/** Open a canon artifact and wait for the Folder list (inspector default "all"). */
+/** Open a canon artifact and wait for the Folder list of its panel. */
 async function gotoArtifact(page: Page, sourceRel: string) {
   await page.goto(`http://127.0.0.1:${PORT}/a/canon/${sourceRel}`);
   await expect(
     page.getByRole("navigation", { name: "artifact context" }),
   ).toBeVisible();
-  // Focus the Folder tab so the move control is not buried under stacked
-  // About sections (and so mobile sheet content is the folder browser).
   const folderTab = page.locator('[data-kb-itab="folder"]');
   if (await folderTab.count()) {
     await folderTab.click();
@@ -216,8 +214,8 @@ test.describe("spa move / rename-folder UI (F4)", () => {
     await expect(
       page
         .getByRole("navigation", { name: "artifact context" })
-        .locator(".kb-ctxbar__crumb"),
-    ).toContainText(FILE);
+        .locator(".kb-ctxbar__crumb b"),
+    ).toHaveAttribute("title", FILE);
 
     // Success toast from MoveArtifactModal (toast.ok(`moved to ${…}`)).
     await expect(
@@ -272,11 +270,11 @@ test.describe("spa move / rename-folder UI (F4)", () => {
     await page.goto(
       `http://127.0.0.1:${PORT}/?kb=canon&folder=${encodeURIComponent(FROM)}`,
     );
-    // Folder-scoped gallery: the ViewBar's More holds the rename verb (DK-LIB-A).
+    // An open folder: the Library's own "..." holds the rename verb.
     await expect(
       page.getByRole("link", { name: new RegExp(TITLE) }),
     ).toBeVisible({ timeout: 15_000 });
-    await page.locator("[data-kb-viewbar-more]").click();
+    await page.locator(".kb-lib__head").getByRole("button", { name: "More", exact: true }).click();
     await expect(page.locator('[data-kb-act="rename-folder"]')).toBeVisible({
       timeout: 15_000,
     });
@@ -307,8 +305,8 @@ test.describe("spa move / rename-folder UI (F4)", () => {
         .filter({ hasText: /renamed folder/ }),
     ).toBeVisible({ timeout: 5_000 });
 
-    // The folder header is the breadcrumb in the Library bar's lead (the h1 is tag-only now).
-    await expect(page.locator(".kb-gallery-viewbar .kb-viewbar__lead")).toContainText(TO);
+    // The path above the list names the open folder.
+    await expect(page.locator(".kb-lib__where .gallery-crumbs")).toContainText(TO);
 
     const after = await waitIndexed(request, newRel);
     expect(after.id).not.toBe(before.id);

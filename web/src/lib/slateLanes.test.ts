@@ -16,7 +16,6 @@ import {
   seenTitle,
   questionsForYou,
   splitQuiet,
-  takesBySession,
   QUIET_AFTER_SECS,
   warnRows,
   SEEN_KINDS,
@@ -342,34 +341,6 @@ describe("splitQuiet — 14 days without a post", () => {
     const { shown, quiet } = splitQuiet(rows, nowSecs * 1000);
     expect(shown.map((s) => s.slug)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
     expect(quiet.map((s) => s.slug)).toEqual(["s6", "s7"]);
-  });
-});
-
-describe("takesBySession — exact session id only", () => {
-  const take = (seq: number, session_id: string, age_secs: number, subject?: string) => ({
-    seq,
-    session_id,
-    age_secs,
-    line: `line ${seq}`,
-    ...(subject ? { subject } : {}),
-  });
-
-  it("keeps the newest take across slates and counts the others", () => {
-    const map = takesBySession(
-      [
-        slate("one", { live_takes: [take(1, "sid-a", 500, "old"), take(2, "sid-b", 30)] }),
-        slate("two", { live_takes: [take(3, "sid-a", 60, "new"), take(4, "sid-a", 900, "older")] }),
-      ],
-      10_000_000,
-    );
-    expect(map.get("sid-a")).toEqual({ subject: "new", slug: "two", atUnix: 9940, more: 2 });
-    expect(map.get("sid-b")).toEqual({ subject: "line 2", slug: "one", atUnix: 9970, more: 0 });
-    expect(map.get("sid-")).toBeUndefined();
-  });
-
-  it("is empty while loading and on an older daemon", () => {
-    expect(takesBySession(undefined, 0).size).toBe(0);
-    expect(takesBySession([slate("x")], 0).size).toBe(0);
   });
 });
 

@@ -23,13 +23,13 @@ export const AGENTS_SCHEMA = "kb-agents/1";
 
 const STATES: readonly TermAgentState[] = ["open", "finished", "failed", "stopped", "no-end"];
 const STATUSES: readonly TermAgentRunStatus[] = ["open", "completed", "failed", "killed", "ended", "no-end"];
-const REASONS: readonly TermAgentsReason[] = ["unbound", "unsupported-harness", "not-found", "runner-too-old", "unavailable"];
-const WHYS: readonly TermAgentWhy[] = ["limit", "error"];
+export const AGENTS_REASONS: readonly TermAgentsReason[] = ["unbound", "unsupported-harness", "not-found", "runner-too-old", "unavailable"];
+export const AGENT_WHYS: readonly TermAgentWhy[] = ["limit", "error"];
 
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+export const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** The fields of `keys` that are numbers. One that is not known is absent on the wire, and stays absent. */
-function numbers<K extends string>(v: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, number>> {
+export function numbers<K extends string>(v: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, number>> {
   const out: Partial<Record<K, number>> = {};
   for (const k of keys) {
     const n = num(v[k]);
@@ -38,7 +38,7 @@ function numbers<K extends string>(v: Record<string, unknown>, keys: readonly K[
   return out;
 }
 
-function texts<K extends string>(v: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, string>> {
+export function texts<K extends string>(v: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, string>> {
   const out: Partial<Record<K, string>> = {};
   for (const k of keys) {
     const s = str(v[k]);
@@ -57,7 +57,7 @@ function agentOf(v: unknown): TermAgent | null {
   const id = str(v.id);
   const state = oneOf(v.state, STATES);
   if (!id || state === null) return null;
-  const why = oneOf(v.why, WHYS);
+  const why = oneOf(v.why, AGENT_WHYS);
   const last = toolOf(v.last_tool);
   const open = isRecord(v.pending) ? v.pending : null;
   const openName = open === null ? null : str(open.name);
@@ -75,6 +75,8 @@ function agentOf(v: unknown): TermAgent | null {
       ? { pending: { count: num(open.count) ?? 1, name: openName, ...texts(open, ["target"]), ...numbers(open, ["since_unix"]) } }
       : {}),
     ...(last !== null ? { last_tool: last } : {}),
+    // The first sentence of what it gave back, or of its error; absent from an older daemon.
+    ...texts(v, ["said"]),
   };
 }
 
@@ -105,6 +107,7 @@ function runOf(v: unknown): TermAgentRun | null {
       : {}),
     agents_omitted: v.agents_omitted === true,
     agents: decodeRows(v.agents, agentOf).ok,
+    ...texts(v, ["said"]),
   };
 }
 
@@ -114,7 +117,7 @@ export function parseAgents(body: unknown): TermAgentsAnswer | null {
   const asOf = num(body.as_of_unix);
   if (asOf === null) return null;
   const { available } = body;
-  const reason = available ? null : (oneOf(body.reason, REASONS) ?? "unavailable");
+  const reason = available ? null : (oneOf(body.reason, AGENTS_REASONS) ?? "unavailable");
   return {
     schema: AGENTS_SCHEMA,
     available,
@@ -129,13 +132,13 @@ export function parseAgents(body: unknown): TermAgentsAnswer | null {
   };
 }
 
-const request = (signal?: AbortSignal): RequestInit => ({
+export const agentsRequest = (signal?: AbortSignal): RequestInit => ({
   headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
   cache: "no-store",
   ...(signal ? { signal } : {}),
 });
 
-const agentsUrl = (termId: string): string => `${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/agents`;
+export const agentsUrl = (termId: string): string => `${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/agents`;
 
 /**
  * One read of the list. `run` asks for the agents of an older run too. Null = this daemon has no such list for us
@@ -143,7 +146,7 @@ const agentsUrl = (termId: string): string => `${currentDaemonBase()}/api/terms/
  * What was read before stays on the page then.
  */
 export async function fetchTermAgents(termId: string, run?: string, signal?: AbortSignal): Promise<TermAgentsAnswer | null> {
-  const res = await fetch(`${agentsUrl(termId)}${run !== undefined ? `?${new URLSearchParams({ run })}` : ""}`, request(signal));
+  const res = await fetch(`${agentsUrl(termId)}${run !== undefined ? `?${new URLSearchParams({ run })}` : ""}`, agentsRequest(signal));
   if (res.status >= 500) throw new Error(`agents ${res.status}`);
   if (!res.ok) return null;
   return parseAgents(await res.json().catch(() => null));
@@ -162,7 +165,7 @@ export async function fetchAgentTail(
   if (cursor !== undefined) qs.set("cursor", cursor);
   const q = qs.toString();
   try {
-    const res = await fetch(`${agentsUrl(termId)}/${encodeURIComponent(agent)}/tail${q ? `?${q}` : ""}`, request(signal));
+    const res = await fetch(`${agentsUrl(termId)}/${encodeURIComponent(agent)}/tail${q ? `?${q}` : ""}`, agentsRequest(signal));
     // 404: the pair is not in the list of this terminal's session.
     if (!res.ok) return unavailableTail(null, res.status === 404 ? "not-found" : "tail-unavailable");
     return parseTail(await res.json(), null);

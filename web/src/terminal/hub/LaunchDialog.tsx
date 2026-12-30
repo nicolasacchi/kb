@@ -104,6 +104,7 @@ import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { fullscreenGivesUp, useCanLaunchFullscreen, useFullscreenHarnesses } from "./useLaunchRenderers";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
+import { SECOND_COPY, type BusyPlace } from "./elsewhere";
 import {
   groupCwdsByProject,
   isPlainResumeToken,
@@ -125,6 +126,8 @@ export type LaunchDialogProps = {
   past?: boolean;
   /// Whose New session button was pressed: its project comes first.
   first?: StartsDoor;
+  /// Where the sessions run that run in no terminal of their own.
+  busy?: ReadonlyMap<string, BusyPlace>;
 };
 
 /// `start`: the projects, or the form when there are none. `all`: every project. `change`: the form as a row filled it
@@ -156,7 +159,7 @@ export function LaunchDialog(props: LaunchDialogProps) {
   return <LaunchBody {...props} />;
 }
 
-function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogProps) {
+function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchDialogProps) {
   const phone = usePhonePanel();
   const [page, setPage] = useState<Page>(past === true ? "past" : "start");
   // The view that Back leads to: a row can be changed from the full list too.
@@ -360,6 +363,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     };
   };
   const resumeAs = resuming === null ? null : resumeTarget(resuming, resumeIn, resumeCwd, goneCwd);
+  const runsIn = resuming === null ? undefined : busy?.get(resuming.segment_of ?? resuming.session_id);
   const resumeInvalid = resumeAs === null ? null : validateCwd(resumeAs.cwd);
 
   const cwdTrim = cwd.trim();
@@ -420,16 +424,19 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
 
   // The dialog opens ready to start its first row. Whoever has moved the focus into a view by then keeps it.
   const opened = useRef(false);
+  // What this render was asked for. A press can come before the effects of the render that it was made on have run:
+  // those leave its wish to the view that it opens.
+  const due = { want: want.current };
   const canStart = shownRows !== null && view === "form" && prefillSid === undefined;
   useEffect(() => {
     if (!canStart || opened.current) return;
     opened.current = true;
-    if (want.current === null && !rootRef.current?.contains(document.activeElement)) want.current = FIRST_START;
+    if (want.current === null && !rootRef.current?.contains(document.activeElement)) want.current = due.want = FIRST_START;
   }, [canStart]);
   // After each change of view: the control the operator is most likely to use next has the focus.
   useEffect(() => {
     const w = want.current;
-    if (w === null) return;
+    if (w === null || w !== due.want) return;
     want.current = null;
     const all = [...(rootRef.current?.querySelectorAll<HTMLElement>(w.sel) ?? [])];
     const el = all.find((x) => w.row === undefined || x.dataset.project === w.row);
@@ -1049,6 +1056,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
               <dd>{resumeAs.name}</dd>
             </div>
           </dl>
+          {runsIn !== undefined && (
+            <p role="alert" className="kb-launch__err" data-testid="launch-runs-elsewhere">
+              {runsIn === "outside" ? "It runs outside kb now." : "It runs inside one of your terminals now."} {SECOND_COPY}
+            </p>
+          )}
           {goneCwd !== null && (
             <p role="alert" className="kb-launch__err" data-testid="launch-folder-gone">
               This folder is not there any more: {goneCwd}. Choose where it goes on.

@@ -2,16 +2,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { RAIL_TAB_ORDER, railTabs, registerRailTab, resetRailTabs, type RailTab } from "./registry";
 
-const IDS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"];
+const IDS = ["now", "conversation", "agents", "changes", "files", "knowledge", "board", "commands"];
 
 afterEach(() => resetRailTabs());
 
 describe("rail registry", () => {
-  it("ships the seven placeholder tabs in the fixed order", () => {
+  it("ships the eight placeholder tabs in the fixed order", () => {
     expect(railTabs().map((t) => t.id)).toEqual(IDS);
     expect(railTabs().map((t) => t.label)).toEqual([
       "Now",
       "Conversation",
+      "Agents",
       "Changes",
       "Files",
       "Knowledge",
@@ -38,10 +39,10 @@ describe("rail registry", () => {
   });
 
   it("every new id accepts a registration", () => {
-    for (const id of ["now", "changes", "knowledge", "board"] as const) {
+    for (const id of ["now", "agents", "changes", "knowledge", "board"] as const) {
       registerRailTab({ id, label: id, node: null });
     }
-    expect(railTabs().map((t) => t.label)).toEqual(["now", "Conversation", "changes", "Files", "knowledge", "board", "Commands"]);
+    expect(railTabs().map((t) => t.label)).toEqual(["now", "Conversation", "agents", "changes", "Files", "knowledge", "board", "Commands"]);
   });
 
   it("a tab may carry a useBadge hook", () => {

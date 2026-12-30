@@ -23,6 +23,8 @@ interface State {
   gen: string;
   missing: boolean;
   turns40Bytes: number | null;
+  /** WAYS-LEFT: the turns the conversation went back from. */
+  left?: string[];
 }
 
 const VIEW = "[data-kb-convview]";
@@ -165,7 +167,14 @@ async function mockView(page: Page, st: State): Promise<void> {
       turns_total: st.turns.length,
       turns_returned: picked.length,
     };
-    if (fields.includes("turns")) body.turns = picked;
+    if (fields.includes("turns")) {
+      body.turns = picked;
+      const isIn = (id: string): boolean => (picked as unknown as Array<{ id: string }>).some((t) => t.id === id);
+      const within = (st.left ?? []).filter(isIn);
+      const elsewhere = (st.left ?? []).filter((id) => !isIn(id));
+      if (within.length > 0) body.rewound_turns = within;
+      if (elsewhere.length > 0) body.rewound_elsewhere = elsewhere;
+    }
     if (fields.includes("conversation")) {
       body.conversation = {
         schema: "conversation/1",
@@ -192,12 +201,12 @@ async function mockView(page: Page, st: State): Promise<void> {
 
 async function openTerm(
   page: Page,
-  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean; uuid?: string; mode?: ReaderMode } = {},
+  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean; uuid?: string; mode?: ReaderMode; left?: string[] } = {},
 ): Promise<{ stats: Stats; st: State }> {
   await seedReaderMode(page, opts.mode ?? "pane");
   const turns = opts.rich ? makeRichTurns() : makeTurns(opts.turns ?? 24);
   if (opts.uuid) turns.push(richTurn(turns.length, "assistant", [{ item: "Prose", text: `Compare with session ${opts.uuid} before you continue.` }]));
-  const st: State = { turns, gen: freshGen(turns.length), missing: opts.missing ?? false, turns40Bytes: null };
+  const st: State = { turns, gen: freshGen(turns.length), missing: opts.missing ?? false, turns40Bytes: null, ...(opts.left ? { left: opts.left } : {}) };
   const stats = (await installFakeTerminal(page, {
     total: 300,
     seedLines: 300,
@@ -840,6 +849,65 @@ for (const vp of [
     });
   });
 }
+
+// ---- WAYS-LEFT: the line where the conversation went back ----
+
+const tid = (n: number): string => `t-${String(n).padStart(12, "0")}`;
+const LEFT = '[data-testid="convview-left"]';
+const LEFT_SHOW = '[data-testid="convview-left-show"]';
+
+/** One folded line; Show opens the messages under it and the line itself does not move; Hide folds them again. */
+async function expectLeftLine(page: Page): Promise<void> {
+  const line = page.locator(LEFT);
+  const of = (n: number): Locator => page.locator(`${SCROLL} [data-turn="${tid(n)}"]`);
+  await expect(line).toHaveCount(1);
+  await expect(line).toContainText("Here the conversation went back. 2 messages were left behind.");
+  await expect(of(3)).toHaveCount(1);
+  await expect(of(4)).toHaveCount(0);
+  await expect(of(5)).toHaveCount(0);
+  await expect(of(6)).toHaveCount(1);
+  await line.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  const topOf = async (): Promise<number> => (await page.locator(LEFT_SHOW).boundingBox())!.y;
+  const before = await topOf();
+  await page.locator(LEFT_SHOW).click();
+  await expect(of(4)).toHaveCount(1);
+  await expect(of(5)).toHaveCount(1);
+  await expect(page.locator(LEFT_SHOW)).toHaveText("Hide");
+  await page.waitForTimeout(300);
+  expect(Math.abs((await topOf()) - before)).toBeLessThanOrEqual(2);
+  expect(await page.locator(SCROLL).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await page.locator(LEFT_SHOW).click();
+  await expect(of(4)).toHaveCount(0);
+}
+
+test.describe("WAYS-LEFT desktop 1280x720", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  test("messages that were left behind are one folded line that opens in place", async ({ page }) => {
+    await openTerm(page, { turns: 10, left: [tid(4), tid(5)] });
+    await openReader(page);
+    await expectLeftLine(page);
+  });
+});
+
+test.describe("WAYS-LEFT phone 390x642", () => {
+  test.use({ viewport: { width: 390, height: 642 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+  test("messages that were left behind are one folded line with a 44 px button", async ({ page }) => {
+    await installCloseWatcherStub(page);
+    await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX, drive: true, viewer: "ws-e2eviewer01" });
+    const turns = makeTurns(10);
+    await mockView(page, { turns, gen: freshGen(turns.length), missing: false, turns40Bytes: null, left: [tid(4), tid(5)] });
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await openPhoneReader(page);
+    const box = (await page.locator(LEFT_SHOW).boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    await expectLeftLine(page);
+  });
+});
 
 async function beat(request: APIRequestContext, event: string, detail?: object): Promise<void> {
   const r = await request.post(`${BASE}/api/sessions/beat`, {

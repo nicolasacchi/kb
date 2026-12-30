@@ -9,6 +9,7 @@ import {
   fetchKeysOffer,
   fetchDispatchRules,
   fetchDispatchPolicy,
+  cardGone,
   revokeRule,
   setHandsOff,
   setPaused,
@@ -160,6 +161,27 @@ describe("operator mutations", () => {
     expect(e.status).toBe(409);
     expect(e.code).toBe("dispatch-not-pending");
     expect(e.message).toContain("d-1 is queued");
+  });
+
+  it("names a refusal that is only in `type`, and tells a question that is gone from one that changed", async () => {
+    const refuse = async (code: string, detail: string): Promise<unknown> => {
+      stubFetch(new Response(JSON.stringify({ type: `urn:kb:errors:${code}`, title: "Conflict", status: 409, detail }), { status: 409 }));
+      return decidePerm("d-1", "allow", "Bash", "ab").catch((x) => x);
+    };
+    expect(((await refuse("stale-block", "x")) as DispatchApiError).code).toBe("stale-block");
+    for (const [code, detail, gone] of [
+      ["stale-block", "d-1 is no longer the request you saw: it was answered or closed", "closed"],
+      ["stale-block", "d-1 is no longer the request you saw: the tool or arguments changed", null],
+      ["stale-dialog", "the dialog is gone: the session is no longer blocked", "answered"],
+      ["stale-dialog", "the terminal shows no question: nothing was sent", "unseen"],
+      ["stale-block", "d-1 is no longer waiting for an answer (answered, expired or replaced)", "closed"],
+      ["stale-dialog", "the terminal does not show this command whole: nothing was sent", null],
+      ["already-answered", "this question was answered already", "closed"],
+      ["text-redacted", "a part is hidden", null],
+    ] as const) {
+      expect(cardGone(await refuse(code, detail)), detail).toBe(gone);
+    }
+    expect(cardGone(new Error("offline"))).toBeNull();
   });
 
   it("keeps a bodiless 404 (a tier that is off) as a code-less error", async () => {

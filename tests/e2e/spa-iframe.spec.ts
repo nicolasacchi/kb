@@ -14,7 +14,7 @@ test.describe("spa detail view", () => {
   test("clicking a card navigates to /a/{kb}/{path} and the iframe loads", async ({
     page,
   }) => {
-    await page.goto(`http://127.0.0.1:${port()}/`);
+    await page.goto(`http://127.0.0.1:${port()}/?view=grid`);
     const card = page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ });
     await expect(card).toBeVisible();
     await card.click();
@@ -77,7 +77,7 @@ test.describe("spa detail view", () => {
       });
     });
 
-    await page.goto(`http://127.0.0.1:${port()}/`);
+    await page.goto(`http://127.0.0.1:${port()}/?view=grid`);
     // Gallery rendered → identity has resolved and been checked.
     await expect(
       page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),

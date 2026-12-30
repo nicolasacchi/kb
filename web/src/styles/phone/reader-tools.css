@@ -16,12 +16,12 @@
     --phone2-reader-tools: 1;
   }
 
-  /* PH2-TOOLS-A: the open sheet is a peek, about 45vh. The old 85vh base rule is gone (SHELL-2 swept it). */
+  /* Half the window, as the terminals' sheet: the page above it stays in sight. */
   :root:root .detail--with-inspector .kb-pinsp,
   :root:root .detail--with-panel .kb-pinsp,
   :root:root .detail--with-versions .kb-pinsp {
-    height: 45vh;
-    height: 45dvh;
+    height: calc(50vh + var(--touch-min) / 3);
+    height: calc(50dvh + var(--touch-min) / 3);
   }
 
   /* The sheet itself takes the focus when it opens; the ring belongs to its controls. */
@@ -29,46 +29,53 @@
     outline: none;
   }
 
-  /* The rail is a 44 px icon instrument. */
-  :root:root .kb-pinsp__icons {
-    padding: 0;
-    gap: 0;
-    border-bottom: 0;
-    box-shadow: inset 0 -1px 0 var(--rule);
+  /* A session in progress is shown in the page, above the document: it leaves it the larger part. */
+  :root:root .kb-livetail {
+    max-height: 30vh;
+    max-height: 30dvh;
   }
-  :root:root .kb-pinsp__rail-gap {
-    margin: 0;
-  }
-  :root:root .kb-pinsp__itab {
-    height: var(--touch-min);
-    min-height: var(--touch-min);
+
+  /* The tabs are 44 px. */
+  :root:root .kb-pinsp__icons > .kb-panel__tab {
     min-width: var(--touch-min);
-    touch-action: manipulation;
-    -webkit-touch-callout: none;
-    user-select: none;
-  }
-  /* The count clears the glyph: above it and at its side. */
-  :root:root .kb-pinsp__itab-badge {
-    top: calc(var(--pad-2h) * -1);
-    left: calc(100% - 2px);
-  }
-  :root:root .kb-pinsp__rail-cap {
-    flex: none;
-    padding: 0 var(--pad-3);
-    font-size: var(--fs-xs);
-    line-height: 1.4;
-    color: var(--ink-mute);
-  }
-
-  /* Room by padding, not by flex: the summary keeps its triangle. */
-  :root:root .kb-pinsp__details > summary {
-    padding-block: var(--pad-2h);
-  }
-
-  /* Contents leads About: topics rows are 44 px targets. */
-  :root:root .kb-pinsp__toc-row,
-  :root:root .kb-pinsp__topics-toggle {
     min-height: var(--touch-min);
+    touch-action: manipulation;
+  }
+  /* So is everything one can press in About, Links, Folder and Sessions. Comments and Versions have rules of
+     their own (reader-comments.css). */
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) button,
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) a[href],
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) summary,
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) label,
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) .kb-panel__field {
+    box-sizing: border-box;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  /* A link is an inline box: it must be a flex box for a minimum height to apply. Not a file of the folder, which
+     is a grid with its date at the right, nor the name of the session, which ends in an ellipsis. */
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) a[href]:not(.kb-pinsp__folder-row) {
+    display: inline-flex;
+    align-items: center;
+  }
+  :root:root .kb-pinsp__body:not(.kb-panel__body--fill) .kb-pinsp__written a[href] {
+    display: block;
+    line-height: var(--touch-min);
+  }
+  :root:root .kb-pinsp__body .kb-panel__summary {
+    line-height: var(--touch-min);
+  }
+  /* A smaller field makes iOS zoom the page when it takes the focus. */
+  :root:root .kb-pinsp__body .kb-panel__field {
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-pinsp__marks,
+  :root:root .kb-pinsp__written {
+    min-height: var(--touch-min);
+  }
+  /* Between the lines and what follows, the targets are room enough. */
+  :root:root .kb-pinsp__passport-line {
+    row-gap: 0;
   }
 
   /* The full-screen control exists only while immersive (TSX); a 44 px exit control at today's position, and
@@ -88,5 +95,12 @@
   }
   :root:root .pages__item {
     min-height: var(--touch-min);
+  }
+}
+
+/* Six tabs of 44 px leave the open one its name, not a number beside it: that one goes to the corner. */
+@media (max-width: 399px) {
+  :root:root .kb-pinsp__icons .kb-panel__badge--inline {
+    position: absolute;
   }
 }

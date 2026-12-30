@@ -7,6 +7,7 @@ import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import type { LiveStatusRow } from "../../api/sessions";
 import { useTermRail } from "../rail/context";
+import { UNSURE_WORDS } from "./askFacts";
 import { deriveNeeds, firstLine } from "./needsYou";
 
 /** Says a new ask through `say` (the setter of the region's text) while `covered`, and takes it back when it is over. */
@@ -14,7 +15,8 @@ export function useCoveredNeeds(covered: boolean, rows: readonly LiveStatusRow[]
   const { sid, presumed } = useTermRail();
   const { attentionRows } = useSnoozedRows(rows);
   const needs = sid && !presumed ? deriveNeeds(attentionRows.find((r) => r.session_id === sid), undefined) : null;
-  const line = needs === null ? null : needs.source === "none" ? "Needs you" : `Needs you: ${firstLine(needs.text)}`;
+  const lead = needs?.unsure ? UNSURE_WORDS : "Needs you";
+  const line = needs === null ? null : needs.source === "none" ? lead : `${lead}: ${firstLine(needs.text)}`;
   /** The ask that was said, here or by the notice. */
   const heard = useRef<string | null>(null);
   useEffect(() => {

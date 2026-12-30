@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 //
-// OL R2 — ONE reading line combining est. read time and "read by you"
-// progress; `.kb-pinsp__readby` stays on it.
+// How far the reader is, in one sentence; where they stopped, to go on from; and the mark.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReadingSummary } from "../../api/reading";
+import type { ReadMarkControl } from "../../hooks/useReadMark";
 import ReadingLine from "./ReadingLine";
 
 afterEach(cleanup);
@@ -16,77 +16,79 @@ const summary = {
   visit_count: 2,
   stopped_at: null,
 } as unknown as ReadingSummary;
+const stoppedAt = (pct: number) =>
+  ({ ...summary, stopped_at: { text: "Part two", section_id: "p2", pct } }) as unknown as ReadingSummary;
+const mark = (state: ReadMarkControl["state"], by: ReadMarkControl["mark"] = null, toggle = () => undefined) => ({
+  readMark: { state, mark: by, toggle } as ReadMarkControl,
+});
+const text = (c: HTMLElement) => c.querySelector(".kb-pinsp__reading")!.textContent!.replace(/\s+/g, " ").trim();
 
 describe("ReadingLine", () => {
-  it("puts est., the furthest point, the paced share, active and visits on one readby line", () => {
+  it("says the state, the furthest point and the length in one sentence each", () => {
+    const { container } = render(<ReadingLine readMin={21} progress={{ pct: 55, isDone: false }} summary={summary} {...mark("in_progress")} />);
+    expect(text(container)).toBe("In progress. You reached 80%. About 21 min to read.");
+  });
+
+  it("takes the live progress when nothing is kept yet", () => {
+    const { container } = render(<ReadingLine readMin={3} progress={{ pct: 12, isDone: false }} summary={null} {...mark("in_progress")} />);
+    expect(text(container)).toContain("You reached 12%");
+  });
+
+  it("knows only the length where reading is not recorded", () => {
+    const { container } = render(<ReadingLine readMin={3} summary={null} />);
+    expect(text(container)).toBe("About 3 min to read.");
+    expect(container.querySelector("button, .kb-pinsp__progress")).toBeNull();
+  });
+
+  it("keeps the room of the bar and the button while the state is on its way", () => {
+    const { container } = render(<ReadingLine readMin={3} waiting />);
+    expect(container.querySelector(".kb-pinsp__progress")).not.toBeNull();
+    expect(container.querySelector(".kb-pinsp__marks")).not.toBeNull();
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  it("goes to where the reader stopped", () => {
+    const onJump = vi.fn();
     const { container } = render(
-      <ReadingLine readMin={21} progress={{ pct: 55, isDone: false }} summary={summary} />,
+      <ReadingLine readMin={3} summary={stoppedAt(40)} {...mark("in_progress")} sections={[{ id: "p2" }]} onJump={onJump} />,
     );
-    const lines = container.querySelectorAll(".kb-pinsp__readby");
-    expect(lines).toHaveLength(1);
-    const t = lines[0].textContent!.replace(/\s+/g, " ");
-    expect(t).toContain("est. 21 min");
-    expect(t).toContain("read up to 80%");
-    expect(t).toContain("55% at reading pace");
-    expect(t).toContain("active 1m 15s");
-    expect(t).toContain("2 visits");
-    expect(container.textContent).not.toContain("Read by you");
+    expect(container.querySelector(".kb-pinsp__readby--stop")!.textContent).toBe("You stopped at Part two.");
+    fireEvent.click(container.querySelector('[data-kb-act="reading-stop"]')!);
+    expect(onJump).toHaveBeenCalledWith("p2");
   });
 
-  it("never begins a part with the separator, so a wrapped line does not either", () => {
-    const { container } = render(<ReadingLine readMin={21} summary={summary} />);
-    const parts = [...container.querySelectorAll(".kb-pinsp__reading-part")].map((p) => p.textContent!);
-    expect(parts.length).toBeGreaterThan(2);
-    for (const p of parts) expect(p.trimStart().startsWith("·")).toBe(false);
-    expect(parts[parts.length - 1]!.trimEnd().endsWith("·")).toBe(false);
-  });
-
-  it("names no stop point at the very start, nor once the page is read", () => {
-    const at = (pct: number) =>
-      ({ ...summary, stopped_at: { text: "Part two", pct } }) as unknown as ReadingSummary;
-    const start = render(<ReadingLine readMin={3} summary={at(0)} />);
-    expect(start.container.querySelector(".kb-pinsp__readby--stop")).toBeNull();
-    const read = render(
-      <ReadingLine readMin={3} summary={at(40)} readMark={{ state: "read", mark: null, toggle: () => undefined }} />,
-    );
-    expect(read.container.querySelector(".kb-pinsp__readby--stop")).toBeNull();
-  });
-
-  it("falls back to the live progress when nothing is persisted", () => {
+  it("only names that place when its section is gone from the document", () => {
     const { container } = render(
-      <ReadingLine readMin={3} progress={{ pct: 12, isDone: false }} summary={null} />,
+      <ReadingLine readMin={3} summary={stoppedAt(40)} {...mark("in_progress")} sections={[{ id: "other" }]} onJump={() => undefined} />,
     );
-    const t = container.querySelector(".kb-pinsp__readby")!.textContent!;
-    expect(t).toContain("read up to 12%");
-    expect(t).not.toContain("reading pace");
+    expect(container.querySelector(".kb-pinsp__readby--stop")!.textContent).toBe("You stopped at Part two.");
+    expect(container.querySelector('[data-kb-act="reading-stop"]')).toBeNull();
   });
 
-  it("marked unread it shows no percentage and no stop point, and offers Mark as read", () => {
+  it("names no such place without one, at the very start, nor once the document is read", () => {
+    for (const [s, state] of [[summary, "in_progress"], [stoppedAt(0), "in_progress"], [stoppedAt(40), "read"]] as const) {
+      const { container } = render(<ReadingLine readMin={3} summary={s} {...mark(state)} />);
+      expect(container.querySelector(".kb-pinsp__readby--stop")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("marked unread it shows no percentage and no stopping place, and offers Mark as read", () => {
     const toggle = vi.fn();
     const { container } = render(
-      <ReadingLine
-        readMin={3}
-        progress={{ pct: 80, isDone: false }}
-        summary={{ ...summary, stopped_at: { text: "Part two", pct: 40 } } as unknown as ReadingSummary}
-        readMark={{ state: "unread", mark: "unread", toggle }}
-      />,
+      <ReadingLine readMin={3} progress={{ pct: 80, isDone: false }} summary={stoppedAt(40)} {...mark("unread", "unread", toggle)} />,
     );
     expect(container.textContent).not.toContain("%");
     expect(container.textContent).not.toContain("Part two");
     expect(screen.getByRole("status").textContent).toBe("Unread (marked by you)");
-    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+    const button = screen.getByRole("button", { name: "Mark as read" });
+    expect(button.className).toContain("kb-panel__btn--main");
+    fireEvent.click(button);
     expect(toggle).toHaveBeenCalledTimes(1);
   });
 
-  it("renders the stop line only when the summary has one", () => {
-    const { container } = render(
-      <ReadingLine
-        readMin={3}
-        summary={{ ...summary, stopped_at: { text: "Part two", pct: 40 } } as unknown as ReadingSummary}
-      />,
-    );
-    expect(container.querySelector(".kb-pinsp__readby--stop")!.textContent).toContain(
-      "Part two",
-    );
+  it("once read, the way back is a quiet button", () => {
+    render(<ReadingLine readMin={3} summary={summary} {...mark("read")} />);
+    expect(screen.getByRole("button", { name: "Mark as unread" }).className).toContain("kb-panel__btn--quiet");
   });
 });

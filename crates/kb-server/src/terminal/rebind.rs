@@ -354,6 +354,8 @@ fn bind_entries(state: &KbHandles, entries: &[TermSessionEntry], now: i64) -> us
             continue;
         }
         bound += 1;
+        // Its screen can be read from now on.
+        state.terminals.asks.wake();
         let Some((row, live, confidence)) = state.live_registry.session_for_term(&e.id, now) else {
             continue;
         };
@@ -368,6 +370,7 @@ fn bind_entries(state: &KbHandles, entries: &[TermSessionEntry], now: i64) -> us
                 .as_ref()
                 .map(kb_core::sessions::live::BlockedRequest::fingerprint),
             previous_reports_agents: existed && row.reports_agents(),
+            previous_asks: existed.then(|| row.asks.mark()),
             state: live,
             confidence,
             row,

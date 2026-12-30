@@ -29,7 +29,12 @@ test.describe("spa load", () => {
     // links anymore (gallery IS the root route).
     await expect(page.locator(".kb-selector-wrap .kb-ws")).toBeVisible();
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
-    // Cmd+K affordance is a button (D5+).
+    // The Library has a field of its own; every other page has the Cmd+K
+    // button in the bar (D5+).
+    await expect(
+      page.getByRole("searchbox", { name: "Search documents" }),
+    ).toBeVisible();
+    await page.goto(`http://127.0.0.1:${port()}/sessions`);
     await expect(
       page.getByRole("button", { name: /open search/i }),
     ).toBeVisible();

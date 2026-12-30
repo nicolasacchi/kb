@@ -1,6 +1,6 @@
-// GSPA1 — the two doors to the Guests board: a link in the Worklog head and a
-// row in the phone More sheet. Both render ONLY when `/api/identity` says the
-// tier is on (`guest.enabled === true`; optional chaining because an older
+// GSPA1 — the doors to the Guests board: a row in the phone More sheet and
+// (ELSEWHERE) a row in Settings, its home on every device; Ctrl+K has a row of its own (components/Cmdk.tsx). All render ONLY when
+// `/api/identity` says the tier is on (`guest.enabled === true`; optional chaining because an older
 // daemon or a test mock omits the field). Off: nothing is rendered and no
 // request is made, so every existing page's DOM is unchanged.
 //
@@ -31,25 +31,22 @@ function WaitingBadge({ n }: { n: number | null }) {
   );
 }
 
-function GuestsLinkOn({ phone }: { phone: boolean }) {
+function GuestsSettingsRowOn() {
   const n = useGuestPendingCount(true);
   return (
-    <Link
-      to="/guests"
-      className={`kb-guests-link${phone ? " kb-guests-link--phone" : ""}`}
-      data-testid="sessions-guests-link"
-      aria-label={n !== null && n > 0 ? `Guests, ${dropsWaitText(n)}` : undefined}
-      title="Guests board: who holds a key, what it reached, and the stop button"
-    >
-      Guests
-      <WaitingBadge n={n} />
-    </Link>
+    <p className="kb-guests-row">
+      <Link to="/guests" data-testid="settings-guests" aria-label={n !== null && n > 0 ? `Guests, ${dropsWaitText(n)}` : undefined}>
+        Guests
+        <WaitingBadge n={n} />
+      </Link>{" "}
+      who holds a key, and the stop button
+    </p>
   );
 }
 
-export function GuestsLink({ phone = false }: { phone?: boolean }) {
+export function GuestsSettingsRow() {
   if (!useGuestEnabled()) return null;
-  return <GuestsLinkOn phone={phone} />;
+  return <GuestsSettingsRowOn />;
 }
 
 function GuestsNavRowOn({ onNavigate }: { onNavigate: () => void }) {

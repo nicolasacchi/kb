@@ -31,10 +31,9 @@ vi.mock("../api/sse", () => ({
 vi.mock("../api/sessions", async (orig) => ({
   ...(await orig<typeof import("../api/sessions")>()),
   fetchSessionsPage: (...a: unknown[]) => h.page(...a),
-  fetchSessionRecollect: (...a: unknown[]) => h.recollect(...a),
 }));
 
-import { useSessionRecollect, useSessions } from "./useSessions";
+import { useSessions } from "./useSessions";
 
 const emit = (type: string) => h.listeners.get(type)?.forEach((fn) => fn({}));
 
@@ -54,7 +53,6 @@ function mountList(project?: string) {
   return renderHook(
     () => ({
       list: useSessions(undefined, undefined, true, project),
-      deep: useSessionRecollect("a deep query", undefined, true),
     }),
     { wrapper },
   );
@@ -68,7 +66,6 @@ beforeEach(() => {
       ? { sessions: [{ kb: "t", artifact_id: "new" }], next_cursor: 7, next_cursor_id: "new" }
       : { sessions: [{ kb: "t", artifact_id: "old" }] },
   );
-  h.recollect.mockResolvedValue({ sessions: [] });
 });
 afterEach(() => {
   cleanup();
@@ -89,7 +86,6 @@ describe("useSessions on session events", () => {
     await advance(0);
     expect(view.result.current.list.rows).toHaveLength(2);
     h.page.mockClear();
-    h.recollect.mockClear();
 
     for (let i = 0; i < 20; i++) {
       act(() => emit("session.captured"));
@@ -97,7 +93,6 @@ describe("useSessions on session events", () => {
     }
     await advance(10_000);
     expect(h.page).toHaveBeenCalledTimes(2);
-    expect(h.recollect).not.toHaveBeenCalled();
     // Back to the first page, with the newest capture on top.
     expect(view.result.current.list.rows.map((r) => r.artifact_id)).toEqual(["new"]);
   });

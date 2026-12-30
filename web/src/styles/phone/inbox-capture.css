@@ -152,6 +152,7 @@
     background: var(--bg-card);
     color: var(--ink);
     font: inherit;
+    white-space: nowrap;
     padding: 0 var(--pad-3);
   }
   :root:root .capture-phone__options {

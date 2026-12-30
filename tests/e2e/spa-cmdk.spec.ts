@@ -11,7 +11,8 @@ test.describe("Cmd+K search", () => {
   // focused element and the synthetic Control+K doesn't reliably reach
   // window-level keydown handlers in headless chromium. The button click
   // path exercises the same setCmdkOpen(true) entry, plus it tests the
-  // affordance the user actually sees in the topbar.
+  // affordance the user actually sees in the topbar. The Library has none
+  // (it has a search field of its own), so these start on the Worklog.
   async function openCmdk(page: import("@playwright/test").Page) {
     await page.getByRole("button", { name: /open search/i }).click();
     await expect(page.getByRole("dialog", { name: "search" })).toBeVisible();
@@ -20,7 +21,7 @@ test.describe("Cmd+K search", () => {
   test("opens, Tab cycles modes, results render, Enter navigates", async ({
     page,
   }) => {
-    await page.goto(`http://127.0.0.1:${port()}/`);
+    await page.goto(`http://127.0.0.1:${port()}/sessions?kb=canon`);
     await openCmdk(page);
     const dialog = page.getByRole("dialog", { name: "search" });
 
@@ -41,7 +42,7 @@ test.describe("Cmd+K search", () => {
   });
 
   test("Esc closes the modal", async ({ page }) => {
-    await page.goto(`http://127.0.0.1:${port()}/`);
+    await page.goto(`http://127.0.0.1:${port()}/sessions?kb=canon`);
     await openCmdk(page);
     const dialog = page.getByRole("dialog", { name: "search" });
     await page.keyboard.press("Escape");
@@ -51,7 +52,7 @@ test.describe("Cmd+K search", () => {
   test("hybrid mode without an embedder surfaces the 400 inline", async ({
     page,
   }) => {
-    await page.goto(`http://127.0.0.1:${port()}/`);
+    await page.goto(`http://127.0.0.1:${port()}/sessions?kb=canon`);
     await openCmdk(page);
     await page.getByRole("textbox", { name: "search query" }).fill("borrow");
     // Stays in hybrid (default). e2e fixture has no embedding_model.

@@ -194,3 +194,32 @@ async fn the_context_pack_skips_the_files_corpus_unless_federated() {
     let body = get_json(on.addr, "/api/context?q=zebrafish").await;
     assert_eq!(body["artifacts_matched"], 3, "{body}");
 }
+
+/// `holds=` and `except=` choose the corpora before the fan-out: what is left
+/// out takes no place among the hits and is not a failed corpus.
+#[tokio::test]
+async fn holds_and_except_narrow_the_corpora_that_are_asked() {
+    let s = boot(true).await;
+    for (more, want) in [
+        ("&holds=documents", vec!["alpha", "docs"]),
+        ("&holds=files", vec!["files"]),
+        ("&holds=documents,files&except=alpha", vec!["docs", "files"]),
+        ("&except=alpha,docs", vec!["files"]),
+        ("&holds=memory", vec![]),
+    ] {
+        let path = format!("/api/search?q=zebrafish&scope=all&mode=keyword{more}");
+        let body = get_json(s.addr, &path).await;
+        assert_eq!(sorted(hit_kbs(&body)), want, "{more}: {body}");
+        assert!(
+            body["degraded"].as_array().is_none_or(|a| a.is_empty()),
+            "{more}: a corpus nobody asked for did not fail: {body}"
+        );
+    }
+    let refused = reqwest::get(format!(
+        "http://{}/api/search?q=zebrafish&scope=all&holds=notes",
+        s.addr
+    ))
+    .await
+    .unwrap();
+    assert_eq!(refused.status(), 400);
+}

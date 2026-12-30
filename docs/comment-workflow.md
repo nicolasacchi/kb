@@ -409,6 +409,9 @@ Either way the flag disappears from `recall`/`triage` the moment the
 comment is resolved — both surfaces only ever look at OPEN `[kb-flag]`
 comments.
 
+The Memory page asks a person the same question under "To check": **It is
+right** resolves the comment, **Forget it** forgets the memory.
+
 ## Attachments (files & images)
 
 A comment or reply can carry file/image attachments, referenced inline in the

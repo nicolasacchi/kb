@@ -45,7 +45,7 @@ test("inbox-capture: capture sheet", async ({ page }, info) => {
     surface: "capture-sheet",
     open: async (p) => {
       await p.goto(`${BASE}/`);
-      await p.locator('.kb-head [data-kb-act="capture"]').click();
+      await p.locator('[data-kb-act="capture"]').click();
       await p.locator("[data-kb-sheet]").waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
     },
     regions: {

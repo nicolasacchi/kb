@@ -6,6 +6,11 @@
 // (waiting/cold) blocks the late-bind of a different session in the same
 // terminal until it ends or presumes ended; a `start` beat is unaffected.
 //
+// A copy of the conversation is a new session that starts in the same process
+// (`/branch` and the fork flag in Claude Code, `/fork` in omp), so its
+// `start` beat takes the terminal. Claude Code's `/fork` runs in the background
+// under another process and inherits KB_TERM_ID: only the pid tells it apart.
+//
 // This module is pure: no I/O, no async. The directory is in-memory only;
 // a failed runner list must never replace the directory (keep the old map).
 

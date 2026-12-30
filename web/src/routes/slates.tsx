@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { WorklogTabs } from "../components/nav/SectionTabs";
+import { useIdentity } from "../hooks/useArtifactHost";
 import { useSlates } from "../hooks/useSlates";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -17,7 +17,9 @@ import { glyphForKind } from "../lib/slateGlyphs";
 import SlateIcon from "../components/slate/SlateIcon";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
+import { sessionsUrl } from "../lib/sessionsUrl";
 import { relativeAge } from "../lib/time";
+import { buildHubUrl } from "../terminal/hub/termHub";
 import type { SlateSummary } from "../api/slateTypes";
 
 // SL4 — the slate list (the `/inbox` route's shape: one query, one ordered
@@ -41,6 +43,21 @@ const SECTION_CHIPS = [
   { key: "idea", kind: "idea", label: "ideas" },
   { key: "tried", kind: "tried", label: "tried" },
 ] as const;
+
+/** To the page whose door this one is under (`lib/navItems.ts`). Its room is there before it is known which. */
+function BackLink() {
+  const identity = useIdentity();
+  const terminals = identity?.terminal_admitted === true;
+  return (
+    <p className="slates-view__back">
+      {identity === null ? null : (
+        <Link to={terminals ? buildHubUrl({}) : sessionsUrl()} data-testid="slates-back">
+          <Icon.ArrowLeft aria-hidden="true" /> {terminals ? "Terminals" : "Worklog"}
+        </Link>
+      )}
+    </p>
+  );
+}
 
 export default function SlatesRoute() {
   useDocumentTitle("Slates");
@@ -136,7 +153,7 @@ export default function SlatesRoute() {
 
   return (
     <div className="slates-view">
-      <WorklogTabs />
+      <BackLink />
       <header className="slates-view__head">
         <h1 className="slates-view__title">Slates</h1>
         <p className="slates-view__sub">

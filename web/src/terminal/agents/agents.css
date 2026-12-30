@@ -1,11 +1,12 @@
-/* AGENTSUI - the Agents line, the list it opens, one agent's turns and the table of a finished workflow. Tokens only.
- * Inside a Conversation view the colours are the view's (`--kbcv-*`); in the Now tab and in the phone's sheets, which
- * lie outside it, they are the app's. A row has two lines of a fixed height, so a poll that brings another word or
- * figure moves nothing. */
+/* AGENTSUI, AGENTVIEW - the Agents tab (its list and one agent), the large view of an agent, its turns, and the one line
+ * that opens the tab. Tokens only. Inside a Conversation view the colours are the view's (`--kbcv-*`); everywhere else
+ * they are the app's. A row has two lines of a fixed height, so a poll that brings another word or figure moves
+ * nothing. Nothing here moves by itself but the mark of an agent at work. */
 .kb-agents {
   --kb-ag-ink: var(--kbcv-fg, var(--ink));
   --kb-ag-dim: var(--kbcv-dim, var(--ink-mute));
   --kb-ag-err: var(--kbcv-tone-1, var(--err));
+  --kb-ag-warn: var(--kbcv-tone-3, var(--warn));
   --kb-ag-ok: var(--kbcv-tone-2, var(--ok));
   --kb-ag-accent: var(--kbcv-accent, var(--accent));
   --kb-ag-link: var(--kbcv-tone-4, var(--accent));
@@ -14,16 +15,13 @@
   min-width: 0;
   color: var(--kb-ag-ink);
   font-family: var(--font-sans, inherit);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   line-height: var(--lh-tight);
 }
 
-/* Above the message field: the last thing under the turn list. Open, it takes at most half of the view. */
+/* Above the message field: the last thing under the turn list. */
 .kb-convview__body > .kb-agents {
-  display: flex;
   flex: 0 0 auto;
-  flex-direction: column;
-  max-height: 55%;
   border-top: 1px solid var(--kb-ag-hair);
 }
 
@@ -33,7 +31,7 @@
   color: var(--kb-ag-dim);
 }
 
-/* ---- the line ---- */
+/* ---- the line, and a line that shows more under it ---- */
 .kb-agents__head,
 .kb-agents__fold {
   display: flex;
@@ -44,6 +42,7 @@
   width: 100%;
   min-width: 0;
   min-height: var(--ctl-h);
+  margin: 0;
   padding: var(--pad-1) var(--pad-2);
   background: transparent;
   border: 0;
@@ -51,22 +50,44 @@
   color: var(--kb-ag-dim);
   font: inherit;
   text-align: left;
+}
+
+button:is(.kb-agents__head, .kb-agents__fold) {
   cursor: pointer;
 }
 
-.kb-agents__head:hover,
-.kb-agents__fold:hover {
+button:is(.kb-agents__head, .kb-agents__fold):hover {
   background: var(--kb-ag-tint);
   color: var(--kb-ag-ink);
 }
 
-:is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link, .kb-agents__larger, .kb-agents__tablewrap, .kb-agents__iconbtn, .kb-agentlarge__btn, .kb-agentlarge__close):focus-visible {
+:is(
+    .kb-agents__head,
+    .kb-agents__fold,
+    .kb-agents__row,
+    .kb-agents__link,
+    .kb-agents__see,
+    .kb-agents__iconbtn,
+    .kb-agentlarge__btn,
+    .kb-agentlarge__close,
+    .kb-agentstab__back,
+    .kb-agentstab__large,
+    .kb-agentsides__btn,
+    .kb-glance__act,
+    .kb-glance__all,
+    .kb-glance__ref
+  ):focus-visible {
   outline: 2px solid var(--kb-ag-accent);
   outline-offset: -2px;
 }
 
-:is(.kb-agents__head, .kb-agents__fold)[aria-expanded="true"] .kb-convview__disc-chev {
+.kb-agents__fold[aria-expanded="true"] .kb-convview__disc-chev {
   transform: rotate(90deg);
+}
+
+.kb-agents__foldtext {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kb-agents__title {
@@ -74,46 +95,68 @@
 }
 
 .kb-agents__parts {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.kb-agents__part:is([data-part="limit"], [data-part="failed"]) {
+.kb-agents__part[data-part="failed"] {
   color: var(--kb-ag-err);
 }
 
-/* ---- the list ---- */
-.kb-agents__panel {
-  flex: 0 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0 var(--pad-2) var(--pad-2);
+/* In the Now tab it stands in a list of lines. */
+.kb-nowrail__agents .kb-agents__head {
+  padding-inline: 0;
+}
+
+/* ---- the tab ---- */
+.kb-agentstab {
+  color: var(--ink);
+}
+
+/* The keyboard comes here only when what had it is gone. */
+.kb-agentstab:focus {
+  outline: none;
+}
+
+.kb-agentstab :is(.kb-agents__fold, .kb-agents__head) {
+  padding-inline: 0;
+}
+
+.kb-agents__h {
+  min-width: 0;
+  margin: 0;
+  color: var(--kb-ag-ink);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
 }
 
 .kb-agents__run {
-  padding-bottom: var(--pad-1);
-}
-
-.kb-agents__runhead,
-.kb-agents__phase,
-.kb-agents__note {
-  margin: 0;
-  padding: var(--pad-1) 0;
+  padding-bottom: var(--pad-3);
 }
 
 .kb-agents__runhead {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 0 var(--pad-2);
+  padding-bottom: var(--pad-1);
 }
 
-.kb-agents__runname {
-  min-width: 0;
-  font-weight: 700;
+.kb-agents__runsaid {
+  margin: 0;
+  padding-bottom: var(--pad-1);
+  color: var(--kb-ag-err);
   overflow-wrap: anywhere;
+}
+
+.kb-agents__phase,
+.kb-agents__note {
+  margin: 0;
+  padding: var(--pad-1) 0;
 }
 
 .kb-agents__dim,
@@ -122,61 +165,33 @@
   color: var(--kb-ag-dim);
 }
 
+.kb-agents__phasename {
+  color: var(--kb-ag-ink);
+  font-weight: 700;
+}
+
 .kb-agents__rows {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.kb-agents__item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
+.kb-agents__earlier {
+  padding-left: var(--pad-2);
 }
 
-.kb-agents__detail {
-  flex: 0 0 100%;
-  min-width: 0;
-}
-
-/* The link that opens the agent in the main area, at the end of its row. */
-.kb-agents__larger {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  min-width: var(--ctl-h);
-  min-height: var(--ctl-h);
-  border-radius: var(--radius-sm);
-  color: var(--kb-ag-dim);
-}
-
-.kb-agents__larger:hover,
-.kb-agents__item[data-larger] .kb-agents__larger {
-  background: var(--kb-ag-tint);
-  color: var(--kb-ag-ink);
-}
-
-/* The one that is open larger, while the list stands beside it. */
-.kb-agents__item[data-larger] > .kb-agents__row {
-  background: var(--kb-ag-tint);
-  box-shadow: inset 2px 0 0 var(--kb-ag-accent);
-}
-
-/* One line for who and what, one for the figures. */
+/* Who and for how long; under it what it does. Two lines, always. */
 .kb-agents__row {
   display: grid;
   grid-template-areas:
-    "mark name model doing age"
-    ". figures figures figures figures";
-  grid-template-columns: 16px minmax(0, 18ch) minmax(0, 8ch) minmax(0, 1fr) auto;
+    "mark name time"
+    ". doing doing";
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
   gap: 2px var(--pad-2);
-  flex: 1 1 0;
   box-sizing: border-box;
+  width: 100%;
   min-width: 0;
-  min-height: var(--ctl-h);
   padding: var(--pad-1) 0;
   background: transparent;
   border: 0;
@@ -190,62 +205,435 @@ button.kb-agents__row {
   cursor: pointer;
 }
 
-button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
+button.kb-agents__row:hover,
+.kb-agents__item[data-larger] > .kb-agents__row {
   background: var(--kb-ag-tint);
 }
 
-.kb-agents__row > span {
+/* The one that is open larger, while the list stands beside it. */
+.kb-agents__item[data-larger] > .kb-agents__row {
+  box-shadow: inset 2px 0 0 var(--kb-ag-accent);
+}
+
+.kb-agents__mark {
+  grid-area: mark;
+  display: inline-flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  color: var(--kb-ag-dim);
+}
+
+:is(.kb-agents__item, .kb-glance):is([data-state="open"], [data-state="finished"]) .kb-agents__mark {
+  color: var(--kb-ag-ok);
+}
+
+:is(.kb-agents__item, .kb-glance)[data-state="failed"] .kb-agents__mark {
+  color: var(--kb-ag-err);
+}
+
+.kb-agents__name {
+  grid-area: name;
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+
+.kb-agents__label {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-agents__try,
+.kb-agents__time {
+  flex: 0 0 auto;
+  color: var(--kb-ag-dim);
+  white-space: nowrap;
+}
+
+.kb-agents__time {
+  grid-area: time;
+}
+
+.kb-agents__doing,
+.kb-glance__doing {
+  display: flex;
+  gap: 1ch;
+  min-width: 0;
+  min-height: calc(1em * var(--lh-tight));
+}
+
+.kb-agents__doing {
+  grid-area: doing;
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__words {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.kb-agents__mark {
-  grid-area: mark;
-  display: inline-flex;
-  justify-content: center;
-  color: var(--kb-ag-dim);
+.kb-agents__tail {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
-.kb-agents__item[data-state="open"] .kb-agents__mark,
-.kb-agents__item[data-state="finished"] .kb-agents__mark {
-  color: var(--kb-ag-ok);
-}
-
-.kb-agents__item[data-state="failed"] :is(.kb-agents__mark, .kb-agents__doing) {
+.kb-agents__item[data-state="failed"] .kb-agents__doing {
   color: var(--kb-ag-err);
 }
 
-.kb-agents__name {
-  grid-area: name;
+:is(.kb-agents__item[data-state="open"] .kb-agents__doing, .kb-glance__doing)[data-warn] .kb-agents__tail {
+  color: var(--kb-ag-warn);
+}
+
+/* What the last save knows, where there is no list. The Conversation view's root lies over a terminal; here it only
+ * brings the colours along. */
+.kb-agents__saved {
+  padding-top: var(--pad-3);
+}
+
+.kb-convview.kb-agents__savedlist {
+  position: static;
+  z-index: auto;
+  overflow: visible;
+  background: transparent;
+  border-bottom: 0;
+  animation: none;
+}
+
+.kb-agents__savedlist > .kb-convsub {
+  max-height: none;
+}
+
+/* ---- one agent in the tab ---- */
+.kb-agentstab__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  padding-bottom: var(--pad-2);
+}
+
+.kb-agentstab__back,
+.kb-agentstab__large,
+.kb-agents__see,
+.kb-glance__all {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  background: transparent;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  color: var(--kb-ag-ink);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.kb-agentstab__large {
+  border-color: transparent;
+  color: var(--kb-ag-link);
+}
+
+:is(.kb-agentstab__back, .kb-agentstab__large, .kb-agents__see, .kb-glance__all, .kb-glance__act):hover {
+  background: var(--kb-ag-tint);
+}
+
+/* ---- one agent: asked, did, gave back (AgentGlance.tsx) ---- */
+.kb-glance {
+  container-type: inline-size;
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+}
+
+/* Not a reset of every paragraph in it: Markdown keeps its own. */
+[class^="kb-glance__"] {
+  margin: 0;
+}
+
+.kb-glance__field > dd {
+  margin: 0;
+}
+
+.kb-glance__name {
+  font-size: var(--fs-lg);
+  overflow-wrap: anywhere;
+}
+
+.kb-glance__state {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+}
+
+.kb-glance__trouble {
+  margin-top: var(--pad-2);
+  padding: var(--pad-2);
+  border: 1px solid var(--kb-ag-err);
+  border-radius: var(--radius-sm);
+}
+
+.kb-glance__troubleh {
+  color: var(--kb-ag-err);
   font-weight: 700;
 }
 
-.kb-agents__model {
-  grid-area: model;
+.kb-glance__part {
+  padding-top: var(--pad-3);
+}
+
+.kb-glance__parthead {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: var(--ctl-h);
+}
+
+.kb-glance__h {
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.kb-glance__more,
+.kb-glance__note,
+.kb-glance__quiet,
+.kb-glance__empty,
+.kb-glance__none {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-glance__acts {
+  display: inline-flex;
+  gap: var(--pad-1);
+  margin-left: auto;
+}
+
+.kb-glance__act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+
+/* Its own line breaks, and none of it is code. */
+.kb-glance__plain {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.kb-glance .kb-agents__fold {
+  padding-inline: 0;
+  font-size: var(--fs-sm);
+}
+
+.kb-glance__in {
+  padding: 0 0 var(--pad-2) var(--pad-3);
+}
+
+.kb-glance__later + .kb-glance__later {
+  padding-top: var(--pad-2);
+}
+
+.kb-glance__after {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-glance__ref {
+  min-height: var(--ctl-h);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--kb-ag-link);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+.kb-glance__steps {
+  padding: 0;
+  font-size: var(--fs-sm);
+  list-style: none;
+}
+
+.kb-glance__step {
+  padding: var(--pad-1) 0;
+}
+
+.kb-glance__target {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.kb-glance__stepfacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--pad-2);
+  color: var(--ink-mute);
+}
+
+.kb-glance__step[data-result="failed"] .kb-glance__result {
+  color: var(--kb-ag-err);
+}
+
+.kb-glance__said {
+  display: -webkit-box;
+  min-height: 3em;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
+
+/* Markdown in the face and the ink of the panel; the Conversation view's root only brings its parts along. */
+.kb-convview.kb-glance__doc {
+  --kbcv-font-size: var(--fs-md);
+  --kbcv-bg: var(--bg-panel);
+  position: static;
+  z-index: auto;
+  overflow: visible;
+  background: transparent;
+  border-bottom: 0;
+  font-family: inherit;
+  animation: none;
+}
+
+/* About twelve lines, until everything is asked for. */
+[data-short] .kb-glance__clamp {
+  max-height: 18em;
+  overflow: hidden;
+}
+
+.kb-glance__all {
+  margin-top: var(--pad-2);
+  font-size: var(--fs-sm);
+}
+
+.kb-glance__field {
+  padding: var(--pad-1) 0;
+}
+
+.kb-glance__field > dt {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-glance__field > dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-glance__list,
+.kb-glance__records {
+  padding-left: var(--pad-3);
+}
+
+.kb-glance__records > li + li {
+  margin-top: var(--pad-2);
+  border-top: 1px solid var(--rule);
+}
+
+/* Room for the label beside its value. */
+@container (min-width: 560px) {
+  .kb-glance__fields > .kb-glance__field:has(> dt) {
+    display: grid;
+    grid-template-columns: 14ch minmax(0, 1fr);
+    gap: 0 var(--pad-3);
+  }
+}
+
+.kb-glance__quiet {
+  padding-top: var(--pad-3);
+  overflow-wrap: anywhere;
+}
+
+.kb-glance__quietline {
+  display: block;
+}
+
+.kb-glance__none {
+  padding-top: var(--pad-2);
+}
+
+.kb-glance__bar {
+  display: block;
+  height: 1.5em;
+  border-radius: var(--radius-sm);
+  background: var(--kb-ag-tint);
+}
+
+.kb-glance__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- at a glance / all turns ---- */
+.kb-agentsides {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+}
+
+.kb-agentsides__btn {
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   color: var(--kb-ag-dim);
+  font: inherit;
+  cursor: pointer;
 }
 
-.kb-agents__doing {
-  grid-area: doing;
+.kb-agentsides__btn[aria-pressed="true"] {
+  background: var(--bg-card);
+  border-color: var(--kb-ag-accent);
+  color: var(--kb-ag-ink);
 }
 
-.kb-agents__age {
-  grid-area: age;
-  color: var(--kb-ag-dim);
+.kb-agentsides__glance {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 var(--pad-3) var(--pad-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.kb-agents__figures {
-  grid-area: figures;
-  min-height: calc(1em * var(--lh-tight));
-  color: var(--kb-ag-dim);
+/* A reading width, as the turns have. */
+.kb-agentsides__glance > .kb-glance {
+  max-width: 80ch;
+  margin-inline: auto;
 }
 
-.kb-agents__earlier {
-  padding-left: var(--pad-2);
-}
-
+/* ---- the transcript of the last save ---- */
 .kb-agents__link {
   display: inline-flex;
   align-items: center;
@@ -253,24 +641,6 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
   min-height: var(--ctl-h);
   color: var(--kb-ag-link);
   text-underline-offset: 0.15em;
-}
-
-/* The Now tab is narrow: the name and what it does stand under one another. */
-.kb-nowrail__agents .kb-agents__row {
-  grid-template-areas:
-    "mark name model age"
-    ". doing doing doing"
-    ". figures figures figures";
-  grid-template-columns: 16px minmax(0, 1fr) auto auto;
-}
-
-.kb-nowrail__agents .kb-agents__head {
-  padding-inline: 0;
-}
-
-.kb-nowrail__agents .kb-agents__panel {
-  max-height: 60vh;
-  padding-inline: 0;
 }
 
 /* ---- one agent's turns: they scroll inside themselves ---- */
@@ -317,7 +687,24 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
 }
 
 /* ---- phone ---- */
-.kb-agents[data-phone] :is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link) {
+.kb-agents[data-phone]
+  :is(
+    .kb-agents__fold,
+    .kb-agents__row,
+    .kb-agents__link,
+    .kb-agents__see,
+    .kb-agentstab__back,
+    .kb-agentstab__large,
+    .kb-agentsides__btn,
+    .kb-glance__all,
+    .kb-glance__ref
+  ),
+.kb-agents[data-phone] button.kb-agents__head {
+  min-height: var(--touch-min);
+}
+
+.kb-agents[data-phone] :is(.kb-glance__act, .kb-glance__ref) {
+  min-width: var(--touch-min);
   min-height: var(--touch-min);
 }
 
@@ -328,11 +715,6 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
 /* Latest and "New since you looked" float over the list, so they stand above the line too. */
 .kb-convview[data-phone] .kb-convview__body:has(> .kb-agents) .kb-convview__latest--float {
   bottom: calc(var(--kbcv-footer-h) + var(--touch-min) + var(--pad-2));
-}
-
-.kb-agents__sheet,
-.kb-agents__page {
-  font-size: var(--fs-sm);
 }
 
 .kb-agents__sheethead {
@@ -357,20 +739,11 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
   color: var(--kb-ag-dim);
 }
 
-/* On the phone a row is the name with its age, then what it does, then the figures. */
-.kb-agents[data-phone] .kb-agents__row {
-  grid-template-areas:
-    "mark name age"
-    ". doing doing"
-    ". figures figures";
-  grid-template-columns: 16px minmax(0, 1fr) auto;
+.kb-agents__iconbtn[aria-disabled="true"] {
+  opacity: 0.5;
 }
 
-.kb-agents[data-phone] .kb-agents__model {
-  display: none;
-}
-
-/* The page of one agent fills its sheet, and only the turns scroll. */
+/* The page of one agent fills its sheet, and only what is under its buttons scrolls. */
 .kb-sheet__body:has(> .kb-agents__page) {
   display: flex;
   overflow: hidden;
@@ -492,19 +865,6 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
   cursor: default;
 }
 
-.kb-agentlarge__facts {
-  min-height: calc(1em * var(--lh-tight));
-  margin: 0;
-  overflow: hidden;
-  color: var(--kb-ag-dim);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kb-agentlarge__doing {
-  color: var(--kb-ag-ink);
-}
-
 .kb-agentlarge__says {
   padding: var(--pad-2);
 }
@@ -551,9 +911,13 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
 }
 
 @media (pointer: coarse) {
-  .kb-agents__larger,
-  .kb-agentlarge__btn {
+  .kb-agentlarge__btn,
+  .kb-glance__act {
     min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+
+  :is(.kb-agents__fold, .kb-agents__row, .kb-agentsides__btn, .kb-agentstab__back, .kb-agentstab__large) {
     min-height: var(--touch-min);
   }
 }
@@ -576,45 +940,13 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
   color: var(--kbcv-tone-1);
 }
 
-.kb-agents--card .kb-agents__fold {
-  width: auto;
-  max-width: 100%;
-  padding-inline: 0;
+.kb-agents--card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2);
 }
 
-.kb-agents__tablewrap {
-  max-width: 100%;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-}
-
-.kb-agents__table {
-  border-collapse: collapse;
-}
-
-.kb-agents__table :is(th, td) {
-  padding: var(--pad-1) var(--pad-2);
-  border-bottom: 1px solid var(--kb-ag-hair);
-  text-align: left;
-  vertical-align: baseline;
-  font-weight: 400;
-}
-
-.kb-agents__table thead th {
+.kb-agents__took {
   color: var(--kb-ag-dim);
-}
-
-.kb-agents__table tbody th {
-  min-width: 12ch;
-  font-weight: 700;
-  overflow-wrap: anywhere;
-}
-
-.kb-agents__table .kb-agents__num {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.kb-agents__table tr[data-state="failed"] .kb-agents__state {
-  color: var(--kb-ag-err);
 }

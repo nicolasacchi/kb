@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -15,24 +15,6 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-// jsdom's <dialog> support doesn't implement showModal() in every version
-// this repo might run under — stub it so mounting never throws, matching
-// every other native-<dialog> component in this codebase (none of which
-// carry their own test file to have hit this yet).
-beforeAll(() => {
-  if (!HTMLDialogElement.prototype.showModal) {
-    HTMLDialogElement.prototype.showModal = function () {
-      this.open = true;
-    };
-  } else {
-    vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(function (
-      this: HTMLDialogElement,
-    ) {
-      this.open = true;
-    });
-  }
-});
-
 function renderViewer(kb = "globalmem", id = "aaaaaaaaaaaa") {
   // retry:false — the failure-path test below needs an immediate `isError`
   // transition, not TanStack's default 3-retry exponential backoff.
@@ -42,7 +24,7 @@ function renderViewer(kb = "globalmem", id = "aaaaaaaaaaaa") {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <LineageViewer kb={kb} id={id} onClose={vi.fn()} />
+        <LineageViewer kb={kb} id={id} />
       </MemoryRouter>
     </QueryClientProvider>,
   );

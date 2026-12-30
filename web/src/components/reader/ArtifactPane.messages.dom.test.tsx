@@ -17,9 +17,6 @@ const { toggleReading, lookupById, visit, recordReading } = vi.hoisted(() => ({
   recordReading: vi.fn((..._a: unknown[]) => Promise.resolve(true)),
 }));
 
-vi.mock("../../context/LiveTailPortalContext", () => ({
-  useLiveTailPortal: () => ({ mobilePortalNode: null }),
-}));
 vi.mock("../../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
 vi.mock("../../hooks/useKbs", () => ({ useKbs: () => ({ data: [] }) }));
 vi.mock("../../hooks/useSessions", () => ({

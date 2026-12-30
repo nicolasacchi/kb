@@ -1,5 +1,5 @@
 // FUTERMLIST — the End action, its button and the per-host controls. Shared by the terminal page,
-// the hub's row actions and `TerminalSlot` (one home for the action, #30). PHUI-TERM: the phone
+// and the hub's row actions (one home for the action, #30). PHUI-TERM: the phone
 // sheet's old <select> switcher is gone (the title bar's icon button replaced it).
 //
 // End = `useConfirm` (#32), then ONE `POST /api/terms/{id}/kill` through the

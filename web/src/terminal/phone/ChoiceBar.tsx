@@ -1,8 +1,10 @@
 // T18 — the choice bar: answers for a session that is waiting on the operator.
 //
-// Visible ONLY while the bound session is blocked, and "blocked" comes from
-// beats alone (the shared live-sessions query: no new query, no new SSE kind,
-// no polling) — never from the terminal's bytes. Hidden means it renders
+// Visible ONLY while the bound session is blocked, and "blocked" is the live
+// row's word (the shared live-sessions query: no new query, no new SSE kind) —
+// never read off the terminal's bytes here. A question answered from the bar
+// takes the bar with it at once (`lib/answeredHere.ts`); what moves under the
+// finger then takes no press (`targetsMoved`, in `useAnswer`). Hidden means it renders
 // nothing at all, so it takes no layout. The AUTHORITATIVE check is on the
 // server (`enter` refuses 409 while blocked); here Enter is a KEY, because
 // answering a blocked dialog IS pressing Enter.
@@ -23,6 +25,7 @@ import { Icon } from "@kb/ui/icons";
 import { useDispatchHolds } from "../../hooks/useDispatch";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { LiveStatusRow } from "../../api/sessions";
+import { UNSURE_COPY, askFacts } from "../asks";
 import { isDigit } from "../answer/answerModel";
 import { LOOK_LABEL, useAnswer } from "../answer/useAnswer";
 import { requestKey, type ChoiceButton } from "./choiceKeys";
@@ -108,7 +111,7 @@ function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
       aria-describedby={captionId}
     >
       <div id={captionId} className="kb-drive__choice-caption" data-testid="kb-drive-choice-caption" role="status">
-        {answer.busy ? answer.note : `Waiting on you: ${waitingOn}`}
+        {answer.busy ? answer.note : `${askFacts(row).unsure ? UNSURE_COPY : "Waiting on you"}: ${waitingOn}`}
       </div>
       {plan.mode === "keys" ? (
         <>

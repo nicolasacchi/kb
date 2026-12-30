@@ -1,14 +1,11 @@
 // AGENTSUI - the Agents line of a Conversation view, fed by the view's own poll.
 
 import { useContext, type ReactElement } from "react";
+import { keepFocus } from "../convview/ConvText";
 import { AgentsFeedContext } from "./agentsContext";
-import { AgentsLine, type AgentsLineProps } from "./AgentsLine";
+import { AgentsLine } from "./AgentsLine";
 
-export type ConvAgentsLineProps = Omit<AgentsLineProps, "termId" | "sid" | "working" | "agents" | "outside">;
-
-export function ConvAgentsLine(props: ConvAgentsLineProps): ReactElement | null {
+export function ConvAgentsLine({ phone, background }: { phone: boolean; background: number }): ReactElement | null {
   const feed = useContext(AgentsFeedContext);
-  if (feed === null) return null;
-  // Another session, another list: nothing that was open is carried over.
-  return <AgentsLine key={`${feed.termId} ${feed.sid}`} {...props} termId={feed.termId} sid={feed.sid} working={feed.working} agents={feed.agents} />;
+  return feed === null ? null : <AgentsLine agents={feed.agents} phone={phone} background={background} onMouseDown={keepFocus} />;
 }

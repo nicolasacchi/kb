@@ -8,7 +8,7 @@
  * (plus drawer/sheet base styles that only render on mobile anyway).
  *
  * Layout map of the phases that fill this file:
- *   MB2 — collapse body--with-rail, hamburger drawer, compact header
+ *   MB2 — hamburger drawer, compact header
  *   MB3 — immersive reading mode + ContextBar mobile
  *   MB5 — touch targets (pointer: coarse) + a11y affordances
  * (MB4 atlas touch is handled in AtlasView.tsx, not here.)
@@ -121,14 +121,6 @@
   min-height: 0;
   padding: 8px 0 16px;
 }
-/* The filter Sidebar dropped into the drawer fills the width and drops its
- * desktop right border + full-height sizing. */
-.kb-drawer .kb-side,
-[data-kb-sheet] .kb-side {
-  height: auto;
-  border-right: 0;
-  padding: 0 14px 14px;
-}
 .kb-drawer__sect,
 .kb-navlist__sect {
   color: var(--ink-dim);
@@ -186,6 +178,10 @@
   font-variant-numeric: tabular-nums;
   color: var(--ink-mute);
 }
+/* Two numbers on one row: both at its end. */
+.kb-navlist__badge ~ .kb-navlist__badge {
+  margin-left: var(--pad-2);
+}
 .kb-navlist__badge--inbox {
   color: var(--accent);
 }
@@ -209,14 +205,6 @@
    * The anchor/inbox pills fold into the sheet's NavList as badge rows (W3).
    * Only the switcher's doors need hiding here (the sheet lists them). */
   .kb-head .kb-doors {
-    display: none;
-  }
-
-  /* Single-column body — the in-route filter rail now lives in the drawer. */
-  .body--with-rail {
-    grid-template-columns: 1fr;
-  }
-  .body--with-rail > .kb-side {
     display: none;
   }
 }
@@ -286,8 +274,7 @@ body.kb-immersive .kb-folio-colophon {
 }
 
 @media (max-width: 860px) {
-  /* v0.23 — the reader dock dissolves so its single child (the .kb-pinsp sheet)
-   * promotes straight to the viewport as a fixed bottom sheet. */
+  /* The column dissolves: its one child is a fixed sheet (below). */
   .kb-dock {
     display: contents;
   }
@@ -324,35 +311,23 @@ body.kb-immersive .kb-folio-colophon {
     display: none;
   }
 
-  /* v0.23 — ONE mode-agnostic reader-tools sheet. Whatever the panelMode
-   * (inspect / comments / versions), the .kb-pinsp shell IS the bottom sheet:
-   * the FULL merged rail (sub-tabs + comments + versions icons) always rides
-   * inside it and comments/versions render as the panelSlot child below the
-   * rail (via the app.css `.kb-pinsp > .comments-panel/.versions-panel` fill
-   * rule) — so every panel switches from WITHIN one sheet, exactly like desktop.
-   * This replaces the old divergent block that dissolved the rail per-panelMode
-   * and split comments/versions into their own railless dead-end sheets.
+  /* The one panel of the reader is its bottom sheet here, with the same tabs.
    * Mounted-but-inert when closed (translated offscreen + visibility:hidden so
    * its focusables aren't tabbable behind the iframe); slides in on the
    * .detail--inspector-open gate, mirroring the .kb-drawer. */
   .detail--with-inspector .kb-pinsp,
   .detail--with-panel .kb-pinsp,
   .detail--with-versions .kb-pinsp {
-    display: flex;
-    flex-direction: column;
     position: fixed;
     inset: auto 0 0 0;
-    /* Height: phone/reader-tools.css (a 45dvh peek). */
+    /* Height: phone/reader-tools.css (half the window). */
     max-height: calc(100vh - var(--topbar-h) - 8px);
     max-height: calc(100dvh - var(--topbar-h) - 8px);
     z-index: var(--z-drawer);
-    border-top: 1px solid var(--rule);
-    border-left: 0;
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
+    border-width: 1px 0 0;
+    border-radius: 14px 14px 0 0;
     box-shadow: var(--shadow);
     padding-bottom: env(safe-area-inset-bottom);
-    overscroll-behavior: contain;
     transform: translateY(100%);
     visibility: hidden;
     pointer-events: none;
@@ -489,12 +464,6 @@ body.kb-immersive .kb-folio-colophon {
     cursor: pointer;
   }
 
-  /* Launcher form sizing lives in terminal/hub/LaunchDialog.css; the shared
-   * button class keeps its 44px touch target. */
-  .kb-ses__newterm-btn {
-    min-height: 44px;
-  }
-
   /* ContextBar: scroll the action row horizontally instead of overflowing
    * the page, and grow the tap targets. 8-10 40px actions in a row overflow
    * a 390px viewport with zero affordance that there's more off-screen —
@@ -534,8 +503,7 @@ body.kb-immersive .kb-folio-colophon {
     flex: none;
   }
   .kb-ctxbar__act,
-  .kb-ctxbar__back,
-  .kb-ctxbar__nav-btn {
+  .kb-ctxbar__back {
     min-height: var(--touch-min);
     padding: 8px 10px;
     scroll-snap-align: start;
@@ -556,65 +524,6 @@ body.kb-immersive .kb-folio-colophon {
   }
   .kb-ctxbar__flow-pop {
     display: none;
-  }
-
-  /* W3.D/S2 — /sessions mobile: the fixed two-column grid collapses to a
-   * single column (the list). The old rail-below-the-list layout (rail
-   * dropped BELOW the whole list, reachable only by scrolling past every
-   * row) is GONE — sessions.tsx no longer renders `.kb-ses__rail` at all on
-   * mobile (`{!isMobile && <aside className="kb-ses__rail">…}`); the
-   * SessionInspector instead mounts as `.kb-ses__inspector--sheet` (below),
-   * exactly the v0.23 `.kb-pinsp` bottom-sheet pattern, opened by row tap
-   * (sheet visibility IS `?focus=` present, #23 URL-truth ethos) and
-   * dismissed by ✕ / scrim tap / Esc. */
-  .kb-ses {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-  }
-  .kb-ses__main {
-    overflow: visible;
-  }
-  /* The header (h1 + project pill + folder facet + search + view toggle)
-   * wraps instead of overflowing on a phone. */
-  .kb-ses__head,
-  .kb-ses__head-meta {
-    flex-wrap: wrap;
-  }
-
-  /* LSC-4 — the Now band: force single-column stacking. The desktop grid's
-   * auto-fit(minmax(240px,1fr)) would otherwise still try 2 columns in the
-   * ~480-860px range, squeezing each lane too narrow to read a row —
-   * "stacked, not a squeezed three-column grid" (build brief). Drop the
-   * fixed per-lane scroll cap too: on a phone the whole page scrolls, a
-   * second nested scroll region is the wrong gesture. */
-  .kb-now {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .kb-now__rows {
-    max-height: none;
-    overflow-y: visible;
-  }
-
-  /* The sheet itself: fixed to the viewport bottom, same rounded-top +
-   * shadow + safe-area treatment as `.kb-pinsp`'s mobile rule above. Always
-   * rendered open when mounted (React only mounts it while `selected` is
-   * set) — no separate closed/transform state to manage, unlike `.kb-pinsp`
-   * (which stays mounted-but-inert across every panelMode switch). */
-  .kb-ses__inspector--sheet {
-    position: fixed;
-    inset: auto 0 0 0;
-    z-index: var(--z-drawer);
-    height: min(85vh, 640px);
-    max-height: calc(100vh - var(--topbar-h) - 8px);
-    max-height: calc(100dvh - var(--topbar-h) - 8px);
-    border-top: 1px solid var(--rule);
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
-    box-shadow: var(--shadow);
-    padding-bottom: env(safe-area-inset-bottom);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    background: var(--bg-panel-2);
   }
 }
 
@@ -884,7 +793,7 @@ body.kb-immersive .kb-tabbar {
   .kb-iconbtn {
     min-width: 44px;
   }
-  /* Sidebar filter rows + date segmented control. */
+  /* The Library's filter rows. */
   .kb-side__row,
   .kb-side__chk {
     min-height: var(--touch-min);
@@ -988,7 +897,6 @@ body.kb-immersive .kb-tabbar {
 @media (pointer: coarse) {
   body,
   .body,
-  .kb-side,
   .kb-pinsp,
   .comments-panel,
   .kb-toc-spy {
@@ -1063,11 +971,10 @@ body.kb-immersive .kb-tabbar {
     flex: 1 1 100%;
   }
 
-  /* Composer + history as bottom sheets. Same geometry as `.kb-pinsp`; the
+  /* Composer as a bottom sheet (the history drawer lives in the shared Sheet). Same geometry as `.kb-pinsp`; the
    * `dvh` twin tracks the visual viewport once the keyboard opens for the
    * composer's line input, where `vh` stays pinned to the layout viewport. */
-  .slate-composer,
-  .slate-hist {
+  .slate-composer {
     position: fixed;
     inset: auto 0 0 0;
     top: auto;
@@ -1086,8 +993,7 @@ body.kb-immersive .kb-tabbar {
   }
   /* `hidden` already removes them; this keeps the slide-in honest for a
    * browser that ignores `hidden` on a flex container. */
-  .slate-composer[hidden],
-  .slate-hist[hidden] {
+  .slate-composer[hidden] {
     display: none;
   }
   .slate-composer__lbl {
@@ -1212,21 +1118,15 @@ body.kb-immersive .kb-tabbar {
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .kb-ctxbar__pos {
-    white-space: nowrap;
-    flex: none;
-  }
   /* 430px = the widest current phone viewport (large-phone class). Up to
-   * there the verbs + More leave no room for the crumb or the position label,
-   * so both give way (the title lives in the sheet / inspector); from 431px
+   * there the verbs + More leave no room for the crumb,
+   * so it gives way (the title lives in the sheet / inspector); from 431px
    * the crumb returns, ellipsized. */
   @media (max-width: 430px) {
-    .kb-ctxbar__crumb,
-    .kb-ctxbar__pos {
+    .kb-ctxbar__crumb {
       display: none;
     }
   }
-  .kb-ctxbar__nav,
   .kb-ctxbar__actions {
     flex: none;
   }

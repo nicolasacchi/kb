@@ -63,7 +63,7 @@ describe("100vh - var(--topbar-h) sites", () => {
         if (!m[0].includes("var(--notices-h)")) bare.push(`${f}: ${m[0]}`);
       }
     }
-    expect(sites).toBeGreaterThanOrEqual(4);
+    expect(sites).toBeGreaterThanOrEqual(3);
     expect(bare).toEqual([]);
   });
 });

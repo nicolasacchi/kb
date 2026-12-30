@@ -1,20 +1,15 @@
-// FIX2 (kb-core/triage.rs threshold-duplication risk) — shared
-// `GET /api/memory/triage` query, mirroring `useMemoryPolicy.ts`'s shape:
-// any number of components calling this hook with the same query key still
-// issue exactly one network request (TanStack Query's normal dedup, not
-// something this hook implements itself). Exists so the recall quadrant
-// scatter's wire-supplied `high_salience_threshold`/`dormant_days` — the
-// SAME response `HygieneQueue` already fetches unconditionally on
-// `/memory` — never costs a second round-trip.
-
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { fetchMemoryTriage } from "../api/client";
 
-export const MEMORY_TRIAGE_KEY = ["memory-triage"] as const;
+/** The questions only a person can answer. The rest of the queue is for agents (`kb memory triage`). */
+export const ASKED_REASONS = ["flagged", "duplicate", "superseded_not_forgotten"] as const;
 
-export function useMemoryTriage() {
-  return useQuery({
-    queryKey: MEMORY_TRIAGE_KEY,
-    queryFn: ({ signal }) => fetchMemoryTriage({}, signal),
-  });
+/** `GET /api/memory/triage`, for the Memory page. Under `["memories"]`, which the SSE bridge invalidates. */
+export const memoryTriageQuery = queryOptions({
+  queryKey: ["memories", "triage"],
+  queryFn: ({ signal }) => fetchMemoryTriage({ reasons: ASKED_REASONS, limit: 100 }, signal),
+});
+
+export function useMemoryTriage(enabled = true) {
+  return useQuery({ ...memoryTriageQuery, enabled });
 }

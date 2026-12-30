@@ -51,8 +51,8 @@ describe("normalizeScrollKey (invariant #31 ephemeralParams amendment)", () => {
   });
 
   // W7 (R15/LF-2) — `?follow=1` joins the ephemeralParams set on the
-  // sessions.tsx call site (`["focus", "follow"]`).
-  it("strips ?follow= alongside ?focus= (the sessions.tsx declared set)", () => {
+  // call site (`["focus", "follow"]`).
+  it("strips ?follow= alongside ?focus= (two names at once)", () => {
     expect(
       normalizeScrollKey("/sessions?focus=sid-1&follow=1", [
         "focus",

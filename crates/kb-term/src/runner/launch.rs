@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::profiles::{self, PlanRequest};
 use crate::runner::anchor::Anchor;
+use crate::runner::desktop;
 use crate::runner::ids::{generate_id, valid_harness, valid_id};
 use crate::runner::look::{FOLLOWS_OPTION, LOOK_OPTION};
 use crate::runner::meta::as_argument;
@@ -642,7 +643,10 @@ async fn launch_locked<S: Supervisor>(
     }
     // Step 3: build the launch plan (per-harness profiles) and create
     // the session (the pane command is the gate).
-    let plan = build_launch_plan(runner, id, spec)?;
+    // The desk is looked up anew each time: a terminal that comes back after a
+    // new login gets the display of that one.
+    let desk = desktop::for_launch(&runner.cfg).await;
+    let plan = build_launch_plan(runner, id, spec, desk)?;
     let plan_env: BTreeMap<String, String> = plan.env.iter().cloned().collect();
     let script = build_gate_script(&plan.unset_after_login)
         .map_err(|bad| RunnerError::Internal(format!("bad env name in unset prelude: {bad}")))?;
@@ -894,6 +898,7 @@ async fn set_user_options<S: Supervisor>(
 }
 /// Build the launch profile for one launch from the runner's own env
 /// (held implicitly: `profiles::plan` filters it through the allowlist),
+/// add the variables of the desk, if there is one, and
 /// then merge the validated caller env on top (`merge_caller_env`). The
 /// plan env stays authoritative: the profile env and the kb-term
 /// identity pair are never overridden by caller entries.
@@ -901,11 +906,12 @@ fn build_launch_plan<S: Supervisor>(
     runner: &Runner<S>,
     id: &str,
     spec: &ValidatedLaunch,
+    desk: Option<desktop::Desk>,
 ) -> Result<profiles::LaunchPlan, RunnerError> {
     let base_env: Vec<(String, String)> = std::env::vars().collect();
     let run_dir = runner.sessions_dir().join(id);
     let cwd = spec.cwd.to_string_lossy().into_owned();
-    let plan = profiles::plan(&PlanRequest {
+    let mut plan = profiles::plan(&PlanRequest {
         harness: &spec.harness,
         term_id: id,
         resume_sid: spec.resume_sid.as_deref(),
@@ -924,7 +930,10 @@ fn build_launch_plan<S: Supervisor>(
         profiles::PlanError::Io(msg) => RunnerError::Internal(format!("launch profile: {msg}")),
         other => RunnerError::BadRequest(format!("launch profile: {other}")),
     })?;
-    merge_caller_env(plan, &spec.env)
+    desktop::add_to(&mut plan, desk);
+    let mut plan = merge_caller_env(plan, &spec.env)?;
+    desktop::drop_the_rest(&mut plan);
+    Ok(plan)
 }
 
 /// Merge validated caller env (`Request::Launch.env`) into an
@@ -2448,5 +2457,76 @@ mod tests {
             std::fs::read(sdir.join("abcd1234").join("launch.json")).unwrap(),
             b"LAUNCH"
         );
+    }
+
+    /// What the launch hands to tmux: a terminal that comes back takes the
+    /// display of today, not the one it had, and with the switch off none.
+    #[tokio::test]
+    async fn a_resume_takes_the_desk_of_now_and_the_switch_keeps_it_out() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        for (name, body) in [
+            (
+                "tmux",
+                format!(
+                    "case \"$*\" in *new-session*) printf '%s\\n' \"$@\" > '{}'; exit 1 ;; esac",
+                    at("log")
+                ),
+            ),
+            ("systemctl", format!("cat '{}'", at("block"))),
+        ] {
+            crate::write_script::write_script(at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run_dir = dir.path().join("run");
+        std::fs::create_dir_all(run_dir.join("s")).unwrap();
+        let mut cfg = RunnerConfig::test_config(run_dir, at("tmux"), PathBuf::from("/dev/null"));
+        cfg.desktop_windows = true;
+        cfg.systemctl_bin = PathBuf::from(at("systemctl"));
+        let mut runner = crate::runner::Runner::with_supervisor(
+            cfg,
+            crate::runner::supervisor::fake::FakeSupervisor::new(),
+        );
+        let req = resume_launch(
+            Some("abcd1234"),
+            dir.path().to_str().unwrap(),
+            Some("sid-1"),
+        );
+        let mut open = Vec::new();
+        for login in ["first", "second"] {
+            // Full paths: the test needs no XDG_RUNTIME_DIR.
+            let socket = at(login);
+            open.push(UnixListener::bind(&socket).unwrap());
+            std::fs::write(
+                at("block"),
+                format!("SECRET=synthetic-secret\nWAYLAND_DISPLAY={socket}\n"),
+            )
+            .unwrap();
+            let spec = validate_launch(&req, &runner.cfg).unwrap();
+            let end = launch_session_as(&runner, spec, Some("abcd1234".to_string())).await;
+            assert!(end.is_err(), "new-session fails");
+            let args = std::fs::read_to_string(at("log")).unwrap();
+            let given: Vec<&str> = args
+                .lines()
+                .filter(|l| l.starts_with("WAYLAND_DISPLAY=") || l.starts_with("XDG_SESSION_TYPE="))
+                .collect();
+            let want = format!("WAYLAND_DISPLAY={socket}");
+            assert_eq!(given, [want.as_str(), "XDG_SESSION_TYPE=wayland"]);
+            assert!(!args.contains("synthetic-secret"));
+        }
+        runner.cfg.desktop_windows = false;
+        let spec = validate_launch(&req, &runner.cfg).unwrap();
+        let end = launch_session_as(&runner, spec, Some("abcd1234".to_string())).await;
+        assert!(end.is_err(), "new-session fails");
+        let args = std::fs::read_to_string(at("log")).unwrap();
+        assert!(!args.contains("WAYLAND_DISPLAY="), "{args}");
+        let dropped = args.lines().any(|l| {
+            l.strip_prefix("unset ")
+                .and_then(|l| l.split(';').next())
+                .is_some_and(|l| l.split(' ').any(|n| n == "WAYLAND_DISPLAY"))
+        });
+        assert!(dropped, "the wrapper drops it: {args}");
     }
 }

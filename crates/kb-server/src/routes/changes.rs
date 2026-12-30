@@ -23,7 +23,8 @@
 //! `until=` ends the window and `detail=day` turns on the lanes of one day
 //! ([`day`]): whole conversations with their checks and time at work, what
 //! was written down, what waits for the operator. Without the two the answer
-//! is what it always was.
+//! is what it always was. `fold=short` then sets the conversations of one
+//! request apart, for a page that shows many days. It is display only.
 //!
 //! ## Honesty rules
 //!
@@ -160,6 +161,16 @@ pub struct ChangesSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub worktree: Option<String>,
+    // Only with `fold=short`: what the operator asked in it, over its parts and
+    // without its subagents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub requests: Option<u64>,
+    // Only with `fold=short`, where it is another than `session_id`: the id the
+    // whole conversation goes by, and the one it is known by while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub conversation: Option<String>,
 }
 
 // Checks of the window. One that ran several times in a conversation counts
@@ -271,6 +282,16 @@ pub struct ChangesSlate {
     pub archived_in_window: bool,
 }
 
+// The conversations of one request at most, apart from the others (`fold=short`).
+// `total` and `commits` are of all; the list holds the latest and names no commit.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ChangesShortRuns {
+    pub total: u64,
+    pub commits: u64,
+    pub sessions: Vec<ChangesSession>,
+}
+
 // One project group.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -302,6 +323,14 @@ pub struct ChangesProject {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub waiting: Option<ChangesWaiting>,
+    // Only with `fold=short`: how many conversations are not short, and the
+    // short ones when there are any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub talks_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub short_runs: Option<ChangesShortRuns>,
 }
 
 // The whole response.
@@ -343,6 +372,9 @@ pub struct ChangesParams {
     pub until: Option<String>,
     /// `day` turns on the lanes of one day; there is no other value.
     pub detail: Option<String>,
+    /// `short`, only with `detail=day`: conversations of one request at most
+    /// stand apart, and the slates and what waits are left out.
+    pub fold: Option<String>,
     /// Keep groups whose `project` or `label` equals this exactly. A derived
     /// key (`project_key`) keeps the sessions of that one folder.
     pub project: Option<String>,
@@ -595,6 +627,8 @@ pub(crate) fn fold_sessions(
                 blocked: None,
                 term: None,
                 worktree: None,
+                requests: None,
+                conversation: None,
             };
             let g = group_of(&mut groups, &project);
             g.latest_unix = g.latest_unix.max(activity);
@@ -901,6 +935,8 @@ pub(crate) fn finalize_groups(
                 checks: None,
                 written: None,
                 waiting: None,
+                talks_total: None,
+                short_runs: None,
             }
         })
         .collect();
@@ -967,7 +1003,7 @@ fn respond(
 // Handler
 // ---------------------------------------------------------------------------
 
-/// `GET /api/changes?since=<unix>&until=<unix>&detail=day&project=&session=`
+/// `GET /api/changes?since=<unix>&until=<unix>&detail=day&fold=short&project=&session=`
 pub async fn get(
     State(state): State<Arc<KbHandles>>,
     Query(params): Query<ChangesParams>,
@@ -982,6 +1018,12 @@ pub async fn get(
         None | Some("") => false,
         Some("day") => true,
         Some(other) => return refuse(format!("detail must be `day`, got {other:?}")),
+    };
+    let fold_short = match params.fold.as_deref().map(str::trim) {
+        None | Some("") => false,
+        Some("short") if whole_day => true,
+        Some("short") => return refuse("fold=short needs detail=day".to_string()),
+        Some(other) => return refuse(format!("fold must be `short`, got {other:?}")),
     };
     let project_filter = params
         .project
@@ -1040,11 +1082,14 @@ pub async fn get(
     let inputs = super::buffered_join(futs, state.fanout_cap).await;
 
     // Slate lane: one blocking walk. What waits is a fact of now, so only a
-    // day that is not over has it.
-    let waiting = whole_day && until.is_none_or(|u| u > now);
+    // day that is not over has it. The page that folds short runs shows neither.
+    let waiting = whole_day && !fold_short && until.is_none_or(|u| u > now);
     let presence = presence_slice(&state, now);
     let paths = state.paths.clone();
     let slates = tokio::task::spawn_blocking(move || {
+        if fold_short {
+            return SlateWalk::default();
+        }
         slate_lane(&paths, since, until, now, &presence, waiting)
     });
 
@@ -1053,7 +1098,15 @@ pub async fn get(
         let terminals = state.config.read().await.terminal.enabled();
         let live = day::live_now(&state, terminals, now);
         let span = day::Span::of(window, now);
-        let mut fold = day::fold(inputs, span, caller, rule, project_filter, &live);
+        let mut fold = day::fold(
+            inputs,
+            span,
+            caller,
+            rule,
+            project_filter,
+            &live,
+            fold_short,
+        );
         let written = day::read_written(&state, &fold.known, span).await;
         day::join_written(&mut fold, written);
         if waiting {

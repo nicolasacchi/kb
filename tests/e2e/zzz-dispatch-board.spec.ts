@@ -295,7 +295,16 @@ test.describe("dispatch board", () => {
     expect(ledgerLines().length).toBe(before + 1);
   });
 
-  test("the sessions page links to the board when dispatch is on", async ({ page }) => {
+  test("the Terminals page leads to the board when dispatch is on, and the Worklog does for a caller without terminals", async ({ page }) => {
+    await page.goto(`${BASE}/terminals`);
+    await page.getByTestId("hub-more").click();
+    await page.getByTestId("hub-dispatch").click();
+    await expect(page).toHaveURL(/\/dispatch$/);
+
+    await page.route("**/api/identity*", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...((await res.json()) as object), terminal_admitted: false } });
+    });
     await page.goto(`${BASE}/sessions`);
     await expect(page.getByTestId("sessions-dispatch-link")).toBeVisible();
   });

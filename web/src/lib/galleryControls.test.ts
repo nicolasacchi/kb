@@ -1,74 +1,37 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildGalleryClusters,
-  GALLERY_VIEWS,
-  hasArrange,
-  parseGalleryView,
-  type GalleryControlsArgs,
-} from "./galleryControls";
+import { GALLERY_VIEWS, hasOrder, MAIN_VIEWS, parseGalleryView, SORT_OPTIONS, sortOptions, sortToParams, viewToParam } from "./galleryControls";
 
-const base: GalleryControlsArgs = {
-  view: "grid",
-  sort: "recent",
-  dir: "desc",
-  group: "none",
-  density: "comfy",
-  onView: () => {},
-  onSort: () => {},
-  onGroup: () => {},
-  onDensity: () => {},
-};
-
-describe("parseGalleryView", () => {
-  it("accepts every ?view= value and falls back to the Shelf", () => {
+describe("the Library's views", () => {
+  it("reads every ?view= value and falls back to the List", () => {
     for (const v of GALLERY_VIEWS) expect(parseGalleryView(v.value)).toBe(v.value);
-    expect(parseGalleryView(null)).toBe("grid");
-    expect(parseGalleryView("nonsense")).toBe("grid");
+    expect(parseGalleryView(null)).toBe("docs");
+    expect(parseGalleryView("nonsense")).toBe("docs");
+  });
+
+  it("offers three at once and keeps the front page, the table and the canvas one step further", () => {
+    expect(GALLERY_VIEWS.slice(0, MAIN_VIEWS).map((v) => v.label)).toEqual(["List", "Cards", "Map"]);
+    expect(GALLERY_VIEWS.slice(MAIN_VIEWS).map((v) => v.label)).toEqual(["Timeline", "Front page", "Table", "Canvas"]);
+  });
+
+  it("the List stays out of the address; the values that were in links stay the same", () => {
+    expect(viewToParam("docs")).toBeNull();
+    for (const v of ["grid", "list", "atlas", "history", "press", "canvas"] as const) expect(viewToParam(v)).toBe(v);
+  });
+
+  it("an order is offered where rows are listed", () => {
+    expect(GALLERY_VIEWS.filter((v) => hasOrder(v.value)).map((v) => v.value)).toEqual(["docs", "grid", "list"]);
   });
 });
 
-describe("buildGalleryClusters", () => {
-  it("always leads with a labelled View choice listing all six views by name", () => {
-    const view = buildGalleryClusters({ ...base, view: "atlas" })[0];
-    expect(view.label).toBe("View");
-    expect(view.controls[0].options?.map((o) => o.label)).toEqual([
-      "Front page",
-      "Shelf",
-      "Index",
-      "Atlas",
-      "Timeline",
-      "Canvas",
-    ]);
-    expect(view.controls[0].options?.map((o) => o.value)).toEqual([
-      "press",
-      "grid",
-      "list",
-      "atlas",
-      "history",
-      "canvas",
-    ]);
+describe("the order", () => {
+  it("names an order that only an address can ask for, while it is in force", () => {
+    expect(sortOptions("recent")).toEqual(SORT_OPTIONS);
+    expect(sortOptions("created").at(-1)).toEqual({ value: "created", label: "Last created" });
   });
 
-  it("adds Arrange and Density only on the Shelf and the Index", () => {
-    for (const v of GALLERY_VIEWS) {
-      const labels = buildGalleryClusters({ ...base, view: v.value }).map((c) => c.label);
-      expect(labels).toEqual(hasArrange(v.value) ? ["View", "Arrange", "Density"] : ["View"]);
-    }
-  });
-
-  it("routes selections to the callbacks, resetting direction to the key's default", () => {
-    const seen: unknown[] = [];
-    const c = buildGalleryClusters({
-      ...base,
-      onView: (v) => seen.push(["view", v]),
-      onSort: (s, d) => seen.push(["sort", s, d]),
-      onGroup: (g) => seen.push(["group", g]),
-      onDensity: () => seen.push(["density"]),
-    });
-    c[0].controls[0].onSelect?.("list");
-    c[1].controls[0].onSelect?.("title");
-    c[1].controls[1].onSelect?.("folder");
-    c[2].controls[0].onSelect?.();
-    expect(seen).toEqual([["view", "list"], ["sort", "title", "asc"], ["group", "folder"], ["density"]]);
+  it("keeps the defaults out of the address and puts the direction back", () => {
+    expect(sortToParams("recent")).toEqual({ sort: null, dir: null });
+    expect(sortToParams("title")).toEqual({ sort: "title", dir: null });
+    expect(sortToParams("title", "desc")).toEqual({ sort: "title", dir: "desc" });
   });
 });

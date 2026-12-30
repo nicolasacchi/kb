@@ -20,6 +20,26 @@ const held = (a: number, b: number, total: number, gen = "g1"): ConvTurnsValue =
   windows: [windowOf(range(a, b))],
 });
 
+describe("what was left behind", () => {
+  const id = (n: number): string => mkTurn(n).id;
+
+  it("the newest answer says it for every turn, also for held ones it does not send again", () => {
+    const prev: ConvTurnsValue = { ...held(0, 9, 10), left: { ids: [id(1)], notes: [{ turn_id: id(1), text: "no" }] } };
+    const v = mergeTurns(prev, { total: 12, captureGen: "g2", turns: range(8, 11), left: { ids: [id(1), id(4), id(9)], notes: [] } });
+    expect(v.windows[0].turns).toHaveLength(12);
+    expect(v.left).toEqual({ ids: [id(1), id(4), id(9)], notes: [{ turn_id: id(1), text: "no" }] });
+    // Said no more: the person went back to it.
+    expect(mergeTurns(v, { total: 12, captureGen: "g3", turns: range(10, 11) }).left).toBeUndefined();
+  });
+
+  it("an older page says it too, and an answer that does not speak of it changes nothing", () => {
+    const prev: ConvTurnsValue = { ...held(8, 9, 10), left: { ids: [id(2)], notes: [] } };
+    expect(addWindow(prev, [mkTurn(8)]).left?.ids).toEqual([id(2)]);
+    const page = addWindow(prev, range(0, 7), undefined, { ids: [id(2)], notes: [{ turn_id: id(2), text: "no" }] });
+    expect(page.left?.notes).toHaveLength(1);
+  });
+});
+
 describe("mergeTurns", () => {
   it("first load: the tail is the only window", () => {
     const v = mergeTurns(undefined, { total: 10, captureGen: "g1", turns: range(6, 9) });

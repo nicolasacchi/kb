@@ -1,6 +1,6 @@
 // OL IDEA5 — client for GET /api/changes, the project axis of "since you
-// left" (sessions + commits + slate posts, grouped by project), and of one day
-// (`until` + `detail=day`, the Day page). Best-effort,
+// left" (sessions + commits + slate posts, grouped by project), and of some
+// days (`until` + `detail=day` + `fold=short`, the Worklog).
 // A daemon hiccup throws; the strip's useQuery holds it as an ERROR (never
 // cached as data, so it refetches on remount) and renders nothing, so a
 // transient miss can never hard-fail the Front Page band that hosts the strip.
@@ -13,6 +13,7 @@ import type { ChangesCommit } from "./generated/ChangesCommit";
 import type { ChangesProject } from "./generated/ChangesProject";
 import type { ChangesResponse } from "./generated/ChangesResponse";
 import type { ChangesSession } from "./generated/ChangesSession";
+import type { ChangesShortRuns } from "./generated/ChangesShortRuns";
 import type { ChangesSlate } from "./generated/ChangesSlate";
 import type { ChangesSlatePost } from "./generated/ChangesSlatePost";
 import type { ChangesTotals } from "./generated/ChangesTotals";
@@ -24,6 +25,7 @@ export type {
   ChangesProject,
   ChangesResponse,
   ChangesSession,
+  ChangesShortRuns,
   ChangesSlate,
   ChangesSlatePost,
   ChangesTotals,
@@ -31,12 +33,14 @@ export type {
 };
 
 export async function fetchChanges(
-  opts: { since: number; until?: number; detail?: "day" },
+  opts: { since: number; until?: number; detail?: "day"; fold?: "short"; project?: string },
   signal?: AbortSignal,
 ): Promise<ChangesResponse> {
   const params = new URLSearchParams({ since: String(opts.since) });
   if (opts.until !== undefined) params.set("until", String(opts.until));
   if (opts.detail !== undefined) params.set("detail", opts.detail);
+  if (opts.fold !== undefined) params.set("fold", opts.fold);
+  if (opts.project !== undefined) params.set("project", opts.project);
   let r: Response;
   try {
     r = await fetch(`${currentDaemonBase()}/api/changes?${params.toString()}`, {

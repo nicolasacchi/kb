@@ -13,11 +13,10 @@ import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, use
 import { createPortal } from "react-dom";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
-import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { dismissToast, toast } from "../../lib/toast";
 import { attachFiles, filesLabel, filesOnTheWay, namePasted, useFilesOnTheWay, writtenSentence } from "../attach/attach";
 import { composerOf } from "../composeHere";
+import { asksNow, liveRowOf } from "../needs/stillAsking";
 import { tellOnce } from "../inputLine";
 import { agentName, isPlainCommand } from "../harnessCaps";
 import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
@@ -32,6 +31,9 @@ import { QuickReplies } from "./QuickReplies";
 /** PHUI-TERM: the one-line composer's textarea grows from one 44 px line to this many px, then scrolls. */
 export const COMPOSER_MIN_PX = 44;
 export const COMPOSER_MAX_PX = 120;
+
+/** The message field went before its message did. */
+export const NOT_SENT = "Your message was not sent.";
 
 /** A draft is kept per terminal for a day (client UI state, never terminal bytes). */
 export const DRAFT_TTL_MS = 24 * 3600 * 1000;
@@ -238,12 +240,17 @@ export function Composer(props: ComposerProps) {
     };
   }, []);
 
-  /** The draft goes now: this composer may be off the page before it renders again, and would keep it. */
-  const dropDraft = (): void => {
-    setText("");
-    latest.current = { termId: drive.termId, text: "" };
-    saved.current = "";
-    saveDraft(drive.termId, "");
+  /**
+   * The draft goes now: this composer may be off the page before it renders again, and would keep it. What was
+   * written behind `sent` while that was on its way stays.
+   */
+  const dropDraft = (sent?: string): void => {
+    const cur = latest.current.text;
+    const rest = sent !== undefined && cur.length > sent.length && cur.startsWith(sent) ? cur.slice(sent.length).trimStart() : "";
+    setText(rest);
+    latest.current = { termId: drive.termId, text: rest };
+    saved.current = rest;
+    saveDraft(drive.termId, rest);
   };
 
   /** Run a command: its text alone runs nothing (the runner refuses the composer's Enter after it), the named key does. */
@@ -259,7 +266,7 @@ export function Composer(props: ComposerProps) {
   };
 
   /** The row of the terminal's session, as the page has it: nothing is asked for. */
-  const liveRow = (): TurnFacts | undefined => qc?.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.term === drive.termId);
+  const liveRow = (): TurnFacts | undefined => liveRowOf(qc, drive.termId);
 
   /** A message was entered: see whether the agent takes it (`sendTaken.ts`). */
   const watchTaken = (sentText: string, before: TurnFacts | undefined): void => {
@@ -295,11 +302,35 @@ export function Composer(props: ComposerProps) {
       onCaption(CAPTION.filesOnTheWay);
       return;
     }
+    const words = override ?? text;
+    if (words.trim() === "") return;
+    // Held over the check too: a second Enter comes while the screen is read.
+    sending.current = true;
+    try {
+      // Whether the agent asks now, not what its row said last. Known at once unless a question stands.
+      let asks = asksNow(qc, drive.termId, blocked);
+      if (typeof asks !== "boolean") {
+        setBusy(true);
+        asks = await asks;
+        // It left the page, or stands for another terminal: a draft is kept for its own.
+        if (!onPage.current || latest.current.termId !== drive.termId) {
+          toast.info(NOT_SENT);
+          return;
+        }
+      }
+      await deliver(words, override === undefined, asks);
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+
+  const deliver = async (words: string, isDraft: boolean, asks: boolean): Promise<void> => {
     // What is typed while the agent asks is an answer: nothing goes along with it.
-    const body = blocked ? (override ?? text) : withWords(override ?? text, along);
-    const plan = planSend(body, { harness: drive.harness, bracketPaste, blocked });
+    const body = asks ? words : withWords(words, along);
+    const plan = planSend(body, { harness: drive.harness, bracketPaste, blocked: asks });
     if (plan.kind === "empty") return;
-    if (openWith !== undefined && blocked) {
+    if (openWith !== undefined && asks) {
       onCaption(CAPTION.answerFirst);
       return;
     }
@@ -310,11 +341,10 @@ export function Composer(props: ComposerProps) {
     // A file stands on the prompt already: a command after it would be no command.
     const command = openWith !== undefined && bound && chip === null && plan.kind === "paste-only" && isPlainCommand(drive.harness, plan.text);
     if (openWith !== undefined && !command && (plan.kind === "paste-only" || !bound)) {
-      if (override === undefined) dropDraft();
+      if (isDraft) dropDraft(words);
       openWith(plan.text);
       return;
     }
-    sending.current = true;
     setBusy(true);
     forgetSent(drive.termId);
     onCaption(null);
@@ -327,7 +357,7 @@ export function Composer(props: ComposerProps) {
       const r = command ? await runCommand(plan.text.trim()) : await sendText(drive, plan.text, { enter });
       if (r.kind === "declined") return;
       // Before the host hears of it: it may take this composer off the page at once.
-      if (override === undefined) dropDraft();
+      if (isDraft) dropDraft(words);
       // The files went with this message.
       setChip(null);
       onTyped?.();
@@ -357,9 +387,6 @@ export function Composer(props: ComposerProps) {
         if (onFailed !== undefined) onFailed(why);
         else if (tellOnce(e)) toast.err(why);
       }
-    } finally {
-      sending.current = false;
-      setBusy(false);
     }
   };
 
@@ -413,9 +440,14 @@ export function Composer(props: ComposerProps) {
   // prompt, and the message goes behind them.
   const attach = async (files: File[]): Promise<void> => {
     if (files.length === 0) return;
-    if (openWith !== undefined && blocked) {
-      onCaption(CAPTION.answerFirst);
-      return;
+    // The agent may have been answered since its row was read. Without the terminal the panel refuses a file by what
+    // this check finds (`ConvPanel`).
+    if (openWith !== undefined) {
+      const known = asksNow(qc, drive.termId, blocked);
+      if (typeof known === "boolean" ? known : await known) {
+        onCaption(CAPTION.answerFirst);
+        return;
+      }
     }
     const { written } = await attachFiles(drive.termId, files, { harness: drive.harness, viewer: drive.viewer, qc });
     if (written.length === 0) return;

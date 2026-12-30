@@ -21,14 +21,15 @@
 //! treat them as indicative, not exact. `GET /metrics` is top-level (not
 //! under `/api`) and carries the same auth via its own `route_layer`.
 
-use crate::middleware::{auth_bearer, host_guard};
+use crate::middleware::{auth_bearer, error_to_problem_json, host_guard};
 use crate::state::{
     AuthConfig, KbHandles, RouteKind, RouteMetrics, SearchStage, LATENCY_BUCKETS_MS,
     LATENCY_BUCKET_COUNT,
 };
 use axum::{
+    body::Body,
     extract::{Query, State},
-    http::header,
+    http::{header, Response, StatusCode},
     middleware::from_fn_with_state,
     response::IntoResponse,
     routing::get as route_get,
@@ -301,6 +302,41 @@ pub async fn usage(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+/// Cap of a page beacon's body: two short words and their keys.
+const PAGE_BODY_CAP: usize = 256;
+
+/// The whole of a page beacon. Any other field is refused: a path, a query, an
+/// id or a title has no place to go.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageBeacon {
+    page: String,
+    device: String,
+}
+
+/// `POST /api/metrics/page` — the web app says that a page was opened, by a word
+/// from a closed list, on a phone or a computer (`crate::usage_counts`). 204;
+/// 400, and nothing counted, for anything else; 204 and nothing kept when the
+/// counts are off.
+pub async fn page(State(state): State<Arc<KbHandles>>, body: Body) -> Response<Body> {
+    use crate::usage_counts::PageSlot;
+    // `to_bytes` stops at the limit, so an oversized body is never buffered.
+    let slot = axum::body::to_bytes(body, PAGE_BODY_CAP)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PageBeacon>(&bytes).ok())
+        .and_then(|b| PageSlot::of(&b.page, &b.device));
+    let Some(slot) = slot else {
+        return error_to_problem_json(&kb_core::Error::BadRequest(format!(
+            "a page beacon is a page word and a device word, at most {PAGE_BODY_CAP} bytes"
+        )));
+    };
+    if let Some(usage) = &state.metrics.usage {
+        usage.count_page(slot);
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `GET /metrics` — Prometheus text of [`snapshot`]. Same counters, no new state.

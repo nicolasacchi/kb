@@ -112,16 +112,21 @@ test.describe("the Spine fits 861-1280 px", () => {
         await page.evaluate(() => document.fonts.ready);
         const m = await measure(page);
         expectFits(`kb ${name} ${w}`, m);
-        // Reachability: the five doors, search and Settings all exist by
+        // Reachability: the doors, search and Settings all exist by
         // accessible name even when a door collapses to its icon.
         const doors = page.getByRole("navigation", { name: "Primary" }).getByRole("link");
-        await expect(doors).toHaveCount(5);
-        for (const label of ["Library", "Search", "Memory", "Worklog", "Lists"]) {
+        await expect(doors).toHaveCount(4);
+        for (const label of ["Worklog", "Library", "Search", "Memory"]) {
           await expect(
             page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: label }),
           ).toBeVisible();
         }
-        await expect(page.getByRole("button", { name: /open search/ })).toBeVisible();
+        // The Library has the search field on the page itself, and then no launcher in the bar.
+        const launcher = page.getByRole("button", { name: /open search/ });
+        if (name === "gallery") {
+          await expect(page.getByRole("searchbox", { name: "Search documents" })).toBeVisible();
+          await expect(launcher).toHaveCount(0);
+        } else await expect(launcher).toBeVisible();
         await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
       });
     }

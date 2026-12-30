@@ -5,7 +5,10 @@
 //! `KB_TMUX_BIN` is set; `workspace-test` skips via [`common::require_tmux`].
 
 mod common;
+#[path = "../common/write_script.rs"]
+mod write_script;
 
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::{fixture, pid_gone, poll_until, require_tmux, TestRunner};
@@ -13,6 +16,7 @@ use kb_term::runner::discovery;
 use kb_term::runner::rpc;
 use kb_term::runner::{adopt_anchors, check_tmux_version, ensure_layout};
 use kb_term::wire::{Request, Response, SearchData};
+use write_script::write_script;
 
 /// Boot a runner the way kb-termd does: layout + version + adopt.
 async fn boot_runner(tr: &TestRunner) {
@@ -3044,6 +3048,55 @@ async fn term_int_dirty_runner_env_does_not_leak_to_pane() {
     // tmux supplies these itself — never stripped.
     assert!(captured.contains("TMUX="), "TMUX present;\n{captured}");
     assert!(captured.contains("TERM="), "TERM present;\n{captured}");
+}
+
+/// The display reaches the program through a real tmux, which by itself takes
+/// `WAYLAND_DISPLAY` away from every pane (`update-environment`).
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_a_program_in_the_pane_gets_the_desk() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let mut tr = TestRunner::new(tmux_bin);
+    let socket = tr.dir.path().join("w");
+    let _open = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let systemctl = tr.dir.path().join("systemctl");
+    write_script(
+        &systemctl,
+        format!(
+            "#!/bin/sh\necho OTHER=synthetic\necho WAYLAND_DISPLAY={}\n",
+            socket.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tr.runner.cfg.desktop_windows = true;
+    tr.runner.cfg.systemctl_bin = systemctl;
+    let script = tr.dir.path().join("env_to_file.sh");
+    let (part, seen) = (tr.dir.path().join("part"), tr.dir.path().join("seen"));
+    std::fs::write(
+        &script,
+        format!(
+            "/usr/bin/env > {0}; mv {0} {1}; exec sleep 300\n",
+            part.display(),
+            seen.display()
+        ),
+    )
+    .unwrap();
+    tr.launch(vec![
+        "/bin/sh".to_string(),
+        script.to_string_lossy().into_owned(),
+    ])
+    .await;
+    assert!(poll_until(Duration::from_secs(10), || async { seen.exists() }).await);
+    let env = std::fs::read_to_string(&seen).unwrap();
+    let has = |line: String| env.lines().any(|l| l == line);
+    assert!(
+        has(format!("WAYLAND_DISPLAY={}", socket.display())),
+        "{env}"
+    );
+    assert!(has("XDG_SESSION_TYPE=wayland".to_string()), "{env}");
+    assert!(!env.contains("OTHER="), "{env}");
 }
 
 /// FUATTACHOWN: the runner's input gate. A viewer that is a local attach

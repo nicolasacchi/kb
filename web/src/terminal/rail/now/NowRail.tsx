@@ -14,6 +14,7 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { useConversation } from "../../../hooks/useConversation";
 import { useNowTick } from "../../../hooks/useNowTick";
+import { useSnoozedRows } from "../../../hooks/useSnoozedRows";
 import { useSessionCard } from "../../../hooks/useSessionCard";
 import { useSlateBoard } from "../../../hooks/useSlates";
 import { useTerms } from "../../useTerms";
@@ -24,13 +25,13 @@ import { PresumedCaption } from "../../BindingChip";
 import { useTermProject } from "../../useTermProject";
 import { openTerminal } from "../../split/splitPage";
 import { AgentsLine, agentsLineParts } from "../../agents/AgentsLine";
-import { agentNames, foldName } from "../../agents/agentsModel";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
-import { useTermAgents, type TermAgents } from "../../../hooks/useTermAgents";
+import { NO_AGENTS, useTermAgents, type TermAgents } from "../../../hooks/useTermAgents";
 import { isWorkingRow } from "../../convview/convState";
+import { UNSURE_WORDS, moreWords, rowAsks } from "../../needs/askFacts";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
-import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
+import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection } from "./nowModel";
 import { NowPulse } from "./NowPulse";
 import { OmpChecklist } from "./OmpChecklist";
 import { NowQueueSeam } from "./NowQueueSeam";
@@ -42,55 +43,6 @@ const NEEDS_LABEL: Record<NeedsView["kind"], string> = {
   plan: "A plan awaits approval",
   waiting: "Waiting for you",
 };
-
-/**
- * NOWSUB: the subagents line as a native disclosure (collapsed by default,
- * open state is the browser's own, nothing persisted). Read-only text nodes
- * from the card already fetched; no links, no buttons, no fetch on open.
- */
-function Subagents({ count, rows, hidden }: { count: number; rows: SubagentRow[]; hidden: number }): ReactElement {
-  if (rows.length === 0) {
-    return (
-      <>
-        <span data-testid="now-subagents">Subagents: {count}</span>
-        {hidden > 0 ? (
-          <span className="kb-nowrail__subs-more" data-testid="now-subagents-more">
-            {" "}
-            and {hidden} more (not listed)
-          </span>
-        ) : null}
-      </>
-    );
-  }
-  return (
-    <details className="kb-nowrail__subs">
-      <summary className="kb-nowrail__subs-sum" data-testid="now-subagents">
-        Subagents: {count}
-      </summary>
-      <ul className="kb-nowrail__subs-list" role="list" data-testid="now-subagent-list">
-        {rows.map((r) => (
-          <li key={r.id} className="kb-nowrail__subs-row" data-testid="now-subagent-row" data-state={r.state}>
-            <span className="kb-nowrail__subs-name">{r.label}</span>
-            <span className="kb-nowrail__subs-meta">
-              {r.harness} · {r.state} as of last capture · {r.tools} {r.tools === 1 ? "tool call" : "tool calls"}
-              {r.files > 0 ? ` · ${r.files} ${r.files === 1 ? "file" : "files"} edited` : ""}
-            </span>
-            {r.errors > 0 ? (
-              <span className="kb-nowrail__subs-err" data-testid="now-subagent-errors">
-                {r.errors} {r.errors === 1 ? "error" : "errors"}
-              </span>
-            ) : null}
-          </li>
-        ))}
-        {hidden > 0 ? (
-          <li className="kb-nowrail__subs-more" data-testid="now-subagents-more">
-            and {hidden} more (not listed)
-          </li>
-        ) : null}
-      </ul>
-    </details>
-  );
-}
 
 function Head({
   title,
@@ -105,7 +57,7 @@ function Head({
 }): ReactElement {
   return (
     <header className="kb-nowrail__sechead">
-      <h3 className="kb-nowrail__h">{title}</h3>
+      <h3 className="kb-panel__title">{title}</h3>
       {fresh !== "" ? (
         <span className="kb-nowrail__fresh" data-testid={`now-fresh-${id}`}>
           {fresh}
@@ -116,12 +68,9 @@ function Head({
   );
 }
 
-/** AGENTSUI: the live agents of the terminal's verified session, for the Activity section. */
+/** AGENTSUI: the live agents of the terminal's verified session, for the Activity section; none for a guessed one. */
 interface LiveAgents {
-  termId: string;
-  sid: string;
   phone: boolean;
-  working: boolean;
   agents: TermAgents;
   nowMs: number;
 }
@@ -133,7 +82,7 @@ function Body({
   onOpenBoard,
 }: {
   s: NowSection;
-  live: LiveAgents | null;
+  live: LiveAgents;
   onOpen: (e: MouseEvent, termId: string) => void;
   onOpenBoard?: () => void;
 }): ReactElement | null {
@@ -142,12 +91,13 @@ function Body({
       return (
         <div className="kb-nowrail__needs" data-testid="now-needs-body" data-kind={s.needs.kind}>
           <p className="kb-nowrail__lead">
-            {NEEDS_LABEL[s.needs.kind]}
+            {s.needs.unsure ? UNSURE_WORDS : NEEDS_LABEL[s.needs.kind]}
             {s.needs.tool ? <span className="kb-nowrail__tool"> {s.needs.tool}</span> : null}
+            {s.needs.more !== undefined ? <span className="kb-nowrail__age"> {moreWords(s.needs.more)}</span> : null}
             {s.needs.since ? <span className="kb-nowrail__age" data-testid="now-needs-age"> {s.needs.since}</span> : null}
           </p>
           {/* With nothing else known the lead already says "Waiting for you". */}
-          {s.needs.kind === "waiting" && s.needs.textSource === "default" ? null : (
+          {(s.needs.kind === "waiting" || s.needs.unsure) && s.needs.textSource === "default" ? null : (
             <p className="kb-nowrail__q" data-testid="now-needs-text" data-source={s.needs.textSource}>
               {s.needs.text}
             </p>
@@ -161,16 +111,13 @@ function Body({
       );
     case "activity": {
       const a = s.activity;
-      // The agents line says more than their number does, so it takes the number's place while there is one. A
-      // captured subagent that it lists is not counted a second time.
-      const listed = live !== null && agentsLineParts(live.agents, live.nowMs) !== null;
-      const names = agentNames(listed ? live.agents.answer : null);
-      const rows = names.size === 0 ? a.subagentRows : a.subagentRows.filter((r) => !names.has(foldName(r.label)));
-      const captured = a.subagents === null ? 0 : a.subagents - (a.subagentRows.length - rows.length);
+      // The agents line says more than their number does, so it takes the number's place while there is one.
+      const listed = agentsLineParts(live.agents, live.nowMs) !== null;
+      const line = agentsLineParts(live.agents, live.nowMs, true) !== null || a.savedAgents > 0;
       const bg = a.background;
       const agentWords = bg !== null && bg.agent > 0 && !listed;
       const counted = bg === null ? 0 : (listed ? 0 : bg.agent) + bg.shell + bg.other;
-      if (!a.lastTool && !bg && a.subagents === null && !listed) {
+      if (!a.lastTool && !bg && !line) {
         return <p className="kb-nowrail__none">Nothing reported yet.</p>;
       }
       return (
@@ -189,25 +136,9 @@ function Body({
               {bg.other > 0 ? `${agentWords ? " ·" : ""} ${bg.other} other` : ""}
             </li>
           ) : null}
-          {live !== null ? (
-            <li className="kb-nowrail__agents">
-              <AgentsLine
-                key={`${live.termId} ${live.sid}`}
-                termId={live.termId}
-                sid={live.sid}
-                phone={live.phone}
-                working={live.working}
-                agents={live.agents}
-                background={bg?.agent ?? 0}
-                outside
-              />
-            </li>
-          ) : null}
-          {captured > 0 ? (
-            <li>
-              <Subagents count={captured} rows={rows} hidden={a.subagentsHidden} />
-            </li>
-          ) : null}
+          <li className="kb-nowrail__agents">
+            <AgentsLine agents={live.agents} phone={live.phone} background={bg?.agent ?? 0} always saved={a.savedAgents} />
+          </li>
         </ul>
       );
     }
@@ -299,10 +230,13 @@ export function NowRail(): ReactElement {
   const nowMs = useNowTick(30_000);
   const { rows: live } = useLiveSessions();
   const row = sid ? (live.find((r) => r.session_id === sid) ?? null) : null;
+  // The row the badge counts: none while the session is snoozed.
+  const { attentionRows } = useSnoozedRows(live);
+  const needsRow = sid ? (attentionRows.find((r) => r.session_id === sid) ?? null) : null;
   const { card } = useSessionCard(sid ?? "");
   // The conversation is only needed to word a pending question: skip the read
   // unless the session is blocked (the Conversation tab shares the same key).
-  const conv = useConversation(row?.blocked && !presumed ? sid : undefined);
+  const conv = useConversation(rowAsks(needsRow) && !presumed ? sid : undefined);
   // BINDFIX: the project is the card's, or the terminal's own cwd (never a presumed session's).
   const { project } = useTermProject();
   const { board } = useSlateBoard(project ?? "");
@@ -322,6 +256,7 @@ export function NowRail(): ReactElement {
         termId,
         sid,
         row,
+        needsRow,
         card,
         conv: conv.data?.kind === "ok" ? conv.data.conversation : null,
         asks,
@@ -332,7 +267,7 @@ export function NowRail(): ReactElement {
         presumed,
         nowUnix,
       }),
-    [termId, sid, row, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
+    [termId, sid, row, needsRow, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
   );
 
   const open = (e: MouseEvent, id: string): void => {
@@ -367,7 +302,7 @@ export function NowRail(): ReactElement {
                   ) : null
                 }
               />
-              <Body s={s} live={verified ? { termId, sid: verified, phone, working, agents, nowMs } : null} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
+              <Body s={s} live={{ phone, agents: verified ? agents : NO_AGENTS, nowMs }} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
             </section>
           )}
         </Fragment>

@@ -1,857 +1,564 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useUrl } from "../hooks/useUrl";
-import { useScrollRestoration } from "../hooks/useScrollRestoration";
-import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { useSearchResults } from "../hooks/useSearchResults";
-import { useReadingProgress } from "../hooks/useReadingProgress";
-import { useRovingCursor } from "../hooks/useRovingCursor";
-import { type KbSummary, type SearchHit, type SearchMode } from "../api/client";
-import { recordSearch } from "../api/history";
-import { artifactHref } from "../lib/artifactHref";
-import { defaultKb, kindOf, type CorpusRow } from "../lib/corpora";
-import { followCursor } from "../lib/cursorFocus";
-import { useKbs } from "../hooks/useKbs";
-import SearchResultCard, { type SearchResultCardProps } from "../components/search/SearchResultCard";
-import SearchRail from "../components/search/SearchRail";
-import SearchSortControl from "../components/search/SearchSortControl";
-import {
-  buildSearchClusters,
-  isNoEmbeddingModelError,
-  kbHasNoEmbeddingModel,
-  searchMode,
-} from "../lib/searchControls";
-import { groupByKb, hitKb, MEMORIES_KEY, searchSections } from "../lib/searchSections";
-import { LoadingRows } from "@kb/ui/LoadingRows";
-import { StateCard } from "@kb/ui/StateCard";
-import SearchViewBar from "../components/search/SearchViewBar";
-import SearchChipBar, { type Chip } from "../components/search/SearchChipBar";
-import SearchSavedBar from "../components/search/SearchSavedBar";
-import ZeroHitRecovery from "../components/search/ZeroHitRecovery";
-import RecentMisses from "../components/search/RecentMisses";
-import { formatReadWindow } from "../components/search/temporalRange";
-import EmptyState from "../components/EmptyState";
-import { Sheet, type Detent } from "@kb/ui/Sheet";
-import { useIsMobile } from "../hooks/useIsMobile";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { PageHeader } from "@kb/ui/PageHeader";
+import { StateCard } from "@kb/ui/StateCard";
+import type { KbSummary, SearchHit, SearchMode } from "../api/client";
+import type { RecollectSessionOut } from "../api/generated/RecollectSessionOut";
+import { recordSearch } from "../api/history";
+import { OpenTermsProvider } from "../components/ContinueInTerminal";
+import Panel from "../components/library/Panel";
+import ConversationCard, { conversationHref } from "../components/search/ConversationCard";
+import FoundPart from "../components/search/FoundPart";
+import SearchChipBar, { type Chip } from "../components/search/SearchChipBar";
+import SearchFilter from "../components/search/SearchFilter";
+import SearchInput from "../components/search/SearchInput";
+import SearchResultCard from "../components/search/SearchResultCard";
+import SearchStart from "../components/search/SearchStart";
+import ZeroHitRecovery from "../components/search/ZeroHitRecovery";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useIsMobile } from "../hooks/useIsMobile";
+import { useKbs } from "../hooks/useKbs";
+import { useRovingCursor } from "../hooks/useRovingCursor";
+import { useScrollRestoration } from "../hooks/useScrollRestoration";
+import { useSearchResults } from "../hooks/useSearchResults";
+import { useUrl } from "../hooks/useUrl";
+import { useWideSearch, WIDE_LIMIT, type Part } from "../hooks/useWideSearch";
+import { artifactHref } from "../lib/artifactHref";
+import { defaultKb, kindOf } from "../lib/corpora";
+import { followCursor } from "../lib/cursorFocus";
+import { docKey, setLastSearchUrl } from "../lib/lastGalleryUrl";
+import { isNoEmbeddingModelError, kbHasNoEmbeddingModel, searchMode, wayLabel } from "../lib/searchControls";
+import { activeSearchFilters, NO_SEARCH_FILTERS, ofOneCorpus, searchFilters } from "../lib/searchFilters";
 import {
-  defaultSearchDir,
-  SEARCH_SORTS,
-  type SearchSort,
-  type SortDir,
-} from "../lib/searchSort";
+  documentsElsewhere,
+  hitKb,
+  lookOf,
+  LOOKS,
+  looksOf,
+  memoryHits,
+  SHOWN,
+  type Look,
+} from "../lib/searchParts";
+import { defaultSearchDir, SEARCH_SORTS, type SearchSort, type SortDir } from "../lib/searchSort";
+import "../styles/library.css";
 
-const DEFAULT_LIMIT = 50;
 const NO_KBS: KbSummary[] = [];
+const NO_HITS: SearchHit[] = [];
+const MAX_LIMIT = 200;
 
-function clampLimit(n: number): number {
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIMIT;
-  return Math.min(200, Math.max(20, Math.round(n)));
+function clampLimit(raw: string | null): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.min(MAX_LIMIT, Math.max(20, Math.round(n))) : WIDE_LIMIT;
 }
 
-// Track F — the full search page. A deeper, URL-driven companion to the
-// Cmd+K popup: every axis (query, mode, scope, kb, filters, limit) lives in
-// the URL so a search is shareable / bookmarkable / saveable. The popup
-// stays the fast path; this page is for digging — cross-corpus search,
-// filters (F5), and rich result cards. F4 renders the rich cards + corpus
-// grouping.
+// The page Search: one field over everything kb holds. The corpus you are in answers first; the other corpora, the
+// conversations and the memories come under it, each a group of its own in one fixed order (a conversation is never
+// ranked among documents, #11). A group is shown only when every group above it is complete, so what is on the screen
+// never moves. The whole question is in the address: `q`, `kb`, `kind`, the filters, `mode`, `sort`, `limit`.
 export default function SearchRoute() {
-  const { params, set, setMany } = useUrl();
+  return (
+    <OpenTermsProvider>
+      <SearchPage />
+    </OpenTermsProvider>
+  );
+}
+
+type Row = { hit: SearchHit; kb: string; talk?: undefined } | { talk: RecollectSessionOut; hit?: undefined; kb?: undefined };
+
+type Group = {
+  id: "here" | "elsewhere" | "conversations" | "memories";
+  title: string;
+  /** false: the answer to this question is still on its way. */
+  settled: boolean;
+  /** How many the answer holds; `rows` is what is shown of it. */
+  found: number;
+  rows: Row[];
+  failed?: string;
+  missing: readonly string[];
+  /** It is being asked again. */
+  busy?: boolean;
+  onRetry: () => void;
+  foot?: ReactNode;
+};
+
+const docRows = (hits: readonly SearchHit[], kb?: string): Row[] => hits.map((hit) => ({ hit, kb: kb ?? hitKb(hit) }));
+
+function SearchPage() {
+  const { params, set, setMany, navigate } = useUrl();
   const loc = useLocation();
-  // X1 — restore the page's scroll per search URL (query/mode/scope/filters), so
-  // returning from a result lands back where you were in the result list.
+  // Coming back from a result lands where the list was left; the address is the key (#31).
   useScrollRestoration(loc.pathname + loc.search);
+  const phone = useIsMobile();
+  const [nowMs] = useState(() => Date.now());
 
   const q = params.get("q") || "";
-  const askedMode = params.get("mode");
-  const scope = params.get("scope") === "all" ? "all" : "one";
-  const category = params.get("category") || "";
-  const folder = params.get("folder") || "";
-  const limit = clampLimit(Number(params.get("limit")) || DEFAULT_LIMIT);
-  // FS3 — faceted filters. Multi-value axes are csv in the URL.
-  const csv = (k: string): string[] => {
-    const v = params.get(k);
-    return v ? v.split(",").filter(Boolean) : [];
-  };
-  const read = csv("read");
-  const tags = csv("tags");
-  const excludeTags = csv("exclude_tags");
-  const status = csv("status");
-  const severity = csv("severity");
-  const caps = csv("caps");
-  const since = params.get("since") || "";
-  const sinceField: "created" | "modified" =
-    params.get("since_field") === "created" ? "created" : "modified";
-  // FS7 — single-kb membership facets.
-  const session = params.get("session") || "";
-  const list = params.get("list") || "";
-  // W1.search — "read during" temporal scrubber (unix seconds, a
-  // history-opens window; distinct from `since`/`since_field`'s
-  // mtime/created recency, and from #35's docs-list `from`/`to` mtime
-  // axis — same-shaped names, different tables, kept as separate URL
-  // params so the two never collide).
-  const parseUnixParam = (raw: string | null): number | null => {
-    if (raw == null || raw === "") return null;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : null;
-  };
-  const readFrom = parseUnixParam(params.get("read_from"));
-  const readTo = parseUnixParam(params.get("read_to"));
-  // FS4 — sort menu. Server-side; default `relevance` stays out of the URL.
-  const rawSort = params.get("sort");
-  const sort: SearchSort = SEARCH_SORTS.some((s) => s.key === rawSort)
-    ? (rawSort as SearchSort)
-    : "relevance";
-  const dir: SortDir =
-    params.get("dir") === "asc"
-      ? "asc"
-      : params.get("dir") === "desc"
-        ? "desc"
-        : defaultSearchDir(sort);
-
-  // kb resolution: explicit ?kb wins; else the first document corpus.
-  // `scope=all` ignores kb on the wire (federated fan-out). K1 — the shared
-  // ["kbs"] query (not a private fetch) so the default matches the
-  // header pill's resolution and never shifts on a racing fetch order (#23).
-  const { data: kbs = NO_KBS, isPending: kbsPending } = useKbs();
-  const activeKb = params.get("kb") || defaultKb(kbs) || undefined;
-  const mode: SearchMode = searchMode(askedMode, kbHasNoEmbeddingModel(kbs, scope, activeKb));
-  // Which mode is the default depends on the kb's model: with no mode in the
-  // address the search waits for the kb list instead of asking twice.
-  const wireKb = scope === "all" || (kbsPending && !askedMode) ? undefined : activeKb;
-  // R0-opt-in (architecture invariant #11) — looked up so the rail's
-  // "only session transcripts" toggle can reflect the server's silent
-  // default for the active kb, not just the literal `category` param.
-  const activeKbMeta = kbs.find((k) => k.name === activeKb);
-
+  const words = q.trim();
   useDocumentTitle(q ? `Search · ${q}` : "Search");
+  // What was in the field when Enter was pressed: the wide search does not wait for more letters then.
+  const [entered, setEntered] = useState<string | null>(null);
 
-  const res = useSearchResults({
-    q,
-    mode,
-    scope,
-    kb: wireKb,
-    category: category || undefined,
-    folder: folder || undefined,
-    read: read.length ? read : undefined,
-    tags: tags.length ? tags : undefined,
-    excludeTags: excludeTags.length ? excludeTags : undefined,
-    status: status.length ? status : undefined,
-    severity: severity.length ? severity : undefined,
-    caps: caps.length ? caps : undefined,
-    since: since || undefined,
-    sinceField: since ? sinceField : undefined,
-    session: session || undefined,
-    list: list || undefined,
-    readFrom: readFrom ?? undefined,
-    readTo: readTo ?? undefined,
+  const filters = searchFilters(params);
+  const active = activeSearchFilters(params);
+  const filtered = active.length > 0;
+  const rawSort = params.get("sort");
+  const sort: SearchSort = SEARCH_SORTS.some((s) => s.key === rawSort) ? (rawSort as SearchSort) : "relevance";
+  const rawDir = params.get("dir");
+  const dir: SortDir = rawDir === "asc" || rawDir === "desc" ? rawDir : defaultSearchDir(sort);
+  const order = {
     sort: sort !== "relevance" ? sort : undefined,
     dir: sort !== "relevance" && dir !== defaultSearchDir(sort) ? dir : undefined,
-    limit,
+  };
+  const limit = clampLimit(params.get("limit"));
+  const browse = words === "" && (filtered || sort !== "relevance");
+  const asked = words !== "" || browse;
+
+  // The corpus you are in: the address, else the first one with documents, as the header says (#33). What each corpus
+  // holds decides who is asked, so nothing is asked before the list is here.
+  const { data: kbs = NO_KBS, isPending: listing } = useKbs();
+  const activeKb = params.get("kb") || defaultKb(kbs) || undefined;
+  const activeRow = kbs.find((k) => k.name === activeKb);
+  const holdsDocuments = !activeRow || kindOf(activeRow) === "documents" || kindOf(activeRow) === "files";
+  const here = params.get("scope") !== "all" && (holdsDocuments || filtered || browse) ? activeKb : undefined;
+  const noKb = !listing && kbs.length === 0 && !activeKb;
+  const ready = !listing && !noKb && asked;
+
+  const offered = looksOf(kbs);
+  // An old address asked for the session transcripts with a category; they are the conversations now.
+  const transcripts = params.get("category") === "memory-session";
+  const wanted = params.get("kind") === null && transcripts && words !== "" ? "conversations" : lookOf(params.get("kind"));
+  const look: Look = offered.length === 1 ? "documents" : offered.includes(wanted) ? wanted : "all";
+  const ofDocuments = look === "all" || look === "documents";
+  const others = kbs.length === 0 || kbs.some((k) => k.name !== here && ["documents", "files"].includes(kindOf(k)));
+
+  const askHere = ready && ofDocuments && here !== undefined;
+  const askElsewhere = ready && ofDocuments && others && (here === undefined || (words !== "" && !ofOneCorpus(filters)));
+  // A filter is about documents. With one in force All holds nothing else, or the filter would seem not to work.
+  const askKind = (kind: Look) => ready && words !== "" && offered.includes(kind) && (look === kind || (look === "all" && !filtered));
+  const askConversations = askKind("conversations");
+  const askMemories = askKind("memories");
+
+  const askedMode = params.get("mode");
+  const mode: SearchMode = searchMode(askedMode, kbHasNoEmbeddingModel(kbs, here ? "one" : "all", here));
+  const res = useSearchResults({ q, mode, scope: "one", kb: askHere ? here : undefined, ...filters, ...order, limit });
+  const wide = useWideSearch({
+    q: words,
+    entered,
+    documents: askElsewhere,
+    conversations: askConversations,
+    memories: askMemories,
+    except: here,
+    mode: searchMode(askedMode, kbHasNoEmbeddingModel(kbs, "all", undefined)),
+    filters: { ...filters, ...order, limit },
   });
 
-  // Reading chips are single-kb only (per-kb history); federated trades the
-  // chip for breadth. The hook is disabled (empty map) when kb is undefined.
-  const progress = useReadingProgress(scope === "one" ? activeKb : undefined);
+  // "Show more" asks the same question for a longer answer: the rows stay, and so does everything under them.
+  const question = JSON.stringify([words, mode, here, filters, order]);
+  const answered = useRef<string | null>(null);
+  // While the corpus is being changed the rows at hand are of the one before: under the new name each would lead to
+  // a document that is not there.
+  const rowsOf = useRef<string | undefined>(undefined);
+  const hereSettled = !res.pending || answered.current === question;
+  useEffect(() => {
+    if (!askHere || res.pending) return;
+    answered.current = question;
+    rowsOf.current = here;
+  }, [askHere, res.pending, question, here]);
+  const hereHits = res.pending && rowsOf.current !== undefined && rowsOf.current !== here ? NO_HITS : res.hits;
 
-  const hitCount = res.hits.length;
-  const scopeLabel = scope === "all" ? "all corpora" : (activeKb ?? "this kb");
-  // Normalize the per-card score bar against the result set's strongest hit
-  // (scores are mode-relative: RRF-fused, BM25, or vector-similarity).
-  const scoreMax = useMemo(
-    () =>
-      res.hits.reduce(
-        (m, h) => (h.score != null && h.score > m ? h.score : m),
-        0,
+  // A corpus without a model refuses to search by meaning. The list of corpora says so beforehand; when it did not,
+  // the refusal does, and the corpus is remembered.
+  const refused = askHere && mode !== "keyword" && isNoEmbeddingModelError(res.error);
+  const [refusals, setRefusals] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (refused && here) setRefusals((prev) => new Set(prev).add(here));
+  }, [refused, here]);
+  const noModel = (here !== undefined && refusals.has(here)) || kbHasNoEmbeddingModel(kbs, here ? "one" : "all", here);
+  const hereError = askHere && !res.pending ? res.error : null;
+
+  const show = (kind: Look) =>
+    setMany({ kind: kind === "all" ? null : kind, limit: null, ...(transcripts ? { category: null } : {}) });
+
+  // All is a few of each, so every kind is in sight; one kind, or a filter, is the whole answer.
+  const few = look === "all" && !filtered && !browse;
+  const cut = (rows: Row[], n: number) => (few ? rows.slice(0, n) : rows);
+  const more = (label: string, kind: Look, found: number, n: number) =>
+    few && found > n ? (
+      <button type="button" className="kb-lib__all" onClick={() => show(kind)}>
+        {label}
+      </button>
+    ) : undefined;
+  const longer = (found: number) =>
+    !few && found >= limit && limit < MAX_LIMIT ? (
+      <button
+        type="button"
+        className="kb-lib__older kb-search__more"
+        onClick={() => set("limit", String(Math.min(MAX_LIMIT, limit * 2)))}
+      >
+        Show more
+      </button>
+    ) : undefined;
+  const wideGroup = <T,>(
+    id: Group["id"],
+    title: string,
+    part: Part<T>,
+    rows: Row[],
+    n: number,
+    failed: string,
+    foot: ReactNode,
+  ): Group => ({
+    id,
+    title,
+    settled: part.state !== "waiting",
+    found: rows.length,
+    rows: cut(rows, n),
+    failed: part.state === "failed" ? failed : undefined,
+    missing: part.missing,
+    busy: part.busy,
+    onRetry: part.retry,
+    foot,
+  });
+
+  const groups: Group[] = [];
+  if (askHere && here && !hereError) {
+    groups.push({
+      id: "here",
+      title: `In ${here}`,
+      settled: hereSettled,
+      found: hereHits.length,
+      rows: cut(docRows(hereHits, here), SHOWN.here),
+      missing: [],
+      onRetry: res.retry,
+      foot: more(`More in ${here}`, "documents", hereHits.length, SHOWN.here) ?? longer(hereHits.length),
+    });
+  }
+  if (askElsewhere) {
+    // One "Show more" is enough: the one under the first group makes both answers longer.
+    const above = askHere && hereHits.length >= limit;
+    const rows = docRows(documentsElsewhere(wide.documents.rows, kbs, here));
+    groups.push(
+      wideGroup(
+        "elsewhere",
+        here ? "In other corpora" : "Documents",
+        wide.documents,
+        rows,
+        here ? SHOWN.elsewhere : SHOWN.here,
+        here ? "The other corpora did not answer." : "The corpora did not answer.",
+        more(here ? "More in other corpora" : "More documents", "documents", rows.length, here ? SHOWN.elsewhere : SHOWN.here) ??
+          (above ? undefined : longer(rows.length)),
       ),
-    [res.hits],
-  );
-  // The sections of a search in all corpora: documents by corpus, then the
-  // memories together (lib/searchSections.ts). What a corpus holds is known only
-  // once the kb list is here; until then the hits are grouped by corpus alone,
-  // and rows the reader already moved into (`held`) keep that order.
-  const [held, setHeld] = useState<SearchHit[] | null>(null);
-  const split = kbs !== NO_KBS && held !== res.hits;
-  const transcripts = category === "memory-session";
-  const groups = useMemo(() => {
-    if (scope !== "all") return null;
-    return split ? searchSections(res.hits, kbs, transcripts) : groupByKb(res.hits);
-  }, [scope, split, res.hits, kbs, transcripts]);
+    );
+  }
+  if (askConversations) {
+    const rows = wide.conversations.rows.map((talk): Row => ({ talk }));
+    groups.push(
+      wideGroup(
+        "conversations",
+        "Conversations",
+        wide.conversations,
+        rows,
+        SHOWN.conversations,
+        "The search in conversations did not answer.",
+        more("More conversations", "conversations", rows.length, SHOWN.conversations) ??
+          (look === "conversations" ? <Onward to="/sessions" words={words} label="Look on the page Sessions" /> : undefined),
+      ),
+    );
+  }
+  if (askMemories) {
+    const rows = docRows(memoryHits(wide.memories.rows, kbs));
+    groups.push(
+      wideGroup(
+        "memories",
+        "Memories",
+        wide.memories,
+        rows,
+        SHOWN.memories,
+        "The memories did not answer.",
+        more("More memories", "memories", rows.length, SHOWN.memories) ??
+          (look === "memories" ? <Onward to="/memory" words={words} label="Look on the page Memory" /> : undefined),
+      ),
+    );
+  }
 
-  // W2.6a — the roving cursor over the flat results list. `groups` (the
-  // federated scope=all view) renders sections, so the cursor's flat
-  // index needs a running per-group offset; ungrouped is just `res.hits`
-  // directly. Both branches mirror exactly what's rendered below (a card
-  // only counts here if it's actually on screen).
-  const flatResults = useMemo(() => {
-    if (groups) return groups.flatMap((g) => g.hits.map((hit) => ({ hit, kb: hitKb(hit) })));
-    return activeKb ? res.hits.map((hit) => ({ hit, kb: activeKb })) : [];
-  }, [groups, res.hits, activeKb]);
-  const groupOffsets = useMemo(() => {
-    if (!groups) return null;
-    const offsets = new Map<string, number>();
-    let acc = 0;
-    for (const g of groups) {
-      offsets.set(g.key, acc);
-      acc += g.hits.length;
-    }
-    return offsets;
-  }, [groups]);
+  // The groups in sight: all that are complete up to the first that is not. That one keeps the rows it had.
+  const at = groups.findIndex((g) => !g.settled);
+  const waiting = at >= 0 || (asked && listing);
+  const complete = at < 0 ? groups : groups.slice(0, at);
+  const seen = at < 0 ? groups : groups.slice(0, at + 1);
+  const drawn = seen.filter((g) => g.rows.length > 0 || (g.settled && (g.failed !== undefined || g.missing.length > 0)));
+  const hereEmpty = complete.some((g) => g.id === "here" && g.found === 0);
+  const nothing = ready && !waiting && !hereError && drawn.length === 0;
+  const rows = drawn.flatMap((g) => g.rows);
 
-  const navigate = useNavigate();
-  // Plain (non-virtualized) result list — no imperative scrollToIndex
-  // handle to reach into, so this keeps its own small ref map and calls the
-  // DOM directly, same spirit as VirtualGrid/VirtualList's handle but
-  // scoped to what a flat, un-virtualized list actually needs.
-  const cardEls = useRef<Map<number, HTMLElement>>(new Map());
-  const registerCardEl = useCallback((index: number, el: HTMLElement | null) => {
-    if (el) cardEls.current.set(index, el);
-    else cardEls.current.delete(index);
-  }, []);
-  const scrollCursorIntoView = useCallback((index: number) => {
-    cardEls.current.get(index)?.scrollIntoView({ block: "nearest" });
-  }, []);
-  const activateFocused = useCallback(
-    (index: number) => {
-      const r = flatResults[index];
+  // The back arrow of a document leads to these results (lib/lastGalleryUrl.ts). Rows of the question before are not
+  // of this address, and are left out.
+  const answeredKeys = complete.flatMap((g) => g.rows.flatMap((r) => (r.hit ? [docKey(r.kb, r.hit.id)] : []))).join("\n");
+  useEffect(() => {
+    if (answeredKeys === "") return;
+    setLastSearchUrl(loc.pathname + loc.search, activeKb ?? null, new Set(answeredKeys.split("\n")));
+  }, [answeredKeys, loc.pathname, loc.search, activeKb]);
+
+  // The words are remembered where the person looked for them, wherever the answer was: the page offers them again there
+  // (components/search/SearchStart.tsx).
+  const remember = useCallback(() => {
+    if (activeKb) void recordSearch(activeKb, q);
+  }, [activeKb, q]);
+
+  // One cursor over every group. A group that arrives comes after the others, so a row keeps its number.
+  const items = useRef<Map<number, HTMLElement>>(new Map());
+  // One and the same function: the cursor scrolls to its row again whenever this one is new, and the page would jump
+  // back at every answer.
+  const toRow = useCallback((index: number) => items.current.get(index)?.scrollIntoView({ block: "nearest" }), []);
+  const cursor = useRovingCursor({
+    rows: rows.length,
+    onActivate: (index) => {
+      const r = rows[index];
       if (!r) return;
-      void recordSearch(r.kb, q);
+      remember();
+      if (r.talk) {
+        navigate(conversationHref(r.talk));
+        return;
+      }
       navigate(artifactHref(r.kb, r.hit.source_relative));
     },
-    [flatResults, navigate, q],
-  );
-  const cursor = useRovingCursor({
-    rows: flatResults.length,
-    onActivate: activateFocused,
-    scrollToIndex: scrollCursorIntoView,
-    enabled: flatResults.length > 0,
+    scrollToIndex: toRow,
+    enabled: rows.length > 0,
   });
-  const movedIn = cursor.focusedIndex >= 0;
-  useEffect(() => {
-    if (movedIn && kbs === NO_KBS) setHeld(res.hits);
-  }, [movedIn, kbs, res.hits]);
+  const { focusedIndex, setFocusedIndex } = cursor;
   // The results are one tab stop, and the focus follows the cursor inside them.
   const resultsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     followCursor(resultsRef.current);
-  }, [cursor.focusedIndex]);
-  const { setFocusedIndex } = cursor;
+  }, [focusedIndex]);
   const enterResults = useCallback(() => {
     const first = resultsRef.current?.querySelector<HTMLElement>(".kb-search-card__link");
     if (!first) return;
     setFocusedIndex(0);
     first.focus();
   }, [setFocusedIndex]);
-  const stop = Math.max(0, cursor.focusedIndex);
-  const card = (hit: SearchHit, kb: string, index: number, rest: Pick<SearchResultCardProps, "progress" | "showCorpus" | "rank" | "total">) => {
-    const isFocused = cursor.focusedIndex === index;
+  const stop = Math.max(0, focusedIndex);
+
+  const item = (r: Row, index: number, group: Group) => {
+    const on = focusedIndex === index;
+    const tabStop = index === stop;
     return (
       <div
-        key={`${kb}:${hit.id}`}
+        key={r.talk ? r.talk.session_id : docKey(r.kb, r.hit.id)}
         ref={(el) => {
-          registerCardEl(index, el);
+          if (el) items.current.set(index, el);
+          else items.current.delete(index);
         }}
-        className={isFocused ? "kb-search-card--focused" : undefined}
+        className={on ? "kb-search-card--focused" : undefined}
         role="listitem"
         data-kb-index={index}
-        data-kb-cursor={isFocused ? "true" : undefined}
+        data-kb-cursor={on ? "true" : undefined}
       >
-        <SearchResultCard
-          hit={hit}
-          kb={kb}
-          query={q}
-          scoreMax={scoreMax}
-          mode={mode}
-          tabStop={index === stop}
-          {...rest}
-        />
+        {r.talk ? (
+          <ConversationCard session={r.talk} query={q} nowMs={nowMs} tabStop={tabStop} onOpen={remember} />
+        ) : (
+          <SearchResultCard
+            hit={r.hit}
+            kb={r.kb}
+            query={q}
+            nowMs={nowMs}
+            showCorpus={group.id === "elsewhere"}
+            brief={few && group.id === "memories"}
+            tabStop={tabStop}
+            onOpen={remember}
+          />
+        )}
       </div>
     );
   };
 
-  // FS5 — active-filter chips, derived from the same URL the rail reads.
-  // Each chip's remove is the inverse of its rail setter; clear-all nulls
-  // every filter axis but keeps q/mode/scope/kb/sort/limit.
-  const removeFromCsv = (key: string, current: string[], value: string) => {
-    const next = current.filter((v) => v !== value);
-    set(key, next.length ? next.join(",") : null);
-  };
-  const chips: Chip[] = [];
-  for (const r of read)
-    chips.push({
-      key: `read:${r}`,
-      label: r.replace("_", " "),
-      onRemove: () => removeFromCsv("read", read, r),
-    });
-  for (const t of tags)
-    chips.push({
-      key: `tag:${t}`,
-      label: `tag: ${t}`,
-      onRemove: () => removeFromCsv("tags", tags, t),
-    });
-  for (const t of excludeTags)
-    chips.push({
-      key: `xtag:${t}`,
-      label: `−tag: ${t}`,
-      onRemove: () => removeFromCsv("exclude_tags", excludeTags, t),
-    });
-  for (const s of status)
-    chips.push({
-      key: `status:${s}`,
-      label: `status: ${s}`,
-      onRemove: () => removeFromCsv("status", status, s),
-    });
-  for (const s of severity)
-    chips.push({
-      key: `sev:${s}`,
-      label: `severity: ${s}`,
-      onRemove: () => removeFromCsv("severity", severity, s),
-    });
-  for (const c of caps)
-    chips.push({
-      key: `cap:${c}`,
-      label: c,
-      onRemove: () => removeFromCsv("caps", caps, c),
-    });
-  if (category)
-    chips.push({
-      key: "category",
-      label: `category: ${category}`,
-      onRemove: () => set("category", null),
-    });
-  if (folder)
-    chips.push({
-      key: "folder",
-      label: `folder: ${folder}`,
-      onRemove: () => set("folder", null),
-    });
-  if (since)
-    chips.push({
-      key: "since",
-      label: `${sinceField} ≤ ${since}`,
-      onRemove: () => setMany({ since: null, since_field: null }),
-    });
-  if (session)
-    chips.push({
-      key: "session",
-      label: "session",
-      onRemove: () => set("session", null),
-    });
-  if (list)
-    chips.push({
-      key: "list",
-      label: "list",
-      onRemove: () => set("list", null),
-    });
-  // W1.search item 1.b/4 — the "read during" window is a removable chip
-  // like every other facet (this is its only render location: the rail's
-  // TemporalScrubber owns the inputs, not a second chip affordance).
-  if (readFrom != null || readTo != null)
-    chips.push({
-      key: "read_during",
-      label: formatReadWindow(readFrom, readTo),
-      onRemove: () => setMany({ read_from: null, read_to: null }),
-    });
-  const clearAll = () =>
-    setMany({
-      read: null,
-      tags: null,
-      exclude_tags: null,
-      status: null,
-      severity: null,
-      caps: null,
-      category: null,
-      folder: null,
-      since: null,
-      since_field: null,
-      session: null,
-      list: null,
-      read_from: null,
-      read_to: null,
-    });
+  // The order and the way of searching stand in the row of filters too when they are not the usual ones: the panel
+  // is closed, and an answer that is ordered by title without a word is a riddle.
+  const chips: Chip[] = active.map((f) => ({ key: f.key, label: f.label, onRemove: () => setMany(f.off) }));
+  if (sort !== "relevance") {
+    const label = SEARCH_SORTS.find((s) => s.key === sort)?.label ?? sort;
+    chips.push({ key: "sort", label: `Order: ${label}${order.dir ? ", the other way round" : ""}`, onRemove: () => setMany({ sort: null, dir: null }) });
+  }
+  if (askedMode && mode !== searchMode(null, noModel)) {
+    chips.push({ key: "mode", label: wayLabel(mode), onRemove: () => set("mode", null) });
+  }
+  const clearAll = () => setMany({ ...NO_SEARCH_FILTERS, sort: null, dir: null, mode: null });
 
-  // FS6 — browse mode. With no query, any active filter / non-relevance
-  // sort runs an empty-query browse (the daemon lists + filters + sorts);
-  // the empty state only shows when there's truly nothing to do. `chips`
-  // already enumerates every active filter, so its length is `hasFilters`.
-  const hasFilters = chips.length > 0;
-  const hasSort = sort !== "relevance";
-  const browse = !q.trim() && (hasFilters || hasSort);
-  const showResults = q.trim().length > 0 || browse;
-  const unit = browse ? "artifact" : "result";
-
-  // FS10 — on mobile the rail moves into a drawer; the same prop-driven
-  // SearchRail element renders either inline (desktop) or in the sheet.
-  const isMobile = useIsMobile();
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  // PHUI2 LIB: the Saved sheet and the filters sheet are both modal, so at most one is open.
-  const [savedOpen, setSavedOpen] = useState(false);
-  const [filtersDetent, setFiltersDetent] = useState<Detent>("full");
-  const rail = (
-    <SearchRail
-      scope={scope}
-        category={category}
-        folder={folder}
-        read={read}
-        tags={tags}
-        excludeTags={excludeTags}
-        status={status}
-        severity={severity}
-        caps={caps}
-        since={since}
-        sinceField={sinceField}
-        session={session}
-        list={list}
-        readFrom={readFrom}
-        readTo={readTo}
-        activeKb={activeKb}
-        defaultSearchCategory={activeKbMeta?.default_search_category}
-        set={set}
-        setMany={setMany}
-      />
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filter = ofDocuments && (
+    <Panel
+      id="kb-search-filter"
+      title="Filter"
+      open={filterOpen}
+      onClose={() => setFilterOpen(false)}
+      phone={phone}
+      wide
+      trigger={
+        phone ? (
+          <IconBtn
+            className="kb-lib__icon"
+            label="Filter"
+            badge={chips.length || undefined}
+            icon={<Icon.Filter aria-hidden />}
+            aria-haspopup="dialog"
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen(!filterOpen)}
+          />
+        ) : (
+          <button
+            type="button"
+            className="kb-lib__btn"
+            aria-label={chips.length > 0 ? `Filter, ${chips.length} in force` : "Filter"}
+            aria-haspopup="dialog"
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen(!filterOpen)}
+          >
+            <Icon.Filter aria-hidden />
+            Filter{chips.length > 0 ? ` (${chips.length})` : ""}
+          </button>
+        )
+      }
+    >
+      <SearchFilter kb={here} params={params} mode={mode} noModel={noModel} sort={sort} set={set} setMany={setMany} />
+    </Panel>
   );
 
-  // OL R5 — mode/scope/results/sort as one ViewBar. KbSummary.embedding_model
-  // says up front whether the kb(s) can run a model-backed mode; the daemon's
-  // own refusal stays the fallback (federated scope with mixed kbs, or a
-  // listing that has not loaded): once a model-backed mode fails with it, that
-  // kb (or the federated scope) keeps hybrid/semantic disabled with the reason.
-  const noModelKey = scope === "all" ? "*" : (activeKb ?? "");
-  const [noModelKeys, setNoModelKeys] = useState<ReadonlySet<string>>(new Set());
-  const refusedNow = mode !== "keyword" && isNoEmbeddingModelError(res.error);
-  useEffect(() => {
-    if (refusedNow) setNoModelKeys((prev) => new Set(prev).add(noModelKey));
-  }, [refusedNow, noModelKey]);
-  const noModel =
-    refusedNow || noModelKeys.has(noModelKey) || kbHasNoEmbeddingModel(kbs, scope, activeKb);
-  const clusters = buildSearchClusters({
-    mode,
-    scope,
-    limit,
-    sort,
-    noModel,
-    onMode: (m) => set("mode", m === "hybrid" ? null : m),
-    // Switching scope clears the single-kb-only facets in one navigate
-    // (folder/tags/session/list are per-corpus; category may not exist
-    // cross-kb).
-    onScope: (sc) =>
-      setMany({
-        scope: sc === "one" ? null : "all",
-        category: null,
-        folder: null,
-        tags: null,
-        exclude_tags: null,
-        session: null,
-        list: null,
-      }),
-    onLimit: (n) => set("limit", n === DEFAULT_LIMIT ? null : String(n)),
-    onSort: (sk) =>
-      setMany({
-        sort: sk === "relevance" ? null : sk,
-        dir: null,
-      }),
-    ...(isMobile
-      ? {
-          dirToggle: {
-            dir,
-            onToggle: () => {
-              const flipped: SortDir = dir === "desc" ? "asc" : "desc";
-              setMany({ dir: flipped !== defaultSearchDir(sort) ? flipped : null });
-            },
-          },
-        }
-      : {}),
-  });
-  const countText = res.pending
-    ? browse
-      ? "looking…"
-      : "searching…"
-    : `${hitCount} ${unit}${hitCount === 1 ? "" : "s"}`;
-  // A daemon with no knowledge base answers no search.
-  const noKb = scope === "one" && !activeKb && !kbsPending;
+  const further = others || offered.length > 1;
+  const meta = listing || noKb ? "\u00a0" : here ? (further ? `${here} first, then the rest` : here) : "every corpus";
 
   return (
     <div className="kb-search">
-      {!isMobile && rail}
-      <div className="kb-search__main">
-        <h1 className="gallery-sr">Search</h1>
-        <div className="kb-search__topbar">
-          {isMobile && (
-            <button
-              type="button"
-              className="kb-search__filters-btn"
-              onClick={() => {
-                setSavedOpen(false);
-                setFiltersOpen(true);
-              }}
-              aria-label="open filters"
-              title={chips.length > 0 ? `Filters · ${chips.length}` : "Filters"}
-            >
-              <Icon.Filter aria-hidden="true" />
-              {chips.length > 0 && (
-                <span className="kb-search__filters-badge" aria-hidden="true">
-                  {chips.length}
-                </span>
-              )}
-            </button>
-          )}
-          <SearchInput
-            value={q}
-            onChange={(next) => set("q", next || null)}
-            onDown={enterResults}
-            phone={isMobile}
-          />
-          <SearchSavedBar
-            {...(isMobile
-              ? {
-                  sheetOpen: savedOpen,
-                  onSheetOpenChange: (o: boolean) => {
-                    if (o) setFiltersOpen(false);
-                    setSavedOpen(o);
-                  },
-                }
-              : {})}
-            kb={activeKb}
-            onApplyQuery={(qq, m) =>
-              setMany({
-                q: qq || null,
-                mode: m && m !== "hybrid" ? m : null,
-              })
-            }
-          />
-        </div>
-        <SearchViewBar
-          clusters={clusters}
-          noModel={noModel}
-          lead={
-            !showResults ? undefined : isMobile ? (
-              <span className="kb-search__meta" role="status">
-                <span className="kb-search__count">{countText}</span>
-                {!res.pending && res.cacheHit && <span className="kb-search__cache">cached</span>}
-              </span>
-            ) : (
-              // DKLIBB: the desktop meta line lives in the bar's lead (the page's one `.kb-search__meta`).
-              <span className="kb-search__meta" role="status">
-                <span className="kb-search__count">{countText}</span>
-                {!browse && (
-                  <>
-                    <span className="kb-search__dot">·</span>
-                    <span>{mode}</span>
-                  </>
-                )}
-                <span className="kb-search__dot">·</span>
-                <span>{scopeLabel}</span>
-                {!res.pending && res.ms != null && (
-                  <>
-                    <span className="kb-search__dot">·</span>
-                    <span>{res.ms}ms</span>
-                  </>
-                )}
-                {!res.pending && res.cacheHit && <span className="kb-search__cache">cached</span>}
-              </span>
-            )
-          }
-          renderSort={() => (
-            <SearchSortControl
-              sort={sort}
-              dir={dir}
-              hideDir={isMobile}
-              onSort={(sk, d) =>
-                setMany({
-                  sort: sk === "relevance" ? null : sk,
-                  dir: sk !== "relevance" && d !== defaultSearchDir(sk) ? d : null,
-                })
-              }
-            />
-          )}
+      <div className="kb-lib__head">
+        <PageHeader size="title" title="Search" meta={meta} actions={phone ? filter : undefined} />
+        <SearchInput
+          value={q}
+          onChange={(next) => set("q", next || null)}
+          onEnter={(typed) => setEntered(typed.trim())}
+          onDown={enterResults}
+          phone={phone}
         />
-        <SearchChipBar chips={chips} onClearAll={clearAll} />
+        {(!phone || listing || offered.length > 1) && (
+          <div className="kb-lib__tools">
+            <div className="kb-lib__where" role="group" aria-label="What to look for">
+              {offered.length > 1 &&
+                LOOKS.filter((l) => offered.includes(l.value)).map((l) => (
+                  <button
+                    key={l.value}
+                    type="button"
+                    className={`kb-lib__chip${look === l.value ? " is-on" : ""}`}
+                    aria-pressed={look === l.value}
+                    onClick={() => show(l.value)}
+                  >
+                    {l.label}
+                  </button>
+                ))}
+            </div>
+            {!phone && filter}
+          </div>
+        )}
+        {ofDocuments && <SearchChipBar chips={chips} onClearAll={clearAll} />}
+      </div>
 
-        {!showResults ? (
-          <>
-            <EmptyState
-              icon={<Icon.Search />}
-              title="Search the knowledge base"
-              hint={
-                isMobile
-                  ? "Type what you are looking for, or open the filters to browse."
-                  : "Type what you are looking for, or pick a filter to browse. For a quick jump from any page, press Ctrl+K."
-              }
+      {noKb ? (
+        <StateCard
+          kind="degraded"
+          title="There is nothing to search"
+          reason="The list of corpora is empty or could not be read."
+          actions={[{ key: "retry", label: "Try again", onClick: () => window.location.reload() }]}
+        />
+      ) : !asked ? (
+        listing ? null : <SearchStart kb={activeKb} />
+      ) : (
+        <div className="kb-search__main" ref={resultsRef} aria-busy={waiting}>
+          {refused ? (
+            <StateCard
+              kind="refused"
+              title="This corpus cannot be searched by meaning"
+              reason={`${here} has no model for the meaning. Its exact words can be searched.`}
+              cli={`kb model set <model> --kb ${here}`}
+              actions={[{ key: "use-keyword", label: "Search the exact words", onClick: () => set("mode", "keyword") }]}
             />
-            {/* item 1.d — zero-hit memory: quiet retry chips for past
-                queries that came back empty, only on this true landing
-                state (not the zero-HITS state below, which gets the
-                fuller ZeroHitRecovery treatment). */}
-            <RecentMisses kb={activeKb} onRetry={(qq) => set("q", qq)} />
-          </>
-        ) : (
-          <div className="kb-search__results" ref={resultsRef} aria-busy={res.pending}>
-            {noKb ? (
+          ) : hereError ? (
+            <StateCard
+              kind="degraded"
+              title={`${here} did not answer`}
+              reason={hereError}
+              actions={[{ key: "retry", label: "Try again", onClick: res.retry }]}
+            />
+          ) : hereEmpty && !nothing ? (
+            <p className="kb-search__quiet">{browse ? `Nothing in ${here} matches.` : `Nothing in ${here} with these words.`}</p>
+          ) : null}
+
+          {look === "all" && filtered && words !== "" && offered.length > 1 && (
+            <p className="kb-search__quiet">With a filter, only documents are shown.</p>
+          )}
+
+          {drawn.map((g) => {
+            const first = rows.indexOf(g.rows[0]);
+            return (
+              <FoundPart
+                key={g.id}
+                id={g.id}
+                title={g.title}
+                count={g.rows.length}
+                failed={g.failed}
+                missing={g.missing}
+                busy={g.busy}
+                onRetry={g.onRetry}
+                foot={g.foot}
+              >
+                {g.rows.map((r, i) => item(r, first + i, g))}
+              </FoundPart>
+            );
+          })}
+
+          {waiting &&
+            (rows.length === 0 && !hereEmpty && !hereError ? (
+              <LoadingRows rows={6} rowHeight="76px" label="Searching" />
+            ) : at > 0 || hereError ? (
+              <p className="kb-search__wait" role="status">
+                Looking in the other places
+              </p>
+            ) : null)}
+
+          {nothing && (
+            <>
               <StateCard
-                kind="degraded"
-                title="There is nothing to search"
-                reason="The list of knowledge bases is empty or could not be read."
-                actions={[{ key: "retry", label: "Try again", onClick: () => window.location.reload() }]}
+                kind="empty"
+                title="No matches"
+                reason={browse ? "Nothing here has all these filters." : filtered ? "Try other words, or take a filter away." : "Try other words."}
               />
-            ) : res.error ? (
-              refusedNow ? (
-                <StateCard
-                  kind="refused"
-                  title="Hybrid and semantic search are not available"
-                  reason={`${activeKb ? `Kb ${activeKb}` : "A corpus in this search"} has no embedding model, so ${mode} mode cannot run. Keyword search needs no model.`}
-                  cli={`kb model set <model> --kb ${activeKb ?? "<kb>"}`}
-                  actions={[
-                    {
-                      key: "use-keyword",
-                      label: "Use keyword search",
-                      onClick: () => set("mode", "keyword"),
-                    },
-                  ]}
-                />
-              ) : (
-                <StateCard
-                  kind="degraded"
-                  title="Search failed"
-                  reason={res.error}
-                  actions={[{ key: "retry", label: "Try again", onClick: res.retry }]}
-                />
-              )
-            ) : hitCount === 0 && res.pending ? (
-              <LoadingRows rows={6} rowHeight="118px" label="Searching" />
-            ) : hitCount === 0 ? (
-              <>
-                <StateCard
-                  kind="empty"
-                  title="No matches"
-                  reason={
-                    browse
-                      ? "Nothing here matches all these filters. Clear one, or look at the ideas below."
-                      : hasFilters
-                        ? "Try other words or clear a filter, or look at the ideas below."
-                        : "Try other words, or look at the ideas below."
-                  }
-                />
-                {/* item 1 — never-empty search: bounded probe chips for
-                    nearby escapes (mode/scope/filters) plus the museum
-                    delta (top facet examples + a deterministic sample
-                    deck), so a zero-hit page is never a dead end. */}
+              {ofDocuments && (
                 <ZeroHitRecovery
                   q={q}
                   mode={mode}
-                  scope={scope}
-                  kb={wireKb}
-                  activeKb={activeKb}
-                  filters={{
-                    category: category || undefined,
-                    folder: folder || undefined,
-                    tags: tags.length ? tags : undefined,
-                    excludeTags: excludeTags.length ? excludeTags : undefined,
-                    status: status.length ? status : undefined,
-                    severity: severity.length ? severity : undefined,
-                    caps: caps.length ? caps : undefined,
-                    since: since || undefined,
-                    sinceField: since ? sinceField : undefined,
-                    session: session || undefined,
-                    list: list || undefined,
-                    readFrom: readFrom ?? undefined,
-                    readTo: readTo ?? undefined,
-                  }}
-                  hasFilters={hasFilters}
+                  kb={here}
+                  filters={filters}
+                  hasFilters={filtered}
                   noModel={noModel}
                   set={set}
                   setMany={setMany}
                 />
-              </>
-            ) : groups ? (
-              groups.map((g) => {
-                const base = groupOffsets?.get(g.key) ?? 0;
-                return (
-                  <section key={g.key} className="kb-search-group">
-                    <header className="kb-search-group__h">
-                      <h2 className="kb-search-group__name">{g.title}</h2>
-                      <span className="kb-search-group__ct">{g.hits.length}</span>
-                    </header>
-                    <div className="kb-search__cards" role="list" aria-label={`Results in ${g.title}`}>
-                      {g.hits.map((h, i) =>
-                        card(h, hitKb(h), base + i, { showCorpus: true, rank: i + 1, total: g.hits.length }),
-                      )}
-                    </div>
-                  </section>
-                );
-              })
-            ) : activeKb ? (
-              <>
-                <h2 className="gallery-sr">Results</h2>
-                <div className="kb-search__cards" role="list" aria-label="Results">
-                  {res.hits.map((h, i) =>
-                    card(h, activeKb, i, {
-                      progress: progress.get(h.id),
-                      rank: i + 1,
-                      total: res.hits.length,
-                    }),
-                  )}
-                </div>
-              </>
-            ) : null}
-
-            {/* lance search has no offset — "show more" re-queries at a
-                higher limit (not an append), capped at the server's 200. */}
-            {!res.error && hitCount >= limit && limit < 200 && (
-              <button
-                type="button"
-                className="kb-search__more"
-                onClick={() => set("limit", String(clampLimit(limit * 2)))}
-              >
-                Show more (up to {clampLimit(limit * 2)})
-              </button>
-            )}
-          </div>
-        )}
-        {q.trim() !== "" && !res.pending && (
-          <SearchElsewhere q={q.trim()} kbs={kbs} memoriesShown={groups?.some((g) => g.key === MEMORIES_KEY) ?? false} />
-        )}
-      </div>
-      {isMobile && (
-        <Sheet
-          open={filtersOpen}
-          detent={filtersDetent}
-          onDetentChange={setFiltersDetent}
-          onClose={() => setFiltersOpen(false)}
-          title="search filters"
-          titleHidden
-          peek="50dvh"
-          full="92dvh"
-          id="kb-search-filters"
-        >
-          {rail}
-        </Sheet>
+              )}
+            </>
+          )}
+          {!waiting && rows.length > 0 && (
+            <p className="gallery-sr" role="status">
+              {rows.length} shown
+            </p>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-/// The way on from the documents: memories and sessions have their own pages, and
-/// the words go along. One quiet line without counts, so nothing more is asked.
-/// A page this install has nothing for is left out, and so is Memory when its
-/// hits are already on this page.
-export function SearchElsewhere({
-  q,
-  kbs,
-  memoriesShown,
-}: {
-  q: string;
-  kbs: readonly CorpusRow[];
-  memoriesShown: boolean;
-}) {
-  const words = encodeURIComponent(q);
-  const links = [
-    { kind: "memory", label: "Memory", to: `/memory?q=${words}`, show: !memoriesShown },
-    { kind: "sessions", label: "Sessions", to: `/sessions?q=${words}`, show: true },
-  ].filter((l) => l.show && kbs.some((k) => kindOf(k) === l.kind));
-  if (links.length === 0) return null;
+/** The page that has all of a kind, with the same words. */
+function Onward({ to, words, label }: { to: string; words: string; label: string }) {
   return (
-    <p className="kb-search__elsewhere" data-testid="search-elsewhere">
-      Search this in:{" "}
-      {links.map((l, i) => (
-        <span key={l.kind}>
-          {i > 0 ? ", " : ""}
-          <Link to={l.to}>{l.label}</Link>
-        </span>
-      ))}
-    </p>
-  );
-}
-
-// Local controlled input that buffers keystrokes and flushes to the URL on
-// a short debounce, so the address bar (and the query key) don't thrash per
-// keystroke — mirrors useDocs' "debounce the key" pattern. Adopts external
-// URL changes (back button, popup escalation, saved-query restore) while
-// ignoring the echo of its own debounced write.
-export function SearchInput({
-  value,
-  onChange,
-  onDown,
-  phone = false,
-}: {
-  value: string;
-  onChange: (next: string) => void;
-  /** Arrow down: the keyboard goes on to the results. */
-  onDown?: () => void;
-  /** Phone only: no autofocus over an existing query (it would raise the keyboard on a results page), and the
-   *  keyboard's action key reads "search". Desktop takes the focus over a query too and keeps its exact markup. */
-  phone?: boolean;
-}) {
-  const [draft, setDraft] = useState(value);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const onChangeRef = useRef(onChange);
-  const lastWrittenRef = useRef(value);
-  onChangeRef.current = onChange;
-
-  useEffect(() => {
-    if (value !== lastWrittenRef.current) {
-      lastWrittenRef.current = value;
-      setDraft(value);
-    }
-  }, [value]);
-
-  useEffect(() => {
-    if (phone && value) return;
-    // A menu opened while this page was loading keeps the focus: without it, it would close.
-    if (document.activeElement?.closest("[data-kb-menu-item], .kb-picker")) return;
-    inputRef.current?.focus();
-    // Mount only: a later query change must never steal focus.
-  }, []);
-
-  useEffect(() => {
-    if (draft === value) return;
-    const t = setTimeout(() => {
-      lastWrittenRef.current = draft;
-      onChangeRef.current(draft);
-    }, 110);
-    return () => clearTimeout(t);
-  }, [draft, value]);
-
-  return (
-    <div className="kb-search__box">
-      {!phone && <Icon.Search />}
-      <input
-        ref={inputRef}
-        type="search"
-        className="kb-search__input"
-        placeholder="Search the knowledge base…"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            onDown?.();
-          } else if (e.key === "Enter" && draft !== value) {
-            // Enter asks now, without waiting out the debounce.
-            lastWrittenRef.current = draft;
-            onChangeRef.current(draft);
-          }
-        }}
-        aria-label="search query"
-        {...(phone ? { enterKeyHint: "search" as const } : {})}
-      />
-      {!phone && draft !== "" && (
-        <button
-          type="button"
-          className="kb-search__clear"
-          aria-label="clear search"
-          title="clear search"
-          onClick={() => {
-            // Clear is a deliberate action, not typing: write the empty query now (no debounce) and keep focus.
-            lastWrittenRef.current = "";
-            setDraft("");
-            onChangeRef.current("");
-            inputRef.current?.focus();
-          }}
-        >
-          <Icon.X aria-hidden="true" />
-        </button>
-      )}
-    </div>
+    <Link className="kb-lib__all" to={`${to}?q=${encodeURIComponent(words)}`}>
+      {label}
+    </Link>
   );
 }

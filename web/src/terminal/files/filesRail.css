@@ -1,4 +1,6 @@
-/* FXUI — the Files tab. Tokens only; one column; 44px targets on coarse pointers and in the phone layout. */
+/* FXUI — the Files tab: what it has beside the shared side panel's sections, rows, buttons and fields
+ * (ui/src/sidepanel.css). Tokens only; one column; 44px targets on coarse pointers, and in the phone's sheet by
+ * phone/sheetTouch.css. */
 .kb-filesrail {
   display: flex;
   flex-direction: column;
@@ -12,92 +14,11 @@
   border-color: var(--accent);
   background: var(--accent-bg);
 }
-.kb-filesrail__section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-2);
-  min-width: 0;
-}
-.kb-filesrail__h {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--ink);
-}
-.kb-filesrail__hint,
-.kb-filesrail__meta {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  overflow-wrap: anywhere;
-}
-.kb-filesrail__err {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--err);
-  overflow-wrap: anywhere;
-}
-.kb-filesrail__tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--pad-2);
-}
-.kb-filesrail__btn {
-  background: var(--bg-card);
-  color: var(--ink);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  padding: var(--pad-1) var(--pad-2);
-  cursor: pointer;
-}
-.kb-filesrail__btn:hover:not(:disabled),
-.kb-filesrail__btn[aria-pressed="true"] {
-  border-color: var(--accent);
-}
-.kb-filesrail__btn:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.kb-filesrail__btn--quiet {
-  color: var(--ink-mute);
-}
 .kb-filesrail__check {
   display: flex;
   align-items: center;
   gap: var(--pad-2);
   font-size: var(--fs-xs);
-}
-.kb-filesrail__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.kb-filesrail__row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-1);
-  padding: var(--pad-1) var(--pad-2);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
-  min-width: 0;
-  font-size: var(--fs-sm);
-}
-.kb-filesrail__rowhead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--pad-2);
-  min-width: 0;
-}
-.kb-filesrail__name,
-.kb-filesrail__link {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 .kb-filesrail__link,
 .kb-filesrail__crumb {
@@ -108,6 +29,8 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .kb-filesrail__crumbs {
   display: flex;
@@ -115,6 +38,7 @@
   align-items: baseline;
   font-size: var(--fs-xs);
   min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 .kb-filesrail__crumbwrap {
@@ -150,16 +74,8 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.kb-filesrail__crumbs {
-  min-width: 0;
-  max-width: 100%;
-}
-.kb-filesrail__crumb {
-  overflow-wrap: anywhere;
-}
 /* Phone: every control is a 44px target, one column, nothing wider than the sheet. */
 @media (pointer: coarse) {
-  .kb-filesrail__btn,
   .kb-filesrail__link,
   .kb-filesrail__crumb {
     min-height: 44px;
@@ -174,12 +90,6 @@
     flex: none;
   }
 }
-[data-kb-term-layout="phone"] .kb-filesrail__btn,
-[data-kb-term-layout="phone"] .kb-filesrail__link,
-[data-kb-term-layout="phone"] .kb-filesrail__crumb {
-  min-height: 44px;
-  min-width: 44px;
-}
 [data-kb-term-layout="phone"] .kb-filesrail__check {
   min-height: 44px;
 }
@@ -192,47 +102,16 @@
   max-width: 100%;
   overflow-x: hidden;
 }
-[data-kb-term-layout="phone"] .kb-filesrail__tools {
+[data-kb-term-layout="phone"] .kb-filesrail .kb-panel__tools {
   align-items: stretch;
 }
-/* FXKEPT — the "Kept in kb" list: a filter box and anchor-as-button actions. */
-.kb-filesrail__input {
-  min-width: 0;
-  background: var(--bg-card);
-  color: var(--ink);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  padding: var(--pad-1) var(--pad-2);
-}
-/* Beside a button the field takes the rest of the row. Not in a section: that is a column, where a
- * basis is a height. */
-.kb-filesrail__tools > .kb-filesrail__input {
-  flex: 1 1 8rem;
-}
-a.kb-filesrail__btn {
-  display: inline-flex;
-  align-items: center;
-  text-decoration: none;
-}
-@media (pointer: coarse) {
-  .kb-filesrail__input {
-    min-height: 44px;
-  }
-  a.kb-filesrail__btn {
-    min-height: 44px;
-    min-width: 44px;
-  }
-}
-[data-kb-term-layout="phone"] .kb-filesrail__input,
-[data-kb-term-layout="phone"] a.kb-filesrail__btn {
-  min-height: 44px;
-  min-width: 44px;
-}
-
-/* iOS zooms the page when a smaller field takes the focus. */
-[data-kb-term-layout="phone"] .kb-filesrail__input {
+/* 16 px: iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-filesrail .kb-panel__field {
+  min-height: var(--touch-min);
   font-size: var(--fs-input);
+}
+[data-kb-term-layout="phone"] .kb-filesrail .kb-panel__summary {
+  line-height: var(--touch-min);
 }
 
 /* FILEPICS - the pictures of the conversation inside the rail: reflow to fit, tokens only. */
@@ -284,40 +163,13 @@ a.kb-filesrail__btn {
   width: 100%;
   box-sizing: border-box;
   resize: vertical;
-  font-family: inherit;
-}
-[data-testid="files-addtext"] input[type="text"] {
-  width: 100%;
-  box-sizing: border-box;
-}
-@media (pointer: coarse) {
-  [data-testid="files-addtext"] .kb-filesrail__btn {
-    min-height: var(--touch-min);
-  }
 }
 
-/* FILESTAB - the head, the folds, a file's small picture, and names that open. */
+/* FILESTAB - the head, a file's small picture, and names that open. */
 .kb-filesrail__top {
   display: flex;
   justify-content: flex-end;
 }
-.kb-filesrail__section > .kb-filesrail__input {
-  width: 100%;
-  box-sizing: border-box;
-}
-.kb-filesrail__fold {
-  min-width: 0;
-}
-.kb-filesrail__fold[open] > .kb-filesrail__summary {
-  margin-bottom: var(--pad-2);
-}
-.kb-filesrail__summary {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  line-height: 1.8;
-  cursor: pointer;
-}
-.kb-filesrail__summary:focus-visible,
 .kb-filesrail__link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -374,18 +226,8 @@ button.kb-filesrail__preview:hover {
   object-fit: contain;
 }
 @media (pointer: coarse) {
-  .kb-filesrail__summary {
-    line-height: var(--touch-min);
-  }
   a.kb-filesrail__link {
     display: inline-flex;
     align-items: center;
   }
-}
-[data-kb-term-layout="phone"] .kb-filesrail__summary {
-  line-height: var(--touch-min);
-}
-[data-kb-term-layout="phone"] a.kb-filesrail__link {
-  display: inline-flex;
-  align-items: center;
 }

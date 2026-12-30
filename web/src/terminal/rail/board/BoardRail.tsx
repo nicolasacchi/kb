@@ -103,14 +103,14 @@ function Section({
   children: ReactElement | ReactElement[] | null;
 }): ReactElement {
   return (
-    <section className="kb-boardrail__section" data-testid={`board-sec-${id}`} aria-label={title}>
+    <section className="kb-panel__section" data-testid={`board-sec-${id}`} aria-label={title}>
       <header className="kb-boardrail__sechead">
-        <h3 className="kb-boardrail__h">{title}</h3>
+        <h3 className="kb-panel__title">{title}</h3>
         <span className="kb-boardrail__fresh" data-testid={`board-fresh-${id}`}>
           {freshness(cards)}
         </span>
       </header>
-      {cards.length === 0 ? <p className="kb-boardrail__none">None</p> : <ul className="kb-boardrail__list" role="list">{children}</ul>}
+      {cards.length === 0 ? <p className="kb-boardrail__none">None</p> : <ul className="kb-panel__list" role="list">{children}</ul>}
     </section>
   );
 }
@@ -249,7 +249,7 @@ export function BoardRail(): ReactElement {
             <li key={c.seq} className="kb-boardrail__item" data-testid="board-own">
               {card(c)}
               {exact ? null : (
-                <p className="kb-boardrail__probable" data-testid="board-own-probable">
+                <p className="kb-panel__hint" data-testid="board-own-probable">
                   probably yours
                 </p>
               )}
@@ -257,9 +257,9 @@ export function BoardRail(): ReactElement {
           ))}
         </Section>
       ) : tp.state === "pending" ? (
-        <section className="kb-boardrail__section" data-testid="board-sec-mine" aria-label="This session's posts">
+        <section className="kb-panel__section" data-testid="board-sec-mine" aria-label="This session's posts">
           <header className="kb-boardrail__sechead">
-            <h3 className="kb-boardrail__h">This session's posts</h3>
+            <h3 className="kb-panel__title">This session's posts</h3>
           </header>
           <p className="kb-boardrail__none" data-testid="board-mine-pending">
             Appears after the first capture

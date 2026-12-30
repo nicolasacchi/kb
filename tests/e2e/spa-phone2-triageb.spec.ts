@@ -129,7 +129,7 @@ test.describe("capture sheet (phone)", () => {
 
   const open = async (page: Page) => {
     await page.goto(`${BASE}/`);
-    await page.locator('.kb-head [data-kb-act="capture"]').click();
+    await page.locator('[data-kb-act="capture"]').click();
     const dlg = page.getByRole("dialog", { name: "capture files" });
     await expect(dlg).toBeVisible();
     return dlg;
@@ -171,7 +171,7 @@ test.describe("capture sheet (phone)", () => {
     await open(page);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "capture files" })).toHaveCount(0);
-    await expect(page.locator('.kb-head [data-kb-act="capture"]')).toBeVisible();
+    await expect(page.locator('[data-kb-act="capture"]')).toBeVisible();
   });
 });
 
@@ -276,7 +276,7 @@ test.describe("PH2TRIAGEB caps (phone2-caps.json, owner TRIAGE-B)", () => {
       surface: "capture-sheet",
       open: async (p) => {
         await p.goto(`${BASE}/`);
-        await p.locator('.kb-head [data-kb-act="capture"]').click();
+        await p.locator('[data-kb-act="capture"]').click();
         await p.locator("[data-kb-sheet]").waitFor({ state: "visible", timeout: 20_000 });
       },
       regions: {

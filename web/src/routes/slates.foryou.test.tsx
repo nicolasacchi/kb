@@ -10,7 +10,10 @@ vi.mock("../hooks/useSlates", async (o) => ({
   ...(await o<typeof import("../hooks/useSlates")>()),
   useSlates: vi.fn(),
 }));
-vi.mock("../components/nav/SectionTabs", () => ({ WorklogTabs: () => null }));
+vi.mock("../hooks/useArtifactHost", async (o) => ({
+  ...(await o<typeof import("../hooks/useArtifactHost")>()),
+  useIdentity: () => null,
+}));
 
 function row(slug: string, ask_for_you?: number): SlateSummary {
   return {

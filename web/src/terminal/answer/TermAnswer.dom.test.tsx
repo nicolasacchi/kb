@@ -8,6 +8,7 @@ import type { DispatchAct } from "../../api/dispatch";
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
+import { __resetAnswered } from "../../lib/answeredHere";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub, type HubRow, type WholeTermRow } from "../hub/termHub";
 import {
@@ -29,14 +30,15 @@ import {
   JUST_TYPED_COPY,
   LATE_COPY,
   SCREEN_AGAIN_MS,
+  SCREEN_EVERY_MS,
   SENT_COPY,
   STALE_PROMPT_COPY,
   UNREAD_COPY,
   UNSEEN_COPY,
 } from "./useAnswer";
 
-const said = vi.hoisted(() => ({ err: vi.fn() }));
-vi.mock("../../lib/toast", () => ({ toast: { err: said.err, ok: vi.fn(), info: vi.fn() } }));
+const said = vi.hoisted(() => ({ err: vi.fn(), info: vi.fn() }));
+vi.mock("../../lib/toast", () => ({ toast: { err: said.err, ok: vi.fn(), info: said.info } }));
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 /** The daemon's read of a screen with that prompt on it; its token stands for the lines. */
@@ -93,6 +95,7 @@ beforeEach(() => {
   });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   said.err.mockReset();
+  said.info.mockReset();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string, init?: RequestInit) => {
@@ -117,6 +120,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   client.clear();
+  __resetAnswered();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -258,7 +262,7 @@ describe("what is asked", () => {
 });
 
 describe("never blind", () => {
-  it("the keys wait for the screen, which is read twice and then left alone", async () => {
+  it("the keys wait for the screen, which is read twice and then every two seconds", async () => {
     let open = (_a: Answer): void => undefined;
     wire.slow = new Promise<Answer>((done) => (open = done));
     await show(rowOf());
@@ -270,8 +274,64 @@ describe("never blind", () => {
     expect(off("1")).toBe(false);
     await pass(SCREEN_AGAIN_MS);
     expect(wire.reads).toEqual(["/api/terms/a/read", "/api/terms/a/read"]);
+    await pass(SCREEN_EVERY_MS * 3 + 20);
+    expect(wire.reads).toHaveLength(5);
+  });
+
+  it("a page nobody sees reads no screen; one that is back reads at once", async () => {
+    const hidden = (v: boolean): void => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => v });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      await show(rowOf());
+      await pass(SCREEN_AGAIN_MS);
+      hidden(true);
+      await pass(60_000);
+      expect(wire.reads).toHaveLength(2);
+      hidden(false);
+      await pass();
+      expect(wire.reads).toHaveLength(3);
+    } finally {
+      Reflect.deleteProperty(document, "hidden");
+    }
+  });
+
+  it("no answer panel, no reads", async () => {
+    const { change } = await show(rowOf());
+    change(rowOf({ blocked: false }));
+    const before = wire.reads.length;
     await pass(60_000);
-    expect(wire.reads).toHaveLength(2);
+    expect(wire.reads).toHaveLength(before);
+  });
+
+  it("one read that failed takes nothing away; two say that the screen cannot be read", async () => {
+    await show(rowOf());
+    await pass(SCREEN_AGAIN_MS);
+    wire.screen = { status: 503, body: { title: "Service Unavailable" } };
+    await pass(SCREEN_EVERY_MS);
+    expect(off("1")).toBe(false);
+    await pass(SCREEN_EVERY_MS);
+    expect(note()).toBe(UNREAD_COPY);
+    wire.screen = YES_NO;
+    await pass(SCREEN_EVERY_MS);
+    expect(off("1")).toBe(false);
+  });
+
+  it("answered elsewhere: the prompt is gone within two seconds, and the rows are read again", async () => {
+    await show(rowOf());
+    await pass(SCREEN_AGAIN_MS);
+    const again = vi.spyOn(client, "invalidateQueries");
+    wire.screen = RUNS;
+    await pass(SCREEN_EVERY_MS);
+    expect(screen.queryByTestId("answer-keys")).toBeNull();
+    expect(note()).toBe(UNSEEN_COPY);
+    expect(again).toHaveBeenCalledWith({ queryKey: LIVE_SESSIONS_KEY });
+  });
+
+  it("a question that kb cannot confirm says so", async () => {
+    await show(rowOf({ asks_unsure: true } as Partial<LiveStatusRow>));
+    expect(screen.getByTestId("answer-question").textContent).toBe("May still be waiting for youBashcargo test");
   });
 
   it("a read begun for the question before is not taken for this one's", async () => {
@@ -305,16 +365,15 @@ describe("Look again", () => {
   it.each([
     ["claude", "1"],
     ["omp", "Enter"],
-  ])("%s: a command that was opened in the terminal is read when asked for, not before, and nothing is typed", async (harness, id) => {
+  ])("%s: a command that was opened in the terminal is read at once when asked for, and by itself soon after; nothing is typed", async (harness, id) => {
     const whole = asks(" python3 - <<'PY'", " print(1)", " \u276f 1. Yes", "   2. No");
     const part = asks(" python3 - <<'PY' \u2026", " \u276f 1. Yes", "   2. No");
     Object.assign((part.body as { prompt: object }).prompt, { abridged: true });
     wire.screen = part;
     await show(rowOf({}, { harness }));
     await pass(SCREEN_AGAIN_MS);
-    wire.screen = whole;
-    await pass(60_000);
     expect(note()).toBe(ABRIDGED_COPY);
+    wire.screen = whole;
     const before = wire.reads.length;
     act(() => key("look").focus());
     await press("look");
@@ -327,6 +386,19 @@ describe("Look again", () => {
     await pass(SETTLE_MS);
     await press(id);
     expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(whole)]);
+  });
+
+  it("nobody has to ask: the next look finds the whole command", async () => {
+    const part = asks(" python3 - \u2026", " \u276f 1. Yes", "   2. No");
+    Object.assign((part.body as { prompt: object }).prompt, { abridged: true });
+    wire.screen = part;
+    await show(rowOf());
+    await pass(SCREEN_AGAIN_MS);
+    expect(note()).toBe(ABRIDGED_COPY);
+    wire.screen = asks(" python3 -", " print(1)", " \u276f 1. Yes", "   2. No");
+    await pass(SCREEN_EVERY_MS);
+    expect(note()).toBe("");
+    expect(off("1")).toBe(false);
   });
 
   it("is there for a question that was not seen, and not while an answer is on its way", async () => {
@@ -463,6 +535,47 @@ describe("an answer", () => {
   });
 });
 
+describe("the page's rows after an answer", () => {
+  const cached = (): boolean | undefined => client.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.[0].blocked;
+  const showCached = async (live: Partial<LiveStatusRow> = {}, harness = "claude"): Promise<void> => {
+    const row = rowOf(live, { harness });
+    client.setQueryData(LIVE_SESSIONS_KEY, [row.live]);
+    await show(row);
+  };
+
+  it("a permission is off them with the key", async () => {
+    await showCached();
+    expect(cached()).toBe(true);
+    await press("1");
+    expect(cached()).toBe(false);
+  });
+
+  it("not when only the selection moved, nor when the key was refused", async () => {
+    wire.screen = marks("Alpha");
+    await showCached({ request: { ...CHOICE } }, "omp");
+    await press("Down");
+    expect(cached()).toBe(true);
+    cleanup();
+    wire.screen = YES_NO;
+    await showCached();
+    wire.keys.push({ status: 409, body: { type: PROMPT_CHANGED_TYPE, detail: "refused" } });
+    await press("1");
+    expect(cached()).toBe(true);
+  });
+
+  it("a question stays while another prompt follows, and goes when none is left", async () => {
+    wire.screen = marks("Alpha");
+    await showCached({ request: { ...CHOICE } }, "omp");
+    wire.screen = marks("Beta");
+    await press("Enter");
+    expect(cached()).toBe(true);
+    await pass(SETTLE_MS);
+    wire.screen = RUNS;
+    await press("Enter");
+    expect(cached()).toBe(false);
+  });
+});
+
 describe("a press that was not meant for this question", () => {
   it("counts for nothing until the answers have stood still", async () => {
     const { change } = await show(rowOf());
@@ -512,7 +625,6 @@ describe("a press that was not meant for this question", () => {
 describe("what the daemon refuses", () => {
   it.each([
     [PROMPT_CHANGED_TYPE, STALE_PROMPT_COPY],
-    [PROMPT_ANSWERED_TYPE, ANSWERED_COPY],
     [SCREEN_UNREAD_TYPE, UNREAD_COPY],
     [PROMPT_ABRIDGED_TYPE, ABRIDGED_COPY],
     [JUST_TYPED_TYPE, JUST_TYPED_COPY],
@@ -528,6 +640,17 @@ describe("what the daemon refuses", () => {
     await pass(SETTLE_MS);
     await press("1");
     expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(YES_NO), tokenOf(NEXT)]);
+  });
+
+  it("answered already: no error, it says so once, and the question goes from the page", async () => {
+    const row = rowOf();
+    client.setQueryData(LIVE_SESSIONS_KEY, [row.live]);
+    await show(row);
+    wire.keys.push({ status: 409, body: { type: PROMPT_ANSWERED_TYPE, detail: "refused" } });
+    await press("1");
+    expect(said.err).not.toHaveBeenCalled();
+    expect(said.info).toHaveBeenCalledExactlyOnceWith(ANSWERED_COPY);
+    expect(client.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.[0].blocked).toBe(false);
   });
 
   it("any other refusal is shown in the daemon's words, and the answer can be given again", async () => {

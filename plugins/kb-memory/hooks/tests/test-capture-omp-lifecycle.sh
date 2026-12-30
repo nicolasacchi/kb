@@ -814,7 +814,7 @@ awk '
     print "  (reduce range(($n - 1); -1; -1) as $i (";
     print "     {cur: ($es[$n - 1].id // null), keep: []};";
     print "     if .cur != null and ($es[$i].id // null) == .cur";
-    print "     then {cur: ($es[$i].parentId // null), keep: ([$es[$i]] + .keep)}";
+    print "     then {cur: ($es[$i].parentId // null), keep: ([$i] + .keep)}";
     print "     else . end)).keep as $chain |" }
   skip && /as \$chain \|/ { skip = 0; next }
   !skip { print }' "$NEWJQ" >"$OLDJQ"

@@ -56,10 +56,9 @@ async function collectWatchCreates(): Promise<{ paths: string[]; stop: () => voi
 }
 
 async function openCmdk(page: Page): Promise<void> {
-  // Click the topbar button rather than press Ctrl+K — Playwright's
-  // synthetic keystroke doesn't reliably reach window-level keydown
-  // handlers in headless chromium (spa-cmdk.spec.ts precedent).
-  await page.getByRole("button", { name: /open search/i }).click();
+  // By its key: the Library has a search field of its own, so its bar has
+  // no launcher to click.
+  await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog", { name: "search" })).toBeVisible();
 }
 
@@ -115,7 +114,7 @@ test.describe("quick capture (U6)", () => {
       "utf-8",
     );
 
-    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/?view=grid`);
     // Gallery is live (a known canon card is visible), and give the SSE
     // stream a beat to subscribe before triggering an indexing event —
     // otherwise the artifact.indexed frame can fire before the browser is
@@ -201,7 +200,7 @@ test.describe("quick capture (U6)", () => {
       "utf-8",
     );
 
-    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/?view=grid`);
     await expect(
       page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),
     ).toBeVisible();
@@ -266,7 +265,7 @@ test.describe("capture ergonomics — paste text + chrome entry points (C3)", ()
     const title = `Capture E2E Paste ${stamp}`;
     const pasteBody = `# ${title}\n\nBody text pasted by capture.spec.ts to exercise the paste-text capture path.\n`;
 
-    await page.goto(`${BASE}/`);
+    await page.goto(`${BASE}/?view=grid`);
     await expect(
       page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),
     ).toBeVisible();
@@ -334,9 +333,9 @@ test.describe("capture ergonomics — paste text + chrome entry points (C3)", ()
     expect(text).not.toContain("kind:url-stub");
   });
 
-  test("desktop: header capture button opens the sheet", async ({ page }) => {
+  test("desktop: Add on the Library opens the sheet", async ({ page }) => {
     await page.goto(`${BASE}/`);
-    await page.locator('.kb-head [data-kb-act="capture"]').click();
+    await page.locator('[data-kb-act="capture"]').click();
     await expect(
       page.getByRole("dialog", { name: "capture files" }),
     ).toBeVisible();

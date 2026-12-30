@@ -232,12 +232,14 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PUT | `/api/log-level` | `routes::log_level::put` |
 | GET | `/api/memory/census` | `routes::memory::census` |
 | GET | `/api/memory/dupes` | `routes::memory::dupes` |
+| GET | `/api/memory/groups` | `routes::memory::groups` |
 | GET | `/api/memory/policy` | `routes::memory::get_policy` |
 | PUT | `/api/memory/policy` | `routes::memory::put_policy` |
 | GET | `/api/memory/recall` | `routes::memory::recall` |
 | GET | `/api/memory/tombstone-era` | `routes::memory::tombstone_era` |
 | GET | `/api/memory/triage` | `routes::memory::triage` |
 | GET | `/api/metrics` | `routes::metrics::get` |
+| POST | `/api/metrics/page` | `routes::metrics::page` |
 | GET | `/api/metrics/usage` | `routes::metrics::usage` |
 | GET | `/api/notes` | `routes::notes::list_all` |
 | GET | `/api/proposals` | `routes::proposals::list` |
@@ -269,6 +271,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/research-rollup` | `routes::sessions::research_rollup` |
 | GET | `/api/sessions/threads` | `routes::sessions::threads` |
 | POST | `/api/sessions/threads/save` | `routes::sessions::save_thread` |
+| POST | `/api/sessions/went-back` | `terminal::conv_tail_back::report` |
 | GET | `/api/sessions/work` | `routes::sessions::work` |
 | POST | `/api/sessions/writing` | `terminal::conv_tail_words::report` |
 | GET | `/api/sessions/{session_id}` | `routes::sessions::get` |
@@ -346,6 +349,9 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/turns/{id}` | `terminal::turns::act` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/agents` | `terminal::agents_read::agents` |
+| GET | `/api/terms/{id}/agents/{agent}/about` | `terminal::agents_about::about` |
+| GET | `/api/terms/{id}/agents/{agent}/asked` | `terminal::agents_about::asked` |
+| GET | `/api/terms/{id}/agents/{agent}/steps` | `terminal::agents_about::steps` |
 | GET | `/api/terms/{id}/agents/{agent}/tail` | `terminal::agents_read::agent_tail` |
 | GET | `/api/terms/{id}/changes` | `terminal::files_diff::changes` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |

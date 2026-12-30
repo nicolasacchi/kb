@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// PH2-TRIAGE-A - a reading-list card on a phone: title, kb chip, Pin and More (archive lives in the sheet) and
-// one Play for Continue; the desktop card keeps its text buttons.
+// MENU5 - a reading list on the page Lists is a row of two lines on a phone and on a computer: the title leads to the
+// list, pin and archive are behind "...", and no row has a "Continue reading" of its own.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -43,48 +43,36 @@ afterEach(() => {
   cleanup();
 });
 
-describe("ListCard on a phone", () => {
-  it("has Pin (aria-pressed), More and exactly one Continue Play; no text pin/archive buttons", () => {
+describe.each([true, false])("a reading-list row (phone: %s)", (onPhone) => {
+  it("is one link with its progress and what is left, and no button of its own but More", () => {
+    phone.on = onPhone;
     const { container } = card();
-    expect(screen.getByTestId("list-card").className).toContain("kb-list-card--phone");
-    expect(screen.getByTestId("list-card-pin").getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("list-card-more")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Continue reading" })).toHaveLength(1);
-    expect(container.querySelector(".kb-list-card__act")).toBeNull();
+    expect(screen.getByRole("link", { name: "Reading" }).getAttribute("href")).toBe("/lists/canon/l1");
+    expect(container.textContent).toContain("1 of 4 read, 12 min left");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "more actions" })).toBeTruthy();
+    expect(screen.queryByText("Continue reading")).toBeNull();
+    expect(container.textContent).not.toContain("pinned");
   });
 
-  it("Pin reports the flip; More holds archive", () => {
+  it("More holds Pin and Archive", () => {
+    phone.on = onPhone;
     const { onPin, onArchive } = card();
+    fireEvent.click(screen.getByTestId("list-card-more"));
     fireEvent.click(screen.getByTestId("list-card-pin"));
     expect(onPin).toHaveBeenCalledWith(expect.objectContaining({ id: "l1" }), true);
     fireEvent.click(screen.getByTestId("list-card-more"));
-    expect(screen.getByRole("dialog", { name: "list actions" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("list-card-archive"));
     expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({ id: "l1" }), true);
   });
 
-  it("Continue is disabled once everything is read", () => {
-    card({ read_count: 4 });
-    expect((screen.getByTestId("list-card-continue") as HTMLButtonElement).disabled).toBe(true);
-  });
-});
-
-describe("ListCard of an empty list", () => {
-  it.each([true, false])("offers to add documents instead of a dead Continue (phone: %s)", (onPhone) => {
+  it("says when all is read, when there is nothing, and that it is pinned", () => {
     phone.on = onPhone;
-    const { container } = card({ entry_count: 0, read_count: 0, remaining_minutes: 0 });
-    expect(screen.queryByRole("button", { name: "Continue reading" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Add documents" }).getAttribute("href")).toBe("/lists/canon/l1");
-    expect(container.querySelector(".kb-list-progress")).toBeNull();
-  });
-});
-
-describe("ListCard on a desktop", () => {
-  it("keeps the text pin / archive / Continue buttons", () => {
-    phone.on = false;
-    const { container } = card();
-    expect(container.querySelectorAll(".kb-list-card__act")).toHaveLength(2);
-    expect(screen.queryByTestId("list-card-pin")).toBeNull();
-    expect(screen.getByRole("button", { name: "Continue reading" }).className).toBe("kb-list-card__continue");
+    expect(card({ read_count: 4 }).container.textContent).toContain("All read");
+    cleanup();
+    const empty = card({ entry_count: 0, read_count: 0, remaining_minutes: 0, pinned: true });
+    expect(empty.container.textContent).toContain("No documents yet");
+    expect(empty.container.textContent).toContain("pinned");
+    expect(empty.container.querySelector(".kb-list-progress")).toBeNull();
   });
 });

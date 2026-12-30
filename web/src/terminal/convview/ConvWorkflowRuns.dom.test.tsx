@@ -41,7 +41,7 @@ describe("ConvWorkflowRuns", () => {
   it("is one folded line, then a row per run, then the agents of the one that is opened", () => {
     const { container } = render(<ConvWorkflowRuns workflows={WORKFLOWS} />);
     const head = all(container, "convview-workflows-head")[0]!;
-    expect(head.textContent).toBe("Workflow agents3");
+    expect(head.textContent).toBe("Agents of workflows3");
     expect(all(container, "convview-workflow-run")).toHaveLength(0);
 
     fireEvent.click(head);

@@ -64,6 +64,7 @@ import { mkProject, mkStarts, seedStarts } from "../terminal/starts/startsTestKi
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 import { writeMark } from "../terminal/looked";
+import { __resetMany } from "../terminal/many/manyStore";
 import { lastQuestion, noteQuestion } from "../terminal/compare/lastQuestion";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
@@ -1743,7 +1744,7 @@ describe("SEARCH: the field over the list", () => {
     const group = await screen.findByTestId("hub-search-term");
     expect(within(group).getByRole("heading").textContent).toContain("hidden");
     expect(screen.getByTestId("where").textContent).toBe("/terminals?harness=omp");
-    fireEvent.click(await screen.findByRole("link", { name: "Resume Old work" }));
+    fireEvent.click(await screen.findByRole("link", { name: "Go on with Old work" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/sessions/s1")).toBe(true));
     expect(document.querySelector("dialog")?.open).toBe(true);
     // The launcher is over the page as it was: same filter, same answers.
@@ -1873,11 +1874,178 @@ describe("HUBEND: End all live follows the filter", () => {
   });
 });
 
-describe("the door to the Day page", () => {
-  it("is in the header, with no terminal at all too", () => {
+describe("ELSEWHERE: what runs in no terminal, the boards and Dispatch", () => {
+  const out = (sid: string, o: Partial<LiveStatusRow> = {}) => liveRow(sid, { place: "outside", name: sid, ...o });
+  const group = () => screen.queryByTestId("hub-elsewhere") as HTMLDetailsElement | null;
+  const sessions = () => screen.queryAllByTestId("elsewhere-row").map((r) => r.getAttribute("data-session"));
+  const two = () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [term("a", { cwd: "/w/alpha", session_id: "s-a" }), term("b", { cwd: "/w/beta", harness: "omp" })],
+    };
+  };
+  /** The answers of the boards and of Dispatch, over the suite's own stub. */
+  const serve = (slates: unknown[], acts: unknown[] | null) => {
+    const rest = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes("/api/slates")) return ok(slates);
+      if (url.includes("/api/dispatch")) {
+        if (acts === null) return new Response(null, { status: 404 });
+        return ok({ items: url.includes("pending-operator") ? acts : [], next_cursor: null });
+      }
+      return rest(input, init);
+    });
+  };
+  const slate = (slug: string, o: Record<string, unknown> = {}) => ({ slug, closed: false, topics: [], counts: {}, ...o });
+
+  it("stands after the projects, is in no tally, and a session of a terminal is not repeated", () => {
+    two();
+    m.live.rows = [out("s-a"), out("s-x"), out("s-h", { place: "inside" })];
     mount();
-    const door = screen.getByRole("link", { name: "Day" });
-    expect(door.closest(".kb-hub__head")).not.toBeNull();
-    expect(door.getAttribute("href")).toBe("/day");
+    expect(sessions()).toEqual(["s-x", "s-h"]);
+    const groups = screen.getByTestId("hub-groups");
+    expect(groups.compareDocumentPosition(group()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(groups.contains(group())).toBe(false);
+    // Two terminals, three sessions: the tally counts terminals.
+    expect(screen.getByTestId("hub-tally").textContent).not.toContain("3");
+    expect(within(group()!).getByText("s-x")).toBeTruthy();
+    expect(screen.getByTestId("hub-helpers").textContent).toContain("1 helper inside your terminals");
+  });
+
+  it("the filters apply, and its questions count with the terminals' own", () => {
+    two();
+    m.live.rows = [
+      out("s-1", { project: "alpha" }),
+      out("s-2", { project: "beta", harness: "omp", blocked: true }),
+      out("s-3", { project: "beta", blocked: true, place: "inside" }),
+    ];
+    mount();
+    expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 2");
+    expect(group()!.open).toBe(true);
+    cleanup();
+    mount("/terminals?project=alpha");
+    expect(sessions()).toEqual(["s-1"]);
+    cleanup();
+    mount("/terminals?harness=omp");
+    expect(sessions()).toEqual(["s-2"]);
+    cleanup();
+    mount("/terminals?needs=1");
+    // No terminal asks, so the list says that none matches, and what does ask is still under it.
+    expect(screen.getByTestId("hub-no-match")).toBeTruthy();
+    expect(sessions()).toEqual(["s-2", "s-3"]);
+  });
+
+  it("with no terminal it is under the empty card, whatever filter the address has", () => {
+    m.live.rows = [out("s-1", { project: "alpha" })];
+    mount("/terminals?project=beta");
+    expect(screen.getByTestId("hub-empty")).toBeTruthy();
+    expect(sessions()).toEqual(["s-1"]);
+  });
+
+  it("is not shown before the terminals are known", () => {
+    m.terms = { terms: [], isLoading: true, isError: false };
+    m.live.rows = [out("s-1")];
+    mount();
+    expect(sessions()).toEqual([]);
+  });
+
+  it("what was opened stays open when a filter hides every terminal", () => {
+    two();
+    m.live.rows = [out("s-1", { project: "alpha" })];
+    mount();
+    fireEvent.click(group()!.querySelector("summary")!);
+    expect(group()!.open).toBe(true);
+    fireEvent.click(screen.getByTestId("hub-needs-filter"));
+    expect(screen.getByTestId("hub-no-match")).toBeTruthy();
+    expect(group()).toBeNull();
+    fireEvent.click(screen.getByTestId("hub-needs-filter"));
+    expect(group()!.open).toBe(true);
+  });
+
+  it("End all and Send to several do not reach it", async () => {
+    two();
+    m.live.rows = [out("s-x"), out("s-h", { place: "inside" })];
+    confirmMock.mockClear();
+    confirmMock.mockResolvedValueOnce(true);
+    mount();
+    fireEvent.click(screen.getByTestId("many-open"));
+    for (const item of screen.getAllByTestId("elsewhere-item")) expect(item.querySelector("input")).toBeNull();
+    fireEvent.click(screen.getByTestId("hub-end-all"));
+    await waitFor(() => expect(posts().filter((c) => c.url.endsWith("/kill"))).toHaveLength(2));
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "End 2 terminals" });
+    expect(posts().every((c) => !c.url.includes("s-x") && !c.url.includes("s-h"))).toBe(true);
+    __resetMany();
+  });
+
+  it("the questions of the boards are one quiet link, and none is said while there is none", async () => {
+    serve([slate("alpha", { ask_for_you: 2 }), slate("beta", { ask_for_you: 1 }), slate("old", { closed: true, ask_for_you: 9 })], null);
+    mount();
+    expect(screen.queryByTestId("hub-asks")).toBeNull();
+    const link = await screen.findByTestId("hub-questions");
+    expect(link.textContent).toBe("3 questions for you");
+    expect(link.getAttribute("href")).toBe("/slates");
+    expect(screen.queryByTestId("hub-to-decide")).toBeNull();
+    cleanup();
+    serve([slate("alpha", { ask_for_you: 0 })], []);
+    mount();
+    await screen.findByTestId("hub-more");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("hub-asks")).toBeNull();
+  });
+
+  it("Dispatch says a number only while a decision waits, in the same line", async () => {
+    const act = {
+      seq: 1, id: "d-1", at: NOW - 10, kind: "send", actor: { label: "claimed", kind: "session", id: "s", harness: "claude", strength: "claimed" },
+      parent: null, depth: 0, root: "d-1", consent: "operator", state: "pending-operator", unconfirmed: false, text: "", expires_at: NOW + 200,
+    };
+    serve([slate("alpha", { ask_for_you: 1 })], [act]);
+    mount();
+    const link = await screen.findByTestId("hub-to-decide");
+    expect(link.textContent).toBe("1 to decide");
+    expect(link.getAttribute("href")).toBe("/dispatch?pending=1");
+    expect(link.parentElement).toBe((await screen.findByTestId("hub-questions")).parentElement);
+  });
+
+  it("a project's Board link is there only when it is certain which board that is", async () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [
+        term("a", { cwd: "/w/alpha", project: "alpha" }),
+        term("b", { cwd: "/w/beta" }),
+        term("c", { cwd: "/w/gamma", project: "gamma" }),
+      ],
+    };
+    serve([slate("alpha", { ask_for_you: 2 }), slate("beta")], null);
+    mount();
+    const board = await screen.findByTestId("hub-board");
+    expect(groupOf("alpha").contains(board)).toBe(true);
+    expect(board.getAttribute("href")).toBe("/slates/alpha");
+    expect(board.getAttribute("aria-label")).toBe("Board, alpha, 2 questions for you");
+    expect(within(groupOf("beta")).queryByTestId("hub-board")).toBeNull();
+    expect(within(groupOf("gamma")).queryByTestId("hub-board")).toBeNull();
+  });
+
+  it("the small menu has the boards, and Dispatch only when it is on", async () => {
+    serve([], []);
+    mount();
+    fireEvent.click(screen.getByTestId("hub-more"));
+    expect(await screen.findByTestId("hub-dispatch")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("hub-dispatch"));
+    cleanup();
+    serve([], null);
+    mount();
+    fireEvent.click(screen.getByTestId("hub-more"));
+    expect(screen.getByTestId("hub-boards").textContent).toBe("All boards");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("hub-dispatch")).toBeNull();
+  });
+
+  it("the header has no door to the Day page", () => {
+    mount();
+    expect(screen.queryByRole("link", { name: "Day" })).toBeNull();
   });
 });

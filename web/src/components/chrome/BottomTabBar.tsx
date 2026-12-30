@@ -1,4 +1,4 @@
-import type { FunctionComponent, ReactNode, SVGProps } from "react";
+import type { FunctionComponent, ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
@@ -7,14 +7,15 @@ import { useNavKb } from "../../hooks/useDocumentKb";
 import { useDaemonStatus } from "../../hooks/useDaemonStatus";
 import { useInbox } from "../../hooks/useInbox";
 import { useNavItems, useNavState } from "../../hooks/useNavState";
-import { tabBarItems, underPath, withKb, type TabId } from "../../lib/navItems";
+import { NAV_ITEMS, needsAttentionText, tabBarItems, type NavId, type TabId } from "../../lib/navItems";
 import { useUnseenKilledCount } from "../../terminal/pause/killedSeen";
 import { pauseCopy } from "../../terminal/pause/pauseCopy";
 
-// PH2SHELLA - the phone tab bar: Library, Sessions, Terminals (Memory for a
-// caller who is not terminal-admitted, so there are always five), Inbox, More.
-// Search and Capture left the bar for the Spine (Header.tsx); More opens the
-// NavSheet, which homes every other destination. `tabBarItems` is the pure
+// PH2SHELLA - the phone tab bar: Terminals (only for a terminal-admitted
+// caller), Worklog, Library, Inbox, More. Search and Capture are icons in the
+// Spine (Header.tsx); More opens the NavSheet, which homes every other
+// destination, Memory among them. A door's name, glyph, address and
+// active routes come from NAV_ITEMS, so the bar cannot differ from the desktop. `tabBarItems` is the pure
 // chooser. Badges read caches that already exist (the nav state's blocked
 // terminals, the ["inbox"] query NavList reads), never a new fetch. The More
 // tab carries a mark ONLY for a degraded daemon or identity
@@ -49,7 +50,7 @@ export default function BottomTabBar({
     props: {
       to: string;
       label: string;
-      Glyph: FunctionComponent<SVGProps<SVGSVGElement>>;
+      Glyph: FunctionComponent;
       active: boolean;
       aria?: string;
       badge?: ReactNode;
@@ -69,6 +70,11 @@ export default function BottomTabBar({
     </Link>
   );
 
+  const door = (id: NavId & TabId, more: { aria?: string; badge?: ReactNode } = {}) => {
+    const item = NAV_ITEMS.find((i) => i.id === id)!;
+    return tab(id, { to: item.href({ kb }), label: item.label, Glyph: item.Glyph, active: item.isActive(p, state), ...more });
+  };
+
   const ids = tabBarItems(state);
   const InboxGlyph = Icon[iconFor("inbox")];
   const MoreGlyph = Icon[iconFor("more")];
@@ -78,23 +84,13 @@ export default function BottomTabBar({
       {ids.map((id) => {
         switch (id) {
           case "library":
-            return tab(id, { to: withKb("/", kb), label: "Library", Glyph: Icon.Grid, active: p === "/" });
           case "worklog":
-            return tab(id, {
-              to: withKb("/sessions", kb),
-              label: "Sessions",
-              Glyph: Icon.Terminal,
-              active: underPath(p, "/sessions") || underPath(p, "/slates") || underPath(p, "/replay"),
-            });
+            return door(id);
           case "terminals":
-            return tab(id, {
-              to: "/terminals",
-              label: "Terminals",
-              Glyph: Icon.TerminalHub,
-              active: underPath(p, "/terminals") || underPath(p, "/term"),
+            return door(id, {
               aria:
                 blocked > 0
-                  ? `Terminals, ${blocked} need attention`
+                  ? `Terminals, ${needsAttentionText(blocked)}`
                   : killed > 0
                     ? pauseCopy.tabBarKilled(killed)
                     : "Terminals",
@@ -109,8 +105,6 @@ export default function BottomTabBar({
                   </span>
                 ) : null,
             });
-          case "memory":
-            return tab(id, { to: "/memory", label: "Memory", Glyph: Icon.Brain, active: p === "/memory" });
           case "inbox":
             return tab(id, {
               to: "/inbox",

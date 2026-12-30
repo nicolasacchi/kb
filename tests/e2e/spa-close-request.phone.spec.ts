@@ -53,12 +53,17 @@ test.describe("close request: reader sheet and nav sheets (390x844)", () => {
     expect(await live(page)).toBe(0);
     expect(await page.evaluate(() => history.length)).toBe(len);
 
-    // PH2-TOOLS-A: the phone sheet has no head, so no X; Back, Esc and the scrim are the ways out.
+    // Back, Esc, the handle and the scrim are the ways out.
     await page.locator('[data-kb-act="inspect"]').click();
     await expect(detail).toHaveClass(/detail--inspector-open/);
-    await expect(page.locator(".kb-pinsp__sheet-x")).toHaveCount(0);
-    await expect(page.locator(".kb-pinsp__sheet-head")).toHaveCount(0);
     await page.keyboard.press("Escape");
+    await expect(detail).not.toHaveClass(/detail--inspector-open/);
+    expect(await live(page)).toBe(0);
+
+    // the handle
+    await page.locator('[data-kb-act="inspect"]').click();
+    await expect(detail).toHaveClass(/detail--inspector-open/);
+    await page.getByRole("button", { name: "Close the panel" }).click();
     await expect(detail).not.toHaveClass(/detail--inspector-open/);
     expect(await live(page)).toBe(0);
 
@@ -101,12 +106,11 @@ test.describe("close request: reader sheet and nav sheets (390x844)", () => {
     expect(await live(page)).toBe(0);
   });
 
-  test("search filters drawer answers the close request", async ({ page }) => {
+  test("the Filter sheet of Search answers the close request", async ({ page }) => {
     await installCloseWatcherStub(page);
     await page.goto(`${BASE}/search?q=kitchen`);
-    await page.locator(".kb-search__filters-btn").click();
-    // The filters body is a shared Sheet: its dialog is named by its (visually hidden) title.
-    const drawer = page.getByRole("dialog", { name: "search filters" });
+    await page.locator(".kb-search .kb-lib__head").getByRole("button", { name: /^Filter/ }).click();
+    const drawer = page.getByRole("dialog", { name: "Filter" });
     await expect(drawer).toBeVisible();
     expect(await live(page)).toBe(1);
     await requestClose(page);

@@ -72,6 +72,7 @@ import type { RecollectResponse } from "./generated/RecollectResponse";
 // W3.E/S5 — `?turn=N` resolution: the outline projection of `/view`.
 import type { OutlineRow } from "./generated/OutlineRow";
 import type { SessionViewResponse } from "./generated/SessionViewResponse";
+import type { RewoundNote } from "./generated/RewoundNote";
 import type { Turn } from "./generated/Turn";
 // W6 (moonshots M4) — the project ledger.
 import type { LedgerResponse } from "./generated/LedgerResponse";
@@ -599,18 +600,6 @@ export async function fetchSessionChildren(
   return (await r.json()) as ChildrenResponse;
 }
 
-// W3.A/P4 — the projects facet: one card per registry entry / auto-project.
-export async function fetchSessionProjects(
-  signal?: AbortSignal,
-): Promise<ProjectOut[]> {
-  const r = await fetch(`${currentDaemonBase()}/api/sessions/projects`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
-  const body = await jsonOrEmpty<SessionsProjectsResponse>(r, { projects: [] });
-  return body.projects;
-}
-
 // W3.E/S3 — the by-artifact join: which session (if any) is BEHIND this
 // capture artifact, and whether it's the newest capture. Replaces the old
 // filename-regex `SessionSelfLink` sid recovery.
@@ -777,43 +766,26 @@ export async function fetchSessionRecollect(
     `${currentDaemonBase()}/api/sessions/recollect?${params.toString()}`,
     { headers: { Accept: "application/json" }, signal },
   );
-  return jsonOrEmpty<RecollectResponse>(r, { sessions: [], ms: 0 });
+  // A failure is said, not shown as "nothing found".
+  if (!r.ok) throw new Error(`recollect: ${r.status} ${r.statusText}`);
+  return (await r.json()) as RecollectResponse;
 }
 
-// P8 — materialise a thread into an editable kb-list/1 list.
-// CT-E5 — `narrative` asks the daemon to expand each session into its story
-// (capture → files touched → memories produced → memories recalled) instead
-// of one entry per transcript, and to write the ordering contract + session
-// ids/dates (+ the kb-code session-diff link, when the kb has a `code_url`)
-// into the list description. Omitted/false = the unchanged flat shape.
-export async function saveThreadAsList(
-  kb: string,
-  title: string,
-  artifactIds: string[],
-  narrative = false,
-): Promise<SaveThreadResponse | null> {
-  const r = await fetch(`${currentDaemonBase()}/api/sessions/threads/save`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ kb, title, artifact_ids: artifactIds, narrative }),
-  });
-  if (!r.ok) {
-    console.warn(`[sessions] save thread: ${r.status}`);
-    return null;
-  }
-  return (await r.json()) as SaveThreadResponse;
-}
-
-// P7 — narrative threads: sessions clustered into continued efforts.
-export async function fetchSessionThreads(
+/** The conversations of the page Search, in every corpus of sessions. Unlike the read above, a failure is an error: the
+ *  page says that they did not answer. */
+export async function fetchConversations(
+  q: string,
+  limit: number,
+  deadlineMs: number,
   signal?: AbortSignal,
-): Promise<ThreadOut[]> {
-  const r = await fetch(`${currentDaemonBase()}/api/sessions/threads`, {
+): Promise<RecollectResponse> {
+  const params = new URLSearchParams({ q, limit: String(limit), deadline_ms: String(deadlineMs) });
+  const r = await fetch(`${currentDaemonBase()}/api/sessions/recollect?${params.toString()}`, {
     headers: { Accept: "application/json" },
     signal,
   });
-  const body = await jsonOrEmpty<ThreadsResponse>(r, { threads: [] });
-  return body.threads;
+  if (!r.ok) throw new Error(`search in conversations: ${r.status}`);
+  return (await r.json()) as RecollectResponse;
 }
 
 // A1 — the folder facet: distinct working directories with counts.
@@ -828,110 +800,12 @@ export async function fetchSessionFolders(
   return body.folders;
 }
 
-const EMPTY_FUNNEL: FunnelResponse = { stages: [] };
-
-// A-w2/R9 — the activity funnel (searched → opened → edited → committed →
-// commented), overall or scoped to one project folder. Deterministic +
-// LLM-free (#10); federated cross-corpus sum (#28).
-export async function fetchSessionFunnel(
-  folder?: string,
-  signal?: AbortSignal,
-  project?: string,
-): Promise<FunnelResponse> {
-  const params = new URLSearchParams();
-  if (folder) params.set("folder", folder);
-  if (project) params.set("project", project);
-  const qs = params.toString();
-  const r = await fetch(
-    `${currentDaemonBase()}/api/sessions/funnel${qs ? `?${qs}` : ""}`,
-    { headers: { Accept: "application/json" }, signal },
-  );
-  return jsonOrEmpty<FunnelResponse>(r, EMPTY_FUNNEL);
-}
-
-// A-w2/R9 — the top research queries per project folder ("what has this
-// project been researching"), merged cross-corpus. `folder` accepts the
-// full cwd or its basename, matching the sessions-list folder facet; `limit`
-// mirrors the server's per-folder top-N (default 5, capped at 50) — a caller
-// only after a rollup-wide count (not the top-N display itself) should pass
-// the max so it's a closer approximation of "distinct topics", not just the
-// top 5 per folder.
-export async function fetchResearchRollup(
-  folder?: string,
-  limit?: number,
-  signal?: AbortSignal,
-  project?: string,
-): Promise<ResearchRollupFolderOut[]> {
-  const params = new URLSearchParams();
-  if (folder) params.set("folder", folder);
-  if (limit !== undefined) params.set("limit", String(limit));
-  if (project) params.set("project", project);
-  const qs = params.toString();
-  const r = await fetch(
-    `${currentDaemonBase()}/api/sessions/research-rollup${qs ? `?${qs}` : ""}`,
-    { headers: { Accept: "application/json" }, signal },
-  );
-  const body = await jsonOrEmpty<ResearchRollupResponse>(r, { folders: [] });
-  return body.folders;
-}
-
-const EMPTY_LEDGER: LedgerResponse = {
-  days: 0,
-  days_out: [],
-  totals: { sessions: 0, commits: 0, decisions: 0, active_secs: 0 },
-};
-
-/// W6 (moonshots M4) — a project's sessions/commits/decisions/research
-/// grouped by UTC day over a trailing window. `project` absent = every
-/// project in the window (same "compose, don't require" posture as
-/// `fetchSessionFunnel`/`fetchResearchRollup`).
-export async function fetchSessionLedger(
-  project?: string,
-  days?: number,
-  signal?: AbortSignal,
-): Promise<LedgerResponse> {
-  const params = new URLSearchParams();
-  if (project) params.set("project", project);
-  if (days !== undefined) params.set("days", String(days));
-  const qs = params.toString();
-  const r = await fetch(
-    `${currentDaemonBase()}/api/sessions/ledger${qs ? `?${qs}` : ""}`,
-    { headers: { Accept: "application/json" }, signal },
-  );
-  return jsonOrEmpty<LedgerResponse>(r, EMPTY_LEDGER);
-}
-
 import type { WorkResponse } from "./generated/WorkResponse";
 import type { WorkGroupOut } from "./generated/WorkGroupOut";
 import type { WorkMemberOut } from "./generated/WorkMemberOut";
 import type { WorkCountsOut } from "./generated/WorkCountsOut";
 import type { WorkSkippedOut } from "./generated/WorkSkippedOut";
 export type { WorkResponse, WorkGroupOut, WorkMemberOut, WorkCountsOut, WorkSkippedOut };
-
-const EMPTY_WORK: WorkResponse = {
-  schema: "kb-session-work/1",
-  since: 0,
-  scan_capped: false,
-  truncated: false,
-  groups: [],
-  skipped: [],
-};
-
-/// A6 — sessions grouped into pieces of work by the fixed named ladder
-/// (kb-session-work/1). `project` absent = every project in the window.
-export async function fetchSessionWork(
-  project?: string,
-  signal?: AbortSignal,
-): Promise<WorkResponse> {
-  const params = new URLSearchParams();
-  if (project) params.set("project", project);
-  const qs = params.toString();
-  const r = await fetch(
-    `${currentDaemonBase()}/api/sessions/work${qs ? `?${qs}` : ""}`,
-    { headers: { Accept: "application/json" }, signal },
-  );
-  return jsonOrEmpty<WorkResponse>(r, EMPTY_WORK);
-}
 
 // A4/A6 — the per-session file-activity manifest (read/edit/write, in-corpus
 // links + out-of-corpus plain paths).
@@ -1205,8 +1079,8 @@ import type { LiveStatusResponse } from "./generated/LiveStatusResponse";
 import type { LiveStatusRow } from "./generated/LiveStatusRow";
 export type { LiveStatusResponse, LiveStatusRow };
 
-const EMPTY_LIVE_STATUS: LiveStatusResponse = { sessions: [] };
-
+/// Throws when the daemon could not answer: "no sessions" would take every open
+/// question off the page. A daemon without the route has none (404).
 export async function fetchLiveStatus(
   signal?: AbortSignal,
 ): Promise<LiveStatusRow[]> {
@@ -1214,8 +1088,13 @@ export async function fetchLiveStatus(
     headers: { Accept: "application/json" },
     signal,
   });
-  const body = await jsonOrEmpty<LiveStatusResponse>(r, EMPTY_LIVE_STATUS);
-  return body.sessions;
+  if (r.status === 404) return [];
+  if (!r.ok) throw new Error(`live-status: ${r.status}`);
+  // A proxy can answer 200 with a login page: that is no answer of the daemon.
+  const body = (await r.json()) as Partial<LiveStatusResponse> | null;
+  const rows = body?.sessions;
+  if (!Array.isArray(rows)) throw new Error("live-status: no sessions in the answer");
+  return rows;
 }
 
 /// LF-3b — one delta poll against the live-tail route. `raw=true` requests
@@ -1245,15 +1124,28 @@ export async function fetchLiveDelta(
 
 // ---- CVDATA: Conversation-view turn windows (appended region) ----
 
+/** What the conversation went back from: every turn of the session, and the notes about the turns of the answer. */
+interface LeftBehind {
+  ids: readonly string[];
+  notes: readonly RewoundNote[];
+}
+function leftOf(body: Partial<SessionViewResponse>): { left?: LeftBehind } {
+  const ids = [...(body.rewound_elsewhere ?? []), ...(body.rewound_turns ?? [])];
+  return ids.length > 0 ? { left: { ids, notes: body.rewound_notes ?? [] } } : {};
+}
+
 export interface SessionTurns {
   turns: Turn[];
   turnsTotal: number;
   turnsReturned: number;
+  /** Absent when nothing was left behind. */
+  left?: LeftBehind;
 }
 export interface TurnsWithGen {
   turns: Turn[];
   turnsTotal: number;
   captureGen: string;
+  left?: LeftBehind;
 }
 export interface GenProbe {
   unchanged: boolean;
@@ -1281,6 +1173,7 @@ export async function fetchSessionTurns(
     turns: body.turns ?? [],
     turnsTotal: body.turns_total ?? 0,
     turnsReturned: body.turns_returned ?? (body.turns ?? []).length,
+    ...leftOf(body),
   };
 }
 
@@ -1307,6 +1200,7 @@ export async function fetchTurnsWithGen(
     turns: body.turns ?? [],
     turnsTotal: body.turns_total ?? 0,
     captureGen: body.conversation?.capture_gen ?? "",
+    ...leftOf(body),
   };
 }
 

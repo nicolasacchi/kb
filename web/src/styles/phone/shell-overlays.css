@@ -115,9 +115,6 @@
   :root:root[data-kb-banner] .app > .body--full {
     height: calc(100% - var(--touch-min));
   }
-  :root:root[data-kb-banner] .app > .body--with-rail {
-    min-height: calc(100vh - var(--topbar-h) - var(--touch-min));
-  }
 
   /* ---- Toasts: clear the tab bar, 44 px hits (the buttons themselves are 44, so a target sweep sees it). */
   :root:root .kb-toasts {

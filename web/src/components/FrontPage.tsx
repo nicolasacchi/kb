@@ -31,26 +31,22 @@ import {
   folderKicker,
   FLEET_KB_CAP,
   mastheadDate,
-  parseVisit,
   pickIndexHero,
-  rotateVisit,
   rowKey,
   type FrontRow,
 } from "../lib/frontpage";
-import { collapsedKey, visitKey } from "../lib/frontpageKeys";
+import { useVisitSince } from "../hooks/useVisitSince";
 import { ResurfaceReview } from "./ResurfaceReview";
 import { SinceYouLeft } from "./SinceYouLeft";
 import { StoryPlaceholder } from "./LibraryPlaceholders";
-import { Icon } from "@kb/ui/icons";
 
-// OL L3 — the Front Page: ONE band at the top of the unfiltered Library that
-// replaces the lobby, sessions, resurface, echo and pinned-index strips. A
+// OL L3 — the Front Page, the Library's newspaper: a view that is chosen
+// (`?view=press`), over the corpus in the address or over all of them. A
 // masthead (name, date, edition line), a lead with the reason it surfaces as
 // its dateline, a few features, "on this day" briefs, and a quiet continuing-
 // coverage column of what is open. Calm computing: every number is either
 // server-authoritative or omitted (lib/frontpage.ts `editionLine`), nothing
-// is scored in the UI beyond the deterministic ranking, and the band
-// collapses to its masthead line (remembered per kb).
+// is scored in the UI beyond the deterministic ranking.
 //
 // Server state rides the existing TanStack keys, so the SSE bridge's prefix
 // invalidations (["resurface"], ["inbox"], ["docs", kb], ["slates"], …) cover
@@ -71,7 +67,6 @@ type Props = {
   total: number;
   hasMore: boolean;
   loading: boolean;
-  sessions?: { sessions: number; folders: number } | null;
 };
 
 function localIsoDate(ms: number): string {
@@ -80,48 +75,9 @@ function localIsoDate(ms: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-function readStore(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-function writeStore(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* storage unavailable — the band just forgets */
-  }
-}
-
-/// Once per mount: rotate the per-scope visit record (see `rotateVisit`).
-function useSince(scope: string | null): number | null {
-  const [since] = useState<number | null>(() => {
-    const key = visitKey(scope);
-    let seen = false;
-    try {
-      seen = sessionStorage.getItem(key) === "1";
-      sessionStorage.setItem(key, "1");
-    } catch {
-      /* no sessionStorage: treat every mount as the first of its session */
-    }
-    const out = rotateVisit(
-      parseVisit(readStore(key)),
-      seen,
-      Math.floor(Date.now() / 1000),
-    );
-    if (!seen) writeStore(key, JSON.stringify(out.state));
-    return out.since;
-  });
-  return since;
-}
-
-export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sessions }: Props) {
-  const scope = kb;
-  const since = useSince(scope);
+export default function FrontPage({ kb, kbs, rows, total, hasMore, loading }: Props) {
+  const since = useVisitSince(kb);
   const [nowMs] = useState(() => Date.now());
-  const [collapsed, setCollapsed] = useState(() => readStore(collapsedKey(scope)) === "1");
   const [reviewOpen, setReviewOpen] = useState(false);
 
   useEffect(() => {
@@ -231,24 +187,13 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
   const leadDek = lead ? dekOf(lead.title, lead.row?.summary) : null;
   const hasEchoes = echoes.length > 0;
 
-  const toggle = () => {
-    const next = !collapsed;
-    setCollapsed(next);
-    writeStore(collapsedKey(scope), next ? "1" : "0");
-    if (next) censusBump("frontpage.collapse");
-  };
-
   const singleResurface = kb ? resurfaceQs[0]?.data : undefined;
 
   return (
-    <section
-      className={`kb-fp${collapsed ? " kb-fp--collapsed" : ""}`}
-      aria-label="Front page"
-      data-testid="frontpage"
-    >
+    <section className="kb-fp" aria-label="Front page" data-testid="frontpage">
       <header className="kb-fp__mast">
         <div className="kb-fp__nameplate">
-          <h1 className="kb-fp__title">{name}</h1>
+          <h2 className="kb-fp__title">{name}</h2>
           <div className="kb-fp__dateline">
             <time className="kb-fp__date" dateTime={localIsoDate(nowMs)}>
               {mastheadDate(nowMs)}
@@ -259,8 +204,8 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
             </span>
           </div>
         </div>
-        <div className="kb-fp__tools">
-          {indexHero && (
+        {indexHero && (
+          <div className="kb-fp__tools">
             <Link
               to={artifactHref(kb as string, indexHero.source_relative)}
               className="kb-fp__tool"
@@ -268,114 +213,98 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
             >
               Index
             </Link>
-          )}
-          <button
-            type="button"
-            className="kb-fp__tool"
-            onClick={toggle}
-            aria-expanded={!collapsed}
-            data-testid="frontpage-collapse"
-            title={collapsed ? "Show today's edition" : "Collapse to the masthead"}
-          >
-            <Icon.Chevron
-              className={`kb-fp__chev${collapsed ? "" : " kb-fp__chev--open"}`}
-            />
-            {collapsed ? "Expand" : "Collapse"}
-          </button>
-        </div>
+          </div>
+        )}
       </header>
 
-      {!collapsed && (
-        <div className="kb-fp__page">
-          <div className="kb-fp__main">
-            <div className="kb-fp__slot" hidden={!ready}>
-              <SinceYouLeft since={since} nowMs={nowMs} kb={kb} />
-            </div>
-            {!ready && <StoryPlaceholder />}
-            {ready && lead && (
-              <article className="kb-fp__lead" data-testid="frontpage-lead">
-                <Link
-                  to={artifactHref(lead.kb, lead.source_relative)}
-                  className="kb-fp__lead-link"
-                  onClick={() => censusBump("frontpage.lead.open")}
-                >
-                  <div className="kb-fp__kicker">{lead.dateline}</div>
-                  <h2 className="kb-fp__lead-title">{lead.title || "(untitled)"}</h2>
-                  {leadDek && <p className="kb-fp__lead-dek">{leadDek}</p>}
-                </Link>
-                <div className="kb-fp__meta mono">
-                  {multi && <span>{lead.kb}</span>}
-                  {lead.row?.mtime_unix != null && (
-                    <span>{relativeAge(lead.row.mtime_unix, nowMs)}</span>
-                  )}
-                  {(lead.row?.word_count ?? 0) > 0 && (
-                    <span>{(lead.row?.word_count ?? 0).toLocaleString()}w</span>
-                  )}
-                </div>
-              </article>
-            )}
-
-            {ready && features.length > 0 && (
-              <section className="kb-fp__features" aria-label="features">
-                {page.featuresKind === "new" && (
-                  <h2 className="kb-fp__section-h">New since your last visit</h2>
-                )}
-                <div className="kb-fp__feature-grid">
-                  {features.map(({ kb: fkb, doc }) => {
-                    const dek = dekOf(doc.title, doc.summary);
-                    return (
-                    <Link
-                      key={rowKey(fkb, doc.id)}
-                      to={artifactHref(fkb, doc.source_relative)}
-                      className="kb-fp__feature"
-                    >
-                      {(doc.folder || multi) && (
-                        <div className="kb-fp__feature-kicker" title={doc.folder || undefined}>
-                          {[multi ? fkb : "", folderKicker(doc.folder)].filter(Boolean).join(" · ")}
-                        </div>
-                      )}
-                      <h3 className="kb-fp__feature-title">{doc.title || "(untitled)"}</h3>
-                      {dek && <p className="kb-fp__feature-dek">{dek}</p>}
-                      <div className="kb-fp__meta mono">
-                        <span>{relativeAge(doc.mtime_unix, nowMs)}</span>
-                      </div>
-                    </Link>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {ready && hasEchoes && (
-              <section className="kb-fp__briefs" aria-label="on this day">
-                <h2 className="kb-fp__section-h">On this day</h2>
-                <ul className="kb-fp__brief-list">
-                  {echoes.map(({ kb: ekb, item }, i) => {
-                    const to = echoTarget(ekb, item, artifactHref);
-                    const label = item.title || item.detail;
-                    return (
-                      <li key={`${ekb}:${item.kind}:${item.artifact_id ?? item.session_id ?? i}`}>
-                        <span className="kb-fp__brief-age mono">{echoAge(item.months_ago)}</span>
-                        {to ? <Link to={to}>{label}</Link> : <span>{label}</span>}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            )}
+      <div className="kb-fp__page">
+        <div className="kb-fp__main">
+          <div className="kb-fp__slot" hidden={!ready}>
+            <SinceYouLeft since={since} nowMs={nowMs} kb={kb} />
           </div>
+          {!ready && <StoryPlaceholder />}
+          {ready && lead && (
+            <article className="kb-fp__lead" data-testid="frontpage-lead">
+              <Link
+                to={artifactHref(lead.kb, lead.source_relative)}
+                className="kb-fp__lead-link"
+                onClick={() => censusBump("frontpage.lead.open")}
+              >
+                <div className="kb-fp__kicker">{lead.dateline}</div>
+                <h2 className="kb-fp__lead-title">{lead.title || "(untitled)"}</h2>
+                {leadDek && <p className="kb-fp__lead-dek">{leadDek}</p>}
+              </Link>
+              <div className="kb-fp__meta mono">
+                {multi && <span>{lead.kb}</span>}
+                {lead.row?.mtime_unix != null && (
+                  <span>{relativeAge(lead.row.mtime_unix, nowMs)}</span>
+                )}
+                {(lead.row?.word_count ?? 0) > 0 && (
+                  <span>{(lead.row?.word_count ?? 0).toLocaleString()}w</span>
+                )}
+              </div>
+            </article>
+          )}
 
-          <CoverageRail
-            kb={kb}
-            comments={inboxQ.data}
-            desk={desk.items}
-            slates={slates}
-            sessions={sessions ?? null}
-            reviewCount={singleResurface?.items.length ?? 0}
-            onReview={() => setReviewOpen(true)}
-          />
+          {ready && features.length > 0 && (
+            <section className="kb-fp__features" aria-label="features">
+              {page.featuresKind === "new" && (
+                <h2 className="kb-fp__section-h">New since your last visit</h2>
+              )}
+              <div className="kb-fp__feature-grid">
+                {features.map(({ kb: fkb, doc }) => {
+                  const dek = dekOf(doc.title, doc.summary);
+                  return (
+                  <Link
+                    key={rowKey(fkb, doc.id)}
+                    to={artifactHref(fkb, doc.source_relative)}
+                    className="kb-fp__feature"
+                  >
+                    {(doc.folder || multi) && (
+                      <div className="kb-fp__feature-kicker" title={doc.folder || undefined}>
+                        {[multi ? fkb : "", folderKicker(doc.folder)].filter(Boolean).join(" · ")}
+                      </div>
+                    )}
+                    <h3 className="kb-fp__feature-title">{doc.title || "(untitled)"}</h3>
+                    {dek && <p className="kb-fp__feature-dek">{dek}</p>}
+                    <div className="kb-fp__meta mono">
+                      <span>{relativeAge(doc.mtime_unix, nowMs)}</span>
+                    </div>
+                  </Link>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {ready && hasEchoes && (
+            <section className="kb-fp__briefs" aria-label="on this day">
+              <h2 className="kb-fp__section-h">On this day</h2>
+              <ul className="kb-fp__brief-list">
+                {echoes.map(({ kb: ekb, item }, i) => {
+                  const to = echoTarget(ekb, item, artifactHref);
+                  const label = item.title || item.detail;
+                  return (
+                    <li key={`${ekb}:${item.kind}:${item.artifact_id ?? item.session_id ?? i}`}>
+                      <span className="kb-fp__brief-age mono">{echoAge(item.months_ago)}</span>
+                      {to ? <Link to={to}>{label}</Link> : <span>{label}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
         </div>
-      )}
+
+        <CoverageRail
+          kb={kb}
+          comments={inboxQ.data}
+          desk={desk.items}
+          slates={slates}
+          reviewCount={singleResurface?.items.length ?? 0}
+          onReview={() => setReviewOpen(true)}
+        />
+      </div>
 
       {reviewOpen && kb && singleResurface && (
         <ResurfaceReview
@@ -394,12 +323,11 @@ type CoverageProps = {
   comments: InboxResponse | undefined;
   desk: ReturnType<typeof useDesk>["items"];
   slates: ReturnType<typeof useSlates>["slates"];
-  sessions: { sessions: number; folders: number } | null;
   reviewCount: number;
   onReview: () => void;
 };
 
-function CoverageRail({ kb, comments, desk, slates, sessions, reviewCount, onReview }: CoverageProps) {
+function CoverageRail({ kb, comments, desk, slates, reviewCount, onReview }: CoverageProps) {
   const open = comments?.items ?? [];
   const topComments = [...open]
     .sort((a, b) => b.updated_at - a.updated_at)
@@ -420,7 +348,6 @@ function CoverageRail({ kb, comments, desk, slates, sessions, reviewCount, onRev
     forYouRows.length === 0 &&
     deskRows.length === 0 &&
     slateRows.length === 0 &&
-    !sessions &&
     reviewCount === 0;
   if (empty) return null;
 
@@ -482,26 +409,13 @@ function CoverageRail({ kb, comments, desk, slates, sessions, reviewCount, onRev
         <SlateNow key={s.slug} slug={s.slug} />
       ))}
 
-      {(sessions || reviewCount > 0) && (
+      {reviewCount > 0 && kb && (
         <ul className="kb-fp__cov-list kb-fp__cov-list--links">
-          {reviewCount > 0 && kb && (
-            <li>
-              <button type="button" className="kb-fp__link" onClick={onReview} data-kb-act="resurface-review">
-                Review the reading queue ({reviewCount})
-              </button>
-            </li>
-          )}
-          {sessions && (
-            <li>
-              <Link
-                to={`/sessions${kb ? `?kb=${encodeURIComponent(kb)}` : ""}`}
-                data-testid="frontpage-worklog"
-              >
-                Session worklog · {sessions.sessions.toLocaleString()} session
-                {sessions.sessions === 1 ? "" : "s"}
-              </Link>
-            </li>
-          )}
+          <li>
+            <button type="button" className="kb-fp__link" onClick={onReview} data-kb-act="resurface-review">
+              Review the reading queue ({reviewCount})
+            </button>
+          </li>
         </ul>
       )}
     </aside>

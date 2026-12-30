@@ -6,8 +6,8 @@ test.describe("gallery views", () => {
     return PORT;
   }
 
-  test("Grid renders cards for each canon artifact", async ({ page }) => {
-    await page.goto(`http://127.0.0.1:${port()}/`);
+  test("Cards renders a card for each canon artifact", async ({ page }) => {
+    await page.goto(`http://127.0.0.1:${port()}/?view=grid`);
     await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
     // 4 root canon files plus pages from multi-page expansion → ≥ 4.
     // Wait for the async docs fetch to paint at least one card before
@@ -21,27 +21,33 @@ test.describe("gallery views", () => {
     ).toBeVisible();
   });
 
-  test("the labelled View control reaches every Library view", async ({ page }) => {
+  test("the View panel reaches every Library view", async ({ page }) => {
     await page.goto(`http://127.0.0.1:${port()}/`);
-    const view = page.locator('[data-kb-viewbar-control="view"]');
-    await expect(view).toBeVisible();
-    await expect(view).toHaveValue("grid");
+    const pick = async (name: string) => {
+      await page.getByRole("button", { name: "View", exact: true }).click();
+      const panel = page.getByRole("dialog", { name: "View" });
+      const row = panel.getByRole("button", { name, exact: true });
+      const further = panel.getByRole("button", { name: "More views" });
+      if (!(await row.isVisible())) await further.click();
+      await row.click();
+      await expect(panel).toHaveCount(0);
+    };
     for (const [label, value] of [
-      ["Index", "list"],
-      ["Atlas", "atlas"],
+      ["Cards", "grid"],
+      ["Map", "atlas"],
       ["Timeline", "history"],
-      ["Canvas", "canvas"],
       ["Front page", "press"],
+      ["Table", "list"],
+      ["Canvas", "canvas"],
     ] as const) {
-      await view.selectOption({ label });
+      await pick(label);
       await expect(page).toHaveURL(new RegExp(`[?&]view=${value}`));
-      await expect(view).toHaveValue(value);
     }
-    await view.selectOption({ label: "Shelf" });
+    await pick("List");
     await expect(page).not.toHaveURL(/view=/);
   });
 
-  test("List view renders rows", async ({ page }) => {
+  test("Table view renders rows", async ({ page }) => {
     await page.goto(`http://127.0.0.1:${port()}/?view=list`);
     await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
     const rows = page.getByRole("link", { name: /^Open / });
@@ -111,11 +117,13 @@ test.describe("gallery views", () => {
     await expect(page).toHaveURL(/^[^?]*\/\?kb=canon$/);
   });
 
-  test("sort=title orders cards alphabetically and the select reflects it", async ({
+  test("sort=title orders the documents alphabetically and the View panel says so", async ({
     page,
   }) => {
     await page.goto(`http://127.0.0.1:${port()}/?sort=title`);
-    await expect(page.locator(".sort-control__select")).toHaveValue("title");
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await expect(page.locator('[data-kb-sort="title"]')).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
     await expect(
       page.getByRole("link", { name: /^Open / }).first(),
     ).toBeVisible();
@@ -125,39 +133,39 @@ test.describe("gallery views", () => {
         els.map((e) => e.getAttribute("aria-label") || ""),
       );
     expect(labels.length).toBeGreaterThanOrEqual(4);
-    // SortControl's "title" key uses localeCompare (lib/sort.ts) — match
+    // The "title" key uses localeCompare (lib/sort.ts) — match
     // it here rather than the default code-unit sort.
     const sorted = [...labels].sort((a, b) => a.localeCompare(b));
     expect(labels).toEqual(sorted);
   });
 
-  test("changing the sort dropdown updates the URL and reorders cards", async ({
+  test("choosing an order updates the URL and reorders the documents", async ({
     page,
   }) => {
-    // Regression guard: selecting a sort key via the dropdown (not a
+    // Regression guard: choosing a sort key on the page (not by a
     // deep link) must land in the URL. Previously two back-to-back
     // useUrl `set` calls (sort + dir) read the same stale params
     // snapshot and the dir write clobbered the sort write, so the
-    // dropdown did nothing.
+    // choice did nothing.
     await page.goto(`http://127.0.0.1:${port()}/`);
     await expect(
       page.getByRole("link", { name: /^Open / }).first(),
     ).toBeVisible();
 
-    // Don't touch the dropdown until the app has finished its cold-start
+    // Don't touch the order until the app has finished its cold-start
     // URL/state settling: the kb selector resolves from the shared ["kbs"]
     // query (the SSE stream means the page is never network-idle, so wait on
     // that resolved state instead), and a navigation
-    // landing after selectOption would overwrite the ?sort= it just wrote
-    // (the select then snaps back to its default).
+    // landing after the choice would overwrite the ?sort= it just wrote.
     await expect(page.locator(".kb-ws-name")).toHaveText("canon");
 
-    await page.locator(".sort-control__select").selectOption("title");
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.locator('[data-kb-sort="title"]').click();
     // The sort key must reach the URL — this is what was clobbered.
     await expect(page).toHaveURL(/sort=title/);
-    await expect(page.locator(".sort-control__select")).toHaveValue("title");
+    await expect(page.locator('[data-kb-sort="title"]')).toHaveAttribute("aria-pressed", "true");
 
-    // Dropdown resets direction to the key's default (title → asc), so
+    // Choosing resets direction to the key's default (title → asc), so
     // the order matches the `?sort=title` deep link: A→Z by localeCompare.
     // Poll — the reorder lands after the debounced server refetch, not
     // synchronously with the URL change.
@@ -189,17 +197,12 @@ test.describe("gallery views", () => {
     };
     await expect
       .poll(async () => {
-        // Shelf cards only: the Front Page band (`.kb-fp`) also holds
-        // "Open …" links, in recency order, and shows until the sort leaves
-        // "recent".
+        // The boxes per folder are in recency order and go when the order
+        // leaves "newest first".
         const labels = await page
           .getByRole("link", { name: /^Open / })
-          .evaluateAll((els) =>
-            els
-              .filter((e) => !e.closest(".kb-fp"))
-              .map((e) => e.getAttribute("aria-label") || ""),
-          );
-        if (labels.length < 4) return `only ${labels.length} cards`;
+          .evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") || ""));
+        if (labels.length < 4) return `only ${labels.length} documents`;
         const sorted = [...labels].sort((a, b) => a.localeCompare(b));
         // On failure the received value names the order the page showed.
         return JSON.stringify(labels) === JSON.stringify(sorted)
@@ -209,12 +212,16 @@ test.describe("gallery views", () => {
       .toBe("sorted");
   });
 
-  test("the unfiltered Library has no header of its own (OL P3)", async ({
+  test("the Library opens on the documents by folder, with one filled button", async ({
     page,
   }) => {
     await page.goto(`http://127.0.0.1:${port()}/`);
-    await expect(page.locator(".kb-gallery-viewbar")).toBeVisible();
-    await expect(page.locator(".gallery__header")).toHaveCount(0);
+    const boxes = page.getByTestId("library-groups");
+    await expect(boxes.getByRole("region", { name: "pm", exact: true })).toBeVisible();
+    await expect(page.locator(".kb-lib__add")).toHaveCount(1);
+    await expect(page.locator('[data-testid="frontpage"]')).toHaveCount(0);
+    // No filter is on the page until its button is pressed.
+    await expect(page.locator(".kb-side")).toHaveCount(0);
   });
 
   test("folder filter narrows the gallery to the pm/ artifact set", async ({
@@ -222,13 +229,8 @@ test.describe("gallery views", () => {
   }) => {
     await page.goto(`http://127.0.0.1:${port()}/?folder=pm`);
     await expect(page.locator(".gallery-h1-accent")).toHaveText("pm");
-    // OL P3 — one header: the breadcrumb names the folder, so the ViewBar
-    // shows no `folder` chip, and the Notes toggle lives in the ViewBar.
-    await expect(page.locator(".kb-gallery-viewbar .kb-fchip")).toHaveCount(0);
-    await expect(
-      page.locator(".kb-gallery-viewbar .gallery-notes-toggle"),
-    ).toBeVisible();
     // The selected folder row keeps a readable label (tinted, not solid).
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
     const onRow = page.locator(".rail-folder.is-on");
     await expect(onRow.locator(".rail-folder-name")).toContainText("pm");
     // The old bug painted --accent-soft as both background and label colour.
@@ -237,6 +239,7 @@ test.describe("gallery views", () => {
       getComputedStyle(row).backgroundColor,
     ]);
     expect(fg).not.toBe(bg);
+    await page.keyboard.press("Escape");
     // All four direct pm/ artifacts share the "INC-0315 ·" title prefix.
     await expect(
       page.getByRole("link", { name: /Open INC-0315 · Summary/ }),
@@ -250,12 +253,12 @@ test.describe("gallery views", () => {
     expect(count).toBe(5);
     // A canon root artifact must be filtered out.
     await expect(
-      page.locator(".kb-card").getByRole("link", { name: /Visualizing the Borrow Checker/ }),
+      page.getByRole("link", { name: /Visualizing the Borrow Checker/ }),
     ).toHaveCount(0);
   });
 
   test("group=folder renders per-folder sections", async ({ page }) => {
-    await page.goto(`http://127.0.0.1:${port()}/?group=folder`);
+    await page.goto(`http://127.0.0.1:${port()}/?view=grid&group=folder`);
     await expect(page.locator(".gallery-sections")).toBeVisible();
     const names = await page
       .locator(".gallery-section__name")

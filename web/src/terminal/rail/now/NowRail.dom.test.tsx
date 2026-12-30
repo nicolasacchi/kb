@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -116,7 +116,7 @@ describe("NowRail", () => {
     expect(screen.getByTestId("now-fresh-answer").textContent).toBe("as of last capture");
     expect(screen.getByTestId("now-answer").textContent).toBe("Final answer text");
     expect(screen.getByTestId("now-last-tool").textContent).toContain("Edit");
-    expect(screen.getByTestId("now-subagents").textContent).toContain("2");
+    expect(screen.getByTestId("agents-line").textContent).toBe("Agents: 2 in the last save");
     expect(screen.getByTestId("now-asks-count").textContent).toContain("1 open ask");
     expect(within(screen.getByTestId("now-stats")).getByText(/Context/)).toBeTruthy();
     expect(screen.queryByTestId("now-sec-needs")).toBeNull();
@@ -181,49 +181,10 @@ describe("NowRail", () => {
     expect(screen.getByTestId("now-sec-stats")).toBeTruthy();
   });
 
-  it("NOWSUB: the subagents line is a collapsed read-only disclosure; rows are text and opening fetches nothing", () => {
-    const fetchSpy = vi.fn();
-    vi.stubGlobal("fetch", fetchSpy);
-    const kid = (i: number, over: Record<string, unknown> = {}) => ({
-      session_id: `kid-${i}`, display_name: `agent ${i}`, started_at: i, ended_at: i + 1, harness: "claude",
-      files_edited_count: 1, tool_calls: 4, error_count: 0, ...over,
-    });
-    cardMock.card = fullCard({
-      children: {
-        available: true,
-        total: 5,
-        items: [kid(1, { error_count: 2 }), kid(2, { ended_at: 0, display_name: "<img src=x onerror=alert(1)>" })],
-      },
-    });
-    render(<NowRail />, { wrapper: wrap(SID) });
-    const sum = screen.getByTestId("now-subagents");
-    expect(sum.textContent).toBe("Subagents: 5");
-    const details = sum.closest("details")!;
-    expect(details.open).toBe(false);
-    fireEvent.click(sum);
-    const rows = screen.getAllByTestId("now-subagent-row");
-    expect(rows).toHaveLength(2);
-    expect(within(rows[0]).getByTestId("now-subagent-errors").textContent).toBe("2 errors");
-    expect(rows[1].getAttribute("data-state")).toBe("no end recorded");
-    expect(rows[1].textContent).toContain("<img src=x onerror=alert(1)>");
-    expect(screen.getByTestId("now-subagent-list").querySelector("img, a, button")).toBeNull();
-    expect(screen.getByTestId("now-subagents-more").textContent).toBe("and 3 more (not listed)");
-    expect(fetchSpy).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
-  });
-
-  it("NOWSUB: total > 0 with no listed items still names the unlisted count", () => {
-    cardMock.card = fullCard({ children: { available: true, total: 3, items: [] } });
-    render(<NowRail />, { wrapper: wrap(SID) });
-    expect(screen.getByTestId("now-subagents").textContent).toBe("Subagents: 3");
-    expect(screen.getByTestId("now-subagents-more").textContent).toContain("and 3 more (not listed)");
-  });
-
-  it("NOWSUB: no children renders no subagents line", () => {
+  it("no agents in the last save and none now: no line of them", () => {
     cardMock.card = fullCard({ children: { available: true, total: 0, items: [] } });
     render(<NowRail />, { wrapper: wrap(SID) });
-    expect(screen.queryByTestId("now-subagents")).toBeNull();
-    expect(screen.queryByTestId("now-subagent-list")).toBeNull();
+    expect(screen.queryByTestId("agents")).toBeNull();
   });
 
   it("Open in Board selects the board tab through the rail's selectTab seam; no seam, no button", () => {
@@ -275,6 +236,13 @@ describe("NowRail", () => {
     live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90 })];
     render(<NowRail />, { wrapper: wrap(SID) });
     expect(screen.getByTestId("now-needs-body").textContent).toBe("Waiting for you 1m ago");
+  });
+
+  it("says when kb is not sure, and how many more wait", () => {
+    const request = { kind: "permission", tool: "Bash", summary: "Run cargo test" };
+    live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90, request, asks_unsure: true, asks_more: 2 })];
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-needs-body").textContent).toBe("May still be waiting for you Bash and 2 more 1m agoRun cargo test");
   });
 
   it("does not read the conversation while the session is not blocked", () => {
@@ -380,13 +348,14 @@ describe("NowRail", () => {
 });
 
 describe("AGENTSUI: the agents in the Activity section", () => {
+  const openTab = vi.fn();
   /** The rail with a query client, which the agents poll needs; every other hook is mocked above. */
   const mount = (presumed = false) => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
       <QueryClientProvider client={qc}>
         <MemoryRouter>
-          <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, ...(presumed ? { presumed } : {}) }}>
+          <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, openTab, ...(presumed ? { presumed } : {}) }}>
             <NowRail />
           </TermRailContext.Provider>
         </MemoryRouter>
@@ -395,37 +364,36 @@ describe("AGENTSUI: the agents in the Activity section", () => {
   };
   const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
   const list = (name: string) => ({ ...wire(name), session_id: SID });
+  beforeEach(() => openTab.mockClear());
   afterEach(() => vi.unstubAllGlobals());
 
-  it("the line takes the place of the agents' number and opens the list", async () => {
+  it("one line takes the place of the agents' number and opens the Agents tab; no list of subagents is left", async () => {
     live.rows = [liveRow({ background: { agent: 5, shell: 1, other: 0 } })];
     stubAgents({ list: list("workflow-open") });
     mount();
-    const line = await screen.findByTestId("agents-line");
+    await waitFor(() => expect(screen.getByTestId("agents-line").textContent).toBe("Agents: 5 running \u00b7 1 failed \u00b7 2 finished"));
+    const line = screen.getByTestId("agents-line");
     expect(screen.getByTestId("now-sec-activity").contains(line)).toBe(true);
     expect(screen.getByTestId("now-background").textContent).toBe("Background: 1 shell");
+    expect(screen.getByTestId("now-rail").textContent).not.toMatch(/subagent/i);
     fireEvent.click(line);
-    expect(within(await screen.findByTestId("agents-list")).getAllByTestId("agent-row")).toHaveLength(6);
+    expect(openTab.mock.calls).toEqual([["agents", line]]);
+    expect(screen.queryByTestId("agents-list")).toBeNull();
   });
 
-  it("a captured subagent that the list has is not counted a second time", async () => {
-    const kid = (name: string) => ({
-      session_id: `kid-${name}`, display_name: name, started_at: 1, ended_at: 2, harness: "claude", files_edited_count: 0, tool_calls: 1, error_count: 0,
-    });
-    cardMock.card = fullCard({ children: { available: true, total: 2, items: [kid("a0000000000000004"), kid("scout")] } });
-    stubAgents({ list: list("workflow-open") });
+  it("the line stays for agents that ended long ago", async () => {
+    stubAgents({ list: list("workflow-completed") });
     mount();
-    await screen.findByTestId("agents-line");
-    expect(screen.getByTestId("now-subagents").textContent).toBe("Subagents: 1");
+    await waitFor(() => expect(screen.getByTestId("agents-line").textContent).toBe("Agents: 2 failed \u00b7 5 finished"));
   });
 
-  it("a daemon without the route: the number stays as it was", async () => {
+  it("a daemon without the route: the number stays as it was, and the last save has its line", async () => {
     live.rows = [liveRow({ background: { agent: 2, shell: 0, other: 0 } })];
     const d = stubAgents({ list: null });
     mount();
     await settle();
     expect(d.asked).toHaveLength(1);
-    expect(screen.queryByTestId("agents")).toBeNull();
+    expect(screen.getByTestId("agents-line").textContent).toBe("Agents: 2 in the last save");
     expect(screen.getByTestId("now-background").textContent).toBe("Background work running");
   });
 

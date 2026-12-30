@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { PanelRows, PanelSection } from "@kb/ui/SidePanel";
 import {
   addMemoryLink,
   removeMemoryLink,
@@ -7,6 +9,7 @@ import {
 } from "../api/client";
 import { artifactHref } from "../lib/artifactHref";
 import { useRelatedMemories } from "../hooks/useRelatedMemories";
+import { toast } from "../lib/toast";
 import { ScoreExplain, fmtScore } from "./ScoreExplain";
 
 // W1.reader — Batch-1's recall decomposition (rank/rel/decay/age_days) is on
@@ -22,18 +25,10 @@ type RecallHitScoreExt = {
   age_days?: number | null;
 };
 
-/// L10 / v0.22 — "Related memories" rail panel on the artifact detail view.
-///
-/// Backed by the shared `useRelatedMemories` hook (TanStack + SSE bridge), so
-/// it fetches the SAME recall the rail's count badge reads. Each row shows
-/// title + salience and a "Pin to this kb" / "Unpin" inline action. "Pin to
-/// this kb" only appears when the memory is global (i.e. NOT explicitly linked
-/// to the current kb) — adding an explicit edge scopes the memory in (and a
-/// subsequent click would unscope it).
-///
-/// `query` re-anchors the recall to this artifact (D3 passes the doc title);
-/// absent = the kb-wide recency list. Empty + loading + error states are all
-/// rendered in-place; nothing disrupts the surrounding inspector layout.
+/// Memories that may have to do with this document: the recall for its title
+/// and summary (the shared `useRelatedMemories`, refreshed by the SSE bridge).
+/// A row's button pins the memory to this kb or takes the pin away; a global
+/// memory shows here without one.
 export default function RelatedMemoriesPanel({
   kb,
   query,
@@ -42,58 +37,35 @@ export default function RelatedMemoriesPanel({
   query?: string;
 }) {
   const { hits, loading, error, refresh } = useRelatedMemories(kb, query);
-
-  if (loading && hits.length === 0) {
-    return (
-      <>
-        <h4>Related memories</h4>
-        <div className="kb-pinsp__hint">loading…</div>
-      </>
-    );
-  }
-  if (error) {
-    return (
-      <>
-        <h4>Related memories</h4>
-        <div className="kb-pinsp__hint">recall failed: {error}</div>
-      </>
-    );
-  }
-  if (hits.length === 0) {
-    return (
-      <>
-        <h4>Related memories</h4>
-        <div className="kb-pinsp__hint">
-          No memories visible to this kb yet.{" "}
-          <Link
-            to={`/memory?kb=${encodeURIComponent(kb)}`}
-            className="kb-pinsp__memlink"
-          >
-            open /memory →
-          </Link>
-        </div>
-      </>
-    );
-  }
-
   return (
-    <>
-      <h4>
-        Related memories{" "}
-        <Link
-          to={`/memory?kb=${encodeURIComponent(kb)}`}
-          className="kb-pinsp__memlink"
-          title={`all memories visible to ${kb}`}
-        >
-          ↗
+    <PanelSection
+      title="Related memories"
+      note={hits.length > 0 ? hits.length : undefined}
+      action={
+        <Link className="kb-panel__btn kb-panel__btn--quiet" to={`/memory?kb=${encodeURIComponent(kb)}`}>
+          All memories
         </Link>
-      </h4>
-      <div className="kb-pinsp__memlist">
-        {hits.map((h) => (
-          <RelatedMemoryRow key={`${h.kb}:${h.id}`} h={h} forKb={kb} onChanged={refresh} />
-        ))}
-      </div>
-    </>
+      }
+    >
+      {loading ? (
+        <LoadingRows rows={3} rowHeight="64px" label="Loading the memories" />
+      ) : error ? (
+        <div className="kb-panel__tools" role="alert">
+          <span className="kb-panel__err">The memories could not be loaded.</span>
+          <button type="button" className="kb-panel__btn" onClick={refresh}>
+            Try again
+          </button>
+        </div>
+      ) : hits.length === 0 ? (
+        <p className="kb-panel__hint">No memory for this document.</p>
+      ) : (
+        <PanelRows
+          items={hits}
+          what="memories"
+          row={(h) => <RelatedMemoryRow key={`${h.kb}:${h.id}`} h={h} forKb={kb} onChanged={refresh} />}
+        />
+      )}
+    </PanelSection>
   );
 }
 
@@ -123,54 +95,33 @@ function RelatedMemoryRow({
       }
       onChanged();
     } catch (e) {
-      console.warn("[related-memories] link toggle failed", e);
+      toast.err(`could not ${explicitToThisKb ? "unpin" : "pin"} the memory: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="kb-pinsp__memrow">
-      <Link
-        className="kb-pinsp__memtitle"
-        to={artifactHref(h.kb, h.source_relative)}
-        title={h.title}
-      >
+    <li className="kb-panel__row">
+      <Link className="kb-panel__name" to={artifactHref(h.kb, h.source_relative)}>
         {h.title}
       </Link>
       {h.summary && (
-        <span className="kb-pinsp__memsummary" title={h.summary}>
+        <span className="kb-panel__meta kb-pinsp__clamp" title={h.summary}>
           {h.summary}
         </span>
       )}
-      <div className="kb-pinsp__memmeta">
-        <span className="kb-pinsp__memkb" title={`home kb: ${h.kb}`}>
+      <div className="kb-panel__tools">
+        <span className="kb-panel__meta">
           {h.kb}
+          {h.global && ", global"}
         </span>
-        {h.global && (
-          <span
-            className="kb-mem__chip kb-mem__chip--global"
-            title="global memory"
-          >
-            ★
-          </span>
-        )}
         <RecallScoreChip h={h} />
-        <button
-          type="button"
-          className="kb-pinsp__mempin"
-          onClick={toggle}
-          disabled={busy}
-          title={
-            explicitToThisKb
-              ? `unpin from ${forKb}`
-              : `pin this memory to ${forKb}`
-          }
-        >
-          {explicitToThisKb ? "unpin" : `pin to ${forKb}`}
+        <button type="button" className="kb-panel__btn kb-panel__btn--quiet kb-pinsp__pin" onClick={toggle} disabled={busy}>
+          {explicitToThisKb ? "Unpin" : `Pin to ${forKb}`}
         </button>
       </div>
-    </div>
+    </li>
   );
 }
 
@@ -187,7 +138,7 @@ function RecallScoreChip({ h }: { h: RecallHit }) {
     typeof ext.rel === "number" &&
     typeof ext.decay === "number";
   if (!hasDecomposition) {
-    return <span className="kb-pinsp__memsal">sal {h.salience.toFixed(2)}</span>;
+    return <span className="kb-panel__meta">sal {h.salience.toFixed(2)}</span>;
   }
   const ageLabel = typeof ext.age_days === "number" ? `${ext.age_days}` : "?";
   return (
@@ -205,7 +156,7 @@ function RecallScoreChip({ h }: { h: RecallHit }) {
       ]}
       footnote="score = rel × salience × decay"
     >
-      <span className="kb-pinsp__memsal">score {fmtScore(h.score)}</span>
+      <span className="kb-panel__meta">score {fmtScore(h.score)}</span>
     </ScoreExplain>
   );
 }

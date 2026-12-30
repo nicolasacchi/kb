@@ -16,10 +16,10 @@
 //   sections never move the chip.
 // - The hide rule reads the inspector's collapsed flag and sub-tab, both
 //   persisted. The reader's comments/versions `panelMode` is route-local
-//   state in detail.tsx and not readable here: with the rail open on a
-//   Code-bearing tab but showing the comments/versions panel the chip stays
-//   hidden (and its `inspect` button, when shown on a collapsed rail, opens
-//   the Links tab, which the panel then covers until the user closes it).
+//   state in detail.tsx and not readable here: with Links the last of
+//   the panel's own tabs but Comments or Versions open the chip stays
+//   hidden. A press on the chip does put them away: `setTab` raises an event
+//   that the panel's shell hears.
 //   Lifting panelMode into a shared store would be a second home for route
 //   state (#23); accepted instead.
 // - `rel` mirrors detail.tsx's `params["*"]` (react-router already decodes
@@ -103,11 +103,11 @@ export function useSiblingChip(): SiblingChipModel | null {
     return () => window.removeEventListener("message", onMessage);
   }, [onReader, docId, kb, hostSuffix]);
 
-  // One home: while the rail is open on a tab that stacks the Code section,
-  // the section is the surface and the chip stays out of the way.
+  // One home: while the panel is open on Links, its Code part is the surface
+  // and the chip stays out of the way.
   const { collapsed, setCollapsed } = useInspectorCollapsed("detail");
   const { tab, setTab } = useInspectorTab("detail");
-  const railShowsCode = !collapsed && (tab === "all" || tab === "links");
+  const railShowsCode = !collapsed && tab === "links";
 
   const crossErr = scorecardQuery.isError
     ? scorecardQuery.error

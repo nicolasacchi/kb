@@ -23,7 +23,7 @@ export type TemporalScrubberProps = {
 // temporalRange.ts) plus one-click presets, writing `read_from`/
 // `read_to` (unix seconds) through the caller's `onChange`. Fully
 // controlled: the route owns the URL params and passes them down,
-// mirroring every other rail leaf (SearchRail is the only thing that
+// mirroring every other rail leaf (SearchFilter is the only thing that
 // calls `set`/`setMany` here).
 export default function TemporalScrubber({
   from,

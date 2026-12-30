@@ -18,15 +18,17 @@
 // runner. Nothing is launched until the click.
 
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import { fetchSessionHandoff } from "../api/sessions";
 import { launchTerm } from "../api/terms";
 import { fullscreenGivesUp, useCanLaunchFullscreen } from "../terminal/hub/useLaunchRenderers";
+import { buildHubUrl } from "../terminal/hub/termHub";
 import { withLook } from "../terminal/liveLook";
+import { toast } from "../lib/toast";
 import type { HandoffOut } from "../api/generated/HandoffOut";
 
-// Same lazy seam as `TerminalSlot`: the panel chunk (xterm) loads only after
-// a successful launch.
+// The panel chunk (xterm) loads only after a successful launch.
 const TerminalPanel = lazy(() => import("../terminal/TerminalPanel.lazy"));
 
 export type HandoffTarget = { to: "claude" | "omp"; label: string };
@@ -85,6 +87,7 @@ export function HandoffPanel({
   harness,
   terminalAdmitted,
   cwd,
+  onLaunched,
 }: {
   sessionId: string;
   harness: string;
@@ -92,22 +95,30 @@ export function HandoffPanel({
   terminalAdmitted?: boolean;
   /// The session's working directory; the transplant resumes there.
   cwd?: string | null;
+  /// Where the launched terminal is shown. Absent: right here, in the panel. It is told of a launch that ends after
+  /// the panel is gone too: the terminal runs all the same, and one that nobody hears of would be started twice.
+  onLaunched?: (termId: string) => void;
 }) {
   const targets = handoffTargets(harness);
   const [state, setState] = useState<State>({ kind: "idle" });
   const [term, setTerm] = useState<TermState>({ kind: "idle" });
   const ctl = useRef<AbortController | null>(null);
   const termCtl = useRef<AbortController | null>(null);
+  const gone = useRef(false);
+  // Read when the panel goes.
+  const tells = useRef(false);
+  tells.current = onLaunched !== undefined;
   // Only a handoff into omp can be full screen; one into Claude stays classic.
   const canFullscreen = useCanLaunchFullscreen("omp") && targets.some((t) => t.to === "omp");
   const [fullscreen, setFullscreen] = useState(false);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
       ctl.current?.abort();
-      termCtl.current?.abort();
-    },
-    [],
-  );
+      if (!tells.current) termCtl.current?.abort();
+    };
+  }, []);
 
   if (targets.length === 0) return null;
   const canLaunch = Boolean(terminalAdmitted && cwd);
@@ -121,11 +132,15 @@ export function HandoffPanel({
     const renderer = canFullscreen && fullscreen ? { renderer: "fullscreen" as const } : {};
     launchTerm(withLook({ harness: to, cwd, handoff_from: sessionId, ...renderer }), c.signal).then(
       (r) => {
-        if (!c.signal.aborted) setTerm({ kind: "open", to, termId: r.id });
+        if (c.signal.aborted) return;
+        if (onLaunched) onLaunched(r.id);
+        else setTerm({ kind: "open", to, termId: r.id });
       },
       (e: unknown) => {
         if (c.signal.aborted) return;
-        setTerm({ kind: "error", to, reason: e instanceof Error ? e.message : String(e) });
+        const reason = e instanceof Error ? e.message : String(e);
+        if (gone.current) toast.err(`terminal launch failed: ${reason}`);
+        else setTerm({ kind: "error", to, reason });
       },
     );
   };
@@ -222,6 +237,66 @@ export function HandoffPanel({
       )}
       {state.kind === "ready" && <HandoffResult out={state.out} />}
     </div>
+  );
+}
+
+/// The panel in a dialog of its own (the session page's "..."). A terminal launched from it opens on its page: one
+/// inside the dialog would close at its first Escape.
+export function HandoffDialog({
+  onClose,
+  ...panel
+}: {
+  sessionId: string;
+  harness: string;
+  terminalAdmitted?: boolean;
+  cwd?: string | null;
+  onClose: () => void;
+}) {
+  const dlgRef = useRef<HTMLDialogElement | null>(null);
+  const navigate = useNavigate();
+  const closed = useRef(false);
+  const launched = (id: string) => {
+    const open = () => navigate(buildHubUrl({ id }));
+    // The operator closed the window meanwhile: the page stays where it is.
+    if (closed.current) toast.ok("The new session runs in a terminal.", { label: "Open terminal", onClick: open });
+    else open();
+  };
+  useEffect(() => {
+    closed.current = false;
+    const trigger = document.activeElement as HTMLElement | null;
+    const dlg = dlgRef.current;
+    if (dlg && !dlg.open) dlg.showModal();
+    return () => {
+      closed.current = true;
+      trigger?.focus?.();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={dlgRef}
+      className="kb-move"
+      aria-labelledby="kb-handoff-title"
+      data-testid="session-handoff-dialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      // A browser closes the dialog on a second Escape whatever onCancel says.
+      onClose={onClose}
+    >
+      <header className="kb-move__head">
+        <h2 id="kb-handoff-title">{handoffTargets(panel.harness)[0]?.label}</h2>
+      </header>
+      <div className="kb-move__body">
+        <p className="kb-move__lead">This starts a new session that knows this one. This session stays as it is.</p>
+        <HandoffPanel {...panel} onLaunched={launched} />
+      </div>
+      <footer className="kb-move__foot">
+        <button type="button" className="kb-move__btn" onClick={onClose}>
+          Close
+        </button>
+      </footer>
+    </dialog>
   );
 }
 

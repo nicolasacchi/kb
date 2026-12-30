@@ -10,7 +10,7 @@
     ],
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           { "type": "command", "command": "~/.claude/hooks/kb-wake.sh", "timeout": 15 }
         ]

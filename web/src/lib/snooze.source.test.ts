@@ -1,5 +1,6 @@
 // SNOOZE: surfaced, never scored. No ranking, lane or sort module under lib/ reads snooze state: the Now band's
 // bucketing and ordering are snooze-blind, so a snooze can only ever quiet an attention surface.
+// The same for "Not now" on the Memory page (memoryLater.ts).
 import { describe, expect, it } from "vitest";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -18,6 +19,7 @@ describe("snooze is not a ranking input", () => {
     for (const f of files) {
       const src = fs.readFileSync(dir + f, "utf8");
       expect(src, f).not.toMatch(/snooze/i);
+      expect(src, f).not.toMatch(/memoryLater/);
     }
   });
 });

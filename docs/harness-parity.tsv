@@ -1,19 +1,25 @@
 # Every difference between Claude Code and omp, as a written decision.
 # Checked by scripts/check-harness-parity.sh (its head explains the columns).
 kind	key	omp	proof	note
-hook	UserPromptSubmit	before_agent_start	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Recall and the prompt beat run for every prompt.
+hook	UserPromptSubmit	before_agent_start	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Recall and the prompt beat run for every prompt. A go-back in the same conversation shows in kb with the next message in Claude Code, which has no event for it; in omp at once (session_tree, plugins/kb-memory/hooks/tests/test-omp-back.sh).
 hook	SessionStart:startup	session_start	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The start beat is sent here; the wake goes with the first prompt, because what session_start returns reaches nobody.
 hook	SessionStart:resume	session_switch	plugins/kb-memory/hooks/tests/test-omp-beats.sh	/resume swaps the session in place; a session resumed at launch starts with session_start.
 hook	SessionStart:clear	session_switch	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp starts a fresh conversation with /new, which swaps the session.
+hook	SessionStart:fork	session_switch	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp copies a session in place with /fork; one copied at launch starts with session_start. Only Claude Code can put the copy in the background.
 hook	SessionStart:compact	session_compact	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The full wake comes back with the next prompt, also after a compaction in the middle of a turn.
 hook	Stop	session_stop	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Capture, nudge and the turn-end beat.
 hook	StopFailure	session_stop	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp has one stop event; a failed turn is read from its last assistant message.
+hook	Interrupt	agent_end	plugins/kb-memory/hooks/tests/test-omp-beats.sh	A turn that a person stopped: omp ends it with agent_end alone.
 hook	SessionEnd	session_shutdown	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Final capture and the end beat.
 hook	Notification	tool_approval_requested	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The blocked beat for an approval. Claude's notice for an idle prompt has no omp event; the turn-end beat of session_stop says the same.
 hook	PermissionRequest	tool_approval_requested	plugins/kb-memory/hooks/tests/test-omp-perm.sh	The page answers omp's approval through the extension.
 hook	PreToolUse	tool_call	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The tool-start beat.
 hook	PreToolUse:AskUserQuestion	none	-	omp gives extensions no way to answer its question form. Nearest: the session shows as blocked, and the person answers with Up, Down and Enter from the page, the phone or the terminal.
 hook	PostToolUse	tool_call	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp's mid-turn capture and heartbeat are made before the tool runs, not after it.
+hook	PostToolUseFailure	tool_approval_resolved	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Ends the question of a call. omp reports each answer when it is given, so the end of the call is not needed.
+hook	PostToolBatch	tool_approval_resolved	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Ends what is left of a batch, a refused call too. omp reports a refusal like an approval.
+hook	SubagentStop	none	-	omp's extension reports no question of a subagent, so there is none to end. Nearest: the terminal shows it.
+hook	ElicitationResult	none	-	omp has no event for a form of an MCP server, neither when it opens nor when it ends, so kb shows none. Nearest: the terminal shows it.
 hook	PreCompact	session.compacting	plugins/kb-memory/hooks/tests/test-omp-capture-lifecycle.sh	Capture, and the recalled memories and slate go into the summary.
 claude-only	crates/kb-cli/src/commands/session_bundle.rs :: if harness != "claude" {	same	-	Export prints the harness name of every session that is not Claude's.
 claude-only	crates/kb-cli/src/commands/session_bundle.rs :: if harness == "claude" {	none	-	rehydrate places a transcript where only claude -r reads it. For an omp export the person gets the command that resumes it with omp instead.
@@ -25,6 +31,10 @@ claude-only	crates/kb-cli/src/commands/sessions.rs :: harness != "claude") {	sam
 claude-only	crates/kb-cli/src/commands/sessions_handoff.rs :: if harness == Harness::Claude {	same	-	Only claude -r depends on the folder of the transcript; an omp session is resumed without that check.
 claude-only	crates/kb-cli/src/commands/slate.rs :: if h != "claude" && h != "unknown"	same	-	A statistics figure that counts posts of agents other than Claude; omp's posts are in it.
 claude-only	crates/kb-server/src/dispatch_keys.rs :: if harness != "claude" ||	same	-	The version picks the keys typed into Claude's approval prompt. omp's approval is answered through its extension, with no keys.
+claude-only	crates/kb-server/src/live_registry.rs :: row.harness == "claude" && row.term_bound_unix.is_some()	same	-	A question of an omp subagent ends with the turn or by its own event. Claude tells of no answer, so its screen has to.
+claude-only	crates/kb-server/src/routes/terms.rs :: row.harness == "claude")	same	-	omp reports every answer by an event, so a key for an old prompt is refused as answered without a look.
+claude-only	crates/kb-server/src/terminal/asks.rs :: (row.harness == "claude" && !row.asks.open().is_empty())	same	-	omp reports every answer at once by an event; only Claude's answers have to be read off the screen.
+claude-only	crates/kb-server/src/terminal/asks.rs :: term.filter(|_| row.harness == "claude")	same	-	As above: the screen of an omp session is never read for this.
 claude-only	crates/kb-server/src/routes/dispatch_start.rs :: h == "claude"	same	-	After a daemon restart the harness is unknown, so an omp sender is re-read from the runner's record by the same path.
 claude-only	crates/kb-server/src/routes/sessions.rs :: body.harness == "claude"	same	-	Only Claude's status line reports plan limits. The limits of omp's plans come from the runner, which asks omp.
 claude-only	crates/kb-server/src/routes/terms.rs :: harness == Harness::Claude {	same	-	A handoff into Claude cannot be full screen; one into omp can.

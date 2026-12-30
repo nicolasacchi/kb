@@ -148,7 +148,7 @@ describe("sinceYouLeft", () => {
     const d = composeSinceStrip(
       resp([project({ sessions: [session({ kb: "s", session_id: "abc" })], sessions_total: 1 })]),
     ).rows[0].details[0];
-    expect(d.href).toBe("/sessions?kb=s&focus=abc");
+    expect(d.href).toBe("/sessions/abc");
   });
 
   it("ambient footer link carries since and optionally the kb", () => {

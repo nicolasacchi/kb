@@ -29,6 +29,8 @@ export interface ConvViewFindProps {
   onHighlight(h: ConvHighlight): void;
   /** Scroll a turn into view and keep its active mark there; false when it is not loaded yet. */
   jumpTo(turnId: string): boolean;
+  /** The held turns that the conversation left behind: a match in one says so. */
+  left?: ReadonlySet<string>;
   /**
    * PHUICONV: the phone's find is a real icon button that opens the same field over the toolbar, with a
    * close button; absent = the desktop slot, unchanged.
@@ -142,7 +144,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
     const seen = new Set(g1Server.map((m) => m.id));
     return scan(buildIndex(liveTurns, { includeTools: false }), dq)
       .hits.filter((h, i, all) => !seen.has(h.turnId) && all.findIndex((x) => x.turnId === h.turnId) === i)
-      .map((h) => ({ n: h.ordinal, id: h.turnId, field: h.field, excerpt: h.excerpt, live: true }));
+      .map((h) => ({ n: h.ordinal, id: h.turnId, field: h.field, excerpt: h.excerpt, left_behind: false, live: true }));
   }, [liveTurns, dq, g1Server]);
   const g1: Array<ConvMatch | LiveMatch> = useMemo(() => (liveHits.length === 0 ? g1Server : [...g1Server, ...liveHits]), [g1Server, liveHits]);
   const index = useMemo(() => (toolsOn ? buildIndex(turnList, { includeTools: true }) : []), [turnList, toolsOn]);
@@ -382,6 +384,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
                   >
                     <span className="kb-convfind__ord">{"live" in m ? "live" : `#${m.n}`}</span>
                     <span className="kb-convfind__excerpt">{m.excerpt}</span>
+                    {m.left_behind || props.left?.has(m.id) ? <span className="kb-convfind__left">left behind</span> : null}
                   </button>
                   {notes[`g1:${i}`] ? <span className="kb-convfind__rownote">{notes[`g1:${i}`]}</span> : null}
                 </li>
@@ -412,6 +415,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
                       >
                         <span className="kb-convfind__ord">{h.field === "thinking" ? `#${h.ordinal} thinking` : `#${h.ordinal}`}</span>
                         <span className="kb-convfind__excerpt">{h.excerpt}</span>
+                        {props.left?.has(h.turnId) ? <span className="kb-convfind__left">left behind</span> : null}
                       </button>
                       {notes[`g2:${i}`] ? <span className="kb-convfind__rownote">{notes[`g2:${i}`]}</span> : null}
                     </li>

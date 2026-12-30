@@ -53,6 +53,10 @@ export interface TailBody {
   reason?: TailReason;
   session_id?: string;
   turns: TailTurnWire[];
+  /** The turns of the daemon's window that the conversation went back from, sent or not. Absent = none. */
+  rewound_turns?: string[];
+  /** The oldest turn `rewound_turns` speaks for; absent when the transcript does not tell. */
+  judged_from?: string;
   capture_newest_turn_id: string | null;
   next_from: number;
   size: number;
@@ -77,6 +81,10 @@ export interface TailResult {
   reason?: TailReason;
   sessionId: string | null;
   turns: TailTurnWire[];
+  /** The turns the conversation went back from. */
+  left?: readonly string[];
+  /** From this turn on `left` is all there is, whatever a capture said. */
+  judgedFrom?: string;
   captureNewestTurnId: string | null;
   nextFrom: number;
   size: number;
@@ -153,6 +161,8 @@ export function parseTail(body: unknown, requestedAfter: string | null): TailAns
     available: true,
     sessionId,
     turns: b.turns,
+    ...(Array.isArray(b.rewound_turns) && b.rewound_turns.length > 0 ? { left: b.rewound_turns.filter((id) => typeof id === "string") } : {}),
+    ...(typeof b.judged_from === "string" ? { judgedFrom: b.judged_from } : {}),
     captureNewestTurnId: typeof b.capture_newest_turn_id === "string" ? b.capture_newest_turn_id : null,
     nextFrom: typeof b.next_from === "number" ? b.next_from : 0,
     size: typeof b.size === "number" ? b.size : 0,

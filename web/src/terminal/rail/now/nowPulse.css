@@ -1,6 +1,6 @@
 /* TERMUI - the Now tab's graphic block. Tokens only; the charts take their
    colours from the chart kit (charts.css), never from here. A two-column grid
-   that fits a 280px panel: context and cost share a row, everything else
+   that fits a 300px panel: context and cost share a row, everything else
    spans both columns. */
 .kb-nowpulse {
   display: grid;

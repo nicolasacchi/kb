@@ -76,6 +76,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         std::time::Duration::from_secs(60),
         trusted_proxies.clone(),
     ));
+    // The page-count beacon gets its own bucket too; fixed cap, no config key.
+    let page_count_limiter = Arc::new(RateLimiter::new(
+        crate::usage_counts::PAGE_POSTS_PER_MIN,
+        std::time::Duration::from_secs(60),
+        trusted_proxies.clone(),
+    ));
     // BPH-B2: the client-error beacon gets its own bucket (a crash loop must
     // not starve the history beacons); fixed cap, no config key.
     let client_errors_limiter = Arc::new(RateLimiter::new(
@@ -565,6 +571,20 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/agents/{agent}/tail",
             get(terminal::agents_read::agent_tail),
         )
+        // AGENTDATA: one of them at a glance, its whole request, and the steps
+        // of one kind (the same gate and the same check of the name).
+        .route(
+            "/terms/{id}/agents/{agent}/about",
+            get(terminal::agents_about::about),
+        )
+        .route(
+            "/terms/{id}/agents/{agent}/asked",
+            get(terminal::agents_about::asked),
+        )
+        .route(
+            "/terms/{id}/agents/{agent}/steps",
+            get(terminal::agents_about::steps),
+        )
         // kbt2 FXSAVE — the verbatim original of a kept file (same gate and
         // download shape as `/file`; the path comes only from the artifact id).
         .route(
@@ -665,6 +685,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // while somebody looks (the beat's posture; memory only, answered by
         // the terminal tier's tail route alone).
         .route("/sessions/writing", post(terminal::conv_tail_words::report))
+        .route(
+            "/sessions/went-back",
+            post(terminal::conv_tail_back::report),
+        )
         .route("/sessions/live-status", get(routes::sessions::live_status))
         // OL PRES1 — which files live agent sessions are touching. Same
         // posture as `live-status` directly above (`auth_bearer`, identical
@@ -1103,6 +1127,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // in-scope memory corpora. A cross-kb read; sits in the api tree
         // (inherits auth + loopback bypass; no rate-limit bucket).
         .route("/memory/recall", get(routes::memory::recall))
+        // The same population by project, for the Memory page. Read-only.
+        .route("/memory/groups", get(routes::memory::groups))
         // MI-W1.2 — memory census: paginated per-corpus artifact scan +
         // recall-usage stats. Single-kb (`?kb=`), unlike `/memory/recall`'s
         // cross-corpus fan-out.
@@ -1394,6 +1420,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/client-errors", post(routes::client_errors::post))
         .layer(from_fn_with_state(client_errors_limiter, rate_limit));
 
+    // Which page of the web app was opened (`crate::usage_counts`). The body
+    // cap is enforced in the handler.
+    let page_count_routes = Router::new()
+        .route("/metrics/page", post(routes::metrics::page))
+        .layer(from_fn_with_state(page_count_limiter, rate_limit));
+
     let api = api
         .merge(search_routes)
         .merge(atlas_routes)
@@ -1405,6 +1437,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .merge(terminal_files_keep_routes)
         .merge(history_routes)
         .merge(client_errors_routes)
+        .merge(page_count_routes)
         .route("/client-errors", get(routes::client_errors::get))
         // v0.4 A2 — bearer-token auth on matched /api routes.
         // Loopback bypass keeps local CLI/TUI/SPA flows working without

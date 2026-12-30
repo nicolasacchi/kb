@@ -1409,3 +1409,35 @@ async fn creating_a_rule_and_a_rule_decided_request_each_emit_one_frame_per_row(
     assert_eq!(got[3]["kind"], "outcome");
     assert_eq!(got[3]["state"], "delivered");
 }
+
+/// A standing rule answers in the place of the operator, so nothing waits for
+/// him: neither before nor after the report of the question arrives.
+#[tokio::test]
+async fn a_rule_ends_the_question_it_answers() {
+    let s = on().await;
+    let cmd = "touch /tmp/kbperm-q";
+    make_rule(s.addr, &bash_rule("exact", "allow", cmd, None)).await;
+    let asked = chrono::Utc::now();
+    let report = json!({
+        "v": 1, "session_id": SID, "harness": "claude", "event": "blocked",
+        "at": asked.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "at_ms": asked.timestamp_millis(), "cwd": "/work/proj", "pid": 7777,
+        "detail": {"tool": "Bash",
+                   "request": {"kind": "permission", "tool": "Bash", "summary": cmd}},
+    });
+    let reports = || async {
+        let req = reqwest::Client::new()
+            .post(format!("http://{}/api/sessions/beat", s.addr))
+            .header("Origin", BEAT_ORIGIN)
+            .json(&report);
+        assert_eq!(send(req).await.0, 200);
+        let v = get_json(s.addr, "/api/sessions/live-status").await;
+        let rows = v["sessions"].as_array().unwrap().clone();
+        let row = rows.into_iter().find(|r| r["session_id"] == SID);
+        row.expect("a live row")["blocked"].clone()
+    };
+    assert_eq!(reports().await, true);
+    assert_eq!(perm(s.addr, SID, cmd).await.1["state"], "allow");
+    // The same report again, as if it had been slower than the answer.
+    assert_eq!(reports().await, false);
+}

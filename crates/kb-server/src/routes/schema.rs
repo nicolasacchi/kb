@@ -542,7 +542,11 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
 /// `routes::sessions::session_state_payload`; a test there ties the two.
 /// `resent?` is `true` on what a session said again to a restarted daemon
 /// (set by `routes::sessions::beat`): not news, so nobody is notified of it.
-pub const SESSION_STATE_KEYS: [&str; 11] = [
+/// `asked_unix?` is when the shown question was asked, present while the session
+/// is blocked: another value is another question. `asks_unsure?` is `true` while
+/// kb cannot see whether it still waits, `stopped?` while the last thing that
+/// happened is that a person stopped the turn.
+pub const SESSION_STATE_KEYS: [&str; 14] = [
     "session_id",
     "harness",
     "state",
@@ -554,6 +558,9 @@ pub const SESSION_STATE_KEYS: [&str; 11] = [
     "request_kind?",
     "agents_working?",
     "resent?",
+    "asked_unix?",
+    "asks_unsure?",
+    "stopped?",
 ];
 
 /// The declared payload keys of `session.status` (emitted by

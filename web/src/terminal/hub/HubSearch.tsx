@@ -12,21 +12,21 @@
 // storage, no query cache), and every line is a text node. What came of the last search stays there
 // while a line's terminal or session is looked at: on the way back the next line is one click away.
 
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
-import { Link } from "react-router-dom";
-import { Icon } from "@kb/ui/icons";
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { Link, useLocation } from "react-router-dom";
 import type { TermSearchReply } from "../../api/generated/TermSearchReply";
-import { SEARCH_TEXT_MAX, SEARCH_TEXT_MIN, searchPast, searchTerms } from "../../api/termSearch";
+import { SEARCH_TEXT_MIN, searchPast, searchTerms } from "../../api/termSearch";
 import { ERR_RUNNER_TOO_OLD } from "../files/filesApi";
 import { offerFind } from "../findOffer";
 import { dropFocusIntent } from "../focusIntent";
 import { DriveError } from "../phone/driveApi";
 import { MatchedLine, matchIn } from "./MatchedLine";
+import type { BusyPlace } from "./elsewhere";
 import { pastFailure, PastSearch, type PastState } from "./PastSearch";
 import { RunBadge } from "./RunBadge";
 import { opensHere } from "./railModel";
-import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
-import "./hubSearch.css";
+import { SearchForm } from "./SearchForm";
+import { buildHubUrl, FROM_HUB_STATE, parseHubUrl, type HubRow } from "./termHub";
 
 type Search =
   | { k: "idle" }
@@ -93,7 +93,18 @@ function note(search: Search): string {
 const place = (fromEnd: number): string =>
   fromEnd === 0 ? "last line" : fromEnd === 1 ? "1 line from the end" : `${fromEnd} lines from the end`;
 
-export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]; autoFocus?: boolean }): ReactElement {
+const NOWHERE_ELSE: ReadonlyMap<string, BusyPlace> = new Map();
+
+export function HubSearch({
+  rows,
+  busy = NOWHERE_ELSE,
+  autoFocus = false,
+}: {
+  rows: readonly HubRow[];
+  /** Where the sessions run that run in no terminal of their own. */
+  busy?: ReadonlyMap<string, BusyPlace>;
+  autoFocus?: boolean;
+}): ReactElement {
   const [value, setValue] = useState(last?.text ?? "");
   /** The text the answers are for. */
   const [text, setText] = useState(last?.text ?? "");
@@ -103,8 +114,7 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
-  const submit = (e: FormEvent): void => {
-    e.preventDefault();
+  const submit = (): void => {
     // The host reads its terminals for one search at a time: a second Enter waits for that answer.
     if (search.k === "running") return;
     request.current?.abort();
@@ -139,42 +149,32 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
     );
   };
 
+  // The launcher opens over the page as it is, with its filter.
+  const loc = useLocation();
+  const { filter } = parseHubUrl(loc.pathname, loc.search);
+
   const at = new Map(rows.map((r, i) => [r.term.id, i]));
   const order = (id: string): number => at.get(id) ?? rows.length;
   const found = search.k === "done" ? [...search.reply.terms].sort((a, b) => order(a.id) - order(b.id)) : [];
 
   return (
     <div className="kb-hubfind" data-testid="hub-search">
-      <form className="kb-hubfind__form" role="search" aria-label={SEARCH_LABEL} onSubmit={submit}>
-        <input
-          type="search"
-          className="kb-hubfind__input"
-          data-testid="hub-search-input"
-          aria-label={SEARCH_LABEL}
-          placeholder={SEARCH_LABEL}
-          value={value}
-          maxLength={SEARCH_TEXT_MAX}
-          autoFocus={autoFocus}
-          autoComplete="off"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="search"
-          onChange={(e) => {
-            setValue(e.target.value);
-            if (e.target.value !== "") return;
-            forgetSearch();
-            if (search.k === "running") return;
-            request.current?.abort();
-            setSearch({ k: "idle" });
-            setPast({ k: "idle" });
-          }}
-        />
-        <button type="submit" className="kb-hubfind__go" data-testid="hub-search-go">
-          <Icon.Search aria-hidden="true" />
-          <span>Search</span>
-        </button>
-      </form>
+      <SearchForm
+        label={SEARCH_LABEL}
+        testId="hub-search"
+        value={value}
+        autoFocus={autoFocus}
+        onSubmit={submit}
+        onChange={(next) => {
+          setValue(next);
+          if (next !== "") return;
+          forgetSearch();
+          if (search.k === "running") return;
+          request.current?.abort();
+          setSearch({ k: "idle" });
+          setPast({ k: "idle" });
+        }}
+      />
       {search.k === "idle" || search.k === "short" ? null : <h2 className="kb-hubfind__group">Open terminals</h2>}
       <p className="kb-hubfind__note" role="status" data-testid="hub-search-note">
         {note(search)}
@@ -219,7 +219,7 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
           </section>
         );
       })}
-      <PastSearch state={past} text={text} rows={rows} />
+      <PastSearch state={past} text={text} rows={rows} busy={busy} filter={filter} />
     </div>
   );
 }

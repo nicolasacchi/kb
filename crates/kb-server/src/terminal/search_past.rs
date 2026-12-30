@@ -18,6 +18,10 @@
 //! What is searched is what was said, what the tools were told and what they
 //! answered, read through the one interpreter (`kb_core::sessions::view`) after
 //! the secrets scrub. Text that only kb or the program put into a prompt is not.
+//!
+//! What was left behind when a conversation went back is found too, and says so
+//! on its line. No lane of the index holds that text, so the captures that have
+//! some are looked at after the ones the words named.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -34,8 +38,10 @@ use axum::Extension;
 use kb_core::invisible::is_format_char;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::live::scrub_line_opt;
-use kb_core::sessions::view::{view_append, view_finish, Item, Role, Turn, ViewCarry, ViewEvent};
-use kb_core::sessions::{ProjectRule, MEMORY_SESSION_CATEGORY};
+use kb_core::sessions::view::{
+    rewound_turn_ids, view_append, view_finish, Item, Role, Turn, ViewCarry, ViewEvent,
+};
+use kb_core::sessions::{ProjectRule, LEFT_INDEX_WORD, MEMORY_SESSION_CATEGORY};
 use kb_core::storage::lance::RowFilter;
 use kb_core::storage::sqlite::SessionRow;
 use regex::{Regex, RegexBuilder};
@@ -61,6 +67,8 @@ const MAX_SESSIONS: usize = 12;
 /// How many are looked at. The keyword lane compares single words, so some of
 /// the best matches do not hold the text; the next ones take their places.
 const LOOKED_AT: usize = 24;
+/// How many conversations that went back are looked at besides, newest first.
+const LEFT_LOOKED_AT: usize = 24;
 /// How many captures the keyword lane names per corpus. One conversation can
 /// have many.
 const CAPTURES_PER_CORPUS: u32 = 120;
@@ -106,13 +114,14 @@ pub struct TermSearchPastSession {
 }
 
 // One line that holds the text, cut around it. `turn`: the turn it stands in, as
-// the session page names it.
+// the session page names it. `left_behind`: the conversation went back and left it.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Serialize)]
 pub struct TermSearchPastLine {
     pub turn: Option<String>,
     pub role: TermSearchPastRole,
     pub text: String,
+    pub left_behind: bool,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -166,6 +175,8 @@ fn failed() -> Response<Body> {
 /// A conversation that may hold the text, and the files it is in, in order.
 struct Candidate {
     paths: Vec<PathBuf>,
+    /// See [`Hit::guess`].
+    guess: bool,
     session: TermSearchPastSession,
 }
 
@@ -182,6 +193,9 @@ struct Found {
 /// What the keyword lane found in one corpus.
 struct Hit {
     rank: usize,
+    /// The words are not in the index of it. It went back once, so the text may
+    /// be in what it left behind.
+    guess: bool,
     /// The conversation: the id of a chain's first part, else its own.
     key: String,
     /// The session the best capture is of: one part of a chain.
@@ -219,8 +233,11 @@ async fn candidates(state: &Arc<KbHandles>, text: &str) -> Option<Found> {
         return None;
     }
     let mut hits = best_first(answers.into_iter().flatten().flatten());
-    let more = hits.len() > LOOKED_AT;
+    let mut guesses = hits.split_off(hits.partition_point(|h| !h.guess));
+    let more = hits.len() > LOOKED_AT || guesses.len() > LEFT_LOOKED_AT;
     hits.truncate(LOOKED_AT);
+    guesses.truncate(LEFT_LOOKED_AT);
+    hits.append(&mut guesses);
 
     let now = chrono::Utc::now().timestamp();
     let rule = project_rule(state).await;
@@ -240,15 +257,10 @@ async fn candidates(state: &Arc<KbHandles>, text: &str) -> Option<Found> {
 /// it could not be asked.
 async fn corpus_hits(ctx: &KbContext, text: &str, rows: RowFilter) -> Option<Vec<Hit>> {
     ctx.storage.ensure_fts_index().await.ok()?;
-    let captures: Vec<String> = ctx
-        .storage
-        .bm25_query_in(text.to_string(), CAPTURES_PER_CORPUS, false, rows)
-        .await
-        .ok()?
-        .into_iter()
-        .filter(|d| d.kb_category.as_deref() == Some(MEMORY_SESSION_CATEGORY))
-        .map(|d| d.id)
-        .collect();
+    let mut captures = captures_with(ctx, text, rows).await?;
+    let named: HashSet<String> = captures.iter().cloned().collect();
+    let left = captures_with(ctx, LEFT_INDEX_WORD, rows).await?;
+    captures.extend(left.into_iter().filter(|id| !named.contains(id)));
     if captures.is_empty() {
         return Some(Vec::new());
     }
@@ -269,13 +281,32 @@ async fn corpus_hits(ctx: &KbContext, text: &str, rows: RowFilter) -> Option<Vec
         .into_iter()
         .map(|r| (r.session_id.clone(), r))
         .collect();
-    let hits = found.into_iter().enumerate().map(|(rank, (key, row))| Hit {
-        rank,
-        member: row.session_id.clone(),
-        row: newest.remove(&key).unwrap_or(row),
-        key,
+    let hits = found.into_iter().enumerate().map(|(rank, (key, row))| {
+        let guess = !named.contains(&row.artifact_id);
+        Hit {
+            // One guess is as good as another.
+            rank: if guess { usize::MAX } else { rank },
+            guess,
+            member: row.session_id.clone(),
+            row: newest.remove(&key).unwrap_or(row),
+            key,
+        }
     });
     Some(hits.collect())
+}
+
+/// The captures of one corpus that the keyword lane names for `words`, best
+/// match first.
+async fn captures_with(ctx: &KbContext, words: &str, rows: RowFilter) -> Option<Vec<String>> {
+    let found = ctx
+        .storage
+        .bm25_query_in(words.to_string(), CAPTURES_PER_CORPUS, false, rows)
+        .await
+        .ok()?;
+    let captures = found
+        .into_iter()
+        .filter(|d| d.kb_category.as_deref() == Some(MEMORY_SESSION_CATEGORY));
+    Some(captures.map(|d| d.id).collect())
 }
 
 /// The conversation of each of `captures`, in their order, each once.
@@ -296,8 +327,8 @@ fn conversations(captures: &[String], rows: Vec<SessionRow>) -> Vec<(String, Ses
         .collect()
 }
 
-/// The hits of all corpora, best match first and newest first among equals. A
-/// conversation captured in two corpora is one.
+/// The hits of all corpora, best match first and newest first among equals; the
+/// guesses are last. A conversation captured in two corpora is one.
 fn best_first(hits: impl Iterator<Item = Hit>) -> Vec<Hit> {
     let mut hits: Vec<Hit> = hits.collect();
     hits.sort_by_key(|h| (h.rank, Reverse(h.row.ended_at), h.key.clone()));
@@ -315,7 +346,11 @@ async fn candidate(
     now: i64,
 ) -> Option<Candidate> {
     let Hit {
-        key, member, row, ..
+        key,
+        member,
+        row,
+        guess,
+        ..
     } = hit;
     let (session_id, at) = match place(state, &key).await {
         Some(at) => (key, at),
@@ -344,6 +379,7 @@ async fn candidate(
         .or_else(|| runs_in(state, row.root_session_id.as_deref()?, now));
     Some(Candidate {
         paths,
+        guess,
         session: TermSearchPastSession {
             session_id,
             kb,
@@ -376,7 +412,12 @@ fn read_captures(
     let mut sessions: Vec<TermSearchPastSession> = Vec::new();
     let mut more = false;
     let mut partial = false;
-    for (i, Candidate { paths, mut session }) in list.into_iter().enumerate() {
+    for (i, candidate) in list.into_iter().enumerate() {
+        let Candidate {
+            paths,
+            guess,
+            mut session,
+        } = candidate;
         if sessions.len() == MAX_SESSIONS {
             more = true;
             break;
@@ -388,7 +429,7 @@ fn read_captures(
                 sessions.push(session);
             }
             // One of the best matches is named although it was not read.
-            None if i < MAX_SESSIONS => {
+            None if i < MAX_SESSIONS && !guess => {
                 partial = true;
                 sessions.push(session);
             }
@@ -444,7 +485,14 @@ fn lines_in(
         })
         .collect();
     turns.sort_by_key(|t| t.ordinal);
-    Some(lines_of(&turns, &jsonl, needle))
+    let mut lines = lines_of(&turns, &jsonl, needle);
+    if !lines.is_empty() {
+        let left: HashSet<String> = rewound_turn_ids(&jsonl, &turns).into_iter().collect();
+        for line in &mut lines {
+            line.left_behind = line.turn.as_ref().is_some_and(|id| left.contains(id));
+        }
+    }
+    Some(lines)
 }
 
 /// The first lines of the conversation that hold the text: what was said comes
@@ -564,6 +612,8 @@ fn keep(
             turn: Some(turn.id.clone()),
             role,
             text,
+            // `lines_in` knows.
+            left_behind: false,
         });
     }
 }
@@ -694,6 +744,7 @@ mod tests {
     fn candidate_of(id: &str, ended_unix: i64, paths: Vec<PathBuf>) -> Candidate {
         Candidate {
             paths,
+            guess: false,
             session: TermSearchPastSession {
                 session_id: id.to_string(),
                 kb: "mem".to_string(),
@@ -775,6 +826,53 @@ mod tests {
         let line = "wrote \"a NEEDLE\" & <co>".to_string();
         assert_eq!(answered, [(Tool, turn_id(2), line)]);
         assert!(lines(&records, "needle & <com>").is_empty());
+    }
+
+    /// A prompt, a branch that was left, and the prompt that took its place.
+    fn went_back() -> Vec<Value> {
+        let after = |parent: Option<u32>, mut record: Value| {
+            record["parentUuid"] = parent.map(uuid).into();
+            record
+        };
+        vec![
+            after(None, user(1, "start")),
+            after(Some(1), says(2, "ready")),
+            after(Some(2), user(3, "try the teal needle")),
+            after(Some(3), says(4, "teal it is")),
+            after(Some(2), user(5, "try the red needle")),
+            after(Some(5), says(6, "red it is")),
+        ]
+    }
+
+    #[test]
+    fn a_line_that_was_left_behind_is_found_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = capture(tmp.path(), "s.html", &went_back());
+        let found = lines_in(&[path], &needle("needle"), &in_time).unwrap();
+        let got: Vec<(&str, bool)> = found
+            .iter()
+            .map(|l| (l.text.as_str(), l.left_behind))
+            .collect();
+        assert_eq!(
+            got,
+            [("try the teal needle", true), ("try the red needle", false)]
+        );
+    }
+
+    #[test]
+    fn a_guess_that_was_not_read_is_not_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = capture(tmp.path(), "s.html", &went_back());
+        let guess = || {
+            let mut one = candidate_of("back", 1, vec![path.clone()]);
+            one.guess = true;
+            vec![one]
+        };
+        let read = read_captures(guess(), &needle("teal needle"), &in_time);
+        assert_eq!(ids(&read), [("back", 1)]);
+        let late = read_captures(guess(), &needle("teal needle"), &|| true);
+        assert!(late.sessions.is_empty());
+        assert!(late.more && !late.partial);
     }
 
     #[test]
@@ -927,6 +1025,7 @@ mod tests {
     fn the_best_match_is_first_and_the_newest_among_equals() {
         let hit = |rank: usize, key: &str, ended_at: i64| Hit {
             rank,
+            guess: false,
             key: key.to_string(),
             member: key.to_string(),
             row: row(key, key, None, ended_at),

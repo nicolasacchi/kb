@@ -109,6 +109,13 @@
   overflow-wrap: anywhere;
 }
 
+/* The match is in a message the conversation went back from. */
+.kb-convfind__left {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  color: var(--ink-mute);
+}
+
 .kb-convfind__note,
 .kb-convfind__rownote {
   margin: 0;

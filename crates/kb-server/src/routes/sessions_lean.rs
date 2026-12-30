@@ -2,11 +2,11 @@
 //! section, requested with `?fields=...,lean`.
 //!
 //! The Conversation view reads a window of turns and never reads `raw_lines`,
-//! `side_lanes`, `rewound_turns` or a tool call's `input_view`, and it shows a
-//! tool result's full text only behind a "show full result" click. The lean
-//! shape leaves those off and, for a WINDOWED read, replaces a result body over
-//! [`LEAN_RAW_CAP`] bytes with `raw: ""` plus `raw_truncated: true` and
-//! `raw_bytes: N`; the full body is one ordinary ranged read away
+//! `side_lanes` or a tool call's `input_view`, and it shows a tool result's full
+//! text only behind a "show full result" click. The lean shape leaves those off
+//! and, for a WINDOWED read, replaces a result body over [`LEAN_RAW_CAP`] bytes
+//! with `raw: ""` plus `raw_truncated: true` and `raw_bytes: N`; the full body is
+//! one ordinary ranged read away
 //! (`turns=A..A`, no token), so nothing is lost, only deferred. A tool call's
 //! typed `view` (TOOLVIEW) is kept unchanged: the engine already bounds it.
 //!
@@ -16,8 +16,8 @@
 //! result body in full so a whole-session find over tool output stays true.
 
 use kb_core::sessions::view::{
-    Conversation, Item, MinimapPoint, OutlineRow, Role, SubagentSummary, TaskBoardRow, ToolClass,
-    ToolView, Turn, ViewHeader, ViewStats,
+    Conversation, Item, MinimapPoint, OutlineRow, RewoundNote, Role, SubagentSummary, TaskBoardRow,
+    ToolClass, ToolView, Turn, ViewHeader, ViewStats,
 };
 use kb_core::sessions::workflow_agents::WorkflowAgents;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
@@ -28,7 +28,7 @@ use super::sessions::SessionSegment;
 pub const LEAN_RAW_CAP: usize = 8 * 1024;
 
 /// The lean response envelope. Key order matches `SessionViewResponse` minus
-/// `side_lanes` / `rewound_turns`.
+/// `side_lanes`.
 #[derive(serde::Serialize)]
 pub struct LeanViewResponse<'a> {
     pub grammar: &'a str,
@@ -39,6 +39,14 @@ pub struct LeanViewResponse<'a> {
     pub header: Option<&'a ViewHeader>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turns: Option<LeanTurns<'a>>,
+    /// The kept turns the conversation left behind (WAYS-LEFT).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewound_turns: Option<Vec<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewound_notes: Option<Vec<&'a RewoundNote>>,
+    /// The other left turns of the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewound_elsewhere: Option<Vec<&'a str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline: Option<&'a [OutlineRow]>,
     #[serde(skip_serializing_if = "Option::is_none")]

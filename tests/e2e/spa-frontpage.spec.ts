@@ -1,54 +1,33 @@
 import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
-// OL L3 -- the Front Page band opens the unfiltered Library. Cards stay below
-// it (so every spec that expects cards at `/?kb=...` keeps working); any
-// filter hides the band; Back restores it; Collapse is remembered per kb.
+// The Front Page is one of the Library's views (`?view=press`): it draws the
+// same documents as the list, and the opening page does not carry it.
 
 const FP = '[data-testid="frontpage"]';
 
-test.describe("front page band", () => {
-  test("masthead shows with cards below it", async ({ page }) => {
+test.describe("front page view", () => {
+  test("shows the masthead of the corpus, and the Library opens without it", async ({ page }) => {
+    await page.goto(`${BASE}/?kb=canon&view=press`);
+    const edition = page.locator(FP);
+    await expect(edition).toBeVisible();
+    await expect(edition.getByRole("heading", { name: "canon" })).toBeVisible();
+    await expect(edition.locator("time")).toBeVisible();
+    await expect(edition.getByTestId("frontpage-edition")).toContainText(/artifacts?/);
     await page.goto(`${BASE}/?kb=canon`);
-    const band = page.locator(FP);
-    await expect(band).toBeVisible();
-    await expect(band.getByRole("heading", { name: "canon" })).toBeVisible();
-    await expect(band.locator("time")).toBeVisible();
-    await expect(band.getByTestId("frontpage-edition")).toContainText(/artifacts?/);
-    await expect(page.locator(".kb-card").first()).toBeVisible();
-    // The band sits above the shelf, not beside or beneath it.
-    const bandBox = await band.boundingBox();
-    const cardBox = await page.locator(".kb-card").first().boundingBox();
-    expect(bandBox && cardBox && bandBox.y < cardBox.y).toBe(true);
-  });
-
-  test("a filter hides the band and Back restores it", async ({ page }) => {
-    await page.goto(`${BASE}/?kb=canon`);
-    await expect(page.locator(FP)).toBeVisible();
-    await page.goto(`${BASE}/?kb=canon&folder=pm`);
-    await expect(page.locator(".kb-card").first()).toBeVisible();
+    await expect(page.getByTestId("library-groups")).toBeVisible();
     await expect(page.locator(FP)).toHaveCount(0);
     await page.goBack();
-    await expect(page.locator(FP)).toBeVisible();
+    await expect(edition).toBeVisible();
   });
 
-  test("a non-default sort hides the band", async ({ page }) => {
-    await page.goto(`${BASE}/?kb=canon&sort=title&dir=asc`);
-    await expect(page.locator(".kb-card").first()).toBeVisible();
-    await expect(page.locator(FP)).toHaveCount(0);
-  });
-
-  test("Collapse persists across reload", async ({ page }) => {
+  test("is chosen in the View panel", async ({ page }) => {
     await page.goto(`${BASE}/?kb=canon`);
-    const band = page.locator(FP);
-    await expect(band).toBeVisible();
-    await band.getByTestId("frontpage-collapse").click();
-    await expect(band.locator(".kb-fp__page")).toHaveCount(0);
-    await page.reload();
-    await expect(band).toBeVisible();
-    await expect(band.locator(".kb-fp__page")).toHaveCount(0);
-    await band.getByTestId("frontpage-collapse").click();
-    await expect(band.locator(".kb-fp__page")).toBeVisible();
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("button", { name: "More views" }).click();
+    await page.getByRole("button", { name: "Front page", exact: true }).click();
+    await expect(page).toHaveURL(/view=press/);
+    await expect(page.locator(FP)).toBeVisible();
   });
 });
 
@@ -81,7 +60,7 @@ test.describe("front page since-you-left strip", () => {
     });
     expect(r.status()).toBe(201);
 
-    await page.goto(`${BASE}/?kb=canon`);
+    await page.goto(`${BASE}/?kb=canon&view=press`);
     const strip = page.locator(STRIP);
     await expect(strip).toBeVisible();
     await expect(strip).toContainText(slug);
@@ -95,7 +74,7 @@ test.describe("front page since-you-left strip", () => {
   });
 
   test("no strip on a first visit", async ({ page }) => {
-    await page.goto(`${BASE}/?kb=canon`);
+    await page.goto(`${BASE}/?kb=canon&view=press`);
     await expect(page.locator(FP)).toBeVisible();
     await expect(page.locator(STRIP)).toHaveCount(0);
   });

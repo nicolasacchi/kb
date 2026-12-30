@@ -1,4 +1,4 @@
-import { useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   exportListShareBundle,
@@ -16,12 +16,14 @@ import { ListProgressBar, listStatsLine } from "../components/lists/ListCard";
 import EntryRow from "../components/lists/EntryRow";
 import { useConfirm } from "../components/ConfirmProvider";
 import EbookModal from "../components/EbookModal";
-import { saveBlob } from "../lib/download";
+import { saveBlob, triggerDownload } from "../lib/download";
+import { rememberList } from "../lib/lastList";
 import { toast } from "../lib/toast";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Icon } from "@kb/ui/icons";
 import { LoadingRows } from "@kb/ui/LoadingRows";
-import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
+import { MoreSheet, type MoreActionRow } from "@kb/ui/MoreSheet";
 import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -29,7 +31,9 @@ import { useIsMobile } from "../hooks/useIsMobile";
 // RL-track (v0.18) — /lists/:kb/:id: one reading list. Ordered entries
 // with derived read state, click-to-edit header + notes, ↑/↓ + drag
 // reorder, add-by-path (resolved via /lookup with an inline ambiguity
-// picker), md/json export links. All server state rides the
+// picker). The head has one filled button, "Continue reading", a quiet
+// "Add document" and "..." with every rare verb; a phone and a computer
+// hold the same ones. All server state rides the
 // ["list", kb, id] cache entry; SSE reconciles every mutation.
 
 const later = (fn: () => void) => {
@@ -54,9 +58,12 @@ const sheetLink = (href: string, children: ReactNode, className: string, onNavig
 
 function AddEntryRow({
   kb,
+  autoFocus,
   onAdd,
 }: {
   kb: string;
+  /** Opened by its button. On an empty list it is there by itself and must not call up a phone's keyboard. */
+  autoFocus: boolean;
   onAdd: (artifactId: string) => Promise<void>;
 }) {
   const [value, setValue] = useState("");
@@ -107,8 +114,9 @@ function AddEntryRow({
       <div className="kb-listd__add-row">
         <input
           type="text"
+          autoFocus={autoFocus}
           className="kb-listd__add-input"
-          placeholder="Add a document: path, name or id"
+          placeholder="Add a document: name or path"
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
@@ -183,7 +191,12 @@ export default function ListDetailRoute() {
   const isMobile = useIsMobile();
   const [moreOpen, setMoreOpen] = useState(false);
   const [ebookOpen, setEbookOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   useDocumentTitle(list?.title ?? null);
+  const shownId = list?.id;
+  useEffect(() => {
+    if (kb && shownId) rememberList(kb, shownId);
+  }, [kb, shownId]);
 
   if (!kb || !id) return <div className="empty">missing list address</div>;
   if (error) {
@@ -260,7 +273,7 @@ export default function ListDetailRoute() {
   const onDelete = async () => {
     const ok = await confirm({
       title: "Delete this reading list?",
-      body: `Delete reading list “${list.title}”? This can't be undone.`,
+      body: `Delete “${list.title}”? The documents stay. This cannot be undone.`,
       confirmLabel: "Delete list",
     });
     if (!ok) return;
@@ -315,7 +328,15 @@ export default function ListDetailRoute() {
       .finally(() => setShareBusy(false));
   };
 
-  const moreRows: MoreRow[] = [
+  // One list of the rare verbs: the rows of the phone's sheet, the entries of the computer's menu.
+  const moreRows: MoreActionRow[] = [
+    {
+      icon: <Icon.Pin />,
+      label: list.pinned ? "Unpin" : "Pin",
+      testId: "listd-pin",
+      pressed: list.pinned,
+      onSelect: () => patch({ pinned: !list.pinned }),
+    },
     {
       icon: <Icon.Archive />,
       label: list.archived ? "Unarchive" : "Archive",
@@ -323,17 +344,6 @@ export default function ListDetailRoute() {
       pressed: list.archived,
       onSelect: () => patch({ archived: !list.archived }),
     },
-    ...(tombstoneCount > 0
-      ? [
-          {
-            icon: <Icon.Unlink />,
-            label: tombstoneCount === 1 ? "Clean up 1 missing" : `Clean up ${tombstoneCount} missing`,
-            testId: "listd-prune",
-            attrs: { "data-kb-act": "list-prune" },
-            onSelect: () => later(() => void onPrune()),
-          } satisfies MoreRow,
-        ]
-      : []),
     {
       icon: <Icon.Grid />,
       label: "Open as board",
@@ -342,13 +352,13 @@ export default function ListDetailRoute() {
     },
     {
       icon: <Icon.Download />,
-      label: "Export markdown",
+      label: "Export as Markdown",
       testId: "listd-export-md",
       href: listExportUrl(kb, id, "md"),
     },
     {
       icon: <Icon.Download />,
-      label: "Export json",
+      label: "Export as JSON",
       testId: "listd-export-json",
       href: listExportUrl(kb, id, "json"),
     },
@@ -361,11 +371,22 @@ export default function ListDetailRoute() {
     },
     {
       icon: <Icon.Share />,
-      label: shareBusy ? "Sharing\u2026" : "Share (.zip)",
+      label: shareBusy ? "Sharing\u2026" : "Share as zip",
       testId: "listd-share",
       disabled: shareBusy,
       onSelect: onShare,
     },
+    ...(tombstoneCount > 0
+      ? [
+          {
+            icon: <Icon.Unlink />,
+            label: tombstoneCount === 1 ? "Clean up 1 missing" : `Clean up ${tombstoneCount} missing`,
+            testId: "listd-prune",
+            attrs: { "data-kb-act": "list-prune" },
+            onSelect: () => later(() => void onPrune()),
+          } satisfies MoreActionRow,
+        ]
+      : []),
     {
       icon: <Icon.Trash />,
       label: "Delete list",
@@ -374,6 +395,51 @@ export default function ListDetailRoute() {
       onSelect: () => later(() => void onDelete()),
     },
   ];
+  const menuItems: MenuItem[] = moreRows.map((r) => ({
+    id: r.testId ?? r.label,
+    label: r.label,
+    icon: r.icon,
+    disabled: r.disabled,
+    tone: r.danger ? "danger" : undefined,
+    attrs: { "data-testid": r.testId ?? r.label, ...(r.attrs ?? {}) },
+    onSelect: () => {
+      const href = r.href;
+      if (!href) r.onSelect?.();
+      else if (href.startsWith("/board/")) void navigate(href);
+      else triggerDownload(href);
+    },
+  }));
+
+  // An empty list has the field open already, so its button would do nothing.
+  const empty = entries.length === 0;
+  const addButton = empty ? null : (
+    <button
+      type="button"
+      className="kb-lists__quiet"
+      data-testid="listd-add"
+      aria-expanded={addOpen}
+      onClick={() => setAddOpen((v) => !v)}
+    >
+      Add document
+    </button>
+  );
+  const addField =
+    addOpen || empty ? (
+      <AddEntryRow
+        kb={kb}
+        autoFocus={addOpen}
+        onAdd={async (artifactId) => {
+          // Stays open after the first one: the next name is typed where this one was.
+          setAddOpen(true);
+          await addEntry({ artifact_id: artifactId });
+        }}
+      />
+    ) : null;
+  const goButton = contHref ? (
+    <Link className="kb-lists__go" to={contHref}>
+      Continue reading
+    </Link>
+  ) : null;
 
   const titleField = editingTitle ? (
     <input
@@ -411,18 +477,10 @@ export default function ListDetailRoute() {
       <header className="kb-listd__head">
         {isMobile ? (
           <div className="kb-listd__titlerow kb-listd__titlerow--phone">
-            <Link className="kb-listd__back kb-triage-ibtn" to="/lists" aria-label="All lists" title="All lists">
+            <Link className="kb-listd__back kb-triage-ibtn" to="/lists" aria-label="Lists" title="Lists">
               <Icon.ArrowLeft aria-hidden="true" />
             </Link>
             {titleField}
-            <IconBtn
-              label={list.pinned ? "unpin" : "pin"}
-              icon={<Icon.Pin aria-hidden="true" />}
-              testId="listd-pin"
-              className={`kb-triage-ibtn ${list.pinned ? "is-on" : ""}`}
-              aria-pressed={list.pinned}
-              onClick={() => patch({ pinned: !list.pinned })}
-            />
             <IconBtn
               label="more actions"
               icon={<Icon.More aria-hidden="true" />}
@@ -443,56 +501,24 @@ export default function ListDetailRoute() {
         ) : (
           <>
           <Link className="kb-listd__back" to="/lists">
-            ← All lists
+            ← Lists
           </Link>
           <div className="kb-listd__titlerow">
             {titleField}
             <span className="kb-list-card__kb">{list.kb}</span>
             <span className="kb-list-card__spacer" />
-            <button
-              type="button"
-              className={`kb-list-card__act ${list.pinned ? "is-on" : ""}`}
-              onClick={() => patch({ pinned: !list.pinned })}
-              aria-pressed={list.pinned}
-            >
-              {list.pinned ? "unpin" : "pin"}
-            </button>
-            <button
-              type="button"
-              className={`kb-list-card__act ${list.archived ? "is-on" : ""}`}
-              onClick={() => patch({ archived: !list.archived })}
-              aria-pressed={list.archived}
-            >
-              {list.archived ? "unarchive" : "archive"}
-            </button>
-            <button
-              type="button"
-              className="kb-list-card__act"
-              onClick={() => setEbookOpen(true)}
-              data-kb-act="list-ebook"
-            >
-              make an ebook
-            </button>
-            {tombstoneCount > 0 && (
-              <button
-                type="button"
-                className="kb-list-card__act kb-listd__prune"
-                onClick={() => void onPrune()}
-                data-kb-act="list-prune"
-                title={`remove ${tombstoneCount} tombstoned entr${tombstoneCount === 1 ? "y" : "ies"}`}
-              >
-                {tombstoneCount === 1
-                  ? "Clean up 1 missing"
-                  : `Clean up ${tombstoneCount} missing`}
-              </button>
-            )}
-            <button
-              type="button"
-              className="kb-list-card__act kb-listd__delete"
-              onClick={onDelete}
-            >
-              delete
-            </button>
+            {addButton}
+            {goButton}
+            <Menu
+              align="end"
+              trigger={{
+                label: "more actions",
+                testId: "listd-more",
+                className: "kb-list-card__more",
+                icon: <Icon.More aria-hidden="true" />,
+              }}
+              items={menuItems}
+            />
           </div>
           </>
         )}
@@ -528,34 +554,18 @@ export default function ListDetailRoute() {
           {entries.length > 0 && <ListProgressBar list={list} />}
           {isMobile && <span className="kb-list-card__kb">{list.kb}</span>}
           <span className="kb-list-card__stats">{listStatsLine(list)}</span>
-          {contHref && (
-            <Link className="kb-list-card__continue" to={contHref}>
-              Continue reading
-            </Link>
-          )}
-          {/* W2.4 — quiet: no board is created here, the GET route's
-              empty default makes it implicit on first visit. */}
-          {!isMobile && (
-            <Link className="kb-listd__board-link" to={`/board/${kb}/${id}`}>
-              open as board
-            </Link>
-          )}
+          {isMobile && goButton}
         </div>
       </header>
 
-      <AddEntryRow
-        kb={kb}
-        onAdd={async (artifactId) => {
-          await addEntry({ artifact_id: artifactId });
-        }}
-      />
+      {!isMobile && addField}
 
-      {entries.length === 0 ? (
+      {empty ? (
         <StateCard
           kind="empty"
           icon={<Icon.Tasks />}
           title="No documents yet"
-          reason="Add one above, from the menu of an open document, or from the CLI."
+          reason={`Add one ${isMobile ? "below" : "above"}, from the menu of an open document, or from the CLI.`}
           cli={`kb list add "${list.title}" <path>`}
         />
       ) : (
@@ -568,6 +578,7 @@ export default function ListDetailRoute() {
               listId={id}
               onToggleRead={toggleRead}
               isStop={e.id === stopId}
+              isNext={e.id === cont?.id}
               onNote={(eid, note) =>
                 updateNote(eid, note).catch((err: unknown) => {
                   failed(err);
@@ -585,24 +596,13 @@ export default function ListDetailRoute() {
         </ol>
       )}
 
-      {!isMobile && (
-        <footer className="kb-listd__foot">
-          <span className="kb-listd__export-lbl">export:</span>
-          <a href={listExportUrl(kb, id, "md")} download className="kb-listd__export">
-            markdown
-          </a>
-          <a href={listExportUrl(kb, id, "json")} download className="kb-listd__export">
-            json
-          </a>
-          <button
-            type="button"
-            className="kb-listd__export"
-            disabled={shareBusy}
-            onClick={onShare}
-          >
-            {shareBusy ? "sharing…" : "Share (.zip)"}
-          </button>
-        </footer>
+      {/* A phone has the button under the list, in reach of the thumb, and the field beside it: opened at the top of a
+          long list it would take the page away from the finger. */}
+      {isMobile && (
+        <div className="kb-listd__phoneadd">
+          {addButton}
+          {addField}
+        </div>
       )}
       {ebookOpen && <EbookModal source={{ kb, list: id }} onClose={() => setEbookOpen(false)} />}
     </div>

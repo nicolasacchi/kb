@@ -72,7 +72,12 @@ import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import { CompareDoor } from "../terminal/compare/CompareDoor";
-import { DayDoor } from "../components/day/DayDoor";
+import { boardOf } from "../terminal/hub/boards";
+import { ElsewhereGroup } from "../terminal/hub/ElsewhereGroup";
+import { blockedElsewhereCount, busyPlaces } from "../terminal/hub/elsewhere";
+import { HubAsks, HubMore } from "../terminal/hub/HubMore";
+import { useLiveSessions } from "../hooks/useLiveSessions";
+import { useSlates } from "../hooks/useSlates";
 import { forgetQuestion } from "../terminal/compare/lastQuestion";
 import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
@@ -220,7 +225,13 @@ function HubList(): ReactElement {
     pruneLeftSuppressed(idKey.split(","));
     forgetQuestion(idKey.split(","));
   }, [idKey, isLoading, isError, fetching]);
-  const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length, [all]);
+  // ELSEWHERE: the sessions no terminal is bound to. A question of one of them counts with the terminals' own, and
+  // nowhere else: they are in no tally, and nothing here can end one or write to it.
+  const { rows: live } = useLiveSessions();
+  const asksElsewhere = useMemo(() => blockedElsewhereCount(live, terms), [live, terms]);
+  const busyElsewhere = useMemo(() => busyPlaces(live, terms), [live, terms]);
+  const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length + asksElsewhere, [all, asksElsewhere]);
+  const { slates } = useSlates();
   const options = useMemo(() => hubFilterOptions(all), [all]);
 
   let state: ReactElement | null = null;
@@ -389,7 +400,6 @@ function HubList(): ReactElement {
         <ReviewDoor rows={all} />
         {phone ? null : <IdeasDoor />}
         {phone ? null : <CompareDoor />}
-        <DayDoor />
         {phone ? (
           <>
             {searchable ? (
@@ -437,12 +447,16 @@ function HubList(): ReactElement {
               New session
             </button>
             <SavedLaunchMenu onLaunched={onLaunched} />
+            <HubMore />
           </>
         )}
       </header>
+      <HubAsks />
       <TimerNews now={now} />
-      {searchable && (!phone || searchOpen) ? <HubSearch rows={all} autoFocus={phone} /> : null}
+      {searchable && (!phone || searchOpen) ? <HubSearch rows={all} busy={busyElsewhere} autoFocus={phone} /> : null}
       {state}
+      {/* Without a terminal there is no filter to clear, so none applies. */}
+      {searchable && terms.length === 0 ? <ElsewhereGroup now={now} phone={phone} /> : null}
       {state === null && (
       <>
       <div className="kb-hub__tally" data-testid="hub-tally">
@@ -502,9 +516,22 @@ function HubList(): ReactElement {
           ) : null}
           <div className="kb-hub__groups" data-testid="hub-groups">
             {groups.map((g) => (
-              <HubGroupSection key={g.project} group={g} now={now} phone={phone} onBusy={markBusy} />
+              <HubGroupSection
+                key={g.project}
+                group={g}
+                board={boardOf(g, slates)}
+                now={now}
+                phone={phone}
+                onBusy={markBusy}
+              />
             ))}
           </div>
+        </>
+      )}
+      {/* Its own place in the tree: a filter that hides every terminal does not undo what was opened here. */}
+      <ElsewhereGroup terms={terms} filter={filter} now={now} phone={phone} />
+      {rows.length === 0 ? null : (
+        <>
           {pausedRows.length > 0 && (
             <details
               className="kb-pause__group kb-hub__ended"
@@ -593,6 +620,7 @@ function HubList(): ReactElement {
         <HubMenuSheet rows={rows} filtered={filtered} onDone={refresh} onClose={() => setMenuOpen(false)} />
       ) : null}
       <LaunchDialog
+        busy={busyElsewhere}
         open={launchOpen}
         admitted
         prefill={prefill}

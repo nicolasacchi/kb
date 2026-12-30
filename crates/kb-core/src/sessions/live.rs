@@ -693,6 +693,21 @@ impl NameSource {
     }
 }
 
+/// Where a session runs, seen from kb's own terminals. A display word, never a
+/// `derive_state` input and never a rank. It names no terminal and no path.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunPlace {
+    /// It is the program of one of kb's terminals.
+    Terminal,
+    /// It says it runs in one of kb's terminals but is not the program of it:
+    /// a helper that something in there started.
+    Inside,
+    /// It says it runs in none of them.
+    Outside,
+}
+
 /// Longest `model` / `branch` a status may carry, in chars.
 pub const STATUS_TEXT_MAX_CHARS: usize = 64;
 

@@ -1,6 +1,4 @@
-/* FILERECENT — "Changed in this folder". Tokens only; one column. The buttons
-   reuse .kb-filesrail__btn, whose coarse-pointer and phone-layout rules already
-   make every target at least --touch-min tall. */
+/* FILERECENT — "Changed in this folder". Tokens only; one column. */
 .kb-agentrecent__dir {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);

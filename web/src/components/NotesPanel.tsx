@@ -9,19 +9,13 @@ import { useIsMobile } from "../hooks/useIsMobile";
 // N-track — contextual "Notes for <scope>" panel. Shown in the gallery
 // right rail (scoped to the active folder filter). Surfaces the scope's
 // canonical notepad (or a "Start notepad" affordance) + ad-hoc notes, each
-// opening into the editor via `onOpenNote`. The /notes view lists those notes
-// and has its own New note, so there it is `compact`: the notepad's button,
-// for a scope that has no notepad yet.
+// opening into the editor via `onOpenNote`.
 
 type Props = {
   kb: string | null;
   /// null / "" = kb-root scope.
   folder: string | null;
   onOpenNote: (kb: string, id: string) => void;
-  /// Only the offer to start a notepad; nothing once there is one.
-  compact?: boolean;
-  /// The notepad was made; absent, it just appears in the list.
-  onNotepadCreated?: (kb: string, id: string) => void;
 };
 
 function scopeLabel(kb: string | null, folder: string | null): string {
@@ -29,14 +23,13 @@ function scopeLabel(kb: string | null, folder: string | null): string {
   return folder && folder.length > 0 ? folder : `${kb} (root)`;
 }
 
-export default function NotesPanel({ kb, folder, onOpenNote, compact = false, onNotepadCreated }: Props) {
+export default function NotesPanel({ kb, folder, onOpenNote }: Props) {
   const { notepad, adhoc, loading } = useScopeNotes(kb, folder);
   const { create } = useNotes();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const isMobile = useIsMobile();
 
-  if (compact && (!kb || loading || notepad)) return null;
   if (!kb) {
     return (
       <aside className="kb-notes-panel">
@@ -55,8 +48,7 @@ export default function NotesPanel({ kb, folder, onOpenNote, compact = false, on
     setBusy(true);
     setErr(null);
     try {
-      const made = await create(kb, { folder: scope, notepad: true, body_md: "" });
-      onNotepadCreated?.(kb, made.id);
+      await create(kb, { folder: scope, notepad: true, body_md: "" });
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -81,20 +73,6 @@ export default function NotesPanel({ kb, folder, onOpenNote, compact = false, on
       <Icon.Plus aria-hidden="true" /> Start notepad for this scope
     </button>
   );
-
-  if (compact) {
-    return (
-      <div className="kb-notes-panel kb-notes-panel--compact">
-        <span className="kb-notes-panel__scope">{scopeLabel(kb, folder)}</span>
-        {startButton}
-        {err && (
-          <span className="kb-notes-panel__err" role="alert">
-            {err}
-          </span>
-        )}
-      </div>
-    );
-  }
 
   return (
     <aside className="kb-notes-panel">

@@ -20,11 +20,25 @@
   align-items: center;
 }
 
-/* Seven tabs at 44 px each fill a 360 px strip: the selected tab's label would be clipped to
- * a fragment, so below 400 px it keeps its accessible name but is not painted (the accent
- * border says which tab is open). Wider phones keep the label. */
-@media (max-width: 399px) {
-  .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__tab-label {
+/* Eight tabs at 44 px each fill a 360 px strip, side by side; a narrower phone gives each an eighth of it. Beside
+ * seven of them the longest name needs about 430 px, so below 480 px the open tab has no sides of its own and keeps
+ * its name for a screen reader only: the sheet's handle row says it. Wider phones have it in the strip, and the row
+ * stays empty. */
+.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet-body > .kb-panel__tabs > .kb-panel__tab[role="tab"] {
+  min-width: min(var(--touch-min), 12.5%);
+}
+.kb-termshell[data-kb-term-layout="phone"] .kb-panel__handle-name {
+  display: none;
+}
+@media (max-width: 479px) {
+  .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet-body > .kb-panel__tabs > .kb-panel__tab[role="tab"] {
+    flex: 1 1 0;
+    padding-inline: 0;
+  }
+  .kb-termshell[data-kb-term-layout="phone"] .kb-panel__handle-name {
+    display: block;
+  }
+  .kb-termshell[data-kb-term-layout="phone"] .kb-panel__tab-label {
     position: absolute;
     width: 1px;
     height: 1px;

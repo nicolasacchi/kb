@@ -81,6 +81,7 @@ test.describe("live folder section (PreviewInspector)", () => {
     await expect(
       page.getByRole("navigation", { name: "artifact context" }),
     ).toBeVisible();
+    await page.locator('[data-kb-itab="folder"]').click();
     const list = page.locator(".kb-pinsp__folder-list");
     // F2 — subfolder DIR rows are ambient; count FILE rows only.
     const fileRows = list.locator(
