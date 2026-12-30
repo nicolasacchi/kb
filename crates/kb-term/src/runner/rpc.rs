@@ -608,8 +608,9 @@ async fn dispatch_inner<S: Supervisor>(
                 mime.clone(),
                 *size,
             );
+            let busy = runner.busy_ids();
             let token = blocking(move || {
-                upload::sweep_orphans(&dir);
+                upload::sweep_orphans(&dir, |id| busy.contains(id));
                 upload::begin_upload(&dir, &id, &name, &mime, size)
             })
             .await?;
@@ -1446,6 +1447,30 @@ mod process_count_tests {
         let before = host.calls();
         assert_eq!(refused(&host, enter(id)).await, "busy");
         assert_eq!(host.calls(), before);
+    }
+
+    /// A resume takes the pause record away before the holder's socket is
+    /// there. An upload to another terminal in that moment must not take the
+    /// resuming one for a dead session: its id lock says it is not.
+    #[tokio::test]
+    async fn an_upload_leaves_the_files_of_a_terminal_that_is_being_resumed() {
+        let host = FakeHost::new(&[]);
+        let resuming = "dddd4444";
+        let up = upload::up_dir(&host.runner.sessions_dir(), resuming);
+        std::fs::create_dir_all(&up).unwrap();
+        std::fs::write(up.join("a.txt"), b"synthetic").unwrap();
+        let begin = || Request::UploadBegin {
+            id: IDS[0].to_string(),
+            name: "n.txt".to_string(),
+            mime: "text/plain".to_string(),
+            size: 1,
+        };
+        let held = host.runner.id_lock(resuming).await;
+        ok(&host, begin()).await;
+        assert!(up.join("a.txt").exists(), "an operation holds this id");
+        drop(held);
+        ok(&host, begin()).await;
+        assert!(!up.exists(), "nobody does, and no record says paused");
     }
 
     #[tokio::test]

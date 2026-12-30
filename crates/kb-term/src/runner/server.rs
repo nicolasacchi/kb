@@ -449,8 +449,9 @@ async fn respond_upload<S: Supervisor + 'static>(
         let _ = respond(w, id, refuse(e)).await;
         return false;
     }
+    let busy = runner.busy_ids();
     let stored = tokio::task::spawn_blocking(move || {
-        upload::sweep_orphans(&dir);
+        upload::sweep_orphans(&dir, |id| busy.contains(id));
         upload::store_upload(&dir, &session, &mime, &body)
     })
     .await;

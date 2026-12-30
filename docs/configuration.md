@@ -470,9 +470,9 @@ default) is `KB_TERM_TURNS`, or a number in `~/.local/share/kb-term/turns`.
 These are fixed constants: the 48-socket cap, the
 32 KiB paste cap, the 8 MiB picture cap (`/upload`), the 32 MiB per-file
 cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
-per-session upload area of 64 files / 128 MiB, the files corpus quota of 2 GiB
-(the sum of stored originals; over it the kb copy is skipped with reason
-`quota`), the 4 KiB Keep request body, the 8 KiB exec request body,
+per-session upload area of 256 files (an older runner: 64) / 128 MiB, the
+files corpus quota of 2 GiB (the sum of stored originals; over it the kb copy
+is skipped with reason `quota`), the 4 KiB Keep request body, the 8 KiB exec request body,
 the 16 KiB prompt-queue body (100 items per project, 64 projects) and the
 64 KiB command-catalogue body.
 

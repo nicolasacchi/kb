@@ -9,13 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use kb_term::runner::records::{create_exit_exclusive, ExitRecord};
 use kb_term::runner::supervisor::DirectSupervisor;
 use kb_term::runner::upload::{
-    abort_upload, append_chunk, begin_upload, commit_upload, store_upload, sweep_partials, up_dir,
-    CHUNK_MAX_BYTES, FILE_MAX_BYTES, MAX_OPEN_PARTIALS, PARTIAL_TTL, UPLOAD_MAX_BYTES,
-    UPLOAD_MAX_FILES, UPLOAD_MAX_TOTAL_BYTES,
+    abort_upload, append_chunk, begin_upload, commit_upload, store_upload, sweep_orphans,
+    sweep_partials, up_dir, CHUNK_MAX_BYTES, FILE_MAX_BYTES, MAX_OPEN_PARTIALS, PARTIAL_TTL,
+    UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_MAX_TOTAL_BYTES,
 };
 use kb_term::runner::{Runner, RunnerConfig};
+use kb_term::wire::{EndReason, EndedBy, EndedInfo, ExitState};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -215,7 +217,7 @@ fn dedupe_wins_over_the_quota_and_a_new_picture_past_it_is_refused() {
         store_upload(tmp.path(), ID, "image/png", &png(100 + i)).unwrap();
     }
     assert_eq!(entries(&up_dir(tmp.path(), ID)).len(), UPLOAD_MAX_FILES);
-    // The 65th DISTINCT picture is refused, naming the quota.
+    // One more DISTINCT picture is refused, naming the quota.
     let err = store_upload(tmp.path(), ID, "image/png", &png(9999)).unwrap_err();
     assert_eq!(err.code(), "too-large");
     assert!(
@@ -251,9 +253,72 @@ fn a_dead_sessions_up_dir_is_swept_and_a_live_ones_is_kept() {
     let dead = "deadsess01";
     std::fs::create_dir_all(up_dir(tmp.path(), dead)).unwrap();
     std::fs::write(up_dir(tmp.path(), dead).join("x.png"), png(1)).unwrap();
-    kb_term::runner::upload::sweep_orphans(tmp.path());
+    sweep_orphans(tmp.path(), |_| false);
     assert!(!up_dir(tmp.path(), dead).exists());
     assert_eq!(entries(&up_dir(tmp.path(), ID)).len(), 1);
+}
+
+/// Give session `id` an `up/` with one stored file and, optionally, an exit
+/// record; no socket. Returns the file.
+fn ended_session(dir: &Path, id: &str, record: Option<(EndReason, ExitState)>) -> PathBuf {
+    let up = up_dir(dir, id);
+    std::fs::create_dir_all(&up).unwrap();
+    let file = up.join("x.png");
+    std::fs::write(&file, png(1)).unwrap();
+    if let Some((reason, state)) = record {
+        let rec = ExitRecord::new(EndedInfo::new(state, reason, EndedBy::Unknown));
+        assert!(create_exit_exclusive(&dir.join(id), &rec).unwrap());
+    }
+    file
+}
+
+#[test]
+fn a_paused_session_keeps_its_uploads_and_loses_only_idle_partials() {
+    let tmp = sessions();
+    let mut kept = Vec::new();
+    for (id, reason, state) in [
+        ("paused0001", EndReason::PausedManual, ExitState::Done),
+        ("paused0002", EndReason::PausedManual, ExitState::Pausing),
+        ("paused0003", EndReason::PausedMemory, ExitState::Done),
+        ("paused0004", EndReason::PausedMemory, ExitState::Pausing),
+    ] {
+        kept.push(ended_session(tmp.path(), id, Some((reason, state))));
+    }
+    // An upload that was open when the pause came, long ago.
+    let idle = up_dir(tmp.path(), "paused0001").join(format!(".tmp-up-{}", "a".repeat(32)));
+    std::fs::write(&idle, b"xx").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&idle)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - PARTIAL_TTL * 2)
+        .unwrap();
+    sweep_orphans(tmp.path(), |_| false);
+    for file in &kept {
+        assert!(file.exists(), "{}", file.display());
+    }
+    assert!(!idle.exists(), "an idle partial goes, as in a live session");
+}
+
+#[test]
+fn a_session_that_ended_by_itself_or_left_no_record_loses_its_uploads() {
+    let tmp = sessions();
+    for (id, record) in [
+        ("ended00001", Some((EndReason::Exited, ExitState::Done))),
+        ("ended00002", Some((EndReason::OomKill, ExitState::Done))),
+        ("ended00003", None),
+    ] {
+        let file = ended_session(tmp.path(), id, record);
+        sweep_orphans(tmp.path(), |_| false);
+        assert!(!file.exists(), "{id}");
+        assert!(!up_dir(tmp.path(), id).exists(), "{id}");
+    }
+}
+
+#[test]
+fn the_upload_area_limits_are_pinned_literally() {
+    assert_eq!(UPLOAD_MAX_FILES, 256);
+    assert_eq!(UPLOAD_MAX_TOTAL_BYTES, 128 * 1024 * 1024);
 }
 
 // ---------------------------------------------------------------- socket
@@ -341,6 +406,29 @@ async fn upload_over_the_socket_stores_the_body_and_answers_the_path() {
     wr.write_all(&out2).await.unwrap();
     let reply2 = read_reply(&mut reader).await;
     assert_eq!(reply2["status"], "ok", "reply: {reply2}");
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn an_upload_to_one_session_leaves_a_paused_ones_files() {
+    let served = serve_runner().await;
+    let paused = ended_session(
+        &served.sessions,
+        "paused0001",
+        Some((EndReason::PausedManual, ExitState::Done)),
+    );
+    let ended = ended_session(&served.sessions, "ended00001", None);
+    let stream = UnixStream::connect(&served.sock).await.unwrap();
+    let (rd, mut wr) = stream.into_split();
+    let mut reader = BufReader::new(rd);
+    let bytes = png(12);
+    let mut out = request_line(ID, "image/png", bytes.len() as u64).into_bytes();
+    out.extend_from_slice(&bytes);
+    wr.write_all(&out).await.unwrap();
+    let reply = read_reply(&mut reader).await;
+    assert_eq!(reply["status"], "ok", "reply: {reply}");
+    assert!(paused.exists());
+    assert!(!ended.exists(), "the sweep did run");
     served.stop().await;
 }
 
@@ -738,7 +826,7 @@ fn the_file_limit_is_enforced_at_commit_and_a_refused_commit_removes_its_partial
     let b = begin_upload(tmp.path(), ID, "b.bin", "", 1).unwrap();
     append_chunk(tmp.path(), ID, &a, 0, &[0x80]).unwrap();
     append_chunk(tmp.path(), ID, &b, 0, &[0x81]).unwrap();
-    commit_upload(tmp.path(), ID, &a).expect("takes the 64th slot");
+    commit_upload(tmp.path(), ID, &a).expect("takes the last slot");
     assert_eq!(
         commit_upload(tmp.path(), ID, &b).unwrap_err().code(),
         "too-large"

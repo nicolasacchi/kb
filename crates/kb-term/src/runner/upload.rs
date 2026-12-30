@@ -34,7 +34,10 @@
 //!   the byte quota (refused at begin), the file-count limit is enforced at
 //!   commit after the dedupe check, and at most [`MAX_OPEN_PARTIALS`] are
 //!   open at once;
-//! * a partial idle for [`PARTIAL_TTL`] is swept; stored files never are.
+//! * a partial idle for [`PARTIAL_TTL`] is swept; stored files never are;
+//! * a session that ended by itself loses its `up/` at the next upload to
+//!   any session ([`sweep_orphans`]); a paused one keeps it, because its
+//!   resume uses the same directory and the conversation names those paths.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -45,15 +48,17 @@ use sha2::{Digest, Sha256};
 
 use crate::runner::ids::valid_id;
 use crate::runner::media::sniff_image;
+use crate::runner::records;
 use crate::runner::RunnerError;
 
 /// Largest single upload (also the kb-server body cap's anchor).
 pub const UPLOAD_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Most files one session's `up/` directory may hold.
-pub const UPLOAD_MAX_FILES: usize = 64;
+/// Most files one session's `up/` directory may hold. High enough that a
+/// terminal used for days with small screenshots meets the byte limit first.
+pub const UPLOAD_MAX_FILES: usize = 256;
 
-/// Most bytes one session's `up/` directory may hold.
+/// Most bytes one session's `up/` directory may hold (it is in memory).
 pub const UPLOAD_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 
 /// How long the runner waits for the body after the request line.
@@ -72,7 +77,7 @@ pub const MAX_OPEN_PARTIALS: usize = 4;
 pub const PARTIAL_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// The directory name under a session dir that holds its uploads.
-const UP_DIR: &str = "up";
+pub(crate) const UP_DIR: &str = "up";
 
 /// Prefix of an in-flight temporary file (never counted as a stored file
 /// once renamed; counted against the quota while it exists).
@@ -128,7 +133,12 @@ pub fn check_target(sessions_dir: &Path, id: &str) -> Result<(), RunnerError> {
 /// gone (a harness that exited on its own never goes through `kill`,
 /// which removes the whole session directory). Best effort and bounded
 /// by the number of session directories.
-pub fn sweep_orphans(sessions_dir: &Path) {
+///
+/// Two kinds of session have no socket and are not over: one with a pause
+/// record (`pausing` or `done`), and one `busy` names, which an operation
+/// holds. A resume takes the pause record away before the new socket is
+/// there, and only `busy` covers that moment.
+pub fn sweep_orphans(sessions_dir: &Path, busy: impl Fn(&str) -> bool) {
     let Ok(entries) = std::fs::read_dir(sessions_dir) else {
         return;
     };
@@ -139,18 +149,28 @@ pub fn sweep_orphans(sessions_dir: &Path) {
             continue;
         }
         let up = up_dir(sessions_dir, id);
-        if sessions_dir.join(format!("{id}.sock")).exists() {
-            // A live session keeps its up/ but loses idle partials.
-            if std::fs::symlink_metadata(&up).is_ok_and(|m| m.is_dir()) {
-                sweep_partials(&up, PARTIAL_TTL);
-            }
+        // Never follow a symlink out of the tree.
+        if !std::fs::symlink_metadata(&up).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        // Never follow a symlink out of the tree.
-        if std::fs::symlink_metadata(&up).is_ok_and(|m| m.is_dir()) {
+        let sock = sessions_dir.join(format!("{id}.sock"));
+        // `busy` is asked after the record, and both signs once more after
+        // that: a resume that took the record away either still holds the id,
+        // or is over and left its socket (it worked) or the record (it failed).
+        let alive_or_paused = || sock.exists() || is_paused(sessions_dir, id);
+        if alive_or_paused() || busy(id) || alive_or_paused() {
+            // The session keeps its up/ but loses idle partials.
+            sweep_partials(&up, PARTIAL_TTL);
+        } else {
             let _ = std::fs::remove_dir_all(&up);
         }
     }
+}
+
+/// Whether the exit record of `id` is a pause, under way or finished.
+fn is_paused(sessions_dir: &Path, id: &str) -> bool {
+    records::read_exit(&records::session_dir(sessions_dir, id))
+        .is_some_and(|rec| rec.info.reason.is_pause())
 }
 
 /// Create (or verify) the 0700 upload directory.
@@ -806,7 +826,7 @@ mod tests {
             std::fs::create_dir_all(up_dir(tmp.path(), id)).unwrap();
             std::fs::write(tmp.path().join(id).join("tap.sock"), b"").unwrap();
         }
-        sweep_orphans(tmp.path());
+        sweep_orphans(tmp.path(), |_| false);
         assert!(
             up_dir(tmp.path(), live).exists(),
             "a live session keeps up/"
@@ -819,6 +839,51 @@ mod tests {
             tmp.path().join(dead).join("tap.sock").exists(),
             "the sweep touches nothing but up/"
         );
+    }
+
+    #[test]
+    fn sweep_keeps_a_busy_session_whole_and_never_follows_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), b"x").unwrap();
+        for id in ["busysess01", "linksess01"] {
+            std::fs::create_dir_all(tmp.path().join(id)).unwrap();
+        }
+        let up = up_dir(tmp.path(), "busysess01");
+        std::fs::create_dir_all(&up).unwrap();
+        std::fs::write(up.join("a.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), up_dir(tmp.path(), "linksess01")).unwrap();
+        sweep_orphans(tmp.path(), |id| id == "busysess01");
+        assert!(up.join("a.txt").exists());
+        assert!(outside.path().join("keep.txt").exists());
+        sweep_orphans(tmp.path(), |_| false);
+        assert!(!up.exists());
+        assert!(outside.path().join("keep.txt").exists());
+    }
+
+    /// A resume that ends between the two looks: the first saw neither record
+    /// nor socket, and the id is free again when `busy` is asked.
+    #[test]
+    fn sweep_looks_again_after_a_resume_that_ended_meanwhile() {
+        use crate::wire::{EndReason, EndedBy, EndedInfo, ExitState};
+        let tmp = tempfile::tempdir().unwrap();
+        let (failed, worked) = ("failsess01", "worksess01");
+        for id in [failed, worked] {
+            std::fs::create_dir_all(up_dir(tmp.path(), id)).unwrap();
+        }
+        let info = EndedInfo::new(ExitState::Done, EndReason::PausedManual, EndedBy::Operator);
+        let rec = records::ExitRecord::new(info);
+        sweep_orphans(tmp.path(), |id| {
+            if id == failed {
+                let dir = records::session_dir(tmp.path(), id);
+                assert!(records::create_exit_exclusive(&dir, &rec).unwrap());
+            } else {
+                std::fs::write(tmp.path().join(format!("{id}.sock")), b"").unwrap();
+            }
+            false
+        });
+        assert!(up_dir(tmp.path(), failed).exists(), "the record is back");
+        assert!(up_dir(tmp.path(), worked).exists(), "the socket is there");
     }
 
     #[test]

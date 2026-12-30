@@ -76,6 +76,13 @@ struct Script {
     name: String,
     /// `begin` answers `err` with this runner code.
     begin_err: Option<String>,
+    /// The message beside `begin_err`.
+    begin_msg: String,
+    /// `commit` answers `err` with this runner code and message.
+    commit_err: Option<(String, String)>,
+    /// The type the fake says it found in the bytes; without one the commit
+    /// echoes the declared type.
+    sniffed_mime: Option<String>,
     /// The nth (0-based) `append` answers `err`.
     fail_append_at: Option<usize>,
     appends: usize,
@@ -118,6 +125,10 @@ impl Fake {
     fn has_op(&self, op: &str) -> bool {
         self.ops().iter().any(|o| o == op)
     }
+}
+
+fn err_line(code: &str, message: &str) -> String {
+    serde_json::json!({ "status": "err", "code": code, "message": message }).to_string()
 }
 
 fn spawn_fake(dir: &std::path::Path) -> Fake {
@@ -175,9 +186,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                             sc.declared_mime =
                                 parsed["mime"].as_str().unwrap_or_default().to_string();
                             if let Some(code) = sc.begin_err.clone() {
-                                format!(
-                                    "{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"\"}}"
-                                )
+                                err_line(&code, &sc.begin_msg)
                             } else {
                                 format!(
                                     "{{\"status\":\"ok\",\"data\":{{\"upload\":\"{UPLOAD_TOKEN}\",\"chunk_max\":{CHUNK}}}}}"
@@ -203,13 +212,17 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                                 )
                             }
                         }
+                        "upload_commit" if sc.commit_err.is_some() => {
+                            let (code, message) = sc.commit_err.clone().unwrap_or_default();
+                            err_line(&code, &message)
+                        }
                         "upload_commit" => {
                             let sha = hex::encode(sha2::Sha256::digest(&sc.data));
                             format!(
                                 "{{\"status\":\"ok\",\"data\":{{\"path\":\"/run/s/{TERM_ID}/up/{}-f.bin\",\"bytes\":{},\"mime\":\"{}\",\"kind\":\"{}\",\"sha256\":\"{sha}\",\"name\":\"{}-f.bin\"}}}}",
                                 &sha[..12],
                                 sc.data.len(),
-                                sc.declared_mime,
+                                sc.sniffed_mime.as_ref().unwrap_or(&sc.declared_mime),
                                 sc.kind,
                                 &sha[..12]
                             )
@@ -405,17 +418,20 @@ async fn a_20_mib_pdf_streams_as_8_8_4_chunks_and_reassembles_byte_identical() {
 async fn an_image_answers_the_runner_sniffed_mime_and_never_the_declared_one() {
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path());
-    fake.script.lock().unwrap().kind = "image".to_string();
+    {
+        let mut sc = fake.script.lock().unwrap();
+        sc.kind = "image".to_string();
+        sc.sniffed_mime = Some("image/webp".to_string());
+    }
     let st = boot(&fake, false, |_| {}).await;
-    // The fake echoes the declared mime as the commit mime, standing in for
-    // the runner's sniffed one on an image.
+    // A WebP saved as `.png`: the browser says PNG, the bytes say WebP.
     let resp = files_req(st.addr, "?name=a.png", filler(64))
         .header("Content-Type", "image/png")
         .send()
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["mime"], "image/png");
+    assert_eq!(v["mime"], "image/webp");
     // A hostile declared type on a non-image is never echoed.
     let tmp2 = tempfile::tempdir().unwrap();
     let fake2 = spawn_fake(tmp2.path());
@@ -427,6 +443,30 @@ async fn an_image_answers_the_runner_sniffed_mime_and_never_the_declared_one() {
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
     assert!(v["mime"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn a_declared_picture_reaches_the_runner_as_octet_stream_and_text_as_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, false, |_| {}).await;
+    for (name, declared, relayed) in [
+        ("a.svg", "image/svg+xml", "application/octet-stream"),
+        ("a.heic", "image/heic", "application/octet-stream"),
+        ("a.jpg", "image/jpeg", "application/octet-stream"),
+        ("a.txt", "text/plain", "text/plain"),
+    ] {
+        fake.events.lock().unwrap().clear();
+        let resp = files_req(st.addr, &format!("?name={name}"), filler(64))
+            .header("Content-Type", declared)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{declared}");
+        let ev = fake.events.lock().unwrap();
+        assert_eq!(ev[0].op, "upload_begin");
+        assert_eq!(ev[0].line["mime"], relayed, "{declared}");
+    }
 }
 
 #[tokio::test]
@@ -510,6 +550,8 @@ async fn query_validation_is_a_400_and_never_dials_the_runner() {
         format!("?name={long}"),
         "?name=a%00b".to_string(),
         "?name=a.bin&index=2".to_string(),
+        "?name=a.bin&keep=2".to_string(),
+        "?name=a.bin&keep=".to_string(),
     ] {
         let resp = files_req(st.addr, &q, filler(16)).send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 400, "{q}");
@@ -536,6 +578,64 @@ async fn the_runner_up_quota_refusal_is_a_413_with_its_own_urn() {
         "{text}"
     );
     assert!(!fake.has_op("upload_append"));
+}
+
+/// Boot with `script` applied, upload one small file, answer the problem.
+async fn refused_upload(script: impl FnOnce(&mut Script)) -> (u16, serde_json::Value, Fake) {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    script(&mut fake.script.lock().unwrap());
+    let st = boot(&fake, false, |_| {}).await;
+    let resp = files_req(st.addr, "?name=a.bin", filler(2048))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap(), fake)
+}
+
+#[tokio::test]
+async fn a_begin_refusal_says_which_limit_the_runner_met() {
+    let open = "at most 4 uploads may be open at once";
+    let (status, v, _) = refused_upload(|sc| {
+        sc.begin_err = Some("too-large".to_string());
+        sc.begin_msg = open.to_string();
+    })
+    .await;
+    assert_eq!(status, 413);
+    assert_eq!(v["type"], "urn:kb:errors:terminal-upload-quota");
+    assert_eq!(v["detail"], open);
+}
+
+#[tokio::test]
+async fn a_full_file_count_at_commit_is_the_quota_and_never_the_file_size() {
+    let full = "upload quota reached: at most 256 files and 128 MiB per session";
+    let (status, v, fake) = refused_upload(|sc| {
+        sc.commit_err = Some(("too-large".to_string(), full.to_string()));
+    })
+    .await;
+    assert_eq!(status, 413);
+    assert_eq!(v["type"], "urn:kb:errors:terminal-upload-quota");
+    assert_eq!(v["detail"], full);
+    assert!(fake.has_op("upload_abort"), "{:?}", fake.ops());
+
+    // A message that names a path, or none at all: the fixed words.
+    for message in ["no room in /run/synthetic/up", ""] {
+        let (status, v, _) = refused_upload(|sc| {
+            sc.commit_err = Some(("too-large".to_string(), message.to_string()));
+        })
+        .await;
+        assert_eq!(status, 413);
+        assert_eq!(v["type"], "urn:kb:errors:terminal-upload-quota");
+        assert_eq!(v["detail"], "the terminal's upload area is full");
+    }
+
+    // Any other code at commit keeps its own answer.
+    let (status, _, _) = refused_upload(|sc| {
+        sc.commit_err = Some(("not-found".to_string(), "no such upload".to_string()));
+    })
+    .await;
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]
@@ -647,6 +747,41 @@ async fn a_configured_files_kb_receives_the_blob_and_a_metadata_only_stub() {
         .find(|p| p.extension().and_then(|e| e.to_str()) == Some("kbblob"))
         .expect("a .kbblob beside the stub");
     assert_eq!(std::fs::read(blob).unwrap(), data);
+}
+
+#[tokio::test]
+async fn keep_zero_stores_nothing_in_kb_and_keep_one_stores_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true, |_| {}).await;
+    let root = st.files_root.clone().unwrap();
+    let blobs = || {
+        walk(&root)
+            .into_iter()
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kbblob"))
+            .count()
+    };
+    let resp = files_req(st.addr, "?name=a.png&keep=0", filler(4096))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["kb"]["status"], "skipped", "{v}");
+    assert_eq!(v["kb"]["reason"], "not-asked");
+    assert!(v["path"].as_str().unwrap().contains("/up/"));
+    assert_eq!(blobs(), 0, "no copy in the files corpus");
+    // The spool dir is made by the first spool, so none was ever opened.
+    assert!(!st.cache.join("term-upload-spool").exists());
+
+    let resp = files_req(st.addr, "?name=a.png&keep=1", filler(4096))
+        .send()
+        .await
+        .unwrap();
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["kb"]["status"], "stored", "{v}");
+    assert_eq!(blobs(), 1);
+    assert!(st.cache.join("term-upload-spool").exists());
 }
 
 #[tokio::test]

@@ -523,7 +523,7 @@ const RUNNER_LOG_CHARS: usize = 512;
 /// True when `message` names an absolute path: a `/` that starts a word (the
 /// `/` in `PNG/JPEG` and the quoted lone `` `/` `` do not) and has a name
 /// after it.
-fn names_a_path(message: &str) -> bool {
+pub(crate) fn names_a_path(message: &str) -> bool {
     let mut before = ' ';
     let mut chars = message.chars().peekable();
     while let Some(c) = chars.next() {

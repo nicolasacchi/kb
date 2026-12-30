@@ -21,10 +21,11 @@
 //! also spooled to a private temp file while they stream and, after the
 //! runner commit, stored into that corpus with `kb_core::filestore`
 //! (`.kbblob` original plus an HTML stub). A kb-side failure never fails
-//! the upload: the runner copy exists and its path is returned. The
+//! the upload: the runner copy exists and its path is returned. With
+//! `keep=0` the bytes go to the runner only: no spool, no kb copy. The
 //! sender's declared `Content-Type` is only forwarded to the runner as a
-//! hint; it is never echoed back and never used to serve anything (the
-//! artifact origin refuses `.kbblob` files outright).
+//! hint ([`runner_mime`]); it is never echoed back and never used to serve
+//! anything (the artifact origin refuses `.kbblob` files outright).
 //!
 //! The picture door's body limit is two layers, because the extractor
 //! limit alone would admit up to its slack over the cap: the sub-router in
@@ -49,7 +50,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::Identity;
 use crate::routes::terms::{
-    bad_request, no_store, payload_too_large, runner_bad_reply, runner_down, runner_err, runner_for,
+    bad_request, names_a_path, no_store, payload_too_large, runner_bad_reply, runner_down,
+    runner_err, runner_for,
 };
 use crate::state::KbHandles;
 use crate::terminal::binding::is_valid_term_id;
@@ -164,7 +166,8 @@ static KEEP_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
 pub struct KbKeep {
     // `stored`, `skipped` or `failed`.
     pub status: String,
-    // Why it was skipped or failed (`not-configured`, `quota`, `io`).
+    // Why it was skipped or failed (`not-configured`,
+    // `not-asked`, `quota`, `io`).
     pub reason: Option<String>,
     // The kb artifact id of the stub, when stored.
     pub id: Option<String>,
@@ -216,15 +219,36 @@ pub struct FileUploadAnswer {
 pub struct FilesQuery {
     name: Option<String>,
     index: Option<String>,
+    keep: Option<String>,
 }
 
-fn quota_full() -> Response<Body> {
+/// The upload-area refusal. `message` is the runner's own sentence: it says
+/// which limit was met (the bytes, the number of files, or the uploads open
+/// at once), so it is the detail unless it is empty or names a path.
+fn quota_full(message: &str) -> Response<Body> {
+    let message = message.trim();
+    let detail = if message.is_empty() || names_a_path(message) {
+        "the terminal's upload area is full"
+    } else {
+        message
+    };
     no_store(Problem::response(
         ERR_TERMINAL_UPLOAD_QUOTA,
         StatusCode::PAYLOAD_TOO_LARGE,
         "Payload Too Large",
-        "the terminal's upload area is full".to_string(),
+        detail.to_string(),
     ))
+}
+
+/// A runner refusal of `upload_begin` or `upload_commit`. The size of the
+/// file was checked before the runner was dialled, so `too-large` from
+/// either is the session's upload area, never this file's own size.
+fn begin_or_commit_err(code: &str, message: &str) -> Response<Body> {
+    if code == "too-large" {
+        quota_full(message)
+    } else {
+        runner_err(code, message)
+    }
 }
 
 /// The declared mime, reduced to a conservative token (it is only a hint
@@ -253,6 +277,21 @@ fn declared_mime(headers: &HeaderMap) -> String {
         essence
     } else {
         FALLBACK.to_string()
+    }
+}
+
+/// The type the `/files` door names to the runner. The runner refuses a
+/// declared `image/*` whose bytes are not exactly that type, and a browser
+/// takes the type from the file NAME: an SVG, a HEIC or a WebP saved as
+/// `.jpg` would be refused on the door that takes any file. So a picture is
+/// sent as `application/octet-stream`; the runner looks at the bytes itself
+/// and still answers `image` and the right type for one it knows.
+fn runner_mime(headers: &HeaderMap) -> String {
+    let mime = declared_mime(headers);
+    if mime.starts_with("image/") {
+        "application/octet-stream".to_string()
+    } else {
+        mime
     }
 }
 
@@ -476,7 +515,7 @@ async fn relay_and_commit(
     };
     match runner.call(&req).await {
         Err(e) => Err(map_runner_failure(e)),
-        Ok(RunnerReply::Err { code, message }) => Err(runner_err(&code, &message)),
+        Ok(RunnerReply::Err { code, message }) => Err(begin_or_commit_err(&code, &message)),
         Ok(RunnerReply::Ok { data }) => {
             serde_json::from_value::<FileData>(data).map_err(|_| runner_bad_reply())
         }
@@ -585,6 +624,11 @@ pub async fn terms_files(
         Some("1") => true,
         Some(_) => return bad_request("index must be 0 or 1"),
     };
+    let keep = match query.keep.as_deref() {
+        None | Some("1") => true,
+        Some("0") => false,
+        Some(_) => return bad_request("keep must be 0 or 1"),
+    };
     let declared = match headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -604,15 +648,12 @@ pub async fn terms_files(
     let begin = RunnerRequest::UploadBegin {
         id: id.clone(),
         name: name.clone(),
-        mime: declared_mime(&headers),
+        mime: runner_mime(&headers),
         size: declared,
     };
     let begun = match runner.call(&begin).await {
         Err(e) => return map_runner_failure(e),
-        // kb already enforced the per-file cap, so the runner's refusal
-        // here is the session's `up/` quota.
-        Ok(RunnerReply::Err { code, .. }) if code == "too-large" => return quota_full(),
-        Ok(RunnerReply::Err { code, message }) => return runner_err(&code, &message),
+        Ok(RunnerReply::Err { code, message }) => return begin_or_commit_err(&code, &message),
         Ok(RunnerReply::Ok { data }) => match serde_json::from_value::<UploadBeginData>(data) {
             Ok(b) => b,
             Err(_) => return runner_bad_reply(),
@@ -620,7 +661,11 @@ pub async fn terms_files(
     };
     let chunk_size = (begun.chunk_max as usize).clamp(1, CHUNK_MAX_BYTES);
 
-    let target = files_target(&state).await;
+    let target = if keep {
+        files_target(&state).await
+    } else {
+        None
+    };
     let mut spool = if target.is_some() {
         open_spool(&state).await
     } else {
@@ -655,7 +700,11 @@ pub async fn terms_files(
         }
     };
 
-    let kb = keep_in_kb(target, spool, &id, &name, index, false, file.bytes).await;
+    let kb = if keep {
+        keep_in_kb(target, spool, &id, &name, index, false, file.bytes).await
+    } else {
+        KbKeep::skipped("not-asked")
+    };
     let mime = (file.kind == "image").then(|| file.mime.clone());
     let answer = FileUploadAnswer {
         path: file.path,
@@ -862,7 +911,7 @@ pub async fn terms_files_keep(
     .await;
     match kb.status.as_str() {
         "stored" => {}
-        _ if kb.reason.as_deref() == Some("quota") => return quota_full(),
+        _ if kb.reason.as_deref() == Some("quota") => return quota_full(""),
         _ if kb.reason.as_deref() == Some("not-configured") => {
             return keep_problem(
                 ERR_TERMINAL_FILES_NOT_CONFIGURED,
@@ -969,6 +1018,27 @@ mod tests {
                 "application/octet-stream"
             );
         }
+    }
+
+    #[test]
+    fn a_declared_picture_reaches_the_runner_as_plain_bytes() {
+        for picture in [
+            "image/png",
+            "image/jpeg",
+            "image/svg+xml",
+            "image/heic",
+            "Image/AVIF; q=1",
+        ] {
+            assert_eq!(
+                runner_mime(&headers(Some(picture))),
+                "application/octet-stream",
+                "{picture}"
+            );
+        }
+        for other in ["text/plain", "application/pdf", "video/mp4"] {
+            assert_eq!(runner_mime(&headers(Some(other))), other);
+        }
+        assert_eq!(runner_mime(&headers(None)), "application/octet-stream");
     }
 
     #[test]

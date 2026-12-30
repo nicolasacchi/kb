@@ -2920,9 +2920,11 @@ POST   /api/terms/{id}/upload               Phone Drive: store one
                                             sha256 inside the session's
                                             own upload directory (mode
                                             0700, tmpfs, removed with
-                                            the session; at most 64
-                                            files / 128 MiB per session,
-                                            else 413 naming the quota;
+                                            the session, kept while it is
+                                            paused; at most 256 files (an
+                                            older runner: 64) / 128 MiB per
+                                            session, else 413 naming the
+                                            quota;
                                             an identical picture is a
                                             success without a rewrite)
                                             and returns `{"path",
@@ -2942,14 +2944,22 @@ POST   /api/terms/{id}/files                Upload ANY file into the
                                             (required, 1-255 bytes, no NUL)
                                             and optional `&index=1` (inline
                                             text content into the kb
-                                            stub). `Content-Length` is
+                                            stub) and `&keep=0` (the
+                                            terminal only, no kb copy;
+                                            absent or `1` keeps one; any
+                                            other value is 400).
+                                            `Content-Length` is
                                             required (400 without it,
                                             400 for 0 bytes); more than
                                             32 MiB is 413 before any body
                                             byte is read. The request
                                             `Content-Type` is only a hint
                                             forwarded to the runner and is
-                                            never echoed or served. The body
+                                            never echoed or served; a
+                                            picture type is not checked
+                                            against the bytes here (an SVG, a
+                                            HEIC or a misnamed picture
+                                            goes through). The body
                                             is streamed to the runner in
                                             chunks of at most 8 MiB (never
                                             buffered whole); a short or
@@ -2957,9 +2967,15 @@ POST   /api/terms/{id}/files                Upload ANY file into the
                                             any runner error aborts the
                                             runner upload and stores
                                             nothing. The session's `up/`
-                                            area holds at most 128 MiB:
-                                            over it is 413
-                                            `urn:kb:errors:terminal-upload-quota`.
+                                            area holds at most 128 MiB and
+                                            256 files (an older runner: 64),
+                                            with at most 4 uploads open at
+                                            once: past any of them is 413
+                                            `urn:kb:errors:terminal-upload-quota`,
+                                            with the runner's sentence as
+                                            `detail`. A paused terminal
+                                            keeps its files (an older
+                                            runner drops them).
                                             Runner down 503, unreadable
                                             reply 502. Same terminal-tier
                                             gate as every POST above
@@ -2977,7 +2993,8 @@ POST   /api/terms/{id}/files                Upload ANY file into the
                                             "failed","reason","id",
                                             "stub_rel","created",
                                             "inlined"}` (`skipped`
-                                            reasons `not-configured` and
+                                            reasons `not-configured`,
+                                            `not-asked` (`keep=0`) and
                                             `quota`; a kb-side failure
                                             never fails the upload).
 POST   /api/terms/{id}/files/keep           Keep a file of the working

@@ -12,7 +12,9 @@
 //! 7. `wait-for -S kbterm-go` releases the harness; read `pane_pid`
 //!
 //! After step 2, any failure runs a best-effort teardown and returns the
-//! error: no stray processes, no leftover `s/<id>*`.
+//! error: no stray processes, no leftover `s/<id>*` (a resume that failed
+//! leaves what the ended terminal had: its records and, when it was paused,
+//! its uploads).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -455,6 +457,17 @@ struct PriorRecords {
     exit: Option<Vec<u8>>,
 }
 
+impl PriorRecords {
+    /// Whether the terminal was paused (and is again, once its records are
+    /// back).
+    fn was_paused(&self) -> bool {
+        self.exit
+            .as_deref()
+            .and_then(crate::runner::records::parse_exit)
+            .is_some_and(|rec| rec.info.reason.is_pause())
+    }
+}
+
 /// [`launch_session`] with an optional caller-chosen id (BPH-S1). `Some(id)`
 /// resumes a paused or ended terminal under the id it had. It is accepted
 /// only when NO holder with that id answers: a live or silent holder is
@@ -507,7 +520,11 @@ pub async fn launch_session_as<S: Supervisor>(
             runner.take_anchor(&id).await;
             let ctx = teardown_stop_ctx(runner, &id).await;
             let _ = runner.supervisor.stop(&id, ctx).await;
-            remove_session_files(runner, &id).await;
+            if prior.as_ref().is_some_and(PriorRecords::was_paused) {
+                remove_session_files_but_uploads(runner, &id).await;
+            } else {
+                remove_session_files(runner, &id).await;
+            }
             if let Some(prior) = prior {
                 restore_prior_records(runner, &id, prior);
             }
@@ -1172,6 +1189,27 @@ pub async fn remove_session_files<S: Supervisor>(runner: &Runner<S>, id: &str) {
     }
     let _ = tokio::fs::remove_file(runner.holder_socket(id)).await;
     let _ = tokio::fs::remove_dir_all(runner.sessions_dir().join(id)).await;
+}
+
+/// [`remove_session_files`] without the uploads: a paused terminal whose
+/// resume failed is still paused, and its conversation names those paths.
+async fn remove_session_files_but_uploads<S: Supervisor>(runner: &Runner<S>, id: &str) {
+    if !valid_id(id) {
+        return;
+    }
+    let _ = tokio::fs::remove_file(runner.holder_socket(id)).await;
+    let Ok(entries) = std::fs::read_dir(runner.sessions_dir().join(id)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // The type of the entry itself: a symlink is unlinked, not followed.
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if !is_dir {
+            let _ = std::fs::remove_file(entry.path());
+        } else if entry.file_name() != crate::runner::upload::UP_DIR {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The harness by its wire spelling (for `@kb_harness`).
@@ -2337,6 +2375,41 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code(), "busy");
         assert!(sdir.join("abcd1234.sock").exists());
+    }
+
+    /// A resume that fails leaves a paused terminal paused, with the files
+    /// its conversation names; the rest of the failed launch goes. A terminal
+    /// that ended by itself keeps no uploads.
+    #[tokio::test]
+    async fn a_failed_resume_keeps_the_uploads_of_a_paused_terminal_only() {
+        use crate::runner::records::{create_exit_exclusive, read_exit, ExitRecord};
+        use crate::wire::{EndReason, EndedBy, EndedInfo, ExitState};
+        for (reason, kept) in [
+            (EndReason::PausedManual, true),
+            (EndReason::PausedMemory, true),
+            (EndReason::Exited, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = id_reuse_runner(dir.path(), "exit 0");
+            let term = runner.sessions_dir().join("abcd1234");
+            std::fs::create_dir_all(term.join("up")).unwrap();
+            std::fs::write(term.join("up").join("a.txt"), b"synthetic").unwrap();
+            std::fs::create_dir_all(term.join("left")).unwrap();
+            std::fs::write(term.join("left.txt"), b"synthetic").unwrap();
+            let rec = ExitRecord::new(EndedInfo::new(ExitState::Done, reason, EndedBy::Operator));
+            assert!(create_exit_exclusive(&term, &rec).unwrap());
+            let req = resume_launch(
+                Some("abcd1234"),
+                dir.path().to_str().unwrap(),
+                Some("sid-1"),
+            );
+            let spec = validate_launch(&req, &runner.cfg).unwrap();
+            let res = launch_session_as(&runner, spec, Some("abcd1234".to_string())).await;
+            assert!(res.is_err(), "new-session fails");
+            assert_eq!(term.join("up").join("a.txt").exists(), kept, "{reason:?}");
+            assert!(!term.join("left").exists() && !term.join("left.txt").exists());
+            assert_eq!(read_exit(&term), Some(rec), "the record is back");
+        }
     }
 
     /// A dead holder's leftover socket is cleared, the failed unit forgotten;

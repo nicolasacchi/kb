@@ -300,6 +300,20 @@ impl Drop for IdLock {
     }
 }
 
+/// Which ids an operation (a launch, a kill, a pause) has a lock handle of
+/// right now. Owns its share of the map, so a blocking task can carry it.
+pub struct BusyIds(LockMap);
+
+impl BusyIds {
+    /// Whether an operation on `id` is under way or waiting.
+    pub fn contains(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(id)
+    }
+}
+
 /// The runner. Generic over the supervisor so systemd and direct modes
 /// compile without trait-object indirection on the async path.
 type StreamSlots = std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>;
@@ -541,6 +555,11 @@ impl<S: Supervisor> Runner<S> {
             id: id.to_string(),
             mutex,
         }
+    }
+
+    /// The ids an operation works on, asked live (see [`BusyIds`]).
+    pub fn busy_ids(&self) -> BusyIds {
+        BusyIds(self.locks.clone())
     }
 
     /// Insert (or replace) the anchor for a session, and arm the

@@ -106,8 +106,12 @@ pub fn read_launch(dir: &Path) -> Option<LaunchRecord> {
 
 /// Read `exit.json`; `None` when absent, unreadable or of another schema.
 pub fn read_exit(dir: &Path) -> Option<ExitRecord> {
-    let raw = std::fs::read(dir.join(EXIT_FILE)).ok()?;
-    let rec: ExitRecord = serde_json::from_slice(&raw).ok()?;
+    parse_exit(&std::fs::read(dir.join(EXIT_FILE)).ok()?)
+}
+
+/// The record in the bytes of an `exit.json`; `None` when they are not one.
+pub fn parse_exit(raw: &[u8]) -> Option<ExitRecord> {
+    let rec: ExitRecord = serde_json::from_slice(raw).ok()?;
     (rec.schema == EXIT_SCHEMA).then_some(rec)
 }
 
