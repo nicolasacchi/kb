@@ -258,6 +258,8 @@ bookmarks (`kb-term-conv-notes:<sid>`, `kb-term-conv-bookmarks:<sid>`).
 The same holds for unsent comments and answers and for the slate composer's text
 (`kb-draft/1:…`, dropped after seven days). `kb:inbox:seen` is the time of the
 newest comment the inbox has shown.
+`kb-term-conv-order` is the order of the terminal's Conversation tab (`oldest`;
+absent, the newest turn is on top).
 Comments and history live on the daemon. The key list here is not complete.
 
 ## Where things connect

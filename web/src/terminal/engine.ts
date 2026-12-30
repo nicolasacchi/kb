@@ -27,6 +27,7 @@ import { readerMove, type ReaderMove } from "./convview/readerKeys";
 import { NO_AGENT_KEYS, agentKeyBytes, type AgentKeys } from "./agentKeys";
 import { cleanCopy } from "./copyText";
 import { noteAsleep, type EngineKind, type PooledEngine } from "./enginePool";
+import { dismissJustAttached } from "./files/justAttachedStore";
 import { FIT_MIN_INLINE } from "./fit";
 import { TERM_FONT_FAMILY, fontGate } from "./fonts";
 import { attachGfx, type GfxHandle, type OpenPicture } from "./gfx";
@@ -53,6 +54,8 @@ import { mintAhead } from "./ticketStash";
 import type { ProfileFrame } from "./wire";
 
 const TRANSIENT_MS = 2_000;
+/** The keys that send the message: Enter, and in omp Ctrl+Enter, which sends it for after the turn. */
+const SENDS: ReadonlySet<string> = new Set(["\r", "\u001b[13;5u"]);
 /** How to select while the program has the mouse. */
 const MOUSE_HINT = "Shift-drag to select (Option-drag on Mac)";
 /** How long that hint stays. */
@@ -445,6 +448,8 @@ export class TermEngine implements PooledEngine {
     if (lineBusy(this.termId) && this.stream.phase === "live") this.sendInLine(data);
     else if (!this.session.sendInput(data)) return false;
     this.typedAt = Date.now();
+    // The message went, and the picture with it.
+    if (SENDS.has(data)) dismissJustAttached(this.termId);
     return true;
   }
 

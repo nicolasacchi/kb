@@ -17,6 +17,7 @@ import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { AttachStatus } from "../attach/AttachStatus";
+import { dismissJustAttached } from "../files/justAttachedStore";
 import { AGENT_ASKS, agentAsks, attachFiles, filesLabel, namePasted, writtenSentence } from "../attach/attach";
 import { tellOnce } from "../inputLine";
 import { tellQuotePlace } from "../quote/quotePlace";
@@ -192,8 +193,12 @@ export function DriveDock(props: DriveDockProps) {
   // local-attach owner; one for any other class and for an unknown owner)
   // and says every outcome.
   const fit = async (): Promise<void> => {
-    // The view is measured as it is at rest: without the line of an earlier answer, which is about to go.
-    flushSync(() => setCaption(null));
+    // The view is measured as it is at rest: without the line of an earlier answer and the
+    // one of the picture that was just attached, which are about to go.
+    flushSync(() => {
+      setCaption(null);
+      dismissJustAttached(termId);
+    });
     const dims = fitDims(measure());
     if (dims === null) {
       setCaption("Cannot measure the screen yet.");
@@ -339,7 +344,7 @@ export function DriveDock(props: DriveDockProps) {
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <WhenDoneBar termId={termId} count={row?.when_done} goOn={row?.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
-      <AttachStatus termId={termId} inFlow />
+      <AttachStatus termId={termId} inFlow asks={blocked} />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.

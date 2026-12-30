@@ -309,6 +309,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/slates/{slug}/rotate` | `routes::slates::rotate` |
 | GET | `/api/stats` | `routes::stats::cross` |
 | POST | `/api/tell` | `terminal::tell::tell` |
+| POST | `/api/term-folders` | `terminal::folders::make` |
 | GET | `/api/term-launches` | `terminal::launches::list` |
 | POST | `/api/term-launches` | `terminal::launches::add` |
 | DELETE | `/api/term-launches/{id}` | `terminal::launches::delete` |

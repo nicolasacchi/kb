@@ -1,5 +1,5 @@
 // HUBSWITCH — the frame around one terminal's page: on desktop a switcher
-// column beside the shell, either the open list or a mini rail of state marks
+// column beside the shell, either the open list or a mini rail of tiles
 // (never hidden: the terminals stay in sight and one click away); on a phone
 // no column (the phone switcher lives in the panel's own chrome). Switching
 // terminals keeps the column mounted, and so its scroll position.
@@ -13,7 +13,7 @@
 // the terminal has (`paneRoom.ts`, never stored). A list that gives way to a
 // narrow window is the mini rail until there is room again.
 
-import { useId, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { useCallback, useId, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { usePhonePanel } from "../../hooks/useIsMobile";
@@ -62,12 +62,20 @@ export function HubFrame({ termId, panes = 1, children }: { termId: string | nul
   const open = mode === "open";
   const rail = !open && !phone;
   // It turns round what is shown, which in a narrow window may not be what is stored.
-  const toggle = (): void => {
+  const choose = (list: boolean): void => {
     announceLayout("left-column");
-    chooseSide("left", open ? "mini" : "open");
-    setChosen(!open);
-    writeChoice(SWITCH_OPEN_KEY, open ? "0" : "1");
+    chooseSide("left", list ? "open" : "mini");
+    setChosen(list);
+    writeChoice(SWITCH_OPEN_KEY, list ? "1" : "0");
   };
+  // The rail's Ended button: the list opens, and once it does it starts at its ended terminals. The list takes
+  // the wish back as it mounts, so one that opens again later (by the handle, or with room) starts as ever.
+  const [atEnded, setAtEnded] = useState(false);
+  const showEnded = (): void => {
+    setAtEnded(true);
+    choose(true);
+  };
+  const endedShown = useCallback(() => setAtEnded(false), []);
   const handle = open ? "Collapse terminals" : "Expand terminals";
   const navigate = useNavigate();
   const location = useLocation();
@@ -97,13 +105,13 @@ export function HubFrame({ termId, panes = 1, children }: { termId: string | nul
             aria-controls={panelId}
             aria-label={handle}
             title={handle}
-            onClick={toggle}
+            onClick={() => choose(!open)}
           >
             <Icon.PanelLeft aria-hidden="true" />
           </button>
-          {rail ? <HubRail currentId={termId} /> : null}
+          {rail ? <HubRail currentId={termId} onShowEnded={showEnded} /> : null}
           <div id={panelId} className="kb-hubframe__panel" hidden={!open}>
-            {open ? <HubSwitcher currentId={termId} /> : null}
+            {open ? <HubSwitcher currentId={termId} atEnded={atEnded} onEndedShown={endedShown} /> : null}
           </div>
         </aside>
       )}

@@ -37,6 +37,7 @@ import { usePhonePanel } from "../hooks/useIsMobile";
 import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
 import { MiniRail } from "./rail/mini/MiniRail";
+import { JustAttachedCard } from "./files/JustAttached";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
 import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
@@ -493,6 +494,7 @@ export function TermShell(props: TermShellProps): ReactElement {
           ) : (
             <aside className="kb-termshell__rail" id={railId} hidden={!open} aria-label="Terminal panels">
               {open ? <TabSet key={termId} tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} onShrink={shrinkRail} /> : null}
+              {open ? <JustAttachedCard /> : null}
             </aside>
           )}
         </div>

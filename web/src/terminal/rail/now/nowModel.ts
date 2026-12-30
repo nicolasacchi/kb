@@ -14,11 +14,10 @@ import { rowRequest } from "../../../lib/liveRowWire";
 import { humanizeDuration, relativeAge } from "../../../lib/time";
 import { joinHub, termHarness } from "../../hub/termHub";
 import { requestLine } from "../../needs/needsYou";
-import { statusChips, type StatusChip } from "../../statusChips";
 import type { TermMarks } from "../../notify/attention";
 import { contextPercent, contextWindowAssumed } from "./contextWindow";
 
-export const NOW_SECTION_ORDER = ["needs", "activity", "status", "answer", "asks", "siblings", "stats", "queue"] as const;
+export const NOW_SECTION_ORDER = ["needs", "activity", "answer", "asks", "siblings", "stats", "queue"] as const;
 export type NowSectionId = (typeof NOW_SECTION_ORDER)[number];
 
 export const LIVE_FRESH = "live, polled 10 s";
@@ -105,7 +104,6 @@ interface Base<K extends NowSectionId> {
 export type NowSection =
   | (Base<"needs"> & { needs: NeedsView })
   | (Base<"activity"> & { activity: ActivityView })
-  | (Base<"status"> & { chips: StatusChip[] })
   | (Base<"answer"> & { text: string; pending?: true })
   | (Base<"asks"> & { open: SlateBoardCard[] })
   | (Base<"siblings"> & { siblings: SiblingView[] })
@@ -355,7 +353,6 @@ export function buildNow(i: NowInput): NowModel {
     if (act.lastTool || act.background) parts.push(LIVE_FRESH);
     if (act.subagents !== null) parts.push(`subagents ${CAPTURE_FRESH}`);
     out.push({ id: "activity", title: "Activity", fresh: parts.length ? parts.join("; ") : LIVE_FRESH, activity: act });
-    out.push({ id: "status", title: "Status", fresh: LIVE_FRESH, chips: statusChips(row?.status) });
     const o = i.card?.outcome;
     if (o?.available && typeof o.last_assistant_text === "string" && o.last_assistant_text.trim() !== "") {
       out.push({ id: "answer", title: "Latest answer", fresh: CAPTURE_FRESH, text: clamp(o.last_assistant_text, ANSWER_CLAMP) });

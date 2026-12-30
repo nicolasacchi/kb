@@ -328,8 +328,8 @@ a.kb-filesrail__btn {
 .kb-filesrail__thumb {
   flex: none;
   align-self: center;
-  width: 32px;
-  height: 32px;
+  width: 48px;
+  height: 48px;
   overflow: hidden;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
@@ -339,6 +339,39 @@ a.kb-filesrail__btn {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+/* The whole picture, across the row. The box has its height before the picture is there. */
+.kb-filesrail__preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 160px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink-mute);
+  font: inherit;
+  font-size: var(--fs-xs);
+}
+button.kb-filesrail__preview {
+  cursor: zoom-in;
+}
+button.kb-filesrail__preview:hover {
+  border-color: var(--accent);
+}
+.kb-filesrail__preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-filesrail__preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 @media (pointer: coarse) {
   .kb-filesrail__summary {

@@ -179,6 +179,21 @@ async function scrollTo(page: Page, top: number): Promise<void> {
   await page.waitForTimeout(150);
 }
 
+/** The button that loads older turns, at the end of the list, in view and at rest: a windowed list measures on its way. */
+async function toLoadEarlier(page: Page): Promise<void> {
+  const end = (): Promise<number> =>
+    page.locator(SCROLL).evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollHeight;
+    });
+  await expect(async () => {
+    const was = await end();
+    await page.waitForTimeout(200);
+    expect(await end()).toBe(was);
+  }).toPass({ timeout: 8_000 });
+  await expect(page.locator('[data-testid="conv-load-earlier"]')).toBeInViewport();
+}
+
 async function seedCapture(request: APIRequestContext, tag: string): Promise<void> {
   const seed = await request.post(`${BASE}/api/kb/mem/artifacts`, {
     data: {
@@ -197,19 +212,18 @@ async function seedCapture(request: APIRequestContext, tag: string): Promise<voi
 test.describe("CONVPAGE Conversation paging desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 } });
 
-  test("Load earlier twice keeps the viewed row put; jump first and latest", async ({ page }) => {
+  test("the newest turn is on top; Load earlier twice, at the end, keeps the viewed row put; jump to both ends", async ({ page }) => {
     test.setTimeout(120_000);
     const server: Server = { all: turns(300), gen: `${Math.floor(Date.now() / 1000)}-300`, calls: [] };
     await openConversation(page, server);
 
     await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("100 of 300 turns loaded");
     await expect(page.locator(ROW)).toHaveCount(100);
+    await expect(page.locator(ROW).first()).toHaveAttribute("data-turn", turnId(300));
+    expect(await inView(page, turnId(300))).toBe(true);
 
-    for (const [loaded, top] of [
-      [200, 1500],
-      [300, 2500],
-    ] as const) {
-      await scrollTo(page, top);
+    for (const loaded of [200, 300]) {
+      await toLoadEarlier(page);
       const before = await firstVisible(page);
       expect(before).not.toBeNull();
       await page.locator('[data-testid="conv-load-earlier"]').click();
@@ -254,6 +268,50 @@ test.describe("CONVPAGE Conversation paging desktop 1280x720", () => {
     await page.locator('[data-testid="conv-search-next"]').click();
     await expect.poll(() => inView(page, turnId(20)), { timeout: 8_000 }).toBe(true);
     await expect(page.locator(`${ROW}[data-turn="${turnId(20)}"]`)).toHaveAttribute("data-match", "current");
+  });
+
+  test("a new turn: a reader further down does not see the list move, one at the top sees the turn", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const server: Server = { all: turns(120), gen: `${Math.floor(Date.now() / 1000)}-120`, calls: [] };
+    await openConversation(page, server);
+
+    await scrollTo(page, 2000);
+    const read = await firstVisible(page);
+    expect(read).not.toBeNull();
+    server.all = turns(121);
+    server.gen = `${Math.floor(Date.now() / 1000) + 1}-121`;
+    await seedCapture(request, "c");
+    await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("101 of 121 turns loaded", { timeout: 30_000 });
+    await expectStable(page, read!.id, read!.offset);
+
+    await page.locator('[data-testid="conv-jump-latest"]').click();
+    await expect.poll(() => inView(page, turnId(121)), { timeout: 8_000 }).toBe(true);
+    server.all = turns(122);
+    server.gen = `${Math.floor(Date.now() / 1000) + 2}-122`;
+    await seedCapture(request, "d");
+    await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("102 of 122 turns loaded", { timeout: 30_000 });
+    await expect.poll(() => inView(page, turnId(122)), { timeout: 8_000 }).toBe(true);
+  });
+
+  test("oldest first is one press, survives a reload, and loads older turns at the top without a jump", async ({ page }) => {
+    test.setTimeout(120_000);
+    const server: Server = { all: turns(300), gen: `${Math.floor(Date.now() / 1000)}-300`, calls: [] };
+    await openConversation(page, server);
+    await page.getByRole("button", { name: "Newest first" }).click();
+    await expect(page.locator(ROW).first()).toHaveAttribute("data-turn", turnId(201));
+    await page.reload();
+    await page.locator('[data-testid="term-tab-conversation"]').click();
+    await expect(page.locator(ROW).first()).toHaveAttribute("data-turn", turnId(201), { timeout: 20_000 });
+
+    const before = await firstVisible(page);
+    expect(before!.id).toBe(turnId(201));
+    await page.locator('[data-testid="conv-load-earlier"]').click();
+    await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("200 of 300 turns loaded", { timeout: 15_000 });
+    await expectStable(page, before!.id, before!.offset);
+    await page.locator('[data-testid="conv-jump-latest"]').click();
+    await expect.poll(() => inView(page, turnId(300)), { timeout: 8_000 }).toBe(true);
+    await page.locator('[data-testid="conv-jump-first"]').click();
+    await expect.poll(() => inView(page, turnId(1)), { timeout: 8_000 }).toBe(true);
   });
 
   test("a new capture keeps the older rows; a shrunk session drops them with a caption", async ({ page, request }) => {

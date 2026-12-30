@@ -409,9 +409,12 @@ const counted = (count: number, what: Counted, more = false): string => `${what}
 
 /** The line before the first new one. */
 export const sinceText = (count: number, what: Counted): string => `New since you looked: ${count} ${counted(count, what)}`;
+/** The same line in a list with its newest on top: the new ones stand above it. */
+export const sinceAboveText = (count: number, what: Counted): string => `Above: ${count} new ${counted(count, what)} since you looked`;
 /** The control that goes there: its few words, and all of them. */
 export const newText = (s: Since): string => `${s.count}${s.more ? "+" : ""} new`;
-export const goToNewText = (s: Since, what: Counted): string => `${newText(s)} ${counted(s.count, what, s.more)} since you looked. Go to the first`;
+export const goToNewText = (s: Since, what: Counted, end: "first" | "oldest" = "first"): string =>
+  `${newText(s)} ${counted(s.count, what, s.more)} since you looked. Go to the ${end}`;
 
 /** Test seam: forget the visits and what is held of the storage; the operator has just come. */
 export function __resetLooked(): void {

@@ -37,9 +37,11 @@ export interface ConvPaging {
   progress: { loaded: number; total: number } | null;
   /** The last honest status (cap reached, refusal, changed, error), or null. */
   message: string | null;
+  /** What was asked for when `message` came: it is said beside that control. */
+  messageOf: PagingBusy;
   loadEarlier: () => void;
   loadAll: () => void;
-  /** Resolves true when the session's first row is held (scroll to top), false when refused/failed. */
+  /** Resolves true when the session's first row is held (scroll to it), false when refused/failed. */
   jumpFirst: () => Promise<boolean>;
   cancel: () => void;
 }
@@ -48,8 +50,9 @@ interface Ui {
   busy: PagingBusy;
   progress: { loaded: number; total: number } | null;
   message: string | null;
+  messageOf: PagingBusy;
 }
-const IDLE: Ui = { busy: null, progress: null, message: null };
+const IDLE: Ui = { busy: null, progress: null, message: null, messageOf: null };
 
 export const CHANGED_MESSAGE = "The session changed while loading; try again.";
 export const FAILED_MESSAGE = "Could not load earlier turns.";
@@ -154,17 +157,17 @@ export function useConvPaging(sid: string | undefined, newest: ConversationResul
       const ctrl = new AbortController();
       opRef.current = ctrl;
       const h = heldRef.current;
-      setUi({ busy, progress: h ? { loaded: h.rows.length, total: h.total } : null, message: null });
+      setUi({ busy, progress: h ? { loaded: h.rows.length, total: h.total } : null, message: null, messageOf: null });
       return run(ctrl).then(
         (message) => {
           if (opRef.current !== ctrl) return;
           opRef.current = null;
-          setUi({ busy: null, progress: null, message });
+          setUi({ busy: null, progress: null, message, messageOf: busy });
         },
         () => {
           if (opRef.current !== ctrl) return;
           opRef.current = null;
-          setUi({ busy: null, progress: null, message: FAILED_MESSAGE });
+          setUi({ busy: null, progress: null, message: FAILED_MESSAGE, messageOf: busy });
         },
       );
     },
@@ -195,7 +198,7 @@ export function useConvPaging(sid: string | undefined, newest: ConversationResul
     if (!h) return false;
     if (h.rows.length >= h.total) return true;
     if (h.total > LOAD_ALL_CAP) {
-      setUi((u) => ({ ...u, message: TOO_MANY_MESSAGE(h.total) }));
+      setUi((u) => ({ ...u, message: TOO_MANY_MESSAGE(h.total), messageOf: "first" }));
       return false;
     }
     const out = { r: "aborted" as StepResult };
@@ -225,6 +228,7 @@ export function useConvPaging(sid: string | undefined, newest: ConversationResul
     busy: ui.busy,
     progress: ui.progress,
     message: ui.message,
+    messageOf: ui.messageOf,
     loadEarlier,
     loadAll,
     jumpFirst,

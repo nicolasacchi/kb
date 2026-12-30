@@ -77,8 +77,9 @@ test.describe("CONVRAIL Conversation tab", () => {
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const rows = page.locator('[data-testid="conv-row"]');
     await expect(rows).toHaveCount(3, { timeout: 20_000 });
-    await expect(rows.nth(2).locator('[data-pending="true"]')).toHaveText("Pending");
-    await expect(rows.nth(2)).toContainText("Synthetic pending question?");
+    // The newest turn is on top.
+    await expect(rows.nth(0).locator('[data-pending="true"]')).toHaveText("Pending");
+    await expect(rows.nth(0)).toContainText("Synthetic pending question?");
     await expect(page.locator('[data-testid="conv-fresh"]')).toContainText("As of last capture");
 
     await page.locator('[data-testid="conv-filter-questions"]').click();
@@ -106,7 +107,7 @@ test.describe("CONVRAIL Conversation tab", () => {
     });
     expect(seed.ok()).toBeTruthy();
     await expect(rows).toHaveCount(4, { timeout: 30_000 });
-    await expect(rows.nth(3)).toContainText("synthetic prompt 4");
+    await expect(rows.nth(0)).toContainText("synthetic prompt 4");
   });
   test("DK-TERM-B filter tabs: one row, equal cells, the selected name shows, nothing moves on selection (280 px rail)", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });

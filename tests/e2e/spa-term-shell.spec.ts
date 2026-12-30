@@ -309,13 +309,19 @@ test.describe("BSHELL /terminals/:id", () => {
     const show = page.locator('[data-testid="needs-you-toggle"]');
     await expect(show).toBeVisible({ timeout: 25_000 });
     const panel = page.getByRole("tabpanel");
-    const hidden = panel.locator(".kb-nowrail__sr");
-    await expect(hidden.first()).toBeAttached({ timeout: 25_000 });
+    await expect(panel.locator('[data-testid="now-sec-stats"]')).toBeAttached({ timeout: 25_000 });
     await awaitFitSettled(page);
+    // Such an element, at the very end of the tab (other tabs have their own).
+    await panel.evaluate((el) => {
+      const probe = document.createElement("span");
+      probe.id = "hidden-probe";
+      probe.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+      el.querySelector('[data-testid="now-sec-stats"]')!.append(probe);
+    });
     // The case is real: the tab is taller than the panel, and a hidden element belongs below the panel's lower edge.
     const below = await panel.evaluate((el) => {
       el.scrollTop = 0;
-      const last = [...el.querySelectorAll(".kb-nowrail__sr")].at(-1)!.parentElement!;
+      const last = el.querySelector("#hidden-probe")!.parentElement!;
       return last.getBoundingClientRect().top - el.getBoundingClientRect().bottom;
     });
     expect(below, "how far below the panel the last hidden element's line is").toBeGreaterThan(0);

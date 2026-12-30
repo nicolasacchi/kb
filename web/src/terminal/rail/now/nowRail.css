@@ -72,8 +72,7 @@
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
 }
-.kb-nowrail__list,
-.kb-nowrail__chips {
+.kb-nowrail__list {
   display: flex;
   flex-direction: column;
   gap: var(--pad-1);
@@ -81,25 +80,6 @@
   padding: 0;
   list-style: none;
   font-size: var(--fs-sm);
-}
-.kb-nowrail__chips {
-  flex-direction: row;
-  flex-wrap: wrap;
-}
-.kb-nowrail__chip {
-  padding: 0 var(--pad-2);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-}
-/* Visually hidden, still read: what a status chip is and where its value came from. */
-.kb-nowrail__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 .kb-nowrail__sib {
   display: flex;

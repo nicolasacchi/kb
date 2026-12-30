@@ -77,6 +77,14 @@ describe("useConvFind", () => {
     expect(qc.getQueryData(convFindKey("s1", "zebra", false))).toBeUndefined();
   });
 
+  it("the newest matches are a different query with its own key; without a word the oldest are asked for", async () => {
+    const h = renderHook(({ newest }: { newest?: boolean }) => useConvFind("s1", "zebra", false, true, newest), { initialProps: { newest: true } as { newest?: boolean }, wrapper });
+    await waitFor(() => expect(h.result.current.status).toBe("ok"), { timeout: 3000 });
+    h.rerender({});
+    await waitFor(() => expect(findMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(findMock.mock.calls.map((c) => (c[1] as { newest: boolean }).newest)).toEqual([true, false]);
+  });
+
   it("a capture refetches it: the key sits under the conversation key the bridge invalidates by prefix", async () => {
     const h = mount(base);
     await waitFor(() => expect(h.result.current.status).toBe("ok"), { timeout: 3000 });

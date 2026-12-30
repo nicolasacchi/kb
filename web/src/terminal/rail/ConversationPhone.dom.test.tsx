@@ -14,8 +14,9 @@ vi.mock("../../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: vi.fn(async () => true) }));
 
 import { ConversationList } from "./ConversationList";
-import { ConvFilterRow, ConvMetaRow } from "./ConvPagerBar";
+import { ConvDetails, ConvFilterRow, ConvMetaRow } from "./ConvPagerBar";
 import { mkRow } from "./convServer.testkit";
+import type { ConvOrder } from "./convOrder";
 import type { ConvPaging } from "./useConvPaging";
 import type { ResendApi } from "./resend/useResend";
 import { clearDrafts } from "../drafts";
@@ -52,9 +53,9 @@ function card(phone: boolean, row: ConvRow, resend = resendApi(phone)) {
 }
 
 const paging = { busy: null, loaded: 3, total: 9, allHeld: false, loadEarlier: vi.fn() } as unknown as ConvPaging;
-function meta() {
+function meta(order: ConvOrder = "newest", onOrder = vi.fn()) {
   return render(
-    <ConvMetaRow paging={paging} fresh="As of last capture, 2 min ago" onFirst={vi.fn()} onLatest={vi.fn()} bookmarkNav={null} hintOpen={false} onHintToggle={vi.fn()} />,
+    <ConvMetaRow paging={paging} fresh="As of last capture, 2 min ago" onFirst={vi.fn()} onLatest={vi.fn()} order={order} onOrder={onOrder} bookmarkNav={null} hintOpen={false} onHintToggle={vi.fn()} />,
   );
 }
 function filters(onFilter = vi.fn()) {
@@ -88,7 +89,7 @@ describe("the pager buttons", () => {
     const first = getByTestId("conv-jump-first");
     const latest = getByTestId("conv-jump-latest");
     const details = getByTestId("conv-hint-toggle");
-    expect(first.getAttribute("aria-label")).toBe("First turn");
+    expect(first.getAttribute("aria-label")).toBe("Oldest turn");
     expect(latest.getAttribute("aria-label")).toBe("Latest turn");
     expect(details.getAttribute("aria-label")).toBe("Details");
     for (const b of [first, latest, details]) {
@@ -97,9 +98,42 @@ describe("the pager buttons", () => {
     }
   });
 
+  it.each([
+    ["newest", ["conv-jump-latest", "conv-jump-first", "conv-hint-toggle"]],
+    ["oldest", ["conv-jump-first", "conv-jump-latest", "conv-hint-toggle"]],
+  ] as const)("%s first: one row, the end that is on top comes first and its arrow is up", (order, ids) => {
+    h.phone = true;
+    const { container } = meta(order);
+    const buttons = Array.from(container.querySelectorAll<HTMLElement>(".kb-convrail__pagerbtns > button"));
+    expect(buttons.map((b) => b.dataset.testid)).toEqual(ids);
+    // Icon.ArrowUp, then Icon.ArrowDown.
+    expect(buttons[0].querySelector("path")!.getAttribute("d")).toBe("m4 7 4-4 4 4M8 3v10");
+    expect(buttons[1].querySelector("path")!.getAttribute("d")).toBe("m4 9 4 4 4-4M8 13V3");
+  });
+
+  it("the order is a word button behind Details on the phone, and an icon in the row on desktop", () => {
+    h.phone = true;
+    const onOrder = vi.fn();
+    const details = render(<ConvDetails order="newest" onOrder={onOrder} />);
+    expect(details.getByTestId("conv-order").textContent).toBe("Newest first");
+    fireEvent.click(details.getByTestId("conv-order"));
+    expect(onOrder).toHaveBeenLastCalledWith("oldest");
+    details.unmount();
+
+    h.phone = false;
+    const row = meta("oldest", onOrder);
+    const button = row.getByTestId("conv-order");
+    expect(button.textContent).toBe("");
+    expect(button.getAttribute("aria-label")).toBe("Oldest first");
+    fireEvent.click(button);
+    expect(onOrder).toHaveBeenLastCalledWith("newest");
+    row.unmount();
+    expect(render(<ConvDetails order="newest" onOrder={onOrder} />).queryByTestId("conv-order")).toBeNull();
+  });
+
   it("keep their words on desktop", () => {
     const { getByTestId } = meta();
-    expect(getByTestId("conv-jump-first").textContent).toBe("First");
+    expect(getByTestId("conv-jump-first").textContent).toBe("Oldest");
     expect(getByTestId("conv-jump-latest").textContent).toBe("Latest");
     expect(getByTestId("conv-hint-toggle").textContent).toBe("i");
     expect(getByTestId("conv-hint-toggle").getAttribute("aria-label")).toBe("About live capture");

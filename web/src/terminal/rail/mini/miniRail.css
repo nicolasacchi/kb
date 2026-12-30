@@ -145,6 +145,18 @@
   text-align: center;
 }
 
+/* A picture was just attached: a dot on the lower corner of Files, clear of the count. */
+.kb-minirail__fresh {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg-panel);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
 /* Focus rings as on the rail's other controls. */
 .kb-minirail__btn:focus-visible,
 .kb-minirail__state--jump:focus-visible {

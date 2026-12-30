@@ -641,7 +641,8 @@ enabled`) is a separate, SPA-only surface; see architecture-invariants
 **Terminals** hub at `/terminals`: a tally of every terminal by state, then the
 terminals grouped by project, each project's completed terminals folded inside
 its group; a launcher (New session: your projects from past sessions, each one
-press away from a new one, a check for what is typed anew, the older sessions, and
+press away from a new one, a new project from its name alone, with its folder made on
+the host, a check for what is typed anew, the older sessions, and
 the launches you saved, which are the same on every device); a search for one text in all terminals and in the past conversations (on
 Enter; each line found opens its terminal, or its turn on the session's page, where Resume
 goes on with it in a terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
@@ -670,9 +671,12 @@ names live only in this browser (`kb-term-names`, bounded, and pruned to the
 listed terminals) and do not roam.
 
 A terminal's own page, `/terminals/<id>`, has on desktop a **terminals column**
-on the left that is either a list or a 44 px mini rail of state marks (it is
-never hidden; a mark is a link that switches terminal, the arrow keys, Home and
-End move between marks or rows, and two foot links open the launcher and the
+on the left that is either a list or a 44 px mini rail of tiles (it is
+never hidden; a tile has two letters of the terminal's name, a quiet colour of
+its project and the state mark in its corner, and is a link that switches
+terminal; the ended terminals are one button with their count, which opens the
+list at them; the arrow keys, Home and
+End move between tiles or rows, and two foot links open the launcher and the
 hub; the terminals this tab keeps open lead it as an **Open** group once there
 are two, in the order you opened them, and in the list each has a Disconnect
 control that never ends the terminal); the pane; a one-row header (the name, the state as a pill with its word,
@@ -738,10 +742,12 @@ on a reload; the time split, the tokens and the turn times come from the last
 capture.
 
 Files uploads, and lists what the session showed in kb, what changed in the folder,
-what is attached to the terminal and what is **kept in kb**; a name opens the file in
+what is attached to the terminal, the newest pictures large, and what is **kept in kb**; a picture
+that was just uploaded is shown at the foot of the panel, or in the phone's dock
+([more](kb-term.md#just-attached)); a name opens the file in
 place, and browsing (with extra operator-allow-listed locations) and **Keep in kb** are in a fold
 ([more](kb-term.md#files-and-keep-in-kb)); Changes expands an edited file to its diff; Conversation
-pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
+lists the newest turn on top (one button turns it over, kept in the browser), pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
 full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)), and a line marks what is [new since you looked](kb-term.md#new-since-you-looked); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
 With **Open agents as: Conversation** (this browser only, Terminal by default) an agent's terminal opens as that

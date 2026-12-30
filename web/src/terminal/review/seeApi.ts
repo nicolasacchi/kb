@@ -68,14 +68,14 @@ export interface SeePictures {
 
 /**
  * The pictures of one card, held in memory until the card goes. One whose size only the answer itself tells is given
- * up before its bytes are read when it is over PICTURE_MAX.
+ * up before its bytes are read when it is over `max`.
  */
-export function makePictures(opts: MediaCacheOptions = {}): SeePictures {
+export function makePictures(opts: MediaCacheOptions = {}, max: number = PICTURE_MAX): SeePictures {
   const opened = new Set<string>();
   const get = opts.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const res = await get(input, init);
-    if (!res.ok || opened.has(String(input)) || !(Number(res.headers.get("Content-Length")) > PICTURE_MAX)) return res;
+    if (!res.ok || opened.has(String(input)) || !(Number(res.headers.get("Content-Length")) > max)) return res;
     res.body?.cancel().catch(() => undefined);
     return new Response(null, { status: 415 });
   }) as typeof fetch;

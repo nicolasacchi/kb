@@ -17,8 +17,8 @@ import { conversationKey } from "./useConversation";
 export const FIND_MIN_CHARS = 2;
 export const FIND_DEBOUNCE_MS = 250;
 
-export const convFindKey = (sid: string | undefined, q: string, promptOnly: boolean) =>
-  [...conversationKey(sid), "find", q, promptOnly] as const;
+export const convFindKey = (sid: string | undefined, q: string, promptOnly: boolean, newest = false) =>
+  [...conversationKey(sid), "find", q, promptOnly, newest] as const;
 
 /** The query as the server will see it: trimmed, whitespace runs collapsed. */
 export function normalizeFindQuery(q: string): string {
@@ -33,7 +33,8 @@ export interface ConvFindState {
   q: string;
 }
 
-export function useConvFind(sid: string | undefined, query: string, promptOnly: boolean, enabled: boolean): ConvFindState {
+/** `newest`: which matches the server lists when there are more than its cap, the newest or the oldest. */
+export function useConvFind(sid: string | undefined, query: string, promptOnly: boolean, enabled: boolean, newest = false): ConvFindState {
   const q = normalizeFindQuery(query);
   const asked = enabled && !!sid && q.length >= FIND_MIN_CHARS;
   // "" until the first debounce elapses: a query never fires on the keystroke that made it.
@@ -48,11 +49,11 @@ export function useConvFind(sid: string | undefined, query: string, promptOnly: 
   }, [q, asked]);
   const live = asked && debounced === q;
   const res = useQuery<ConvFindResult>({
-    queryKey: convFindKey(sid, debounced, promptOnly),
+    queryKey: convFindKey(sid, debounced, promptOnly, newest),
     enabled: live,
     staleTime: Infinity,
     retry: false,
-    queryFn: ({ signal }) => fetchConversationFind(sid as string, { q: debounced, promptOnly, signal }),
+    queryFn: ({ signal }) => fetchConversationFind(sid as string, { q: debounced, promptOnly, newest, signal }),
   });
   if (!asked) return { status: "idle", result: undefined, q };
   if (!live || res.isPending) return { status: "pending", result: undefined, q };

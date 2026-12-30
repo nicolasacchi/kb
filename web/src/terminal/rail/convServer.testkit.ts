@@ -76,7 +76,7 @@ export type FullText = Readonly<Record<string, { prompt?: string; answer?: strin
  * whitespace collapsed, a query under 2 chars = no block, at most 100 listed matches with
  * `total_matches` counting all.
  */
-export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope: string | null, full: FullText = {}): ConvFind | undefined {
+export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope: string | null, full: FullText = {}, end: string | null = null): ConvFind | undefined {
   const q = (rawQ ?? "").split(/\s+/).filter(Boolean).join(" ").slice(0, 100);
   if (q.length < 2) return undefined;
   const needle = q.toLowerCase();
@@ -95,6 +95,7 @@ export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope
     const inAnswer = !promptOnly && a.toLowerCase().includes(needle);
     if (!inPrompt && !inAnswer) continue;
     total += 1;
+    if (end === "newest" && matches.length === 100) matches.shift();
     if (matches.length < 100) matches.push({ n: r.n, id: r.id, field: inPrompt ? "prompt" : "answer", excerpt: around(inPrompt ? p : a, needle) });
   }
   return { q, scope: promptOnly ? "prompt" : "all", total_matches: total, truncated: total > matches.length, matches };

@@ -11,6 +11,7 @@
 
 import type { ReactNode } from "react";
 import type { MoreItem } from "./phone/moreItem";
+import type { WaitingInput } from "./WaitingText";
 
 export type { MoreItem };
 
@@ -69,6 +70,8 @@ export interface TerminalPanelProps {
    * re-sent on reconnect, remount or re-render with the same text.
    */
   initialInput?: string;
+  /** The first message of a new project, until its tool is ready: shown over the terminal, with a way to write it now. */
+  waitingInput?: WaitingInput;
   /**
    * FUTERMFIT: this terminal was launched from this window just now. Its grid is
    * fitted to the window ONCE, by itself, when the stream first goes live and the

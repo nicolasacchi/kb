@@ -10,6 +10,7 @@
 // the terminal is no longer in the terminal list (`pruneLeftSuppressed`).
 // Browser-local hub/rail-class state: no TanStack, no SSE.
 
+import { dismissJustAttached } from "../files/justAttachedStore";
 import { lineEmptying } from "../inputLine";
 
 export type LineEvent =
@@ -49,6 +50,8 @@ export const lineFact = {
   /** Apply one event to a terminal's fact. */
   feed: (termId: string, ev: LineEvent): void => {
     lineFact.set(termId, reduceLineFact(lineFact.get(termId), ev));
+    // The message went, and the picture with it.
+    if (ev.kind === "submit") dismissJustAttached(termId);
   },
 };
 

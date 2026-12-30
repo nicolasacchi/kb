@@ -383,7 +383,7 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 PATCH and DELETE of the prompt queue and of the saved launches, `POST
 /api/term-pulls/merge`, the POSTs and the
 DELETE of the push devices, the PUT of their quiet hours, the PUT of the rules for
-new sessions). The static path
+new sessions, `POST /api/term-folders`). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
 Files: an upload is a raw body
@@ -834,6 +834,14 @@ rules, in `hook_term_daemon_init` (kb-hook-lib.sh), `termLane` (kb-omp.ts) and
 no fallback to the other daemon; the token of one daemon never goes to the other
 (`KB_TERM_TOKEN_FILE` is its own file, and the shared value in it is withheld).
 Lanes and setup: `docs/kb-term-install.md`.
+
+*Addendum (2026-12-30): the folder of a new project.* `POST /api/term-folders` lets the
+runner make ONE folder for the operator (`kb-term` `runner/folder.rs`): one level, in a
+folder that is there and is no link, a plain name, the user's own permissions. What is
+there is never written in, emptied or replaced: `created: false` is an answer, so a
+repeat is harmless. Git is a fixed argv without a shell, with a time limit, and its
+failure leaves the folder. It is a mutation behind `gate` like the launch, needs
+launching to be on, and neither the name nor the path is logged or on an event.
 
 ### 5. `<template id="kb-prompt">` convention
 

@@ -270,6 +270,8 @@ test.describe("READER phone 390x844", () => {
     await beatSession(request, "start");
     await openPhoneReader(page);
     const sc = page.locator(READER_SCROLL);
+    // A view that just opened goes to its end over a few frames: a position set meanwhile is lost to that.
+    await turnsSettled(page);
     await sc.evaluate((e) => {
       e.scrollTop = Math.round(e.scrollHeight / 3);
     });

@@ -16,6 +16,7 @@ import type { TermLaunch } from "../launches/launchesApi";
 import type { LaunchTarget } from "../launches/startTerminal";
 import { isPausedRow } from "../pause/pauseModel";
 import type { TermStartLast, TermStartProject, TermStarts } from "./startsApi";
+import type { MadeProject } from "./madeProject";
 
 /** How many projects the first view has. */
 export const SHORT_ROWS = 5;
@@ -111,6 +112,17 @@ function fromTerminal(t: WholeTermRow, answer: TermStarts): StartProject | null 
   };
 }
 
+/** A project whose folder this browser made. */
+const fromMade = (m: MadeProject): StartProject => ({
+  id: `made:${m.cwd}`,
+  name: cwdProject(m.cwd),
+  cwd: m.cwd,
+  harness: m.harness,
+  last_start_unix: m.at,
+  active_unix: m.at,
+  last: null,
+});
+
 /** The project of the door the dialog was opened by, or null when nothing here knows it. */
 export function doorProject(
   door: StartsDoor | undefined,
@@ -156,6 +168,8 @@ export interface StartsInput {
   /** False while the list of terminals was never read: then no session is offered to go on with. */
   termsKnown: boolean;
   saved: readonly TermLaunch[];
+  /** The projects this browser made, newest first. */
+  made: readonly MadeProject[];
   gone: readonly GoneCwd[];
   /** The tools that can start full screen here, and what this browser started last for each. */
   canFullscreen: readonly string[];
@@ -194,7 +208,10 @@ export function startRows(i: StartsInput): StartRows {
       next: nextOf(last.get(p.id) ?? p.last, p.harness, i.termsKnown ? terms : null, i.nowMs),
     };
   };
-  const listed: StartProject[] = i.answer.projects.filter((p) => usable(p) && there(p));
+  // The daemon knows a project from its first saved session on. Until then the browser that made it does.
+  const known = new Set(i.answer.projects.map((p) => p.cwd));
+  const made = i.made.filter((m) => !known.has(m.cwd) && i.door?.cwd !== m.cwd).map(fromMade);
+  const listed: StartProject[] = [...made, ...i.answer.projects].filter((p) => usable(p) && there(p));
   const door = i.door !== null && there(i.door) ? i.door : null;
   const doorId = door?.id;
   const all = door === null || listed.some((p) => p.id === doorId) ? listed : [door, ...listed];

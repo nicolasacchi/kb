@@ -140,11 +140,14 @@ test.describe("CONV2 desktop 1280x720", () => {
 
     await page.locator('[data-testid="conv-load-earlier"]').click();
     await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("200 of 300 turns loaded", { timeout: 15_000 });
-    await page.locator(SCROLL).evaluate((el) => {
-      el.scrollTop = 0;
-    });
+    // The oldest loaded turn is the last row. The list is windowed: its rows get their heights as they come into view.
     const older = page.locator(`${ROW}[data-turn="${turnId(101)}"]`);
-    await expect(older).toBeVisible({ timeout: 8_000 });
+    await expect(async () => {
+      await page.locator(SCROLL).evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect(older).toBeVisible({ timeout: 500 });
+    }).toPass({ timeout: 8_000 });
 
     const sent: string[] = [];
     // The terminal's own WebSocket-ticket POST is connect/reconnect lifecycle
@@ -221,6 +224,11 @@ test.describe("CONV2 phone 360x640", () => {
       expect(visible, "visible list height").toBeGreaterThanOrEqual(120);
     }).toPass(SETTLE);
 
+    // The newest turn is on top; the order control is behind Details, not one more button in the row.
+    await expect(page.locator(ROW).first()).toHaveAttribute("data-turn", turnId(150));
+    await expect(page.locator('[data-testid="conv-order"]')).toHaveCount(0);
+    await page.locator('[data-testid="conv-hint-toggle"]').click();
+
     for (const t of [
       "conv-filter-all",
       "conv-filter-questions",
@@ -228,6 +236,7 @@ test.describe("CONV2 phone 360x640", () => {
       "conv-filter-bookmarks",
       "conv-filter-mine",
       "conv-search-toggle",
+      "conv-order",
       "conv-load-earlier",
       "conv-jump-first",
       "conv-jump-latest",
@@ -240,5 +249,8 @@ test.describe("CONV2 phone 360x640", () => {
     const star = await box(page, '[data-testid="conv-bookmark"]');
     expect(star.height).toBeGreaterThanOrEqual(43.5);
     expect(star.width).toBeGreaterThanOrEqual(43.5);
+
+    await page.getByRole("button", { name: "Newest first" }).click();
+    await expect(page.locator(ROW).first()).toHaveAttribute("data-turn", turnId(51));
   });
 });

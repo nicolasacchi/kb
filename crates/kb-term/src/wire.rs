@@ -950,6 +950,21 @@ pub enum Request {
         /// The new look.
         look: Look,
     },
+    /// Make ONE new folder for a new project (see `runner::folder`): never its
+    /// parents, and never anything in a folder that is there already. The
+    /// runner answers [`FolderData`], for a folder that was there too, so the
+    /// same request twice does no harm. An older runner answers `bad-request`
+    /// (unknown variant `make_folder`).
+    MakeFolder {
+        /// The folder it goes in: absolute, or `~` or `~/...` for the home
+        /// folder of the runner's user. It must be there.
+        parent: String,
+        /// The name of the new folder: one name, no path.
+        name: String,
+        /// Also make an empty git repository in it.
+        #[serde(default)]
+        git: bool,
+    },
     /// Search one text in the screen and the scroll-back of every session,
     /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
     /// [`SearchData`], which says how many sessions it did not get to. An
@@ -1280,6 +1295,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "exists",
     "set_meta",
     "set_look",
+    "make_folder",
     "search",
     "viewer_open",
     "viewer_close",
@@ -1440,6 +1456,29 @@ pub struct LookData {
     pub look: Look,
     /// Whether it had another one before.
     pub changed: bool,
+}
+
+/// What became of the git repository a [`Request::MakeFolder`] asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderGit {
+    /// None was asked for, or the folder was there already.
+    Off,
+    /// There is an empty one.
+    Made,
+    /// The folder was made, and git failed or is not installed.
+    Failed,
+}
+
+/// `Request::MakeFolder` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderData {
+    /// The absolute path of the folder.
+    pub path: String,
+    /// `false`: it was there already, and nothing was changed.
+    pub created: bool,
+    /// The git repository in it.
+    pub git: FolderGit,
 }
 
 /// Success payload for `search`.

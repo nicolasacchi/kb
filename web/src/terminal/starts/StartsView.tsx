@@ -145,7 +145,7 @@ export function StartsFoot({ onNew, onOlder }: { onNew: () => void; onOlder: () 
   );
 }
 
-export function OlderButton({ onClick }: { onClick: () => void }): ReactElement {
+function OlderButton({ onClick }: { onClick: () => void }): ReactElement {
   return (
     <button type="button" className="kb-launch__btn kb-starts__door" data-testid="launch-start-older" onClick={onClick}>
       <Icon.Clock aria-hidden="true" />

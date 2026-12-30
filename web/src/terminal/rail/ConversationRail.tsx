@@ -18,20 +18,21 @@ import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/p
 import { PresumedCaption } from "../BindingChip";
 import { LOAD_ALL_CAP } from "./convPages";
 import { useDraft } from "../drafts";
-import { goToNewText, newSince, sinceText, useVisit } from "../looked";
+import { goToNewText, newSince, sinceAboveText, sinceText, useVisit } from "../looked";
 import { useTermProject } from "../useTermProject";
 import { PausedBanner } from "../pause/PausedBanner";
 import { useTermRail } from "./context";
 import { useResend, type ResendApi } from "./resend/useResend";
 import { ConversationList, NOTE_CAP_MESSAGE, type ConvListHandle, type RowBookmarks, type RowNotes } from "./ConversationList";
 import { ConvFindCaption, ConvFindResults, type FindCaption } from "./ConvFindPanel";
-import { ConvFilterRow, ConvMetaRow, ConvPagerNotes, ConvSearchBar } from "./ConvPagerBar";
+import { ConvDetails, ConvFilterRow, ConvMetaRow, ConvOlder, ConvPagerNotes, ConvSearchBar } from "./ConvPagerBar";
+import { edgeOf, inOrder, readConvOrder, setConvOrder, useConvOrder } from "./convOrder";
 import { MAX_BOOKMARKS_PER_SESSION, useConvBookmarks } from "./convBookmarks";
 import { MAX_NOTES_PER_SESSION, useConvNotes } from "./convNotes";
 import { matchIds, matchCountText, mergeFindHits, missingBookmarks, shownRows, stepMatch } from "./convSearch";
 import { useConvPaging } from "./useConvPaging";
 import { makeCopyAnswer } from "./convAnswer";
-import { CONV_FILTERS, LIVE_CAPTURE_HINT, freshnessText, jumpHref, type ConvFilter } from "./conversationRows";
+import { CONV_FILTERS, freshnessText, jumpHref, type ConvFilter } from "./conversationRows";
 import "./conversationRail.css";
 
 export function ConversationRail(): ReactElement {
@@ -86,10 +87,14 @@ export function ConversationRail(): ReactElement {
   const [now, setNow] = useState<number>(() => Date.now());
   const listRef = useRef<ConvListHandle | null>(null);
   const jumpTick = usePendingJumpTick();
+  const order = useConvOrder();
 
   const effFilter: ConvFilter = filter === "bookmarks" && !bmEnabled ? "all" : filter;
   const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, effFilter, marked), [paging.rows, effFilter, marked]);
-  // What is new since the operator last looked (`looked.ts`). The line stands before the first new turn the filter shows.
+  // Everything that follows the screen (the list, find, bookmark stepping) reads `drawn`; `shown` stays oldest first.
+  const drawn = useMemo(() => inOrder(shown, order), [shown, order]);
+  // What is new since the operator last looked (`looked.ts`). The line stands at the first new turn the filter shows:
+  // before it, or after it when the newest are on top, so that all the new ones are on one side of it.
   const visit = useVisit(bmEnabled ? sid : undefined);
   const since = useMemo(() => newSince(paging.rows, visit, !paging.allHeld, "prompt"), [paging.rows, visit, paging.allHeld]);
   const line = useMemo(() => {
@@ -97,14 +102,14 @@ export function ConversationRail(): ReactElement {
     const first = paging.rows.findIndex((r) => r.id === since.id);
     const fresh = new Set(paging.rows.slice(first, first + since.count).map((r) => r.id));
     const at = shown.find((r) => fresh.has(r.id));
-    return at === undefined ? null : { id: at.id, text: sinceText(since.count, "prompt") };
-  }, [since, paging.rows, shown]);
+    return at === undefined ? null : { id: at.id, text: (order === "newest" ? sinceAboveText : sinceText)(since.count, "prompt") };
+  }, [since, paging.rows, shown, order]);
   const shownIds = useMemo(() => new Set(shown.map((r) => r.id)), [shown]);
-  const clientIds = useMemo(() => matchIds(shown, query, mine, notes.notes), [shown, query, mine, notes.notes]);
+  const clientIds = useMemo(() => matchIds(drawn, query, mine, notes.notes), [drawn, query, mine, notes.notes]);
   // CONV3: with turns not loaded the find asks the server over the whole session (Mine only = prompt
   // text only); with every turn held it stays client-side over the loaded excerpts.
   const queryOn = query.trim() !== "";
-  const serverFind = useConvFind(sid, query, mine, bound === "captured" && q.data?.kind === "ok" && !paging.allHeld);
+  const serverFind = useConvFind(sid, query, mine, bound === "captured" && q.data?.kind === "ok" && !paging.allHeld, order === "newest");
   const serverResult = serverFind.status === "ok" ? serverFind.result : undefined;
   const serverBlock = serverResult?.kind === "ok" ? serverResult.find : null;
   const lane: FindCaption["lane"] | null = !queryOn
@@ -119,8 +124,8 @@ export function ConversationRail(): ReactElement {
             ? "server"
             : "error";
   const hits = useMemo(
-    () => (lane === "server" && serverBlock ? mergeFindHits(serverBlock.matches, notes.notes, query, paging.rows) : []),
-    [lane, serverBlock, notes.notes, query, paging.rows],
+    () => (lane === "server" && serverBlock ? inOrder(mergeFindHits(serverBlock.matches, notes.notes, query, paging.rows), order) : []),
+    [lane, serverBlock, notes.notes, query, paging.rows, order],
   );
   const ids = useMemo(
     () => (lane === "server" ? hits.map((h) => h.id) : lane === "pending" ? [] : clientIds),
@@ -129,7 +134,7 @@ export function ConversationRail(): ReactElement {
   const idSet = useMemo(() => new Set(ids), [ids]);
   const currentId = pinned !== null && idSet.has(pinned) ? pinned : (ids[0] ?? null);
 
-  // The current match scrolls into view when it changes (typing, next/prev);
+  // The current match scrolls into view when it changes (typing, next/prev) or the list is turned over;
   // pinning it keeps it from moving while older matches load in front of it.
   useEffect(() => {
     if (currentId === null) return;
@@ -137,7 +142,7 @@ export function ConversationRail(): ReactElement {
     listRef.current?.scrollToId(currentId, "center");
     // `pinned` is the effect's own output, not a trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentId]);
+  }, [currentId, order]);
 
   const onQuery = (v: string): void => {
     setQuery(v);
@@ -155,7 +160,7 @@ export function ConversationRail(): ReactElement {
   const currentIdx = currentId === null ? -1 : ids.indexOf(currentId);
 
   // CONV2: bookmark stepping walks the bookmarked rows currently in the list, in list order, wrapping.
-  const bmIds = useMemo(() => (bmEnabled ? shown.filter((r) => marked.has(r.id)).map((r) => r.id) : []), [shown, marked, bmEnabled]);
+  const bmIds = useMemo(() => (bmEnabled ? drawn.filter((r) => marked.has(r.id)).map((r) => r.id) : []), [drawn, marked, bmEnabled]);
   const onBmStep = (dir: 1 | -1): void => {
     if (bmIds.length === 0) return;
     const next = stepMatch(bmIds.length, bmCursor === null ? -1 : bmIds.indexOf(bmCursor), dir);
@@ -179,8 +184,8 @@ export function ConversationRail(): ReactElement {
   };
   const onSince = (): void => {
     if (line !== null) listRef.current?.scrollToId(line.id, "center");
-    // Further up than what is loaded: to the top, the nearest to it there is.
-    else listRef.current?.scrollEdge("top");
+    // Older than what is loaded: to the oldest turn there is, the nearest to it.
+    else listRef.current?.scrollEdge(edgeOf("oldest", order));
   };
   const onSearchToggle = (): void => {
     if (searchOpen || query !== "") {
@@ -204,7 +209,8 @@ export function ConversationRail(): ReactElement {
       if (!q.isPending) clearPendingJump();
       return;
     }
-    const pending = shown.find((r) => r.asks.some((a) => a.pending));
+    // The newest one: the banner asks what the last turn asks.
+    const pending = inOrder(shown, "newest").find((r) => r.asks.some((a) => a.pending));
     if (!pending) {
       if (filter !== "all") {
         setFilter("all");
@@ -229,6 +235,22 @@ export function ConversationRail(): ReactElement {
   const kb = q.data?.kind === "ok" ? q.data.kb : "";
   const hrefForId = useCallback((id: string): string | null => (rel && kb ? jumpHref(kb, rel, id) : null), [rel, kb]);
   const hrefFor = useCallback((r: ConvRow): string | null => hrefForId(r.id), [hrefForId]);
+
+  const { allHeld, busy: pagingBusy, progress, message, messageOf, loadEarlier, cancel } = paging;
+  // Memoised like every prop of the list: the tick above leaves it alone.
+  const older = useMemo(
+    () =>
+      allHeld ? null : (
+        <ConvOlder
+          busy={pagingBusy}
+          progress={progress}
+          message={messageOf === "earlier" ? message : null}
+          onLoad={loadEarlier}
+          onCancel={cancel}
+        />
+      ),
+    [allHeld, pagingBusy, progress, message, messageOf, loadEarlier, cancel],
+  );
 
   if (!sid) {
     return (
@@ -323,6 +345,7 @@ export function ConversationRail(): ReactElement {
           matches: serverBlock ? serverBlock.total_matches + hits.filter((h) => h.field === "note").length : 0,
           showing: serverBlock?.truncated ? serverBlock.matches.length : null,
           promptOnly: mine,
+          end: order,
         };
 
   return (
@@ -360,19 +383,22 @@ export function ConversationRail(): ReactElement {
           fresh={freshnessText(conversation.capture_gen, now)}
           onFirst={() => {
             void paging.jumpFirst().then((ok) => {
-              if (ok) listRef.current?.scrollEdge("top");
+              // Read now: the list may have been turned over while the turns came.
+              if (ok) listRef.current?.scrollEdge(edgeOf("oldest", readConvOrder()));
             });
           }}
-          onLatest={() => listRef.current?.scrollEdge("bottom")}
+          onLatest={() => listRef.current?.scrollEdge(edgeOf("newest", order))}
+          order={order}
+          onOrder={setConvOrder}
           bookmarkNav={bmIds.length > 0 ? { onStep: onBmStep } : null}
           hintOpen={hintOpen}
           onHintToggle={() => setHintOpen((v) => !v)}
         />
-        {hintOpen ? <p className="kb-convrail__hint">{LIVE_CAPTURE_HINT}</p> : null}
+        {hintOpen ? <ConvDetails order={order} onOrder={setConvOrder} /> : null}
         <ConvPagerNotes paging={paging} />
         {since !== null && (since.id === null || line !== null) ? (
           <button type="button" className="kb-convrail__btn kb-convrail__sincego" data-testid="conv-jump-since" onClick={onSince}>
-            {goToNewText(since, "prompt")}
+            {goToNewText(since, "prompt", order === "newest" ? "oldest" : "first")}
           </button>
         ) : null}
         {stale ? (
@@ -419,17 +445,24 @@ export function ConversationRail(): ReactElement {
         ) : null}
       </div>
       {shown.length === 0 ? (
-        <StateCard
-          kind="empty"
-          size="inline"
-          title={effFilter === "bookmarks" ? "No bookmarked turns" : "No matching turns"}
-          actions={[{ label: "Show all", key: "show-all", onClick: () => setFilter("all") }]}
-        />
+        <>
+          <StateCard
+            kind="empty"
+            size="inline"
+            title={effFilter === "bookmarks" ? "No bookmarked turns" : "No matching turns"}
+            actions={[{ label: "Show all", key: "show-all", onClick: () => setFilter("all") }]}
+          />
+          {older}
+        </>
       ) : (
         <ConversationList
+          // Another session opens at its own top.
+          key={sid}
           ref={listRef}
           termId={termId}
-          rows={shown}
+          rows={drawn}
+          newestFirst={order === "newest"}
+          older={older}
           hrefFor={hrefFor}
           resend={resend}
           mine={mine}

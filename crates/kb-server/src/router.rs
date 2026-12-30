@@ -608,6 +608,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-launches/{id}", delete(terminal::launches::delete))
         // The projects the operator works on, for the launcher (same tier, same gate).
         .route("/term-starts", get(terminal::starts::list))
+        // The folder of a new project, made by the runner (same tier, same gate).
+        .route("/term-folders", post(terminal::folders::make))
         // When each session was last looked at (same tier, same gate).
         .route("/term-looked", get(terminal::looked::list))
         .route("/term-looked", post(terminal::looked::write))

@@ -29,6 +29,7 @@ use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
 use crate::runner::exec;
 use crate::runner::files;
+use crate::runner::folder;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
 use crate::runner::launch;
@@ -552,6 +553,12 @@ async fn dispatch_inner<S: Supervisor>(
             }
             let data = look::set_look(runner, id, *word).await?;
             Ok(serde_json::to_value(data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // The names are the operator's and are never logged.
+        Request::MakeFolder { parent, name, git } => {
+            let (parent, name, git) = (parent.clone(), name.clone(), *git);
+            let data = blocking(move || folder::make_folder(&parent, &name, git)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // SEARCH: one text in every terminal. Only its length and the counts
         // may reach a log line, never the text or a hit.

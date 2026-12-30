@@ -158,8 +158,8 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
     }
     return row.locator('[data-testid="conv-copy-answer"]');
   };
-  // A middle row: its end comes from the next anchor (ordinal 9 -> span 6..8).
-  const mid = page.locator(ROW).nth(1);
+  // A middle row: its end comes from the next anchor (ordinal 9 -> span 6..8). The newest turn is the first row.
+  const mid = page.locator(ROW).nth(COUNT - 2);
   if (phone) {
     await answerBtn(mid);
     // Thumb-reachable: every tool button sits inside its card and the viewport, >= 44 px tall.
@@ -182,16 +182,16 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
   await mid.locator('[data-testid="conv-copy"]').click();
   await expect.poll(() => clip(page)).toBe(`synthetic prompt 2\n\n${FULL.slice(0, 280)}`);
 
-  // The last row asks an open-ended range.
+  // The newest turn asks an open-ended range.
   mock.urls.length = 0;
-  await (await answerBtn(page.locator(ROW).nth(COUNT - 1))).click();
+  await (await answerBtn(page.locator(ROW).first())).click();
   await expect.poll(() => mock.urls.length).toBe(2);
   expect(mock.urls[0]).toBe("conv_from=15&conv_limit=2");
   expect(mock.urls[1]).toBe("turns=15..4294967295");
   await expect.poll(() => clip(page)).toBe(FULL);
 
   // No capture: the caption shows and the clipboard keeps the excerpt copied above.
-  await page.locator(ROW).nth(COUNT - 1).locator('[data-testid="conv-copy"]').click();
+  await page.locator(ROW).first().locator('[data-testid="conv-copy"]').click();
   const before = await clip(page);
   mock.gone.on = true;
   await (await answerBtn(mid)).click();

@@ -50,6 +50,8 @@ export function rigFetch(): FetchRig {
     vi.fn(async (url: string, init: RequestInit) => {
       let json: Record<string, unknown> | null = null;
       if (typeof init.body === "string") json = JSON.parse(init.body) as Record<string, unknown>;
+      // The preview of a picture that was uploaded: no reply of the test is for it, and it is none of the calls.
+      if (/\/file\?/.test(url)) return new Response(null, { status: 404 });
       calls.push({ url, init, json });
       return queue.shift() ?? new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     }),

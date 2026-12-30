@@ -80,6 +80,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_set_meta.json",
         "req_set_meta_pin.json",
         "req_set_look.json",
+        "req_make_folder.json",
         "req_launch_look.json",
         "req_search.json",
         "req_viewer_open.json",
@@ -203,6 +204,8 @@ fn rpc_wire_goldens() {
         r#"{"op":"set_look","id":"abcd1234"}"#,
         r#"{"op":"set_look","id":"abcd1234","look":"sepia"}"#,
         r#"{"op":"set_look","id":"abcd1234","look":"dark","bg":"black"}"#,
+        r#"{"op":"make_folder","parent":"/w"}"#,
+        r#"{"op":"make_folder","parent":"/w","name":"a","recursive":true}"#,
         r#"{"op":"search","text":"ab","regex":true}"#,
         r#"{"op":"search"}"#,
     ] {
@@ -468,6 +471,7 @@ fn golden_files_are_complete() {
             "session_info_meta.json",
             "session_info_look.json",
             "look_data.json",
+            "folder_data.json",
             "meta_data.json",
             "upload_data.json",
             "file_data.json",
@@ -1023,6 +1027,33 @@ fn look_goldens_match_and_an_older_row_has_none() {
             "{golden}"
         );
     }
+}
+
+/// The new folder of a project: the closed words of its git repository, and a
+/// request without `git`, which asks for none.
+#[test]
+fn folder_goldens_match() {
+    use kb_term::wire::{FolderData, FolderGit};
+    let bytes = read_golden("folder_data.json");
+    let data: FolderData = serde_json::from_slice(&bytes).expect("folder_data.json");
+    let want = FolderData {
+        path: "/home/user/work/my-garden".to_string(),
+        created: true,
+        git: FolderGit::Made,
+    };
+    assert_eq!(data, want);
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+
+    let asks = |parent: &str, name: &str, git: bool| Request::MakeFolder {
+        parent: parent.to_string(),
+        name: name.to_string(),
+        git,
+    };
+    let req: Request = serde_json::from_slice(&read_golden("req_make_folder.json")).unwrap();
+    assert_eq!(req, asks("~/work", "my-garden", true));
+    let plain = r#"{"op":"make_folder","parent":"/w","name":"a"}"#;
+    let req: Request = serde_json::from_str(plain).unwrap();
+    assert_eq!(req, asks("/w", "a", false));
 }
 
 #[test]

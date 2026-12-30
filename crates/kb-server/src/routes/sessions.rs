@@ -7998,6 +7998,9 @@ pub struct ViewQuery {
     /// CONV3 — `prompt` limits the find to prompt text; anything else
     /// (or absent) searches prompt, final answer and asks.
     conv_q_in: Option<String>,
+    /// `newest` lists the newest matches when there are more than the cap;
+    /// anything else (or absent) the oldest. Their order stays that of time.
+    conv_q_end: Option<String>,
     /// One subagent of the session, named by the `agent_id` of a
     /// `fields=subagents` row. The response is then that subagent's turns
     /// (windowed by `turns`, in the `lean` shape when `fields` names it) plus
@@ -8963,6 +8966,7 @@ pub async fn view(
                     .map(|text| kb_core::sessions::view::ConvFindOpts {
                         q: text.clone(),
                         prompt_only: q.conv_q_in.as_deref().map(str::trim) == Some("prompt"),
+                        newest: q.conv_q_end.as_deref().map(str::trim) == Some("newest"),
                     }),
             },
         )

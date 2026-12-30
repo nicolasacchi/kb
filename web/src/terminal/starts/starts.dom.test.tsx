@@ -6,9 +6,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { loadGoneTermCwds, loadTermFullscreen, saveGoneTermCwd, saveLastTermHarness, saveTermFullscreen } from "../../api/prefs";
+import { loadGoneTermCwds, loadMadeProjects, loadNewProjectPlace, loadTermFullscreen, saveGoneTermCwd, saveLastTermHarness, saveTermFullscreen } from "../../api/prefs";
 import { setFullscreenHarnesses, setTermsLimit, type TermRow } from "../../api/terms";
 import { dropFocusIntent } from "../focusIntent";
+import { firstPromptWaits, resetFirstPromptStash, takeFirstPrompt } from "../hub/firstPromptStash";
 import { LaunchDialog, type LaunchDialogProps } from "../hub/LaunchDialog";
 import { mkTerm } from "../hub/switchTestKit";
 import type { TermLaunch } from "../launches/launchesApi";
@@ -25,6 +26,7 @@ let calls: Call[];
 /** The answer of `/api/term-starts`: a status, or an answer that never comes. */
 let startsReply: { status: number; body: unknown } | "waits";
 let launchReply: { status: number; body: unknown };
+let folderReply: { status: number; body: unknown };
 let terms: TermRow[];
 let facts: Record<string, unknown>;
 let saved: TermLaunch[];
@@ -43,6 +45,9 @@ const kitchen = () => project("kitchen", { harness: "claude", last: { session_id
 const answer = (starts: TermStarts) => ({ status: 200, body: starts });
 const GONE = { status: 502, body: { title: "Runner Refused", detail: "bad-request: cwd is not an existing directory" } };
 
+const folder = (path: string, o: Record<string, unknown> = {}) => ({ status: 201, body: { path, created: true, git: "made", ...o } });
+const MADE = folder("/w/my-garden");
+
 beforeAll(() => {
   if (!HTMLDialogElement.prototype.showModal) {
     HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
@@ -54,6 +59,7 @@ beforeEach(() => {
   calls = [];
   startsReply = answer(mkStarts([garden(), kitchen()], { models: { omp: "luna-6", claude: "opus-9" }, last_harness: "omp" }));
   launchReply = { status: 200, body: { id: "t9" } };
+  folderReply = MADE;
   terms = [];
   facts = {};
   saved = [];
@@ -74,6 +80,7 @@ beforeEach(() => {
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST") {
         if (startGate !== null) await startGate;
+        if (url === "/api/term-folders") return json(folderReply.status, folderReply.body);
         return json(launchReply.status, launchReply.body);
       }
       if (url === "/api/term-starts") {
@@ -95,6 +102,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetFirstPromptStash();
   dropFocusIntent();
   setTermsLimit(null);
   vi.unstubAllGlobals();
@@ -190,6 +198,11 @@ describe("opening", () => {
     type("launch-start-search", "g");
     click("launch-start-fewer");
     click("launch-start-new");
+    type("launch-name", "Shed");
+    click("launch-use-folder");
+    click("launch-form-back");
+    click("launch-review");
+    click("launch-back");
     click("launch-form-back");
     click("launch-start-older");
     click("launch-past-back");
@@ -205,6 +218,10 @@ describe("opening", () => {
     click("launch-start-all");
     expect([typing(), document.activeElement]).toEqual([false, rows()[0]]);
     click("launch-start-new");
+    expect([typing(), document.activeElement]).toEqual([false, screen.getByTestId("launch-form-back")]);
+    click("launch-use-folder");
+    expect([typing(), document.activeElement]).toEqual([false, screen.getByTestId("launch-form-back")]);
+    click("launch-form-back");
     expect([typing(), document.activeElement]).toEqual([false, screen.getByTestId("launch-form-back")]);
     click("launch-form-back");
     click("launch-start-older");
@@ -362,19 +379,45 @@ describe("Change", () => {
   });
 });
 
+/** New project, its name, and Next. */
+const named = (name: string) => {
+  click("launch-start-new");
+  type("launch-name", name);
+  click("launch-review");
+};
+const text = (testid: string) => screen.getByTestId(testid).textContent;
+
 describe("New project", () => {
-  it("asks for the folder, in the tool used last, and is checked before it starts", async () => {
+  it("asks for a name, says what is made, and makes and starts it after the check, once", async () => {
     saveLastTermHarness("grok");
-    await opened();
+    const { onLaunched, onClose } = await opened();
     click("launch-start-new");
-    expect([value("launch-cwd"), document.activeElement]).toEqual(["", screen.getByTestId("launch-cwd")]);
+    expect(screen.getByRole("heading", { name: "New project" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId("launch-name"));
+    expect(screen.queryByTestId("launch-cwd")).toBeNull();
+    // In the tool used last, where the projects are.
     expect(screen.getByTestId("launch-harness-omp").getAttribute("aria-checked")).toBe("true");
-    expect(screen.queryByTestId("launch-start-go")).toBeNull();
-    type("launch-cwd", "/w/attic");
-    click("launch-review");
+    expect(text("launch-name-folder")).toBe("A folder is made with this name.");
+    type("launch-name", "My Gärden");
+    expect(text("launch-name-folder")).toBe("New folder: /w/my-garden");
+    fireEvent.submit(screen.getByTestId("launch-name-form"));
+    expect([text("launch-confirm-cwd"), text("launch-confirm-git"), text("launch-confirm")]).toEqual([
+      "New folder: /w/my-garden",
+      "History of the changes: Kept, with git",
+      "Create and start",
+    ]);
+    // It can be saved as a launch only once it is there.
+    expect(screen.queryByTestId("launch-save")).toBeNull();
     expect(posts()).toEqual([]);
     click("launch-confirm");
-    await waitFor(() => expect(bodies()).toEqual([{ harness: "omp", cwd: "/w/attic" }]));
+    click("launch-confirm");
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("t9", "omp"));
+    expect(posts().map((c) => c.url)).toEqual(["/api/term-folders", "/api/terms"]);
+    expect(bodies()).toEqual([
+      { parent: "/w", name: "my-garden", git: true },
+      { harness: "omp", cwd: "/w/my-garden" },
+    ]);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to this browser's last tool", async () => {
@@ -383,6 +426,217 @@ describe("New project", () => {
     await opened();
     click("launch-start-new");
     expect(screen.getByTestId("launch-harness-codex").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("Change shows the two parts of the path; the place is kept for the next one, and git can be left out", async () => {
+    folderReply = folder("/home/me/code/beds");
+    const { qc, unmount } = await opened();
+    click("launch-start-new");
+    type("launch-name", "Garden");
+    expect(screen.queryByTestId("launch-folder-place")).toBeNull();
+    click("launch-name-change");
+    expect([value("launch-folder-name"), value("launch-folder-place")]).toEqual(["garden", "/w"]);
+    type("launch-folder-name", "beds");
+    type("launch-folder-place", "~/code");
+    click("launch-folder-git");
+    // A name that is typed on does not take the folder's back.
+    type("launch-name", "Garden beds");
+    expect(text("launch-name-folder")).toBe("New folder: ~/code/beds");
+    click("launch-review");
+    expect(text("launch-confirm-git")).toBe("History of the changes: Not kept");
+    click("launch-confirm");
+    await waitFor(() => expect(bodies()).toHaveLength(2));
+    expect(bodies()).toEqual([
+      { parent: "~/code", name: "beds", git: false },
+      { harness: "omp", cwd: "/home/me/code/beds" },
+    ]);
+    expect(loadNewProjectPlace()).toBe("~/code");
+    unmount();
+    mount({}, qc);
+    // The new project is there like any other, before kb has a session of it.
+    expect(ids()).toEqual(["made:/home/me/code/beds", "p-garden", "p-kitchen"]);
+    expect(screen.getByRole("button", { name: "New session in beds, omp" })).toBe(rows()[0]);
+    click("launch-start-new");
+    type("launch-name", "Pots");
+    expect(text("launch-name-folder")).toBe("New folder: ~/code/pots");
+  });
+
+  it("goes in the home folder when kb knows no project", async () => {
+    startsReply = answer(mkStarts([]));
+    mount();
+    await screen.findByTestId("launch-new-form");
+    click("launch-start-new");
+    type("launch-name", "Garden");
+    expect(text("launch-name-folder")).toBe("New folder: ~/garden");
+    // Without a word about it, the usual place stays the usual one.
+    folderReply = folder("/home/me/garden");
+    click("launch-review");
+    click("launch-confirm");
+    await waitFor(() => expect(bodies()[0]).toEqual({ parent: "~", name: "garden", git: true }));
+    expect(loadNewProjectPlace()).toBeNull();
+  });
+
+  it("says what is wrong with the name or the place before anything is sent", async () => {
+    await opened();
+    click("launch-start-new");
+    expect(screen.queryByTestId("launch-name-issue")).toBeNull();
+    click("launch-review");
+    expect(text("launch-name-issue")).toBe("Type a name first.");
+    type("launch-name", "???");
+    click("launch-review");
+    // The parts are open now: that is where it is put right.
+    expect(text("launch-name-issue")).toBe("Type a name for the folder.");
+    type("launch-folder-name", "a/b");
+    expect(text("launch-name-issue")).toContain("no slash");
+    type("launch-folder-name", "ab");
+    type("launch-folder-place", "work");
+    expect(text("launch-name-issue")).toContain("starts with / or ~");
+    click("launch-review");
+    expect(screen.queryByTestId("launch-confirm-view")).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("a folder that is there is not touched: start there, or choose another name", async () => {
+    folderReply = { status: 200, body: { path: "/w/my-garden", created: false, git: "off" } };
+    const { onLaunched } = await opened();
+    named("My garden");
+    click("launch-confirm");
+    expect((await screen.findByTestId("launch-folder-note")).textContent).toBe(
+      "This folder is there already: /w/my-garden. Nothing in it was changed.",
+    );
+    expect(posts()).toHaveLength(1);
+    expect(loadMadeProjects()).toEqual([]);
+    expect(text("launch-confirm")).toBe("Start there");
+    // The second click of a double one was for the button that stood there before.
+    tap(screen.getByTestId("launch-confirm"), 2);
+    expect(posts()).toHaveLength(1);
+    click("launch-back");
+    expect([value("launch-name"), document.activeElement]).toEqual(["My garden", screen.getByTestId("launch-name")]);
+    click("launch-review");
+    expect(screen.getByRole("button", { name: "Choose another name" })).toBeTruthy();
+    click("launch-confirm");
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
+    expect(bodies()[1]).toEqual({ harness: "omp", cwd: "/w/my-garden" });
+  });
+
+  it("another name is another folder", async () => {
+    folderReply = { status: 200, body: { path: "/w/my-garden", created: false, git: "off" } };
+    await opened();
+    named("My garden");
+    click("launch-confirm");
+    await screen.findByTestId("launch-folder-note");
+    click("launch-back");
+    type("launch-name", "My shed");
+    click("launch-review");
+    expect([text("launch-confirm"), screen.queryByTestId("launch-folder-note")]).toEqual(["Create and start", null]);
+    folderReply = folder("/w/my-shed");
+    click("launch-confirm");
+    await waitFor(() => expect(bodies()).toHaveLength(3));
+    expect(bodies()[1]).toEqual({ parent: "/w", name: "my-shed", git: true });
+  });
+
+  it("a start that fails says that the folder was made, and the next try only starts", async () => {
+    launchReply = { status: 500, body: { title: "boom", detail: "no runner" } };
+    const { onLaunched } = await opened();
+    named("My garden");
+    click("launch-confirm");
+    expect((await screen.findByTestId("launch-error")).textContent).toBe("boom: no runner");
+    expect(text("launch-folder-note")).toBe("The folder was made: /w/my-garden.");
+    expect(text("launch-confirm")).toBe("Start again");
+    expect(loadMadeProjects().map((m) => m.cwd)).toEqual(["/w/my-garden"]);
+    launchReply = { status: 200, body: { id: "t9" } };
+    click("launch-confirm");
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("t9", "omp"));
+    expect(posts().map((c) => c.url)).toEqual(["/api/term-folders", "/api/terms", "/api/terms"]);
+  });
+
+  it("a project whose first start failed is offered next time, and its first message still waits", async () => {
+    // One of that name was gone before.
+    saveGoneTermCwd("/w/my-garden", now() + 60);
+    launchReply = { status: 500, body: { title: "boom", detail: "no runner" } };
+    const { qc, unmount } = await opened();
+    named("My garden");
+    click("launch-confirm");
+    await screen.findByTestId("launch-error");
+    unmount();
+    launchReply = { status: 200, body: { id: "t9" } };
+    mount({}, qc);
+    expect(ids()).toEqual(["made:/w/my-garden", "p-garden", "p-kitchen"]);
+    fireEvent.click(screen.getAllByTestId("launch-start-change")[0]);
+    click("launch-review");
+    type("launch-first-prompt", "plan the beds");
+    click("launch-confirm");
+    await waitFor(() => expect(firstPromptWaits("t9")).toBe(true));
+  });
+
+  it("a place that is refused can be changed right after Back", async () => {
+    folderReply = { status: 404, body: { type: "urn:kb:errors:terminal-not-found", title: "Not Found", detail: "x" } };
+    await opened();
+    named("My garden");
+    click("launch-confirm");
+    expect((await screen.findByTestId("launch-error")).textContent).toBe("The folder it goes in is not there.");
+    click("launch-back");
+    expect(value("launch-folder-place")).toBe("/w");
+  });
+
+  it("a space at the end of the folder's name can be typed and is not sent", async () => {
+    await opened();
+    click("launch-start-new");
+    type("launch-name", "Garden");
+    click("launch-name-change");
+    type("launch-folder-name", "my ");
+    expect([value("launch-folder-name"), text("launch-name-folder")]).toEqual(["my ", "New folder: /w/my"]);
+    click("launch-review");
+    click("launch-confirm");
+    await waitFor(() => expect(bodies()[0]).toEqual({ parent: "/w", name: "my", git: true }));
+  });
+
+  it("a history that could not be set up is said before anything starts", async () => {
+    folderReply = folder("/w/my-garden", { git: "failed" });
+    await opened();
+    named("My garden");
+    click("launch-confirm");
+    expect((await screen.findByTestId("launch-folder-note")).textContent).toContain("git did not work");
+    expect([text("launch-confirm-git"), text("launch-confirm")]).toEqual(["History of the changes: Not kept", "Start"]);
+    expect(posts()).toHaveLength(1);
+    click("launch-confirm");
+    await waitFor(() => expect(bodies()[1]).toEqual({ harness: "omp", cwd: "/w/my-garden" }));
+  });
+
+  it("a terminal service that cannot make folders is said, and a folder that is there still works", async () => {
+    folderReply = { status: 409, body: { type: "urn:kb:errors:terminal-runner-too-old", title: "Conflict", detail: "update kb-termd" } };
+    await opened();
+    named("My garden");
+    click("launch-confirm");
+    expect((await screen.findByTestId("launch-error")).textContent).toContain("The terminal service must be updated");
+    expect(posts()).toHaveLength(1);
+    click("launch-back");
+    click("launch-use-folder");
+    expect(document.activeElement).toBe(screen.getByTestId("launch-cwd"));
+    type("launch-cwd", "/w/attic");
+    click("launch-review");
+    click("launch-confirm");
+    await waitFor(() => expect(bodies()[1]).toEqual({ harness: "omp", cwd: "/w/attic" }));
+  });
+
+  it("the first message waits for the tool in a new folder, and not in one that was chosen", async () => {
+    await opened();
+    named("My garden");
+    type("launch-first-prompt", "plan the beds");
+    click("launch-confirm");
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    await waitFor(() => expect(firstPromptWaits("t9")).toBe(true));
+    expect(takeFirstPrompt("t9")).toBe("plan the beds");
+    cleanup();
+    await opened();
+    click("launch-start-new");
+    click("launch-use-folder");
+    type("launch-cwd", "/w/attic");
+    click("launch-review");
+    type("launch-first-prompt", "look around");
+    click("launch-confirm");
+    await waitFor(() => expect(takeFirstPrompt("t9")).toBe("look around"));
+    expect(firstPromptWaits("t9")).toBe(false);
   });
 });
 
@@ -473,22 +727,56 @@ describe("a folder that is not there any more", () => {
     await opened();
     expect(ids()).toEqual(["p-garden"]);
     click("launch-start-new");
+    click("launch-use-folder");
     type("launch-cwd", "/w/kitchen");
     click("launch-review");
     click("launch-confirm");
     await waitFor(() => expect(loadGoneTermCwds()).toEqual([]));
   });
 
-  it("in the check is said there", async () => {
+  it("in the check is said there, and can be made there", async () => {
     launchReply = GONE;
-    await opened();
+    folderReply = folder("/w/attic", { git: "off" });
+    const { onLaunched } = await opened();
     click("launch-start-new");
+    click("launch-use-folder");
     type("launch-cwd", "/w/attic");
     click("launch-review");
     click("launch-confirm");
-    expect((await screen.findByTestId("launch-start-gone")).textContent).toContain("/w/attic");
+    expect((await screen.findByTestId("launch-start-gone")).textContent).toContain("This folder is not there: /w/attic.");
     click("launch-start-elsewhere");
     expect(value("launch-cwd")).toBe("");
+    type("launch-cwd", "/w/attic/");
+    click("launch-review");
+    click("launch-confirm");
+    const create = await screen.findByRole("button", { name: "Create it and start" });
+    // The folder is made, its start fails, and the next press only starts.
+    launchReply = { status: 500, body: { title: "boom", detail: "no runner" } };
+    fireEvent.click(create);
+    expect((await screen.findByTestId("launch-error")).textContent).toBe("The folder was made. boom: no runner");
+    expect(bodies().slice(2)).toEqual([
+      { parent: "/w", name: "attic", git: false },
+      { harness: "omp", cwd: "/w/attic" },
+    ]);
+    launchReply = { status: 200, body: { id: "t9" } };
+    click("launch-confirm");
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledTimes(1));
+    expect(posts()).toHaveLength(5);
+  });
+
+  it("whose parent is not there either is not made", async () => {
+    launchReply = GONE;
+    folderReply = { status: 404, body: { type: "urn:kb:errors:terminal-not-found", title: "Not Found", detail: "x" } };
+    await opened();
+    click("launch-start-new");
+    click("launch-use-folder");
+    type("launch-cwd", "/w/no/attic");
+    click("launch-review");
+    click("launch-confirm");
+    fireEvent.click(await screen.findByTestId("launch-start-create"));
+    expect((await screen.findByTestId("launch-error")).textContent).toBe("The folder it goes in is not there.");
+    expect(screen.getByTestId("launch-start-create")).toBeTruthy();
+    expect(posts()).toHaveLength(2);
   });
 });
 
@@ -600,6 +888,7 @@ describe("saved launches", () => {
     click("launch-form-back");
     expect(ids()).toEqual(["p-garden", "p-kitchen"]);
     click("launch-start-new");
+    click("launch-use-folder");
     expect([value("launch-cwd"), screen.queryByTestId("launch-editing")]).toEqual(["", null]);
   });
 });
@@ -645,7 +934,7 @@ describe("without an answer", () => {
     expect(screen.getByTestId("launch-resume-search")).toBeTruthy();
     click("launch-past-back");
     click("launch-start-new");
-    expect(screen.getByTestId("launch-cwd")).toBeTruthy();
+    expect(screen.getByTestId("launch-name")).toBeTruthy();
   });
 
   it.each([

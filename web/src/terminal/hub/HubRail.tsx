@@ -1,17 +1,17 @@
-// HUBSWITCH — the collapsed switcher column: a 44 px rail with one state mark
-// per terminal, in the list's order (the ones this tab holds, this project,
-// everywhere, then the ended ones). A mark IS the switch: a link to its
-// terminal, so nothing needs the list expanded first. The name is the hover
-// preview's (the peek card), never a native tooltip.
-// 44 px have no room for a second control beside a mark: a held terminal is
+// HUBSWITCH — the collapsed switcher column: a 44 px rail with one tile per
+// terminal, in the list's order (the ones this tab holds, this project,
+// everywhere). A tile IS the switch: a link to its terminal, so nothing needs
+// the list expanded first. It says WHICH terminal it is by two letters of the
+// title over a quiet colour of the project (`railTiles.ts`), and what it does by
+// the state mark in its corner. The whole name is the hover preview's (the peek
+// card), never a native tooltip.
+// 44 px have no room for a second control beside a tile: a held terminal is
 // disconnected from the open list or from its own title bar.
 //
-// An ended terminal is quieter by SIZE, not by ink: its mark is the 12 px
-// drawing in the same 32 px button, after a divider, where a live one is
-// 16 px. Its ink is the idle ink (a fainter one would fail a mark's 3:1), and
-// its shape (a square with a dash) already tells it from an idle ring.
+// Ended terminals are one button with their count, which opens the list at
+// them. Only one the operator is looking at or holds keeps its tile.
 
-import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
+import { memo, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
@@ -24,15 +24,20 @@ import { usePeekTrigger } from "../peek";
 import { useBesideId } from "../split/splitPage";
 import { useTermStarts } from "../starts/useTermStarts";
 import { opensHere, railMarkName } from "./railModel";
+import { railLetters } from "./railLetters";
+import { projectHue, splitEnded } from "./railTiles";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
 import { useFocusAfterSwitch } from "./useFocusAfterSwitch";
+import { useHeldIds } from "./useHeldIds";
 import { useRailScroll } from "./useRailScroll";
 import { useSwitchGroups } from "./useSwitchGroups";
 
 interface RailMarkProps {
   id: string;
   title: string;
+  /** Two letters that no other tile of the rail has. */
+  letters: string;
   run: RunState;
   project: string;
   asks: boolean;
@@ -53,6 +58,7 @@ interface RailMarkProps {
 const RailMark = memo(function RailMark({
   id,
   title,
+  letters,
   run,
   project,
   asks,
@@ -77,6 +83,7 @@ const RailMark = memo(function RailMark({
       data-beside={beside ? "" : undefined}
       aria-label={railMarkName({ title, run, project, asks, finished, onPage: beside })}
       tabIndex={tabbable ? 0 : -1}
+      style={{ "--hubrail-hue": projectHue(project) } as CSSProperties}
       {...peek}
       onFocus={(e: FocusEvent<HTMLAnchorElement>) => {
         onFocusMark(id);
@@ -98,7 +105,12 @@ const RailMark = memo(function RailMark({
       }
       onClick={(e) => focusOnOpen(e, id)}
     >
-      <StateMark state={run} size={run === "ended" ? "sm" : "md"} />
+      <span className="kb-hubrail__letters" data-testid="hub-rail-letters" aria-hidden="true">
+        {letters}
+      </span>
+      <span className="kb-hubrail__state">
+        <StateMark state={run} />
+      </span>
       {asks || finished ? (
         <span
           className="kb-hubrail__dot"
@@ -111,10 +123,19 @@ const RailMark = memo(function RailMark({
   );
 });
 
-export function HubRail({ currentId }: { currentId: string | null }): ReactElement {
+/** `onShowEnded` opens the list at its ended terminals. */
+export function HubRail({ currentId, onShowEnded }: { currentId: string | null; onShowEnded: () => void }): ReactElement {
   const { rows, groups } = useSwitchGroups(currentId);
   const attention = useTermAttention();
   const besideId = useBesideId();
+  const held = useHeldIds();
+  // What the rail draws, in its order; a new value whenever that changes.
+  const tiles = useMemo(() => {
+    const { kept, folded } = splitEnded(groups.ended, { currentId, besideId, held });
+    return { kept, folded, all: [...groups.open, ...groups.thisProject, ...groups.everywhere, ...kept] };
+  }, [groups, currentId, besideId, held]);
+  // Each terminal keeps its letters while its name is the same.
+  const letters = useMemo(() => railLetters(tiles.all), [tiles]);
   // Read before its New session is pressed, so the launcher opens with its projects.
   useTermStarts();
   const location = useLocation();
@@ -126,18 +147,18 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
   const stop = useMemo(
     () =>
       rovingStop(
-        [...groups.open, ...groups.thisProject, ...groups.everywhere, ...groups.ended].map((r) => r.term.id),
+        tiles.all.map((r) => r.term.id),
         focusId,
         currentId,
       ),
-    [groups, focusId, currentId],
+    [tiles, focusId, currentId],
   );
 
   // The scrollbar is hidden: an edge with more marks beyond it fades (hubSwitcher.css), and the open
   // terminal's mark is kept in sight until the reader scrolls the rail themselves.
   const marksRef = useRef<HTMLDivElement | null>(null);
-  const { edges, release } = useRailScroll(marksRef, currentId, groups);
-  useFocusAfterSwitch(marksRef, currentId, groups);
+  const { edges, release } = useRailScroll(marksRef, currentId, tiles);
+  useFocusAfterSwitch(marksRef, currentId, tiles);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -163,6 +184,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
         key={id}
         id={id}
         title={r.title}
+        letters={letters.get(id)?.letters ?? ""}
         run={r.run}
         project={r.project}
         asks={att?.asks === true}
@@ -207,7 +229,22 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
         {groups.thisProject.length > 0 && groups.everywhere.length > 0 ? separator : null}
         {groups.everywhere.map(mark)}
         {live > 0 && groups.ended.length > 0 ? separator : null}
-        {groups.ended.map(mark)}
+        {tiles.kept.map(mark)}
+        {/* A tab stop of its own, as the Ended line of the list is. */}
+        {tiles.folded > 0 ? (
+          <button
+            type="button"
+            className="kb-hubrail__ended"
+            data-testid="hub-rail-ended"
+            data-rail-ended=""
+            aria-label={`${tiles.folded} ended: show them`}
+            title={`${tiles.folded} ended: show them`}
+            onClick={onShowEnded}
+          >
+            <StateMark state="ended" decorative />
+            <span aria-hidden="true">{tiles.folded}</span>
+          </button>
+        ) : null}
       </div>
       <div className="kb-hubrail__foot">
         <Link

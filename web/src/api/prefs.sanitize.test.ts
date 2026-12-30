@@ -4,11 +4,16 @@ import { installMemStorage } from "../lib/memStorage.testutil";
 import {
   DEFAULT_PREFS,
   GONE_TERM_CWDS_MAX,
+  MADE_PROJECTS_MAX,
   forgetGoneTermCwd,
   loadGoneTermCwds,
+  loadMadeProjects,
+  loadNewProjectPlace,
   loadPrefs,
   sanitizePrefs,
   saveGoneTermCwd,
+  saveMadeProject,
+  saveNewProjectPlace,
 } from "./prefs";
 
 // BPH-A1: a persisted value of the wrong type must degrade to the default, never crash a
@@ -47,6 +52,8 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
         recentTermCwds: "/tmp",
         goneTermCwds: { cwd: "/w/a" },
         termFullscreen: ["omp"],
+        newProjectPlace: 4,
+        madeProjects: "/w/a",
       }),
     );
     const p = loadPrefs();
@@ -65,6 +72,8 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.recentTermCwds).toEqual([]);
     expect(p.goneTermCwds).toEqual([]);
     expect(p.termFullscreen).toEqual({});
+    expect(p.newProjectPlace).toBeUndefined();
+    expect(p.madeProjects).toEqual([]);
   });
 
   it("keeps valid values, filters list entries and drops the retired accent", () => {
@@ -88,6 +97,18 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.goneTermCwds).toEqual([{ cwd: "/w/a", at: 5 }]);
     expect(p.termFullscreen).toEqual({ omp: true });
     expect(p).not.toHaveProperty("accent");
+  });
+
+  it("remembers where new projects go, and the newest ones that were made, each once", () => {
+    expect(loadNewProjectPlace()).toBeNull();
+    saveNewProjectPlace("~/work");
+    expect(loadNewProjectPlace()).toBe("~/work");
+    for (let i = 0; i <= MADE_PROJECTS_MAX; i++) saveMadeProject({ cwd: `/w/${i}`, harness: "omp", at: i });
+    saveMadeProject({ cwd: "/w/3", harness: "claude", at: 9 });
+    expect(loadMadeProjects().map((m) => m.cwd)).toEqual(["/w/3", "/w/5", "/w/4", "/w/2", "/w/1"]);
+    expect(sanitizePrefs({ madeProjects: [{ cwd: "/w/a", harness: "omp" }, null, { cwd: "/w/b", harness: "omp", at: 1, x: 2 }] }).madeProjects).toEqual([
+      { cwd: "/w/b", harness: "omp", at: 1 },
+    ]);
   });
 
   it("remembers the newest folders found gone, each once, and forgets one that is there again", () => {

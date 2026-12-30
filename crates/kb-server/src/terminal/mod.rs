@@ -27,6 +27,7 @@ pub mod events;
 pub mod exec;
 pub mod files_diff;
 pub mod files_read;
+pub mod folders;
 pub mod gate;
 pub mod go_on;
 pub(crate) mod grid_browser;

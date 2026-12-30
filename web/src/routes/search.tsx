@@ -797,7 +797,7 @@ export function SearchInput({
   useEffect(() => {
     if (phone && value) return;
     // A menu opened while this page was loading keeps the focus: without it, it would close.
-    if (document.activeElement?.matches("[data-kb-menu-item]")) return;
+    if (document.activeElement?.closest("[data-kb-menu-item], .kb-picker")) return;
     inputRef.current?.focus();
     // Mount only: a later query change must never steal focus.
   }, []);

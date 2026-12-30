@@ -14,6 +14,7 @@ import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../../hooks/useNowTick";
 import { relativeAge } from "../../../lib/time";
 import { RingGauge } from "../../charts";
+import { useJustAttached } from "../../files/justAttachedStore";
 import { useSwitchRows } from "../../hub/useSwitchRows";
 import { useTermRail } from "../context";
 import type { RailTab, RailTabId } from "../registry";
@@ -76,12 +77,15 @@ function MiniTab({ t, icon, onOpen }: { t: RailTab; icon: ReactElement; onOpen: 
   const live = (t.useBadge ?? NO_BADGE)();
   const n = t.useBadge ? live : t.badge;
   const pending = n !== undefined && n > 0;
+  const { termId } = useTermRail();
+  // Files has a mark while the picture that was just attached was not seen there.
+  const fresh = useJustAttached(termId) !== null && t.id === "files";
   return (
     <button
       type="button"
       className="kb-minirail__btn"
       data-testid={`mini-tab-${t.id}`}
-      aria-label={pending ? `Open ${t.label}, ${n} pending` : `Open ${t.label}`}
+      aria-label={`Open ${t.label}${pending ? `, ${n} pending` : ""}${fresh ? ", a picture was just attached" : ""}`}
       title={t.label}
       onClick={() => onOpen(t.id)}
     >
@@ -92,6 +96,7 @@ function MiniTab({ t, icon, onOpen }: { t: RailTab; icon: ReactElement; onOpen: 
             {n}
           </span>
         ) : null}
+        {fresh ? <span className="kb-minirail__fresh" data-testid="mini-fresh" aria-hidden="true" /> : null}
       </span>
     </button>
   );

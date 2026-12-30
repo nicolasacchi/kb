@@ -434,7 +434,7 @@ fn leaf_state(root: &Path, rel: &str) -> Result<bool, RunnerError> {
 }
 
 /// Look `git` up in `path_env` (an executable regular file).
-fn find_git(path_env: &OsStr) -> Option<PathBuf> {
+pub(super) fn find_git(path_env: &OsStr) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path_env)
         // A relative or empty PATH entry would resolve against the runner's
@@ -665,7 +665,7 @@ impl Ctx {
 }
 
 /// SIGKILL git's whole process group (it leads its own), then the child.
-fn kill_group(child: &mut Child) {
+pub(super) fn kill_group(child: &mut Child) {
     // SAFETY: a plain signal to a process group this runner created.
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);

@@ -112,6 +112,7 @@ import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
 import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, leaveAgentLarge, phonePanelFocus } from "./barFocus";
 import { HeldText } from "./HeldText";
+import { WaitingText } from "./WaitingText";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { TerminalPanelProps } from "./TerminalPanel.lazy";
@@ -1145,6 +1146,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       >
         <PhoneTerminal
           look={look}
+          waitingInput={props.waitingInput}
           harness={props.harness}
           renderer={renderer}
           switcher={props.switcher}
@@ -1452,6 +1454,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onDiscard={() => engineRef.current?.discardHeld()}
           giveFocus={() => termRef.current?.focus()}
         />
+        <WaitingText waiting={props.waitingInput} phase={state.phase} giveFocus={() => termRef.current?.focus()} />
         <TermQuote
           term={termInst}
           termId={props.termId}

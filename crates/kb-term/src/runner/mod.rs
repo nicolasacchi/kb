@@ -24,6 +24,7 @@ pub mod discovery;
 pub mod enter;
 pub mod exec;
 pub mod files;
+pub mod folder;
 pub mod grid;
 pub mod ids;
 pub mod keys;

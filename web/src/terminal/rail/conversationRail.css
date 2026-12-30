@@ -56,6 +56,14 @@
   overflow-anchor: none;
   min-width: 0;
 }
+/* What loads older turns, before or after the list. */
+.kb-convrail__older {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1);
+  padding: var(--pad-2) 0;
+}
 /* The desktop rail on the terminal's page has a height of its own (scrollpin.css): the list takes
    what the header leaves of it. Under a tall header on a short window it keeps a readable part and
    the panel scrolls. The phone's sheet has no such height, so there the limit above holds. */
@@ -88,6 +96,10 @@
   content: "";
   flex: 1 1 0;
   border-top: 1px solid var(--accent);
+}
+/* With the newest on top the new turns are above the line. */
+.kb-convrail__since--after {
+  margin: var(--pad-2) 0 0;
 }
 /* The way to it: a row of its own in the header, as wide as its words. */
 .kb-convrail__sincego {
@@ -419,7 +431,8 @@
 }
 
 /* CONVCOPY: dim the Copy answer button while its fetch is in flight (aria-disabled, so focus stays). */
-.kb-convrail__tools button[aria-disabled="true"] {
+.kb-convrail__tools button[aria-disabled="true"],
+.kb-convrail__older button[aria-disabled="true"] {
   opacity: 0.7;
 }
 

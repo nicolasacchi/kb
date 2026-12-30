@@ -100,6 +100,45 @@ for (const vp of [
       expect(posted).toEqual([]);
     });
 
+    test("a new project: a name, the check, then its folder is made and the session starts there", async ({ page }) => {
+      const posted = await mock(page);
+      const folders: unknown[] = [];
+      await page.route("**/api/term-folders", (route) => {
+        folders.push(route.request().postDataJSON());
+        const body = { path: "/synthetic/my-garden", created: true, git: "made" };
+        return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(body) });
+      });
+      await open(page);
+      await page.locator(id("launch-start-new")).click();
+      const name = page.locator(id("launch-name"));
+      // No keyboard comes up by itself on a phone.
+      if (vp.phone) await expect(page.locator(id("launch-form-back"))).toBeFocused();
+      else await expect(name).toBeFocused();
+      const line = page.locator(id("launch-name-folder"));
+      const before = (await line.boundingBox())!;
+      await name.fill("My garden");
+      await expect(line).toHaveText("New folder: /synthetic/my-garden");
+      // The first letter of the name moves nothing.
+      const after = (await line.boundingBox())!;
+      expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(after.height - before.height)).toBeLessThanOrEqual(1);
+      await page.locator(id("launch-name-change")).click();
+      await expect(page.locator(id("launch-folder-place"))).toHaveValue("/synthetic");
+      expect(await page.locator(id("launch-dialog")).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+      if (vp.phone) {
+        for (const target of await page.locator(`${id("launch-dialog")} :is(button, input:not([type=checkbox])):visible`).all()) {
+          expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+        }
+      }
+      await page.locator(id("launch-review")).click();
+      await expect(page.locator(id("launch-confirm-cwd"))).toContainText("/synthetic/my-garden");
+      expect([folders, posted]).toEqual([[], []]);
+      await page.locator(id("launch-confirm")).click();
+      await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`), { timeout: 15_000 });
+      expect(folders).toEqual([{ parent: "/synthetic", name: "my-garden", git: true }]);
+      expect(posted).toEqual([{ harness: "omp", cwd: "/synthetic/my-garden" }]);
+    });
+
     test("nothing is wider than the window, and on a phone every button is big enough", async ({ page }) => {
       await mock(page);
       await open(page);

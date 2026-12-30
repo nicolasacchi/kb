@@ -12,6 +12,7 @@ import { displayName } from "./displayName";
 import { DriveError } from "../phone/driveApi";
 import { fileRefusal, uploadFile, uploadMessage, type UploadTransport } from "./filesApi";
 import { invalidateNow } from "../../api/eventRefresh";
+import { noteAttached, resetJustAttached } from "./justAttachedStore";
 import { KEPT_KEY } from "./keptApi";
 import { addRecent } from "./recentStore";
 import * as Q from "./uploadQueue";
@@ -86,6 +87,7 @@ export function resetUploads(): void {
   for (const e of entries.values()) for (const a of e.abort.values()) a.abort();
   for (const e of entries.values()) for (const b of e.batches) b.resolve({ done: [], failed: 0 });
   entries.clear();
+  resetJustAttached();
   snap = new Map();
   for (const l of listeners) l();
 }
@@ -163,6 +165,8 @@ export function enqueueFiles(
   const all = new Promise<BatchResult>((resolve) => {
     e.batches.push({ order, left: new Set(order), done: new Map(), failed, resolve });
   });
+  // Once all of them are through, so that the picture shown does not change under the reader.
+  void all.then(({ done }) => noteAttached(termId, done));
   void pump(termId, qc);
   return all;
 }

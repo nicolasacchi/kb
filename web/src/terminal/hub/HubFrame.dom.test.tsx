@@ -29,8 +29,10 @@ vi.mock("../peek", () => ({
 import { HubFrame } from "./HubFrame";
 import { hold, resetOpen } from "./openTestKit";
 import { __resetMarks, setMarks } from "../notify/attention";
+import { __resetRailLetters } from "./railLetters";
 import { RAIL_FADE_PX } from "./railModel";
 import { onLayout } from "../layoutSignal";
+import { publishSplit } from "../split/splitPage";
 import { SWITCH_OPEN_KEY } from "./switchModel";
 import { fromHubState } from "./termHub";
 import { fixtureTerms } from "./switchTestKit";
@@ -70,6 +72,7 @@ const setWidth = (w: number): void => {
 };
 
 const marks = (): HTMLElement[] => screen.getAllByTestId("hub-rail-mark");
+const ended = (): HTMLElement => screen.getByTestId("hub-rail-ended");
 const mark = (id: string): HTMLElement => {
   const el = marks().find((mk) => mk.getAttribute("data-term") === id);
   if (!el) throw new Error(`no rail mark for ${id}`);
@@ -87,6 +90,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetOpen();
+  __resetRailLetters();
   act(() => __resetMarks());
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -244,32 +248,30 @@ describe("HubFrame modes", () => {
 // Fixture, open terminal b (project p1): this project = a (needs), b (working);
 // everywhere = e (needs), c (working); ended = d.
 describe("HubFrame mini rail", () => {
-  it("shows one mark per terminal in the list's order: this project, everywhere, then ended", () => {
-    render(frame("b", <Child tag="x" />));
-    expect(marks().map((mk) => mk.getAttribute("data-term"))).toEqual(["a", "b", "e", "c", "d"]);
-    expect(marks().map((mk) => mk.getAttribute("data-run"))).toEqual(["needs", "working", "needs", "working", "ended"]);
-    // One separator between the two live groups, one before the ended marks.
-    const kinds = [...screen.getByTestId("hub-rail").querySelectorAll("[data-rail-mark], [role='separator']")].map(
-      (el) => el.getAttribute("data-term") ?? "|",
+  /** The rail in order: a terminal's id, "|" for a separator, "+n" for the button of n ended ones. */
+  const kinds = (): string[] =>
+    [...screen.getByTestId("hub-rail").querySelectorAll("[data-rail-mark], [role='separator'], [data-rail-ended]")].map(
+      (el) => el.getAttribute("data-term") ?? (el.tagName === "BUTTON" ? `+${el.textContent}` : "|"),
     );
-    expect(kinds).toEqual(["a", "b", "|", "e", "c", "|", "d"]);
+
+  it("shows one mark per live terminal in the list's order: this project, everywhere; then the ended ones as one button", () => {
+    render(frame("b", <Child tag="x" />));
+    expect(marks().map((mk) => mk.getAttribute("data-term"))).toEqual(["a", "b", "e", "c"]);
+    expect(marks().map((mk) => mk.getAttribute("data-run"))).toEqual(["needs", "working", "needs", "working"]);
+    // One separator between the two live groups, one before the ended button.
+    expect(kinds()).toEqual(["a", "b", "|", "e", "c", "|", "+1"]);
   });
 
   describe("the Open group", () => {
-    const kinds = (): string[] =>
-      [...screen.getByTestId("hub-rail").querySelectorAll("[data-rail-mark], [role='separator']")].map(
-        (el) => el.getAttribute("data-term") ?? "|",
-      );
-
     it("leads the rail in opening order, then a separator; its marks are nowhere else", () => {
       hold(["c", "b"]);
       render(frame("b", <Child tag="x" />));
-      expect(kinds()).toEqual(["c", "b", "|", "a", "|", "e", "|", "d"]);
+      expect(kinds()).toEqual(["c", "b", "|", "a", "|", "e", "|", "+1"]);
       const open = screen.getByRole("group", { name: "Open" });
       expect([...open.querySelectorAll("[data-rail-mark]")]).toEqual([mark("c"), mark("b")]);
       expect(marks().filter((mk) => mk.getAttribute("aria-current") === "page")).toEqual([mark("b")]);
       // 44 px have no room for a second control: no button hides beside a mark.
-      expect(screen.getByTestId("hub-rail-marks").querySelector("button")).toBeNull();
+      expect([...screen.getByTestId("hub-rail-marks").querySelectorAll("button")]).toEqual([ended()]);
     });
 
     it("the arrow keys walk it like the rest of the rail, from the one tab stop", () => {
@@ -287,7 +289,7 @@ describe("HubFrame mini rail", () => {
       hold(["c"]);
       render(frame("b", <Child tag="x" />));
       expect(screen.queryByTestId("hub-rail-open")).toBeNull();
-      expect(kinds()).toEqual(["a", "b", "|", "e", "c", "|", "d"]);
+      expect(kinds()).toEqual(["a", "b", "|", "e", "c", "|", "+1"]);
     });
 
     it("no separator dangles when every terminal is held", () => {
@@ -311,13 +313,10 @@ describe("HubFrame mini rail", () => {
     render(frame("b", <Child tag="x" />));
     expect(mark("a").getAttribute("aria-label")).toBe("p1, claude, 00:01, needs you, p1");
     expect(mark("b").getAttribute("aria-label")).toBe("p1, claude, 00:05, working, p1");
-    expect(mark("d").getAttribute("aria-label")).toBe("p2, claude, 00:06, ended, p2");
     for (const mk of marks()) {
       expect(mk.hasAttribute("title")).toBe(false);
       const drawn = mk.querySelector(".kb-statemark");
       expect(drawn?.getAttribute("data-state")).toBe(mk.getAttribute("data-run"));
-      // An ended terminal is quieter by size (never by ink): the small drawing in the same button.
-      expect(drawn?.getAttribute("data-size")).toBe(mk.getAttribute("data-run") === "ended" ? null : "md");
     }
   });
 
@@ -384,10 +383,12 @@ describe("HubFrame mini rail", () => {
     fireEvent.keyDown(mark("e"), { key: "ArrowUp" });
     expect(document.activeElement).toBe(mark("b"));
     fireEvent.keyDown(mark("b"), { key: "End" });
-    expect(document.activeElement).toBe(mark("d"));
-    fireEvent.keyDown(mark("d"), { key: "ArrowDown" }); // the last mark: nowhere to go
-    expect(document.activeElement).toBe(mark("d"));
-    fireEvent.keyDown(mark("d"), { key: "Home" });
+    expect(document.activeElement).toBe(mark("c"));
+    fireEvent.keyDown(mark("c"), { key: "ArrowDown" }); // the last mark: nowhere to go
+    expect(document.activeElement).toBe(mark("c"));
+    // The ended button is a tab stop of its own, as the list's Ended line is.
+    expect(ended().tabIndex).toBe(0);
+    fireEvent.keyDown(mark("c"), { key: "Home" });
     expect(document.activeElement).toBe(mark("a"));
     // The tab stop follows focus while focus is in the rail...
     expect(marks().filter((mk) => mk.tabIndex === 0).map((mk) => mk.getAttribute("data-term"))).toEqual(["a"]);
@@ -413,6 +414,139 @@ describe("HubFrame mini rail", () => {
     act(() => setMarks({ e: { asks: true, finishedUnseen: false } }));
     expect(mark("e").getAttribute("aria-label")).toBe("p2, claude, 00:00, needs you, p2, asks for you");
     expect(mark("c").querySelector('[data-testid="hub-rail-dot"]')).toBeNull();
+  });
+
+  describe("tiles", () => {
+    const letters = (): Record<string, string> =>
+      Object.fromEntries(
+        marks().map((mk) => [mk.getAttribute("data-term"), mk.querySelector('[data-testid="hub-rail-letters"]')?.textContent ?? ""]),
+      );
+    const label = (names: Record<string, string>): void => {
+      m.terms = {
+        terms: fixtureTerms().map((t) => ({ ...t, label: names[t.id] ?? null, pinned: false })),
+        isLoading: false,
+        isError: false,
+      };
+    };
+
+    it("each has two letters of its own, from its title or else its project, hidden from the name", () => {
+      label({ a: "Fix the login", b: "Fix login" });
+      render(frame("b", <Child tag="x" />));
+      // e and c have no name of their own: both take their project's letters, and still differ.
+      expect(letters()).toEqual({ a: "FL", b: "F2", e: "P2", c: "P3" });
+      for (const mk of marks()) {
+        expect(mk.querySelector('[data-testid="hub-rail-letters"]')?.getAttribute("aria-hidden")).toBe("true");
+      }
+      expect(mark("a").getAttribute("aria-label")).toBe("Fix the login, needs you, p1");
+    });
+
+    it("one that changes its place keeps its letters", () => {
+      label({ a: "Fix the login", b: "Fix login" });
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      const before = letters();
+      act(() => hold(["c", "b"]));
+      rerender(frame("c", <Child tag="x" />));
+      expect(marks()[0]).toBe(mark("c"));
+      expect(letters()).toEqual(before);
+    });
+
+    it("one keeps its letters when the list was open meanwhile, also when its twin has ended", () => {
+      label({ a: "Fix login", b: "Fix login" });
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      expect(letters()).toMatchObject({ a: "FL", b: "F2" });
+      m.terms = {
+        terms: fixtureTerms().map((t) => ({ ...t, label: t.id < "c" ? "Fix login" : null, pinned: false, pane_dead: t.pane_dead || t.id === "a" })),
+        isLoading: false,
+        isError: false,
+      };
+      rerender(frame("b", <Child tag="x" />));
+      expect(letters()).toMatchObject({ b: "F2" });
+      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
+      expect(screen.queryByTestId("hub-rail")).toBeNull();
+      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
+      expect(letters()).toMatchObject({ b: "F2" });
+      expect(letters().a).toBeUndefined();
+    });
+
+    it("the terminals of one project share a colour, a token of the theme", () => {
+      render(frame("b", <Child tag="x" />));
+      const hue = (id: string): string => mark(id).style.getPropertyValue("--hubrail-hue");
+      expect(hue("a")).toMatch(/^var\(--prov-hue-\d\)$/);
+      expect(hue("b")).toBe(hue("a"));
+      expect(hue("e")).toBe(hue("c"));
+      expect(hue("e")).not.toBe(hue("a"));
+    });
+  });
+
+  describe("the ended terminals", () => {
+    const allEnded = (): void => {
+      m.terms = { terms: fixtureTerms().map((t) => ({ ...t, pane_dead: t.id !== "b" })), isLoading: false, isError: false };
+    };
+
+    it("are one button that says how many", () => {
+      allEnded();
+      render(frame("b", <Child tag="x" />));
+      expect(kinds()).toEqual(["b", "|", "+4"]);
+      expect(ended()).toBe(screen.getByRole("button", { name: "4 ended: show them" }));
+      expect(ended().title).toBe("4 ended: show them");
+    });
+
+    it("no button when there are none", () => {
+      m.terms = { terms: fixtureTerms().filter((t) => !t.pane_dead), isLoading: false, isError: false };
+      render(frame("b", <Child tag="x" />));
+      expect(screen.queryByTestId("hub-rail-ended")).toBeNull();
+      expect(kinds()).toEqual(["a", "b", "|", "e", "c"]);
+    });
+
+    it("the current one, one this tab holds and the one beside the current one keep their own mark", () => {
+      allEnded();
+      hold(["c"]);
+      const { unmount } = render(frame("d", <Child tag="x" />));
+      expect(kinds().filter((k) => k !== "|").sort()).toEqual(["+2", "b", "c", "d"].sort());
+      expect(mark("d").getAttribute("aria-current")).toBe("page");
+      expect(mark("d").getAttribute("aria-label")).toBe("p2, claude, 00:06, ended, p2");
+      unmount();
+      act(() => publishSplit({ pageId: "b", ids: ["b", "e"], active: "b", shown: ["b", "e"], activate: () => undefined }));
+      try {
+        render(frame("b", <Child tag="x" />));
+        expect(mark("e").hasAttribute("data-beside")).toBe(true);
+        expect(kinds()).toContain("+2");
+      } finally {
+        cleanup();
+        publishSplit(null);
+      }
+    });
+
+    it("a click opens the list with the ended ones unfolded and the focus on the first; only the list is stored", () => {
+      allEnded();
+      render(frame("b", <Child tag="x" />));
+      act(() => ended().focus());
+      const before = Object.keys(window.localStorage).sort();
+      fireEvent.click(ended());
+      const group = screen.getByTestId("switch-ended") as HTMLDetailsElement;
+      expect(group.open).toBe(true);
+      expect(document.activeElement).toBe(group.querySelector("[data-switch-row]"));
+      expect((document.activeElement as HTMLElement).tabIndex).toBe(0);
+      expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("1");
+      expect(Object.keys(window.localStorage).sort()).toEqual([...before, SWITCH_OPEN_KEY].sort());
+      expect(screen.getByTestId("where").textContent).toBe("/terminals/b");
+      // It was one wish: the list opened again by the handle has them folded, and takes no focus.
+      const handle = screen.getByTestId("hub-switch-toggle");
+      act(() => handle.focus());
+      fireEvent.click(handle);
+      fireEvent.click(handle);
+      expect((screen.getByTestId("switch-ended") as HTMLDetailsElement).open).toBe(false);
+      expect(document.activeElement).toBe(handle);
+    });
+
+    it("a terminal that ends while its mark has the focus hands it to the button", () => {
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      act(() => mark("c").focus());
+      m.terms = { terms: fixtureTerms().map((t) => (t.id === "c" ? { ...t, pane_dead: true } : t)), isLoading: false, isError: false };
+      rerender(frame("b", <Child tag="x" />));
+      expect(kinds()).toContain("+2");
+      expect(document.activeElement).toBe(ended());
+    });
   });
 
   it("the foot links start a new session and open the Terminals page", () => {

@@ -19,6 +19,7 @@ import { flushSync } from "react-dom";
 import type { Terminal } from "@xterm/xterm";
 import type { HeldInput } from "../heldInput";
 import { HeldText } from "../HeldText";
+import { WaitingText, type WaitingInput } from "../WaitingText";
 import type { HistoryState } from "../shortHistory";
 import { ReadView } from "./ReadView";
 import { PhoneFindBar } from "./PhoneFindBar";
@@ -115,6 +116,8 @@ export interface PhoneTerminalProps {
   harness?: string;
   /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view, a `"fullscreen"` omp has. */
   renderer?: "fullscreen";
+  /** The first message of a new project, until its tool is ready. */
+  waitingInput?: WaitingInput;
   /** The terminal's own colours, for the box that holds its screen and its Conversation view. */
   look?: TerminalLook;
   term: PhoneTerm | null;
@@ -716,6 +719,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
             onDiscard={props.heldInput.discard}
           />
         ) : null}
+        <WaitingText waiting={props.waitingInput} phase={stream.phase} />
       </div>
       {proxyOn && debugLog ? (
         <InputDebugStrip

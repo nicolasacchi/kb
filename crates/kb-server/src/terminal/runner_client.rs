@@ -115,6 +115,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // tmux calls of up to 5 s and one write of up to 2 s, and goes on when
         // the relay hangs up.
         RunnerRequest::SetLook { .. } => Duration::from_secs(30),
+        // The runner gives git 10 s, and the disk may be slow.
+        RunnerRequest::MakeFolder { .. } => Duration::from_secs(30),
         // SEARCH — the runner stops by itself after 2 s.
         RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
@@ -1159,6 +1161,12 @@ mod tests {
             look: super::super::wire::Look::Dark,
         };
         assert_eq!(op_budget(&look, base), Duration::from_secs(30));
+        let folder = RunnerRequest::MakeFolder {
+            parent: "~".to_string(),
+            name: "garden".to_string(),
+            git: true,
+        };
+        assert_eq!(op_budget(&folder, base), Duration::from_secs(30));
         // EXEC: the command's own limit plus 15 s, with the runner's
         // default (30) and clamp (1..=120) applied, never below the base.
         let exec = |timeout_secs: Option<u64>| RunnerRequest::Exec {

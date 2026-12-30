@@ -3909,6 +3909,8 @@ pub struct ConvFindOpts {
     pub q: String,
     /// Match the prompt text only (the Mine-only lane).
     pub prompt_only: bool,
+    /// Past [`CONV_FIND_MAX_MATCHES`] list the newest matches, not the oldest.
+    pub newest: bool,
 }
 
 /// Shortest query that searches; shorter = the `find` block is absent.
@@ -4370,7 +4372,13 @@ fn conv_row_find_texts(span: &[&Turn], row: &ConvRow) -> (Option<String>, String
 }
 
 /// The CONV3 find over every row (never windowed).
-fn conv_find(view: &SessionView, rows: &[ConvRow], q: &str, prompt_only: bool) -> ConvFind {
+fn conv_find(
+    view: &SessionView,
+    rows: &[ConvRow],
+    q: &str,
+    prompt_only: bool,
+    newest: bool,
+) -> ConvFind {
     let needle: Vec<char> = conv_lower_map(q).0;
     let turns = &view.turns;
     let ranges = conv_row_ranges(view);
@@ -4400,6 +4408,9 @@ fn conv_find(view: &SessionView, rows: &[ConvRow], q: &str, prompt_only: bool) -
         }
         if let Some((field, excerpt)) = found {
             total += 1;
+            if newest && matches.len() == CONV_FIND_MAX_MATCHES {
+                matches.remove(0);
+            }
             if matches.len() < CONV_FIND_MAX_MATCHES {
                 matches.push(ConvMatch {
                     n: turns[start].ordinal,
@@ -4448,9 +4459,8 @@ pub fn conversation(view: &SessionView, opts: &ConvOpts) -> Conversation {
     }
     let rows = conv_all_rows(view);
     out.total = rows.len() as u32;
-    if let Some(q) = find_q {
-        let prompt_only = opts.find.as_ref().is_some_and(|f| f.prompt_only);
-        out.find = Some(conv_find(view, &rows, &q, prompt_only));
+    if let (Some(q), Some(f)) = (find_q, &opts.find) {
+        out.find = Some(conv_find(view, &rows, &q, f.prompt_only, f.newest));
     }
     let (start, end) = match opts.from {
         Some(f) => {
@@ -7827,6 +7837,7 @@ mod conversation_tests {
                 find: Some(ConvFindOpts {
                     q: q.into(),
                     prompt_only,
+                    ..Default::default()
                 }),
                 ..opts()
             },
@@ -7968,6 +7979,7 @@ mod conversation_tests {
                 find: Some(ConvFindOpts {
                     q: "prompt".into(),
                     prompt_only: true,
+                    ..Default::default()
                 }),
                 ..opts()
             },
@@ -7978,6 +7990,32 @@ mod conversation_tests {
         assert_eq!(f.matches.len(), CONV_FIND_MAX_MATCHES);
         assert_eq!(f.matches[0].n, 1);
         assert!(f.matches.windows(2).all(|w| w[0].n < w[1].n));
+    }
+
+    #[test]
+    fn conversation_find_can_keep_the_newest_matches() {
+        let ask = |newest| {
+            let c = conversation(
+                &big_session(),
+                &ConvOpts {
+                    find: Some(ConvFindOpts {
+                        q: "prompt".into(),
+                        prompt_only: true,
+                        newest,
+                    }),
+                    limit: 1,
+                    ..opts()
+                },
+            );
+            (c.rows[0].n, c.find.unwrap())
+        };
+        let (last, f) = ask(true);
+        assert_eq!((f.total_matches, f.truncated), (500, true));
+        assert_eq!(f.matches.len(), CONV_FIND_MAX_MATCHES);
+        // Still in the order of time, up to the newest row of the session.
+        assert!(f.matches.windows(2).all(|w| w[0].n < w[1].n));
+        assert_eq!(f.matches.last().unwrap().n, last);
+        assert!(ask(false).1.matches.last().unwrap().n < f.matches[0].n);
     }
 
     #[test]
@@ -8013,6 +8051,7 @@ mod conversation_tests {
                 find: Some(ConvFindOpts {
                     q: "answer 7".into(),
                     prompt_only: false,
+                    ..Default::default()
                 }),
                 ..opts()
             },
@@ -8028,6 +8067,7 @@ mod conversation_tests {
                 find: Some(ConvFindOpts {
                     q: "a".into(),
                     prompt_only: false,
+                    ..Default::default()
                 }),
                 ..opts()
             },
@@ -8058,6 +8098,7 @@ mod conversation_tests {
                 find: Some(ConvFindOpts {
                     q: "ABCDEFGHIJ0123".into(),
                     prompt_only: false,
+                    ..Default::default()
                 }),
                 ..opts()
             },
@@ -8069,6 +8110,7 @@ mod conversation_tests {
                 find: Some(ConvFindOpts {
                     q: "done with".into(),
                     prompt_only: false,
+                    ..Default::default()
                 }),
                 ..opts()
             },

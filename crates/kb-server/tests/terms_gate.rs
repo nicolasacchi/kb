@@ -3656,6 +3656,162 @@ async fn term_launches_if_match_flow_and_bounds_over_http() {
 }
 
 // ---------------------------------------------------------------------------
+// The folder of a new project, `POST /api/term-folders`. What may be made is
+// kb-term's (`tests/runner_folder.rs`); these are the gate, what is refused
+// before the runner is asked, and what its answers become.
+// ---------------------------------------------------------------------------
+
+fn make_folder(addr: std::net::SocketAddr, body: &str) -> reqwest::RequestBuilder {
+    client()
+        .post(format!("{}/api/term-folders", base_url(addr)))
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+}
+
+#[tokio::test]
+async fn a_refused_folder_never_dials_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let good = "{\"parent\":\"~\",\"name\":\"garden\",\"git\":true}";
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = make_folder(addr, good)
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    let own = origin_header(addr);
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    for (headers, refusal) in [
+        // This client is on loopback: that alone opens nothing.
+        (vec![("Origin", own.as_str())], "terminal-intent-required"),
+        (vec![("x-kb-intent", "terminal")], "terminal-origin-refused"),
+        (
+            vec![
+                ("Origin", own.as_str()),
+                ("x-kb-intent", "terminal"),
+                ("Authorization", token.as_str()),
+            ],
+            "terminal-token-refused",
+        ),
+    ] {
+        // The body is no JSON: the gate answers before anything reads it.
+        let mut req = make_folder(addr, "no json");
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{refusal}");
+        assert_problem(&body_text(resp).await.1, refusal);
+    }
+    let long = format!("{{\"parent\":\"~\",\"name\":\"{}\"}}", "n".repeat(513));
+    for body in [
+        "",
+        "{}",
+        "{\"parent\":\"~\"}",
+        "{\"parent\":\"\",\"name\":\"garden\"}",
+        "{\"parent\":\"~\",\"name\":\"a\\nb\"}",
+        "{\"parent\":\"~\",\"name\":\"garden\",\"mode\":\"0777\"}",
+        long.as_str(),
+    ] {
+        let resp = make_folder(addr, body)
+            .header("Origin", own.as_str())
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{body}");
+    }
+
+    // Where nothing may be started, no folder is made either.
+    let no_starts = TerminalSection {
+        max_terms: Some(0),
+        ..enabled_terminal()
+    };
+    let (_none, addr) = boot(no_starts, &fake, false).await;
+    let resp = make_folder(addr, good)
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 429);
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_folder_is_one_runner_request_and_its_answers_are_told_apart() {
+    let made = |created: bool, git: &str| {
+        let path = "/home/me/garden";
+        serde_json::json!({"path": path, "created": created, "git": git})
+    };
+    let too_old = "bad request: unknown variant `make_folder`, expected one of `list`, `launch`";
+    let urn = |tail: &str| serde_json::json!(format!("urn:kb:errors:terminal-{tail}"));
+    for (reply, status, want) in [
+        (
+            ok_reply(&made(true, "made").to_string()),
+            201,
+            made(true, "made"),
+        ),
+        (
+            ok_reply(&made(true, "failed").to_string()),
+            201,
+            made(true, "failed"),
+        ),
+        (
+            ok_reply(&made(false, "off").to_string()),
+            200,
+            made(false, "off"),
+        ),
+        (ok_reply("{\"path\":1}"), 502, urn("bad-reply")),
+        (
+            err_reply("not-found", "the folder it goes in is not there"),
+            404,
+            urn("not-found"),
+        ),
+        (
+            err_reply("bad-request", "this name cannot be the name of a folder"),
+            400,
+            serde_json::json!("urn:kb:errors:bad-request"),
+        ),
+        (
+            err_reply("bad-request", too_old),
+            409,
+            urn("runner-too-old"),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = [("make_folder".to_string(), reply)].into();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = make_folder(addr, "{\"parent\":\"~\",\"name\":\"garden\",\"git\":true}")
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{want}");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let answer: serde_json::Value = resp.json().await.unwrap();
+        let got = if status < 300 {
+            &answer
+        } else {
+            &answer["type"]
+        };
+        assert_eq!(*got, want);
+        assert_eq!(
+            fake.reqs.lock().unwrap().as_slice(),
+            [
+                serde_json::json!({"op": "make_folder", "parent": "~", "name": "garden", "git": true})
+            ]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The projects the operator works on — `GET /api/term-starts`. What is in it is
 // unit-tested (`kb_core::sessions::starts`); these are the gate and one answer.
 // ---------------------------------------------------------------------------

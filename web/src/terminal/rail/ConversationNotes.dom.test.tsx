@@ -196,7 +196,7 @@ describe("CONV3 turn notes", () => {
     expect(Object.keys(stored() ?? {})).toHaveLength(MAX_NOTES_PER_SESSION);
     expect(stored()?.[tid(2)]).toBeUndefined();
     fireEvent.click(screen.getByTestId("conv-note-cancel"));
-    writeNote(0, "edited at the cap");
+    writeNote(2, "edited at the cap");
     expect(stored()?.[tid(1)]).toBe("edited at the cap");
   });
 
@@ -211,7 +211,7 @@ describe("CONV3 turn notes", () => {
     expect(pill.getAttribute("aria-label")).toBe("Bookmarks (2)");
     expect(pill.getAttribute("title")).toBe("Bookmarked or noted turns (2)");
     fireEvent.click(pill);
-    expect(rowTurns()).toEqual([tid(1), tid(3)]);
+    expect(rowTurns()).toEqual([tid(4), tid(2)]);
     expect(screen.getByText("noted only")).toBeTruthy();
   });
 
@@ -226,7 +226,7 @@ describe("CONV3 turn notes", () => {
     expect(screen.getByTestId("conv-bm-missing").textContent).toContain("1 bookmarked or noted turn not loaded");
     fireEvent.click(screen.getByTestId("conv-bm-load-all"));
     await waitFor(() => expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded"));
-    expect(rowTurns()).toEqual([tid(5), tid(120)]);
+    expect(rowTurns()).toEqual([tid(120), tid(5)]);
   });
 
   it("search matches note text, also under Mine only, which still hides the answer excerpts", async () => {

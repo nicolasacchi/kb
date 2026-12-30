@@ -29,6 +29,34 @@ describe("Files tab fields", () => {
   });
 });
 
+describe("previews of pictures", () => {
+  it.each([
+    ["./files/filesRail.css", ".kb-filesrail__preview", /height:\s*160px/],
+    ["./files/justAttached.css", ".kb-justpic__pic", /height:\s*min\(160px, 20dvh\)/],
+    ["./files/justAttached.css", ".kb-justpic__small", /height:\s*var\(--touch-min\)/],
+  ])("%s: %s has its height before the picture is there", (file, sel, height) => {
+    expect(rule(read(file), sel)).toMatch(height);
+    expect(rule(read(file), sel)).toMatch(/overflow:\s*hidden/);
+  });
+
+  it("the phone's line is as high as the upload's line that it follows", () => {
+    // attach.css: var(--pad-1) and a 1px border around a touch target.
+    expect(rule(read("./attach/attach.css"), ".kb-attach")).toMatch(/padding:\s*var\(--pad-1\) var\(--pad-2\);[^}]*border:\s*1px/);
+    expect(rule(read("./files/justAttached.css"), ".kb-justpic--line")).toMatch(/padding:\s*var\(--pad-1\);[^}]*border:\s*1px/);
+  });
+
+  it("the whole picture is seen, and the small one of a row is larger than an icon", () => {
+    const rail = read("./files/filesRail.css");
+    expect(rule(rail, ".kb-filesrail__preview img")).toMatch(/object-fit:\s*contain/);
+    expect(read("./files/justAttached.css")).toMatch(/\.kb-justpic__pic img,\s*\.kb-justpic__small img \{[^}]*object-fit:\s*contain/);
+    expect(rule(rail, ".kb-filesrail__thumb")).toMatch(/width:\s*48px;\s*height:\s*48px/);
+  });
+
+  it("the card keeps its height at the foot of the panel: the tab above gives way", () => {
+    expect(rule(read("./files/justAttached.css"), ".kb-justpic")).toMatch(/flex:\s*none/);
+  });
+});
+
 describe("fields in the phone's sheets", () => {
   // iOS zooms the page when a field under 16 px takes the focus.
   it.each([

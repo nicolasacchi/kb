@@ -36,7 +36,7 @@ function serverFetch(all: ReturnType<typeof mkRows>, opts: { full?: FullText; mo
     const from = u.searchParams.get("conv_from");
     const limit = Number(u.searchParams.get("conv_limit") ?? "100");
     const w = serverWindow(all, gen, { from: from === null ? undefined : Number(from), limit });
-    const find = mirrorFind(all, u.searchParams.get("conv_q"), u.searchParams.get("conv_q_in"), opts.full);
+    const find = mirrorFind(all, u.searchParams.get("conv_q"), u.searchParams.get("conv_q_in"), opts.full, u.searchParams.get("conv_q_end"));
     return Promise.resolve({
       ok: true,
       status: 200,
@@ -143,13 +143,14 @@ describe("CONV3 whole-session find", () => {
     const current = (): string | null => screen.getAllByTestId("conv-find-hit").find((h) => h.getAttribute("aria-current") === "true")?.getAttribute("data-turn") ?? null;
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 11");
     const first = current();
-    expect(first).toBe(tid(29));
+    expect(first).toBe(tid(299));
     fireEvent.click(screen.getByTestId("conv-search-next"));
     expect(screen.getByTestId("conv-search-count").textContent).toBe("2 of 11");
-    expect(current()).toBe(tid(290));
+    expect(current()).toBe(tid(298));
     fireEvent.click(screen.getByTestId("conv-search-prev"));
     fireEvent.click(screen.getByTestId("conv-search-prev"));
     expect(screen.getByTestId("conv-search-count").textContent).toBe("11 of 11");
+    expect(current()).toBe(tid(29));
   });
 
   it("caps the listed hits at the server's 100 and says so", async () => {
@@ -157,8 +158,14 @@ describe("CONV3 whole-session find", () => {
     mount();
     await search("synthetic");
     await waitFor(() => expect(caption()).toContain("matches"), DEADLINE);
-    expect(caption()).toBe("Searched all 300 turns on the server (full prompt and answer text): 300 matches (showing first 100)");
-    expect(screen.getAllByTestId("conv-find-hit")).toHaveLength(100);
+    expect(caption()).toBe("Searched all 300 turns on the server (full prompt and answer text): 300 matches (showing the newest 100)");
+    const listed = (): (string | null)[] => screen.getAllByTestId("conv-find-hit").map((h) => h.getAttribute("data-turn"));
+    expect(listed()).toHaveLength(100);
+    // The first match is the newest turn, not the newest of the oldest hundred.
+    expect(listed()[0]).toBe(tid(300));
+    fireEvent.click(screen.getByTestId("conv-order"));
+    await waitFor(() => expect(caption()).toContain("(showing the oldest 100)"), DEADLINE);
+    expect(listed()[0]).toBe(tid(1));
   });
 
   it("Mine only asks for prompt text only and the caption says so", async () => {
@@ -181,12 +188,12 @@ describe("CONV3 whole-session find", () => {
     await search("zebrafish");
     await waitFor(() => expect(screen.getAllByTestId("conv-find-hit")).toHaveLength(3), DEADLINE);
     const hits = screen.getAllByTestId("conv-find-hit");
-    // Ordered by ordinal; a noted turn that is not loaded has none and lists last.
-    expect(hits.map((h) => h.getAttribute("data-turn"))).toEqual([tid(20), tid(290), tid(5)]);
-    expect(hits.map((h) => h.getAttribute("data-field"))).toEqual(["answer", "note", "note"]);
+    // The newest first, as the list; a noted turn that is not loaded has none and lists last.
+    expect(hits.map((h) => h.getAttribute("data-turn"))).toEqual([tid(290), tid(20), tid(5)]);
+    expect(hits.map((h) => h.getAttribute("data-field"))).toEqual(["note", "answer", "note"]);
     expect(hits[2].textContent).toContain("Turn not loaded");
     expect(hits[2].textContent).toContain("remember the zebrafish idea");
-    expect(hits[1].textContent).toContain("#870");
+    expect(hits[0].textContent).toContain("#870");
     expect(caption()).toContain("3 matches");
     expect(JSON.stringify(f.mock.calls)).not.toContain("remember the zebrafish idea");
   });

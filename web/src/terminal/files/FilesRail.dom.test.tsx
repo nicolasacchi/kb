@@ -14,6 +14,7 @@ import { idle, until } from "../attach/attach.testkit";
 import { TermRailContext } from "../rail/context";
 import { FilesRail } from "./FilesRail";
 import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
+import { noteAttached, useJustAttached } from "./justAttachedStore";
 import { resetRecent } from "./recentStore";
 import { resetUploads, setUploadTransport } from "./uploadRunner";
 import { clearDrafts, useDraft } from "../drafts";
@@ -110,6 +111,19 @@ afterEach(() => {
   setUploadTransport(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("the picture that was just attached", () => {
+  it.each(["claude", "omp"])("with %s opening the tab ends its card; one that comes while the tab is open has a card", async (harness) => {
+    const { result } = renderHook(() => useJustAttached(TID));
+    act(() => noteAttached(TID, [{ path: `/up/${PRE}a.png`, bytes: 3 }]));
+    expect(result.current?.name).toBe("a.png");
+    mount(undefined, harness);
+    expect(result.current).toBeNull();
+    act(() => noteAttached(TID, [{ path: `/up/${PRE}b.png`, bytes: 3 }]));
+    await flush();
+    expect(result.current?.name).toBe("b.png");
+  });
 });
 
 describe("the tab", () => {

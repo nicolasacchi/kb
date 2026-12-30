@@ -1,10 +1,11 @@
 // RAILNOW — the Now tab of the terminal's right panel: one calm column of
-// labelled sections (needs-you, activity, status, latest answer, asks for you,
-// sibling terminals, session stats), each from data the page already holds and
+// labelled sections (needs-you, activity, latest answer, asks for you, sibling
+// terminals, session stats), each from data the page already holds and
 // each stating its freshness. A verified session leads with its pulse, the same
 // facts as graphics (NowPulse). Every string from a session or slate is a text
 // node. No xterm import, no new stream and no timer that fetches (the one
-// client tick only re-words "4m ago" labels). The prompt queue is PQUI's: the
+// client tick only re-words "4m ago" labels). Model, context, cost and branch
+// are not listed here: they stand in the title bar. The prompt queue is PQUI's: the
 // last section is its empty seam.
 
 import { Fragment, useMemo, type MouseEvent, type ReactElement } from "react";
@@ -210,20 +211,6 @@ function Body({
         </ul>
       );
     }
-    case "status":
-      return s.chips.length === 0 ? (
-        <p className="kb-nowrail__none">No status reported.</p>
-      ) : (
-        <ul className="kb-nowrail__chips" role="list">
-          {s.chips.map((c) => (
-            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title} dir={c.id === "branch" ? "auto" : undefined}>
-              {c.label}
-              {/* The title is pointer-only: the same words, read after the value. */}
-              <span className="kb-nowrail__sr">{`, ${c.title}`}</span>
-            </li>
-          ))}
-        </ul>
-      );
     case "answer":
       return s.pending ? (
         <p className="kb-nowrail__none" data-testid="now-answer-pending">

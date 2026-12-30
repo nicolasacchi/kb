@@ -1,7 +1,8 @@
 // CONVPAGE/CONV2 — the controls of the Conversation rail header. Text only; no
 // fetching here (the hook owns it). The header is two rows: ConvFilterRow
 // (filters, Mine only, search toggle) and ConvMetaRow (one quiet meta line plus
-// compact buttons); the search field, the live-capture hint and the status
+// compact buttons); what loads older turns (ConvOlder) stands in the list, at the
+// end where they come; the search field, the live-capture hint and the status
 // lines render only when relevant.
 
 import { useEffect, useRef, type KeyboardEvent, type ReactElement } from "react";
@@ -9,7 +10,8 @@ import { Icon } from "@kb/ui/icons";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { RESET_MESSAGE } from "./convPages";
-import { loadedCaption, type ConvFilter } from "./conversationRows";
+import { LIVE_CAPTURE_HINT, loadedCaption, type ConvFilter } from "./conversationRows";
+import type { ConvOrder } from "./convOrder";
 import type { ConvPaging } from "./useConvPaging";
 
 const FILTER_LABEL: Record<ConvFilter, string> = {
@@ -135,12 +137,49 @@ export function ConvFilterRow({
   );
 }
 
-/** Row 2: "N of M turns loaded · As of last capture, ..." and the compact Earlier / First / Latest buttons. */
+/** Turns the list over. It is named after the order that shows: an icon in the desktop's row, words on the phone. */
+function ConvOrderButton({ order, onOrder, words = false }: { order: ConvOrder; onOrder: (o: ConvOrder) => void; words?: boolean }): ReactElement {
+  const newest = order === "newest";
+  const name = newest ? "Newest first" : "Oldest first";
+  return (
+    <button
+      type="button"
+      className="kb-convrail__btn kb-convrail__iconbtn"
+      data-testid="conv-order"
+      data-order={order}
+      aria-label={name}
+      title={newest ? "Newest first. Click for oldest first" : "Oldest first. Click for newest first"}
+      onClick={() => onOrder(newest ? "oldest" : "newest")}
+    >
+      <Icon.Sort width={14} height={14} aria-hidden="true" focusable={false} />
+      {words ? name : null}
+    </button>
+  );
+}
+
+/** What the info button opens. The phone's row has no room for the order control: there it is in here. */
+export function ConvDetails({ order, onOrder }: { order: ConvOrder; onOrder: (o: ConvOrder) => void }): ReactElement {
+  const phone = usePhonePanel();
+  return (
+    <>
+      {phone ? (
+        <div className="kb-convrail__pagerbtns">
+          <ConvOrderButton order={order} onOrder={onOrder} words />
+        </div>
+      ) : null}
+      <p className="kb-convrail__hint">{LIVE_CAPTURE_HINT}</p>
+    </>
+  );
+}
+
+/** Row 2: "N of M turns loaded · As of last capture, ..." and the compact buttons: the order (not on the phone), Latest and Oldest. */
 export function ConvMetaRow({
   paging,
   fresh,
   onFirst,
   onLatest,
+  order,
+  onOrder,
   bookmarkNav,
   hintOpen,
   onHintToggle,
@@ -149,6 +188,8 @@ export function ConvMetaRow({
   fresh: string;
   onFirst: () => void;
   onLatest: () => void;
+  order: ConvOrder;
+  onOrder: (o: ConvOrder) => void;
   /** Present only when at least one bookmarked row is in the list. */
   bookmarkNav: { onStep: (dir: 1 | -1) => void } | null;
   hintOpen: boolean;
@@ -158,6 +199,39 @@ export function ConvMetaRow({
   const loaded = loadedCaption(paging.loaded, paging.total);
   const phone = usePhonePanel();
   const lp = useLongPressLabel();
+  const newest = order === "newest";
+  // On the phone these are arrows: up is the end at the top, and that button comes first.
+  const up = <Icon.ArrowUp width={18} height={18} aria-hidden="true" focusable={false} />;
+  const down = <Icon.ArrowDown width={18} height={18} aria-hidden="true" focusable={false} />;
+  const oldestBtn = (
+    <button
+      key="oldest"
+      type="button"
+      className={phone ? "kb-convrail__btn kb-convrail__iconbtn" : "kb-convrail__btn"}
+      data-testid="conv-jump-first"
+      aria-label={phone ? "Oldest turn" : "Jump to oldest"}
+      title="Jump to oldest turn"
+      disabled={busy}
+      onClick={onFirst}
+      {...(phone ? lp.bind : {})}
+    >
+      {phone ? (newest ? down : up) : "Oldest"}
+    </button>
+  );
+  const latestBtn = (
+    <button
+      key="latest"
+      type="button"
+      className={phone ? "kb-convrail__btn kb-convrail__iconbtn" : "kb-convrail__btn"}
+      data-testid="conv-jump-latest"
+      aria-label={phone ? "Latest turn" : "Jump to latest"}
+      title="Jump to latest turn"
+      onClick={onLatest}
+      {...(phone ? lp.bind : {})}
+    >
+      {phone ? (newest ? up : down) : "Latest"}
+    </button>
+  );
   return (
     <div className="kb-convrail__row2" data-testid="conv-pager">
       <p className="kb-convrail__meta-line" title={`${loaded} · ${fresh}`}>
@@ -194,42 +268,8 @@ export function ConvMetaRow({
             </button>
           </>
         ) : null}
-        {paging.allHeld ? null : (
-          <button
-            type="button"
-            className="kb-convrail__btn"
-            data-testid="conv-load-earlier"
-            aria-label="Load earlier turns"
-            title="Load earlier turns"
-            disabled={busy}
-            onClick={paging.loadEarlier}
-          >
-            Earlier
-          </button>
-        )}
-        <button
-          type="button"
-          className={phone ? "kb-convrail__btn kb-convrail__iconbtn" : "kb-convrail__btn"}
-          data-testid="conv-jump-first"
-          aria-label={phone ? "First turn" : "Jump to first"}
-          title="Jump to first turn"
-          disabled={busy}
-          onClick={onFirst}
-          {...(phone ? lp.bind : {})}
-        >
-          {phone ? <Icon.ArrowUp width={18} height={18} aria-hidden="true" focusable={false} /> : "First"}
-        </button>
-        <button
-          type="button"
-          className={phone ? "kb-convrail__btn kb-convrail__iconbtn" : "kb-convrail__btn"}
-          data-testid="conv-jump-latest"
-          aria-label={phone ? "Latest turn" : "Jump to latest"}
-          title="Jump to latest turn"
-          onClick={onLatest}
-          {...(phone ? lp.bind : {})}
-        >
-          {phone ? <Icon.ArrowDown width={18} height={18} aria-hidden="true" focusable={false} /> : "Latest"}
-        </button>
+        {phone ? null : <ConvOrderButton order={order} onOrder={onOrder} />}
+        {newest ? [latestBtn, oldestBtn] : [oldestBtn, latestBtn]}
         <button
           type="button"
           className="kb-convrail__btn kb-convrail__iconbtn"
@@ -248,17 +288,62 @@ export function ConvMetaRow({
   );
 }
 
-/** Progress, reset and page-note lines: rendered only while present. */
+const progressText = (p: ConvPaging["progress"]): string =>
+  p ? `Loading turns: ${p.loaded} of ${p.total} loaded` : "Loading turns";
+
+/** Loads the turns before the oldest one held, and says there how that goes. While it loads the button says so and
+ *  keeps its place and the focus. */
+export function ConvOlder({
+  busy,
+  progress,
+  message,
+  onLoad,
+  onCancel,
+}: {
+  busy: ConvPaging["busy"];
+  progress: ConvPaging["progress"];
+  /** What this control's last press came to, when it did not load. */
+  message: string | null;
+  onLoad: () => void;
+  onCancel: () => void;
+}): ReactElement {
+  const loading = busy === "earlier";
+  return (
+    <div className="kb-convrail__older" data-testid="conv-older">
+      <button
+        type="button"
+        className="kb-convrail__btn"
+        data-testid="conv-load-earlier"
+        aria-disabled={busy !== null}
+        aria-busy={loading}
+        onClick={busy === null ? onLoad : undefined}
+      >
+        {loading ? <span data-testid="conv-progress">{progressText(progress)}</span> : "Load earlier turns"}
+      </button>
+      {loading ? (
+        <button type="button" className="kb-convrail__btn" data-testid="conv-cancel" onClick={onCancel}>
+          Cancel
+        </button>
+      ) : null}
+      {message ? (
+        <p className="kb-convrail__hint kb-convrail__hint--warn" data-testid="conv-page-note" role="status">
+          {message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Progress, reset and page-note lines of what the header asked for: rendered only while present. */
 export function ConvPagerNotes({ paging }: { paging: ConvPaging }): ReactElement | null {
-  const busy = paging.busy !== null;
-  if (!busy && !paging.reset && !paging.message) return null;
+  const busy = paging.busy !== null && paging.busy !== "earlier";
+  const message = paging.messageOf === "earlier" ? null : paging.message;
+  if (!busy && !paging.reset && !message) return null;
   return (
     <>
       {busy ? (
         <p className="kb-convrail__hint" data-testid="conv-progress" role="status">
-          {paging.progress
-            ? `Loading turns: ${paging.progress.loaded} of ${paging.progress.total} loaded`
-            : "Loading turns"}{" "}
+          {progressText(paging.progress)}{" "}
           <button type="button" className="kb-convrail__btn" data-testid="conv-cancel" onClick={paging.cancel}>
             Cancel
           </button>
@@ -269,9 +354,9 @@ export function ConvPagerNotes({ paging }: { paging: ConvPaging }): ReactElement
           {RESET_MESSAGE}
         </p>
       ) : null}
-      {paging.message ? (
+      {message ? (
         <p className="kb-convrail__hint kb-convrail__hint--warn" data-testid="conv-page-note" role="status">
-          {paging.message}
+          {message}
         </p>
       ) : null}
     </>

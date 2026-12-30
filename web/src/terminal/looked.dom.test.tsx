@@ -12,6 +12,7 @@ import {
   newSince,
   readMark,
   reportReader,
+  sinceAboveText,
   sinceText,
   useLookedAt,
   useLooking,
@@ -311,6 +312,8 @@ it("each list says what it counts, one of it too", () => {
   expect(sinceText(1, "prompt")).toBe("New since you looked: 1 prompt");
   expect(goToNewText({ id: id(1), count: 1, more: false }, "turn")).toBe("1 new turn since you looked. Go to the first");
   expect(goToNewText({ id: null, count: 1, more: true }, "prompt")).toBe("1+ new prompts since you looked. Go to the first");
+  expect(sinceAboveText(1, "prompt")).toBe("Above: 1 new prompt since you looked");
+  expect(goToNewText({ id: id(1), count: 2, more: false }, "prompt", "oldest")).toBe("2 new prompts since you looked. Go to the oldest");
 });
 
 describe("newSince", () => {

@@ -1,16 +1,21 @@
 // ATTACH - what is being uploaded into this terminal, with Cancel. Over the terminal's lower right corner, or
-// (`inFlow`) a line of the phone's dock. It takes no room from the grid and never takes the focus.
+// (`inFlow`) a line of the phone's dock, where a picture is then shown once it is there. It takes no room from the
+// grid and never takes the focus.
 
 import type { MouseEvent, PointerEvent, ReactElement } from "react";
 import { displayName } from "../files/displayName";
+import { JustAttachedLine } from "../files/JustAttached";
+import { useJustAttached } from "../files/justAttachedStore";
 import { cancelUploads, useUploadQueue } from "../files/uploadRunner";
 import "./attach.css";
 
 const keepFocus = (e: MouseEvent | PointerEvent): void => e.preventDefault();
 
-export function AttachStatus({ termId, inFlow = false }: { termId: string; inFlow?: boolean }): ReactElement | null {
+/** `asks`: the agent waits for an answer, which goes first: the picture is not shown meanwhile. */
+export function AttachStatus({ termId, inFlow = false, asks = false }: { termId: string; inFlow?: boolean; asks?: boolean }): ReactElement | null {
+  const just = useJustAttached(termId);
   const open = useUploadQueue(termId).items.filter((i) => i.status === "uploading" || i.status === "queued");
-  if (open.length === 0) return null;
+  if (open.length === 0) return inFlow && !asks && just !== null ? <JustAttachedLine termId={termId} just={just} /> : null;
   const now = open.find((i) => i.status === "uploading") ?? open[0];
   const name = displayName(now.file.name);
   const pct = now.total > 0 ? Math.min(100, Math.floor((now.loaded / now.total) * 100)) : 0;

@@ -6,8 +6,8 @@
 // VirtualList pattern), keyed by turn id so a prepend keeps every measured
 // size. A prepend keeps the row the operator was looking at where it was: the
 // first visible row id + its offset are recorded on scroll and restored after
-// the rows change (virtual coordinates first, then a few animation frames of
-// DOM drift correction).
+// the rows change (windowed: virtual coordinates first, then a few animation
+// frames of DOM drift correction).
 //
 // Rows are memoised: a row re-renders for its own data, its match mark and the
 // shared bookmark/note/resend state, never for the rail's freshness tick or a
@@ -15,6 +15,11 @@
 // most once per animation frame; a row change flushes a measurement still
 // pending before React writes the new rows, so a prepend always restores the
 // row that was at the top when it landed.
+//
+// The rows come in the order they are drawn. With the newest on top
+// (`newestFirst`) a new turn lands ABOVE what is read, and so does the answer of
+// the turn before: every row change then keeps the row that is read where it was,
+// except for a reader who is at the top, who sees the new turn.
 
 import {
   Component,
@@ -28,6 +33,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactElement,
+  type ReactNode,
   type Ref,
 } from "react";
 import { useVirtualizer, type VirtualizerOptions } from "@tanstack/react-virtual";
@@ -91,14 +97,20 @@ interface Props {
   notes?: RowNotes | null;
   /** CONVCOPY: fetches one turn's full answer on click; absent hides "Copy answer". */
   copyAnswer?: CopyAnswer;
-  /** A line of text before the row `id` ("New since you looked"). */
+  /** A line of text before the row `id` ("New since you looked"); with the newest on top it stands after it. */
   line?: { id: string; text: string } | null;
+  /** The newest turn is the first row. */
+  newestFirst?: boolean;
+  /** The control that loads older turns: it stands at the end where they come. */
+  older?: ReactNode;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
 
 const ESTIMATE_ROW_PX = 140;
 const OVERSCAN = 6;
+/** Scrolled less than this is at the top. */
+const AT_TOP_PX = 8;
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -114,15 +126,16 @@ interface RowProps {
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
   copyAnswer?: CopyAnswer;
-  /** The line that stands before this row. */
+  /** The line that stands before this row, or after it (`lineAfter`). */
   line?: string;
+  lineAfter?: boolean;
   windowedIndex?: number;
   /** Windowed only: the row's offset in the list (px). A number, so an unmoved row keeps equal props. */
   start?: number;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, line, windowedIndex, start, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, line, lineAfter = false, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
@@ -192,6 +205,12 @@ const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks
   const onCopy = async (): Promise<void> => {
     if (!(await tryWriteClipboardText(copyText(row)))) toast.err("Could not copy to the clipboard");
   };
+  const lineEl =
+    line === undefined ? null : (
+      <p className={lineAfter ? "kb-convrail__since kb-convrail__since--after" : "kb-convrail__since"} data-testid="conv-since">
+        {line}
+      </p>
+    );
   return (
     <li
       className={windowedIndex === undefined ? "kb-convrail__row" : "kb-convrail__row kb-convrail__row--win"}
@@ -204,11 +223,7 @@ const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks
       style={start === undefined ? undefined : { transform: `translateY(${start}px)` }}
       ref={measureRef}
     >
-      {line === undefined ? null : (
-        <p className="kb-convrail__since" data-testid="conv-since">
-          {line}
-        </p>
-      )}
+      {lineAfter ? null : lineEl}
       <div className="kb-convrail__card">
         {phone ? (
           // PHUICONV: ONE row of 44 px verbs: open, copy, star, Paste prompt (text, it writes to the
@@ -450,6 +465,7 @@ const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks
           {row.subagents.n > 0 ? <span className="kb-convrail__count">{plural(row.subagents.n, "subagent")}</span> : null}
         </div>
       </div>
+      {lineAfter ? lineEl : null}
     </li>
   );
 });
@@ -459,14 +475,14 @@ interface WindowedHandle {
   startOf: (index: number) => number | null;
 }
 
-interface WindowedProps extends Omit<Props, "virtualOptions"> {
+interface WindowedProps extends Omit<Props, "virtualOptions" | "older"> {
   scrollerRef: { current: HTMLDivElement | null };
   overrides?: VirtualOverrides;
   markOf: (id: string) => MatchMark;
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer, line },
+  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer, line, newestFirst },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -508,6 +524,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             notes={notes}
             copyAnswer={copyAnswer}
             line={line?.id === r.id ? line.text : undefined}
+            lineAfter={newestFirst}
             windowedIndex={v.index}
             start={v.start}
             measureRef={virt.measureElement}
@@ -551,7 +568,7 @@ class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
 }
 
 const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, line, virtualOptions },
+  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, line, newestFirst = false, older, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -570,6 +587,9 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
   const prevFirstRef = useRef<string | null>(null);
   const lineAt = line?.id ?? null;
   const prevLineRef = useRef({ rows, lineAt });
+  const prevOrderRef = useRef(newestFirst);
+  /** The reader was at the top when the rows last changed, and is not writing in one of them. */
+  const atTopRef = useRef(true);
   /** The animation frame a scroll scheduled its anchor measurement on; 0 = none pending. */
   const captureFrameRef = useRef(0);
   const windowed = rows.length > WINDOW_THRESHOLD;
@@ -613,7 +633,13 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
   };
   // A scroll whose measurement has not run yet must still count before the rows change under it.
   const flushCapture = (): void => {
-    if (captureFrameRef.current !== 0) captureAnchor();
+    // With the newest on top any change restores the anchor, so it is measured at each: what is above it may have
+    // changed its height since the last scroll.
+    if (newestFirst || captureFrameRef.current !== 0) captureAnchor();
+    const sc = scrollerRef.current;
+    const at = document.activeElement;
+    const writing = at instanceof HTMLTextAreaElement && sc !== null && sc.contains(at);
+    atTopRef.current = sc !== null && sc.scrollTop <= AT_TOP_PX && !writing;
   };
   useEffect(
     () => () => {
@@ -646,7 +672,9 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
     };
     const d0 = drift();
     if (Math.abs(d0) > 0.5) sc.scrollTop += d0;
-    if (typeof requestAnimationFrame !== "function") return;
+    // Every row of a plain list is laid out already. Only a windowed one still measures rows; correcting the plain one
+    // later would undo what the reader scrolls meanwhile.
+    if (!windowed || typeof requestAnimationFrame !== "function") return;
     settlingRef.current = true;
     const gen = settleGenRef.current;
     let frames = 0;
@@ -666,13 +694,33 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
 
   // After every row change: a prepend restores the recorded anchor, and so does
   // a line that comes, goes or moves among the same rows; anything else just
-  // refreshes it.
+  // refreshes it. With the newest on top anything can have changed above what is
+  // read, so there every change restores it, but not for a reader at the top. The
+  // other order starts at its top.
   useLayoutEffect(() => {
     const first = rows.length > 0 ? rows[0].id : null;
     const prevFirst = prevFirstRef.current;
     prevFirstRef.current = first;
     const was = prevLineRef.current;
     prevLineRef.current = { rows, lineAt };
+    const turned = prevOrderRef.current !== newestFirst;
+    prevOrderRef.current = newestFirst;
+    if (turned) {
+      cancelSettle();
+      if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
+      captureAnchor();
+      return;
+    }
+    if (newestFirst) {
+      const read = anchorRef.current?.id;
+      if (!atTopRef.current && rows.some((r) => r.id === read)) {
+        restoreAnchor();
+        return;
+      }
+      cancelSettle();
+      captureAnchor();
+      return;
+    }
     const lineMoved = was.rows === rows && was.lineAt !== lineAt;
     if (lineMoved || (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst))) {
       restoreAnchor();
@@ -681,7 +729,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
     captureAnchor();
     // restoreAnchor/captureAnchor read refs and `rows` of this very render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, lineAt]);
+  }, [rows, lineAt, newestFirst]);
 
   useImperativeHandle(handleRef, () => ({
     scrollToId: (id, align = "center") => {
@@ -760,10 +808,12 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
       className="kb-convrail__scroll"
       data-testid="conv-scroll"
       data-windowed={windowed ? "true" : "false"}
+      data-order={newestFirst ? "newest" : "oldest"}
       ref={setScrollerRef}
       onScroll={scheduleCapture}
     >
       <BeforeRowsCommit rows={rows} lineAt={lineAt} flush={flushCapture} />
+      {newestFirst ? null : older}
       {windowed ? (
         scroller === null ? null : (
         <WindowedBody
@@ -782,15 +832,17 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
           notes={notes}
           copyAnswer={copyAnswer}
           line={line}
+          newestFirst={newestFirst}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} />
+            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} lineAfter={newestFirst} />
           ))}
         </ul>
       )}
+      {newestFirst ? older : null}
     </div>
   );
 });

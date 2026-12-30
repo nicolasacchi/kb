@@ -400,11 +400,13 @@ test.describe("HUBSWITCH switcher column", () => {
       await expect(rail).toBeVisible();
       const side = (await page.locator(".kb-hubframe__side").boundingBox())!;
       expect(Math.abs(side.width - 44), `side column width ${side.width}`).toBeLessThanOrEqual(1);
-      // One mark per terminal in the list's order: this project (needs you first), everywhere, then the ended one.
+      // One mark per live terminal in the list's order: this project (needs you first), everywhere. The ended one
+      // is in the button after them.
       const marks = rail.locator('[data-testid="hub-rail-mark"]');
-      await expect(marks).toHaveCount(4);
-      expect(await marks.evaluateAll((els) => els.map((e) => e.getAttribute("data-term")))).toEqual([SW_A, TERM_ID, SW_C, SW_D]);
-      expect(await marks.evaluateAll((els) => els.map((e) => e.getAttribute("data-run")))).toEqual(["needs", "working", "working", "ended"]);
+      await expect(marks).toHaveCount(3);
+      expect(await marks.evaluateAll((els) => els.map((e) => e.getAttribute("data-term")))).toEqual([SW_A, TERM_ID, SW_C]);
+      expect(await marks.evaluateAll((els) => els.map((e) => e.getAttribute("data-run")))).toEqual(["needs", "working", "working"]);
+      await expect(rail.locator('[data-testid="hub-rail-ended"]')).toHaveText("1");
       await expect(rail.locator('[data-testid="hub-rail-sep"]')).toHaveCount(2);
       await expect(rail.locator('[data-testid="hub-rail-needs"]')).toContainText("1");
       await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -432,7 +434,6 @@ test.describe("HUBSWITCH switcher column", () => {
     // (Attention words may follow: ", asks for you" / ", finished".)
     await expect(mark(SW_C)).toHaveAccessibleName(/^starting…, working, p2/);
     await expect(mark(SW_A)).toHaveAccessibleName(/^starting…, needs you, p1/);
-    await expect(mark(SW_D)).toHaveAccessibleName(/^p2, [a-z]+, \d\d:\d\d, ended, p2/);
     await expect(mark(SW_C)).not.toHaveAttribute("title", /.*/);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     const before = await page.evaluate(() => history.length);
@@ -452,6 +453,73 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(mark(TERM_ID)).toHaveAttribute("aria-current", "page");
   });
 
+  // LISTMARKS: a tile says which terminal it is (two letters of its own), and nothing on it covers anything else.
+  test("every rail tile has its own letters, clear of its state and its dot, inside the 44 px column", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const names = ["Wide MW widgets", "Wide MW wagons", "Fix login"];
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [SW_A, TERM_ID, SW_C].map((id, i) =>
+            row(id, { cwd: "/synthetic/p1", blocked: i === 0, label: names[i], pinned: false, started_unix: 1760000100 + i }),
+          ),
+        }),
+      });
+    });
+    await screenRead(page);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const marks = page.locator('[data-testid="hub-rail-mark"]');
+    await expect(marks).toHaveCount(3, { timeout: 20_000 });
+    const column = (await page.locator(".kb-hubframe__side").boundingBox())!;
+    expect(Math.abs(column.width - 44)).toBeLessThanOrEqual(1);
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const tile = marks.nth(i);
+      const text = tile.locator('[data-testid="hub-rail-letters"]');
+      seen.push((await text.textContent()) ?? "");
+      expect(await text.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
+      const box = (await tile.boundingBox())!;
+      const letters = (await text.boundingBox())!;
+      const state = (await tile.locator(".kb-statemark").boundingBox())!;
+      expect(box.x, "tile left").toBeGreaterThanOrEqual(column.x);
+      expect(box.x + box.width, "tile right").toBeLessThanOrEqual(column.x + column.width);
+      expect(letters.x, "letters left").toBeGreaterThanOrEqual(box.x);
+      expect(letters.x + letters.width, "letters right").toBeLessThanOrEqual(box.x + box.width);
+      expect(letters.y + letters.height, "letters end above the state").toBeLessThanOrEqual(state.y + 0.5);
+      const dot = tile.locator('[data-testid="hub-rail-dot"]');
+      if ((await dot.count()) > 0) {
+        const d = (await dot.boundingBox())!;
+        expect(d.y + d.height, "the dot ends above the state").toBeLessThanOrEqual(state.y);
+      }
+    }
+    expect(new Set(seen).size, seen.join(" ")).toBe(3);
+    expect(seen).toContain("FL");
+  });
+
+  test("the ended button opens the list at its ended terminals, with the focus there", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await switchTerms(page);
+    await screenRead(page);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const button = page.getByRole("button", { name: "1 ended: show them" });
+    await expect(button).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await button.click();
+    await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible();
+    await expect(page.locator('[data-testid="switch-ended"]')).toHaveAttribute("open", /.*/);
+    const row = page.locator(`[data-switch-row][data-term="${SW_D}"]`);
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport();
+    // Nothing was switched, and the list is stored as open just as by its handle.
+    await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
+    expect(await page.evaluate(() => window.localStorage.getItem("kb-term-switch-open"))).toBe("1");
+  });
+
   test("the rail is one tab stop: arrows, Home and End move between marks; the foot links lead to the launcher and the list page", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
@@ -466,8 +534,14 @@ test.describe("HUBSWITCH switcher column", () => {
     await mark(TERM_ID).focus();
     await page.keyboard.press("ArrowDown");
     await expect(mark(SW_C)).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(mark(SW_A)).toBeFocused();
     await page.keyboard.press("End");
-    await expect(mark(SW_D)).toBeFocused();
+    await expect(mark(SW_C)).toBeFocused();
+    // The ended ones are the next Tab stop.
+    await page.keyboard.press("Tab");
+    await expect(page.locator('[data-testid="hub-rail-ended"]')).toBeFocused();
+    await mark(SW_C).focus();
     await page.keyboard.press("Home");
     await expect(mark(SW_A)).toBeFocused();
     await page.keyboard.press("ArrowUp");

@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }) => {
 // Every network read the page makes for a surface is
 // mocked with synthetic values, and the clock is FIXED (Date only: pausing it
 // would freeze the stream and the sheet, which run on timers).
-// TERMUI: every desktop shot shows the 44 px rail of state marks at the left
+// TERMUI: every desktop shot shows the 44 px rail of tiles at the left
 // (nothing is stored for the switcher column, so it is collapsed) and the title
 // bar's state pill; `desktop-rail-mini` pins the right rail's 44 px strip.
 
@@ -594,7 +594,7 @@ for (const vp of [
     test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
 
     // D1: the collapsed switcher column owns a gutter; nothing sits under it. TERMUI: collapsed is the 44 px
-    // rail (the handle over one state mark per terminal) at both widths, where it was a 25 px handle alone.
+    // rail (the handle over one tile per terminal) at both widths, where it was a 25 px handle alone.
     test("the collapsed Terminals column overlaps neither the pane title nor the title bar's buttons", async ({ page }) => {
       await openBlocked(page, "open");
       await expect(page.locator(id("hub-switch-toggle"))).toHaveAttribute("aria-expanded", "false");

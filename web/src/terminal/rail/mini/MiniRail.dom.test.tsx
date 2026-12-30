@@ -13,6 +13,7 @@ import type { HubRow } from "../../hub/termHub";
 const hub = vi.hoisted(() => ({ rows: [] as unknown[] }));
 vi.mock("../../hub/useSwitchRows", () => ({ useSwitchRows: () => hub.rows }));
 
+import { dismissJustAttached, noteAttached, resetJustAttached } from "../../files/justAttachedStore";
 import { mkTerm } from "../../hub/switchTestKit";
 import { TermRailContext } from "../context";
 import type { RailTab, RailTabId } from "../registry";
@@ -84,11 +85,26 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetJustAttached();
   vi.useRealTimers();
   for (const f of Object.values(calls)) f.mockReset();
 });
 
 describe("MiniRail", () => {
+  it("Files has a mark, and says so, while a picture was just attached to this terminal", () => {
+    render(mini());
+    const files = screen.getByTestId("mini-tab-files");
+    act(() => noteAttached("t2", [{ path: "/up/x.png", bytes: 1 }]));
+    expect(screen.queryByTestId("mini-fresh")).toBeNull();
+    act(() => noteAttached("t1", [{ path: "/up/a.png", bytes: 1 }]));
+    expect(files.contains(screen.getByTestId("mini-fresh"))).toBe(true);
+    expect(files.getAttribute("aria-label")).toBe("Open Files, 2 pending, a picture was just attached");
+    expect(screen.getAllByTestId("mini-fresh")).toHaveLength(1);
+    act(() => dismissJustAttached("t1"));
+    expect(screen.queryByTestId("mini-fresh")).toBeNull();
+    expect(files.getAttribute("aria-label")).toBe("Open Files, 2 pending");
+  });
+
   it("is a named landmark carrying the rail's id", () => {
     render(mini());
     const rail = screen.getByTestId("term-rail-mini");

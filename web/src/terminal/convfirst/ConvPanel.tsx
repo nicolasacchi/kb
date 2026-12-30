@@ -375,7 +375,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
       <WhenDoneBar termId={termId} count={row.when_done} goOn={row.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
-      {phone ? <AttachStatus termId={termId} inFlow /> : null}
+      {phone ? <AttachStatus termId={termId} inFlow asks={blocked} /> : null}
       <Composer
         drive={drive}
         bracketPaste={row.bracket_paste_flag}

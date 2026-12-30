@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { quadPng } from "./spa-terminal-gfx-lib";
 
 // FILESTAB - the Files tab as one simple list of lists: what the session showed, what changed in its folder, what is
 // attached, what is kept, and that a file opens where one stands. Every read is mocked with synthetic names and bytes.
@@ -144,5 +145,100 @@ test.describe("FILESTAB on a phone", () => {
     await page.evaluate(() => history.back());
     await expect(sheet).toHaveAttribute("data-open", "0");
     expect(new URL(page.url()).pathname).toContain(TERM_ID);
+  });
+});
+
+// PICPREVIEW - a picture that was just uploaded can be seen without opening the Files tab.
+const PICTURE = "222222222222-shot.png";
+const uploaded = {
+  path: `/run/synthetic/up/${PICTURE}`,
+  name: "shot.png",
+  bytes: 900,
+  kind: "image",
+  sha256: "2".repeat(64),
+  mime: "image/png",
+  kb: { status: "skipped", reason: "not-configured", id: null, stub_rel: null, created: null, inlined: null },
+};
+
+/** The upload, and the picture behind its door from then on. */
+async function stubPicture(page: Page, harness: string): Promise<{ pictures: (string | undefined)[] }> {
+  const wire = { pictures: [] as (string | undefined)[] };
+  let there = false;
+  await stub(page, harness);
+  await page.route(`**/api/terms/${TERM_ID}/files?*`, (route) => {
+    there = true;
+    return route.fulfill(json(uploaded));
+  });
+  await page.route(`**/api/terms/${TERM_ID}/paste`, (route) => route.fulfill(json({})));
+  await page.route(new RegExp(`/api/terms/${TERM_ID}/ls\\?.*root=up`), (route) =>
+    route.fulfill(json(listing("up", "/run/synthetic/up", [file("111111111111-notes.txt"), ...(there ? [{ ...file(PICTURE, 1), bytes: 900 }] : [])]))),
+  );
+  await page.route(new RegExp(`/api/terms/${TERM_ID}/file\\?.*shot\\.png`), (route) => {
+    wire.pictures.push(route.request().headers()["x-kb-intent"]);
+    return route.fulfill({ status: 200, headers: { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment" }, body: quadPng(640, 360) });
+  });
+  return wire;
+}
+
+/** Paste a picture into the terminal; its bytes are the ones the door gives back. */
+const pastePicture = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const ta = document.querySelector<HTMLElement>('[data-testid="kb-terminal"] .xterm-helper-textarea')!;
+    ta.focus();
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(900)], "shot.png", { type: "image/png" }));
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+
+const drawn = (page: Page, sel: string) => page.locator(sel).evaluate((e) => (e as HTMLImageElement).naturalWidth);
+
+for (const harness of ["claude", "omp"]) {
+  test(`PICPREVIEW on the computer (${harness}): the picture is on the panel at once, and whole in the Files tab`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    const wire = await stubPicture(page, harness);
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await page.locator('[data-testid="term-tab-board"]').click();
+    await pastePicture(page);
+    const card = page.locator('[data-testid="just-attached"]');
+    await expect(card.locator("img")).toBeVisible({ timeout: 15_000 });
+    expect(await drawn(page, '[data-testid="just-attached"] img')).toBe(640);
+    expect(wire.pictures).toEqual(["terminal"]);
+    await expect(card).toContainText("shot.png");
+    // The tab and the keyboard stay, and the card is whole on the page.
+    await expect(page.locator('[data-testid="term-tab-board"]')).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    const box = (await card.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(900);
+    await card.getByRole("button", { name: "Show in Files" }).click();
+    await expect(card).toHaveCount(0);
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    const row = page.locator('[data-testid="attached-row"]').first();
+    const whole = row.getByRole("button", { name: "Large view of shot.png" });
+    await expect(whole).toBeInViewport();
+    expect((await whole.boundingBox())!.height).toBeCloseTo(160, 0);
+    await whole.click();
+    await expect(page.getByRole("dialog", { name: "Picture" }).getByAltText("shot.png")).toBeVisible();
+  });
+}
+
+test.describe("PICPREVIEW on a phone", () => {
+  test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+
+  test("the picture stands in the dock where the upload was shown; its close is 44 px", async ({ page }) => {
+    await stubPicture(page, "claude");
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expect(page.locator('[data-testid="kb-drive"]')).toBeVisible({ timeout: 30_000 });
+    await page.locator('[data-testid="kb-drive"] input[type="file"]').first().setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: quadPng(640, 360) });
+    const line = page.locator('[data-testid="kb-drive"] [data-testid="just-attached-line"]');
+    await expect(line.locator("img")).toBeVisible({ timeout: 15_000 });
+    await expect(line).toContainText("shot.png");
+    const close = line.getByRole("button", { name: "Close the preview" });
+    const box = (await close.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(43.5);
+    expect(box.x + box.width).toBeLessThanOrEqual(361);
+    expect((await line.boundingBox())!.height).toBeLessThanOrEqual(55);
+    await close.tap();
+    await expect(line).toHaveCount(0);
   });
 });

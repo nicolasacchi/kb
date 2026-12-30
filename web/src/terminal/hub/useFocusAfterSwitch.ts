@@ -6,7 +6,8 @@
 //   terminal's project). Focus is put on the open terminal's row or mark
 //   (`aria-current="page"`).
 // - a change of the groups alone: the terminal just opened joins "Open", a held
-//   one is dropped. Focus is put back on the same terminal's row or mark.
+//   one is dropped. Focus is put back on the same terminal's row or mark. One
+//   that ended has no mark any more: focus is put on the button it is folded in.
 //
 // When focus was anywhere else (the terminal, a dialog, the page), has gone
 // there meanwhile, or the focused element is still there, it is left alone. A
@@ -50,5 +51,6 @@ export function useFocusAfterSwitch(ref: RefObject<HTMLElement | null>, currentI
     for (const el of ref.current?.querySelectorAll<HTMLElement>("[data-term]") ?? []) {
       if (el.dataset.term === w.id) return el.focus();
     }
+    ref.current?.querySelector<HTMLElement>("[data-rail-ended]")?.focus();
   }, [ref, currentId, groups]);
 }

@@ -409,6 +409,18 @@ pub enum RunnerRequest {
         /// The new look.
         look: Look,
     },
+    /// Make one new folder for a new project; the runner answers
+    /// [`TermFolder`], for a folder that was there already too. An older
+    /// runner answers `bad-request` (unknown variant `make_folder`).
+    MakeFolder {
+        /// The folder it goes in: absolute, or `~` or `~/...`.
+        parent: String,
+        /// The name of the new folder.
+        name: String,
+        /// Also make an empty git repository in it.
+        #[serde(default)]
+        git: bool,
+    },
     /// Search one text in the screen and the scroll-back of every session
     /// (SEARCH); the runner answers [`TermSearchReply`]. An older
     /// runner answers `bad-request` (unknown variant `search`).
@@ -713,6 +725,28 @@ pub enum RunnerRequest {
 pub struct ExistsData {
     /// Whether the session's holder socket is there.
     pub exists: bool,
+}
+
+// The folder of a new project, as `POST /api/term-folders` answers it. Mirrors
+// `kb-term`'s `FolderData`. `created` false: it was there already and nothing
+// was changed. `git`: the empty repository in it; "failed": the folder is there,
+// the repository is not. (Plain comments: ts-rs would copy doc comments into the
+// generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermFolder {
+    pub path: String,
+    pub created: bool,
+    pub git: TermFolderGit,
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TermFolderGit {
+    Off,
+    Made,
+    Failed,
 }
 
 /// The `data` of a successful `upload` reply, and the body kb-server
@@ -1293,6 +1327,14 @@ pub struct TermMeta {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_folder_reply_matches_the_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/folder_data.json");
+        let data: TermFolder = serde_json::from_str(golden).unwrap();
+        assert_eq!((data.created, data.git), (true, TermFolderGit::Made));
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+    }
+
     /// The upstream T1 goldens, read from `crates/kb-term/tests/golden/`
     /// with `include_str!` so a drift in the merged contract
     /// (`crates/kb-term/src/wire.rs` / the golden files) fails this
@@ -1387,6 +1429,10 @@ mod tests {
             (
                 "req_set_look",
                 include_str!("../../../kb-term/tests/golden/req_set_look.json"),
+            ),
+            (
+                "req_make_folder",
+                include_str!("../../../kb-term/tests/golden/req_make_folder.json"),
             ),
             (
                 "req_launch_look",

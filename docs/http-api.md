@@ -2109,7 +2109,10 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             total_matches, truncated,
                                             matches: [{n, id, field:
                                             prompt|answer|ask, excerpt}]}`
-                                            with at most 100 matches and
+                                            with at most 100 matches (in the
+                                            order of time: the oldest 100,
+                                            or the newest with
+                                            `&conv_q_end=newest`) and
                                             excerpts of at most 160 chars
                                             cut from already-scrubbed text.
                                             Under 2 chars is ignored, over
@@ -6547,6 +6550,28 @@ GET    /api/term-starts                     the projects the operator works on, 
                                             reads it. The runner is not asked.
                                             500 when no sessions corpus could be
                                             read [terminal]
+POST   /api/term-folders                    {parent, name, git?}: the runner makes one
+                                            new folder `name` in `parent`, for a new
+                                            project, with an empty git repository
+                                            when `git` is true (no commit, no
+                                            remote). `parent` is absolute, or `~` or
+                                            `~/...` for the home of the runner's
+                                            user; it must be there and be no link.
+                                            Answers {path, created, git:"off"|
+                                            "made"|"failed"}: 201 for a new folder,
+                                            200 with `created: false` for one that
+                                            was there, which is not touched. When
+                                            git fails the folder stays. 400 for a
+                                            name or a path that is not plain, 403
+                                            `terminal-denied` without permission,
+                                            404 `terminal-not-found` when `parent`
+                                            is not there, 409
+                                            `terminal-runner-too-old`, 422
+                                            `terminal-not-a-file` when the name is
+                                            taken by something else, 429
+                                            `terminal-cap` where `max_terms` is 0.
+                                            Not logged with its name or path, on no
+                                            event [terminal]
 GET    /api/term-looked                     when each session was last looked at,
                                             on any device: {rev, looks:[{session,
                                             at, turn}]} + ETag "<rev>", oldest

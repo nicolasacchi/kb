@@ -19,8 +19,13 @@
   font-size: var(--fs-sm);
   line-height: var(--lh-tight);
 }
+/* A first message that waits (WaitingText.tsx) lies at the other end: the question before it is at the top. */
+.kb-heldtext--waits {
+  top: auto;
+  bottom: var(--pad-2);
+}
 /* Below the bar of a conversation that lies over the terminal. */
-.kb-convview ~ .kb-heldtext {
+.kb-convview ~ .kb-heldtext:not(.kb-heldtext--waits) {
   top: calc(var(--ctl-h) + var(--pad-2) * 2);
 }
 .kb-heldtext__note {
@@ -50,7 +55,7 @@
     min-width: var(--touch-min);
     min-height: var(--touch-min);
   }
-  .kb-convview ~ .kb-heldtext {
+  .kb-convview ~ .kb-heldtext:not(.kb-heldtext--waits) {
     top: calc(var(--touch-min) + var(--pad-2) * 2);
   }
 }

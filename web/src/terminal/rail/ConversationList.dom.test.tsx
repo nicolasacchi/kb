@@ -42,7 +42,7 @@ const virtual: VirtualOverrides = {
   },
 };
 
-function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null, line: { id: string; text: string } | null = null) {
+function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null, line: { id: string; text: string } | null = null, newestFirst = false) {
   return (
     <ConversationList termId="t1"
       ref={ref}
@@ -53,6 +53,7 @@ function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null
       matches={NONE}
       current={current}
       line={line}
+      newestFirst={newestFirst}
       virtualOptions={virtual}
     />
   );
@@ -162,7 +163,7 @@ describe("ConversationList windowing", () => {
 });
 
 describe("ConversationList stable scroll", () => {
-  /** Lays rows out 100 px tall, 40 more for the one the line stands before; `scroller` counts the scroller's own box reads (one per anchor measurement). */
+  /** Lays rows out 100 px tall, 40 more for the one with the line, 60 more for one that says "tall"; `scroller` counts the scroller's own box reads (one per anchor measurement). */
   function geometry() {
     const reads = { scroller: 0 };
     const rect = (top: number, h: number): DOMRect =>
@@ -175,10 +176,12 @@ describe("ConversationList stable scroll", () => {
       }
       const sc = this.closest<HTMLElement>('[data-testid="conv-scroll"]');
       if (tid === "conv-row" && sc) {
+        const high = (r: Element): number =>
+          100 + (r.querySelector('[data-testid="conv-since"]') !== null ? 40 : 0) + (r.textContent!.includes("tall") ? 60 : 0);
+        const at = /translateY\(([\d.]+)px\)/.exec(this.style.transform);
         const all = Array.from(sc.querySelectorAll('[data-testid="conv-row"]'));
-        const idx = all.indexOf(this);
-        const withLine = all.findIndex((r) => r.querySelector('[data-testid="conv-since"]') !== null);
-        return rect(idx * 100 + (withLine >= 0 && idx > withLine ? 40 : 0) - sc.scrollTop, idx === withLine ? 140 : 100);
+        const top = at ? Number(at[1]) : all.slice(0, all.indexOf(this)).reduce((sum, r) => sum + high(r), 0);
+        return rect(top - sc.scrollTop, high(this));
       }
       return rect(0, 0);
     });
@@ -220,6 +223,126 @@ describe("ConversationList stable scroll", () => {
     fireEvent.scroll(sc);
     rerender(list(all));
     expect(sc.scrollTop).toBe(2500);
+  });
+
+  describe("with the newest on top", () => {
+    const newest = (rows: ConvRow[], line: { id: string; text: string } | null = null) => list([...rows].reverse(), undefined, null, line, true);
+    const top = (sc: HTMLElement, id: string): number => sc.querySelector(`[data-turn="${id}"]`)!.getBoundingClientRect().top;
+
+    it("a new turn leaves the row that is read where it was", () => {
+      geometry();
+      const all = mkRows(61);
+      const { getByTestId, rerender } = render(newest(all.slice(0, 60)));
+      const sc = getByTestId("conv-scroll");
+      sc.scrollTop = 2530;
+      fireEvent.scroll(sc);
+      rerender(newest(all));
+      expect(sc.scrollTop).toBe(2630);
+    });
+
+    it("a reader who scrolls on right after a new turn is not pulled back", () => {
+      const frames = stubFrames();
+      geometry();
+      const all = mkRows(61);
+      const { getByTestId, rerender } = render(newest(all.slice(0, 60)));
+      const sc = getByTestId("conv-scroll");
+      sc.scrollTop = 2500;
+      fireEvent.scroll(sc);
+      frames.run();
+      rerender(newest(all));
+      expect(sc.scrollTop).toBe(2600);
+      sc.scrollTop = 2700;
+      fireEvent.scroll(sc);
+      for (let i = 0; i < 5; i += 1) frames.run();
+      expect(sc.scrollTop).toBe(2700);
+    });
+
+    it("a reader at the top sees the new turn", () => {
+      geometry();
+      const all = mkRows(61);
+      const { getByTestId, getAllByTestId, rerender } = render(newest(all.slice(0, 60)));
+      rerender(newest(all));
+      expect(getByTestId("conv-scroll").scrollTop).toBe(0);
+      expect(getAllByTestId("conv-row")[0].getAttribute("data-turn")).toBe(all[60].id);
+    });
+
+    it("a note that is being written at the top does not move under the hands", () => {
+      geometry();
+      const all = mkRows(61);
+      const notes = { get: () => undefined, save: () => "saved" as const, remove: () => undefined };
+      const el = (rows: ConvRow[]) => (
+        <ConversationList termId="t1" rows={[...rows].reverse()} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} notes={notes} newestFirst virtualOptions={virtual} />
+      );
+      const { getByTestId, getAllByTestId, rerender } = render(el(all.slice(0, 60)));
+      fireEvent.click(getAllByTestId("conv-note-toggle")[0]);
+      expect(document.activeElement).toBe(getByTestId("conv-note-input"));
+      rerender(el(all));
+      expect(getByTestId("conv-scroll").scrollTop).toBe(100);
+    });
+
+    it("the answer that makes the newest turn taller does not move what is read under it", () => {
+      geometry();
+      const rows = mkRows(60);
+      const { getByTestId, rerender } = render(newest(rows));
+      const sc = getByTestId("conv-scroll");
+      sc.scrollTop = 2500;
+      fireEvent.scroll(sc);
+      rerender(newest([...rows.slice(0, 59), { ...rows[59], answer: "a tall answer" }]));
+      expect(sc.scrollTop).toBe(2560);
+    });
+
+    it("older rows come at the end and move nothing", () => {
+      geometry();
+      const all = mkRows(90);
+      const { getByTestId, rerender } = render(newest(all.slice(30)));
+      const sc = getByTestId("conv-scroll");
+      sc.scrollTop = 2500;
+      fireEvent.scroll(sc);
+      rerender(newest(all));
+      expect(sc.scrollTop).toBe(2500);
+    });
+
+    it("the line stands under its row, and its coming moves nothing below it", () => {
+      geometry();
+      const rows = mkRows(60);
+      const { getByTestId, rerender } = render(newest(rows));
+      const sc = getByTestId("conv-scroll");
+      sc.scrollTop = 2500;
+      fireEvent.scroll(sc);
+      rerender(newest(rows, { id: rows[55].id, text: "Above: 5 new prompts since you looked" }));
+      expect(getByTestId("conv-since").parentElement!.lastElementChild).toBe(getByTestId("conv-since"));
+      expect(sc.scrollTop).toBe(2540);
+    });
+
+    it("turning the list over goes to its top", () => {
+      geometry();
+      const rows = mkRows(60);
+      const { getByTestId, rerender } = render(newest(rows));
+      const sc = getByTestId("conv-scroll");
+      sc.scrollTop = 2500;
+      fireEvent.scroll(sc);
+      rerender(list(rows));
+      expect(sc.scrollTop).toBe(0);
+    });
+
+    it("the windowed list behaves the same: what is read stays, the top shows the new turn", async () => {
+      geometry();
+      const all = mkRows(402);
+      const { getByTestId, getAllByTestId, rerender } = render(newest(all.slice(0, 400)));
+      const sc = getByTestId("conv-scroll");
+      expect(sc.getAttribute("data-windowed")).toBe("true");
+      rerender(newest(all.slice(0, 401)));
+      expect(sc.scrollTop).toBe(0);
+      expect(getAllByTestId("conv-row")[0].getAttribute("data-turn")).toBe(all[400].id);
+
+      sc.scrollTop = 5000;
+      fireEvent.scroll(sc);
+      await waitFor(() => expect(getAllByTestId("conv-row").some((r) => r.getBoundingClientRect().top <= 0)).toBe(true));
+      const read = getAllByTestId("conv-row").find((r) => r.getBoundingClientRect().bottom > 1)!.getAttribute("data-turn")!;
+      const was = top(sc, read);
+      rerender(newest(all));
+      await waitFor(() => expect(Math.abs(top(sc, read) - was)).toBeLessThanOrEqual(1));
+    });
   });
 
   it("many scroll events in one frame measure the rows once, on the next frame", () => {

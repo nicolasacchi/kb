@@ -42,6 +42,18 @@ describe("SearchInput on a desktop", () => {
     expect(document.activeElement).toBe(item);
   });
 
+  it("does not take the focus from the open corpus menu, whose keyboard is in a field", () => {
+    render(
+      <div className="kb-picker">
+        <input aria-label="Find a corpus" />
+      </div>,
+    );
+    const field = screen.getByRole("textbox", { name: "Find a corpus" });
+    field.focus();
+    render(<SearchInput value="" onChange={() => {}} phone={false} />);
+    expect(document.activeElement).toBe(field);
+  });
+
   it("a phone renders neither the leading icon nor the clear X", () => {
     const { container } = render(<SearchInput value="canon" onChange={() => {}} phone />);
     expect(container.querySelector(".kb-search__box > svg")).toBeNull();

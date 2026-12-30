@@ -30,6 +30,7 @@ vi.mock("./needs/NeedsYouBanner", () => ({
 import { hasPendingJump, resetPendingJumpForTests } from "./needs/pendingJump";
 import { registerRailTab, resetRailTabs } from "./rail/registry";
 import { useTermRail } from "./rail/context";
+import { noteAttached, resetJustAttached } from "./files/justAttachedStore";
 
 function media(matches: boolean) {
   vi.stubGlobal(
@@ -49,6 +50,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetJustAttached();
   resetPendingJumpForTests();
   resetRailTabs();
   vi.unstubAllGlobals();
@@ -59,6 +61,47 @@ const shell = (extra: Partial<React.ComponentProps<typeof TermShell>> = {}) => (
     <div data-testid="pane">pane</div>
   </TermShell>
 );
+
+describe("the picture that was just attached", () => {
+  const card = () => screen.queryByTestId("just-attached");
+  const put = () => act(() => noteAttached("t1", [{ path: "/up/a.png", bytes: 9_000_000 }]));
+
+  it.each(["claude", "omp"])("with %s it has its card in the open panel, whichever tab is open; the tab stays until Show in Files", (harness) => {
+    render(shell({ harness }));
+    fireEvent.click(screen.getByTestId("term-tab-board"));
+    const at = document.activeElement;
+    put();
+    expect(card()!.closest("aside")).toBe(screen.getByTestId("term-shell").querySelector(".kb-termshell__rail"));
+    expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(at);
+    fireEvent.click(screen.getByTestId("term-tab-changes"));
+    expect(card()).not.toBeNull();
+    fireEvent.click(screen.getByTestId("just-attached-show"));
+    expect(screen.getByTestId("term-tab-files").getAttribute("aria-selected")).toBe("true");
+    expect(card()).toBeNull();
+  });
+
+  it("a shrunk panel has the mark, a closed one stays closed, and the phone's sheet has no card", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    const { unmount } = render(shell());
+    put();
+    expect(card()).toBeNull();
+    expect(screen.getByTestId("mini-fresh")).toBeTruthy();
+    unmount();
+    window.localStorage.setItem(RAIL_OPEN_KEY, "0");
+    const closed = render(shell());
+    put();
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("closed");
+    expect(card()).toBeNull();
+    closed.unmount();
+    media(true);
+    render(shell());
+    put();
+    expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("0");
+    fireEvent.click(screen.getByTestId("term-sheet-handle"));
+    expect(card()).toBeNull();
+  });
+});
 
 describe("TermShell slots", () => {
   it("carries the workspace label and renders header, pane, rail in order", () => {

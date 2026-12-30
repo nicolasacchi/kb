@@ -28,6 +28,8 @@ export interface LaunchTarget {
   rules?: false;
   /** The model a fresh session starts on. */
   model?: string;
+  /** Its folder is new: the tool may ask about it first, so the first prompt waits until the tool is ready. */
+  fresh?: true;
 }
 
 /** The launch that waits for its answer, by the signal that ends the wait. */
@@ -52,6 +54,16 @@ export function useLaunchUnderWay(): boolean {
   return useSyncExternalStore(subscribe, launchUnderWay, launchUnderWay);
 }
 
+/** `work` counts as the launch that is under way until it is over, or until `signal` ends the wait. */
+export function whileUnderWay<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  const done = (): void => {
+    if (underWay === signal) setUnderWay(null);
+  };
+  setUnderWay(signal);
+  signal.addEventListener("abort", done, { once: true });
+  return work.finally(done);
+}
+
 /** The id of the new terminal, or null when `signal` ended the wait first. Rejects when the launch was refused. */
 export async function startTerminal(
   target: LaunchTarget,
@@ -59,18 +71,13 @@ export async function startTerminal(
   press: Press,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const done = (): void => {
-    if (underWay === signal) setUnderWay(null);
-  };
-  setUnderWay(signal);
-  signal.addEventListener("abort", done, { once: true });
   const body =
     target.sid === undefined
       ? launchBody(target.harness, target.cwd, undefined, target.renderer)
       : continueBody(target.harness, target.cwd, target.sid);
   if (target.rules === false) body.rules = false;
   if (target.sid === undefined && target.model !== undefined) body.model = target.model;
-  const { id } = await launchTerm(withLook(body), signal).finally(done);
+  const { id } = await whileUnderWay(signal, launchTerm(withLook(body), signal));
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);
@@ -80,7 +87,7 @@ export async function startTerminal(
     saveTermFullscreen(target.harness, target.renderer === "fullscreen");
   }
   if (body.model !== undefined) rememberModel(target.harness, body.model);
-  if (firstPromptPresent(prompt)) stashFirstPrompt(id, firstPromptText(prompt));
+  if (firstPromptPresent(prompt)) stashFirstPrompt(id, firstPromptText(prompt), target.fresh === true);
   askFocus(id, press);
   return id;
 }

@@ -10,6 +10,7 @@ import { __resetToasts, peekToasts } from "../../lib/toast";
 import type { TermRow } from "../../api/terms";
 import { answered, ASKING, INPUT_BOX, until } from "../attach/attach.testkit";
 import { fetchTransport } from "../files/filesApi";
+import { noteAttached } from "../files/justAttachedStore";
 import { resetRecent } from "../files/recentStore";
 import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { DriveDock, GUARD_LINE_MS } from "./DriveDock";
@@ -170,6 +171,29 @@ describe("DriveDock: Send when done", () => {
     dock(row({ cwd: "/w/demo" }));
     expect(maybeById(m!.host, "kb-drive-when-done")).toBeNull();
     expect(maybeById(m!.host, "kb-drive-send")).not.toBeNull();
+  });
+});
+
+describe("DriveDock: the picture that was just attached", () => {
+  const line = (): HTMLElement | null => maybeById(m!.host, "just-attached-line");
+
+  it.each(["claude", "omp"])("with %s it stands in the dock, gives way to the agent's question, and goes before the view is measured", async (harness) => {
+    let shown: boolean | null = null;
+    dock(row({ harness }), () => {
+      shown = line() !== null;
+      return MEASURE;
+    });
+    act(() => noteAttached("abcd1234", [{ path: "/up/p.png", bytes: 4 }]));
+    expect(line()!.textContent).toContain("p.png");
+    rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
+    await fit();
+    expect(shown).toBe(false);
+    expect(line()).toBeNull();
+    m!.unmount();
+    live.rows = [{ session_id: "sid-1", harness, term: "abcd1234", blocked: true }];
+    dock(row({ harness }));
+    act(() => noteAttached("abcd1234", [{ path: "/up/q.png", bytes: 4 }]));
+    expect(line()).toBeNull();
   });
 });
 

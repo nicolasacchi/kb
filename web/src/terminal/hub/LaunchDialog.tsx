@@ -2,8 +2,9 @@
 //
 // It opens at the operator's projects (terminal/starts/), with the saved launches
 // (terminal/launches/) above them: kb knows from past sessions where a new one
-// usually starts and in what. What it does not know is asked: `Change` and `New
-// project` open the form, and that form is all there is when kb knows no project.
+// usually starts and in what. What it does not know is asked: `Change` opens the form,
+// and that form is all there is when kb knows no project. `New project` asks for a
+// name (starts/NewProject.tsx): the host makes the folder, then the session starts in it.
 //
 // One press on a row that shows what it starts is the operator's word for it: a
 // saved launch, a project, `Go on`, and `Start` in the form that `Change` filled
@@ -37,11 +38,15 @@ import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
 import { fetchSessionStrict, fetchSessionsPage } from "../../api/sessions";
 import {
+  forgetGoneTermCwd,
   loadGoneTermCwds,
   loadLastTermHarness,
+  loadMadeProjects,
   loadRecentTermCwds,
   loadTermFullscreen,
   saveGoneTermCwd,
+  saveMadeProject,
+  saveNewProjectPlace,
 } from "../../api/prefs";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useNowTick } from "../../hooks/useNowTick";
@@ -71,14 +76,18 @@ import {
   savedTarget,
   startTerminal,
   useLaunchUnderWay,
+  whileUnderWay,
   type LaunchTarget,
 } from "../launches/startTerminal";
 import { useTermLaunches } from "../launches/useLaunches";
 import { isModelName, modelChoices, startsOnModel, usedModels } from "../model/models";
 import { ignoreHeldPress } from "../pressGuards";
 import { LaunchRules } from "../rules/LaunchRules";
+import { folderRefusal, makeFolder, placeRefused, type TermFolder } from "../starts/foldersApi";
+import { splitFolder, usualPlace } from "../starts/newFolder";
+import { FolderNote, NewProjectForm, useNewProject } from "../starts/NewProject";
 import type { TermStartLast, TermStarts } from "../starts/startsApi";
-import { OlderButton, StartsFoot, StartsView } from "../starts/StartsView";
+import { StartsFoot, StartsView } from "../starts/StartsView";
 import {
   doorProject,
   goOnTarget,
@@ -119,8 +128,8 @@ export type LaunchDialogProps = {
 };
 
 /// `start`: the projects, or the form when there are none. `all`: every project. `change`: the form as a row filled it
-/// in. `new`: the form for what kb does not know. `past`: the older sessions.
-type Page = "start" | "all" | "change" | "new" | "past";
+/// in. `new`: the name of a new project. `path`: the form for a folder that is there. `past`: the older sessions.
+type Page = "start" | "all" | "change" | "new" | "path" | "past";
 
 /// Where the focus goes once the view it is for is there. `row`: the one of that project.
 type Want = { sel: string; row?: string };
@@ -179,6 +188,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
   // The same for a new session, and every folder this browser found gone.
   const [goneStart, setGoneStart] = useState<{ cwd: string; harness: string } | null>(null);
   const [goneCwds, setGoneCwds] = useState(loadGoneTermCwds);
+  const [made] = useState(loadMadeProjects);
   const [query, setQuery] = useState("");
   // A folder was typed in the form that stands in for the projects.
   const [typed, setTyped] = useState(false);
@@ -273,20 +283,22 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
             terms,
             termsKnown,
             saved: held.saved,
+            made,
             gone: goneCwds,
             canFullscreen: canFullscreenList,
             fullscreen: fullscreenMemory,
             nowMs: now,
           }),
-    [held, latest, terms, termsKnown, goneCwds, canFullscreenList, fullscreenMemory, now],
+    [held, latest, terms, termsKnown, made, goneCwds, canFullscreenList, fullscreenMemory, now],
   );
+  const fresh = useNewProject(useMemo(() => usualPlace(latest?.projects ?? []), [latest]));
   // The projects do not push away a form that is being filled in: it was offered while there were none.
   const offered = rows !== null && rows.all.length > 0 && editing === null && !typed ? rows : null;
   const shownRows = offered !== null && (page === "start" || page === "all") ? offered : null;
   const listed: StartRow[] = [];
   if (shownRows !== null && page === "all") listed.push(...shownRows.all);
   else if (shownRows !== null) listed.push(...(shownRows.door === null ? [] : [shownRows.door]), ...shownRows.short);
-  const counts = useSettledClick([{ id: page }, ...listed.map((r) => ({ id: rowKey(r) }))]);
+  const counts = useSettledClick([{ id: fresh.done === null ? page : `${page} ${fresh.done.path}` }, ...listed.map((r) => ({ id: rowKey(r) }))]);
 
   const usually = usualModel(starts.data, harness);
   const models = useMemo(() => modelChoices(harness, usedModels(harness), [], sessionsQ.data?.sessions ?? []), [harness, sessionsQ.data]);
@@ -356,7 +368,12 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
   const modelIssue = modelTrim === "" || isModelName(modelTrim) ? null : "A model is one name, without spaces.";
   let target: LaunchTarget | null;
   if (prefillSid !== undefined || page === "past") target = resumeInvalid === null ? resumeAs : null;
-  else {
+  else if (page === "new") {
+    // The path to read: the one to start in is the host's answer. The screen is the one this tool had last.
+    const fs = canFullscreen && fullscreenMemory[harness] === true;
+    const ok = fresh.folderIssue === null && fresh.placeIssue === null;
+    target = ok ? { harness, cwd: fresh.shown, ...(fs ? { renderer: "fullscreen" as const } : {}), fresh: true } : null;
+  } else {
     const fs = canFullscreen && fullscreen;
     const on = modelTrim === "" ? {} : { model: modelTrim };
     target =
@@ -447,10 +464,15 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     setQuery("");
     go(all ? "all" : "start", !all ? byId("launch-start-all") : phone ? { sel: "[data-start]" } : byId("launch-start-search"));
   };
-  const newProject = (tool?: string) => {
-    go("new", byId(phone ? "launch-form-back" : "launch-cwd"));
+  const newProject = () => {
+    fresh.reset();
+    go("new", byId(phone ? "launch-form-back" : "launch-name"));
     const known = starts.data?.last_harness;
-    setHarness(tool ?? pickLaunchHarness(isLaunchHarness(known) ? known : loadLastTermHarness()));
+    setHarness(pickLaunchHarness(isLaunchHarness(known) ? known : loadLastTermHarness()));
+  };
+  const existingFolder = (tool: string) => {
+    go("path", byId(phone ? "launch-form-back" : "launch-cwd"));
+    setHarness(tool);
   };
   const older = () => go("past", byId(phone ? "launch-past-back" : "launch-resume-search"));
   const change = (r: StartRow) => {
@@ -461,14 +483,23 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     setRowId(r.id);
   };
   const leavePage = () => {
+    if (page === "path" && editing === null) {
+      go("new", byId(phone ? "launch-form-back" : "launch-use-folder"));
+      return;
+    }
     const from = page === "change" ? byId("launch-start-change", rowId) : byId(page === "past" ? "launch-start-older" : "launch-start-new");
     go(page === "change" ? backTo : "start", from);
   };
 
   const review = () => {
     setTouched(true);
-    if (!target) return;
+    if (!target) {
+      // What is wrong with the folder is put right where its parts are.
+      if (page === "new" && fresh.name.trim() !== "") fresh.setChanging(true);
+      return;
+    }
     setError(null);
+    setGoneStart(null);
     setSaving(0);
     setNaming(false);
     setView("confirm");
@@ -476,6 +507,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
 
   const back = () => {
     abort();
+    setGoneStart(null);
+    if (page === "new" && fresh.done?.created === false) want.current = byId(phone ? "launch-form-back" : "launch-name");
     setError(null);
     setView("form");
   };
@@ -483,8 +516,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
   const promptIssue = firstPromptIssue(prompt);
   const promptSet = firstPromptPresent(prompt);
 
-  /** `fromSaved`: a saved launch stays in its list, whatever became of its folder. */
-  const start = (t: LaunchTarget, text: string, press: Press, fromSaved = false) => {
+  /**
+   * `keep`: a folder that is not found is only said: a saved launch stays in its list, and a new project has a note of
+   * its own. `before`: what is said ahead of a refusal.
+   */
+  const start = (t: LaunchTarget, text: string, press: Press, keep = false, before = "") => {
     setError(null);
     setGoneStart(null);
     const ctl = new AbortController();
@@ -504,13 +540,19 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
           setResumeCwd(null);
           setPage("past");
           setView("form");
-        } else if (t.sid === undefined && !fromSaved && isFolderGone(e)) {
+        } else if (t.sid === undefined && !keep && isFolderGone(e)) {
           setGoneCwds(saveGoneTermCwd(t.cwd, Math.floor(Date.now() / 1000)));
           setGoneStart({ cwd: t.cwd, harness: t.harness });
           want.current = byId("launch-start-elsewhere");
-        } else setError(launchRefusal(e));
+        } else setError(before + launchRefusal(e));
       },
     );
+  };
+
+  /** A folder that this browser made and kb saw no session in yet: the tool may still ask about it first. */
+  const unseen = (cwd: string): boolean => {
+    const dir = cwd.replace(/\/+$/, "");
+    return loadMadeProjects().some((m) => m.cwd === dir) && !(starts.data?.projects ?? []).some((p) => p.cwd === dir);
   };
 
   const launch = (e: ReactMouseEvent) => {
@@ -522,7 +564,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
       setView("form");
       return;
     }
-    start(withRules ? t : { ...t, rules: false }, prompt, press);
+    const to: LaunchTarget = t.sid === undefined && unseen(t.cwd) ? { ...t, fresh: true } : t;
+    start(withRules ? to : { ...to, rules: false }, prompt, press);
   };
 
   const launchSaved = (l: TermLaunch, press: Press) => {
@@ -530,6 +573,67 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     const issue = savedIssue(l);
     if (issue !== null) setError(issue);
     else start(savedTarget(l), l.prompt ?? "", press, true);
+  };
+
+  /** `work` makes a folder on the host; `then` gets it, unless the dialog was closed meanwhile. */
+  const creating = (work: (signal: AbortSignal) => Promise<TermFolder>, then: (f: TermFolder) => void) => {
+    setError(null);
+    const ctl = new AbortController();
+    inflight.current = ctl;
+    whileUnderWay(ctl.signal, work(ctl.signal)).then(
+      (f) => {
+        if (ctl.signal.aborted) return;
+        if (f.created) {
+          // One of that name that was gone is there again.
+          forgetGoneTermCwd(f.path);
+          saveMadeProject({ cwd: f.path, harness, at: Math.floor(Date.now() / 1000) });
+        }
+        then(f);
+      },
+      (e: unknown) => {
+        if (ctl.signal.aborted) return;
+        // Back leads to where the place can be changed.
+        if (page === "new" && placeRefused(e)) fresh.setChanging(true);
+        setError(folderRefusal(e));
+      },
+    );
+  };
+
+  /** `Create and start`. A folder that is there by then, made or found, is started in and never made again. */
+  const createAndStart = (e: ReactMouseEvent) => {
+    if (launchUnderWay() || atCap || promptIssue !== null || target === null) return;
+    const press = pressOf(e);
+    const t: LaunchTarget = withRules ? target : { ...target, rules: false };
+    const startIn = (path: string) => start({ ...t, cwd: path }, prompt, press, true);
+    if (fresh.done !== null) {
+      // The button said something else a moment ago: the second click of a double one is not for this.
+      if (counts(e)) startIn(fresh.done.path);
+      return;
+    }
+    creating(
+      (signal) => makeFolder(fresh.place, fresh.folder, fresh.git, signal),
+      (f) => {
+        fresh.setDone(f);
+        if (f.created && fresh.placeTyped) saveNewProjectPlace(fresh.place);
+        // A folder that was there, or one without the history that was asked for, is said before anything starts.
+        if (f.created && f.git !== "failed") startIn(f.path);
+      },
+    );
+  };
+
+  /** `Create it and start`, for a typed folder that the host did not find. */
+  const createTyped = (e: ReactMouseEvent) => {
+    if (launchUnderWay() || atCap || promptIssue !== null || target === null) return;
+    const at = splitFolder(target.cwd);
+    if (at === null) return;
+    const press = pressOf(e);
+    const t: LaunchTarget = withRules ? target : { ...target, rules: false };
+    creating(
+      (signal) => makeFolder(at.parent, at.name, false, signal),
+      (f) => {
+        start({ ...t, cwd: f.path, fresh: true }, prompt, press, false, f.created ? "The folder was made. " : "");
+      },
+    );
   };
 
   /** `Start` in the form: what the row filled in, as it was changed. */
@@ -562,7 +666,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     setEditing(l);
     // Where the projects are, the form is another page; else it is below the list already.
     if (offered !== null || waiting) {
-      setPage("new");
+      setPage("path");
       setBackTo("start");
     }
     setHarness(pickLaunchHarness(l.harness));
@@ -607,12 +711,23 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     setView(whole ? "confirm" : "form");
   };
 
-  const title = view === "confirm" ? "Confirm launch" : "New session";
+  const title = page === "new" ? "New project" : view === "confirm" ? "Confirm launch" : "New session";
 
+  // A folder that was typed, and one that kb knew from before.
+  const wasTyped = view === "confirm" && page !== "change" && editing === null;
   const goneNote = goneStart !== null && (
     <div role="alert" className="kb-launch__err kb-start__note" data-testid="launch-start-gone">
-      <p>This folder is not there any more: {goneStart.cwd}. It is not offered again.</p>
-      <button type="button" className="kb-launch__btn" data-testid="launch-start-elsewhere" onClick={() => newProject(goneStart.harness)}>
+      <p>
+        {wasTyped
+          ? `This folder is not there: ${goneStart.cwd}.`
+          : `This folder is not there any more: ${goneStart.cwd}. It is not offered again.`}
+      </p>
+      {wasTyped && splitFolder(goneStart.cwd) !== null && (
+        <button type="button" className="kb-launch__btn" data-testid="launch-start-create" disabled={launching || atCap} onClick={createTyped}>
+          Create it and start
+        </button>
+      )}
+      <button type="button" className="kb-launch__btn" data-testid="launch-start-elsewhere" onClick={() => existingFolder(goneStart.harness)}>
         Choose another folder
       </button>
     </div>
@@ -634,17 +749,39 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
     </>
   );
 
+  const isNew = page === "new";
+  const { done } = fresh;
+  const found = isNew && done?.created === false;
+  const cwdLabel = !isNew ? "Directory" : done === null ? "New folder" : "Folder";
+  // What the one main button of the check does.
+  let goLabel = "Launch";
+  if (launching) goLabel = isNew && done === null ? "Creating…" : "Launching…";
+  else if (found) goLabel = "Start there";
+  else if (isNew && done !== null) goLabel = error === null ? "Start" : "Start again";
+  else if (isNew) goLabel = "Create and start";
+
   const confirmView = target && (
     <div className="kb-launch__confirm" data-testid="launch-confirm-view">
-      <p className="kb-launch__lead">This starts a process on the daemon&apos;s host. Check it:</p>
+      <p className="kb-launch__lead">
+        {isNew ? "This is made and started on the daemon's host. Check it:" : "This starts a process on the daemon's host. Check it:"}
+      </p>
       <dl className="kb-launch__facts">
         <div>
-          <dt>Directory</dt>
+          <dt>{cwdLabel}</dt>
           <dd data-testid="launch-confirm-cwd">
-            <span className="kb-launch__sr">Directory: </span>
+            <span className="kb-launch__sr">{cwdLabel}: </span>
             <code>{target.cwd}</code>
           </dd>
         </div>
+        {isNew && !found && (
+          <div>
+            <dt>History of the changes</dt>
+            <dd data-testid="launch-confirm-git">
+              <span className="kb-launch__sr">History of the changes: </span>
+              {fresh.git && done?.git !== "failed" ? "Kept, with git" : "Not kept"}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Harness</dt>
           <dd data-testid="launch-confirm-harness">
@@ -711,7 +848,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
             }}
           />
         </span>
-        <small>Pasted into the terminal when it opens. Not sent: you press Enter.</small>
+        <small>
+          {isNew
+            ? "Written into the terminal when the tool is ready. Not sent: you press Enter."
+            : "Pasted into the terminal when it opens. Not sent: you press Enter."}
+        </small>
       </label>
       {promptIssue && (
         <p role="alert" className="kb-launch__err" data-testid="launch-first-prompt-issue">
@@ -723,6 +864,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
           First prompt: {firstPromptText(prompt).length} characters
         </p>
       )}
+      {isNew && !launching && <FolderNote of={fresh} />}
       {error && (
         <p ref={errorRef} role="alert" className="kb-launch__err" data-testid="launch-error">
           {error}
@@ -744,10 +886,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
       )}
       <div className="kb-launch__actions">
         <button type="button" className="kb-launch__btn" data-testid="launch-back" onClick={back}>
-          Back
+          {found ? "Choose another name" : "Back"}
         </button>
-        {/* A resumed session is one conversation, not a launch to repeat. */}
+        {/* A resumed session is one conversation, not a launch to repeat, and a new folder is made once. */}
         {target.sid === undefined &&
+          !isNew &&
           (naming ? (
             <button
               key="save"
@@ -781,9 +924,9 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
           className="kb-launch__btn kb-launch__btn--go"
           data-testid="launch-confirm"
           disabled={launching || promptIssue !== null || atCap}
-          onClick={launch}
+          onClick={isNew ? createAndStart : launch}
         >
-          {launching ? "Launching…" : "Launch"}
+          {goLabel}
         </button>
       </div>
     </div>
@@ -1138,7 +1281,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
         onStart={startRow}
         onGoOn={goOn}
         onChange={change}
-        onNew={() => newProject()}
+        onNew={newProject}
         onOlder={older}
       />
     ) : waiting ? (
@@ -1147,7 +1290,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
         <p role="status" className="kb-launch__lead">
           Loading your projects…
         </p>
-        <StartsFoot onNew={() => newProject()} onOlder={older} />
+        <StartsFoot onNew={newProject} onOlder={older} />
       </div>
     ) : (
       <>
@@ -1161,7 +1304,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
             </button>
           </div>
         )}
-        <OlderButton onClick={older} />
+        <StartsFoot onNew={newProject} onOlder={older} />
         {newForm}
       </>
     );
@@ -1182,7 +1325,12 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogP
         resumeView
       ) : page === "past" ? (
         pastPage
-      ) : page === "new" || page === "change" ? (
+      ) : page === "new" ? (
+        <NewProjectForm of={fresh} touched={touched} onNext={review} onBack={leavePage} onUseFolder={() => existingFolder(harness)}>
+          {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
+          <LaunchPlanLimit harness={harness} />
+        </NewProjectForm>
+      ) : page === "path" || page === "change" ? (
         newForm
       ) : (
         startPage

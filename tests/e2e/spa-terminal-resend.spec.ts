@@ -135,7 +135,7 @@ test.describe("CONVRESEND desktop 1280x720", () => {
     expect(seen.turnReads).toEqual(["2..2"]);
     expect(page.url()).toBe(url);
 
-    const row3 = page.locator('[data-testid="conv-row"]').nth(2);
+    const row3 = page.locator('[data-testid="conv-row"]').first();
     await row3.locator('[data-testid="conv-paste-excerpt"]').click();
     await expect(row3.locator('[data-testid="conv-resend-note"]')).toBeVisible();
     const after = (stats.drive as Drive).filter((d) => d.op === "paste");

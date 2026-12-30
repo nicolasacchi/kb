@@ -109,7 +109,7 @@ afterEach(cleanup);
 describe("NowRail", () => {
   it("renders every section with its freshness label, in order", () => {
     render(<NowRail />, { wrapper: wrap(SID) });
-    const ids = ["activity", "status", "answer", "asks", "siblings", "stats"];
+    const ids = ["activity", "answer", "asks", "siblings", "stats"];
     const secs = screen.getAllByTestId(/^now-sec-/).map((e) => e.getAttribute("data-testid"));
     expect(secs).toEqual(ids.map((i) => `now-sec-${i}`));
     for (const i of ids) expect(screen.getByTestId(`now-fresh-${i}`).textContent).not.toBe("");
@@ -146,7 +146,7 @@ describe("NowRail", () => {
     // The textual sections are all still there, after the pulse and in their order.
     const secs = screen.getAllByTestId(/^now-sec-/);
     expect(secs.map((e) => e.getAttribute("data-testid"))).toEqual(
-      ["activity", "status", "answer", "asks", "siblings", "stats"].map((i) => `now-sec-${i}`),
+      ["activity", "answer", "asks", "siblings", "stats"].map((i) => `now-sec-${i}`),
     );
     expect(pulse.compareDocumentPosition(secs[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(pulse.querySelector('[data-testid^="now-sec-"]')).toBeNull();
@@ -338,20 +338,12 @@ describe("NowRail", () => {
     expect(document.activeElement).toBe(screen.getByTestId("input-t2"));
   });
 
-  it("a sibling's name and a branch chip set their own direction; a status chip says what it is in text, not only in its tooltip", () => {
+  it("a sibling's name sets its own direction; what the title bar says of the session is not said again", () => {
     live.rows = [liveRow({ status: { model: "claude-opus-4-8", branch: "main" } })];
     render(<NowRail />, { wrapper: wrap(SID) });
     expect(screen.getByTestId("now-sibling").querySelector(".kb-nowrail__sibtitle")?.getAttribute("dir")).toBe("auto");
-    const status = screen.getByTestId("now-sec-status");
-    const model = status.querySelector<HTMLElement>('[data-chip="model"]')!;
-    const branch = status.querySelector<HTMLElement>('[data-chip="branch"]')!;
-    expect(model.firstChild?.textContent).toBe("claude-opus-4-8");
-    expect(model.title).toContain("Model");
-    expect(model.querySelector(".kb-nowrail__sr")?.textContent).toBe(`, ${model.title}`);
-    expect(model.getAttribute("dir")).toBeNull();
-    expect(branch.firstChild?.textContent).toBe("main");
-    expect(branch.getAttribute("dir")).toBe("auto");
-    expect(branch.querySelector(".kb-nowrail__sr")?.textContent).toContain("Git branch");
+    expect(screen.queryByRole("region", { name: "Status" })).toBeNull();
+    expect(screen.getByTestId("now-rail").textContent).not.toContain("claude-opus-4-8");
   });
 
   it("hides the siblings section when the terminal list is unreadable", () => {

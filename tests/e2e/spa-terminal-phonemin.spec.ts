@@ -522,7 +522,8 @@ test.describe("PHONEMIN paste collapses the sheet", () => {
     const stats = await openPhone(page, { tab: "conversation" });
     await openSheet(page, "conversation");
     // PHUICONV: Paste excerpt sits behind the row's More button on the phone.
-    await page.locator(id("conv-more")).first().click({ timeout: 15_000 });
+    // The newest turn stands first and still asks, so it has no answer: the oldest one has.
+    await page.locator(id("conv-more")).last().click({ timeout: 15_000 });
     const paste = page.locator(id("conv-paste-excerpt")).first();
     await expect(paste).toBeVisible({ timeout: 15_000 });
     await paste.click();

@@ -115,6 +115,8 @@ vi.mock("./session", async () => {
 import { NO_AGENT_KEYS } from "./agentKeys";
 import { IDLE_FACTS, TermEngine, type EngineView } from "./engine";
 import { agentKeysNow } from "./harnessCaps";
+import { noteAttached, resetJustAttached, useJustAttached } from "./files/justAttachedStore";
+import { renderHook } from "@testing-library/react";
 
 const PROFILE = {
   t: "profile", xterm: "", serialize: "", width: "", image: "", cols: 40, rows: 30, scrollback: 50_000,
@@ -181,6 +183,22 @@ const CHORDS: Array<[string, KeyboardEventInit, string]> = [
 ];
 const TAKEN = { toXterm: [false, false, false], prevented: true };
 const XTERMS = { toXterm: [true, true, true], prevented: false };
+
+describe("the picture that was just attached", () => {
+  it.each([
+    ["Enter", "\r", true],
+    ["omp's Ctrl+Enter", "\x1b[13;5u", true],
+    ["a new line in the message", "\x1b[13;2u", false],
+    ["a letter", "a", false],
+  ])("%s: it goes with the message", (_what, bytes, goes) => {
+    noteAttached("aaaa", [{ path: "/up/a.png", bytes: 1 }]);
+    noteAttached("bbbb", [{ path: "/up/b.png", bytes: 1 }]);
+    engine.sendInput(bytes);
+    expect(renderHook(() => useJustAttached("aaaa")).result.current === null).toBe(goes);
+    expect(renderHook(() => useJustAttached("bbbb")).result.current).not.toBeNull();
+    resetJustAttached();
+  });
+});
 
 describe("the agent's own chords", () => {
   it.each(CHORDS)("omp: %s %j goes out once, on the keydown, and xterm hears nothing of the press", (key, mods, bytes) => {

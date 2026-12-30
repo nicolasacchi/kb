@@ -11,7 +11,7 @@
 // reads the two shared hooks). The `terminals` key scope is mounted by
 // HubFrame, so the keys work whether the column is open or collapsed.
 
-import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
@@ -206,7 +206,16 @@ const SwitchRow = memo(function SwitchRow({
   );
 });
 
-export function HubSwitcher({ currentId }: { currentId: string | null }): ReactElement {
+export function HubSwitcher({
+  currentId,
+  atEnded = false,
+  onEndedShown,
+}: {
+  currentId: string | null;
+  /** Mount with the Ended group unfolded and the focus on its first row; `onEndedShown` says it is done. */
+  atEnded?: boolean;
+  onEndedShown?: () => void;
+}): ReactElement {
   const now = useNowTick();
   const { rows: all, groups } = useSwitchGroups(currentId);
   const location = useLocation();
@@ -246,7 +255,16 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
   );
   useFocusAfterSwitch(listRef, currentId, groups);
   const [focusId, setFocusId] = useState<string | null>(null);
-  const [endedOpen, setEndedOpen] = useState(false);
+  const [endedOpen, setEndedOpen] = useState(atEnded);
+  useLayoutEffect(() => {
+    if (!atEnded) return;
+    const group = listRef.current?.querySelector<HTMLElement>(".kb-hubsw__ended");
+    const panel = listRef.current?.closest<HTMLElement>(".kb-hubframe__panel");
+    // The group at the top of the list's own scroller, so its rows are in sight and not only its first one.
+    if (group && panel) panel.scrollTop += group.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    group?.querySelector<HTMLElement>("[data-switch-row]")?.focus();
+    onEndedShown?.();
+  }, [atEnded, onEndedShown]);
   // Roving tabindex over the rows that can take focus: the focused row while focus is in the list, else the
   // open terminal's, else the first. A row folded away under Completed is never the stop; with no other
   // row the list is entered through the Completed summary, which is a tab stop of its own.

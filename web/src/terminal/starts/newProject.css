@@ -1,0 +1,51 @@
+/* New project (NewProject.tsx). The fields, the tick and the buttons are the dialog's own (hub/LaunchDialog.css).
+ * Tokens only. */
+.kb-newproj__folder {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+}
+/* Room for one line is always there: nothing moves with the first letter of the name. */
+.kb-newproj__path {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-newproj__path code {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: inherit;
+}
+.kb-newproj__quiet {
+  flex: none;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 0;
+  background: none;
+  color: var(--ink-mute);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.kb-newproj__quiet:hover {
+  color: var(--ink);
+}
+.kb-newproj__other {
+  align-self: flex-start;
+  padding: 0;
+}
+.kb-newproj__note {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-newproj__quiet {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}

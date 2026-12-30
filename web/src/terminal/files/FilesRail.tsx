@@ -50,6 +50,7 @@ import { Fold } from "./Fold";
 import { keepFile, keepMessage, keepRefusal, notKept } from "./keepApi";
 import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
 import { AddTextSection } from "./AddTextSection";
+import { dismissJustAttached } from "./justAttachedStore";
 import { KeptSection, type KeptSectionProps } from "./KeptSection";
 import { DownloadKept, errText, fmtBytes, PasteButton, RailClock, When } from "./railShared";
 import { PicturesSection } from "./PicturesSection";
@@ -539,6 +540,8 @@ const NOT_RUNNING = "This terminal is not running. Its folder and uploads can be
 
 export function FilesRail(): ReactElement {
   const { termId, harness } = useTermRail();
+  // The tab was opened: the picture is in its list. One that is uploaded while it is open has its card again.
+  useEffect(() => dismissJustAttached(termId), [termId]);
   const upload = useRailUpload();
   const { terms, isLoading, isError } = useTerms();
   // One that is not in the list, or a list that is not there, says nothing: it is taken as running.

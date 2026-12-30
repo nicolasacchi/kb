@@ -4,6 +4,7 @@
 // cache (since the daemon's `ui` is in-memory only in v0.1).
 
 import { applyTheme, coerceFamily } from "@kb/ui/themes/apply";
+import type { MadeProject } from "../terminal/starts/madeProject";
 import { currentDaemonBase } from "./base";
 
 /// The APPEARANCE axis (light | dark | system). The palette family is the
@@ -94,6 +95,11 @@ export type Prefs = {
   // class as the two above.
   goneTermCwds?: GoneTermCwd[];
   termFullscreen?: Record<string, boolean>;
+  // New project: the folder that was chosen for new ones to go in, and the
+  // newest projects this browser made. kb knows one of those only after its
+  // first saved session, so New session lists them until then. Same class.
+  newProjectPlace?: string;
+  madeProjects?: MadeProject[];
 };
 
 /// `at` is when it was found gone, in unix seconds.
@@ -181,6 +187,8 @@ export function sanitizePrefs(parsed: unknown): Prefs {
   }
   if (p.goneTermCwds !== undefined) out.goneTermCwds = goneCwdsFrom(p.goneTermCwds);
   if (p.termFullscreen !== undefined) out.termFullscreen = fullscreenFrom(p.termFullscreen);
+  if (p.newProjectPlace !== undefined && typeof p.newProjectPlace !== "string") delete out.newProjectPlace;
+  if (p.madeProjects !== undefined) out.madeProjects = madeFrom(p.madeProjects);
   return out;
 }
 
@@ -195,6 +203,20 @@ function goneCwdsFrom(v: unknown): GoneTermCwd[] {
     if (typeof cwd === "string" && cwd !== "" && typeof at === "number" && Number.isFinite(at)) out.push({ cwd, at });
   }
   return out.slice(0, GONE_TERM_CWDS_MAX);
+}
+
+export const MADE_PROJECTS_MAX = 5;
+
+function madeFrom(v: unknown): MadeProject[] {
+  if (!Array.isArray(v)) return [];
+  const out: MadeProject[] = [];
+  for (const x of v as unknown[]) {
+    if (x === null || typeof x !== "object") continue;
+    const { cwd, harness, at } = x as Record<string, unknown>;
+    if (typeof cwd !== "string" || cwd === "" || typeof harness !== "string") continue;
+    if (typeof at === "number" && Number.isFinite(at)) out.push({ cwd, harness, at });
+  }
+  return out.slice(0, MADE_PROJECTS_MAX);
 }
 
 function fullscreenFrom(v: unknown): Record<string, boolean> {
@@ -516,6 +538,25 @@ export function forgetGoneTermCwd(cwd: string) {
   const held = loadGoneTermCwds();
   if (!held.some((g) => g.cwd === cwd)) return;
   savePrefs({ ...loadPrefs(), goneTermCwds: held.filter((g) => g.cwd !== cwd) });
+}
+
+/// Where new projects go, or null while nobody chose.
+export function loadNewProjectPlace(): string | null {
+  return loadPrefs().newProjectPlace || null;
+}
+
+export function saveNewProjectPlace(place: string) {
+  savePrefs({ ...loadPrefs(), newProjectPlace: place });
+}
+
+/// The projects this browser made, newest first.
+export function loadMadeProjects(): MadeProject[] {
+  return madeFrom(loadPrefs().madeProjects ?? []);
+}
+
+export function saveMadeProject(p: MadeProject) {
+  const rest = loadMadeProjects().filter((m) => m.cwd !== p.cwd);
+  savePrefs({ ...loadPrefs(), madeProjects: [p, ...rest].slice(0, MADE_PROJECTS_MAX) });
 }
 
 export function loadTermFullscreen(): Record<string, boolean> {

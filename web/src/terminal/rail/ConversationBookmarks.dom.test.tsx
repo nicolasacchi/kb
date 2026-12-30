@@ -84,6 +84,7 @@ describe("CONV2 compact header", () => {
     expect(bar.children[1].querySelector('[data-testid="conv-fresh"]')).not.toBeNull();
     expect(bar.children[1].querySelector('[data-testid="conv-jump-first"]')).not.toBeNull();
     expect(bar.children[1].querySelector('[data-testid="conv-jump-latest"]')).not.toBeNull();
+    expect(bar.children[1].querySelector('[data-testid="conv-order"]')).not.toBeNull();
     expect(screen.queryByTestId("conv-searchbar")).toBeNull();
     expect(screen.queryByTestId("conv-search")).toBeNull();
     expect(screen.queryByText(/Live capture may be off/)).toBeNull();
@@ -130,8 +131,8 @@ describe("CONV2 compact header", () => {
     mount();
     await screen.findAllByTestId("conv-row");
     for (const [testid, name] of [
-      ["conv-load-earlier", "Load earlier turns"],
-      ["conv-jump-first", "Jump to first"],
+      ["conv-order", "Newest first"],
+      ["conv-jump-first", "Jump to oldest"],
       ["conv-jump-latest", "Jump to latest"],
     ] as const) {
       const b = screen.getByTestId(testid);
@@ -218,7 +219,7 @@ describe("CONV2 bookmarks", () => {
     expect(screen.getByTestId("conv-filter-bookmarks").getAttribute("aria-label")).toBe("Bookmarks (3)");
     fireEvent.click(screen.getByTestId("conv-filter-bookmarks"));
     expect(screen.getByTestId("conv-filter-bookmarks").getAttribute("aria-checked")).toBe("true");
-    expect(rowTurns()).toEqual([tid(1), tid(3), tid(5)]);
+    expect(rowTurns()).toEqual([tid(5), tid(3), tid(1)]);
     fireEvent.click(screen.getByTestId("conv-search-toggle"));
     // Search runs only inside the bookmarked rows: prompt 2 is not bookmarked.
     fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "prompt 2" } });
@@ -230,7 +231,7 @@ describe("CONV2 bookmarks", () => {
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 1");
     fireEvent.click(screen.getByTestId("conv-filter-mine"));
     expect(screen.getByTestId("conv-search-count").textContent).toBe("0 matches");
-    expect(rowTurns()).toEqual([tid(1), tid(3), tid(5)]);
+    expect(rowTurns()).toEqual([tid(5), tid(3), tid(1)]);
   });
 
   it("next/previous step through the held bookmarked rows and wrap", async () => {
@@ -244,15 +245,16 @@ describe("CONV2 bookmarks", () => {
       screen.getAllByTestId("conv-row").find((r) => r.getAttribute("data-bm-cursor") === "true")?.getAttribute("data-turn") ?? undefined;
     expect(cursor()).toBeUndefined();
     fireEvent.click(screen.getByTestId("conv-bm-next"));
-    expect(cursor()).toBe(tid(2));
-    fireEvent.click(screen.getByTestId("conv-bm-next"));
+    // Down the screen, where the newest is on top.
     expect(cursor()).toBe(tid(4));
     fireEvent.click(screen.getByTestId("conv-bm-next"));
     expect(cursor()).toBe(tid(2));
-    fireEvent.click(screen.getByTestId("conv-bm-prev"));
+    fireEvent.click(screen.getByTestId("conv-bm-next"));
     expect(cursor()).toBe(tid(4));
     fireEvent.click(screen.getByTestId("conv-bm-prev"));
     expect(cursor()).toBe(tid(2));
+    fireEvent.click(screen.getByTestId("conv-bm-prev"));
+    expect(cursor()).toBe(tid(4));
   });
 
   it("a bookmarked turn that is not loaded is kept and offers Load all, bounded by the existing cap", async () => {
@@ -266,7 +268,7 @@ describe("CONV2 bookmarks", () => {
     expect(screen.getByTestId("conv-bm-missing").textContent).toContain("2 bookmarked turns not loaded");
     fireEvent.click(screen.getByTestId("conv-bm-load-all"));
     await waitFor(() => expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded"));
-    expect(rowTurns()).toEqual([tid(5), tid(120)]);
+    expect(rowTurns()).toEqual([tid(120), tid(5)]);
     // The id the session no longer has stays stored and is named, without a button.
     expect(screen.getByTestId("conv-bm-missing").textContent).toContain("1 bookmarked turn not loaded");
     expect(screen.queryByTestId("conv-bm-load-all")).toBeNull();
@@ -277,12 +279,12 @@ describe("CONV2 bookmarks", () => {
     serverFetch(mkRows(3));
     const first = mount();
     await screen.findAllByTestId("conv-row");
-    fireEvent.click(star(2));
+    fireEvent.click(star(0));
     first.unmount();
     resetBookmarksForTests(undefined);
     mount();
     await screen.findAllByTestId("conv-row");
-    expect(star(2).getAttribute("aria-pressed")).toBe("true");
+    expect(star(0).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByTestId("conv-filter-bookmarks"));
     expect(rowTurns()).toEqual([tid(3)]);
   });

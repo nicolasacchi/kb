@@ -2,7 +2,7 @@
 // launch, End, Restart, the Commands button, the switcher). The page mounts one of these per pane; a pane
 // knows nothing of the other one.
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { StateCard } from "@kb/ui/StateCard";
@@ -19,7 +19,6 @@ import { CommandsButton } from "../commands/palette/CommandsButton";
 import { useOpenView } from "../convfirst/useOpenView";
 import { pressOf } from "../focusIntent";
 import { rowActions } from "../hub/hubActions";
-import { takeFirstPrompt } from "../hub/firstPromptStash";
 import { joinHub } from "../hub/termHub";
 import { ModelSwitchContext } from "../model/context";
 import { ModelDialog } from "../model/ModelDialog";
@@ -36,6 +35,7 @@ import { useTermTitle } from "../useTermTitle";
 import { EndedCard } from "../pause/EndedCard";
 import { useFullscreen } from "../useFullscreen";
 import { useIsOnlyPane } from "./paneContext";
+import { useFirstPrompt } from "./useFirstPrompt";
 
 const TerminalPanel = lazy(termPanelCode.forLazy);
 
@@ -144,19 +144,14 @@ export function TermPane({
 }: TermPaneProps): ReactElement {
   const phonePanel = usePhonePanel();
   const alone = useIsOnlyPane();
-  // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
-  // dev double-render cannot eat it); a reload or a second visit gets none.
-  const [first, setFirst] = useState<string | undefined>(undefined);
   // The terminal, or its conversation alone. A first prompt is typed into the terminal, so it is there then.
   const open = useOpenView({ termId, row, launched: fitOnOpen });
   const openRef = useRef(open);
   openRef.current = open;
-  useEffect(() => {
-    const text = takeFirstPrompt(termId);
-    if (text === undefined) return;
-    setFirst(text);
+  // HUBPROMPT: the launch dialog's first prompt, consumed once; a reload or a second visit gets none.
+  const first = useFirstPrompt(termId, row, () => {
     if (openRef.current.view !== "terminal") openRef.current.showTerminal();
-  }, [termId]);
+  });
   // "Open beside" of the More menu: the switcher's list opens and asks which one. Counted, so each press asks.
   const [asked, setAsked] = useState(0);
   // DK-TERM-A: End is a row of the panel's own menu (the phone's is the More sheet's last row): it asks this
@@ -237,7 +232,8 @@ export function TermPane({
     view = (
       <TerminalPanel
         {...shared}
-        initialInput={first}
+        initialInput={first.text}
+        waitingInput={first.waiting ?? undefined}
         fitOnOpen={fitOnOpen}
         viewItems={viewItems}
         conversation={open.offered ? { show: open.showConversation, first: open.first } : undefined}

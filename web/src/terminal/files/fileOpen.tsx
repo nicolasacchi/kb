@@ -2,15 +2,16 @@
 // To review page, anything else as a download. The bytes come only through a script's own request with the intent
 // header (`MediaCache`, `readText`): the doors answer an attachment, and a plain link to them is refused.
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { lazy, Suspense, useCallback, useRef, useState, type ReactElement } from "react";
 import type { OpenPicture } from "../gfx/attach";
-import type { MediaCacheOptions, MediaResult } from "../gfx/media";
+import type { MediaCacheOptions } from "../gfx/media";
 import { Lightbox } from "../Lightbox";
 import { useTermRail } from "../rail/context";
-import { makePictures, PICTURE_MAX, type SeePictures } from "../review/seeApi";
+import type { SeePictures } from "../review/seeApi";
 import type { SeePaper } from "../review/toSeeModel";
 import { displayName } from "./displayName";
 import { endingOf, openKind } from "./fileKinds";
+import { usePictures } from "./picturePreview";
 
 const FileLayer = lazy(() => import("./FileLayer"));
 
@@ -44,20 +45,11 @@ export interface FileOpener {
 /** One for each section: what it holds of pictures goes with the section. */
 export function useFileOpen(mediaOptions?: MediaCacheOptions): FileOpener {
   const { termId, onPasted } = useTermRail();
-  const [pictures, setPictures] = useState<SeePictures | null>(null);
+  const pictures = usePictures(mediaOptions);
   const [picture, setPicture] = useState<OpenPicture | null>(null);
   const [paper, setPaper] = useState<Paper | null>(null);
   const [saving, setSaving] = useState(false);
-  const options = useRef(mediaOptions);
   const opened = useRef(0);
-  useEffect(() => {
-    const p = makePictures(options.current);
-    setPictures(p);
-    return () => {
-      p.media.dispose();
-      setPictures(null);
-    };
-  }, []);
 
   const open = useCallback(
     (file: OpenFile): void => {
@@ -122,28 +114,5 @@ export function FileName({ file, label = file.name, open }: { file: OpenFile; la
     <button type="button" className="kb-filesrail__link" data-act="name" title={displayName(file.name)} aria-label={`${openKind(file.name) === "save" ? "Download" : "Open"} ${shown}`} onClick={() => open(file)}>
       {shown}
     </button>
-  );
-}
-
-/** A small picture beside a row; nothing where it cannot be drawn. */
-export function Thumb({ file, pictures }: { file: OpenFile; pictures: SeePictures | null }): ReactElement | null {
-  const [got, setGot] = useState<MediaResult | undefined>(undefined);
-  const { href } = file;
-  const wanted = openKind(file.name) === "picture" && file.bytes <= PICTURE_MAX;
-  useEffect(() => {
-    if (!wanted || pictures === null) return;
-    let on = true;
-    void pictures.media.load(href).then((r) => {
-      if (on) setGot(r);
-    });
-    return () => {
-      on = false;
-    };
-  }, [wanted, pictures, href]);
-  if (!wanted) return null;
-  return (
-    <span className="kb-filesrail__thumb" aria-hidden="true">
-      {got !== undefined && got !== "missing" ? <img src={got.url} alt="" decoding="async" draggable={false} onError={() => setGot("missing")} /> : null}
-    </span>
   );
 }

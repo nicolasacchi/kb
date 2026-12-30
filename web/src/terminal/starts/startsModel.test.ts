@@ -30,6 +30,7 @@ const rowsOf = (projects: ReturnType<typeof mkProject>[], o: Partial<StartsInput
     terms: [],
     termsKnown: true,
     saved: [],
+    made: [],
     gone: [],
     canFullscreen: [],
     fullscreen: {},
@@ -116,6 +117,15 @@ describe("which rows, in which order", () => {
     expect(names(rowsOf(seven, { saved: [saved({})] }).all)).toContain("b");
     const timer = { at: "07:30", days: [1], zone: "UTC" } as TermLaunch["timer"];
     for (const o of [{ prompt: "go" }, { timer }, { harness: "claude" }, { cwd: "/w/z" }]) expect(short(saved(o))).toContain("b");
+  });
+
+  it("a project this browser made is first until kb has a session of it", () => {
+    const made = [{ cwd: "/w/new", harness: "claude", at: NOW_SECS }];
+    const [first, ...rest] = rowsOf([mkProject("a")], { made }).all;
+    expect([first.name, first.harness, first.next, names(rest)]).toEqual(["new", "claude", null, ["a"]]);
+    expect(names(rowsOf([mkProject("a"), mkProject("new")], { made }).all)).toEqual(["a", "new"]);
+    expect(names(rowsOf([mkProject("a")], { made, gone: [{ cwd: "/w/new", at: NOW_SECS + 1 }] }).all)).toEqual(["a"]);
+    expect(names(rowsOf([], { made: [{ cwd: "/w/new", harness: "nosuch", at: 1 }] }).all)).toEqual([]);
   });
 
   it("a folder found gone is not offered until a newer session was there", () => {

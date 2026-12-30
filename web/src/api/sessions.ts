@@ -740,15 +740,17 @@ export async function fetchConvRowEnd(sessionId: string, n: number, signal?: Abo
 // matching turn ids with bounded excerpts in an additive `find` block. One row
 // is requested (`conv_limit=1`) and the rows are ignored: the answer is never
 // merged into paging or the conversation cache. No `conv_gen` (a find always
-// answers). `promptOnly` asks for prompt text only (`conv_q_in=prompt`).
+// answers). `promptOnly` asks for prompt text only (`conv_q_in=prompt`), `newest`
+// for the newest matches when there are more than the server lists (`conv_q_end=newest`).
 export type ConvFindResult = { kind: "ok"; find: ConvFind } | { kind: "none" };
 
 export async function fetchConversationFind(
   sessionId: string,
-  opts: { q: string; promptOnly?: boolean; signal?: AbortSignal },
+  opts: { q: string; promptOnly?: boolean; newest?: boolean; signal?: AbortSignal },
 ): Promise<ConvFindResult> {
   const params = new URLSearchParams({ fields: "conversation", conv_limit: "1", conv_q: opts.q });
   if (opts.promptOnly) params.set("conv_q_in", "prompt");
+  if (opts.newest) params.set("conv_q_end", "newest");
   const r = await fetch(
     `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sessionId)}/view?${params.toString()}`,
     { headers: { Accept: "application/json" }, signal: opts.signal },

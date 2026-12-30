@@ -7,6 +7,7 @@
 // loaded excerpts with that said too.
 
 import { useEffect, useRef, type ReactElement } from "react";
+import type { ConvOrder } from "./convOrder";
 import type { FindHit } from "./convSearch";
 
 export interface FindCaption {
@@ -17,6 +18,8 @@ export interface FindCaption {
   matches: number;
   /** Server lane: how many hits are listed when the server capped its list; null when not capped. */
   showing: number | null;
+  /** Which of them a capped list holds. */
+  end: ConvOrder;
   promptOnly: boolean;
 }
 
@@ -34,7 +37,7 @@ export function findCaptionText(c: FindCaption): string {
     case "server": {
       const what = c.promptOnly ? "prompt text only" : "full prompt and answer text";
       const k = `${c.matches} match${c.matches === 1 ? "" : "es"}`;
-      const cap = c.showing === null ? "" : ` (showing first ${c.showing})`;
+      const cap = c.showing === null ? "" : ` (showing the ${c.end} ${c.showing})`;
       return `Searched all ${c.total} turns on the server (${what}): ${k}${cap}`;
     }
   }
