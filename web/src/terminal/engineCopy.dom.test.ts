@@ -360,3 +360,21 @@ describe("a program's copy that the browser refused", () => {
     expect(peekToasts()).toEqual([]);
   });
 });
+
+describe("what the program copies can be quoted (QUOTE)", () => {
+  const copied = (): string | undefined => engine.getState().programCopy?.text;
+
+  it("Claude's form of the copy and omp's, which comes twice, are one copy each; it goes with the view", () => {
+    engine.sendInput("y");
+    expect(copied()).toBeUndefined();
+    term.osc52(`;${btoa("from claude")}`);
+    expect(copied()).toBe("from claude");
+    term.osc52(`c;${btoa("from omp")}`);
+    const first = engine.getState().programCopy;
+    term.osc52(`c;${btoa("from omp")}`);
+    expect(copied()).toBe("from omp");
+    expect(engine.getState().programCopy).toBe(first);
+    engine.detach(view);
+    expect(copied()).toBeUndefined();
+  });
+});

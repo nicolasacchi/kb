@@ -92,6 +92,8 @@ export interface ComposerHandle {
   insert(text: string): void;
   /** Take the keyboard and add `text` as if it was typed. */
   type(text: string): void;
+  /** Take the keyboard and add `text` (a quote) behind what is written: on a line of its own, or `inline`. */
+  quote(text: string, inline: boolean): void;
   /** Send `text` as a quick reply is sent: the message being written stays. */
   send(text: string): void;
   focus(): void;
@@ -151,6 +153,8 @@ export function Composer(props: ComposerProps) {
   const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, onFailed, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false, hold } = props;
   const hintId = useId();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  /** The next text puts the caret behind it. */
+  const toEnd = useRef(false);
   const [text, setText] = useState(() => loadDraft(drive.termId));
   const [busy, setBusy] = useState(false);
   /** The files that stand on the prompt, for the message that goes next. */
@@ -184,6 +188,10 @@ export function Composer(props: ComposerProps) {
     el.style.height = "auto";
     const h = Math.min(COMPOSER_MAX_PX, Math.max(COMPOSER_MIN_PX, el.scrollHeight));
     el.style.height = `${h}px`;
+    if (!toEnd.current) return;
+    toEnd.current = false;
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.scrollTop = el.scrollHeight;
   }, [text]);
 
   // The draft write is debounced (a keystroke must not hit localStorage), is
@@ -346,6 +354,15 @@ export function Composer(props: ComposerProps) {
     type: (more) => {
       taRef.current?.focus();
       setText((cur) => cur + more);
+    },
+    quote: (more, inline) => {
+      taRef.current?.focus();
+      toEnd.current = true;
+      setText((cur) => {
+        if (cur.trim() === "") return more;
+        const apart = inline ? /\s$/.test(cur) : cur.endsWith("\n");
+        return `${cur}${apart ? "" : inline ? " " : "\n"}${more}`;
+      });
     },
     send: (t) => void send(t),
     focus: () => taRef.current?.focus(),

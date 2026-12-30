@@ -1088,3 +1088,27 @@ describe("files that are no pictures", () => {
     expect(rig.urls()).toEqual([`${FILES}n.txt`, PASTE]);
   });
 });
+
+describe("a quote (QUOTE)", () => {
+  it.each(["claude", "omp"])("goes behind what is written, on a new line, with the keyboard and the caret there (%s)", (harness) => {
+    const handle = createRef<ComposerHandle>();
+    m = mount(<Composer drive={mkDrive({ harness })} bracketPaste blocked={false} bound caption={null} onCaption={() => undefined} handleRef={handle} />);
+    act(() => handle.current!.quote('"one" ', false));
+    expect(input().value).toBe('"one" ');
+    act(() => handle.current!.quote("> a\n> b\n\n", false));
+    act(() => handle.current!.quote('"two" ', false));
+    expect(input().value).toBe('"one" \n> a\n> b\n\n"two" ');
+    expect(document.activeElement).toBe(input());
+    expect(input().selectionStart).toBe(input().value.length);
+    expect(rig.calls).toEqual([]);
+  });
+
+  it("inline: a space and no line break", () => {
+    const handle = createRef<ComposerHandle>();
+    m = mount(<Composer drive={mkDrive({ harness: "shell" })} bracketPaste blocked={false} bound caption={null} onCaption={() => undefined} handleRef={handle} />);
+    typeInto(input(), "echo");
+    act(() => handle.current!.quote('"one" ', true));
+    act(() => handle.current!.quote('"two" ', true));
+    expect(input().value).toBe('echo "one" "two" ');
+  });
+});

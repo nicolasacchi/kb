@@ -8,6 +8,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
 import { DriveDock } from "./DriveDock";
+import { tellQuotePlace } from "../quote/quotePlace";
+import { TermRailContext } from "../rail/context";
 import { KeyBar } from "./KeyBar";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput, type DirectInput } from "./directInput";
@@ -1308,6 +1310,43 @@ describe("PHUI-TERM More sheet in the panel", () => {
     click('[data-testid="kb-term-phone-more"]');
     click('[data-testid="kb-term-more-commands"]');
     expect(commands).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("QUOTE: from Read the screen comes first, then the quote goes on its prompt", () => {
+  it.each(["claude", "omp"])("%s", async (harness) => {
+    const rig = rigFetch();
+    const end = tellQuotePlace("abcd1234", { rowHasText: () => false, brackets: () => true });
+    try {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      const hostRef = { current: null as HTMLDivElement | null };
+      const { term } = fakeTerm(false);
+      act(() =>
+        root!.render(
+          createElement(
+            QueryClientProvider,
+            { client: new QueryClient() },
+            createElement(TermRailContext.Provider, { value: { termId: "abcd1234", harness } }, createElement(Harness, { term, hostRef })),
+          ),
+        ),
+      );
+      const text = (): HTMLElement | null => host!.querySelector('[data-testid="kb-term-read-text"]');
+      click('[data-testid="kb-term-phone-mode"]');
+      await act(async () => {
+        document.getSelection()!.setBaseAndExtent(text()!.firstChild!, 0, text()!.firstChild!, 5);
+        document.dispatchEvent(new Event("selectionchange"));
+        await new Promise((r) => setTimeout(r, 100));
+      });
+      click('[data-testid="kb-quote"]');
+      expect(text()).toBeNull();
+      expect(document.getSelection()!.isCollapsed).toBe(true);
+      await vi.waitFor(() => expect(rig.calls.filter((c) => c.url.endsWith("/paste")).map((c) => c.json?.text)).toEqual(['"alpha" ']));
+    } finally {
+      end();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

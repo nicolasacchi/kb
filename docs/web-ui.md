@@ -724,7 +724,7 @@ conversation alone, with a composer and the answers under it, and connects the t
 terminal** (see [kb-term.md](kb-term.md#conversation-first)).
 Settings has a **Terminal** tab (how agents open, phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
-the command palette, Alt+Down/Alt+Up/Alt+N switch terminals,
+the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, Alt+Q quotes the selection,
 Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`
 step through them from the page. A terminal you open with the mouse, from the Terminals list or by
 launching it has the keyboard at once; one you open from the keyboard in the column leaves the focus there. The full description, the limits and the

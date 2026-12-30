@@ -15,6 +15,7 @@
 // when it creates the terminal on a phone-sized viewport).
 
 import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { Terminal } from "@xterm/xterm";
 import type { HeldInput } from "../heldInput";
 import { HeldText } from "../HeldText";
@@ -52,6 +53,11 @@ import { useTermRail } from "../rail/context";
 import { useIdLinkDispatch } from "../useIdLinkGate";
 import { usePhoneConvView, type PhoneConvTerm } from "./usePhoneConvView";
 import { useVisualHeight } from "./useVisualHeight";
+import { toast } from "../../lib/toast";
+import { quoteOnPrompt } from "../quote/quote";
+import { tellQuotePlace } from "../quote/quotePlace";
+import { quoteRefusal } from "../quote/quoteText";
+import { TermQuote, type ProgramCopy } from "../quote/TermQuote";
 import { altStateOf } from "../altState";
 import { findScreenNote, readScreenNote } from "../harnessCaps";
 import "./phone.css";
@@ -183,6 +189,8 @@ export interface PhoneTerminalProps {
   heldInput?: PhoneHeld;
   /** The reader touched the terminal: look for the connection now, if it waits for its next try. */
   onPoke?: () => void;
+  /** The last text the program copied by itself. */
+  programCopy?: ProgramCopy | null;
   /** ATTACH: files pasted while the grid's own input has the keyboard. */
   onFiles?: (files: File[]) => void;
 }
@@ -383,6 +391,17 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     presumed: !!rail.presumed,
   });
   convKeyRef.current = conv.noteKey;
+  const watchBox = useMemo(() => ({ current: watch }), [watch]);
+  const { termId } = rail;
+  useEffect(() => (termId ? tellQuotePlace(termId, { focus: () => proxyHandle.current?.focus() }) : undefined), [termId]);
+  // From Read the prompt is not on the page: the screen comes first, with what is typed into, then the quote.
+  const quoteFromRead = (text: string): void => {
+    const refused = quoteRefusal(text, agent, termRef.current?.modes?.bracketedPasteMode ?? null);
+    if (refused !== null) return void toast.info(refused);
+    window.getSelection()?.removeAllRanges();
+    flushSync(() => onMode("watch"));
+    quoteOnPrompt(termId, agent, text);
+  };
   const canFullscreen = typeof document !== "undefined" && phoneFullscreenAvailable(document);
   // A refused requestFullscreen (no user activation, a policy) leaves no state change at all:
   // say so after a short grace instead of failing silently.
@@ -677,6 +696,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           compact
         />
         {conv.view}
+        {termId && mode === "watch" ? (
+          <TermQuote term={term} termId={termId} harness={agent} copied={props.programCopy ?? null} pane={watchBox} off={findOpen || conv.open} phone />
+        ) : null}
         {props.heldInput ? (
           <HeldText
             held={props.heldInput.held}
@@ -711,6 +733,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           history={props.history}
           onNeedHistory={props.onNeedHistory}
           onWatch={() => onMode("watch")}
+          onQuote={termId ? quoteFromRead : undefined}
         />
       ) : null}
       {renderDrive ? (

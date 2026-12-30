@@ -264,3 +264,57 @@ describe("ReadView PHONEMIN2: Find", () => {
     expect(onWatch).not.toHaveBeenCalled();
   });
 });
+
+describe("ReadView quotes what is selected (QUOTE)", () => {
+  it("not while Find is open: it marks its hit with the page's selection", () => {
+    vi.useFakeTimers();
+    try {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      act(() => root!.render(createElement(ReadView, { read: () => buffer(["one hit here"]), fontSize: 13, cols: 42, onWatch: vi.fn(), onQuote: vi.fn() })));
+      const button = (): HTMLElement | null => host!.querySelector('[data-testid="kb-quote"]');
+      act(() => host!.querySelector<HTMLElement>('[data-testid="kb-term-read-find"]')!.click());
+      const node = host.querySelector("pre")!.firstChild!;
+      act(() => {
+        document.getSelection()!.setBaseAndExtent(node, 4, node, 7);
+        document.dispatchEvent(new Event("selectionchange"));
+        vi.advanceTimersByTime(100);
+      });
+      expect(button()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers it at a fixed place, joined where the grid broke it, also after the tap took the selection away", () => {
+    vi.useFakeTimers();
+    try {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      const onQuote = vi.fn();
+      const rows = ["The quick brown fox jumps over the lazy", "dog and goes home."];
+      act(() => root!.render(createElement(ReadView, { read: () => buffer(rows), fontSize: 13, cols: 42, onWatch: vi.fn(), onQuote })));
+      const button = (): HTMLElement | null => host!.querySelector('[data-testid="kb-quote"]');
+      expect(button()).toBeNull();
+      const node = host.querySelector("pre")!.firstChild!;
+      const tell = (): void => {
+        document.dispatchEvent(new Event("selectionchange"));
+        vi.advanceTimersByTime(100);
+      };
+      act(() => {
+        document.getSelection()!.setBaseAndExtent(node, 4, node, rows.join("\n").length);
+        tell();
+      });
+      act(() => {
+        document.getSelection()!.removeAllRanges();
+        tell();
+      });
+      act(() => button()!.click());
+      expect(onQuote.mock.calls).toEqual([["quick brown fox jumps over the lazy dog and goes home."]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

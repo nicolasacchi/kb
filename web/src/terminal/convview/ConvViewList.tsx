@@ -123,6 +123,7 @@ import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
 import { WorkflowAgents, WorkflowEnd } from "../agents/WorkflowTable";
 import { ConvSaveContext } from "./save/saveContext";
+import { ConvQuoteContext } from "../quote/quoteContext";
 import { ConvProvisionalContext } from "./tailContext";
 import { IN_PROGRESS, IN_PROGRESS_COPY_TITLE } from "./tailText";
 
@@ -606,6 +607,7 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
   const human = turn.role === "human";
   // "Save to kb" is for a written answer: not for a prompt, nor for a turn that only ran tools.
   const save = useContext(ConvSaveContext);
+  const quote = useContext(ConvQuoteContext);
   const written = !human && turn.items.some((it) => it.item === "Prose" && it.text.trim() !== "");
   const onSave = save !== null && written ? () => save(turn) : null;
   const time = timeOf(turn.ts);
@@ -728,6 +730,19 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
             >
               <Icon.Note width={phone ? 20 : 14} height={phone ? 20 : 14} aria-hidden="true" focusable={false} />
             </button>
+            {quote !== null ? (
+              <button
+                type="button"
+                className="kb-convview__copy"
+                data-testid="convview-quote-answer"
+                aria-label="Quote answer"
+                title="Put this answer on the prompt, quoted"
+                onMouseDown={keepFocus}
+                onClick={() => quote(answerText(turn))}
+              >
+                <Icon.Quote width={phone ? 20 : 14} height={phone ? 20 : 14} aria-hidden="true" focusable={false} />
+              </button>
+            ) : null}
             {copyAnswer}
           </span>
         ) : (

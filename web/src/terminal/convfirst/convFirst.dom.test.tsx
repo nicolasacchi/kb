@@ -203,6 +203,18 @@ function nothingConnected(): void {
 describe("agents open as conversations", () => {
   beforeEach(() => setOpenAs("conversation"));
 
+  it.each(["claude", "omp"])("Quote on an answer of %s goes into the message, behind what is written, and nothing is sent", async (harness) => {
+    Object.assign(wire.term, { harness, bracket_paste_flag: true });
+    await open();
+    fireEvent.change(composer(), { target: { value: "about this:" } });
+    fireEvent.click(screen.getAllByTestId("convview-quote-answer").at(-1)!);
+    await settle();
+    expect(composer().value).toBe('about this:\n"synthetic turn 3" ');
+    expect(document.activeElement).toBe(composer());
+    expect(sent("paste")).toEqual([]);
+    nothingConnected();
+  });
+
   it.each([false, true])("a bound omp terminal shows its conversation: no engine, no ticket, no socket (phone: %s)", async (phone) => {
     media(phone);
     await open();

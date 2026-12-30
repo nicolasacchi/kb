@@ -55,11 +55,13 @@ import {
   type RefObject,
 } from "react";
 import Markdown, { type Components, type Options } from "react-markdown";
+import { Icon } from "@kb/ui/icons";
 import remarkGfm from "remark-gfm";
 import { ConvDiff } from "./ConvDiff";
 import { CalloutBox, ConvDirective, ConvDirectiveContext, type DirPaneView, type DirView } from "./ConvDirective";
 import { ConvFigure, figureKindOf, type FigureKind } from "./ConvFigure";
 import { ConvGrowingContext } from "./tailContext";
+import { ConvQuoteContext } from "../quote/quoteContext";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { useConvRunControl } from "./ConvRun";
 import { ConvHighlightContext, ConvMarked, ConvText, copyTextOk, keepFocus, LinkHost, linkTitle, safeHref } from "./ConvText";
@@ -457,6 +459,9 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
   // `${turn.id}:${i}`, so what precedes its last colon is the turn.
   const itemKey = useContext(MdMetaContext)?.hitKey;
   const run = useConvRunControl(code, lang, itemKey === undefined ? null : itemKey.slice(0, Math.max(0, itemKey.lastIndexOf(":"))));
+  const growing = useContext(ConvGrowingContext);
+  const quote = useContext(ConvQuoteContext);
+  const px = useContext(ConvPhoneContext) ? 20 : 14;
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -477,6 +482,19 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
           <span className="kb-cvmd__copied" role="status" aria-live="polite" data-testid="convmd-copied">
             {copied ? "Copied" : ""}
           </span>
+          {quote !== null && !growing ? (
+            <button
+              type="button"
+              className="kb-cvmd__copy"
+              data-testid="convmd-quote"
+              aria-label="Quote code"
+              title="Put this code on the prompt, quoted"
+              onMouseDown={keepFocus}
+              onClick={() => quote(code)}
+            >
+              <Icon.Quote width={px} height={px} aria-hidden="true" focusable={false} />
+            </button>
+          ) : null}
           <button
             type="button"
             className="kb-cvmd__copy"

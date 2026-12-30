@@ -23,6 +23,7 @@ import { statesFromPrefs } from "../convview/convState";
 import { useConvTheme } from "../convview/convTheme";
 import { useConvViewPrefs } from "../convview/convViewPrefs";
 import { ConvSaveContext } from "../convview/save/saveContext";
+import { ConvQuoteContext } from "../quote/quoteContext";
 import { ConvProvisionalContext } from "../convview/tailContext";
 import "../convview/convview.css";
 import "../convview/convphone.css";
@@ -161,11 +162,13 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
       <ConvPhoneContext.Provider value={p.phone}>
         <ConvRunContext.Provider value={null}>
           <ConvSaveContext.Provider value={null}>
+          <ConvQuoteContext.Provider value={null}>
             <ConvProvisionalContext.Provider value={open}>
               <ConvHighlightContext.Provider value={NO_HIGHLIGHT}>
                 <ConvFullContext.Provider value={null}>{body}</ConvFullContext.Provider>
               </ConvHighlightContext.Provider>
             </ConvProvisionalContext.Provider>
+          </ConvQuoteContext.Provider>
           </ConvSaveContext.Provider>
         </ConvRunContext.Provider>
       </ConvPhoneContext.Provider>

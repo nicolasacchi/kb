@@ -88,7 +88,9 @@ import { setHideBar, useHideBar } from "./barHide";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { AttachStatus, DropHint } from "./attach/AttachStatus";
 import { tellPrompt } from "./attach/attach";
-import { cursorTouchesText } from "./attach/promptRef";
+import { tellQuotePlace } from "./quote/quotePlace";
+import { TermQuote } from "./quote/TermQuote";
+import { cursorRowHasText, cursorTouchesText } from "./attach/promptRef";
 import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
@@ -167,6 +169,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const onBellRef = useRef(props.onBell);
   onBellRef.current = props.onBell;
   const [picture, setPicture] = useState<OpenPicture | null>(null);
+  /** Where the Conversation view ends (px of the window), or null. */
+  const readerBottom = useCallback(
+    (): number | null => paneRef.current?.querySelector<HTMLElement>("[data-kb-convview]")?.getBoundingClientRect().bottom ?? null,
+    [],
+  );
   // What the engine needs of a mounted panel. Made once, in the first render: everything it calls
   // reads refs or sets state.
   const [view] = useState<EngineView>(() => ({
@@ -183,7 +190,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     idLinks: () => idCtxRef.current,
     covered: () => convOpenRef.current,
     moveReader: (move) => convHandleRef.current?.move(move),
-    coveredTo: () => paneRef.current?.querySelector<HTMLElement>("[data-kb-convview]")?.getBoundingClientRect().bottom ?? null,
+    coveredTo: readerBottom,
     pickedInReader: () =>
       selectionInsideView(window.getSelection(), paneRef.current?.querySelector<HTMLElement>("[data-kb-convview]") ?? null),
   }));
@@ -571,6 +578,21 @@ export function TerminalPanel(props: TerminalPanelProps) {
   });
   // Whoever writes a file on the prompt asks whether text stands right before the cursor.
   useEffect(() => tellPrompt(props.termId, () => cursorTouchesText(termRef.current)), [props.termId, termRef]);
+  // The same for a quote, which begins on a new line behind any text, and needs the paste rules of the program.
+  const viewerRef = useRef(viewer);
+  viewerRef.current = viewer;
+  useEffect(
+    () =>
+      tellQuotePlace(props.termId, {
+        rowHasText: () => cursorRowHasText(termRef.current),
+        touches: () => cursorTouchesText(termRef.current),
+        brackets: () => (termRef.current as { modes?: { bracketedPasteMode?: boolean } } | null)?.modes?.bracketedPasteMode ?? null,
+        viewer: () => viewerRef.current,
+        // The phone types elsewhere (`PhoneTerminal`).
+        ...(isMobile ? {} : { focus: () => termRef.current?.focus() }),
+      }),
+    [props.termId, termRef, isMobile],
+  );
   /** "Upload files" of More. Here and not in the menu, which is gone when the files are chosen. */
   const fileRef = useRef<HTMLInputElement | null>(null);
   /** The phone's dock takes a file pasted into the grid's own input: its caption line says what became of it. */
@@ -1135,6 +1157,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }}
           onFiles={(picked) => dockAttachRef.current?.(picked)}
           onPoke={() => engineRef.current?.nudge()}
+          programCopy={facts.programCopy}
           renderDrive={({ measure }) => (
             <DriveDock
               grid={grid}
@@ -1397,6 +1420,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onSend={() => void engineRef.current?.sendHeld()}
           onDiscard={() => engineRef.current?.discardHeld()}
           giveFocus={() => termRef.current?.focus()}
+        />
+        <TermQuote
+          term={termInst}
+          termId={props.termId}
+          harness={props.harness}
+          copied={facts.programCopy}
+          pane={paneRef}
+          off={findOpen}
+          coveredTo={readerBottom}
+          reader={conv.open}
         />
         <AttachStatus termId={props.termId} />
         {files.over ? <DropHint /> : null}

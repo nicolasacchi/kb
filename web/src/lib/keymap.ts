@@ -265,6 +265,7 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "Alt+Down / Alt+Up", scope: "terminals", group: "Terminals", label: "Next / previous terminal", actionId: "terminals.step", when: "terminal/switcher/TermSwitcher.tsx, /terminals/:id, also with the terminal focused" },
   { keys: "Alt+Shift+Down / Alt+Shift+Up", scope: "terminals", group: "Terminals", label: "Next / previous open terminal, in the order you opened them", actionId: "terminals.stepOpen", when: "terminal/switcher/TermSwitcher.tsx, /terminals/:id, also with the terminal focused" },
   { keys: "Alt+N", scope: "terminals", group: "Terminals", label: "Next terminal that needs you", actionId: "terminals.nextNeeds", when: "terminal/switcher/TermSwitcher.tsx, /terminals/:id, also with the terminal focused" },
+  { keys: "Alt+Q", scope: "terminals", group: "Terminals", label: "Put the selected text on the prompt, quoted", actionId: "terminals.quote", when: "terminal/quote/quoteKey.ts, while text of a terminal or its conversation is selected, also with the terminal focused; else the program gets the key" },
   // The one key a terminal does not send to its program (`terminal/barFocus.ts`): the way out of the pane by
   // keyboard, since Tab, Shift+Tab and Esc are the program's. Handled by the pane and by its title bar.
   { keys: "F6", scope: "terminals", group: "Terminals", label: "Leave the terminal for its title bar, and back", actionId: "terminals.leavePane", when: "terminal/barFocus.ts, with the terminal or its title bar focused; never sent to the program" },

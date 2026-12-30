@@ -1,7 +1,7 @@
 // ATTACH - the exact text that is written on a prompt.
 
 import { describe, expect, it } from "vitest";
-import { cursorTouchesText, planPastes, promptPastes, type CursorTerm, type RefFile } from "./promptRef";
+import { cursorRowHasText, cursorTouchesText, planPastes, promptPastes, type CursorTerm, type RefFile } from "./promptRef";
 
 const f = (path: string, kind?: string): RefFile => (kind === undefined ? { path } : { path, kind });
 
@@ -88,5 +88,15 @@ describe("cursorTouchesText", () => {
     expect(cursorTouchesText(term("hello", 0))).toBe(false);
     expect(cursorTouchesText(term("hi", 9))).toBe(false);
     expect(cursorTouchesText(null)).toBe(false);
+  });
+
+  it("cursorRowHasText: text anywhere before the cursor counts, a prompt sign, a frame and a hint behind the cursor do not", () => {
+    for (const [row, x] of [["\u276f hello ", 8], ["\u2502 > hello ", 10], ["  half a line ", 14], ["! ls ", 5], ["\u276f a", 3]] as const) {
+      expect(cursorRowHasText(term(row, x)), row).toBe(true);
+    }
+    for (const [row, x] of [["\u276f\u00a0Try something", 2], ["\u2502 ", 2], ["\u2502 > ", 4], ["! ", 2], ["   ", 3], ["hello", 0]] as const) {
+      expect(cursorRowHasText(term(row, x)), row).toBe(false);
+    }
+    expect(cursorRowHasText(null)).toBe(false);
   });
 });

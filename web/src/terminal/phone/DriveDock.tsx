@@ -19,6 +19,7 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { AttachStatus } from "../attach/AttachStatus";
 import { attachFiles, filesLabel, namePasted, writtenSentence } from "../attach/attach";
 import { tellOnce } from "../inputLine";
+import { tellQuotePlace } from "../quote/quotePlace";
 import { toast } from "../../lib/toast";
 import { ChoiceBar } from "./ChoiceBar";
 import { readClipboard } from "./clipboardRead";
@@ -261,6 +262,14 @@ export function DriveDock(props: DriveDockProps) {
       attachRef.current = null;
     };
   });
+  // A quote goes into the message while its field is on the page; else on the prompt, where the typed-line mirror
+  // counts it as it counts a paste.
+  const afterQuote = useRef<(text: string) => void>(() => {});
+  afterQuote.current = (text) => {
+    if (!/[\r\n]/.test(text)) direct?.line.feed(text);
+    onTyped?.();
+  };
+  useEffect(() => tellQuotePlace(termId, { field: () => composerRef.current, wrote: (text) => afterQuote.current(text) }), [termId]);
   const fileRef = useRef<HTMLInputElement | null>(null);
   // The clipboard could not be read: its text or picture is pasted into the message by hand.
   const [byHand, setByHand] = useState(0);

@@ -71,6 +71,7 @@ import { leaveInPrompt, openedWith, sendFailed } from "../phone/openWith";
 import { LISTED, LISTED_WORD } from "../phone/PhoneTitleBar";
 import { useSheetHistory } from "../phone/useSheetHistory";
 import { useVisualHeight } from "../phone/useVisualHeight";
+import { tellQuotePlace } from "../quote/quotePlace";
 import { useHoldUntilDone } from "../prompts/whenDone";
 import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import "../phone/phone.css";
@@ -268,6 +269,13 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       attached: (label, count) => composer.current?.attached(label, count),
     });
   }, [termId, alive]);
+  // A quote goes into the message too, where it is seen before it goes.
+  const bracketsRef = useRef(row.bracket_paste_flag);
+  bracketsRef.current = row.bracket_paste_flag;
+  useEffect(
+    () => (alive ? tellQuotePlace(termId, { field: () => composer.current, brackets: () => bracketsRef.current ?? null }) : undefined),
+    [termId, alive],
+  );
 
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState<HTMLDivElement | null>(null);

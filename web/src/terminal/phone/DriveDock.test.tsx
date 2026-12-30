@@ -18,6 +18,8 @@ import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPr
 import { DirectInputContext, type DirectInput } from "./directInput";
 import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
+import { quoteOnPrompt } from "../quote/quote";
+import { tellQuotePlace } from "../quote/quotePlace";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import type { ConfirmFn } from "./driveApi";
 import type { PhoneMeasure } from "./fitPhone";
@@ -115,6 +117,27 @@ const fit = async (): Promise<void> => {
 };
 /** The More sheet's "Release grid" row (null when it is not offered). */
 const releaseAction = (): (() => void) | null => more.get().grid?.release ?? null;
+
+describe("DriveDock: a quote (QUOTE)", () => {
+  it.each(["claude", "omp"])("goes into the message while its field is on the page (%s)", async (harness) => {
+    dock(row());
+    act(() => void quoteOnPrompt("abcd1234", harness, "one"));
+    await settle();
+    expect((byId(m!.host, "kb-drive-input") as HTMLTextAreaElement).value).toBe('"one" ');
+    expect(rig.urls()).toEqual([]);
+  });
+
+  it("goes on the prompt while typing goes straight there, and the line mirror counts it", async () => {
+    const line = createDirectLine();
+    const feed = vi.spyOn(line, "feed");
+    dock(row(), undefined, { direct: { send: () => true, mods: createStickyMods(), appCursor: () => false, harness: "omp", confirm: confirmMock, line } as DirectInput });
+    const end = tellQuotePlace("abcd1234", { rowHasText: () => false, brackets: () => true });
+    act(() => void quoteOnPrompt("abcd1234", "omp", "one"));
+    await vi.waitFor(() => expect(feed).toHaveBeenCalledWith('"one" '));
+    expect(rig.calls.map((c) => [c.url, c.json?.text])).toEqual([[PASTE, '"one" ']]);
+    end();
+  });
+});
 
 describe("DriveDock: Send when done", () => {
   const isLive = (state: string): void => {

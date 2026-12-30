@@ -6,7 +6,7 @@
 // opens, and the snapshot is taken again when they are there. Until then the
 // caption, Find and Copy all say what they cover.
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "../../lib/toast";
 import {
   bufferToCopyText,
@@ -19,6 +19,9 @@ import {
 import { coverage, useWholeHistory, type HistoryState } from "../shortHistory";
 import { takePressedLine } from "./pressedLine";
 import { ReadFindBar } from "./ReadFindBar";
+import { QuoteButton } from "../quote/QuoteButton";
+import { screenText } from "../quote/TermQuote";
+import { useSelectionOffer } from "../quote/useSelectionOffer";
 
 const MAX_LINES = 20_000;
 
@@ -32,6 +35,8 @@ export interface ReadViewProps {
   /** The history is short: fetch the rest. */
   onNeedHistory?: () => void;
   onWatch: () => void;
+  /** Put the selected text on the prompt, quoted. Absent: not offered. */
+  onQuote?: (text: string) => void;
 }
 
 interface Snapshot {
@@ -101,10 +106,17 @@ function renderLines(lines: string[]): ReactNode[] {
   return out;
 }
 
-export function ReadView({ read, fontSize, cols, history = "whole", onNeedHistory, onWatch }: ReadViewProps) {
+export function ReadView({ read, fontSize, cols, history = "whole", onNeedHistory, onWatch, onQuote }: ReadViewProps) {
   const [snap, setSnap] = useState<Snapshot>(() => take(read, history === "whole"));
   const scroller = useRef<HTMLDivElement | null>(null);
   const text = useRef<HTMLPreElement | null>(null);
+  const readSelection = useCallback((range: Range): string => {
+    // The column the selection starts in: a row broken at the edge of the grid is joined again.
+    const { startContainer: node, startOffset } = range;
+    const before = node.nodeType === 3 ? (node as Text).data.slice(0, startOffset) : "";
+    return screenText(range.toString(), cols, before.length - before.lastIndexOf("\n") - 1);
+  }, [cols]);
+  const [picked, dropPicked] = useSelectionOffer(text, readSelection, true);
   const [copied, setCopied] = useState(false);
   // PHONEMIN2: Find over the snapshot text (the dock, and so the Commands sheet, is hidden in Read).
   const [findOpen, setFindOpen] = useState(false);
@@ -240,6 +252,17 @@ export function ReadView({ read, fontSize, cols, history = "whole", onNeedHistor
           {renderLines(snap.lines)}
         </pre>
       </div>
+      {/* Find marks its hit with the page's selection. */}
+      {onQuote && picked !== null && !findOpen ? (
+        <QuoteButton
+          at={null}
+          phone
+          onQuote={() => {
+            onQuote(picked.text);
+            dropPicked();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

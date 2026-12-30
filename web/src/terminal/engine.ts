@@ -44,6 +44,7 @@ import { profileMatchesBundle } from "./pins";
 import { installReplyGuards } from "./replyGuards";
 import { readScreenReader } from "./screenReaderPref";
 import { TermSession, type SessionState } from "./session";
+import type { ProgramCopy } from "./quote/TermQuote";
 import type { HistoryState } from "./shortHistory";
 import { scrollKey } from "./termWheel";
 import { terminalTheme } from "./termStyles";
@@ -90,7 +91,12 @@ export interface EngineFacts {
   transient: string | null;
   /** Text typed while the connection was away. It waits for the reader's Send or Discard. */
   held: HeldInput | null;
+  /** The last text the program put on the clipboard: it can be quoted. A new object for each copy. */
+  programCopy: ProgramCopy | null;
 }
+
+/** The same text copied again within this time is the same copy. */
+const SAME_COPY_MS = 1_000;
 
 /** The facts before there is an engine, and of one that just started. */
 export const IDLE_FACTS: EngineFacts = {
@@ -118,6 +124,7 @@ export const IDLE_FACTS: EngineFacts = {
   quiet: false,
   transient: null,
   held: null,
+  programCopy: null,
 };
 
 /** The panel that shows the engine: what needs a mounted one. */
@@ -260,6 +267,8 @@ export class TermEngine implements PooledEngine {
   private programCopies = 0;
   /** The toast that offers a text the browser did not let the program copy. */
   private copyOffer: number | undefined;
+  /** When the program last copied. */
+  private copiedAt = 0;
   private transientTimer: number | null = null;
   private quietTimer: number | null = null;
 
@@ -422,7 +431,7 @@ export class TermEngine implements PooledEngine {
     this.wantsHistory = false;
     this.dropCopyOffer();
     this.stopTimers();
-    this.patch({ transient: null, quiet: false });
+    this.patch({ transient: null, quiet: false, programCopy: null });
   }
 
   /** Text the reader typed. False when it is not sent; behind a request that is on its way it waits (`inputLine.ts`). */
@@ -566,7 +575,7 @@ export class TermEngine implements PooledEngine {
     this.disposeTerminal();
     this.view = null;
     // A panel that is still there shows an empty box.
-    this.patch({ term: null, gfx: null, grid: null, transient: null, quiet: false, held: null });
+    this.patch({ term: null, gfx: null, grid: null, transient: null, quiet: false, held: null, programCopy: null });
   }
 
   // ------------------------------------------------------------ inside
@@ -701,6 +710,9 @@ export class TermEngine implements PooledEngine {
     if (text === null) return;
     // An older offer would put an older text over this one.
     this.dropCopyOffer();
+    // omp writes every copy twice.
+    if (text !== this.facts.programCopy?.text || Date.now() - this.copiedAt > SAME_COPY_MS) this.patch({ programCopy: { text } });
+    this.copiedAt = Date.now();
     this.programCopies += 1;
     const nth = this.programCopies;
     void tryWriteClipboardText(text).then((ok) => {

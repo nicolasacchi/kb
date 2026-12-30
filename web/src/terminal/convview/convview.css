@@ -732,12 +732,17 @@
   border-color: var(--kbcv-accent);
 }
 
-/* An answer's two actions stay together: under the time where the strip is too short for all three, and one
+/* An answer's actions stay together: under the time where the strip is too short for all, and one
  * under the other where it holds a single button. */
 .kb-convview__acts {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+/* Three fit beside the time. */
+.kb-convview__acts > .kb-convview__copy {
+  min-width: 1.5em;
 }
 
 .kb-convview__copy:focus-visible,
@@ -759,7 +764,8 @@
     top: 0;
   }
 
-  .kb-convview__copy {
+  .kb-convview__copy,
+  .kb-convview__acts > .kb-convview__copy {
     min-width: 44px;
     min-height: 44px;
     border-color: transparent;
@@ -770,9 +776,9 @@
     min-height: 44px;
   }
 
-  /* Always in sight here, so both actions need their place: stacked they would lie on the next turn's. */
+  /* Always in sight here, so the three actions need their place: stacked they would lie on the next turn's. */
   .kb-convview:not([data-phone]) .kb-convview__turn--acts {
-    --kbcv-lane: 88px;
+    --kbcv-lane: 132px;
   }
 
   .kb-convview__turn > .kb-convview__turnhead--prov {

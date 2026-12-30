@@ -43,14 +43,23 @@ interface Row extends HarnessCaps {
    * nothing can be read by it.
    */
   keepsPictures: boolean;
+  /**
+   * The most lines one paste may have before the program opens a dialog that takes the keyboard. omp 17 asks at
+   * 100 lines what to do with them. Null: it takes any number.
+   */
+  pasteLines: number | null;
+  /** The blank columns it leaves before each line but the first of a text it copies by itself (OSC 52). */
+  copyMargin: number;
+  /** That text has the line breaks of the screen in its prose. Claude Code joins the lines itself. */
+  copyBroken: boolean;
 }
 
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pasteLines: null, copyMargin: 0, copyBroken: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, pasteLines: 90, copyMargin: 1, copyBroken: true },
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pasteLines: null, copyMargin: 0, copyBroken: false };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -105,6 +114,33 @@ export function isPlainCommand(harness: string, text: string): boolean {
 /** The name the UI uses for the running agent. */
 export function agentName(harness: string): string {
   return row(harness).name;
+}
+
+/** The most lines to put in one paste for this program. */
+export function pasteLineLimit(harness: string): number {
+  return row(harness).pasteLines ?? Number.POSITIVE_INFINITY;
+}
+
+/** The column its own copies start in, for `cleanCopy`. */
+export function programCopyMargin(harness: string): number {
+  return row(harness).copyMargin;
+}
+
+/** Its own copies have the line breaks of the screen in their prose. */
+export function programCopyBroken(harness: string): boolean {
+  return row(harness).copyBroken;
+}
+
+/** The page's names for a terminal with a shell in it, or with nobody knows what. */
+const SHELLS: ReadonlySet<string> = new Set(["terminal", "shell", "bash", "fish", "sh", "zsh"]);
+
+/**
+ * Text of several lines may be pasted as text. An agent takes it; another program only when it is known to have
+ * asked for bracketed paste (`brackets`); a shell never, where each line would be a command.
+ */
+export function takesLines(harness: string, brackets: boolean | null): boolean {
+  if (brackets === false || SHELLS.has(harness)) return false;
+  return row(harness) !== UNKNOWN || brackets === true;
 }
 
 /** The pictures of its conversations can be read by their hash. */

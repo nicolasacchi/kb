@@ -40,7 +40,8 @@ describe("phone Now band (GLANCE5)", () => {
     expect(rule(".kb-nowf__link--session::after")).toMatch(/inset: 0/);
     const take = rule(".kb-take-line");
     expect(take).toMatch(/position: relative/);
-    expect(take).toMatch(/z-index: 1/);
+    expect(take).toMatch(/z-index: var\(--z-bar\)/);
+    expect(rule(".kb-nowf__row")).toMatch(/isolation: isolate/);
     expect(take).toMatch(/min-height: var\(--touch-min\)/);
   });
 });

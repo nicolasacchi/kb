@@ -61,6 +61,25 @@ export interface CursorTerm {
   };
 }
 
+/** What may stand before the person's text on the prompt's row: a frame, then the prompt's sign. */
+const PROMPT_SIGN = /^[\s\u2500-\u257f]*(?:[❯›>!](?=\s|$))?[\s\u2500-\u257f]*/;
+
+/**
+ * Text of the person stands on the cursor's row, before the cursor (`cursorTouchesText` looks at one cell: a space
+ * at the end of the text hides it). What is right of the cursor says nothing: an empty prompt has a hint there.
+ */
+export function cursorRowHasText(term: CursorTerm | null | undefined): boolean {
+  if (!term) return false;
+  const b = term.buffer.active;
+  const row = b.getLine(b.baseY + b.cursorY);
+  let before = "";
+  for (let x = 0; x < b.cursorX; x += 1) {
+    const cell = row?.getCell(x);
+    if (cell?.getWidth?.() !== 0) before += cell?.getChars() || " ";
+  }
+  return before.replace(PROMPT_SIGN, "") !== "";
+}
+
 /** The cell before the cursor holds something to keep apart from: not blank, and not the frame of an input box. */
 export function cursorTouchesText(term: CursorTerm | null | undefined): boolean {
   if (!term) return false;

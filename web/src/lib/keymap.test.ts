@@ -318,6 +318,7 @@ describe("terminals scope (HUBSWITCH)", () => {
       ["Alt+Down / Alt+Up", "terminals.step"],
       ["Alt+Shift+Down / Alt+Shift+Up", "terminals.stepOpen"],
       ["Alt+N", "terminals.nextNeeds"],
+      ["Alt+Q", "terminals.quote"],
       ["F6", "terminals.leavePane"],
       ["Shift+F6", "terminals.otherPane"],
       ["Shift+F11", "terminals.fullscreen"],

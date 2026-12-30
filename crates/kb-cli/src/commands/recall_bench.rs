@@ -430,7 +430,7 @@ pub enum Arm {
     Ce,
     /// With its least similarity.
     CosineFloor(f32),
-    ArmAgreement,
+    Agreement,
 }
 
 impl Arm {
@@ -441,7 +441,7 @@ impl Arm {
             Arm::Content => "content",
             Arm::Ce => "ce",
             Arm::CosineFloor(_) => "cosine-floor",
-            Arm::ArmAgreement => "arm-agreement",
+            Arm::Agreement => "arm-agreement",
         }
     }
 }
@@ -532,7 +532,7 @@ pub fn arm_order(
         Arm::CosineFloor(min) => (0..pool.len())
             .filter(|&i| above_floor(&pool[i], min))
             .collect(),
-        Arm::ArmAgreement => (0..pool.len())
+        Arm::Agreement => (0..pool.len())
             .filter(|&i| found_by_both(&pool[i]))
             .collect(),
     }
@@ -819,7 +819,7 @@ pub fn compute_forms(
         }
         if has_signals(inp.pools) {
             arm_list.push(Arm::CosineFloor(inp.similarity_floor));
-            arm_list.push(Arm::ArmAgreement);
+            arm_list.push(Arm::Agreement);
         }
         for arm in arm_list {
             let out = if arm == Arm::Shipped {
@@ -2115,7 +2115,7 @@ mod tests {
         let order = |arm| arm_order(arm, &pools[0].plain, None, &inp.ce, 0);
         assert_eq!(order(Arm::CosineFloor(0.5)), [1, 2, 3]);
         assert_eq!(order(Arm::CosineFloor(0.1)), [0, 1, 2, 3]);
-        assert_eq!(order(Arm::ArmAgreement), [1, 2]);
+        assert_eq!(order(Arm::Agreement), [1, 2]);
 
         let plain = &compute_forms(&inp)["plain"];
         for (arm, mrr) in [

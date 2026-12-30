@@ -375,9 +375,9 @@
   opacity: 1;
 }
 
-/* An answer that can be saved has two such cells, side by side. */
+/* An answer that can be saved and quoted has three such cells, side by side. */
 .kb-convview[data-phone] .kb-convview__turn--acts > .kb-convview__turnhead:not(.kb-convview__turnhead--prov) {
-  width: calc(2 * var(--touch-min));
+  width: calc(3 * var(--touch-min));
 }
 
 .kb-convview[data-phone] .kb-convview__acts {

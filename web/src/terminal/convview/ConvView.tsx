@@ -79,6 +79,13 @@ import { useConvTheme } from "./convTheme";
 import { heldCount } from "./mergeTurns";
 import { SaveAnswerSheet, type AnswerToSave } from "./save/SaveAnswerSheet";
 import { ConvSaveContext } from "./save/saveContext";
+import { turnText } from "../quote/domText";
+import { quoteOnPrompt } from "../quote/quote";
+import { QuoteButton } from "../quote/QuoteButton";
+import { ConvQuoteContext } from "../quote/quoteContext";
+import { useQuoteKey } from "../quote/quoteKey";
+import { tidyQuote } from "../quote/quoteText";
+import { useSelectionOffer } from "../quote/useSelectionOffer";
 import { blockTurns } from "./convRows";
 import { DriveError, paste } from "../phone/driveApi";
 import { useKeepPoints } from "../ideas/useIdeas";
@@ -157,6 +164,8 @@ const PLACE_SETTLE_MS = 100;
 export function clearConvPlaces(): void {
   places.clear();
 }
+
+const readPicked = (range: Range): string => tidyQuote(turnText(range));
 
 type ConvBlocks = ReturnType<typeof groupTurns>["blocks"];
 
@@ -555,6 +564,18 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     (turn: Turn): void => setSaving({ text: answerText(turn), turnId: ownIdRef.current(turn), ts: turn.ts }),
     [],
   );
+  // QUOTE: a selection in the turns, a whole answer or a code block goes on this terminal's prompt.
+  const [picked, dropPicked] = useSelectionOffer(rootRef, readPicked, phone);
+  const quote = useCallback((text: string): void => void quoteOnPrompt(termId, props.harness, text), [termId, props.harness]);
+  const quotePicked = (): void => {
+    if (picked === null) return;
+    quoteOnPrompt(termId, props.harness, picked.text, () => {
+      document.getSelection()?.removeAllRanges();
+      dropPicked();
+    });
+  };
+  const offered = picked !== null && collapsed === null;
+  useQuoteKey(offered && !phone ? quotePicked : null, () => rootRef.current);
   const endSaving = useCallback((): void => setSaving(null), []);
   // The points the last answer ends with, while the agent waits for the next message. A guessed session has none: the
   // sentence would go to another one.
@@ -923,6 +944,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
           ) : null}
           <ConvProvisionalContext.Provider value={merged.provisionalId ?? null}>
           <ConvSaveContext.Provider value={onSave}>
+          <ConvQuoteContext.Provider value={quote}>
           <ConvViewList
             ref={listRef}
             harness={props.harness}
@@ -954,6 +976,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               ) : null
             }
           />
+          </ConvQuoteContext.Provider>
           </ConvSaveContext.Provider>
           </ConvProvisionalContext.Provider>
           {merged.gap ? (
@@ -1055,6 +1078,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             <ConvViewDivider stripRows={props.stripRows} cellPx={props.cellPx} max={props.maxStripRows} onChange={props.onStripRows} />
           ) : null}
           </div>
+          {offered && (phone || picked.at !== null) ? <QuoteButton at={picked.at} phone={phone} onQuote={quotePicked} /> : null}
           <LongPressLabelView label={lp.label} />
           {phone ? (
             <div className="kb-convview__footlabel">
