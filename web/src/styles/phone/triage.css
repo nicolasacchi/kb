@@ -132,7 +132,10 @@
     min-height: var(--touch-min);
     font-size: var(--fs-input);
   }
+  /* A long name or a mark behind it must not take the room of the title. */
   :root:root .kb-lists__new-kb {
+    max-width: 45%;
+    text-overflow: ellipsis;
     min-height: var(--touch-min);
     font-size: var(--fs-input);
   }

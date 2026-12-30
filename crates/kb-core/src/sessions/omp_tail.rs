@@ -521,11 +521,7 @@ impl OmpTailTranslator {
 
     /// The U1 line id of the entry `id`, when both ids have the shape.
     fn line_uuid(&self, id: &str) -> Option<String> {
-        let tail = self.uuid_tail.as_deref()?;
-        if id.len() != 8 || !id.bytes().all(is_lower_hex) {
-            return None;
-        }
-        Some([id, tail].concat())
+        with_tail(id, self.uuid_tail.as_deref()?)
     }
 
     fn model_value(&self) -> Value {
@@ -942,6 +938,15 @@ fn joined(v: Option<&Value>) -> String {
 
 fn is_lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+}
+
+/// The id a capture gives the line of the entry `id` of the session `sid`.
+pub(crate) fn entry_uuid(sid: &str, id: &str) -> Option<String> {
+    with_tail(id, &uuid_tail(sid)?)
+}
+
+fn with_tail(id: &str, tail: &str) -> Option<String> {
+    (id.len() == 8 && id.bytes().all(is_lower_hex)).then(|| [id, tail].concat())
 }
 
 /// The session id minus its first group, when the id is a lowercase dashed

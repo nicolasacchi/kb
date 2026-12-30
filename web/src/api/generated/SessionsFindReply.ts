@@ -2,5 +2,6 @@
 import type { DegradedLane } from "./DegradedLane";
 import type { FoundAbout } from "./FoundAbout";
 import type { FoundConversation } from "./FoundConversation";
+import type { FoundProject } from "./FoundProject";
 
-export type SessionsFindReply = { schema: string, sessions: Array<FoundConversation>, unread: Array<FoundConversation>, about: Array<FoundAbout>, more: boolean, partial: boolean, degraded: Array<DegradedLane>, };
+export type SessionsFindReply = { schema: string, sessions: Array<FoundConversation>, unread: Array<FoundConversation>, runs: Array<FoundConversation>, about: Array<FoundAbout>, more: boolean, partial: boolean, degraded: Array<DegradedLane>, projects?: Array<FoundProject>, };

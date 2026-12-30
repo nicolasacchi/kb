@@ -31,9 +31,11 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
+use kb_core::sessions::links::{LinkBy, LinkKind, SessionWay};
 use serde::{Deserialize, Serialize};
 
 use crate::middleware::Identity;
+use crate::session_links;
 use crate::state::KbHandles;
 use crate::terminal::files_read::ERR_TERMINAL_RUNNER_TOO_OLD;
 use crate::terminal::gate::{
@@ -53,6 +55,7 @@ use crate::terminal::launch_guard::{
     renderer_unsupported, runner_predates_model, runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
+use crate::terminal::way;
 use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{
     takes_model, ExistsData, Harness, Look, Renderer, RunnerReply, RunnerRequest,
@@ -303,6 +306,30 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub(crate) group_at_unix: Option<i64>,
+    // The session it came from, and what came from the session in it; while no
+    // session has begun, the one it was opened from (`kb-session-link/1`).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) origin: Option<SessionWay>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) ways: Option<Vec<SessionWay>>,
+    // How many ways its conversation has, from two on.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) way_count: Option<u32>,
     // Present (as `true`) while the group gets no heading: an agent made it, the
     // operator did not keep it, and nothing else stands in it.
     #[serde(
@@ -1017,6 +1044,8 @@ pub async fn list(
                     );
                     name_projects(&mut items, &super::sessions::project_rule(&state).await);
                     crate::terminal::groups::name_rows(&state, &mut items).await;
+                    session_links::name_rows(&state, &mut items).await;
+                    show_given_names(&state, &mut items);
                     serialize_items(&items, &data)
                 }
                 None => data,
@@ -1034,6 +1063,31 @@ pub async fn list(
             )
         }
         Ok(RunnerReply::Err { code, message }) => runner_err(&code, &message),
+    }
+}
+
+/// The name a person gave the session of a terminal stands where its label is:
+/// the session keeps it when it goes on in another terminal, and the pages show
+/// one name. The runner's own label is not touched. Only a verified session, the
+/// one that ran in it last where the terminal has ended; a row of a runner that
+/// knows no label stays without one.
+fn show_given_names(state: &KbHandles, items: &mut [TermItem]) {
+    let names = state.session_names.seen();
+    if names.is_empty() {
+        return;
+    }
+    for item in items {
+        if item.ended.is_none() && !item.extra.contains_key("label") {
+            continue;
+        }
+        let silent = || state.live_registry.session_ignoring_silence(&item.id);
+        let ended = item.ended.as_ref();
+        let ended = || ended.and_then(|e| e.resume.resume_sid.clone());
+        let session = item.session_id.clone().or_else(silent).or_else(ended);
+        if let Some(name) = session.as_deref().and_then(|sid| names.of_live(sid)) {
+            let name = serde_json::Value::from(name);
+            item.extra.insert("label".to_string(), name);
+        }
     }
 }
 
@@ -1060,6 +1114,12 @@ struct LaunchBody {
     /// `true`: leave the program on the theme it is set to, light or dark as
     /// that may be. Absent is `false`.
     own_theme: Option<bool>,
+    /// The session this new one is started from: it takes nothing over from it.
+    /// Kept by the daemon, never sent to the runner.
+    started_from: Option<String>,
+    /// Another way of a conversation: a copy of it up to one message, opened in a
+    /// terminal of its own. See [`crate::terminal::way`].
+    way_from: Option<way::WayFrom>,
     /// The id of the named group it starts in. Absent: where the session stands
     /// that it goes on from, else by project.
     group: Option<String>,
@@ -1145,6 +1205,25 @@ pub(crate) async fn name_terminal(state: &Arc<KbHandles>, id: &str, label: &str)
     }
 }
 
+/// Of a terminal that is paused, or that the runner no longer holds, kb itself
+/// keeps the label: the page lists it with that one, and it has it again when it
+/// goes on.
+pub(crate) async fn name_ended_terminal(state: &Arc<KbHandles>, session_id: &str, label: &str) {
+    use kb_core::terminal_pause::ledger::{Kind, Row};
+    let view = crate::terminal::pause::opened_view(state).await;
+    let Some(rec) = view.by_session(session_id).filter(|r| r.is_ended()) else {
+        return;
+    };
+    // The row that says whether it is kept on; this one says the label as well.
+    let kind = if rec.keep { Kind::Keep } else { Kind::Unkeep };
+    let mut row = Row::new(kind, &rec.term, chrono::Utc::now().timestamp());
+    row.label = Some(label.to_string());
+    match crate::terminal::pause::append(state, row).await {
+        Ok(_) => crate::terminal::events::emit_row_changed(state, &rec.term),
+        Err(e) => tracing::warn!(error = %e, "pause ledger label row not written"),
+    }
+}
+
 /// What the audit line may know about a launch request (reduced further by
 /// `audit_fields`). Prompt/handoff text is deliberately not recorded here.
 #[derive(Default)]
@@ -1163,7 +1242,7 @@ async fn launch_admitted(
     if body.len() > MAX_BODY_BYTES {
         return bad(payload_too_large("request body over 256 KiB"));
     }
-    let parsed: LaunchBody = match serde_json::from_slice(body) {
+    let mut parsed: LaunchBody = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return bad(bad_request("malformed launch body")),
     };
@@ -1198,6 +1277,13 @@ async fn launch_admitted(
             return bad(bad_request("handoff_from requires an absolute cwd"));
         }
     }
+    if let Some(sid) = &parsed.started_from {
+        if !plain_token(sid) || parsed.resume_sid.is_some() || parsed.handoff_from.is_some() {
+            return bad(bad_request(
+                "started_from names one session, for a new session of its own",
+            ));
+        }
+    }
     // FSR2: the renderer is a closed enum (`classic` | `fullscreen`) for
     // Claude and omp. A handoff into Claude always stays classic. `classic`
     // is forwarded as ABSENT so an older runner keeps working.
@@ -1226,6 +1312,17 @@ async fn launch_admitted(
             return bad(bad_request("a session that goes on keeps its model"));
         }
     }
+    let goes_on = [
+        &parsed.resume_sid,
+        &parsed.handoff_from,
+        &parsed.started_from,
+    ];
+    if parsed.way_from.is_some() && (goes_on.iter().any(|f| f.is_some()) || parsed.model.is_some())
+    {
+        return bad(bad_request(
+            "way_from excludes resume_sid, handoff_from, started_from and model",
+        ));
+    }
     let bad_group = |id: &str| !crate::terminal::groups::is_group_id(id);
     if parsed.group.as_deref().is_some_and(bad_group) {
         return bad(bad_request("invalid group id"));
@@ -1235,6 +1332,27 @@ async fn launch_admitted(
     let cap = state.config.read().await.terminal.max_terms();
     if cap == 0 {
         return (cap_refusal(0, 0), Outcome::RefusedCap);
+    }
+    let way = match parsed.way_from.take() {
+        None => None,
+        Some(from) => match way::for_launch(state, harness, from, parsed.cwd.clone()).await {
+            way::Launch::New(new) => Some(new),
+            way::Launch::Answer(resp) => {
+                let outcome = match resp.status() {
+                    s if s.is_success() => Outcome::Accepted,
+                    s if s.is_server_error() => Outcome::RunnerError,
+                    _ => Outcome::BadRequest,
+                };
+                return (resp, outcome);
+            }
+        },
+    };
+    if let Some(way) = &way {
+        parsed.cwd = Some(way.cwd.clone());
+        parsed.resume_sid = way.resume.clone();
+        parsed.started_from = Some(way.from.clone());
+        facts.cwd = parsed.cwd.clone();
+        facts.resume_sid = parsed.resume_sid.clone();
     }
     let cwd = parsed.cwd.clone().unwrap_or_else(|| "/".to_string());
     let rules = if parsed.rules == Some(false) {
@@ -1265,6 +1383,46 @@ async fn launch_admitted(
         look: look.map(|l| l.look),
         own_theme: look.is_some_and(|l| l.own_theme),
     };
+    // Written down before it happens; a launch that cannot be written down goes
+    // ahead all the same.
+    let from = [
+        (&parsed.handoff_from, LinkKind::Handover),
+        (&parsed.started_from, LinkKind::Started),
+    ];
+    let from = from.into_iter().find_map(|(f, k)| Some((f.clone()?, k)));
+    let planned = way.as_ref().and_then(|w| w.link.clone());
+    let link = match from {
+        // The copy of another way has its link already.
+        _ if planned.is_some() => planned,
+        Some((from, kind)) => {
+            let act = session_links::Act {
+                kind,
+                by: LinkBy::You,
+                from,
+                harness: harness.as_str().to_string(),
+            };
+            session_links::plan(state, act).await.ok()
+        }
+        None => None,
+    };
+    let answer = launch_on_runner(state, &parsed, &req, cap, link.as_deref(), way.as_deref()).await;
+    if let Some(link) = link.filter(|_| answer.1 != Outcome::Accepted) {
+        session_links::failed(state, &link).await;
+    }
+    answer
+}
+
+/// Ask the runner, and tell everybody who has to know. `link`: the act this
+/// launch is, for the record of which session came from which. `way`: it opens
+/// another way of a conversation.
+async fn launch_on_runner(
+    state: &Arc<KbHandles>,
+    parsed: &LaunchBody,
+    req: &RunnerRequest,
+    cap: u64,
+    link: Option<&str>,
+    way: Option<&way::NewWay>,
+) -> (Response<Body>, Outcome) {
     // The session this start goes on with. A handoff to the tool that wrote the
     // session goes on with it too; to another tool it is a new one.
     let goes_on = parsed
@@ -1290,8 +1448,12 @@ async fn launch_admitted(
             return (cap_refusal(live, cap), Outcome::RefusedCap);
         }
         if let Some(sid) = goes_on.filter(|_| parsed.second_copy != Some(true)) {
-            let held =
-                crate::terminal::holders::second_copy(state, harness.as_str(), sid, None).await;
+            let tool = parsed.harness.as_str();
+            let held = match way {
+                // The copy was made for this start and nobody had it before.
+                Some(_) => crate::terminal::holders::just_started(state, tool, sid).await,
+                None => crate::terminal::holders::second_copy(state, tool, sid, None).await,
+            };
             if let Some(held) = held {
                 return (
                     crate::terminal::holders::refusal(held),
@@ -1299,11 +1461,11 @@ async fn launch_admitted(
                 );
             }
         }
-        let launched = call(state, &req).await;
+        let launched = call(state, req).await;
         // Under the lock: the next start of the same session sees this one.
         if let (Some(sid), Ok(RunnerReply::Ok { data })) = (goes_on, &launched) {
             if let Some(id) = data.get("id").and_then(|v| v.as_str()) {
-                crate::terminal::holders::note_start(state, harness.as_str(), sid, id);
+                crate::terminal::holders::note_start(state, &parsed.harness, sid, id);
             }
         }
         launched
@@ -1341,19 +1503,30 @@ async fn launch_admitted(
                     .unwrap_or(default)
             };
             let (cols, rows) = (dim("cols", parsed.cols, 120), dim("rows", parsed.rows, 40));
+            if let Some(link) = link {
+                session_links::opened_in(state, link, &new_id).await;
+            }
             // Its place first, so the row of the new terminal never jumps.
             let placed = crate::terminal::groups::at_launch(
                 state,
                 &new_id,
                 parsed.group.as_deref(),
-                parsed.resume_sid.as_deref(),
-                parsed.handoff_from.as_deref(),
+                // A copy that was never open has no place: it takes the one of the
+                // conversation.
+                parsed.resume_sid.as_deref().filter(|_| way.is_none()),
+                parsed
+                    .handoff_from
+                    .as_deref()
+                    .or(parsed.started_from.as_deref()),
             )
             .await;
             if placed.is_err() {
                 if let Some(answer) = data.as_object_mut() {
                     answer.insert("group_not_saved".to_string(), true.into());
                 }
+            }
+            if let Some(way) = way {
+                way.opened(state, &new_id, &mut data).await;
             }
             crate::terminal::events::emit_created(state, &new_id, &parsed.harness, cols, rows);
             (
@@ -1362,10 +1535,19 @@ async fn launch_admitted(
             )
         }
         Ok(RunnerReply::Err { code, message }) => {
+            if way.is_some() && crate::terminal::pause::is_no_folder(&code, &message) {
+                return (way::refuse(way::TermWayWhy::NoFolder), Outcome::BadRequest);
+            }
             // A runner too old for this launch: a typed refusal instead of
             // a generic 400.
-            if renderer_fwd.is_some() && code == "bad-request" && runner_predates_renderer(&message)
-            {
+            let fullscreen = matches!(
+                req,
+                RunnerRequest::Launch {
+                    renderer: Some(_),
+                    ..
+                }
+            );
+            if fullscreen && code == "bad-request" && runner_predates_renderer(&message) {
                 return (renderer_unsupported(), Outcome::BadRequest);
             }
             if parsed.model.is_some() && code == "bad-request" && runner_predates_model(&message) {
@@ -2259,6 +2441,11 @@ struct MetaBody {
     /// Absent leaves the pin as it is.
     #[serde(default)]
     pinned: Option<bool>,
+    /// `true` with `label`: a person renames it, so the session that has the
+    /// terminal now gets the name too. Absent where a page only carries a label
+    /// from one terminal to another.
+    #[serde(default)]
+    name_session: bool,
 }
 
 /// What an older runner's `bad-request` says to the `set_meta` op (serde's
@@ -2267,8 +2454,12 @@ const SET_META_UNKNOWN_OP: &str = "unknown variant `set_meta`";
 
 /// `PATCH /api/terms/{id}`: write the label and the pin. The runner keeps
 /// them with the terminal and cleans the label, so the answer is what it
-/// kept; the daemon stores nothing and only tells the open pages to read
-/// the list again. The label is the operator's text and is never logged.
+/// kept; the daemon tells the open pages to read the list again. With
+/// `name_session` the name is also that of the session the terminal is bound to
+/// (verified), or had last when it has ended, and stays when the terminal is gone
+/// ([`crate::session_names`]);
+/// the answer then says in `session_named` whether it was kept. The label is the
+/// operator's text and is never logged.
 pub async fn set_meta(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
@@ -2292,9 +2483,27 @@ pub async fn set_meta(
     if parsed.label.is_none() && parsed.pinned.is_none() {
         return bad_request("nothing to change: send `label` or `pinned`");
     }
+    let label = parsed.label.map(Option::unwrap_or_default);
+    let asked = label.as_deref().filter(|_| parsed.name_session);
+    let mut session = state.live_registry.session_ignoring_silence(&id);
+    let mut ended = false;
+    if session.is_none() && asked.is_some() {
+        let view = crate::terminal::pause::opened_view(&state).await;
+        let last = view.get(&id).filter(|r| r.is_ended());
+        session = last.and_then(|r| r.session_id.clone());
+        ended = session.is_some();
+    }
+    let naming = match asked.zip(session.clone()) {
+        // Before the runner: a name that is refused changes nothing.
+        Some((label, session)) => match crate::session_names::checked(label) {
+            Ok(name) => Some((session, name)),
+            Err(e) => return no_store(e.response()),
+        },
+        None => None,
+    };
     let req = RunnerRequest::SetMeta {
         id: id.clone(),
-        label: parsed.label.map(Option::unwrap_or_default),
+        label,
         pinned: parsed.pinned,
     };
     match call(&state, &req).await {
@@ -2309,12 +2518,50 @@ pub async fn set_meta(
                 "update kb-termd".to_string(),
             ))
         }
-        Ok(reply) => {
-            if matches!(reply, RunnerReply::Ok { .. }) {
+        Ok(mut reply) => {
+            // One that is paused has no holder to keep a label, and is listed
+            // under the name of its session.
+            let gone = matches!(&reply, RunnerReply::Err { code, .. }
+                if matches!(code.as_str(), "not-found" | "no-session"));
+            if gone && ended && naming.is_some() && parsed.pinned.is_none() {
+                let data = serde_json::json!({ "label": null, "pinned": false });
+                reply = RunnerReply::Ok { data };
+            }
+            if let RunnerReply::Ok { data } = &mut reply {
+                let named = match naming {
+                    Some((session, name)) => {
+                        if ended {
+                            let label = name.as_deref().unwrap_or_default();
+                            name_ended_terminal(&state, &session, label).await;
+                        }
+                        let put = crate::session_names::put(&state, &session, name, &identity.user);
+                        Some(put.await.is_ok())
+                    }
+                    None => None,
+                };
+                meta_answer(data, named, session.as_deref(), &state.session_names.seen());
                 crate::terminal::events::emit_row_changed(&state, &id);
             }
             relay(reply)
         }
+    }
+}
+
+/// What the runner kept, as the list shows it ([`show_given_names`]).
+fn meta_answer(
+    data: &mut serde_json::Value,
+    named: Option<bool>,
+    session: Option<&str>,
+    names: &crate::session_names::GivenNames,
+) {
+    let Some(data) = data.as_object_mut() else {
+        return;
+    };
+    if let Some(name) = session.and_then(|sid| names.of_live(sid)) {
+        data.insert("label".to_string(), name.into());
+    }
+    if let Some(named) = named {
+        data.insert("session_named".to_string(), named.into());
     }
 }
 

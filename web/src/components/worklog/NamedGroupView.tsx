@@ -15,6 +15,7 @@ import { ApiError } from "../../api/client";
 import { fetchSessionsPage, type SessionRow } from "../../api/sessions";
 import { useRowRoving } from "../../hooks/useRowRoving";
 import { plainMarkdown } from "../../lib/plainMarkdown";
+import { wayFact } from "../../lib/sessionWays";
 import { sessionTurnUrl } from "../../lib/sessionsUrl";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { timeAgo } from "../../lib/time";
@@ -24,6 +25,8 @@ import { changeGroup, groupRefusal } from "../../terminal/groups/groupMoves";
 import { GROUPS_KEY, GROUP_SESSIONS_KEY } from "../../terminal/groups/groupsApi";
 import type { Groups } from "../../terminal/groups/useGroups";
 import { ContinueInTerminal } from "../ContinueInTerminal";
+import { RowMenu } from "./RowMenu";
+import { rowIds, WorklogRows } from "./WorklogFamily";
 import { GROUP_ROW } from "./WorklogGroup";
 
 /** As many at a time as a reader can take in; the rest is one press away. */
@@ -96,11 +99,16 @@ export function GroupPicker({ open, closed, current, onPick, phone }: GroupPicke
   );
 }
 
-function Row({ s, stop, from }: { s: SessionRow; stop: boolean; from: string }): ReactElement {
+const startedWords = (s: SessionRow): string => {
+  const started = timeAgo(s.started_at);
+  return started === "" ? "" : `started ${started}`;
+};
+
+function Row({ s, stop, from, family }: { s: SessionRow; stop: boolean; from: string; family: boolean }): ReactElement {
   const tab = stop ? 0 : -1;
   const line = plainMarkdown(s.outcome ?? "");
   // The list is in the order they started in, so that is the time a row says.
-  const started = timeAgo(s.started_at);
+  const started = startedWords(s);
   return (
     <li className="kb-wlog__item" data-testid="worklog-item" data-session-id={s.session_id}>
       <Link className="kb-wlog__row" to={sessionTurnUrl(s.session_id, null)} state={{ from }} tabIndex={tab} data-testid="worklog-row">
@@ -112,9 +120,10 @@ function Row({ s, stop, from }: { s: SessionRow; stop: boolean; from: string }):
             {line}
           </span>
         )}
-        <span className="kb-wlog__facts">{[s.folder ?? "", launchHarnessLabel(s.harness), started && `started ${started}`].filter((f) => f !== "").join(" · ")}</span>
+        <span className="kb-wlog__facts">{[s.folder ?? "", launchHarnessLabel(s.harness), started, wayFact(s, family) ?? ""].filter((f) => f !== "").join(" · ")}</span>
       </Link>
       <ContinueInTerminal session={{ session_id: s.session_id, segment_of: s.segment_of }} className="kb-wlog__go" tabIndex={tab} />
+      <RowMenu sid={s.session_id} title={s.display_name} tabIndex={tab} />
     </li>
   );
 }
@@ -150,9 +159,9 @@ export function NamedGroupView({ id, groups, project, whole, back, from, admitte
     staleTime: 30_000,
     enabled: group !== undefined,
   });
-  const rows = useMemo(() => list.data?.pages.flatMap((p) => p.sessions) ?? [], [list.data]);
+  const rows = useMemo(() => list.data?.pages.flatMap((p) => p.sessions.filter((s) => s.aside !== true)) ?? [], [list.data]);
   const { stop, listProps } = useRowRoving(
-    useMemo(() => rows.map((s) => s.session_id), [rows]),
+    useMemo(() => rowIds(rows), [rows]),
     GROUP_ROW,
   );
   const toDays: { label: string; key: string; onClick: () => void } = { label: "Show all work", key: "all", onClick: () => navigate(back) };
@@ -175,15 +184,18 @@ export function NamedGroupView({ id, groups, project, whole, back, from, admitte
       ) : (
         <LoadingRows rows={6} rowHeight="var(--wlog-row-h)" label="Loading the group" />
       );
-  } else if (rows.length === 0) {
+  } else if (rows.length === 0 && !list.hasNextPage) {
     body = <StateCard kind="empty" title="No saved session in this group yet." actions={[toDays]} />;
   } else {
     body = (
       <>
         <ul className="kb-wlog__list" {...listProps}>
-          {rows.map((s) => (
-            <Row key={`${s.kb}:${s.session_id}`} s={s} stop={s.session_id === stop} from={from} />
-          ))}
+          <WorklogRows
+            rows={rows}
+            stop={stop}
+            time={startedWords}
+            row={(s, here, family) => <Row key={`${s.kb}:${s.session_id}`} s={s} stop={here} from={from} family={family} />}
+          />
         </ul>
         {list.hasNextPage ? (
           <button type="button" className="kb-wlog__btn kb-wlog__before" data-testid="worklog-group-more" aria-disabled={list.isFetchingNextPage || undefined} onClick={() => !list.isFetchingNextPage && void list.fetchNextPage()}>

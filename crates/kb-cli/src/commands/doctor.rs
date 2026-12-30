@@ -52,6 +52,10 @@
 //! `fs_diff` and `fs_recent`. It calls no terminal route (token callers are
 //! refused there by design); an absent runner is a SKIP.
 //!
+//! `desk-corpus` (child module `desk_corpus`) says which corpus `kb desk` uses
+//! without `--kb`, and warns when the key names none or when a reader or guest
+//! link opens that corpus.
+//!
 //! `term-daemon-url`, `term-daemon-terminals` and `term-daemon-sessions`
 //! (child module `term_daemon`) exist only while `KB_TERM_DAEMON_URL` is set:
 //! both addresses, and whether the second daemon can serve the terminals.
@@ -61,6 +65,7 @@ use std::path::{Path, PathBuf};
 
 mod capture;
 mod capture_files;
+mod desk_corpus;
 mod hook_gc;
 mod term;
 mod term_daemon;
@@ -2556,6 +2561,10 @@ struct DaemonStamp {
     /// only). Absent on a daemon from before the field (TERMDOC).
     #[serde(default)]
     terminal: Option<term_files::TerminalLite>,
+    /// `[server.capture] desk_kb` and who else may read that corpus. Absent on
+    /// a daemon from before the field.
+    #[serde(default)]
+    desk: Option<desk_corpus::DeskLite>,
 }
 
 async fn fetch_identity(client: &reqwest::Client, base: &str) -> Result<DaemonStamp> {
@@ -3048,6 +3057,16 @@ pub async fn hooks(
         &term_probe,
         configured.as_deref(),
         &runner_probe,
+    ));
+    // Where `kb desk` puts drafts, and whether outsiders can read them there.
+    checks.push(desk_corpus::check(
+        identity.as_ref().ok().map(|s| s.desk.as_ref()),
+        configured.as_deref(),
+        identity
+            .as_ref()
+            .ok()
+            .and_then(|s| s.terminal.as_ref()?.files.as_ref())
+            .map(|f| f.kb.as_str()),
     ));
     // Terminals on a daemon of their own; no row while they are not.
     checks.extend(

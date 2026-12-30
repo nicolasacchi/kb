@@ -1115,6 +1115,8 @@ pub struct KbHandles {
     /// capture exists, so there is no kb to attribute it to yet) — see
     /// `crate::live_registry`.
     pub live_registry: Arc<crate::live_registry::LiveRegistry>,
+    /// The names a person gave to sessions. See `crate::session_names`.
+    pub session_names: crate::session_names::SessionNames,
     /// BPH-B2 -- the memory-only ring behind `/api/client-errors`.
     pub client_errors: Arc<crate::client_errors::ClientErrorRing>,
     /// kbt2 DISP12 — the dispatch ledger handle, opened lazily on first use
@@ -1560,6 +1562,7 @@ impl KbHandles {
         // be an explicit `--config <file>`).
         let config_path = paths.config_file();
         let books = crate::books::Ledger::shared(paths.ebooks_file());
+        let session_names = crate::session_names::SessionNames::open(&paths);
         // Pre-warm the query-embed cache from its persisted file so hot queries
         // survive a restart (incl. the CE in-process config restart).
         // Best-effort — missing/corrupt → empty. Computed before the struct
@@ -1612,6 +1615,7 @@ impl KbHandles {
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
+            session_names,
             client_errors: Arc::new(crate::client_errors::ClientErrorRing::new()),
             dispatch_ledger: std::sync::OnceLock::new(),
             dispatch_start: Default::default(),

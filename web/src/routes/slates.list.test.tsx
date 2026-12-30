@@ -56,6 +56,31 @@ const slugs = () =>
 afterEach(cleanup);
 
 describe("/slates list", () => {
+  it("is called Boards, in its heading, in the title of the tab and when there is none yet", () => {
+    mount([]);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Boards");
+    expect(document.title).toMatch(/^Boards\b/);
+    expect(screen.getByText("No boards yet")).toBeTruthy();
+    // The command keeps its name.
+    expect(document.body.textContent).toContain('kb slate post found "…"');
+    expect(document.body.textContent!.replace(/kb slate/g, "")).not.toMatch(/slate/i);
+  });
+
+  it("a failed read says boards, without the name of the program's error", () => {
+    vi.mocked(useSlates).mockReturnValue({
+      slates: [],
+      attention: 0,
+      loading: false,
+      error: "SlateApiError: 502 Bad Gateway",
+    } as never);
+    render(
+      <MemoryRouter>
+        <SlatesRoute />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t load the boards: 502 Bad Gateway");
+  });
+
   it("draws no topic chips", () => {
     mount([row("active", 1)]);
     expect(screen.queryByText("alpha-topic")).toBeNull();

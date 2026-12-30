@@ -28,6 +28,12 @@ describe("sessionDisplayName", () => {
     ).toBe("Evolve sessions");
   });
 
+  it("a given name is shown for an empty session too", () => {
+    const husk = { substance: "trivial", first_user_prompt: undefined, display_name: "Garden plan" };
+    expect(sessionDisplayName(row(husk))).toBe("(empty session)");
+    expect(sessionDisplayName(row({ ...husk, given_name: "Garden plan" }))).toBe("Garden plan");
+  });
+
   it("falls back to title then first prompt then short id", () => {
     expect(sessionDisplayName(row({ display_name: "", title: "The Title" }))).toBe(
       "The Title",

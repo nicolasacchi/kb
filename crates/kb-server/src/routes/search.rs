@@ -7,6 +7,7 @@
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{DegradedLane, QueryErrorClass};
 use crate::routes::search_place::mark_places;
+use crate::routes::search_project::{FoundProject, OfProject};
 use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
@@ -144,6 +145,42 @@ pub struct Params {
     /// `scope=all` only: corpora to leave out by name (csv). The search page
     /// has asked the corpus it is in already.
     pub except: Option<String>,
+    /// Only what is of this project, by its id or by the label a list shows
+    /// (`search_project.rs` says what is). Transcripts never are here: they
+    /// have a search of their own. `narrowed` in the answer says that it was
+    /// applied.
+    pub project: Option<String>,
+    /// Only what `since_field` puts at or after `since_unix` and before
+    /// `until_unix` (unix seconds). With `since` too, the later start counts.
+    pub since_unix: Option<i64>,
+    pub until_unix: Option<i64>,
+}
+
+impl Params {
+    fn asked_project(&self) -> Option<&str> {
+        self.project
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    }
+
+    /// What the answer says of `project`, `since_unix` and `until_unix`.
+    fn narrowed(&self, of: Option<&OfProject>, corpora: Vec<String>) -> Option<SearchNarrowed> {
+        if of.is_none() && !self.has_period() {
+            return None;
+        }
+        Some(SearchNarrowed {
+            projects: of.map(|of| of.named.clone()),
+            corpora: of.map(|_| corpora),
+            since_unix: self.since_unix,
+            until_unix: self.until_unix,
+            cut: false,
+        })
+    }
+
+    fn has_period(&self) -> bool {
+        self.since_unix.is_some() || self.until_unix.is_some()
+    }
 }
 
 fn default_mode() -> String {
@@ -179,6 +216,7 @@ struct Filters {
     severity: Vec<String>,
     caps: Vec<kb_core::docs_query::Capability>,
     since_unix: Option<i64>,
+    until_unix: Option<i64>,
     since_field: SinceField,
     session: Option<String>,
     /// The request names one corpus and it holds captured sessions, so its
@@ -217,7 +255,8 @@ impl Filters {
             status: split_csv(p.status.as_deref()),
             severity: split_csv(p.severity.as_deref()),
             caps: parse_caps(p.caps.as_deref()),
-            since_unix: parse_since(p.since.as_deref()),
+            since_unix: parse_since(p.since.as_deref()).max(p.since_unix),
+            until_unix: p.until_unix,
             since_field,
             session: norm(&p.session),
             sessions_corpus: false,
@@ -235,6 +274,7 @@ impl Filters {
             || !self.severity.is_empty()
             || !self.caps.is_empty()
             || self.since_unix.is_some()
+            || self.until_unix.is_some()
             || self.session.is_some()
     }
 
@@ -329,14 +369,17 @@ impl Filters {
                 return false;
             }
         }
-        if let Some(since) = self.since_unix {
+        if self.since_unix.is_some() || self.until_unix.is_some() {
             let t = match self.since_field {
                 SinceField::Created => d.created_unix,
                 SinceField::Modified => d.mtime_unix,
             };
-            match t {
-                Some(t) if t >= since => {}
-                _ => return false,
+            let within = |t: i64| {
+                self.since_unix.is_none_or(|since| t >= since)
+                    && self.until_unix.is_none_or(|until| t < until)
+            };
+            if !t.is_some_and(within) {
+                return false;
             }
         }
         true
@@ -513,6 +556,35 @@ pub struct SearchResponse {
         ts(as = "Option<Vec<crate::routes::context::DegradedLane>>", optional)
     )]
     pub degraded: Vec<crate::routes::context::DegradedLane>,
+    /// Only for a request with `project`, `since_unix` or `until_unix`: what was
+    /// applied. A daemon that does not know them says nothing here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub narrowed: Option<SearchNarrowed>,
+}
+
+/// What `project`, `since_unix` and `until_unix` came to.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize)]
+pub struct SearchNarrowed {
+    /// Every project that has the name that was asked for: a declared one, or
+    /// one of a conversation. A corpus can be called so without any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub projects: Option<Vec<FoundProject>>,
+    /// Those of the corpora asked that have something of these projects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub corpora: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub since_unix: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub until_unix: Option<i64>,
+    /// More rows of a corpus have the words than were looked through, so one
+    /// that fits can be missing.
+    pub cut: bool,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -790,6 +862,9 @@ pub async fn get(
             params.scope
         )));
     }
+    if let Err(refused) = super::check_ask(params.since_unix, params.until_unix, None, None) {
+        return refused;
+    }
     // Capture before any fan-out (invariant #28) — identity is Attribution.
     let user = identity.user.clone();
     // SQ3 — federated fan-out. Branch BEFORE the single-kb resolution so
@@ -844,7 +919,21 @@ pub async fn get(
     // Lets transcripts through without narrowing to them, so the corpus's
     // other documents stay findable.
     filters.sessions_corpus = is_sessions_corpus(&kb_name, ctx.default_search_category.as_deref());
-    let has_filter = filters.any();
+    let project = match params.asked_project() {
+        Some(asked) => {
+            let memories = memory_rows(&state, ctx.kind == CorpusKind::Memory, None).await;
+            Some(OfProject::of(&state, asked, &memories, None).await)
+        }
+        None => None,
+    };
+    let project = project.as_ref();
+    let of_project = |d: &DocSummary| project.is_none_or(|of| of.keeps(kb_name.as_str(), &d.id));
+    let mut narrowed = params.narrowed(project, {
+        let has = project.is_some_and(|of| of.has(kb_name.as_str()));
+        has.then(|| kb_name.to_string()).into_iter().collect()
+    });
+    let unread_links = project.map(|of| of.degraded.clone()).unwrap_or_default();
+    let has_filter = filters.any() || project.is_some();
     // Q-track — read-state facet + sort menu.
     let read_filter = parse_read(params.read.as_deref());
     let sort = SearchSort::parse(params.sort.as_deref());
@@ -938,7 +1027,7 @@ pub async fn get(
         let mut filtered: Vec<&kb_core::storage::lance::DocSummary> = rows
             .iter()
             .map(|r| &r.doc)
-            .filter(|r| filters.keep(r, &ctx.source_path))
+            .filter(|r| filters.keep(r, &ctx.source_path) && of_project(r))
             .filter(|r| list_ids.as_ref().is_none_or(|s| s.contains(&r.id)))
             .filter(|r| read_window_ids.as_ref().is_none_or(|s| s.contains(&r.id)))
             .collect();
@@ -985,7 +1074,8 @@ pub async fn get(
             ms,
             embed_ms: 0,
             cache_hit: false,
-            degraded: Vec::new(),
+            degraded: unread_links,
+            narrowed,
         })
         .into_response();
     }
@@ -1134,7 +1224,7 @@ pub async fn get(
                     let mut f = kb_core::fusion::rrf_fuse(
                         vec![vec_hits, bm_hits],
                         kb_core::fusion::RRF_K,
-                        pool as usize,
+                        fuse_arm_to(pool, narrowed.is_some()),
                     );
                     kb_core::fusion::apply_title_boost(
                         &mut f,
@@ -1171,13 +1261,21 @@ pub async fn get(
         Ok(rows) => rows,
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Some(narrowed) = &mut narrowed {
+        let words = match effective_mode {
+            "semantic" => vec_rank_by_id.len(),
+            _ => bm25_rank_by_id.len(),
+        };
+        let all = project.is_none_or(|of| of.has_all(kb_name.as_str()));
+        narrowed.cut = words >= fetch_limit as usize && (params.has_period() || !all);
+    }
     // SQ2c / Q-track — apply structured metadata filters to the pool. The
     // folder rule now goes through `docs_query::folder_matches` (via
     // `Filters::keep`), so search folder filtering is identical to the
     // gallery's descendant-inclusive semantics.
     let mut filtered: Vec<kb_core::storage::lance::DocSummary> = rows
         .into_iter()
-        .filter(|r| filters.keep(r, &ctx.source_path))
+        .filter(|r| filters.keep(r, &ctx.source_path) && of_project(r))
         .filter(|r| list_ids.as_ref().is_none_or(|s| s.contains(&r.id)))
         .filter(|r| read_window_ids.as_ref().is_none_or(|s| s.contains(&r.id)))
         .collect();
@@ -1270,7 +1368,9 @@ pub async fn get(
             })
             .into_iter()
             .chain(unplaced)
+            .chain(unread_links)
             .collect(),
+        narrowed,
     })
     .into_response()
 }
@@ -1327,11 +1427,19 @@ fn is_forgotten(d: &DocSummary) -> bool {
     d.kb_status.as_deref() == Some(kb_core::memory::STATUS_FORGOTTEN)
 }
 
+/// How many rows of one corpus the fuse of its two arms keeps. The words of a
+/// request with a project or a period are looked for in all that both arms
+/// gave: the arm by meaning is always full, and must not push them out.
+fn fuse_arm_to(pool: u32, narrowed: bool) -> usize {
+    let arms = if narrowed { 2 } else { 1 };
+    pool as usize * arms
+}
+
 /// The rows of one memory corpus, or why they could not be read.
-struct MemoryRows<'a> {
-    kb: &'a str,
+pub(super) struct MemoryRows<'a> {
+    pub(super) kb: &'a str,
     source_path: &'a std::path::Path,
-    rows: Result<Arc<Vec<DocRow>>, QueryErrorClass>,
+    pub(super) rows: Result<Arc<Vec<DocRow>>, QueryErrorClass>,
 }
 
 /// The rows of every memory corpus, from the shared gallery memos (#15), or
@@ -1369,7 +1477,7 @@ async fn memory_rows(
 
 /// Which memory says it replaces which (`kb-supersedes`), over the corpora in
 /// hand.
-struct Replacements<'a> {
+pub(super) struct Replacements<'a> {
     /// Replaced id → the memories that name it, with their corpora.
     claims: HashMap<&'a str, Vec<(&'a str, &'a DocSummary)>>,
     /// Every (corpus, id) there is.
@@ -1377,7 +1485,7 @@ struct Replacements<'a> {
 }
 
 impl<'a> Replacements<'a> {
-    fn of(corpora: &'a [MemoryRows<'a>]) -> Self {
+    pub(super) fn of(corpora: &'a [MemoryRows<'a>]) -> Self {
         let mut claims: HashMap<&str, Vec<(&str, &DocSummary)>> = HashMap::new();
         let mut known = HashSet::new();
         for c in corpora {
@@ -1411,7 +1519,7 @@ impl<'a> Replacements<'a> {
 
     /// The end of the chain that starts at `id`: the last memory that was not
     /// forgotten, or the last one when all were. A ring ends where it closes.
-    fn newest(&self, kb: &'a str, id: &'a str) -> Option<(&'a str, &'a DocSummary)> {
+    pub(super) fn newest(&self, kb: &'a str, id: &'a str) -> Option<(&'a str, &'a DocSummary)> {
         let mut seen = HashSet::from([(kb, id)]);
         let (mut at, mut last, mut standing) = ((kb, id), None, None);
         while let Some((by, d)) = self.successor(at.0, at.1) {
@@ -1520,9 +1628,26 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
     };
     let except = split_csv(params.except.as_deref());
+    let deadline = crate::routes::context::deadline_at(params.deadline_ms);
+    // Whose documents and memories: known before any corpus is asked. The rows
+    // of the memories serve again at the end, to name what is replaced.
+    let wants_memory = holds.is_empty() || holds.contains(&CorpusKind::Memory);
+    let (project, memories) = match params.asked_project() {
+        Some(asked) => {
+            let memories = memory_rows(state, wants_memory, deadline).await;
+            let of = OfProject::of(state, asked, &memories, deadline).await;
+            (Some(of), Some(memories))
+        }
+        None => (None, None),
+    };
+    let project = project.as_ref();
+    let unread_links = |to: &mut Vec<DegradedLane>| {
+        to.extend(project.into_iter().flat_map(|of| of.degraded.clone()));
+    };
     // Every corpus the request does not want, by its own words or by default.
     let asked = |name: &KbName, ctx: &KbContext| {
-        files_kb.as_deref() != Some(name.as_str())
+        project.is_none_or(|of| of.has(name.as_str()))
+            && files_kb.as_deref() != Some(name.as_str())
             && !except.iter().any(|e| e == name.as_str())
             && (holds.is_empty() || holds.contains(&ctx.kind))
     };
@@ -1535,16 +1660,30 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // derivation). Single-kb-only facets (tags/folder/session) are reset by
     // the SPA on scope=all, but the backend still honours any that arrive.
     let filters = Filters::from_params(params);
-    let has_filter = filters.any();
+    let has_filter = filters.any() || project.is_some();
     // KEPTREPL — who asks for memories by kind wants what holds now: forgotten
     // ones are gone (unless `status=` asks for them) and replaced ones name
     // their successor. Every other search still finds the tombstones, as
     // `Filters::keep` explains.
     let asks_memory = holds.contains(&CorpusKind::Memory);
     let leave_forgotten = asks_memory && filters.status.is_empty();
+    // What is of another project than the one that was asked for is gone too.
     let gone = move |ctx: &KbContext, d: &DocSummary| {
-        leave_forgotten && ctx.kind == CorpusKind::Memory && is_forgotten(d)
+        (leave_forgotten && ctx.kind == CorpusKind::Memory && is_forgotten(d))
+            || project.is_some_and(|of| !of.keeps(ctx.kb_name.as_str(), &d.id))
     };
+    // The rows of the memories, read above or read now beside the search.
+    let memories = async {
+        match memories {
+            Some(_) if !asks_memory => Vec::new(),
+            Some(memories) => memories,
+            None => memory_rows(state, asks_memory, deadline).await,
+        }
+    };
+    let mut narrowed = params.narrowed(project, {
+        let kbs = state.kbs.iter().filter(|(name, ctx)| asked(name, ctx));
+        kbs.map(|(name, _)| name.to_string()).collect()
+    });
     let kinds: HashMap<&str, CorpusKind> = state
         .kbs
         .iter()
@@ -1581,7 +1720,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // Over-fetch per corpus so a strong hit ranked low in a busy corpus
     // survives the global merge (mirrors recall's per_corpus); deepen it
     // when a filter/sort will thin or reorder each arm before the merge.
-    let filtered = limit.saturating_mul(8).clamp(100, FILTERED_POOL);
+    let filtered = match narrowed {
+        Some(_) => FILTERED_POOL,
+        None => limit.saturating_mul(8).clamp(100, FILTERED_POOL),
+    };
     let per_corpus = if deepen {
         filtered
     } else {
@@ -1601,12 +1743,11 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         std::collections::HashMap::new();
     let mut total_embed_ms: u64 = 0;
     let mut any_cache_hit = false;
-    let deadline = crate::routes::context::deadline_at(params.deadline_ms);
     if deadline.is_some_and(|d| {
         d.saturating_duration_since(std::time::Instant::now())
             .is_zero()
     }) {
-        let degraded = state
+        let mut degraded: Vec<DegradedLane> = state
             .kbs
             .iter()
             .filter(|(name, ctx)| asked(name, ctx))
@@ -1618,12 +1759,14 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                 )
             })
             .collect();
+        unread_links(&mut degraded);
         return Json(SearchResponse {
             hits: Vec::new(),
             ms: started.elapsed().as_millis() as u64,
             embed_ms: 0,
             cache_hit: false,
             degraded,
+            narrowed,
         })
         .into_response();
     }
@@ -1764,11 +1907,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         }
         // PF-R1 — the operator-configurable `[server] fanout_cap` (default
         // 8, byte-identical to the old hardcoded `super::FANOUT_CAP`).
-        let (mut arms, memories) = tokio::join!(
-            super::buffered_join(futs, state.fanout_cap),
-            memory_rows(state, asks_memory, deadline)
-        );
+        let (mut arms, memories) =
+            tokio::join!(super::buffered_join(futs, state.fanout_cap), memories);
         let mut degraded = Vec::new();
+        unread_links(&mut degraded);
         for (name, arm) in &mut arms {
             let kb = name.as_str();
             if let Some(d) = arm.degraded.take() {
@@ -1850,6 +1992,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             embed_ms: 0,
             cache_hit: false,
             degraded,
+            narrowed,
         })
         .into_response();
     }
@@ -1939,6 +2082,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     let filters = &filters;
     let vec_by_model = &vec_by_model;
     let embed_failures = &embed_failures;
+    let is_narrowed = narrowed.is_some();
     let mut futs: Vec<ArmFut<'_, HybridArm>> = Vec::new();
     for &(name, ctx, row_filter) in &corpora {
         let user = user.clone();
@@ -2075,7 +2219,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                             let mut f = kb_core::fusion::rrf_fuse(
                                 vec![vh, bh],
                                 kb_core::fusion::RRF_K,
-                                per_corpus as usize,
+                                fuse_arm_to(per_corpus, is_narrowed),
                             );
                             kb_core::fusion::apply_title_boost(
                                 &mut f,
@@ -2232,11 +2376,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         std::collections::HashMap::new();
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let (arms_out, memories) = tokio::join!(
-        super::buffered_join(futs, state.fanout_cap),
-        memory_rows(state, asks_memory, deadline)
-    );
+    let (arms_out, memories) = tokio::join!(super::buffered_join(futs, state.fanout_cap), memories);
     let mut degraded = Vec::new();
+    unread_links(&mut degraded);
     // RANK1 — which arms contributed hits, and which of those ran a vector lane.
     let mut contributing = 0usize;
     let mut vector_arms = 0usize;
@@ -2245,6 +2387,14 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         let kb = name.to_string();
         if let Some(d) = arm.degraded {
             degraded.push(d);
+        }
+        if let Some(narrowed) = &mut narrowed {
+            let words = match params.mode.as_str() {
+                "semantic" if arm.bm25_rank.is_empty() => arm.vec_rank.len(),
+                _ => arm.bm25_rank.len(),
+            };
+            let all = project.is_none_or(|of| of.has_all(&kb));
+            narrowed.cut |= words >= filtered as usize && (params.has_period() || !all);
         }
         src_paths.insert(kb.clone(), arm.source_path);
         if let Some(r) = arm.rollup {
@@ -2379,6 +2529,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         embed_ms: total_embed_ms,
         cache_hit: any_cache_hit,
         degraded,
+        narrowed,
     })
     .into_response()
 }
@@ -2772,6 +2923,9 @@ mod tests {
             deadline_ms: None,
             holds: None,
             except: None,
+            project: None,
+            since_unix: None,
+            until_unix: None,
         }
     }
 
@@ -2896,6 +3050,26 @@ mod tests {
         // since=year on created → dropped (created is ancient).
         p.since_field = Some("created".into());
         assert!(!Filters::from_params(&p).keep(&d, root));
+    }
+
+    #[test]
+    fn a_period_has_its_start_and_not_its_end_and_a_row_without_a_date_is_out() {
+        let root = Path::new("/srv/kb");
+        let mut d = doc("a", "/srv/kb/x.html");
+        let keep = |d: &DocSummary, since: Option<i64>, until: Option<i64>| {
+            let mut p = params();
+            (p.since_unix, p.until_unix) = (since, until);
+            let filters = Filters::from_params(&p);
+            assert_eq!(filters.any(), since.is_some() || until.is_some());
+            filters.keep(d, root)
+        };
+        d.mtime_unix = Some(100);
+        assert!(keep(&d, Some(100), Some(101)));
+        assert!(!keep(&d, Some(101), None));
+        assert!(!keep(&d, None, Some(100)));
+        d.mtime_unix = None;
+        assert!(keep(&d, None, None));
+        assert!(!keep(&d, Some(0), None) && !keep(&d, None, Some(9)));
     }
 
     #[test]

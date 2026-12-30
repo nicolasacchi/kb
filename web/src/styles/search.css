@@ -471,7 +471,7 @@ button.kb-search-card__link {
   flex: none;
 }
 
-/* ── Nothing was found: one sentence, at most one button ── */
+/* ── Nothing was found: one sentence, and one more thing in a place of its own ── */
 .kb-zero {
   display: flex;
   flex-wrap: wrap;
@@ -483,6 +483,22 @@ button.kb-search-card__link {
   margin: 0;
   color: var(--ink);
   font-size: var(--fs-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* As high as a button from the start: what comes here later moves nothing. */
+.kb-zero__next {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  min-width: 0;
+  min-height: 32px;
+}
+.kb-zero__why {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }

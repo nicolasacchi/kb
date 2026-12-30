@@ -293,7 +293,7 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
     await expect(composer.locator(".slate-composer__count").first()).toContainText("/200");
     // The hidden mirror <textarea> carries the aria label + the value; it is
     // the e2e handle for the CM6 editor (invariant #22).
-    const mirror = page.getByLabel("slate post body");
+    const mirror = page.getByLabel("board post body");
     await mirror.fill("a body written through the mirror");
     await composer.locator(".slate-composer__go").click();
 
@@ -412,7 +412,7 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
     await expect(page.locator('.kb-sheet--slim[role="dialog"]:has(#slate-composer)')).toBeVisible();
     await expect(page.locator(".kb-sheet-scrim")).toBeVisible();
     // No body editor on mobile — a reader with a capture slot.
-    await expect(page.getByLabel("slate post body")).toHaveCount(0);
+    await expect(page.getByLabel("board post body")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(composer).toBeHidden();
 

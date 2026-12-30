@@ -1452,6 +1452,14 @@ mod tests {
             b"{\"schema\":\"kb-groups/1\",\"rev\":1}",
         );
         write(
+            paths.session_links_file(),
+            b"{\"schema\":\"kb-session-link/1\"}\n",
+        );
+        write(
+            paths.session_names_file(),
+            b"{\"schema\":\"kb-session-names/1\",\"rev\":1,\"names\":{}}",
+        );
+        write(
             paths.ebooks_file(),
             b"{\"schema\":\"kb-ebooks/1\",\"books\":[]}",
         );
@@ -1513,6 +1521,8 @@ mod tests {
             "term-rules.json",
             "ideas.json",
             "groups.json",
+            "session-links.jsonl",
+            "session-names.json",
             "ebooks.json",
             "dispatch/ledger.jsonl",
             "term-pauses/ledger.jsonl",

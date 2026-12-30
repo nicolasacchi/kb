@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 // OMPKEYS — the choice bar per harness: claude's digits and letters, omp approval and ask on observed keys only
-// with an Enter that says which option it takes, anything unobserved read-only, and a press the daemon refuses
+// with an Enter that says which option it takes, a permission as the one card (PERMCARD), anything unobserved read-only, and a press the daemon refuses
 // (another question, another option marked) says so.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DispatchAct } from "../../api/dispatch";
 import type { LiveStatusRow } from "../../api/sessions";
 import { ABRIDGED_COPY, STALE_PROMPT_COPY, UNSEEN_COPY } from "../answer/useAnswer";
 import { SETTLE_MS } from "../pressGuards";
@@ -18,13 +19,15 @@ import { byId, mkDrive, mount, rigAnswers, settle, tap as fingerTap, type Answer
 let rows: Array<Partial<LiveStatusRow>> = [];
 /** Whether the Dispatch board answers for the session; null while that is not known. */
 let held: boolean | null = false;
+/** The session's permission request on the board, if it is there. */
+let board: DispatchAct | null = null;
 const toastErr = vi.fn();
 
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows, loading: false }),
   LIVE_SESSIONS_KEY: ["sessions", "live"],
 }));
-vi.mock("../../hooks/useDispatch", () => ({ useDispatchHolds: () => held }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchHolds: () => held, useBoardPermission: () => board }));
 vi.mock("../../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: vi.fn() } }));
 
 /** An approval as omp draws it, with `on` marked. */
@@ -43,6 +46,7 @@ beforeEach(() => {
   toastErr.mockReset();
   rows = [];
   held = false;
+  board = null;
   rig.shows(approvalScreen("Approve"));
 });
 afterEach(() => {
@@ -90,24 +94,46 @@ const PERMISSION = { kind: "permission", tool: "bash" } as const;
 const NUMBERED = [" Proceed?", " \u276f 1. Yes", "   2. No"];
 
 describe("claude", () => {
-  it("shows the prompt's digits and y/n whatever the screen marks, and y posts keys [y]", async () => {
+  it("a permission is the card: the sentence, the prompt, Allow once and Deny; Allow once posts the digit of the plain Yes", async () => {
     rig.shows(NUMBERED);
+    await show("claude", blocked({ request: { ...PERMISSION }, cwd: "/w/demo" }));
+    expect(ids()).toEqual(["caption", "text", "1", "Esc", "hint"]);
+    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Claude wants to run a command, in the project folder demo.");
+    expect(byId(m!.host, "kb-drive-choice-text").textContent).toBe(NUMBERED.join("\n"));
+    expect(byId(m!.host, "kb-drive-choice-1").textContent).toBe("Allow once");
+    expect(byId(m!.host, "kb-drive-choice-Esc").textContent).toBe("Deny");
+    await tap("1");
+    expect(rig.sent().map((b) => b.keys)).toEqual([["1"]]);
+  });
+
+  it("a permission that the board has is answered there, with the whole command and no look at the screen", async () => {
+    board = {
+      id: "d-1",
+      kind: "answer",
+      to: { session_id: "s1", harness: "claude", cwd_basename: "demo" },
+      answers: { tool: "Bash", args_sha: "sha-1", args_scrubbed: "git push" },
+      shown_text: "git push --force",
+    } as DispatchAct;
     await show("claude", blocked({ request: { ...PERMISSION } }));
-    expect(ids()).toEqual(["caption", "1", "2", "y", "n", "Esc"]);
-    await tap("y");
-    expect(rig.sent().map((b) => b.keys)).toEqual([["y"]]);
+    expect(ids()).toEqual(["caption", "text", "allow", "deny", "note"]);
+    expect(byId(m!.host, "kb-drive-choice-text").textContent).toBe("git push --force");
+    expect(byId(m!.host, "perm-act").dataset.act).toBe("force-push");
+    await tap("deny");
+    expect(rig.urls()).toEqual(["/api/dispatch/d-1/perm-decision"]);
+    expect(rig.calls[0].json).toEqual({ decision: "deny", tool: "Bash", args_sha: "sha-1" });
+    expect(byId(m!.host, "kb-drive-choice-note").textContent).toBe("Answer sent.");
   });
 });
 
 describe("omp approval", () => {
   const start = () => show("omp", blocked({ request: { ...PERMISSION } }));
 
-  it("Deny, Up, Down, and Enter with the words of the marked option; nothing trusts the selection to be where it was", async () => {
+  it("Allow once while the plain approval is marked, Deny, and the arrows; nothing trusts the selection to be where it was", async () => {
     await start();
-    expect(ids()).toEqual(["caption", "deny", "Up", "Down", "Enter"]);
+    expect(ids()).toEqual(["caption", "text", "Enter", "deny", "Up", "Down", "hint"]);
     const enter = byId(m!.host, "kb-drive-choice-Enter");
-    expect(enter.textContent).toBe("Approve");
-    expect(enter.getAttribute("aria-label")).toBe("Approve");
+    expect(enter.textContent).toBe("Allow once");
+    expect(enter.getAttribute("aria-label")).toBe("Allow once");
     for (const k of ["Up", "Down"]) {
       const b = byId(m!.host, `kb-drive-choice-${k}`);
       expect(b.querySelector("svg"), k).not.toBeNull();
@@ -144,19 +170,19 @@ describe("omp approval", () => {
   it("no prompt on the screen: no key at all, and it says to answer in the terminal", async () => {
     rig.shows(null);
     await start();
-    expect(ids()).toEqual(["caption", "hint", "look"]);
+    expect(ids()).toEqual(["caption", "text", "hint", "look"]);
     expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(UNSEEN_COPY);
   });
 
   it("Look again reads the screen and types nothing; a command that is whole by then can be approved", async () => {
     rig.shows([" Bash: python3 - \u2026", " \u276f Approve", "   Deny"], true);
     await start();
-    expect(ids()).toEqual(["caption", "deny", "hint", "look"]);
+    expect(ids()).toEqual(["caption", "text", "deny", "hint", "look"]);
     expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(ABRIDGED_COPY);
     rig.shows(approvalScreen("Approve"));
     await tap("look");
     expect(rig.sent()).toEqual([]);
-    expect(ids()).toEqual(["caption", "deny", "Up", "Down", "Enter"]);
+    expect(ids()).toEqual(["caption", "text", "Enter", "deny", "Up", "Down", "hint"]);
   });
 
   it("Deny posts [Esc]", async () => {
@@ -216,13 +242,14 @@ describe("what the daemon refuses", () => {
     await show("omp", blocked({ request: { ...PERMISSION } }));
     const spy = vi.spyOn(qc, "invalidateQueries");
     rig.refuse(409, { type: PROMPT_CHANGED_TYPE, detail: "changed" });
-    rig.shows(approvalScreen("Deny"));
+    rig.shows(approvalScreen("Approve Bash for this session"));
     await tap("Enter");
     expect(toastErr).toHaveBeenCalledExactlyOnceWith(STALE_PROMPT_COPY);
     expect(spy).toHaveBeenCalledWith({ queryKey: ["sessions", "live"] });
-    expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Deny");
+    expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Approve Bash for this session");
+    expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(STALE_PROMPT_COPY);
     await tap("Enter");
-    expect(rig.sent().map((b) => b.prompt)).toEqual([approvalScreen("Approve"), approvalScreen("Deny")].map(rig.token));
+    expect(rig.sent().map((b) => b.prompt)).toEqual([approvalScreen("Approve"), approvalScreen("Approve Bash for this session")].map(rig.token));
   });
   it("any other refusal is said in the daemon's words", async () => {
     rig.shows(NUMBERED);

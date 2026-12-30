@@ -3,6 +3,7 @@ import { Profiler } from "react";
 import { act, cleanup, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const h = vi.hoisted(() => ({
@@ -30,6 +31,7 @@ vi.mock("./useTermTitle", () => ({
 }));
 vi.mock("./hub/termPrefs", () => ({ rememberOscTitle: h.remember }));
 
+import { forgetProjectHere, setProjectHere } from "../lib/projectHere";
 import { TermHeader, sameTitle, type BarAct } from "./TermHeader";
 import { statusChips } from "./statusChips";
 import type { TermRow } from "../api/terms";
@@ -1986,5 +1988,25 @@ describe("the Panels button", () => {
     const button = container.querySelector('[data-testid="term-rail-toggle"]')!;
     // False: the press is prevented, so the focus does not move.
     expect(button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+  });
+});
+
+describe("the project's word in the bar", () => {
+  afterEach(() => act(forgetProjectHere));
+  const bar = () => (
+    <MemoryRouter>{inShell(<TermHeader compact={false} harness="omp" project="copy" phase="live" chips={[]} />)}</MemoryRouter>
+  );
+
+  it("leads to the documents of the project when it has some, and is a plain word otherwise", () => {
+    const { container } = render(bar());
+    expect(q(container, "kb-term-project")!.textContent).toBe("copy");
+    expect(q(container, "kb-term-project-docs")).toBeNull();
+    act(() =>
+      setProjectHere({ place: "terminal:t1", onPage: true, project: "garden", label: "garden", corpora: ["plans"], outside: [] }),
+    );
+    const link = q(container, "kb-term-project-docs")!;
+    expect(link.getAttribute("href")).toBe("/?kb=plans");
+    expect(link.title).toBe("Documents of garden. Opens plans");
+    expect(q(container, "kb-term-project")!.textContent).toBe("copy");
   });
 });

@@ -56,7 +56,7 @@ describe("NowBand, the head of the page", () => {
     for (const mobile of [true, false]) {
       band(mobile);
       expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("demo-api");
-      expect(screen.getByRole("link", { name: "All slates" }).getAttribute("href")).toBe("/slates");
+      expect(screen.getByRole("link", { name: "Boards" }).getAttribute("href")).toBe("/slates");
       cleanup();
     }
   });

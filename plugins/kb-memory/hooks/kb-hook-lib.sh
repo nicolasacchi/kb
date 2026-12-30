@@ -284,6 +284,28 @@ hook_capture_term() {
   export KB_CAPTURE_TERM="$id"
 }
 
+# hook_capture_parent [own-session-id] - like hook_capture_term, for the session
+# whose agent started this one: its id is in the environment that every program
+# an agent runs inherits. `kb sessions capture` keeps it for a one-shot run only
+# (`claude -p`, `codex exec`, `omp -p`). kb-omp.ts writes its own id over
+# KB_SESSION_ID, so it says in KB_LAUNCHED_BY what stood there before, and an
+# empty one means nobody. A hint, like the terminal.
+hook_capture_parent() {
+  local own="${1:-}" id by=""
+  for id in "${KB_LAUNCHED_BY-${KB_SESSION_ID:-}}" "${CLAUDE_CODE_SESSION_ID:-}" "${GROK_SESSION_ID:-}" "${CODEX_THREAD_ID:-}"; do
+    if [ -n "$id" ] && [ "$id" != "$own" ] && [ "${#id}" -le 128 ]; then
+      case "$id" in
+        [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) ;;
+        *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-]*) ;;
+        *) by="$id" ;;
+      esac
+    fi
+    # What omp says is the whole answer.
+    if [ -n "$by" ] || [ -n "${KB_LAUNCHED_BY+said}" ]; then break; fi
+  done
+  export KB_CAPTURE_PARENT="$by"
+}
+
 # --- capture spool (v0.44 X6) ------------------------------------------------
 # When `kb sessions capture` fails, a capture hook must NOT hand-write the raw
 # transcript into the corpus (that path skipped the secrets scrub). It parks the
@@ -815,7 +837,8 @@ HOOK_CAPTURE_CAP_BYTES=50331648
 # whoever replays it. That line is always written, and last, because the replay
 # takes the last one: a newline in another value cannot forge it. Empty = no
 # corpus known (unset, or a path with a line break): the replay's --out.
-# `term` is the kb terminal of the session (KB_CAPTURE_TERM), empty for none.
+# `term` is the kb terminal of the session (KB_CAPTURE_TERM), `parent` the
+# session that started it (KB_CAPTURE_PARENT); each empty for none.
 # `session_id` stays the first line (hook_spool_count_group reads it there).
 # Dir 0700, files 0600, one item per session (latest snapshot wins, as the
 # corpus file does). Refuses a transcript over the 48MiB capture cap. Returns
@@ -848,6 +871,7 @@ hook_spool_put() {
       # Always written, after the values that may hold a newline, so that none
       # of them can stand for it.
       printf 'term=%s\n' "${KB_CAPTURE_TERM:-}"
+      printf 'parent=%s\n' "${KB_CAPTURE_PARENT:-}"
       printf 'sessions_dir=%s\n' "$sdir"
     } >"$dir/$key.meta" || { rm -f "$tmp"; exit 1; }
     mv -f "$tmp" "$dir/$key.jsonl"
@@ -1371,9 +1395,10 @@ hook_intent_base() { # <transcript>
 
 _hook_intent_json() { # <transcript> <raw-session-id> <cwd> <tries>
   jq -cn --arg t "$1" --arg s "$2" --arg c "$3" --argjson n "$4" --arg o "${KB_SESSIONS_DIR:-}" \
-    --arg m "${KB_CAPTURE_TERM:-}" \
+    --arg m "${KB_CAPTURE_TERM:-}" --arg p "${KB_CAPTURE_PARENT:-}" \
     '{session_id: $s, transcript_path: $t, cwd: $c, sessions_dir: $o, tries: $n}
-     + (if $m == "" then {} else {term: $m} end)' 2>/dev/null
+     + (if $m == "" then {} else {term: $m} end)
+     + (if $p == "" then {} else {parent: $p} end)' 2>/dev/null
 }
 
 _hook_intent_write() { # <file> <json>

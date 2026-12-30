@@ -230,6 +230,30 @@
   color: var(--ink);
   text-decoration: none;
 }
+.kb-wlog__item > .kb-menu {
+  flex: none;
+}
+/* The ways of one conversation: its row, and under it theirs once it is pressed. */
+.kb-wlog__family {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-wlog__row--family {
+  min-height: var(--touch-min);
+  text-align: start;
+  cursor: pointer;
+}
+.kb-wlog__turn {
+  vertical-align: -0.15em;
+}
+.kb-wlog__row--family[aria-expanded="true"] .kb-wlog__turn {
+  transform: rotate(90deg);
+}
+.kb-wlog__ways {
+  margin-inline-start: var(--pad-3);
+}
 .kb-wlog__go:hover {
   background: var(--bg-card-hi);
   text-decoration: none;
@@ -301,7 +325,8 @@
 
 @media (pointer: coarse), (max-width: 860px) {
   .kb-wlog__btn,
-  .kb-wlog__len {
+  .kb-wlog__len,
+  .kb-wlog__item > .kb-menu > .kb-ibtn {
     min-width: var(--touch-min);
     min-height: var(--touch-min);
   }

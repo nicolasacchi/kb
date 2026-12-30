@@ -1,0 +1,134 @@
+/* WAYS-SEEN: the sessions that belong together (WaysLine.tsx, WaysBlock.tsx). Words alone: no colour and no icon for
+ * each way. Tokens only. */
+.kb-ways__line {
+  /* In the row of a terminal: under its link, over the whole width. */
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0 var(--pad-3) var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+/* In the name line of the first way's row. */
+.kb-ways__count {
+  flex: none;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-ways__open {
+  min-width: 0;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  overflow-wrap: anywhere;
+}
+.kb-ways__open:hover {
+  color: var(--ink);
+}
+.kb-ways__open:focus-visible,
+.kb-ways__btn:focus-visible,
+.kb-ways__more > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kb-ways {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-ways__this {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-ways__list,
+.kb-ways__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-ways__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--pad-2);
+  min-width: 0;
+}
+.kb-ways__files code {
+  overflow-wrap: anywhere;
+}
+.kb-ways__quiet {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+/* Under a conversation that was found: its other sessions, each with its own hit on a line of its own. */
+.kb-ways__found {
+  /* Above the link that covers the whole card. */
+  position: relative;
+  grid-column: 1 / -1;
+  padding-inline-start: var(--pad-3);
+  font-size: var(--fs-sm);
+}
+.kb-ways__hit {
+  flex: 1 1 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-ways__btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.kb-ways__more > summary {
+  cursor: pointer;
+}
+.kb-ways__more > :not(summary) {
+  margin-top: var(--pad-1);
+}
+
+/* The line of a terminal that went to another way (SwitchedWay.tsx), over the pane together with the other lines of
+ * it: a message that waits has the right corner, and the line about colours stands above this one. */
+.kb-ways__switched a.kb-whendone__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+.kb-whendone--over ~ .kb-ways__switched > .kb-whendone__box {
+  right: auto;
+  left: var(--pad-2);
+}
+.kb-keepscolours.kb-whendone--over ~ .kb-ways__switched.kb-ways__switched > .kb-whendone__box {
+  top: calc(var(--ctl-h) * 4 + var(--pad-2) * 5);
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-ways__open {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-ways__btn,
+  .kb-ways__more > summary {
+    min-height: var(--touch-min);
+    align-content: center;
+  }
+}

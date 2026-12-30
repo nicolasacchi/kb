@@ -87,6 +87,19 @@ const SESSIONS_DIR_ENV: &str = "KB_SESSIONS_DIR";
 /// has that one in its environment too, for a session that ran elsewhere.
 const CAPTURE_TERM_ENV: &str = "KB_CAPTURE_TERM";
 
+/// Where a capture hook puts the session whose agent started this one, when its
+/// environment names one. Only a one-shot run keeps it ([`capture_inner`]).
+const CAPTURE_PARENT_ENV: &str = "KB_CAPTURE_PARENT";
+
+/// What the environment of a session said about where it came from. Hints.
+#[derive(Clone, Copy, Default)]
+struct Origin<'a> {
+    /// The kb terminal it runs in.
+    term: Option<&'a str>,
+    /// The session an agent started it from.
+    parent: Option<&'a str>,
+}
+
 /// What one capture run did, for `--json` + tests.
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureSummary {
@@ -144,15 +157,21 @@ pub async fn run(
             bail!("--stamp must look like YYYYMMDDTHHMMSSZ (UTC), got {st:?}");
         }
     }
-    let summary = capture_with(
+    let said = |key: &str| std::env::var(key).ok();
+    let (term, parent) = (said(CAPTURE_TERM_ENV), said(CAPTURE_PARENT_ENV));
+    let summary = capture_inner(
         &transcript,
         session_id.as_deref(),
         cwd.as_deref(),
         &out_dir,
         allow_oversized,
         stamp.as_deref(),
-        std::env::var(CAPTURE_TERM_ENV).ok().as_deref(),
+        Origin {
+            term: term.as_deref(),
+            parent: parent.as_deref(),
+        },
         Some(&WorkflowSource::from_env()),
+        None,
     )
     .await?;
     if json {
@@ -236,8 +255,8 @@ pub struct ReplaySummary {
 }
 
 /// Replay every spooled item (`<key>.jsonl` + optional `<key>.meta` carrying
-/// `session_id=` / `cwd=` / `stamp=` / `term=` / `sessions_dir=` lines) through
-/// [`capture`] — the scrubbing path — and delete each on success. A failure
+/// `session_id=` / `cwd=` / `stamp=` / `term=` / `parent=` / `sessions_dir=`
+/// lines) through [`capture`] — the scrubbing path — and delete each on success. A failure
 /// leaves the item for the next run. An item lands in the corpus it records
 /// (created when missing, as a live capture does); `out_dir` is only for items
 /// that record none, never a second choice for a corpus that cannot be written.
@@ -256,7 +275,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
     for jsonl in items {
         let meta = jsonl.with_extension("meta");
         let (mut sid, mut cwd, mut stamp, mut own_dir) = (None, None, None, None);
-        let mut term = None;
+        let (mut term, mut parent) = (None, None);
         if let Ok(m) = std::fs::read_to_string(&meta) {
             for line in m.lines() {
                 match line.split_once('=') {
@@ -269,6 +288,8 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
                     // The terminal of THIS session, never the replayer's own.
                     // The last line wins, an empty one too.
                     Some(("term", v)) => term = (!v.is_empty()).then(|| v.to_string()),
+                    // The same for the session that started it.
+                    Some(("parent", v)) => parent = (!v.is_empty()).then(|| v.to_string()),
                     // The last line wins, an empty one too: the hook writes
                     // this key last, after values that may hold a newline.
                     Some(("sessions_dir", v)) => {
@@ -292,7 +313,10 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
             own_dir.as_deref().unwrap_or(out_dir),
             false,
             stamp.as_deref(),
-            term.as_deref(),
+            Origin {
+                term: term.as_deref(),
+                parent: parent.as_deref(),
+            },
             None,
             snap,
         )
@@ -423,12 +447,9 @@ async fn capture(
     .await
 }
 
-/// [`capture`] plus `stamp`: the compact UTC timestamp to use as the filename
-/// ts of a NEW file (an adapter passes the session's true start time). Ignored
-/// when an existing capture is reused - the original name's ts is load-bearing
-/// for `started_at` (invariant #11) and is never renamed. `term`: the kb
-/// terminal the session runs in, a hint of the hook. `workflows`: see
-/// [`capture_inner`].
+/// [`capture`] with a stamp, the kb terminal it runs in and what is known of its
+/// workflows: see [`capture_inner`].
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn capture_with(
     transcript: &Path,
@@ -447,7 +468,7 @@ async fn capture_with(
         out_dir,
         allow_oversized,
         stamp,
-        term,
+        Origin { term, parent: None },
         workflows,
         None,
     )
@@ -553,7 +574,13 @@ pub(crate) fn project_slug_for_cwd(cwd: Option<&Path>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// `capture_with` plus `stale_before`: when set (a REPLAYED spool item, whose
+/// One capture. `stamp`: the compact UTC timestamp to use as the filename ts of a
+/// NEW file (an adapter passes the session's true start time). Ignored when an
+/// existing capture is reused - the original name's ts is load-bearing for
+/// `started_at` (invariant #11) and is never renamed. `origin`: what the hook
+/// says of where the session runs and what started it; the second is kept for a
+/// one-shot run only, because a person's own session can be opened from a shell
+/// that an agent started. `stale_before`: when set (a REPLAYED spool item, whose
 /// value is the snapshot's own mtime), an existing capture of the session that
 /// was published AFTER that instant is strictly fresher - the snapshot is
 /// dropped (`skipped_stale`), never written. A direct capture passes `None`:
@@ -569,7 +596,7 @@ async fn capture_inner(
     out_dir: &Path,
     allow_oversized: bool,
     stamp: Option<&str>,
-    term: Option<&str>,
+    origin: Origin<'_>,
     workflows: Option<&WorkflowSource>,
     stale_before: Option<std::time::SystemTime>,
 ) -> Result<CaptureSummary> {
@@ -755,10 +782,18 @@ async fn capture_inner(
     let project_slug = project_slug_for_cwd(record_cwd.as_deref());
     // A capture that does not know the terminal (a backfill, a hook older than
     // this) keeps what an earlier one of the same session wrote.
-    let term = term
+    let term = origin
+        .term
         .filter(|t| kb_core::filestore::valid_term_id(t))
         .map(str::to_string)
         .or_else(|| kb_core::sessions::capture_file_term(existing.as_deref()?));
+    // The same for the session that started this run. The one that did is not
+    // changed by a later turn, which somebody else may have asked for.
+    let started_by = existing
+        .as_deref()
+        .and_then(kb_core::sessions::capture_file_started_by)
+        .or_else(|| origin.parent.map(str::to_string))
+        .filter(|by| *by != raw_sid && kb_core::sessions::transcript_is_one_shot(&raw));
     let html = wrap_envelope_spooled_with_origin(
         &capture_ts,
         &sid,
@@ -768,6 +803,7 @@ async fn capture_inner(
         &sidecar_texts,
         project_slug.as_deref(),
         term.as_deref(),
+        started_by.as_deref(),
         workflow_block.as_ref(),
     );
     // Pure budget math over the sidecar RAW lengths
@@ -2421,6 +2457,63 @@ mod tests {
         assert_eq!(
             kb_core::sessions::capture_file_term(&only_html(&out_dir)).as_deref(),
             Some("ab12cd34ef")
+        );
+    }
+
+    /// A run says who started it; a session a person is at does not, although a
+    /// shell that an agent opened hands the same variable on.
+    #[tokio::test]
+    async fn only_a_one_shot_run_keeps_the_session_that_started_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out_dir = tmp.path().join("sessions");
+        let held = |t: &Path, parent: Option<&str>| {
+            let (t, out_dir) = (t.to_path_buf(), out_dir.clone());
+            let parent = parent.map(str::to_string);
+            async move {
+                let origin = Origin {
+                    term: None,
+                    parent: parent.as_deref(),
+                };
+                let s = capture_inner(&t, None, None, &out_dir, false, None, origin, None, None);
+                let s = s.await.unwrap();
+                kb_core::sessions::capture_file_started_by(Path::new(&s.path))
+            }
+        };
+        let src = tmp.path().join("src");
+        let run = |sid: &str, entry: &str| {
+            let line = one_line_jsonl(sid);
+            let line = line.replacen('{', &format!("{{\"entrypoint\":\"{entry}\","), 1);
+            write(&src, &format!("{sid}.jsonl"), &line)
+        };
+        let helper = run("run-1", "sdk-cli");
+        assert_eq!(held(&helper, Some("run-1")).await, None);
+        assert_eq!(held(&helper, Some("not an id")).await, None);
+        assert_eq!(held(&helper, Some("boss")).await.as_deref(), Some("boss"));
+        // A backfill does not know it, and a later turn changes nothing.
+        assert_eq!(held(&helper, None).await.as_deref(), Some("boss"));
+        assert_eq!(held(&helper, Some("other")).await.as_deref(), Some("boss"));
+        let person = run("own-1", "cli");
+        assert_eq!(held(&person, Some("boss")).await, None);
+        let unknown = write(&src, "old.jsonl", &one_line_jsonl("old-1"));
+        assert_eq!(held(&unknown, Some("boss")).await, None);
+    }
+
+    #[tokio::test]
+    async fn replay_spool_takes_the_session_that_started_a_run_from_the_item() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (spool, out_dir) = (tmp.path().join("spool"), tmp.path().join("sessions"));
+        let line = one_line_jsonl("run-2").replacen('{', "{\"entrypoint\":\"sdk-cli\",", 1);
+        write(&spool, "run-2.jsonl", &line);
+        write(
+            &spool,
+            "run-2.meta",
+            "session_id=run-2\ncwd=/x\nparent=forged\nterm=\nparent=boss\nsessions_dir=\n",
+        );
+        let sum = replay_spool(&spool, &out_dir).await.unwrap();
+        assert_eq!((sum.replayed, sum.failed), (1, 0));
+        assert_eq!(
+            kb_core::sessions::capture_file_started_by(&only_html(&out_dir)).as_deref(),
+            Some("boss")
         );
     }
 

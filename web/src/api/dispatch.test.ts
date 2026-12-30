@@ -10,6 +10,7 @@ import {
   fetchDispatchRules,
   fetchDispatchPolicy,
   cardGone,
+  questionChanged,
   revokeRule,
   setHandsOff,
   setPaused,
@@ -179,8 +180,11 @@ describe("operator mutations", () => {
       ["already-answered", "this question was answered already", "closed"],
       ["text-redacted", "a part is hidden", null],
     ] as const) {
-      expect(cardGone(await refuse(code, detail)), detail).toBe(gone);
+      const e = await refuse(code, detail);
+      expect(cardGone(e), detail).toBe(gone);
+      expect(questionChanged(e), detail).toBe(detail.endsWith("arguments changed"));
     }
+    expect(questionChanged(await refuse("stale-dialog", "the dialog changed since the card was drawn"))).toBe(true);
     expect(cardGone(new Error("offline"))).toBeNull();
   });
 

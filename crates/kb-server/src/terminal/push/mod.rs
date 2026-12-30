@@ -62,6 +62,7 @@ use super::wire::{RunnerReply, RunnerRequest};
 use crate::live_registry::LiveRow;
 use crate::middleware::Identity;
 use crate::routes::terms::TermItem;
+use crate::session_names::GivenNames;
 use crate::state::KbHandles;
 use crypto::Sender;
 use quiet::{Digest, Facts, Held, Stand, Step};
@@ -703,7 +704,14 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) -> Reached {
         (None, Some(term)) => {
             let rows = rows(state);
             let terms = listed(state).await;
-            name_of(&rows, terms.as_deref(), term, note.session.as_deref())
+            let names = state.session_names.seen();
+            name_of(
+                &names,
+                &rows,
+                terms.as_deref(),
+                term,
+                note.session.as_deref(),
+            )
         }
         (None, None) => String::new(),
     };
@@ -777,6 +785,7 @@ async fn wake(state: &Arc<KbHandles>) {
             _ => true,
         },
     };
+    let names = state.session_names.seen();
     let mut settled = Vec::new();
     for device in devices {
         let (gone, until) = match quiet::step(&rule, &device, &facts, now) {
@@ -789,7 +798,8 @@ async fn wake(state: &Arc<KbHandles>) {
             Step::Tell(left) => {
                 let digest = Digest::of(&left, facts.reopen, |h| {
                     let term = h.term.as_deref().unwrap_or_default();
-                    let name = name_of(&rows, terms.as_deref(), term, h.session.as_deref());
+                    let session = h.session.as_deref();
+                    let name = name_of(&names, &rows, terms.as_deref(), term, session);
                     clip(&name, NAME_CHARS)
                 });
                 let Ok(message) = serde_json::to_vec(&digest) else {
@@ -983,9 +993,10 @@ async fn post(
     sent
 }
 
-/// The name the operator knows the terminal by: the label, else the session's
-/// title, else the agent.
+/// The name the operator knows the terminal by: the one given to its session,
+/// else the label, else the session's title, else the agent.
 fn name_of(
+    names: &GivenNames,
     rows: &[LiveRow],
     terms: Option<&[TermItem]>,
     term: &str,
@@ -998,10 +1009,11 @@ fn name_of(
         .map(str::trim);
     let row = session.and_then(|s| rows.iter().find(|r| r.session_id == s));
     let title = row.and_then(|r| r.title.as_deref());
+    let given = session.and_then(|s| names.of_live(s));
     let agent = row
         .map(|r| r.harness.as_str())
         .or(item.and_then(|t| t.harness.as_deref()));
-    [label, title, agent]
+    [given, label, title, agent]
         .into_iter()
         .flatten()
         .find(|name| !name.trim().is_empty())
@@ -1578,10 +1590,16 @@ mod tests {
             }))
             .unwrap()
         };
-        let named = |label: &str| name_of(&[], Some(&[item(label)]), "t1", Some("s1"));
+        let none = GivenNames::default();
+        let named = |label: &str| name_of(&none, &[], Some(&[item(label)]), "t1", Some("s1"));
         assert_eq!(named(" My task "), "My task");
         assert_eq!(named(" "), "claude");
-        assert_eq!(name_of(&[], None, "t1", None), "A terminal");
+        assert_eq!(name_of(&none, &[], None, "t1", None), "A terminal");
+        // The label can be of an earlier session of the terminal.
+        let names = GivenNames::test(&[("s1", "Garden plan")]);
+        let given = |session| name_of(&names, &[], Some(&[item("Old")]), "t1", Some(session));
+        assert_eq!(given("s1"), "Garden plan");
+        assert_eq!(given("s2"), "Old");
     }
 
     #[test]

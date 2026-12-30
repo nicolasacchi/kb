@@ -11,6 +11,8 @@ export const TAIL_BANNER = "The agent is still working. What it writes shows her
 export const IN_PROGRESS = "in progress";
 /** Title and accessible name of a disabled copy button on that turn. */
 export const IN_PROGRESS_COPY_TITLE = "turn still in progress";
+/** Title of a disabled "From here" on such a message. */
+export const IN_PROGRESS_FROM_TITLE = "This message is not written down yet";
 
 /** The mark on the message that is being written and is in no transcript yet. */
 export const UNFINISHED = "unfinished";

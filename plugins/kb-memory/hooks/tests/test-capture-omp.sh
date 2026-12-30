@@ -388,7 +388,7 @@ fi
 echo
 echo "== A1b: adapter-meta one_shot from the session's kb.run entries =="
 # marks of the runs in order, then what adapter-meta must say
-for case in ":false" "true:true" "true true:true" "false:false" "true false:false"; do
+for case in ":null" "true:true" "true true:true" "false:false" "true false:false"; do
   marks="${case%:*}"
   want="${case#*:}"
   n=$((${n:-0} + 1))
@@ -403,7 +403,7 @@ for case in ":false" "true:true" "true true:true" "false:false" "true false:fals
   done
   KB_SESSIONS_DIR="$out_dir" "$CAPTURE" "$marked" >/dev/null 2>&1
   meta="$(awk '/<pre>/{sub(/.*<pre>/,""); print; exit}' "$(find "$out_dir" -name "session-*-$SAFE_SID.html" | head -1)" 2>/dev/null)"
-  if printf '%s' "$meta" | jq -e "(.one_shot == true) == $want" >/dev/null 2>&1; then
+  if printf '%s' "$meta" | jq -e ".one_shot == $want" >/dev/null 2>&1; then
     ok "runs marked '$marks' give one_shot=$want"
   else
     bad "runs marked '$marks' should give one_shot=$want: $meta"
@@ -506,6 +506,47 @@ while IFS= read -r LIN_F && IFS= read -r LIN_ID && IFS= read -r LIN_P && IFS= re
 done <"$LIN_CASES_FILE"
 else
   bad "shared lineage fixture missing at $LIN_FIXTURE"
+fi
+
+echo
+echo "== A2: where omp made a session out of another one =="
+# The cases the Rust reader (kb_core::sessions::links::omp_origin) is held to.
+WAY_FIXTURE="$HOOKS_DIR/../../../crates/kb-core/tests/fixtures/session_link_cases.json"
+WAY_ROOT="$TMPROOT/ways"
+WAY_LIB="$TMPROOT/caporigin-lib.sh"
+mkdir -p "$WAY_ROOT"
+{
+  printf 'capt() { "$@"; }\n'
+  awk '/^CAP_ORIGIN=/ {f=1} f {print} /^cap_origin\(\)/ {g=1} g && /^\}$/ {exit}' "$CAPTURE"
+} >"$WAY_LIB"
+WAY_N="$(jq '.omp | length' "$WAY_FIXTURE" 2>/dev/null || echo 0)"
+[ "$WAY_N" -gt 0 ] || bad "shared link fixture missing at $WAY_FIXTURE"
+# The same two messages in every file; only one case names one of them.
+WAY_ROWS='{"type":"message","id":"aaaa0001","parentId":null,"timestamp":"2026-09-01T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}
+{"type":"message","id":"bbbb0002","parentId":"aaaa0001","timestamp":"2026-09-01T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ho"}]}}'
+WAY_I=0
+while [ "$WAY_I" -lt "$WAY_N" ]; do
+  WAY_CASE="$(jq -c --argjson i "$WAY_I" '.omp[$i]' "$WAY_FIXTURE")"
+  WAY_NAME="$(jq -r '.name' <<<"$WAY_CASE")"
+  { jq -c '{type: "session", timestamp: "2026-09-01T10:00:00.000Z", cwd: "/tmp/kb-omp-fixture"} + .header' <<<"$WAY_CASE"
+    printf '%s\n' "$WAY_ROWS"; } >"$WAY_ROOT/$WAY_NAME.jsonl"
+  # A place is said only with the time of its row, so only where it is there.
+  WAY_WANT="$(jq -c '.expect | if . == null then {} else
+    {originKind: .kind, originSessionId: .session_id}
+    + (if .at_id == "bbbb0002" then {originAt: "bbbb0002@2026-09-01T10:00:02.000Z"} else {} end) end' <<<"$WAY_CASE")"
+  WAY_OUT="$(bash -c '. "$1"; cap_origin "$2"' _ "$WAY_LIB" "$WAY_ROOT/$WAY_NAME.jsonl" 2>/dev/null || true)"
+  if [ "$WAY_OUT" = "$WAY_WANT" ]; then ok "origin: $WAY_NAME"; else bad "origin $WAY_NAME: got $WAY_OUT want $WAY_WANT"; fi
+  WAY_I=$((WAY_I + 1))
+done
+# And it reaches the capture, beside what was there.
+WAY_OUTDIR="$TMPROOT/sessions-ways"
+mkdir -p "$WAY_OUTDIR"
+KB_SESSIONS_DIR="$WAY_OUTDIR" "$CAPTURE" "$WAY_ROOT/rewind-says-where.jsonl" >/dev/null 2>&1
+WAY_FIRST="$(awk '/<pre>/{sub(/.*<pre>/,""); print; exit}' "$(find "$WAY_OUTDIR" -name "session-*.html" | head -1)" 2>/dev/null)"
+if printf '%s' "$WAY_FIRST" | jq -e '.type == "adapter-meta" and .originKind == "way" and .originAt == "bbbb0002@2026-09-01T10:00:02.000Z" and has("rootSessionId") == false' >/dev/null 2>&1; then
+  ok "the capture says where the session came from"
+else
+  bad "the capture does not say where the session came from: $WAY_FIRST"
 fi
 
 echo

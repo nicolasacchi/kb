@@ -45,6 +45,7 @@ import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
 import { useTermPrefs } from "../hub/useTermPrefs";
+import { originWords, rowCount } from "../../lib/sessionWays";
 import { RUN_LABEL, countRuns } from "../hub/runState";
 import { OPEN_GROUP_MIN, disconnectNames } from "../hub/switchModel";
 import { opensHere } from "../hub/railModel";
@@ -122,6 +123,9 @@ function RowContent({
   const mark = markOf(r);
   const state = stateOf(r);
   const word = RUN_LABEL[state];
+  // The session it came from, and on the first of several ways how many there are.
+  const { origin } = r.hub.term;
+  const count = rowCount(r.hub.term);
   // "working · Working" says nothing twice: a headline that is only the state word is dropped.
   const headline = r.headline.trim().toLowerCase() === word ? "" : r.headline;
   // The popover's "needs you" attention mark is the word itself: such a row's line is the headline
@@ -140,11 +144,13 @@ function RowContent({
         {sayWord ? <span className="kb-term-switcher__run">{word}</span> : null}
         {sayWord && headline !== "" ? " · " : ""}
         {headline}
+        {origin === undefined ? "" : `${sayWord || headline !== "" ? " · " : ""}${originWords(origin)}`}
       </span>
       <span className="kb-term-switcher__meta">
         {r.harness}
         {inProject ? "" : ` · ${r.project}`}
         {r.current ? " · this terminal" : onPage ? " · on this page" : ""}
+        {count === null ? "" : ` · ${count}`}
       </span>
       {mark ? (
         sheet ? (

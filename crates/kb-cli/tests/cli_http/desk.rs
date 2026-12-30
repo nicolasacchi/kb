@@ -8,6 +8,12 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 async fn boot() -> (tempfile::TempDir, String) {
+    boot_with(None, false).await
+}
+
+/// `desk_kb` as the config has it; `second` adds the corpus `other`, which is
+/// also the upload corpus of the terminals.
+async fn boot_with(desk_kb: Option<&str>, second: bool) -> (tempfile::TempDir, String) {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
@@ -21,7 +27,20 @@ async fn boot() -> (tempfile::TempDir, String) {
     );
     let mut kb_map = BTreeMap::new();
     kb_map.insert(KbName::new("smoke").unwrap(), common::kb_section(source));
-    let cfg = common::base_config(&daemon_name, kb_map);
+    if second {
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        kb_map.insert(KbName::new("other").unwrap(), common::kb_section(other));
+    }
+    let mut cfg = common::base_config(&daemon_name, kb_map);
+    cfg.terminal.files = second.then(|| kb_core::config::TerminalFilesSection {
+        kb: Some("other".to_string()),
+        ..Default::default()
+    });
+    cfg.server.capture = Some(kb_core::config::CaptureSection {
+        desk_kb: desk_kb.map(str::to_string),
+        ..Default::default()
+    });
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
         .await
@@ -81,6 +100,92 @@ async fn desk_offer_prints_id_permalink_and_wait_hint() {
     let body = std::fs::read_to_string(&written).unwrap();
     assert!(body.contains("kb-category: handoff"), "{body}");
     assert!(body.contains("draft"), "{body}");
+}
+
+fn refusal(url: &str, args: &[&str]) -> String {
+    let out = kb_cmd(url, args).assert().failure().get_output().clone();
+    assert!(out.stdout.is_empty(), "{out:?}");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// `kb desk offer` as an agent in a kb terminal of this daemon runs it.
+fn offer_in_terminal(url: &str, args: &[&str]) -> String {
+    let out = kb_cmd(url, args)
+        .env("KB_TERM_ID", "abcd1234")
+        .env("KB_SESSION_ID", "sess-home")
+        .env("KB_DAEMON_URL", url)
+        .env_remove("KB_TERM_DAEMON_URL")
+        .env_remove("CLAUDE_JOB_DIR")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(out).unwrap()
+}
+
+/// With two corpora and `desk_kb` set, no verb of the loop needs `--kb`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_verbs_go_to_the_corpus_the_key_names() {
+    let (tmp, url) = boot_with(Some("smoke"), true).await;
+    let src = tmp.path().join("draft.md");
+    std::fs::write(&src, "# First\n").unwrap();
+    let file = src.to_str().unwrap();
+
+    assert_eq!(run_ok(&url, &["where"]), "smoke\n");
+    let out = offer_in_terminal(&url, &["offer", file, "--as", "home"]);
+    assert!(out.contains("/a/smoke/"), "{out}");
+    let seen: Vec<&str> = out.lines().filter(|l| l.contains("kb tell")).collect();
+    assert_eq!(seen.len(), 1, "{out}");
+    assert!(seen[0].contains("Files tab of this terminal"), "{out}");
+    assert!(tmp.path().join("corpus/handoff/home.md").exists());
+    assert!(!tmp.path().join("other/handoff").exists());
+
+    let offered: serde_json::Value =
+        serde_json::from_str(&run_ok(&url, &["offer", file, "--as", "home", "--json"])).unwrap();
+    wait_indexed(&url, offered["id"].as_str().unwrap()).await;
+    assert!(run_ok(&url, &["ls"]).contains("handoff/home.md"));
+    std::fs::write(&src, "# Second\n").unwrap();
+    run_ok(&url, &["update", "handoff/home.md", file]);
+    let now = std::fs::read_to_string(tmp.path().join("corpus/handoff/home.md")).unwrap();
+    assert!(now.contains("# Second"), "{now}");
+    // It ends by itself after a second; what counts is where it watched.
+    let heard = kb_cmd(&url, &["wait", "--once", "--timeout", "1"])
+        .output()
+        .unwrap();
+    let heard = String::from_utf8_lossy(&heard.stderr).into_owned();
+    assert!(heard.contains("in smoke"), "{heard}");
+
+    // `--kb` still wins. The Files tab lists no draft from the upload corpus,
+    // so the answer does not send him there.
+    let out = offer_in_terminal(&url, &["offer", file, "--as", "there", "--kb", "other"]);
+    assert!(out.contains("in `other` under handoff/"), "{out}");
+    assert!(!out.contains("Files tab"), "{out}");
+    assert!(tmp.path().join("other/handoff/there.md").exists());
+}
+
+/// Nothing chooses a corpus by itself, and the refusal says how to choose one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_without_a_corpus_says_how_to_set_one() {
+    let (tmp, url) = boot_with(None, true).await;
+    let src = tmp.path().join("draft.md");
+    std::fs::write(&src, "# First\n").unwrap();
+    let file = src.to_str().unwrap();
+    for args in [
+        &["offer", file, "--as", "lost"][..],
+        &["ls"],
+        &["update", "handoff/lost.md", file],
+        &["wait", "--once", "--timeout", "1"],
+        &["where"],
+    ] {
+        let why = refusal(&url, args);
+        assert!(
+            why.contains("desk_kb") && why.contains("[server.capture]"),
+            "{args:?}: {why}"
+        );
+    }
+    assert!(!tmp.path().join("corpus/handoff").exists());
+    assert!(!tmp.path().join("other/handoff").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

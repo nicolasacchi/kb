@@ -43,6 +43,7 @@ use crate::runner::supervisor::Supervisor;
 use crate::runner::tail;
 use crate::runner::term_sessions;
 use crate::runner::upload;
+use crate::runner::way;
 use crate::runner::{Runner, RunnerError};
 use crate::turns;
 use crate::wire::{
@@ -121,7 +122,7 @@ pub(crate) async fn fs_root<S: Supervisor>(
 /// browse root: absolute, not `/`, no `.`/`..` segment, no NUL, and the
 /// resolved path must be a directory and must not lie in a `.ssh` or `.git`
 /// directory (`denied`). Blocking.
-fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
+pub(crate) fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
     let bad = entry.is_empty()
         || entry.contains('\0')
         || !entry.starts_with('/')
@@ -183,6 +184,7 @@ async fn require_input_viewer<S: Supervisor>(
     // A terminal being paused takes no more input (BPH-S1): a typed refusal
     // the browser answers by keeping the draft.
     runner.refuse_if_pausing(id)?;
+    runner.keys_free(id).await?;
     runner.reap_anchor_closed_viewers(id).await;
     if !crate::viewer::valid_viewer(viewer) {
         return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
@@ -549,6 +551,22 @@ async fn dispatch_inner<S: Supervisor>(
             let data = meta::set_meta(runner, id, label.as_deref(), *pinned).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        Request::Copy {
+            sid,
+            to_sid,
+            before,
+        } => {
+            let data = way::copy(sid, to_sid, before.as_deref()).await?;
+            serde_json::to_value(data).map_err(|e| RunnerError::Internal(e.to_string()))
+        }
+        Request::Swap { id, to_sid } => {
+            way::swap(runner, id, to_sid).await?;
+            Ok(json!({}))
+        }
+        Request::Swapped { id, to_sid } => {
+            way::swapped(runner, id, to_sid).await?;
+            Ok(json!({}))
+        }
         Request::SetLook { id, look: word } => {
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
@@ -855,6 +873,10 @@ async fn dispatch_inner<S: Supervisor>(
         Request::FsGet { .. } => Err(RunnerError::BadRequest(
             "fs_get is streamed by the connection handler".to_string(),
         )),
+        // `fs_doc` too (`server::respond_fs_doc`).
+        Request::FsDoc { .. } => Err(RunnerError::BadRequest(
+            "fs_doc is streamed by the connection handler".to_string(),
+        )),
         // `media` carries raw bytes after its header line, which the
         // envelope-only dispatch cannot express: the connection handler
         // answers it (`server::respond_media`) before dispatch. Reaching
@@ -1096,6 +1118,7 @@ mod ping_tests {
                         "launch_rules",
                         "agents",
                         "holders",
+                        "ways",
                     ],
                 })
             ),

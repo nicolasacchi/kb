@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { fetchKbs, promoteMemory, type KbSummary } from "../api/client";
 import { useDocumentKb } from "../hooks/useDocumentKb";
 import { offeredKb, onlyDocumentCorpora } from "../lib/corpora";
+import { useProjectHere } from "../lib/projectHere";
+import { SaveInNote, SaveInOptions } from "./SaveIn";
 
 // v0.13 D7 — confirm modal for promoting a memory to a document corpus.
 // The design called for a confirm-before-destructive dialog: this
@@ -26,6 +28,7 @@ export default function MemoryPromoteModal({
   const [kbs, setKbs] = useState<KbSummary[]>([]);
   const [chosenKb, setDestKb] = useState<string>("");
   const documentKb = useDocumentKb();
+  const at = useProjectHere();
   const destKb = offeredKb(kbs, chosenKb || documentKb);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,14 +90,11 @@ export default function MemoryPromoteModal({
             {kbs.length === 0 ? (
               <option value="">No document corpus configured.</option>
             ) : (
-              kbs.map((k) => (
-                <option key={k.name} value={k.name}>
-                  {k.name} ({k.doc_count})
-                </option>
-              ))
+              <SaveInOptions rows={kbs} at={at} text={(k) => `${k.name} (${k.doc_count})`} />
             )}
           </select>
         </label>
+        <SaveInNote kb={destKb} at={at} />
         {error && (
           <div className="kb-promote__error" role="alert">
             {error}

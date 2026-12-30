@@ -13,9 +13,11 @@ use std::io::Read;
 use std::io::{IsTerminal, Write};
 
 use crate::http::{
-    client_with_timeout_and_bearer, encode_path_segment, resolve_artifact_id_noting_move,
-    resolve_artifact_target, resolve_default_kb, send_json,
+    client_with_timeout_and_bearer, desk_home, encode_path_segment,
+    resolve_artifact_id_noting_move, resolve_artifact_target, resolve_default_kb, resolve_desk_kb,
+    send_json, SET_DESK_KB,
 };
+use crate::term_lane::TermEnv;
 
 const DEFAULT_DAEMON: &str = "http://127.0.0.1:4000";
 
@@ -101,7 +103,7 @@ pub async fn offer(
         None,
         "the desk offer will carry no session link",
     );
-    let resolved_kb = resolve_default_kb(kb, daemon, bearer).await?;
+    let resolved_kb = resolve_desk_kb(kb, daemon, bearer).await?;
     let base = base_url(daemon);
     let post_url = format!("{base}/api/kb/{}/desk", encode_path_segment(&resolved_kb));
 
@@ -158,6 +160,14 @@ pub async fn offer(
     let verb = if created { "offered" } else { "updated" };
     println!("✓ {verb} {id}  {rel}");
     println!("  {permalink}");
+    let mut seen = Seen::now(session.is_some(), &base);
+    if seen.in_files_tab {
+        // Unknown counts as not listed: the other wording is true in any case.
+        seen.in_files_tab = desk_home(daemon, bearer)
+            .await
+            .is_ok_and(|home| home.files_corpus() != Some(kbn));
+    }
+    println!("  {}", seen.line(kbn));
     println!("  {}", wait_hint(rel, kbn, daemon));
 
     if open {
@@ -167,6 +177,72 @@ pub async fn offer(
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
+    }
+    Ok(())
+}
+
+/// Where the person finds a draft that was just offered.
+struct Seen {
+    /// This runs in a kb terminal: `kb tell` works without `--term`.
+    in_terminal: bool,
+    /// The Files tab of that terminal lists the draft.
+    in_files_tab: bool,
+}
+
+impl Seen {
+    fn now(has_session: bool, base: &str) -> Self {
+        let set = |name: &str| std::env::var(name).is_ok_and(|v| !v.trim().is_empty());
+        let env = TermEnv::from_env();
+        Self::of(
+            // A session in the background only inherited the terminal's id.
+            set("KB_TERM_ID") && !set("CLAUDE_JOB_DIR"),
+            has_session,
+            env.split().unwrap_or_else(|| env.main_url()) == base,
+        )
+    }
+
+    /// The tab lists the documents of the terminal's session on the daemon of
+    /// the terminals, but for those in the upload corpus (`offer` asks for it).
+    fn of(in_terminal: bool, has_session: bool, same_daemon: bool) -> Self {
+        Self {
+            in_terminal,
+            in_files_tab: in_terminal && has_session && same_daemon,
+        }
+    }
+
+    fn line(&self, kb: &str) -> String {
+        let place = if self.in_files_tab {
+            "in the Files tab of this terminal, under \"Shown by this session\"".to_string()
+        } else {
+            format!("in kb, in `{kb}` under handoff/")
+        };
+        let tell = if self.in_terminal {
+            "`kb tell \"<one line>\"` can tell him it is there."
+        } else {
+            "This is no kb terminal, so `kb tell` needs --term to tell him."
+        };
+        format!("He finds it {place}. {tell}")
+    }
+}
+
+/// `kb desk where`: the corpus `[server.capture] desk_kb` names. Exit 1, with
+/// nothing on stdout, when none is set; the session-start hook asks this.
+pub async fn home(json: bool, daemon: Option<&str>, bearer: Option<&str>) -> Result<()> {
+    let home = desk_home(daemon, bearer).await?;
+    match home.chosen()? {
+        Some(kb) if json => println!("{}", serde_json::json!({ "kb": kb })),
+        Some(kb) => println!("{kb}"),
+        None if !home.knows_the_key() => {
+            bail!("this daemon is too old for a desk corpus of its own; pass --kb")
+        }
+        None => match home.kbs.as_slice() {
+            [only] => bail!(
+                "no desk corpus is set; {} is the only corpus, so the desk uses it. To set one, \
+                 {SET_DESK_KB}",
+                only.as_str().unwrap_or("?")
+            ),
+            _ => bail!("no desk corpus is set. To set one, {SET_DESK_KB}"),
+        },
     }
     Ok(())
 }
@@ -191,7 +267,8 @@ pub async fn update(
     bearer: Option<&str>,
 ) -> Result<()> {
     let ttl_secs = ttl.map(parse_ttl).transpose()?;
-    let (resolved_kb, id) = resolve_artifact_target(kb, target, daemon, bearer).await?;
+    let desk = resolve_desk_kb(kb, daemon, bearer).await?;
+    let (resolved_kb, id) = resolve_artifact_target(Some(&desk), target, daemon, bearer).await?;
     let base = base_url(daemon);
     let put_url = format!(
         "{base}/api/kb/{}/artifacts/{}/content",
@@ -236,7 +313,7 @@ pub async fn ls(
     let url = if all {
         format!("{base}/api/desk")
     } else {
-        let resolved_kb = resolve_default_kb(kb, daemon, bearer).await?;
+        let resolved_kb = resolve_desk_kb(kb, daemon, bearer).await?;
         format!("{base}/api/desk?kb={}", encode_path_segment(&resolved_kb))
     };
     let client = client_with_timeout_and_bearer(15, bearer)?;
@@ -526,7 +603,18 @@ pub async fn wait(
 ) -> Result<()> {
     // The slash: the folder may still be empty.
     let path = path.unwrap_or("handoff/");
-    crate::commands::comments_watch::run(kb, path, json, once, timeout, false, daemon, bearer).await
+    let desk = resolve_desk_kb(kb, daemon, bearer).await?;
+    crate::commands::comments_watch::run(
+        Some(&desk),
+        path,
+        json,
+        once,
+        timeout,
+        false,
+        daemon,
+        bearer,
+    )
+    .await
 }
 
 /// `kb desk expire <id|path>`
@@ -619,6 +707,24 @@ mod tests {
             wait_hint("handoff/x y.md", "canon", None),
             "kb desk wait --kb canon --path 'handoff/x y.md' --once --timeout 900"
         );
+    }
+
+    #[test]
+    fn the_offer_says_only_what_is_true_where_it_runs() {
+        let line = |term, session, same| Seen::of(term, session, same).line("notes");
+        let here = line(true, true, true);
+        assert!(here.contains("Files tab of this terminal"), "{here}");
+        assert!(here.contains("`kb tell"), "{here}");
+        // No session link, or another daemon: the tab does not list it.
+        for other in [line(true, false, true), line(true, true, false)] {
+            assert!(!other.contains("Files tab"), "{other}");
+            assert!(other.contains("in `notes`"), "{other}");
+            assert!(other.contains("`kb tell \""), "{other}");
+        }
+        // Without a terminal a bare `kb tell` refuses.
+        let outside = line(false, true, true);
+        assert!(!outside.contains("Files tab"), "{outside}");
+        assert!(outside.contains("needs --term"), "{outside}");
     }
 
     #[test]

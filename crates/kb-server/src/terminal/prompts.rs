@@ -469,7 +469,7 @@ pub(crate) fn validate_text(raw: &str) -> Result<String, StoreError> {
 const ID_PREFIX: &str = "q_";
 
 /// `prefix` plus 12 lowercase hex (48 random bits).
-pub(super) fn mint_id(prefix: &str) -> Result<String, StoreError> {
+pub(crate) fn mint_id(prefix: &str) -> Result<String, StoreError> {
     let mut b = [0u8; 6];
     getrandom::fill(&mut b).map_err(|_| StoreError::Io)?;
     let mut s = String::with_capacity(prefix.len() + 12);
@@ -779,7 +779,7 @@ pub(crate) fn apply(
 // HTTP
 // ---------------------------------------------------------------------------
 
-pub(super) fn no_store(mut resp: Response<Body>) -> Response<Body> {
+pub(crate) fn no_store(mut resp: Response<Body>) -> Response<Body> {
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
@@ -792,7 +792,7 @@ pub(super) fn with_etag(mut resp: Response<Body>, rev: u64) -> Response<Body> {
     resp
 }
 
-pub(super) fn problem(
+pub(crate) fn problem(
     urn: &'static str,
     status: StatusCode,
     title: &'static str,
@@ -833,7 +833,7 @@ pub(super) fn stale_problem(urn: &'static str, what: &str, current: u64) -> Resp
     )
 }
 
-pub(super) fn bad_request(detail: &str) -> Response<Body> {
+pub(crate) fn bad_request(detail: &str) -> Response<Body> {
     problem(
         ERR_TERMINAL_BAD_REQUEST,
         StatusCode::BAD_REQUEST,
@@ -954,7 +954,7 @@ pub(super) fn parse_if_match(headers: &HeaderMap) -> IfMatch {
 }
 
 #[allow(clippy::result_large_err)]
-pub(super) fn parse_body<T: serde::de::DeserializeOwned>(
+pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(
     body: &Bytes,
 ) -> Result<T, Response<Body>> {
     if body.len() > MAX_BODY_BYTES {

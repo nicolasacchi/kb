@@ -104,7 +104,7 @@ describe("a question that is gone", () => {
     acts = [permission(1, "pending-operator", "s-keys")];
     mount();
     await tap("dispatch-perm-allow");
-    expect(info).toHaveBeenCalledExactlyOnceWith("Already answered");
+    expect(info).toHaveBeenCalledExactlyOnceWith("Already answered. Nothing was sent.");
     expect(screen.queryByTestId("dispatch-needs-row")).toBeNull();
     expect(screen.queryByTestId("dispatch-needs-error")).toBeNull();
   });
@@ -113,7 +113,7 @@ describe("a question that is gone", () => {
     detail = "the terminal shows no question: nothing was sent";
     mount();
     await tap("dispatch-keys-allow");
-    expect(info).toHaveBeenCalledExactlyOnceWith("Already answered");
+    expect(info).toHaveBeenCalledExactlyOnceWith("Already answered. Nothing was sent.");
     expect(screen.queryByTestId("dispatch-keys-card")).toBeNull();
   });
 
@@ -122,7 +122,7 @@ describe("a question that is gone", () => {
     look.asks.mockResolvedValue(true);
     mount();
     await tap("dispatch-perm-allow");
-    expect(info).toHaveBeenCalledExactlyOnceWith("This card is closed. Look at the terminal.");
+    expect(info).toHaveBeenCalledExactlyOnceWith("This card is closed. Nothing was sent. Look at the terminal.");
     expect(screen.queryByTestId("dispatch-needs-row")).toBeNull();
   });
 
@@ -142,7 +142,7 @@ describe("a question that is gone", () => {
     mount();
     await tap("dispatch-perm-allow");
     expect(info).not.toHaveBeenCalled();
-    expect(screen.getByTestId("dispatch-needs-error").textContent).toContain("arguments changed");
+    expect(screen.getByTestId("dispatch-needs-error").textContent).toBe("The question changed. Nothing was sent. Check it and answer again.");
   });
 
   it("a request that is decided but did not reach its session gets no second card", () => {

@@ -144,18 +144,27 @@ fi
 # The kb terminal of the session goes to `kb` in KB_CAPTURE_TERM, not as a flag:
 # an older `kb` would refuse a flag it does not know. A capture intent (it has
 # `tries`) can belong to another session than the one whose hook runs now, so its
-# own record counts there and never this environment.
+# own record counts there and never this environment. The same holds for the
+# session whose agent started this one, in KB_CAPTURE_PARENT (kb-hook-lib.sh
+# hook_capture_parent, whose rule this is): this environment names the session
+# itself or the one it was started from.
 fields="$(jq -r '
   def s: if . == null or . == false then "" else tostring | gsub("\u001f"; "") end;
   def term: if type == "string" and test("\\A[a-z0-9]{1,32}\\z") then . else "" end;
+  def sid: if type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\\z") then . else "" end;
   ((if has("tries") then .term else $ENV.KB_TERM_ID end) | term) as $term |
-  [ (.transcript_path | s), (.session_id // "session" | s), (.cwd | s), $term,
+  .session_id as $own |
+  ((if has("tries") then .parent else
+      first(($ENV.KB_SESSION_ID, $ENV.CLAUDE_CODE_SESSION_ID, $ENV.GROK_SESSION_ID, $ENV.CODEX_THREAD_ID)
+        | select(sid != "" and . != $own)) // "" end) | sid) as $parent |
+  [ (.transcript_path | s), (.session_id // "session" | s), (.cwd | s), $term, $parent,
     ({session_id: (.session_id // "session"), transcript_path, cwd,
       sessions_dir: ($ENV.KB_SESSIONS_DIR // ""), tries: 0}
-      + (if $term == "" then {} else {term: $term} end) | tojson) ] | join("\u001f")' 2>/dev/null)" || true
-tpath="" raw_sid="" cwd="" term="" input=""
-IFS=$'\x1f' read -r -d '' tpath raw_sid cwd term input <<<"$fields" || true
-export KB_CAPTURE_TERM="$term"
+      + (if $term == "" then {} else {term: $term} end)
+      + (if $parent == "" then {} else {parent: $parent} end) | tojson) ] | join("\u001f")' 2>/dev/null)" || true
+tpath="" raw_sid="" cwd="" term="" parent="" input=""
+IFS=$'\x1f' read -r -d '' tpath raw_sid cwd term parent input <<<"$fields" || true
+export KB_CAPTURE_TERM="$term" KB_CAPTURE_PARENT="$parent"
 [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
 
 # Hand the same payload to a detached, lock-waiting worker. rc 1 = no intent

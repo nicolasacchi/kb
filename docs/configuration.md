@@ -171,13 +171,37 @@ every individual file is under `max_file_bytes`.
 | `max_file_bytes` | u64 | 10 MiB | Max size for a SINGLE captured file, streaming-enforced per file. Over-cap → `413`. |
 | `max_request_bytes` | u64 | 64 MiB | Max COMBINED size for one capture request (every file in the batch together). Checked against `Content-Length` before multipart parsing starts. Over-cap → `413` with a `detail` naming the limit. |
 | `default_kb` | string | none (first configured kb) | Destination kb for the Web Share Target route (`POST /capture`), which carries no `{kb}` path segment — the Android share sheet can't pick a kb. `None` falls back to the daemon's first configured kb (lexicographically-first `[kb.<name>]` table name). |
+| `desk_kb` | string | none | The corpus of the desk: where `kb desk offer`, `ls`, `update` and `wait` go without `--kb`. See below. |
 
 ```toml
 [server.capture]
 max_file_bytes = 20_000_000
 max_request_bytes = 80_000_000
 default_kb = "notes"
+desk_kb = "notes"
 ```
+
+**`desk_kb`: where an agent puts a page it wants to show you.** With several
+corpora `kb desk offer FILE --as NAME` has to know which one. Name it here once,
+and nobody has to pass or guess `--kb`:
+
+- It is never chosen for you, not even from `default_kb`. Without the key, and
+  with more than one corpus, those verbs refuse and name this key. With a single
+  corpus they use that one.
+- `--kb` on the command line still wins. `expire` and `promote`, which delete and
+  move a document, do not read the key.
+- Agents in a kb terminal are told the short command once the key is set (Claude
+  Code and omp alike), and the one with `--kb KB` until then. A session that is
+  already running was told the old one.
+- `kb desk where` prints the corpus.
+- **Choose a corpus that only you read.** When `[reader] corpora` or
+  `[guest] corpora` lists it, whoever has a link to that corpus can read the
+  drafts too. kb does not refuse that, but the daemon warns in its log at start
+  and `kb doctor --hooks` warns in the row `desk-corpus`. A name that is no
+  configured corpus gets a warning in the same places, and so does the upload
+  corpus (`[terminal.files] kb`): the Files tab of a terminal lists no draft from it.
+- It is a locked key (see [who may change a key](#who-may-change-a-key-over-http)), and a change
+  in the file needs a restart.
 
 ## `[identity]` (v0.34)
 
@@ -486,6 +510,10 @@ artifact) plus a small stub artifact beside it that carries the metadata
 and, for text-like content the operator opts to index, an HTML-escaped
 copy. Absent the table (or with a blank `kb`), the feature has no corpus
 and is off.
+
+A Markdown or HTML document kept from the page of a session (**Left in the
+folder**) is stored as itself, below `kept/`, and is indexed and searched like any
+document of a corpus.
 
 A file uploaded through `POST /api/terms/{id}/files` is also stored here when
 `kb` is set (a `skipped` answer says why when it is not); the upload itself
@@ -1331,7 +1359,7 @@ unusual.
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-  `term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `session-links.jsonl`, `session-names.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
   `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
   after a restore each device turns its messages on again, nor `term-open.json`, `term-go-on.json` and `term-merges.json`, which say what runs on this machine) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
@@ -1733,8 +1761,9 @@ Leave the table out when the daemon runs on the host itself.
 Each line is `host folder = the same folder as this daemon sees it`. Both must
 be absolute paths without `..`. The longest host folder that matches a path
 wins. A line may point at the folder of a corpus, above it or below it; a line
-that touches no corpus is a warning and is ignored. The table is only used to
-link the files of a session. It never changes the id of a document.
+that touches no corpus is a warning and is ignored. The table links the files of
+a session, and it tells kb in which [project](#projectsid) a corpus lies. It never
+changes the id of a document.
 
 For a container, Docker can print the lines:
 
@@ -1771,7 +1800,9 @@ apart.
 |---|---|---|---|
 | `label` | string | the registry id | Display label for this project. |
 | `roots` | [string] | `[]` | Absolute path prefixes this project owns (worktrees, renamed subdirs). Empty matches nothing (warn); a non-absolute entry is a hard validation error. |
-| `kb` | string | none | Primary `[kb.<name>]` corpus this project maps to, if any. |
+| `kb` | string | none | Primary `[kb.<name>]` corpus this project maps to, if any. It is the first of the project's corpora. |
+| `corpora` | [string] | `[]` | Corpora of this project that lie outside its folders. A name that is no `[kb.<name>]` is a warning. |
+| `public` | bool | `false` | The repository in `roots` is public. A corpus inside it is marked where you save. Needs `roots` (warn): without them only the folder where the past sessions of this project ran counts. |
 | `code_url` | string | none | kb-code SPA base URL for this project, if any (P7/P8 integration). |
 | `code_repo` | string | none | The `:repo` route segment kb-code uses for this project, if any. |
 
@@ -1780,9 +1811,31 @@ apart.
 label = "kb"
 roots = ["/home/me/project/kb"]
 kb    = "research"
+corpora = ["reviews"]
+public = true
 code_url  = "https://kbc.example.com"
 code_repo = "kb"
 ```
+
+**The corpora of a project.** A corpus belongs to a project when its folder lies
+in a folder of that project: one of its `roots`, or, for a project without an
+entry here, the folder its past sessions started in. With a daemon in a container
+the folder of a corpus is read through [`[host_paths]`](#host_paths). Nothing else
+is needed for a corpus inside the project; `corpora` is for one that lies elsewhere.
+
+- A corpus can belong to several projects, and a project can have none.
+- When two projects without an entry could have a corpus, the nearer folder has it.
+- The order is `kb`, then `corpora`, then those found by their folder, by name.
+
+It is only used to offer: the corpus menu lists them under **This project**, a
+session and a terminal have a link **Documents of ...**, and a list where you save
+offers them first. It changes no search, no recall and no access.
+
+**Who can see a corpus.** Where you save, a corpus is marked `(public)` when it lies
+in a folder of a project with `public = true`, and `(open outside)` when it is in
+`[reader] corpora` or `[guest] corpora`. kb does not ask the network whether a
+repository is public, and does not guess it from a remote: without the `public` line
+it does not know. No mark means "not known", not "private".
 
 ## A fuller example
 

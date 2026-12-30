@@ -11,6 +11,9 @@
 //!   native session file the target resumes with `claude -r` / `omp -r`,
 //!   holding a summary preamble plus the most recent turns verbatim.
 //!
+//! And one that is no translation: [`exact_copy`], the tool's own file up to just
+//! before a message, under a new id, for another way of the same conversation.
+//!
 //! Readers: [`omp::read_omp_session`] (the raw omp tree) and
 //! [`claude::read_claude_jsonl`] (a raw Claude transcript, or a kb capture's
 //! Claude-shaped JSONL — the daemon's only source; every capture adapter
@@ -26,6 +29,7 @@ pub mod brief;
 #[cfg(test)]
 mod capture_tests;
 pub mod claude;
+pub mod exact_copy;
 pub mod ir;
 pub mod omp;
 pub mod tools;

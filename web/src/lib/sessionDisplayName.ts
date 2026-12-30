@@ -22,6 +22,8 @@ function isHuskWithNoRealPrompt(row: SessionRow): boolean {
 }
 
 export function sessionDisplayName(row: SessionRow): string {
+  // The name a person gave it is true of an empty session too.
+  if (row.given_name) return row.given_name;
   if (isHuskWithNoRealPrompt(row)) return HUSK_DISPLAY_NAME;
   if (row.display_name && row.display_name.trim()) return row.display_name;
   if (row.title && row.title.trim()) return row.title;

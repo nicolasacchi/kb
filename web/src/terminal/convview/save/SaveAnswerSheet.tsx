@@ -16,7 +16,10 @@ import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
 import { createNote } from "../../../api/notes";
 import { useKbs } from "../../../hooks/useKbs";
 import { useSessionCard } from "../../../hooks/useSessionCard";
+import { SaveInNote, SaveInOptions } from "../../../components/SaveIn";
 import { artifactHref } from "../../../lib/artifactHref";
+import { placeKey, useProjectHere, type ProjectHere } from "../../../lib/projectHere";
+import { firstToOffer } from "../../../lib/saveIn";
 import { toast } from "../../../lib/toast";
 import { FullscreenPortal } from "../../FullscreenPortal";
 import { defaultCorpus, markSaved, noteBody, noteCorpora, noteTitle, rememberCorpus, savedNote, tagList, type SavedNote } from "./saveNote";
@@ -60,9 +63,16 @@ function SaveForm({ answer, sid, liveName, liveProject, phone, onClose }: SaveAn
   const kbs = useKbs();
   const corpora = useMemo(() => noteCorpora(kbs.data ?? []), [kbs.data]);
   const project = liveProject ?? card?.summary.project_slug ?? "";
+  const here = useProjectHere();
+  // The page can be of another project than this answer: next to each other, two terminals are.
+  const ofAnswer = (h: ProjectHere): ProjectHere =>
+    h.place === placeKey({ kind: "session", id: sid }) || (project !== "" && h.project === project) ? h : { ...h, corpora: [] };
+  const at = ofAnswer(here);
+  // What it starts on is what was known when it opened: a later answer never changes where the text goes.
+  const [opened] = useState(here);
   const [picked, setPicked] = useState<string | null>(null);
   // Which corpus is the right one is not known before the project is: the field waits for it.
-  const kb = picked ?? (project === "" && cardLoading ? "" : defaultCorpus(corpora, project));
+  const kb = picked ?? (project === "" && cardLoading ? "" : defaultCorpus(corpora, project, firstToOffer(ofAnswer(opened))));
   const [title, setTitle] = useState(() => noteTitle(answer.text));
   const [tags, setTags] = useState("");
   const [before] = useState(() => savedNote(sid, answer.text));
@@ -219,13 +229,10 @@ function SaveForm({ answer, sid, liveName, liveProject, phone, onClose }: SaveAn
           <span>Corpus</span>
           <select data-testid="save-answer-corpus" value={kb} onChange={(e) => setPicked(e.target.value)}>
             {kb === "" ? <option value="">{noCorpus}</option> : null}
-            {corpora.map((k) => (
-              <option key={k.name} value={k.name}>
-                {k.name}
-              </option>
-            ))}
+            <SaveInOptions rows={corpora} at={at} />
           </select>
         </label>
+        <SaveInNote kb={kb} at={at} className="kb-saveans__text" />
         <label className="kb-saveans__field">
           <span>Tags (optional, separated by commas)</span>
           <input

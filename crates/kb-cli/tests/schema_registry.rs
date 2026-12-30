@@ -555,6 +555,10 @@ fn sibling_hello_from_kb_identity_validates() {
             enabled: false,
             admitted: false,
         },
+        desk: kb_server::routes::identity::DeskIdentity {
+            kb: None,
+            served_by: Vec::new(),
+        },
     };
     let v = serde_json::to_value(&body).unwrap();
     let dir = tempfile::tempdir().unwrap();

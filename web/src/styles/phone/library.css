@@ -157,6 +157,7 @@
   :root:root .kb-search__fold,
   :root:root .kb-search-card__line,
   :root:root .kb-search-card__unfold,
+  :root:root .kb-zero__next,
   :root:root .kb-zero .kb-lib__btn {
     min-height: var(--touch-min);
   }

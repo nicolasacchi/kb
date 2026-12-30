@@ -9,7 +9,7 @@ It is built for two users at once — a person and their coding agent — and ke
 three ledgers for both: the **deliverables** an agent writes (served, searched,
 sandbox-isolated one origin per artifact); **episodic sessions**, transcripts
 captured and digest-indexed, pulled on demand with `kb why <file>` / `kb
-recollect <q>` and never auto-injected into a prompt; and **curated memory**,
+search <words>` and never auto-injected into a prompt; and **curated memory**,
 facts an agent chose to keep, recalled by rank × salience × decay at zero
 per-call LLM cost.
 
@@ -142,9 +142,11 @@ drifting onto the wrong element. The agent answers through `kb comments reply` /
 ([`docs/comment-workflow.md`](docs/comment-workflow.md)).
 
 **Remember and recollect.** `kb remember` writes a curated fact; `kb recall`
-ranks by rank × salience × decay with an explainable score. Transcripts are
-captured as digests and stay out of ordinary search until `kb why <file>` or
-`kb recollect <q>` pulls them. The live cockpit — who is working, waiting or
+ranks by rank × salience × decay with an explainable score. `kb search <words>`
+looks through documents, past conversations, memories and boards, each kind under
+its own name (`--project` and `--since` narrow it), and `kb show <ref>` opens what
+it found at that place. Transcripts are captured as digests and never mix with the
+documents in a ranking. The live cockpit — who is working, waiting or
 finished — is [`docs/live-sessions.md`](docs/live-sessions.md).
 
 **Coordinate several agents.** A *slate* is a project's blackboard: twelve post

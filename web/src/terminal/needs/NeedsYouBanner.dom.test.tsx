@@ -137,9 +137,9 @@ describe("NeedsYouBanner", () => {
 
   it("desktop: who asks stands in the line", () => {
     const request = { kind: "permission", tool: "Bash", summary: "Run cargo test", asked_by: "judge" };
-    liveMock.mockReturnValue({ rows: [blockedRow({ request })], loading: false });
+    liveMock.mockReturnValue({ rows: [blockedRow({ request, harness: "claude" })], loading: false });
     mount("sid-1");
-    expect(screen.getByTestId("needs-you-line").textContent).toBe("Permission \u00b7 Asked by judge (Bash) \u00b7 Run cargo test");
+    expect(screen.getByTestId("needs-you-line").textContent).toBe('The helper "judge" of Claude wants to run a command. \u00b7 Run cargo test');
   });
 
   it("is absent with no sid, no row, or an unblocked row", () => {
@@ -216,19 +216,20 @@ describe("NeedsYouBanner on a phone", () => {
     expect(screen.queryByTestId("needs-you-text")).toBeNull();
   });
 
-  it("a permission's card has its tool and its last line, says where the text came from, and offers no Conversation", async () => {
+  it("a permission's card has its sentence, no answers and its last line, says where the text came from, and offers no Conversation", async () => {
     const rows = [
-      [{ detail_reason: "needs your permission", blocked_tool: "Bash", last_line: "ran ls" }, "needs your permission", "Question text appears after the next capture"],
+      [{ detail_reason: "needs your permission", blocked_tool: "Bash", last_line: "ran ls" }, "", "Question text appears after the next capture"],
       [{ request: { kind: "permission", tool: "Bash", summary: "Run cargo test" }, last_line: "ran ls" }, "Run cargo test", "Reported live by the session"],
     ] as const;
     for (const [over, text, fresh] of rows) {
-      liveMock.mockReturnValue({ rows: [blockedRow(over)], loading: false });
+      liveMock.mockReturnValue({ rows: [blockedRow({ ...over, harness: "claude" })], loading: false });
       // The capture's own question is another one: a permission stands in front of it.
       convMock.mockReturnValue(okConv("An old question?"));
       mount("sid-1");
       await press("needs-you-toggle");
       expect(screen.getByTestId("needs-you-text").textContent).toBe(text);
-      expect(screen.getByTestId("needs-you-tool").textContent).toBe("Bash");
+      expect(screen.getByTestId("perm-says").textContent).toBe("Claude wants to run a command.");
+      expect(screen.queryByTestId("answer-keys")).toBeNull();
       expect(screen.getByTestId("needs-you-last").textContent).toBe("ran ls");
       expect(screen.getByTestId("needs-you-fresh").textContent).toBe(fresh);
       expect(screen.queryByTestId("needs-you-jump")).toBeNull();

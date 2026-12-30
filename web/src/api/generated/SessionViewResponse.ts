@@ -11,13 +11,14 @@ import type { TaskBoardRow } from "./TaskBoardRow";
 import type { Turn } from "./Turn";
 import type { ViewHeader } from "./ViewHeader";
 import type { ViewStats } from "./ViewStats";
+import type { WayPoint } from "./WayPoint";
 import type { WorkflowAgents } from "./WorkflowAgents";
 
 export type SessionViewResponse = { 
 /**
  * Always `session-view/1` — a consumer may refuse a shape it doesn't know.
  */
-grammar: string, session_id: string, kb: string, artifact_id: string, header?: ViewHeader, turns?: Array<Turn>, side_lanes?: Array<SideLane>, rewound_turns?: Array<string>, rewound_notes?: Array<RewoundNote>, rewound_elsewhere?: Array<string>, outline?: Array<OutlineRow>, tasks?: Array<TaskBoardRow>, subagents?: Array<SubagentSummary>, workflow_agents?: WorkflowAgents, minimap?: Array<MinimapPoint>, stats?: ViewStats, 
+grammar: string, session_id: string, kb: string, artifact_id: string, header?: ViewHeader, turns?: Array<Turn>, side_lanes?: Array<SideLane>, rewound_turns?: Array<string>, rewound_notes?: Array<RewoundNote>, rewound_elsewhere?: Array<string>, ways_at?: Array<WayPoint>, outline?: Array<OutlineRow>, tasks?: Array<TaskBoardRow>, subagents?: Array<SubagentSummary>, workflow_agents?: WorkflowAgents, minimap?: Array<MinimapPoint>, stats?: ViewStats, 
 /**
  * CONVPROJ — the derived per-human-turn projection; present only when
  * `?fields=` names `conversation`.

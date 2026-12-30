@@ -22,6 +22,8 @@ const h = vi.hoisted(() => ({
   slates: [] as { slug: string; updated_unix: number }[],
   askedHere: [] as unknown[],
   askedWide: [] as unknown[],
+  words: { waiting: false } as object,
+  askedWords: [] as unknown[],
   recordSearch: vi.fn(),
   retry: vi.fn(),
 }));
@@ -44,6 +46,12 @@ vi.mock("../hooks/useWideSearch", () => ({
       memories: a.memories ? h.wide.memories : off,
       boards: a.boards ? h.wide.boards : off,
     };
+  },
+}));
+vi.mock("../hooks/useSearchWords", () => ({
+  useSearchWords: (a: { on: boolean }) => {
+    h.askedWords.push(a);
+    return a.on ? h.words : { waiting: false };
   },
 }));
 vi.mock("../hooks/useKbs", () => ({ useKbs: () => ({ data: h.kbs, isPending: h.kbs === undefined }) }));
@@ -157,6 +165,8 @@ beforeEach(() => {
   };
   h.askedHere = [];
   h.askedWide = [];
+  h.askedWords = [];
+  h.words = { waiting: false };
   h.recordSearch.mockClear();
   h.retry.mockClear();
   Element.prototype.scrollIntoView = () => {};
@@ -486,7 +496,8 @@ describe("what did not answer", () => {
     expect(box.queryByRole("button")).toBeNull();
   });
 
-  it("what is only near is behind one line, and one word of it is proposed, never searched by itself", () => {
+  it("what is only near is behind one line, and the nearest word is proposed, never searched by itself", () => {
+    h.words = { waiting: false, answer: { missing: ["rasberry"], near: { text: "raspberry", changed: [] }, each_found: false } };
     h.here = { hits: [hit("notes", "n9", { title: "The raspberry", by_meaning: true })], pending: false, error: null };
     h.wide = { documents: done([]), conversations: done([]), memories: done([]) };
     render(tree("/search?q=rasberry&kb=notes"));
@@ -496,6 +507,77 @@ describe("what did not answer", () => {
     expect(rows()).toEqual(["The raspberry"]);
     press("Search “raspberry”?");
     expect(where()).toContain("q=raspberry");
+  });
+
+  it("the words are asked about only when little was found, and of the kinds that were searched", () => {
+    const last = () => h.askedWords.at(-1) as { on: boolean; kinds: string[] };
+    render(tree(NOTES));
+    expect(last().on).toBe(false);
+    cleanup();
+    h.here = { hits: [], pending: false, error: null };
+    h.wide = { ...h.wide, documents: done([hit("books", "b1")]), conversations: done([]), memories: done([]) };
+    const view = render(tree(NOTES));
+    expect(last()).toMatchObject({ on: true, kinds: ["documents", "conversations", "memories"] });
+    // One that is still waited for can bring more.
+    h.wide.memories = part("waiting");
+    act(() => view.rerender(tree(NOTES)));
+    expect(last().on).toBe(false);
+    cleanup();
+    render(tree(`${NOTES}&kind=conversations`));
+    expect(last()).toMatchObject({ on: true, kinds: ["conversations"] });
+    cleanup();
+    render(tree("/search?q=3f2a9c01b7de&kb=notes&kind=conversations"));
+    expect(last().on).toBe(false);
+  });
+
+  it("a folder is of one corpus, so only that corpus is asked about the words", () => {
+    const last = () => h.askedWords.at(-1) as { on: boolean; kb?: string };
+    h.here = { hits: [], pending: false, error: null };
+    h.wide = { ...h.wide, documents: done([]) };
+    render(tree("/search?q=tarte&kb=notes&kind=documents&folder=a"));
+    expect(last()).toMatchObject({ on: true, kb: "notes" });
+    cleanup();
+    render(tree("/search?q=tarte&kb=notes&kind=documents"));
+    expect(last().on).toBe(true);
+    expect(last().kb).toBeUndefined();
+  });
+
+  it("a conversation or a post that was found has every word, so none is called missing", () => {
+    const last = () => h.askedWords.at(-1) as { on: boolean };
+    h.slates = [{ slug: "garden", updated_unix: 1 }];
+    h.here = { hits: [], pending: false, error: null };
+    const empty = { ...h.wide, documents: done([]), conversations: done([]), memories: done([]), boards: done([]) };
+    for (const [over, on] of [
+      [{}, true],
+      [{ conversations: done([talk("s1")]) }, false],
+      [{ boards: done([post(7)]) }, false],
+    ] as const) {
+      h.wide = { ...empty, ...over };
+      render(tree(NOTES));
+      expect(last().on).toBe(on);
+      cleanup();
+    }
+  });
+
+  it("under a short list the word that finds nothing is named, after everything else", () => {
+    h.here = { hits: [hit("notes", "n1")], pending: false, error: null };
+    h.wide = { documents: done([]), conversations: done([]), memories: done([]) };
+    h.words = { waiting: false, answer: { missing: ["tarte"], near: { text: "raspberry tart", changed: [] }, each_found: false } };
+    render(tree("/search?q=raspberry%20tarte&kb=notes"));
+    const said = screen.getByText("“tarte” is the word that finds nothing.");
+    const card = document.querySelector(".kb-search-card__link")!;
+    expect(card.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    press("Search “raspberry tart”?");
+    expect(where()).toMatch(/q=raspberry(\+|%20)tart(&|$)/);
+  });
+
+  it("with a filter on the documents the way out is the filter, unless a word that is there is near", () => {
+    h.here = { hits: [], pending: false, error: null };
+    h.wide = { ...h.wide, documents: done([]) };
+    h.words = { waiting: false, answer: { missing: ["tarte"], near: null, each_found: false } };
+    render(tree("/search?q=raspberry%20tarte&kb=notes&kind=documents&sort=title"));
+    expect(screen.queryByText(/is the word that finds nothing/)).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Clear filter" }).length).toBeGreaterThan(0);
   });
 });
 
@@ -616,6 +698,17 @@ describe("under Conversations", () => {
     expect(where()).toBe(TALKS);
   });
 
+  it("one name of two projects shows both, and says so", () => {
+    h.wide.conversations = { ...done([talk("s1")]), called: 2 };
+    render(tree(`${TALKS}&project=kb`));
+    const said = "2 projects have this name. All of them are here.";
+    expect(group("conversations").textContent).toContain(said);
+    cleanup();
+    h.wide.conversations = { ...done([talk("s1")]), called: 1 };
+    render(tree(`${TALKS}&project=kb`));
+    expect(group("conversations").textContent).not.toContain("have this name");
+  });
+
   it("the choices are not carried to another kind", () => {
     render(tree(`${TALKS}&when=today&project=kb`));
     press("All");
@@ -638,11 +731,58 @@ describe("under Conversations", () => {
     expect(rows()).toEqual(["About s2"]);
   });
 
+  it("runs that worked by themselves are one closed line after every group, and never 'nothing'", () => {
+    h.wide.conversations = { ...done([talk("s1")], [], [about("s2")]), runs: [talk("r1"), talk("r2")] };
+    render(tree(NOTES));
+    const line = () => screen.getByRole("button", { name: /^\d runs? that worked/ });
+    expect(line().textContent).toBe("2 runs that worked by themselves");
+    expect(line().getAttribute("aria-expanded")).toBe("false");
+    expect(parts()).toEqual(["here", "conversations", "elsewhere", "memories", "runs", "near"]);
+    const before = rows();
+    expect(before).not.toContain("Talk r1");
+    press("2 runs that worked by themselves");
+    expect(rows()).toEqual([...before, "Talk r1", "Talk r2"]);
+    // The keyboard goes through them, and on to what is only near.
+    press("Close matches");
+    const at = Array.from(document.querySelectorAll<HTMLElement>("[data-kb-index]")).map((e) => Number(e.dataset.kbIndex));
+    expect(at).toEqual(at.map((_, i) => i));
+    cleanup();
+    h.wide.conversations = { ...done<FoundConversation>([]), runs: [talk("r1")] };
+    render(tree(TALKS));
+    expect(line().textContent).toBe("1 run that worked by itself");
+    expect(line().getAttribute("aria-expanded")).toBe("true");
+    expect(rows()).toEqual(["Talk r1"]);
+    expect(screen.queryByText(/^Nothing/)).toBeNull();
+  });
+
   it("the words are not kept among the last searches", () => {
     render(tree(TALKS));
     fireEvent.click(screen.getByRole("link", { name: "Open the conversation Talk s1" }));
     expect(where()).toMatch(/^\/sessions\/s1/);
     expect(h.recordSearch).not.toHaveBeenCalled();
+  });
+});
+
+describe("under Memories", () => {
+  const MEMORIES = `${NOTES}&kind=memories`;
+
+  it("the same time and project can be chosen as for conversations", async () => {
+    h.wide.memories = done([]);
+    render(tree(MEMORIES));
+    press("When: Any time");
+    press("Yesterday");
+    press("Project: Any project");
+    fireEvent.click(await screen.findByRole("button", { name: "kb" }));
+    expect(lastWide().kept).toMatchObject({ project: "kb", since_unix: expect.any(Number), until_unix: expect.any(Number) });
+    expect(lastWide().talks).toBeUndefined();
+    press("Take off the choices");
+    expect(where()).toBe(MEMORIES);
+  });
+
+  it("no choice is in sight under All, and none works there", () => {
+    render(tree(`${NOTES}&when=today&project=kb`));
+    expect(screen.queryByRole("button", { name: /^(When|Project)/ })).toBeNull();
+    expect(lastWide()).toMatchObject({ talks: undefined, kept: undefined, posts: undefined });
   });
 });
 
@@ -663,6 +803,16 @@ describe("under Boards", () => {
     press("attic");
     expect(where()).toContain("board=attic");
     expect(lastWide().posts).toEqual({ board: "attic" });
+  });
+
+  it("a time can be chosen", () => {
+    h.wide.boards = done([]);
+    render(tree(BOARDS));
+    press("When: Any time");
+    press("Today");
+    expect(lastWide().posts).toMatchObject({ since_unix: expect.any(Number) });
+    press("Take off the choices");
+    expect(where()).toBe(BOARDS);
   });
 
   it("a board that could not be read is named", () => {

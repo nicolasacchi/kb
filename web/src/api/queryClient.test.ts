@@ -312,9 +312,25 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["term", "memory"]]);
   });
 
+  it("session.named reaches every read that shows a name, and one session's own detail only", () => {
+    spy.mockRestore();
+    const shows = [["sessions", "live"], ["sessions", "list"], ["sessions", "card", "parent"], ["changes", 1], ["group-sessions", "g1", null], ["terms"], ["session", "s1"], ["term", "starts"], ["term", "who-used", "day", null], ["term-launch-sessions"], ["search-wide", "conversations", "x"], ["memories", "recalled-by", "k", "m"], ["echoes", "k"], ["slate", "alpha"], ["sessions", "conversation", "s1"]];
+    for (const key of [...shows, ["session", "s2"]]) queryClient.setQueryData(key, []);
+    emit("session.named", { session_id: "s1" });
+    const again = (key: unknown[]): boolean | undefined => queryClient.getQueryState(key)?.isInvalidated;
+    expect(shows.filter((key) => !again(key))).toEqual([]);
+    expect(again(["session", "s2"])).toBe(false);
+    queryClient.clear();
+  });
+
   it("groups.changed invalidates [\"groups\"] and the terminals, whose rows say their group", () => {
     emit("groups.changed", { rev: 4 });
     expect(keys()).toEqual([["groups"], ["terms"]]);
+  });
+
+  it("session.link reads what shows a link, and moves no row of a named group", () => {
+    emit("session.link", { rev: 4 });
+    expect(keys()).toEqual([["terms"], ["sessions", "card"], ["sessions", "conversation"], ["changes"]]);
   });
 
   // CMDSETTINGS — the overlay event invalidates the catalogue query only.

@@ -547,6 +547,10 @@ impl Folded {
                 let keep = row.kind == Kind::Keep;
                 let r = self.rec(t, row.at);
                 r.keep = keep;
+                // A person renamed it while nothing held it.
+                if row.label.is_some() {
+                    r.label = row.label.clone();
+                }
             }
             Kind::EndedSeen => {
                 let end_at = row.end_at.unwrap_or(row.at);
@@ -1108,7 +1112,12 @@ mod tests {
         f.apply(&Row::new(Kind::Keep, "t1", 10));
         assert!(f.is_kept("t1"));
         assert_eq!(f.get("t1").unwrap().phase, Phase::Live);
+        let mut renamed = Row::new(Kind::Unkeep, "t1", 11);
+        renamed.label = Some("Garden plan".into());
+        f.apply(&renamed);
+        assert_eq!(f.get("t1").unwrap().label.as_deref(), Some("Garden plan"));
         f.apply(&Row::new(Kind::Unkeep, "t1", 11));
+        assert_eq!(f.get("t1").unwrap().label.as_deref(), Some("Garden plan"));
         assert!(!f.is_kept("t1"));
         f.apply(&Row::new(Kind::Keep, "t1", 12));
         f.apply(&Row::new(Kind::Remove, "t1", 13));

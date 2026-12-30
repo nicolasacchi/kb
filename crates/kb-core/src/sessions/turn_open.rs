@@ -12,6 +12,8 @@
 
 use serde_json::Value;
 
+use super::omp_tail::entry_uuid;
+
 /// `Some(true)`: it works or asks. `Some(false)`: its turn is over. `None`: the
 /// lines do not say, or this harness is not read here. `lines` are the harness's
 /// own; one that does not parse is passed over.
@@ -21,11 +23,60 @@ pub fn turn_open(harness: &str, lines: &str) -> Option<bool> {
         "omp" => omp,
         _ => return None,
     };
-    lines
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|record| judge(&record))
+    from_the_end(lines).find_map(|record| judge(&record))
+}
+
+/// Each record of `lines`, the last one first.
+fn from_the_end(lines: &str) -> impl Iterator<Item = Value> + '_ {
+    let lines = lines.lines().rev();
+    lines.filter_map(|line| serde_json::from_str::<Value>(line).ok())
+}
+
+/// Whether the last thing in `lines` is an answer that the person broke off.
+pub fn broken_off(harness: &str, lines: &str) -> bool {
+    let last = from_the_end(lines).find_map(|record| {
+        let open = match harness {
+            "claude" => claude(&record),
+            "omp" => omp(&record),
+            _ => None,
+        }?;
+        let by_him = record["type"] == "user" || record["message"]["stopReason"] == "aborted";
+        Some(!open && by_him)
+    });
+    last == Some(true)
+}
+
+/// The id under which a capture has the last answer in `lines` that came to its
+/// end: with it in the capture, everything the agent has said so far is saved.
+/// `sid` is the session the lines are of.
+pub fn last_answer(harness: &str, sid: &str, lines: &str) -> Option<String> {
+    from_the_end(lines).find_map(|record| match harness {
+        "claude" if record["type"] == "assistant" => {
+            let over = claude(&record) == Some(false);
+            let id = record["uuid"].as_str().filter(|_| over)?;
+            Some(id.to_string())
+        }
+        "omp" if record["message"]["role"] == "assistant" => {
+            let over = omp(&record) == Some(false);
+            entry_uuid(sid, record["id"].as_str().filter(|_| over)?)
+        }
+        _ => None,
+    })
+}
+
+/// Whether something an agent of Claude Code started in `lines` may still run
+/// beside its turn: a command in the background, or a helper. Whether it ended
+/// since is not looked at, so a "yes" is only a doubt.
+pub fn started_beside(lines: &str) -> bool {
+    from_the_end(lines).any(|record| {
+        let blocks = record["message"]["content"].as_array();
+        blocks.into_iter().flatten().any(|block| {
+            let helper = ["Agent", "Task", "Workflow", "Monitor"];
+            let name = block["name"].as_str().unwrap_or_default();
+            block["type"] == "tool_use"
+                && (helper.contains(&name) || block["input"]["run_in_background"] == true)
+        })
+    })
 }
 
 /// `None`: the record says nothing about whose turn it is.
@@ -182,6 +233,60 @@ mod tests {
         assert_eq!(turn_open("claude", &torn), Some(false));
         assert_eq!(turn_open("claude", ""), None);
         assert_eq!(turn_open("codex", &file(&[ends()])), None);
+    }
+
+    #[test]
+    fn the_last_answer_that_ended_is_named_as_a_capture_has_it() {
+        let says = |id: &str, reason: Value| json!({"type": "assistant", "uuid": id, "message": {"stop_reason": reason}});
+        let whole = [
+            says("a1", json!("end_turn")),
+            says("a2", json!("tool_use")),
+            says("a3", Value::Null),
+        ];
+        let named = |rows: &[Value]| last_answer("claude", "s", &file(rows));
+        assert_eq!(named(&whole).as_deref(), Some("a1"));
+        assert_eq!(named(&whole[1..]), None);
+        let sid = "0a0a0a0a-0000-7000-8000-000000000001";
+        let omp = json!({"type": "message", "id": "00000007", "message": {"role": "assistant", "stopReason": "stop"}});
+        assert_eq!(
+            last_answer("omp", sid, &file(&[omp])).as_deref(),
+            Some("00000007-0000-7000-8000-000000000001")
+        );
+    }
+
+    #[test]
+    fn an_answer_that_ended_was_not_broken_off() {
+        let claude = |rows: &[Value]| broken_off("claude", &file(rows));
+        let ends = json!({"type": "assistant", "message": {"stop_reason": "end_turn"}});
+        let stop = json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
+        let command =
+            json!({"type": "user", "message": {"content": "<command-name>/model</command-name>"}});
+        assert!(!claude(std::slice::from_ref(&ends)));
+        assert!(claude(&[ends.clone(), stop.clone(), command]));
+        assert!(!claude(&[stop, ends]));
+        let omp = |reason: &str| {
+            let row =
+                json!({"type": "message", "message": {"role": "assistant", "stopReason": reason}});
+            broken_off("omp", &file(&[row]))
+        };
+        assert!(omp("aborted"));
+        assert!(!omp("stop") && !omp("toolUse"));
+    }
+
+    #[test]
+    fn what_was_started_beside_the_turn_is_a_doubt() {
+        let call = |name: &str, input: Value| {
+            file(&[
+                json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}}),
+            ])
+        };
+        assert!(started_beside(&call(
+            "Bash",
+            json!({"run_in_background": true})
+        )));
+        assert!(started_beside(&call("Agent", json!({}))));
+        assert!(!started_beside(&call("Bash", json!({"command": "ls"}))));
+        assert!(!started_beside(""));
     }
 
     #[test]

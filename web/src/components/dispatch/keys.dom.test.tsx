@@ -68,6 +68,14 @@ describe("the keys card", () => {
     expect(screen.queryByTestId("dispatch-keys-why")).toBeNull();
   });
 
+  it("is the card of every page: the sentence, with the program and the folder of the row", () => {
+    const row = { session_id: "sess-k-1", harness: "claude", cwd: "/w/demo", blocked: true, request: { kind: "permission", tool: "Bash", summary: "git push -f" } } as LiveStatusRow;
+    render(<NeedsYou acts={[]} keys={[{ offer: OFFER, name: "demo", summary: "git push -f", row }]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} />);
+    expect(screen.getByTestId("perm-says").textContent).toBe("Claude wants to run a command, in the project folder demo.");
+    expect(screen.getByTestId("perm-act").dataset.act).toBe("force-push");
+    expect(screen.getByTestId("perm-note").textContent).toMatch(/at most the first line/);
+  });
+
   it("says why, disables Allow once and keeps Deny when the scrub hid a part of the summary", async () => {
     const hidden: KeysOffer = { ...OFFER, text_redacted: true, consent_note: "kb hid part of this call." };
     render(<KeysCard offer={hidden} summary="echo [redacted:private-key]" canAct actions={actions()} />);

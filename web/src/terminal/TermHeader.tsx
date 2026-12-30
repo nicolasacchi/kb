@@ -39,11 +39,13 @@
 
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
+import { Link } from "react-router-dom";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
+import { useDocsDoor } from "../lib/projectHere";
 import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
 import { LISTED, LISTED_WORD, PhoneTitleBar, markFor, stateUnknown, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
@@ -593,6 +595,8 @@ const MoreMenu = memo(function MoreMenu({ items, attn, what }: { items: MenuItem
 function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }) {
   const { harness, project, phase, caption, progTitle, chips, actions, moreItems, find, readouts, bar, children } = props;
   const rail = useTermRail();
+  // The project's word in the bar is also the way to its documents.
+  const docs = useDocsDoor("terminal", rail.termId);
   // In full screen the panels are not on screen: there is no control for what cannot be seen.
   const toggle = props.fullscreen === true ? undefined : rail.railToggle;
   const name = named !== null && named.source !== "fallback" ? named.title : null;
@@ -837,7 +841,15 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
           </span>
           {project && !slim ? (
             <span className="kb-term__project" data-testid="kb-term-project">
-              <span className="kb-term__project-text">{project}</span>
+              <span className="kb-term__project-text">
+                {docs ? (
+                  <Link to={docs.to} title={`${docs.text}. ${docs.title}`} data-testid="kb-term-project-docs">
+                    {project}
+                  </Link>
+                ) : (
+                  project
+                )}
+              </span>
             </span>
           ) : null}
         </span>

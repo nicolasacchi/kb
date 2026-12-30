@@ -1,10 +1,11 @@
 //! The projects the operator works on, each ready for a new session: what the
 //! launcher offers first (`GET /api/term-starts`).
 //!
-//! It answers where a new session usually starts, and nothing else. It is made
+//! It answers where a new session usually starts, and with [`main_folders`] which
+//! folder a project has (for [`super::project_corpora`]). It is made
 //! from the newest captures, filters on the number of user turns and orders by
-//! when sessions started. That is for launching only: no search, recall or list
-//! of sessions reads it (invariant #11).
+//! when sessions started. That is for launching and for offering a corpus only: no
+//! search, recall or list of sessions reads it (invariant #11).
 //!
 //! Pure: the clock, the project rule and the launchable tools are the caller's.
 
@@ -38,7 +39,7 @@ pub struct StartRow {
 }
 
 impl StartRow {
-    fn facts(&self) -> ProjectFacts<'_> {
+    pub(super) fn facts(&self) -> ProjectFacts<'_> {
         ProjectFacts {
             key: self.project_key.as_deref(),
             repo_root: self.repo_root.as_deref(),
@@ -48,7 +49,7 @@ impl StartRow {
     }
 
     /// The folder of its working copy: the repository's before a folder in it.
-    fn root(&self) -> &str {
+    pub(super) fn root(&self) -> &str {
         let root = self.repo_root.as_deref();
         trimmed(root.filter(|r| r.starts_with('/')).unwrap_or(&self.cwd))
     }
@@ -278,6 +279,30 @@ pub fn compose<'a>(
         models,
         last_harness: last_harness.map(str::to_string),
     }
+}
+
+/// A project of the sessions and the folder it is worked on in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainFolder {
+    pub id: String,
+    pub label: String,
+    pub folder: String,
+}
+
+/// The main folder of each project, found as [`compose`] finds it.
+pub fn main_folders<'a>(
+    rows: impl Iterator<Item = &'a StartRow>,
+    rule: &ProjectRule,
+) -> Vec<MainFolder> {
+    // `compose` leaves a project out when it has no tool to start. Which tool
+    // does not matter here, so one name stands for all of them.
+    let starts = compose(rows, 0, &[""], rule);
+    let folder = |p: StartProject| MainFolder {
+        id: p.id,
+        label: p.name,
+        folder: p.cwd,
+    };
+    starts.projects.into_iter().map(folder).collect()
 }
 
 /// The tool of a session, when a terminal can start in it.

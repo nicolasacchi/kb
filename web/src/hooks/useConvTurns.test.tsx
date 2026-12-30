@@ -7,6 +7,7 @@ import { OLDER_MAX_REQUESTS, OPEN_TURNS, WINDOW_TURNS, convTurnsKey, useConvTurn
 import { conversationKey } from "./useConversation";
 import { makeServer, mkTurn, stubView } from "../terminal/convview/convTurnsFixture.testutil";
 import type { ConvTurnsValue } from "../terminal/convview/mergeTurns";
+import { mkWay } from "../lib/sessionWays.testutil";
 import type { Turn } from "../api/generated/Turn";
 
 const SID = "sid-1";
@@ -243,6 +244,31 @@ describe("useConvTurns", () => {
       await result.current.loadThrough(95);
     });
     expect(srv.calls).toHaveLength(1);
+  });
+});
+
+describe("useConvTurns: where other sessions part", () => {
+  const point = { turn_id: "t-000000000001", origin: false, way: mkWay() };
+  it("comes with the turns, and is read again although the capture is the same", async () => {
+    const srv = makeServer(run(10), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(result.current.value?.ways).toBeUndefined();
+    const turns = result.current.value?.windows;
+    srv.ways = [point];
+    await act(() => qc.invalidateQueries({ queryKey: convTurnsKey(SID) }));
+    await waitFor(() => expect(result.current.value?.ways).toEqual([point]));
+    // Only the points are new: no turn is fetched or drawn again.
+    expect(srv.calls).toHaveLength(2);
+    expect(result.current.value?.windows).toBe(turns);
+    const held = result.current.value;
+    await act(() => qc.invalidateQueries({ queryKey: convTurnsKey(SID) }));
+    expect(result.current.value).toBe(held);
+    srv.ways = undefined;
+    await act(() => qc.invalidateQueries({ queryKey: convTurnsKey(SID) }));
+    await waitFor(() => expect(result.current.value?.ways).toBeUndefined());
   });
 });
 

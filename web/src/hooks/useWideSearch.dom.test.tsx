@@ -16,7 +16,7 @@ let answer: (u: URL) => Response;
 // A plain object: the body of a real Response is read outside the fake clock.
 const json = (body: unknown, status = 200) =>
   ({ ok: status < 400, status, statusText: "", headers: new Headers(), json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
-const talks = (more: object = {}) => json({ schema: "x", sessions: [{ session_id: "s1" }], unread: [], about: [], more: false, partial: false, degraded: [], ...more });
+const talks = (more: object = {}) => json({ schema: "x", sessions: [{ session_id: "s1" }], unread: [], runs: [], about: [], more: false, partial: false, degraded: [], ...more });
 const posts = (more: object = {}) => json({ posts: [{ board: "garden", seq: 7 }], some: [], more: false, boards: 1, unreadable: [], late: [], ms: 1, ...more });
 const things = (more: object = {}) => json({ hits: [], more: false, not_asked: [], degraded: [], ...more });
 const usual = (u: URL) => {
@@ -176,11 +176,11 @@ describe("what gives no answer", () => {
   it("the late search by meaning is no missing corpus, and an unread conversation is a row that says so itself", async () => {
     answer = (u) =>
       u.pathname.endsWith("/find")
-        ? talks({ unread: [{ session_id: "s2" }], about: [{ session_id: "s3" }], degraded: [{ kb: "talks", lane: "recollect", error_class: "timeout" }] })
+        ? talks({ unread: [{ session_id: "s2" }], runs: [{ session_id: "r1" }], about: [{ session_id: "s3" }], degraded: [{ kb: "talks", lane: "recollect", error_class: "timeout" }] })
         : usual(u);
     const { result } = start();
     await pass(1);
-    expect(result.current.conversations).toMatchObject({ missing: [], nearLate: true, rows: [{ session_id: "s1" }, { session_id: "s2" }], near: [{ session_id: "s3" }] });
+    expect(result.current.conversations).toMatchObject({ missing: [], nearLate: true, rows: [{ session_id: "s1" }, { session_id: "s2" }], near: [{ session_id: "s3" }], runs: [{ session_id: "r1" }] });
   });
 
   it("a board that cannot be read, and one that was late, are named", async () => {
@@ -236,15 +236,19 @@ describe("a pasted text", () => {
 });
 
 describe("the requests that the command asks too", () => {
-  // `also` and a tool are the command's alone: the page has neither.
-  const mine = searchAsks.asks.filter((a) => !a.asked.also && !a.asked.tool);
+  // The command's alone: `also`, a tool, and a choice for every kind at once or for documents, which have a filter of
+  // their own here.
+  const mine = searchAsks.asks.filter(({ asked: a }) => {
+    const chosen = a.project !== undefined || a.since_unix !== undefined;
+    return !a.also && !a.tool && !(chosen && (a.kind === "all" || a.kind === "documents"));
+  });
   const plain = (o: Record<string, unknown> | undefined) =>
     Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !searchAsks.own.includes(k)));
   it("there are some", () => expect(mine.length).toBeGreaterThan(5));
 
   it.each(mine.map((a) => [a.name, a] as const))("%s", async (_name, { asked: a, requests }) => {
     const on = (kind: string) => a.kind === "all" || a.kind === kind;
-    const since = { since_unix: a.since_unix };
+    const period = { since_unix: a.since_unix, until_unix: a.until_unix };
     start({
       q: a.text,
       reference: pastedKind(a.text) !== null,
@@ -252,8 +256,9 @@ describe("the requests that the command asks too", () => {
       conversations: on("conversations"),
       memories: on("memories"),
       boards: on("boards"),
-      talks: a.kind === "conversations" ? { project: a.project, ...since, until_unix: a.until_unix } : undefined,
-      posts: a.kind === "boards" ? { board: a.project, ...since } : undefined,
+      talks: a.kind === "conversations" ? { project: a.project, ...period } : undefined,
+      kept: a.kind === "memories" ? { project: a.project, ...period } : undefined,
+      posts: a.kind === "boards" ? { board: a.project, ...period } : undefined,
     });
     await pass(1);
     const line = (r: { method: string; path: string; query?: Record<string, unknown>; body?: Record<string, unknown> }) =>

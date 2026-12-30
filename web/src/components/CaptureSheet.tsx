@@ -11,6 +11,9 @@ import { buildPastedFile, type PasteFormat } from "../lib/pasteFile";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useProjectHere } from "../lib/projectHere";
+import { firstToOffer } from "../lib/saveIn";
+import { SaveInNote, SaveInOptions } from "./SaveIn";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 
@@ -29,8 +32,8 @@ import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 // box (C1) stages nothing itself — its contents are only synthesized into a
 // `File` (`buildPastedFile`) and joined onto the batch at submit time.
 //
-// The picker offers places for DOCUMENTS (lib/corpora.ts) and starts on the
-// one the user is in or was in last. The capture route still accepts any
+// The picker offers places for DOCUMENTS (lib/corpora.ts), those of the project
+// the person is at first, and starts on the one the user is in or was in last. The capture route still accepts any
 // configured kb: `kb capture` can write anywhere.
 
 const ACCEPT = ".md,.markdown,.html,.htm,.txt";
@@ -48,7 +51,12 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
   // list, when a memory on screen cannot be told from a document yet.
   const documentKb = useDocumentKb();
   const [chosenKb, setKb] = useState("");
-  const kb = offeredKb(kbs, chosenKb || documentKb);
+  // On a page of a project (a terminal, a conversation, a board) that names no
+  // corpus, the list starts on one of the project, and the line below says so.
+  // Read once: an answer that comes later never changes where a text goes.
+  const at = useProjectHere();
+  const [ofProject] = useState(() => (at.onPage && !new URLSearchParams(search).has("kb") ? firstToOffer(at) : null));
+  const kb = offeredKb(kbs, chosenKb || ofProject || documentKb);
   const [picked, setPicked] = useState<PickedFile[]>([]);
   const [pasteText, setPasteText] = useState("");
   const [pasteFormat, setPasteFormat] = useState<PasteFormat>("md");
@@ -285,14 +293,11 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
                 data-testid="capture-kb"
               >
                 {kbs.length === 0 && <option value="">—</option>}
-                {kbs.map((k) => (
-                  <option key={k.name} value={k.name}>
-                    {k.name}
-                  </option>
-                ))}
+                <SaveInOptions rows={kbs} at={at} />
               </select>
             </label>
           </div>
+          <SaveInNote kb={kb} at={at} />
 
           <button
             type="button"
@@ -508,13 +513,10 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
               data-testid="capture-kb"
             >
               {kbs.length === 0 && <option value="">—</option>}
-              {kbs.map((k) => (
-                <option key={k.name} value={k.name}>
-                  {k.name}
-                </option>
-              ))}
+              <SaveInOptions rows={kbs} at={at} />
             </select>
           </label>
+          <SaveInNote kb={kb} at={at} />
 
           <label className="capture-sheet__field">
             title (optional)

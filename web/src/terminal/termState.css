@@ -145,6 +145,13 @@
   white-space: nowrap;
 }
 
+/* The word looks as it did; the line under it says that it leads somewhere. */
+.kb-term__project-text a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .kb-term__project-text::before {
   content: "\00b7";
   margin-right: var(--pad-2);

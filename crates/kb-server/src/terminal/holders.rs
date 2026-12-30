@@ -10,7 +10,13 @@
 //! * the **place** of a row ([`place_of`]), read with one answer that every page
 //!   shares for [`REUSE`]. A beat newer than the answer decides instead;
 //! * a **start** ([`second_copy`]), asked anew each time, before every start
-//!   with the id of a session. Only the explicit "Go on here anyway" passes it.
+//!   with the id of a session. Only the explicit "Go on here anyway" passes it;
+//! * **another way** of a conversation and a step back, which open a copy that kb
+//!   made for them, so nobody can hold it yet: a copy that a program outside has
+//!   is not taken ([`held_outside`]), and of two starts of one copy the second is
+//!   refused ([`just_started`]);
+//! * the **return** to the earlier way, in the terminal that left it
+//!   ([`held_by_another`]).
 //!
 //! No answer (an older runner, one that is down, a harness it cannot see) leaves
 //! what the beats say, and they count only while the session is not silent for
@@ -154,6 +160,28 @@ impl Look {
             Word::Held(held) => held.place(),
             Word::Nobody | Word::NotKnown => None,
         }
+    }
+
+    /// Where a program holds `sid` that is certainly not the one of a terminal
+    /// which may have had the session before: that one shows up here as unclear.
+    fn by_another(&self, harness: &str, sid: &str) -> Option<HolderPlace> {
+        let certain = self.data.holders.iter();
+        let mut certain = certain.filter(|h| h.harness == harness && h.session_id == sid);
+        let mut unclear = self.data.unclear.iter().filter(|u| {
+            let may = u.may_hold.iter().any(|s| s == sid);
+            may && u.harness == harness && u.place == HolderPlace::Outside
+        });
+        let certain = certain.next().map(|h| h.place);
+        certain.or_else(|| unclear.next().map(|u| u.place))
+    }
+
+    /// The sessions a program in none of kb's terminals has, or may have.
+    fn outside_ids(&self) -> impl Iterator<Item = &String> {
+        let away = |place: HolderPlace| place != HolderPlace::Inside;
+        let certain = self.data.holders.iter().filter(move |h| away(h.place));
+        let unclear = self.data.unclear.iter().filter(move |u| away(u.place));
+        let certain = certain.map(|h| &h.session_id);
+        certain.chain(unclear.flat_map(|u| &u.may_hold))
     }
 
     /// The sessions a program is certain to hold. A page can show them although
@@ -408,6 +436,50 @@ pub(crate) async fn second_copy(
     None
 }
 
+/// Whether a program was started on `sid` a moment ago: for a start that opens a
+/// copy made for it, which nobody else can have had.
+pub(crate) async fn just_started(state: &Arc<KbHandles>, harness: &str, sid: &str) -> Option<Held> {
+    let there = starting(state, harness, sid, None).await;
+    there.then_some(Held::Inside)
+}
+
+/// The sessions that a program outside of kb's terminals has or may have: no copy
+/// is opened under one of these ids.
+pub(crate) async fn held_outside(state: &Arc<KbHandles>) -> HashSet<String> {
+    let look = ask(state, START_WAIT).await;
+    let mut ids = state.live_registry.running_outside(pause::now_unix());
+    ids.extend(look.iter().flat_map(|l| l.outside_ids().cloned()));
+    ids
+}
+
+/// Whether another program holds `sid`, which the program of `term` is to open in
+/// place of the session it has since `since`. That program may have had `sid`
+/// before, so what is not clear about it says nothing, and a beat of `sid` counts
+/// only when it came since. Always asks the runner anew.
+pub(crate) async fn held_by_another(
+    state: &Arc<KbHandles>,
+    harness: &str,
+    sid: &str,
+    term: &str,
+    since: i64,
+) -> Option<Held> {
+    if starting(state, harness, sid, Some(term)).await {
+        return Some(Held::Inside);
+    }
+    let look = ask(state, START_WAIT).await;
+    if let Some(place) = look.as_ref().and_then(|l| l.by_another(harness, sid)) {
+        return Some(Held::from_wire(place));
+    }
+    let nobody = look.is_some_and(|l| l.word(harness, sid) == Word::Nobody);
+    let now = pause::now_unix();
+    let ours = state.live_registry.terminal_hosts();
+    let rows = state.live_registry.snapshot(now);
+    let row = rows.iter().map(|(r, ..)| r).find(|r| r.session_id == sid)?;
+    let counts = row.last_activity_unix > since && (!nobody || of_another_machine(row, &ours));
+    let outside = counts && state.live_registry.running_outside(now).contains(sid);
+    outside.then_some(Held::Outside)
+}
+
 /// `sid` and the session it is a part of (a long one is saved in parts), and the
 /// harness that saved it.
 async fn ids_of(state: &Arc<KbHandles>, sid: &str) -> (Vec<String>, Option<String>) {
@@ -447,8 +519,14 @@ pub(crate) fn note_start(state: &KbHandles, harness: &str, sid: &str, term: &str
 }
 
 /// Whether `harness` was started on `sid` a moment ago in a terminal that still
-/// runs, and has not said since that it left that session.
+/// runs, and has not said since that it left that session. Or the program of a
+/// terminal is being told to open it (going back, returning).
 async fn starting(state: &Arc<KbHandles>, harness: &str, sid: &str, except: Option<&str>) -> bool {
+    if let Some(term) = super::way::opens_in(state, sid, except) {
+        if runs(state, &term).await {
+            return true;
+        }
+    }
     let key = (harness.to_string(), sid.to_string());
     let noted = state.terminals.holders.started().get(&key).cloned();
     let Some(start) = noted.filter(|s| s.at.elapsed() < STARTING) else {
@@ -533,6 +611,31 @@ mod tests {
         let unread = look(10, serde_json::json!({"holders": [], "unread": ["omp"]}));
         assert_eq!(unread.word("omp", "c"), Word::NotKnown);
         assert_eq!(unread.word("claude", "c"), Word::Nobody);
+    }
+
+    #[test]
+    fn the_program_that_left_a_session_is_not_another_one_on_it() {
+        let l = look(
+            10,
+            serde_json::json!({
+                "holders": [
+                    {"harness": "omp", "session_id": "a", "pid": 1, "place": "outside"},
+                    {"harness": "omp", "session_id": "b", "pid": 2, "place": "inside"},
+                ],
+                "unclear": [
+                    {"harness": "omp", "pid": 3, "place": "inside", "may_hold": ["c"]},
+                    {"harness": "omp", "pid": 4, "place": "outside", "may_hold": ["d"]},
+                    {"harness": "omp", "pid": 5, "place": "outside", "may_hold": []},
+                ],
+            }),
+        );
+        assert_eq!(l.by_another("omp", "a"), Some(HolderPlace::Outside));
+        assert_eq!(l.by_another("omp", "b"), Some(HolderPlace::Inside));
+        assert_eq!(l.by_another("omp", "c"), None);
+        assert_eq!(l.by_another("omp", "d"), Some(HolderPlace::Outside));
+        assert_eq!(l.by_another("omp", "e"), None);
+        let outside: Vec<&String> = l.outside_ids().collect();
+        assert_eq!(outside, ["a", "d"]);
     }
 
     /// A row that was last heard of at 1000, and what a list read `age` later

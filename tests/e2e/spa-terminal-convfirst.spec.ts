@@ -115,11 +115,11 @@ test.describe("conversation first, desktop", () => {
     const stats = await open(page, { as: "conversation" });
     await alone(page, stats);
     stats.setBlocked(true, "Bash", { kind: "permission", tool: "Bash", summary: "cargo test" });
-    // omp takes no digits: Enter is the answer, on the option its cursor is on, and is named after it.
+    // omp takes no digits: Enter is the answer, on the option its cursor is on; a plain yes is Allow once, as everywhere.
     const yes = page.locator('[data-testid="convpanel-ask"] [data-testid="answer-Enter"]');
     // The live status is polled every 10 s.
     await expect(yes).toBeVisible({ timeout: 20_000 });
-    await expect(yes).toHaveText(/^1\. Yes/);
+    await expect(yes).toHaveText("Allow once");
     await expect(page.locator('[data-testid="answer-screen"]')).toContainText("Do you want to proceed?");
     await expect(yes).toHaveAttribute("aria-disabled", "false");
     await page.waitForTimeout(SETTLED);

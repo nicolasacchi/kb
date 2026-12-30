@@ -118,8 +118,8 @@ export default function NowBand({
       <Link
         className="slate-now__all"
         to={back?.to ?? "/slates"}
-        aria-label={back?.label ?? "All slates"}
-        title={back?.label ?? "All slates"}
+        aria-label={back?.label ?? "Boards"}
+        title={back?.label ?? "Boards"}
       >
         <Icon.ArrowLeft aria-hidden="true" />
       </Link>

@@ -338,6 +338,15 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
                 }
                 continue;
             }
+            Ok(crate::wire::Request::FsDoc { cwd, path }) => {
+                if respond_fs_doc(&mut write_half, req_id, cwd, path)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             Ok(crate::wire::Request::Upload { id, mime, len }) => {
                 // The body follows the request line on this connection. A
                 // refusal before the body is read (or a short body) leaves
@@ -608,6 +617,37 @@ async fn respond_fs_get<S: Supervisor + 'static>(
         }),
         Err(e) => Err(e),
     };
+    respond_read(w, id, read).await
+}
+
+/// Answer an `fs_doc` request (KEEPPLANS): the framing of [`respond_fs_get`]
+/// without a session. The folder is checked and resolved as a browse root is,
+/// here and not by whoever asks.
+async fn respond_fs_doc(
+    w: &mut tokio::net::unix::OwnedWriteHalf,
+    id: Option<Value>,
+    cwd: String,
+    path: String,
+) -> std::io::Result<()> {
+    let read = tokio::task::spawn_blocking(move || {
+        let root = rpc::resolve_browse_root(&cwd)?;
+        crate::runner::files::fs_doc(&root, &path)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(crate::runner::RunnerError::Io(
+            "read task failed".to_string(),
+        ))
+    });
+    respond_read(w, id, read).await
+}
+
+/// The header line of a file read and its bytes, or the refusal.
+async fn respond_read(
+    w: &mut tokio::net::unix::OwnedWriteHalf,
+    id: Option<Value>,
+    read: Result<(crate::wire::FsGetData, Vec<u8>), crate::runner::RunnerError>,
+) -> std::io::Result<()> {
     match read {
         Ok((head, bytes)) => {
             let data = serde_json::to_value(&head).unwrap_or(Value::Null);

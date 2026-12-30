@@ -16,18 +16,22 @@
 //! [`ProjectRule::project_of`] names the project of one session.
 //! [`ProjectRule::filter`] answers `?project=`: it keeps exactly the sessions
 //! the rule gives that id, plus those whose derived key IS the value, which is
-//! what a link from before the rule asks for. Its two forms, `matches` and the
-//! SQL predicate, stand side by side and must agree.
+//! what a link from before the rule asks for. [`ProjectRule::asked`] answers a
+//! person, or an agent, who names a project by what a list SHOWS: the id, and
+//! the label too. Several projects can share one name, and it keeps them all;
+//! [`ProjectRule::named`] says which. A list that counts its groups takes
+//! `filter`, a search takes `asked`. The two forms of a filter, `matches` and
+//! the SQL predicate, stand side by side and must agree.
 //!
 //! Two repositories with the same folder name are one project here, as they
 //! are one `memory-<slug>` corpus.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 /// One declared `[projects.<id>]` entry (designs/projects.md P3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectDef {
     /// The TOML key (`[projects.kb]` → `"kb"`) — stable, operator-chosen.
     pub id: String,
@@ -43,6 +47,11 @@ pub struct ProjectDef {
     pub kb: Option<String>,
     pub code_url: Option<String>,
     pub code_repo: Option<String>,
+    /// More corpora of this project, wherever they lie
+    /// ([`super::project_corpora`]).
+    pub corpora: Vec<String>,
+    /// The operator says that the repository in `roots` is public.
+    pub public: bool,
 }
 
 impl ProjectDef {
@@ -95,7 +104,7 @@ fn normalize_root(root: &str) -> String {
 /// (see [`ProjectDef::roots`] doc — subtree coverage is inherent to a
 /// directory prefix, so the "glob" distinction from the design doc collapses
 /// to this one predicate).
-fn root_matches(root: &str, candidate: &str) -> bool {
+pub(super) fn root_matches(root: &str, candidate: &str) -> bool {
     let rest = candidate.strip_prefix(root).filter(|_| !root.is_empty());
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -157,12 +166,7 @@ impl<'a> ProjectFacts<'a> {
     /// The project as it was before working copies counted to their
     /// repository: the derived key, labelled by its folder.
     pub fn by_key(self) -> Option<ProjectIdentity> {
-        let key = self.raw_key()?;
-        Some(ProjectIdentity {
-            id: key.to_string(),
-            label: folder_of(self.root().unwrap_or(key)).to_string(),
-            source: "derived",
-        })
+        Some(Found::Key(self.raw_key()?).identity(self))
     }
 }
 
@@ -176,14 +180,26 @@ pub struct ProjectIdentity {
     pub source: &'static str,
 }
 
-/// One combination of derived key, directory and slug among the captures of a
-/// corpus, with its latest activity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One combination of derived key, directory, repository and slug among the
+/// captures of a corpus, with its latest activity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectRow {
     pub key: Option<String>,
     pub cwd: Option<String>,
+    pub root: Option<String>,
     pub slug: Option<String>,
     pub latest: i64,
+}
+
+impl ProjectRow {
+    fn facts(&self) -> ProjectFacts<'_> {
+        ProjectFacts {
+            key: self.key.as_deref(),
+            repo_root: self.root.as_deref(),
+            cwd: self.cwd.as_deref(),
+            slug: self.slug.as_deref(),
+        }
+    }
 }
 
 /// The newest slug seen for a key or a directory, and when.
@@ -197,6 +213,8 @@ pub struct CorpusProjects {
     by_cwd: HashMap<String, Seen>,
     /// `(key, cwd)` of the captures without a slug.
     without: HashSet<(String, String)>,
+    /// Every combination, for [`ProjectRule::named`].
+    rows: Vec<ProjectRow>,
 }
 
 /// Later wins, then the first by name.
@@ -217,15 +235,11 @@ impl CorpusProjects {
             }
         }
         let mut out = CorpusProjects::default();
-        for ProjectRow {
-            key,
-            cwd,
-            slug,
-            latest,
-        } in rows
-        {
-            let (key, cwd) = (key.unwrap_or_default(), cwd.unwrap_or_default());
-            match slug.filter(|s| is_name(s)) {
+        for row in &rows {
+            let latest = row.latest;
+            let key = row.key.clone().unwrap_or_default();
+            let cwd = row.cwd.clone().unwrap_or_default();
+            match row.slug.clone().filter(|s| is_name(s)) {
                 Some(slug) => {
                     let folder = cwd.trim_end_matches('/').to_string();
                     note(&mut out.by_key, key, (latest, slug.clone()));
@@ -236,6 +250,7 @@ impl CorpusProjects {
                 }
             }
         }
+        out.rows = rows;
         out
     }
 }
@@ -252,6 +267,26 @@ impl<'a> Found<'a> {
         match *self {
             Found::Declared(def) => &def.id,
             Found::Slug(id) | Found::Key(id) => id,
+        }
+    }
+
+    /// The name a list shows; `facts` are those of the session it was found for.
+    fn label(&self, facts: ProjectFacts<'a>) -> &'a str {
+        match *self {
+            Found::Declared(def) => &def.label,
+            Found::Slug(slug) => slug,
+            Found::Key(key) => folder_of(facts.root().unwrap_or(key)),
+        }
+    }
+
+    fn identity(&self, facts: ProjectFacts<'a>) -> ProjectIdentity {
+        ProjectIdentity {
+            id: self.id().to_string(),
+            label: self.label(facts).to_string(),
+            source: match self {
+                Found::Declared(_) => "registry",
+                Found::Slug(_) | Found::Key(_) => "derived",
+            },
         }
     }
 }
@@ -285,6 +320,11 @@ impl ProjectRule {
         self.registry.iter().find(|d| d.id == id)
     }
 
+    /// Every declared project, in the order that decides between two.
+    pub fn all_declared(&self) -> &[ProjectDef] {
+        &self.registry
+    }
+
     fn resolve<'a>(&'a self, facts: ProjectFacts<'a>) -> Option<Found<'a>> {
         let root = facts.root();
         let declared = root.and_then(|root| self.registry.iter().find(|d| d.covers(root)));
@@ -304,19 +344,7 @@ impl ProjectRule {
 
     /// The project of a session. `None`: nothing about it is known.
     pub fn project_of(&self, facts: ProjectFacts<'_>) -> Option<ProjectIdentity> {
-        match self.resolve(facts)? {
-            Found::Declared(def) => Some(ProjectIdentity {
-                id: def.id.clone(),
-                label: def.label.clone(),
-                source: "registry",
-            }),
-            Found::Slug(slug) => Some(ProjectIdentity {
-                id: slug.to_string(),
-                label: slug.to_string(),
-                source: "derived",
-            }),
-            Found::Key(_) => facts.by_key(),
-        }
+        Some(self.resolve(facts)?.identity(facts))
     }
 
     /// The slug of a session: its own, else the one it takes over.
@@ -360,23 +388,84 @@ impl ProjectRule {
 
     /// What `?project=<id>` keeps. An empty value keeps everything.
     pub fn filter(&self, param: &str) -> ProjectFilter {
+        self.keep(param, false)
+    }
+
+    /// What a search for the project `param` keeps: [`Self::filter`], and every
+    /// project whose LABEL is `param`. Two that share the name are both kept.
+    pub fn asked(&self, param: &str) -> ProjectFilter {
+        self.keep(param, true)
+    }
+
+    fn keep(&self, param: &str, by_label: bool) -> ProjectFilter {
         let id = param.trim();
         if id.is_empty() {
             return ProjectFilter::default();
         }
-        let without = self.corpora.iter().flat_map(|c| &c.without);
-        let mut taking: Vec<String> = without
-            .filter(|(key, cwd)| self.taken_over(Some(key), Some(cwd)) == Some(id))
-            .map(|(key, cwd)| format!("{key}\u{1f}{cwd}"))
-            .collect();
+        let labelled = self.registry.iter().filter(|d| by_label && d.label == id);
+        let mut slugs: Vec<String> = labelled.map(|d| d.id.clone()).collect();
+        slugs.push(id.to_string());
+        slugs.retain(|slug| is_name(slug));
+        slugs.sort_unstable();
+        slugs.dedup();
+
+        let (mut taking, mut slugged) = (Vec::new(), Vec::new());
+        for (key, cwd) in self.corpora.iter().flat_map(|c| &c.without) {
+            let Some(slug) = self.taken_over(Some(key), Some(cwd)) else {
+                continue;
+            };
+            let place = format!("{key}\u{1f}{cwd}");
+            if slugs.iter().any(|s| s == slug) {
+                taking.push(place.clone());
+            }
+            if by_label {
+                slugged.push(place);
+            }
+        }
         taking.sort_unstable();
         taking.dedup();
         taking.truncate(MAX_TAKING);
+        slugged.sort_unstable();
+        slugged.dedup();
         ProjectFilter(Some(Arc::new(Asked {
             id: id.to_string(),
+            by_label,
             rule: self.clone(),
+            slugs,
             taking,
+            slugged,
         })))
+    }
+
+    /// The projects [`Self::asked`] stands for, by id: the declared ones and
+    /// those of the captures. A derived key from before the rule names the
+    /// projects its sessions have now. Empty: no project has this name.
+    pub fn named(&self, param: &str) -> Vec<ProjectIdentity> {
+        let name = param.trim();
+        if name.is_empty() {
+            return Vec::new();
+        }
+        let mut called: BTreeMap<String, ProjectIdentity> = BTreeMap::new();
+        for def in self.registry.iter() {
+            if def.id == name || def.label == name {
+                let id = def.id.clone();
+                called.insert(id, Found::Declared(def).identity(ProjectFacts::default()));
+            }
+        }
+        let mut by_key = BTreeMap::new();
+        for row in self.corpora.iter().flat_map(|c| &c.rows) {
+            let facts = row.facts();
+            let Some(project) = self.project_of(facts) else {
+                continue;
+            };
+            if project.id == name || project.label == name {
+                called.insert(project.id.clone(), project);
+            } else if facts.raw_key() == Some(name) {
+                by_key.insert(project.id.clone(), project);
+            }
+        }
+        let found = if called.is_empty() { by_key } else { called };
+        found.into_values().collect()
     }
 }
 
@@ -390,9 +479,16 @@ pub struct ProjectFilter(Option<Arc<Asked>>);
 #[derive(Debug)]
 struct Asked {
     id: String,
+    /// A label is accepted for an id ([`ProjectRule::asked`]).
+    by_label: bool,
     rule: ProjectRule,
-    /// `key \u{1f} cwd` of the captures that take the slug `id` over.
+    /// The slugs that name what is asked: `id`, and with `by_label` the ids of
+    /// the declared projects that are called so.
+    slugs: Vec<String>,
+    /// `key \u{1f} cwd` of the captures that take one of `slugs` over.
     taking: Vec<String>,
+    /// The same of those that take any slug over. Only for `by_label`.
+    slugged: Vec<String>,
 }
 
 impl ProjectFilter {
@@ -407,7 +503,8 @@ impl ProjectFilter {
         };
         let id = asked.id.as_str();
         let found = asked.rule.resolve(facts);
-        facts.raw_key() == Some(id) || found.is_some_and(|f| f.id() == id)
+        facts.raw_key() == Some(id)
+            || found.is_some_and(|f| f.id() == id || (asked.by_label && f.label(facts) == id))
     }
 
     /// [`Self::matches`] as a predicate over a `sessions` row, for a list that
@@ -437,14 +534,21 @@ impl ProjectFilter {
                 continue;
             }
             let covered = covered.join(" OR ");
-            if def.id == asked.id {
+            if def.id == asked.id || (asked.by_label && def.label == asked.id) {
                 any.push(outside(&covered, &before));
             }
             before.push(covered);
         }
 
-        if is_name(&asked.id) {
-            let mut named = format!("{t}project_slug = ?{id}");
+        let nameless = format!("COALESCE({t}project_slug, '') NOT GLOB '*[a-z0-9]*'");
+        let place = format!("COALESCE({t}project_key, '') || char(31) || COALESCE({t}cwd, '')");
+        if !asked.slugs.is_empty() {
+            let own: Vec<String> = asked
+                .slugs
+                .iter()
+                .map(|slug| format!("{t}project_slug = ?{}", bind(slug)))
+                .collect();
+            let mut named = own.join(" OR ");
             if !asked.taking.is_empty() {
                 let places: Vec<String> = asked
                     .taking
@@ -452,13 +556,26 @@ impl ProjectFilter {
                     .map(|place| format!("?{}", bind(place)))
                     .collect();
                 named.push_str(&format!(
-                    " OR (COALESCE({t}project_slug, '') NOT GLOB '*[a-z0-9]*' \
-                     AND COALESCE({t}project_key, '') || char(31) || COALESCE({t}cwd, '') \
-                     IN ({}))",
+                    " OR ({nameless} AND {place} IN ({}))",
                     places.join(",")
                 ));
             }
             any.push(outside(&named, &before));
+        }
+
+        // A project that only its folder names: no declared root and no slug
+        // came before it. A folder has no `/` in it.
+        if asked.by_label && !asked.id.contains('/') {
+            let slugged = bind(&serde_json::Value::from(asked.slugged.clone()).to_string());
+            let path = format!(
+                "rtrim(COALESCE(NULLIF({t}repo_root, ''), NULLIF({t}cwd, ''), {t}project_key), '/')"
+            );
+            let folder = format!(
+                "{nameless} AND COALESCE({t}project_key, {t}cwd, '') <> '' \
+                 AND {place} NOT IN (SELECT value FROM json_each(?{slugged})) \
+                 AND ({path} = ?{id} OR substr({path}, -length(?{id}) - 1) = '/' || ?{id})"
+            );
+            any.push(outside(&folder, &before));
         }
         Some(format!("(({}))", any.join(") OR (")))
     }
@@ -485,6 +602,8 @@ mod tests {
             kb: None,
             code_url: None,
             code_repo: None,
+            corpora: Vec::new(),
+            public: false,
         }
     }
 
@@ -494,6 +613,7 @@ mod tests {
             cwd: Some(cwd.into()),
             slug: slug.map(str::to_string),
             latest,
+            ..Default::default()
         }
     }
 
@@ -666,6 +786,51 @@ mod tests {
             assert!(all.matches(at("k", "/x")) && all.matches(ProjectFacts::default()));
         }
         assert!(!rule.filter("kb").matches(ProjectFacts::default()));
+    }
+
+    #[test]
+    fn a_search_takes_the_name_that_is_shown_and_every_project_that_has_it() {
+        let rows = corpus(vec![
+            seen("-t-old", "/t/old", Some("notes"), 1),
+            seen("-t-old", "/t/old", None, 2),
+            seen("-a-other", "/a/other", None, 3),
+            seen("-b-other", "/b/other/", None, 4),
+            seen("-c-x", "/c/x", Some("other"), 5),
+            seen("-w-tell", "/w/tell", Some("notes"), 6),
+        ]);
+        let declared = vec![def("kb", "The kb", &["/w/kb"])];
+        let rule = ProjectRule::new(declared, vec![rows]);
+
+        let other = rule.asked(" other ");
+        for facts in [
+            at("-a-other", "/a/other"),
+            at("-b-other", "/b/other/"),
+            with_slug("-c-x", "/c/x", "other"),
+        ] {
+            assert!(other.matches(facts), "{facts:?}");
+        }
+        assert!(!other.matches(with_slug("-a-other", "/a/other", "notes")));
+        assert!(!other.matches(at("-a-x", "/a/other/x")));
+        // Each of them can still be asked alone, and a list that counts its
+        // groups takes the id only.
+        assert!(!rule.asked("-a-other").matches(at("-b-other", "/b/other/")));
+        assert!(!rule.filter("other").matches(at("-a-other", "/a/other")));
+
+        let kb = rule.asked("The kb");
+        assert!(kb.matches(at("-w-kb", "/w/kb")));
+        assert!(kb.matches(with_slug("-t-copy", "/t/copy", "kb")));
+        // What takes a slug over is called by it, not by its folder.
+        assert!(!rule.asked("old").matches(at("-t-old", "/t/old")));
+
+        let ids =
+            |name: &str| -> Vec<String> { rule.named(name).into_iter().map(|p| p.id).collect() };
+        assert_eq!(ids("other"), ["-a-other", "-b-other", "other"]);
+        assert_eq!(ids("The kb"), ["kb"], "declared, without a session");
+        assert_eq!(ids("kb"), ["kb"]);
+        assert_eq!(ids("-w-tell"), ["notes"], "an old key: what it is now");
+        assert_eq!(ids("gone"), [""; 0]);
+        assert_eq!(ids(" "), [""; 0]);
+        assert!(rule.asked(" ").keeps_all());
     }
 
     /// The only test that touches the process-global registry.

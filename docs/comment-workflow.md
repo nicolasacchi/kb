@@ -527,9 +527,12 @@ the desk-scoped entry to **this same watch loop** (it delegates to
 `--path` is the `handoff/` folder. `offer` prints the matching `wait` command. Typical agent pair:
 
 ```bash
-kb desk offer draft.md --kb NAME --as ticket-123
-kb desk wait --kb NAME --path handoff/ticket-123.md --once --timeout 900
+kb desk offer draft.md --as ticket-123
+kb desk wait --path handoff/ticket-123.md --once --timeout 900
 ```
+
+With several corpora, set [`desk_kb`](configuration.md#servercapture) once or add
+`--kb NAME` to both.
 
 ## Driving it from Claude Code (`/loop`)
 

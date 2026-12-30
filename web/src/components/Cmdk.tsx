@@ -266,7 +266,7 @@ const COMMANDS: Command[] = [
   },
   {
     id: "go-boards",
-    // The hint keeps the row under the word "slates".
+    // The hint keeps the row under its older word, "slates".
     label: "Boards: what the sessions of a project wrote",
     hint: "/slates",
     kbd: "g b",

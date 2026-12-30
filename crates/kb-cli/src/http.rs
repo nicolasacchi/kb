@@ -321,22 +321,125 @@ pub async fn resolve_default_kb(
             .to_string()),
         n => anyhow::bail!(
             "{n} kbs configured ({}): pass --kb to pick one",
-            kb_name_list(kbs)
+            kb_name_list(kbs.iter().map(|k| &k["name"]))
         ),
     }
 }
 
-/// The names in a `/api/kbs` answer, for a message: at most
-/// [`KB_NAMES_SHOWN`], then how many more there are.
-fn kb_name_list(kbs: &[serde_json::Value]) -> String {
-    let shown: Vec<&str> = kbs
-        .iter()
+/// How to choose the corpus of the desk, for every message that misses it.
+pub(crate) const SET_DESK_KB: &str = "write `desk_kb = \"NAME\"` under `[server.capture]` in \
+                                      the kb.toml of the daemon and restart it";
+
+/// What the daemon says about the corpus of the desk (`GET /api/identity`).
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct DeskHome {
+    /// Its corpora.
+    #[serde(default)]
+    pub kbs: Vec<serde_json::Value>,
+    /// Absent on a daemon from before the key.
+    #[serde(default)]
+    desk: Option<DeskKey>,
+    #[serde(default)]
+    terminal: serde_json::Value,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DeskKey {
+    kb: Option<String>,
+}
+
+impl DeskHome {
+    /// The corpus the key names, `None` when it is not set. An error when it
+    /// names one that is not there.
+    pub(crate) fn chosen(&self) -> Result<Option<&str>> {
+        let Some(name) = self.desk.as_ref().and_then(|d| d.kb.as_deref()) else {
+            return Ok(None);
+        };
+        if !self.kbs.iter().any(|k| k.as_str() == Some(name)) {
+            anyhow::bail!(
+                "`[server.capture] desk_kb` names `{name}`, which this daemon does not have ({}): \
+                 correct it in the kb.toml of the daemon, or pass --kb",
+                kb_name_list(self.kbs.iter())
+            );
+        }
+        Ok(Some(name))
+    }
+
+    /// The upload corpus of the terminals: their Files tab lists no draft
+    /// from it.
+    pub(crate) fn files_corpus(&self) -> Option<&str> {
+        self.terminal["files"]["kb"].as_str()
+    }
+
+    /// Whether the daemon knows the key at all.
+    pub(crate) fn knows_the_key(&self) -> bool {
+        self.desk.is_some()
+    }
+}
+
+pub(crate) async fn desk_home(daemon: Option<&str>, bearer: Option<&str>) -> Result<DeskHome> {
+    let base = daemon.unwrap_or(DEFAULT_DAEMON).trim_end_matches('/');
+    let url = format!("{base}/api/identity");
+    let client = client_with_timeout_and_bearer(5, bearer)?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("GET {url}"))?;
+    resp.error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("parse JSON from {url}"))
+}
+
+/// The corpus of `kb desk offer`, `ls`, `update` and `wait`: `--kb`, else what
+/// `[server.capture] desk_kb` names, else the only one there is. With several
+/// and no key it is an error that says how to set the key: a draft never goes
+/// to a corpus that nobody named.
+pub(crate) async fn resolve_desk_kb(
+    explicit: Option<&str>,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<String> {
+    if let Some(k) = explicit {
+        return Ok(k.to_string());
+    }
+    let home = desk_home(daemon, bearer).await?;
+    if let Some(name) = home.chosen()? {
+        return Ok(name.to_string());
+    }
+    match home.kbs.as_slice() {
+        [] => anyhow::bail!("no kbs configured"),
+        [only] => Ok(only
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("kb without a name"))?
+            .to_string()),
+        several => {
+            let how = if home.knows_the_key() {
+                format!("To choose one for good, {SET_DESK_KB}")
+            } else {
+                "This daemon is too old for a desk corpus of its own".to_string()
+            };
+            anyhow::bail!(
+                "{} kbs configured ({}) and none is the desk: pass --kb to pick one. {how}",
+                several.len(),
+                kb_name_list(several.iter())
+            )
+        }
+    }
+}
+
+/// Names of corpora for a message: at most [`KB_NAMES_SHOWN`], then how many
+/// more there are.
+fn kb_name_list<'a>(names: impl ExactSizeIterator<Item = &'a serde_json::Value>) -> String {
+    let total = names.len();
+    let shown: Vec<&str> = names
         .take(KB_NAMES_SHOWN)
-        .filter_map(|k| k["name"].as_str())
+        .filter_map(|k| k.as_str())
         .collect();
     let mut list = shown.join(", ");
-    if kbs.len() > KB_NAMES_SHOWN {
-        list.push_str(&format!(" and {} more", kbs.len() - KB_NAMES_SHOWN));
+    if total > KB_NAMES_SHOWN {
+        list.push_str(&format!(" and {} more", total - KB_NAMES_SHOWN));
     }
     list
 }
@@ -699,6 +802,50 @@ pub(crate) mod tests {
                 "25 kbs configured ({} and 5 more): pass --kb to pick one",
                 many[..20].join(", ")
             )
+        );
+    }
+
+    async fn desk_on(identity: &'static str) -> std::result::Result<String, String> {
+        let (url, _rx) = recording_stub(identity);
+        resolve_desk_kb(None, Some(&url), None)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn the_desk_goes_where_the_key_says() {
+        let set = r#"{"kbs":["alpha","beta"],"desk":{"kb":"beta","served_by":[]}}"#;
+        assert_eq!(desk_on(set).await.unwrap(), "beta");
+        // `--kb` wins, and then nobody is asked.
+        let kb = resolve_desk_kb(Some("alpha"), Some("http://127.0.0.1:9"), None).await;
+        assert_eq!(kb.unwrap(), "alpha");
+        // One corpus needs no key.
+        let one = r#"{"kbs":["only"],"desk":{"kb":null,"served_by":[]}}"#;
+        assert_eq!(desk_on(one).await.unwrap(), "only");
+    }
+
+    #[tokio::test]
+    async fn without_the_key_the_refusal_names_it() {
+        let unset = r#"{"kbs":["alpha","beta"],"desk":{"kb":null,"served_by":[]}}"#;
+        let why = desk_on(unset).await.unwrap_err();
+        assert_eq!(
+            why,
+            "2 kbs configured (alpha, beta) and none is the desk: pass --kb to pick one. To \
+             choose one for good, write `desk_kb = \"NAME\"` under `[server.capture]` in the \
+             kb.toml of the daemon and restart it"
+        );
+        // An older daemon would ignore the key: do not send anyone to write it.
+        let old = desk_on(r#"{"kbs":["alpha","beta"]}"#).await.unwrap_err();
+        assert!(
+            old.contains("pass --kb") && old.contains("too old"),
+            "{old}"
+        );
+        assert!(!old.contains("desk_kb"), "{old}");
+        let gone = r#"{"kbs":["alpha"],"desk":{"kb":"nope","served_by":[]}}"#;
+        let why = desk_on(gone).await.unwrap_err();
+        assert!(
+            why.contains("names `nope`") && why.contains("(alpha)"),
+            "{why}"
         );
     }
 

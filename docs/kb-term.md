@@ -999,6 +999,11 @@ from kb's copy (see **Handoff launch** [above](#launch-profiles)). Any other too
 its own resume (`resume_sid`), so it must still have the session; when it does not,
 choose Claude Code or omp. A bare continue is never sent.
 
+kb writes down which session the new one came from (`handoff_from`, or `started_from`
+for a new session that takes nothing over) before it asks the runner, and fills in
+the new session when its first verified beat names the terminal. When the terminal
+ends without a session, the note says that nothing opened.
+
 Nothing is sent until the Launch click. A harness in a directory it has never
 trusted shows its trust prompt before any hook runs, so the new session may stay
 unbound until you answer that prompt in the terminal itself. (omp asks no such
@@ -1035,6 +1040,129 @@ ones); the limit itself is unchanged. Restart on a stale row asks first (the old
 Close on the page is a plain disconnect, and it goes to the Terminals page (back to the
 one the terminal was opened from, with its filters), on a computer as on a phone; leaving the page in any other way keeps
 the terminal open in that browser tab for a while.
+
+### Another way, and back to an earlier message
+
+A conversation of Claude Code or omp can start again from just before one of your
+messages. What was said until then is kept word for word: the host's `kb` copies the
+tool's own session file up to that place under a new session id (the internal
+`kb sessions handoff <id> --exact`), and the tool opens the copy. Nothing is summarized,
+and the source is only read. The files of the project are not touched: they stay as they
+are now, and both ways use the same ones.
+
+- **Another way** opens the copy in a new terminal, in the same folder, tool and group,
+  named `<name>, way 2`. The first terminal is not touched, so it is possible while that
+  one works or holds text. Without a message the whole conversation is copied; that waits
+  until it stops. Before the first message there is nothing, so a new session begins.
+- **Go back** opens the copy in the same terminal, which keeps its address, name, pin and
+  group. The runner types `/resume <id>` there. The earlier way stays as it is.
+- **Return** opens the earlier way in this terminal again. It makes no copy and no link.
+  When another terminal has it open, kb names that one and does not open it twice.
+
+The steps are always the same: written down (`<state>/session-links.jsonl`, kind `way`
+or `back`), copied, opened, and **done only when the tool says so**: its start beat, from
+that terminal, with the expected session id. Another session that comes up is said as
+that, and the terminal goes on resuming the earlier one after a pause. No word yet is
+waiting; after 20 seconds the page is told that it takes long, and a start that comes
+late still completes it. The same press sent twice is one act, and a copy that nobody
+opened is used by the next press at the same place.
+
+**Going back and returning touch a terminal in which you may have typed**, so they are
+refused, with one sentence, when anything could be lost or cannot be told: it works or
+asks; a command or a helper runs in the background, or kb cannot see whether one does; a
+message is waiting to be sent there; there is text on the prompt, or the prompt cannot be
+read; the terminal is being paused; the conversation is open in two terminals; kb has not
+saved its last answer yet. The runner looks once more itself: it types without Enter,
+reads the prompt again, and sends only when exactly its own text is there. What you type
+meanwhile waits and arrives after it.
+
+**No session gets two programs.** The new way is a copy that nobody has, so it can start
+while its conversation runs. The earlier way is not opened while another program has it,
+in a terminal or outside kb ([as for every other start](#start-or-resume-from-the-web)).
+
+With the first message of a way that was taken back, both tools tell the model once that
+the files were not (`kb-wake.sh`, `kb-omp.ts`).
+
+What it cannot do:
+
+- A message that you sent to Claude Code while it was working is no turn of its own for
+  kb. A copy can end before it, at the last complete step, but only by its id.
+- A command that never got its result, somewhere before that place, makes a copy
+  impossible. So does a session file kb does not recognise. There is no check of version
+  numbers; the shape of the file decides.
+- An answer that you stopped with Escape has no end that a hook reports. kb then reads
+  the end of the tool's own file, at most its last 2 MB. For omp it says that it cannot
+  see what runs in the background until the next answer ends. The last words of a stopped
+  answer may not be in kb; they are in the file of the earlier way.
+- A plan file of Claude Code belongs to both ways.
+
+It needs a `kb-termd` and a `kb` on the host that know it (`ways` in the answer to
+`ping`). The routes are `/api/terms/way`, `/api/terms/{id}/way`, `…/go-back`, `…/return`
+and `way_from` of a launch, see [http-api.md](http-api.md).
+
+#### From here, on the screen
+
+In the [Conversation view](#the-conversation-view) of a terminal, each message you wrote
+has a button **From here** beside its Copy, also one that was left behind when you open
+it. On a computer it shows with the pointer or the keyboard; on a phone it is always
+there. Its room is reserved, so no text moves.
+
+It opens a small sheet with your message and two actions. A press does it at once:
+
+- **Try another way** opens a new terminal that starts just before this message. This one
+  stays as it is.
+- **Go back to here** starts this terminal again just before this message. The sheet says
+  what stays in the earlier way: `This message and your 3 after it`. Only your own
+  messages are counted.
+
+When one of them is not possible it stays in its place, greyed, and says the one reason
+under it. It becomes possible by itself while the sheet is open, for example when the
+agent stops. A press that failed can be pressed again; it does not happen twice.
+
+The same is in the **More** menu, on a computer and on a phone: **From an earlier
+message...** lists the end of the conversation and your last five messages, with **Show
+older**.
+
+**Afterwards** one line stands above the prompt, until you send the first message:
+`You went back to before message 12.`
+
+- **Put that message on the prompt** puts your old text there, whole, with all its lines.
+  It is never sent and never put there without the press. A secret that kb hid when it
+  saved the message stays hidden, and pictures are not put back. In a new terminal the
+  button comes when the session has begun: before, the program may show a question. It
+  goes the way of a [quote](#the-conversation-view) and has the same limits: 20,000
+  characters or 1,000 lines.
+- **Return to the earlier way** opens the earlier way in this terminal again. With text on
+  the prompt it says so and does nothing.
+- After the first message the line is gone. **Switch to the earlier way** is in **More**
+  then.
+
+**Nothing scrolls when a terminal goes back.** The messages before that place stay where
+they are on the page, and the new ones come under them. The same holds on another device
+that shows this terminal; there the conversation itself says where it went back.
+
+**The files.** Files stay as they are now, and both ways use the same files. Behind
+**More** the sheet says what kb knows:
+
+- `At least 2 files were changed after this message`, with their names and **See
+  changes**, or `kb knows of no file changed after this message.` Commands may have
+  changed others.
+- Claude Code: it can put back some files it changed itself. Type `/rewind` in the
+  terminal before you go back. It puts them back whole, so later changes to them are lost,
+  and it does not undo commands. In a way that kb made it cannot put back files from
+  before the two part.
+- omp cannot put files back.
+- The first message you send there sends the earlier conversation again, so a long one
+  uses more of your limit.
+
+**Where it is not.** Only Claude Code and omp have it, in a terminal of this kb, for a
+conversation kb is sure of. For another tool, or for a session that runs outside of kb, no
+button is drawn. A message kb has not saved yet has it greyed, and one that is only a
+picture has none. `/btw` is no way of a conversation: in Claude Code the answer is only on
+the screen, and omp keeps it in its own folder.
+
+Pinned by `waysModel.test.ts`, `WaysHost.dom.test.tsx`, `ConvWentBack.dom.test.tsx`,
+`roomUnder.test.ts` and `tests/e2e/spa-terminal-ways.spec.ts`.
 
 ## The web terminal (hub, page, rail)
 
@@ -1117,7 +1245,8 @@ moves it up the order and puts a pin beside its name.
 - **Automatic names.** A terminal's title is the first of these that yields a
   name:
   1. the label you gave it with Rename (40 characters), the same on every
-     device. A manual label always wins;
+     device. A manual label always wins. When a session is bound to the terminal
+     the session has that name too (see "The name stays with the session");
   2. the harness's own session title, when the daemon reports one;
   3. the title the program set on its own terminal (OSC 0/2). The runner reads
      it from tmux and lists it for every terminal, so it needs no open panel;
@@ -1172,6 +1301,19 @@ moves it up the order and puts a pin beside its name.
   when the page is next loaded.
   A runner that predates this reports no label at all, and the browser then
   keeps its own as before (`kb-term-labels`, `kb-term-pins`).
+- **The name stays with the session.** Rename on a terminal whose session is
+  verified names the session as well, for Claude Code and for omp. kb keeps that
+  name for the session (`<state>/session-names.json`), so the Worklog, the search
+  and the session's page show it when the terminal is long gone, and a terminal
+  that goes on with the session has it again. Rename is also behind "..." on the
+  session's page and on its row in the Worklog; **Use the automatic name** takes it
+  back. It wins over a title that the program sets later and is never written into
+  the program's own files. Of several sessions in one terminal only the one that
+  runs now gets it: after `/clear` or a fork the new session has its automatic name
+  until you rename it, while the terminal keeps its label. A name typed before any
+  session is bound stays with the terminal alone, and so does one that a page
+  carries from an old terminal to its successor. The name of a paused terminal is
+  that of its session.
 - **Where names are kept.** The remembered names (rung 5, and rung 3 with an
   older runner) live only in
   this browser, in localStorage under `kb-term-names`, bounded like a browser's
@@ -1273,6 +1415,11 @@ moves it up the order and puts a pin beside its name.
   keys, for the pointer (the row on the Terminals page is not previewed then: it
   says more). An answer never opens the terminal. A row that asks nothing does not
   change.
+  - **A permission is one card.** One sentence, the whole command, the folder, a mark
+    where the act is hard to undo, what kb does not know, and Allow once and Deny first:
+    [the permission card](web-ui.md#the-permission-card), the same in the row, the hover
+    preview, the conversation panel and the phone's dock. While the Dispatch board has
+    the request, those two answer it there, from here, and no key is typed.
   - **Only the prompt you see.** What a session reports can be minutes old: Claude
     has no report for "it was answered", its block clears when the approved tool
     has ended. So the daemon hands out the prompt with a token made from exactly
@@ -1309,8 +1456,8 @@ moves it up the order and puts a pin beside its name.
     option for is not shown. There are also no keys
     for a harness whose prompts were never observed (its options are shown as
     text), for a terminal whose session is not verified, or while the Dispatch
-    board holds the session (an open act addressed to it, or its own permission
-    request waiting there).
+    board holds the session (an open act addressed to it; its own permission
+    request waiting there is answered on the card instead).
   - A notification or a toast never carries an answer. The question and the screen
     are held in memory only.
 - **Send to several.** One message for the terminals you choose. The button in the
@@ -1408,7 +1555,9 @@ moves it up the order and puts a pin beside its name.
   first those with the text as you typed it, then those with all its words in one message,
   then those with all its words somewhere. Within each, your own words come first, then
   the agent's, a helper's, what kb handed over, and what tools were told and answered; the
-  newest first. A helper stands under the conversation it worked for. A line from a
+  newest first. A run that worked by itself (`claude -p`, `codex exec`, `omp -p`) is not
+  among them: one line under them says how many there are and opens them, and what such a
+  run was asked is called `brief`. A helper stands under the conversation it worked for. A line from a
   message the conversation went back from says `left behind`. A line opens the
   session's page at that turn, a helper's line the helper's own page when it has one, else
   the page of its conversation with that message on top. The arrow back leads here again;
@@ -1418,7 +1567,9 @@ moves it up the order and puts a pin beside its name.
   that terminal instead. `POST /api/terms/search/past` needs no runner. The keyword
   index names the conversations and the best captures are then read, so the text needs one
   whole word the index has, and it keeps 32 KiB of a long transcript. At most 12 conversations are shown and the reading stops after 2 s: the
-  page says which ones were not read and when there may be more. What kb adds to a
+  page says which ones were not read and when there may be more. The ways of one
+  conversation are one result: what they share is shown once, and another way that holds
+  the text in a part of its own stands right below with its lines. What kb adds to a
   prompt, such as recalled memories, is not searched. Secrets are taken out before a line leaves the daemon.
   The text and the lines are kept nowhere, as above; the recent queries of `kb queries`
   do not have them either.
@@ -2407,6 +2558,12 @@ asks addressed to you), as "2 pending". The Agents tab has the number of agents 
 run, as "3 running" and in the working colour: it is no call for you. An agent that
 failed adds nothing to it.
 
+**The documents of the project.** When the project of the terminal has corpora of
+documents, its name in the title bar is a link to the first one, and the Now tab ends
+with **Documents of NAME**, on a phone too. The corpus menu lists the others. It is
+the same for Claude Code and omp: only the project's folder counts. Keep in kb in the
+Files tab has no choice of corpus: it always writes to the one of `[terminal.files]`.
+
 **Now: omp's checklist.** For an omp session the Now tab shows one line above
 Activity, such as "3 of 8 · now: <item>", taken from the newest `todo` call of the
 conversation (finished items, all items, the item marked in progress). It reads the
@@ -2993,6 +3150,12 @@ finds text in them, says "left behind" beside the result and opens them when you
 Copy conversation leaves them out. It is the same for Claude Code and omp; when the line
 appears is in [Live sessions](live-sessions.md#going-back-in-the-same-conversation).
 
+**Where another way starts.** Where another session of the same conversation parts from
+this one stands one line with **Open**; several from one place are one line with **Show**.
+A line that comes later leaves the text you read where it is. What is said there, and in
+the rows of the Terminals page, is in
+[the ways of a conversation](web-ui.md#the-ways-of-a-conversation).
+
 **Closing it.** The **Close** button in the reader's bar; the title bar's icon
 again (when the reader is in the pane and the title bar is on show); Esc while
 the keyboard focus is inside the reader (an open find field takes its own Esc
@@ -3130,7 +3293,10 @@ or on a subagent's turns.
 - **The sheet** asks for a title (the answer's first heading, else its first
   sentence), a corpus and tags (none). The corpus is the last one you chose in this
   browser for this project, else the one named like the project (or that lists it
-  in `project_slugs`), else the first; memory corpora are not offered. Enter saves.
+  in `project_slugs`), else the first [corpus of the project](configuration.md#projectsid)
+  that nobody outside can see as far as kb knows, else the first; memory corpora are
+  not offered. The corpora of the project are first in the list. One that others can
+  see is marked, and a line under the list says how. Enter saves.
   The browser keeps the names of projects and corpora
   (`kb-save-answer-corpus`), never a text.
 - **The note** is an ordinary [note](web-ui.md#layout--routes): the Markdown as the
@@ -4030,8 +4196,9 @@ but for the one part that is named. In this order:
    it anew and writes it on the prompt. A finished row says "uploaded", and only when kb
    has no copy also why.
 2. **Shown by this session**: the documents the agent wrote into kb, a `kb desk` draft
-   above all ("draft"). The name opens the page in kb, in a new tab. Memories and the
-   pages about kept files are not listed. It is the list of the Knowledge tab, without
+   above all ("draft"). The name opens the page in kb, in a new tab. Which corpus drafts
+   go to is [`desk_kb`](configuration.md#servercapture) in the config; without it an
+   agent has to name one each time. Memories and the pages about kept files are not listed. It is the list of the Knowledge tab, without
    its memories.
 3. **Changed in this folder**: see below.
 4. **Attached to this terminal**: every file that was uploaded, pasted, dropped or sent
@@ -4111,6 +4278,11 @@ What the session showed and the kept files stay.
   cancelled while in flight (no error toast; the file may already be in `up/`), and
   a successful send refreshes the `up/` listing. In Changes, a collapsed edited-file
   row shows a chevron that turns when its diff is open.
+- **Documents a session left behind.** On the page of a session, also one that has ended,
+  **Left in the folder** lists the Markdown and HTML files it made outside every corpus, with
+  **Keep in kb** (`POST /api/terms/files/keep`, runner op `fs_doc`; a runner from before it
+  answers `terminal-runner-too-old`). The copy is the document itself, below `kept/` in the
+  files corpus, so it is read and searched like any other; it is not in the list above.
 - **Not in everyday results.** The files corpus is left out of `scope=all`
   search and the context pack unless `[terminal.files] federated = true` or the
   search asks for it, by the name of the kb (`kb=`) or by its kind
@@ -5174,7 +5346,8 @@ composer stay and Fit to phone floats over the pane.
     screen of the terminal. Its keys go the way of
     [an answer from the list](#the-terminals-hub), under the same rules: they name
     the prompt the daemon read off the screen, and without one there are none (the
-    key bar below has every key, and compares nothing). The keys per harness are in
+    key bar below has every key, and compares nothing). A permission question is
+    [the card](web-ui.md#the-permission-card) here too. The keys per harness are in
     [web-ui.md](web-ui.md#choice-bar-keys-per-harness).
   - Guards for the claude harness (the `backgroundGuard` capability; omp has none): every message that is exactly `/bg` asks for
     confirmation first, and so does `Left`, but only when the line may be empty. The browser keeps, per terminal and in memory, a
@@ -6238,7 +6411,12 @@ shares are a guide, and neither figure is turned into the other.
 - **What is not in them**, and the panel says so: the turn under way, agents that
   report no usage (Grok, OpenCode) or none with a time (Codex reports one sum per
   session), turns that were cleared or taken back, calls an agent makes on the
-  side (titles, compaction). A session that was forked repeats what it copied.
+  side (titles, compaction).
+- **Another way of a conversation** (a fork, a branch) repeats
+  what was said before the two parted. Those tokens were spent once, so they count to the
+  older session, or to the oldest one that is still saved. The session's own page keeps
+  its whole total. Until kb has compared the two, which it does when a capture arrives,
+  both count in full.
 - **After the upgrade** the captures of the last eight days are counted once in
   the background, one file at a time with a pause. Until then they are "not
   counted yet".
@@ -6333,5 +6511,10 @@ daemon turns into a typed `runner-too-old` refusal and otherwise ignores.
   running (`{id, reason, by, end_at, exit_status, forced, harness, cwd,
   resume_sid, renderer, started_unix, ...}`), so a host kill or an exit the
   daemon did not witness still reads back with its reason.
+- `copy {sid, to_sid, before?}`, `swap {id, to_sid}` and `swapped {id, to_sid}` belong to
+  [another way of a conversation](#another-way-and-back-to-an-earlier-message). `copy`
+  answers `{harness, session_id, message_key, from_last_step, reused}`; `swap` says only
+  that the line was sent; `swapped` is the daemon's word that the session began, and from
+  then on the terminal resumes that one.
 - `launch` gains an optional `id`: a resume reuses the terminal's id, and the
   runner accepts it only when no holder with that id exists.

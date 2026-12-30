@@ -7,7 +7,8 @@
 //! to a lance read-only open if the daemon isn't reachable. `--offline` forces
 //! lance, `--daemon URL` forces HTTP.
 
-use super::search_groups::{self, Kind, Question, Since};
+use super::search_groups::{self, quoted, Kind, Question, Since};
+use super::search_words::{self, AboutWords, Searched, FEW};
 use super::{load_config_or_default, resolve_config_path};
 use crate::http;
 use anyhow::{anyhow, Result};
@@ -34,6 +35,7 @@ const LIMIT: u32 = 20;
 pub struct Choices {
     pub also: Vec<String>,
     pub kind: Option<Kind>,
+    pub runs: bool,
     pub project: Option<String>,
     pub since: Option<String>,
     pub tool: Option<String>,
@@ -46,6 +48,7 @@ impl Choices {
         let kind = self.kind.is_some_and(|k| k != Kind::Documents);
         given(&[
             ("--kind", kind),
+            ("--runs", self.runs),
             ("--also", !self.also.is_empty()),
             ("--project", self.project.is_some()),
             ("--since", self.since.is_some()),
@@ -92,6 +95,9 @@ struct Hit {
     /// output byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kb: Option<String>,
+    /// No word of the search is in it. Read, never printed.
+    #[serde(default, skip_serializing)]
+    by_meaning: Option<bool>,
 }
 
 /// What the CLI asks the daemon for: the `scope=` query value (None =
@@ -273,6 +279,7 @@ async fn run_inner(
                 read_to_unix,
                 bearer,
                 json,
+                daemon,
             )
             .await;
         }
@@ -298,11 +305,16 @@ async fn search_kinds(
 ) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let since = choices.since.as_deref().map(|s| Since::parse(s, now));
+    let project = choices.project.map(|p| p.trim().to_string());
+    if project.as_deref() == Some("") {
+        return Err(anyhow!("--project is empty; give a name or leave it out"));
+    }
     let question = Question {
         text: q.to_string(),
         also: choices.also,
-        kind: choices.kind,
-        project: choices.project,
+        kind: choices.kind.or(choices.runs.then_some(Kind::Conversations)),
+        runs: choices.runs,
+        project,
         since: since.transpose()?,
         until_unix: None,
         tool: choices.tool,
@@ -443,17 +455,82 @@ async fn search_via_http(
     read_to: Option<i64>,
     bearer: Option<&str>,
     json: bool,
+    // `--daemon` as it was given.
+    forced: Option<&str>,
 ) -> Result<()> {
     let body = fetch_hits(
         daemon, q, kb, scope, mode, limit, category, read_from, read_to, bearer,
     )
     .await?;
+    // A search by meaning has no words, and a category or the time of a reading
+    // can be why nothing is there.
+    let by_words = mode != "semantic" && category.is_none() && read_from.is_none();
+    let with_words = with_words(&body.hits);
+    let about = if by_words && read_to.is_none() && with_words <= FEW && !q.trim().is_empty() {
+        about_words(daemon, q, kb, bearer).await
+    } else {
+        None
+    };
+    let again = |text: &str| older_command(text, kb, scope, mode, limit, forced);
     if json {
-        print_hits_json(&body.hits, body.ms, daemon)?;
+        let about = about.map(|a| a.json(again));
+        print_hits_json(&body.hits, body.ms, daemon, about)?;
     } else {
         print_hits(&body.hits, body.ms, daemon);
+        if let Some(line) = about.and_then(|a| a.line(q, with_words == 0, true, again)) {
+            println!("{line}");
+        }
     }
     Ok(())
+}
+
+/// How many of `hits` have a word of the search.
+fn with_words(hits: &[Hit]) -> usize {
+    let has = hits.iter().filter(|h| h.by_meaning != Some(true));
+    has.count()
+}
+
+/// This search names no kind: without `--kb` it is over every corpus.
+async fn about_words(
+    daemon: &str,
+    q: &str,
+    kb: Option<&str>,
+    bearer: Option<&str>,
+) -> Option<AboutWords> {
+    let client = http::client_with_timeout_and_bearer(10, bearer).ok()?;
+    let searched = match kb {
+        Some(kb) => Searched::Corpus(kb),
+        None => Searched::Kinds(vec!["corpora"]),
+    };
+    search_words::ask(&client, daemon, q, &searched).await
+}
+
+/// The search over documents for `text`, with the flags that were given.
+fn older_command(
+    text: &str,
+    kb: Option<&str>,
+    scope: Option<&str>,
+    mode: &str,
+    limit: u32,
+    daemon: Option<&str>,
+) -> String {
+    // Without any of its flags the command would be the search over four kinds.
+    let bare = kb.is_none() && scope.is_none();
+    let mut flags = String::new();
+    for (flag, value) in [
+        ("--kb", kb),
+        ("--scope", scope),
+        ("--mode", Some(mode).filter(|m| bare || *m != MODE)),
+        ("--daemon", daemon),
+    ] {
+        if let Some(value) = value {
+            flags.push_str(&format!(" {flag} {}", quoted(value)));
+        }
+    }
+    if limit != LIMIT {
+        flags.push_str(&format!(" --limit {limit}"));
+    }
+    search_words::command(text, &flags)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -562,13 +639,14 @@ async fn search_offline(
             path: r.path,
             kb_category: r.kb_category,
             kb: None,
+            by_meaning: None,
         })
         .filter(|h| category_matches(category, h.kb_category.as_deref()))
         .take(limit as usize)
         .collect();
 
     if json {
-        print_hits_json(&hits, ms, "(offline)")?;
+        print_hits_json(&hits, ms, "(offline)", None)?;
     } else {
         print_hits(&hits, ms, "(offline)");
     }
@@ -591,12 +669,20 @@ fn print_hits(hits: &[Hit], ms: u64, source: &str) {
     }
 }
 
-fn print_hits_json(hits: &[Hit], ms: u64, source: &str) -> Result<()> {
-    let value = serde_json::json!({
+fn print_hits_json(
+    hits: &[Hit],
+    ms: u64,
+    source: &str,
+    words: Option<serde_json::Value>,
+) -> Result<()> {
+    let mut value = serde_json::json!({
         "hits": hits,
         "ms": ms,
         "source": source,
     });
+    if let Some(words) = words {
+        value["words"] = words;
+    }
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
@@ -636,6 +722,35 @@ mod tests {
         };
         assert!(documents_only(&["--kb"], "words", &documents).unwrap());
         assert!(!documents_only(&[], "words", &documents).unwrap());
+    }
+
+    #[test]
+    fn the_command_for_other_words_is_the_same_search() {
+        assert_eq!(
+            older_command("jam", Some("notes"), None, MODE, LIMIT, None),
+            "kb search 'jam' --kb 'notes'"
+        );
+        assert_eq!(
+            older_command("jam", None, None, MODE, LIMIT, None),
+            "kb search 'jam' --mode 'hybrid'"
+        );
+        let url = "http://127.0.0.1:4100";
+        assert_eq!(
+            older_command("jam", None, Some("all"), "keyword", 5, Some(url)),
+            format!("kb search 'jam' --scope 'all' --mode 'keyword' --daemon '{url}' --limit 5")
+        );
+    }
+
+    #[test]
+    fn a_hit_by_meaning_only_does_not_have_the_words() {
+        let hits: Vec<Hit> = serde_json::from_value(serde_json::json!([
+            {"id": "a", "title": "A", "path": "/a"},
+            {"id": "b", "title": "B", "path": "/b", "by_meaning": true},
+        ]))
+        .unwrap();
+        assert_eq!(with_words(&hits), 1);
+        let printed = serde_json::to_value(&hits).unwrap();
+        assert!(printed[1].get("by_meaning").is_none(), "{printed}");
     }
 
     #[test]

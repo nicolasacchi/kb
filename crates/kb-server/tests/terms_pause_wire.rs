@@ -317,6 +317,45 @@ async fn a_paused_terminal_the_runner_forgot_is_still_listed() {
     );
 }
 
+/// Nothing holds a paused terminal, so its session gets the name; taken back, the
+/// row has no label of before either.
+#[tokio::test]
+async fn renaming_a_paused_terminal_names_its_session() {
+    let reboot = golden("paused_after_reboot_ledger_only");
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = reboot["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let rename = |body: serde_json::Value| {
+        reqwest::Client::new()
+            .patch(format!("http://{addr}/api/terms/c0ffee01"))
+            .header("Origin", format!("http://{addr}"))
+            .header("x-kb-intent", "terminal")
+            .json(&body)
+            .send()
+    };
+    // Without a word of its session there is nothing to keep a label.
+    let only = rename(serde_json::json!({"label": "Shed"})).await.unwrap();
+    assert_eq!(only.status().as_u16(), 404);
+    for (label, shown) in [
+        ("Shed", serde_json::json!("Shed")),
+        ("", serde_json::Value::Null),
+    ] {
+        let body = serde_json::json!({"label": label, "name_session": true});
+        let resp = rename(body).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{label:?}");
+        let said: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(
+            (&said["label"], &said["session_named"]),
+            (&shown, &true.into())
+        );
+        let list: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+        assert_eq!(row_of(&list, "c0ffee01").unwrap()["label"], shown, "{list}");
+    }
+}
+
 /// The reap clears the ledger, or the row would come straight back; a
 /// ledger-only row (the runner answers not-found) is cleared the same way.
 #[tokio::test]

@@ -184,11 +184,14 @@ export function rememberCorpus(project: string, kb: string): void {
   }
 }
 
-/** The last corpus chosen here for this project, else the project's own, else the first; "" when there is none. */
-export function defaultCorpus(corpora: readonly Corpus[], project: string): string {
+/**
+ * The last corpus chosen here for this project, else the one named like it, else `offered` (the project's by its folder
+ * or by the configuration, `lib/saveIn.ts`), else the first; "" when there is none.
+ */
+export function defaultCorpus(corpora: readonly Corpus[], project: string, offered: string | null = null): string {
   const last = chosen().find(([p]) => p === project)?.[1];
   const own = (k: Corpus): boolean => k.name === project || k.project_slugs?.includes(project);
-  return (corpora.find((k) => k.name === last) ?? corpora.find(own) ?? corpora[0])?.name ?? "";
+  return (corpora.find((k) => k.name === last) ?? corpora.find(own) ?? corpora.find((k) => k.name === offered) ?? corpora[0])?.name ?? "";
 }
 
 // ----- what was saved in this visit -----

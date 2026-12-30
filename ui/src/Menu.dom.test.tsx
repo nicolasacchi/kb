@@ -2,7 +2,7 @@
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Menu, type MenuItem } from "./Menu";
+import { Menu, menuMaxHeight, type MenuItem } from "./Menu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -150,6 +150,15 @@ for (const variant of ["menu", "listbox"] as const) {
     });
   });
 }
+
+describe("Menu height", () => {
+  it("a surface that fits is left alone, a taller one ends before the edge of the window", () => {
+    expect(menuMaxHeight(40, 600, 720)).toBeUndefined();
+    expect(menuMaxHeight(40, 672, 720)).toBeUndefined();
+    expect(menuMaxHeight(40, 700, 720)).toBe(672);
+    expect(menuMaxHeight(700, 300, 720)).toBe(160);
+  });
+});
 
 describe("Menu trigger and surface options", () => {
   it("a render-prop trigger gets the open state, a ref and aria props", () => {

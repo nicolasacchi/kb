@@ -53,6 +53,7 @@ pub mod term_sessions;
 pub mod tmux;
 pub mod upload;
 pub mod usage_limits;
+pub mod way;
 
 pub use config::RunnerConfig;
 
@@ -140,6 +141,9 @@ pub enum RunnerError {
     NotStale(String),
     /// A pause was refused by one of its guards (BPH-S1): nothing changed.
     PauseAborted(PauseAbort, String),
+    /// A copy for another way of a conversation, or the change to one, was
+    /// refused; the code is the first field, one of [`way`].
+    Way(&'static str, String),
     /// Input or an attach arrived for a terminal that is being paused
     /// (BPH-S1): the typed refusal the browser turns into "your text is
     /// kept".
@@ -214,6 +218,7 @@ impl RunnerError {
             RunnerError::Denied(_) => "denied",
             RunnerError::NotStale(_) => "not-stale",
             RunnerError::PauseAborted(a, _) => a.code(),
+            RunnerError::Way(code, _) => code,
             RunnerError::Pausing(_) => "pausing",
         }
     }
@@ -251,6 +256,7 @@ impl RunnerError {
             | RunnerError::Denied(m)
             | RunnerError::NotStale(m)
             | RunnerError::PauseAborted(_, m)
+            | RunnerError::Way(_, m)
             | RunnerError::Pausing(m)
             | RunnerError::Internal(m) => m.clone(),
         }
@@ -367,6 +373,22 @@ impl<S: Supervisor> Drop for PausingMark<'_, S> {
     }
 }
 
+/// Keys are held while this is alive ([`Runner::hold_keys`]).
+pub(crate) struct HeldKeys<'a, S: Supervisor> {
+    runner: &'a Runner<S>,
+    id: String,
+}
+
+impl<S: Supervisor> Drop for HeldKeys<'_, S> {
+    fn drop(&mut self) {
+        self.runner
+            .held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
+    }
+}
+
 pub struct Runner<S: Supervisor> {
     pub cfg: RunnerConfig,
     pub tmux: RealTmux,
@@ -402,6 +424,9 @@ pub struct Runner<S: Supervisor> {
     /// these are refused as `pausing` BEFORE they would wait on the per-id
     /// lock the pause holds.
     pausing: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Terminals in which the runner itself types right now ([`way::swap`]): the
+    /// keys of everybody else wait for it.
+    held: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Runner<DirectSupervisor> {
@@ -431,6 +456,7 @@ impl Runner<DirectSupervisor> {
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
+            held: std::sync::Mutex::default(),
         }
     }
 }
@@ -456,6 +482,7 @@ impl Runner<SystemdSupervisor> {
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
+            held: std::sync::Mutex::default(),
         }
     }
 }
@@ -483,6 +510,7 @@ impl<S: Supervisor> Runner<S> {
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
+            held: std::sync::Mutex::default(),
         }
     }
 
@@ -501,6 +529,33 @@ impl<S: Supervisor> Runner<S> {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(id)
+    }
+
+    /// Hold the keys of every viewer of `id` until the returned guard drops.
+    /// `None` when they are held already.
+    pub(crate) fn hold_keys(&self, id: &str) -> Option<HeldKeys<'_, S>> {
+        let mut set = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        set.insert(id.to_string()).then(|| HeldKeys {
+            runner: self,
+            id: id.to_string(),
+        })
+    }
+
+    /// Wait while the keys of `id` are held: they arrive afterwards, in order.
+    pub(crate) async fn keys_free(&self, id: &str) -> Result<(), RunnerError> {
+        let until = tokio::time::Instant::now() + way::HOLD_MAX;
+        while self
+            .held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(id)
+        {
+            if tokio::time::Instant::now() >= until {
+                return Err(RunnerError::Busy(format!("terminal {id} takes no keys")));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Ok(())
     }
 
     /// Mark `id` as being paused; the mark is removed when the returned

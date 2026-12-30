@@ -21,6 +21,7 @@
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
+import { CHANGED_COPY } from "../../api/dispatch";
 import { readTermScreen, type TermPrompt } from "../../api/terms";
 import { markAnswered } from "../../lib/answeredHere";
 import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
@@ -37,7 +38,7 @@ import {
   sendKeys,
   type Drive,
 } from "../phone/driveApi";
-import { ANSWERED_COPY } from "../agentAsks";
+import { ANSWERED_UNSENT as ANSWERED_COPY } from "../needs/askFacts";
 import { tellOnce } from "../inputLine";
 import { targetsMoved, targetsSettled } from "../pressGuards";
 import { SHOWN_COLS, answerKeys, markedOption, movesOnly, optionsOf, refuses, shownLines, withOptions, type Asking } from "./answerModel";
@@ -58,13 +59,13 @@ export const ANSWER_FREE_MS = 31_000;
 /** Lines of the screen that are shown when there is no prompt to be seen on it. */
 const TAIL_LINES = 12;
 
-export const STALE_PROMPT_COPY = "The prompt changed. Check it and answer again.";
+export const STALE_PROMPT_COPY = CHANGED_COPY;
 export { ANSWERED_COPY };
 export const UNREAD_COPY = "The screen cannot be read. Look at the terminal.";
 export const UNSEEN_COPY = "kb cannot see the question. Look at the terminal.";
 export const CUT_COPY = "The question does not fit on the screen. Answer in the terminal.";
 export const ABRIDGED_COPY = "Only a part of the command is shown. Approve it in the terminal, or refuse it here.";
-export const JUST_TYPED_COPY = "The terminal got a key a moment ago. Check the question and answer again.";
+export const JUST_TYPED_COPY = "The terminal got a key a moment ago. Nothing was sent. Check the question and answer again.";
 export const SENT_COPY = "Answer sent.";
 export const LATE_COPY = "Answer sent. The agent has not reported back yet.";
 
@@ -171,6 +172,8 @@ export interface Answer {
   how: string;
   /** The prompt, or else the end of the screen, as it is shown. */
   lines: string[];
+  /** The prompt that is asked, or was just answered; empty where none is seen. */
+  said: string[];
   /** `lines` are the prompt, all of it. */
   whole: boolean;
   /** No key counts now. */
@@ -202,6 +205,8 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
   const [given, setGiven] = useState<Given | null>(null);
   const [late, setLate] = useState<Given | null>(null);
   const [free, setFree] = useState<Given | null>(null);
+  /** The last answer was refused for another question: said until the next one, for a toast goes by itself. */
+  const [unsent, setUnsent] = useState(false);
   const inFlight = useRef(false);
 
   const prompt = shot?.prompt ?? null;
@@ -246,6 +251,7 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
     if (inFlight.current || off || prompt === null || (!moves && !targetsSettled())) return;
     inFlight.current = true;
     setSending(true);
+    setUnsent(false);
     try {
       const r = await sendKeys(drive, b.seq, moves ? undefined : prompt.token);
       if (r.kind === "sent") {
@@ -266,6 +272,7 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
         return;
       }
       const refused = e instanceof DriveError && e.type !== null ? REFUSED[e.type] : undefined;
+      if (refused === STALE_PROMPT_COPY) setUnsent(true);
       if (refused !== undefined) {
         // Nothing went. Show what is asked now, if anything is.
         again();
@@ -286,6 +293,7 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
   else if (shot?.cut) note = CUT_COPY;
   else if (shot !== null && prompt === null) note = UNSEEN_COPY;
   else if (abridged) note = ABRIDGED_COPY;
+  else if (unsent) note = STALE_PROMPT_COPY;
 
   const offer = (keys: readonly ChoiceButton[]): ChoiceButton[] => {
     if (plan.mode !== "keys" || (prompt === null && !reading && !answered)) return [];
@@ -301,6 +309,7 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
     options: optionsOf(plan.options, said),
     how: plan.mode === "keys" && keys.length > 0 ? (plan.how ?? "") : "",
     lines: prompt !== null ? said : shownLines(shot?.tail ?? []),
+    said,
     whole: prompt !== null,
     off,
     reading,

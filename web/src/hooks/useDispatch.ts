@@ -15,7 +15,9 @@ import {
   type DispatchRule,
 } from "../api/dispatch";
 import type { RequestKind } from "../api/generated/RequestKind";
-import { bannerActs, boardAsk, boardHolds, handOverEnds, mergeActs, pendingCount } from "../lib/dispatchBoard";
+import type { LiveStatusRow } from "../api/sessions";
+import { rowRequest } from "../lib/liveRowWire";
+import { bannerActs, boardAsk, boardHolds, boardPermission, handOverEnds, mergeActs, pendingCount } from "../lib/dispatchBoard";
 
 export const DISPATCH_KEY = ["dispatch"] as const;
 export const DISPATCH_LIST_KEY = ["dispatch", "list"] as const;
@@ -194,6 +196,18 @@ export function useBoardAsk(sid: string, kind?: RequestKind): string | null {
   const probe = useQuery(DISPATCH_PROBE_OPTIONS).data;
   const open = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled: probe?.kind === "ok" }).data;
   return probe?.kind === "ok" && open?.kind === "ok" ? boardAsk(open.data.items, sid, kind) : null;
+}
+
+/**
+ * PERMCARD: the request on the Dispatch board that is the permission question of `row`, to be answered there from any
+ * page; null when there is none, or none is known. A null `row` asks for no permission.
+ */
+export function useBoardPermission(row: LiveStatusRow | null): DispatchAct | null {
+  const probe = useQuery({ ...DISPATCH_PROBE_OPTIONS, enabled: row !== null }).data;
+  const open = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled: row !== null && probe?.kind === "ok" }).data;
+  if (row === null || probe?.kind !== "ok" || open?.kind !== "ok") return null;
+  const request = rowRequest(row);
+  return boardPermission(open.data.items, { session_id: row.session_id, tool: request?.tool ?? row.blocked_tool, line: request?.summary });
 }
 
 /** The same, read again now: what the board showed may have been answered since. */

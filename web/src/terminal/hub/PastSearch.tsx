@@ -8,15 +8,17 @@
 // before the operator confirms there. A conversation that runs in a terminal now has a link to that one
 // instead, and one that runs elsewhere says so. Like the terminals' lines, all of it is somebody's content: text nodes, in this page only.
 
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import type { TermSearchPastLine } from "../../api/generated/TermSearchPastLine";
 import type { TermSearchPastReply } from "../../api/generated/TermSearchPastReply";
 import type { TermSearchPastSession } from "../../api/generated/TermSearchPastSession";
 import { useFoundDoor, type FoundDoor } from "../../hooks/useFoundDoor";
 import type { Said } from "../../lib/foundPlace";
+import { runFact, runsText } from "../../lib/foundRuns";
 import { foundLineUrl, sessionTurnUrl } from "../../lib/sessionsUrl";
 import { launchHarnessLabel } from "../../lib/termLaunch";
+import { foundWords } from "../../lib/sessionWays";
 import { timeAgo } from "../../lib/time";
 import { DriveError } from "../phone/driveApi";
 import { busyLabel, type BusyPlace } from "./elsewhere";
@@ -42,6 +44,9 @@ export function pastFailure(err: unknown): string {
 
 const conversations = (n: number): string => (n === 1 ? "1 past conversation" : `${n} past conversations`);
 
+/** Runs that worked by themselves. A daemon of before does not tell them apart. */
+const runsOf = (reply: TermSearchPastReply): readonly TermSearchPastSession[] => reply.runs ?? [];
+
 /** The one line under the group's heading. */
 function note(state: PastState): string {
   switch (state.k) {
@@ -55,9 +60,10 @@ function note(state: PastState): string {
       return state.why;
     case "done": {
       const { sessions, more, partial } = state.reply;
-      const unread = sessions.filter((s) => s.lines.length === 0).length;
+      const unread = sessions.filter((s) => s.lines.length === 0 && !s.by_name).length;
       const found = sessions.length - unread;
-      const said = [found === 0 ? "Nothing found in past conversations." : `Found in ${conversations(found)}.`];
+      const none = runsOf(state.reply).some((r) => r.lines.length > 0) ? "Found only in runs that worked by themselves." : "Nothing found in past conversations.";
+      const said = [found === 0 ? none : `Found in ${conversations(found)}.`];
       if (unread > 0) said.push(`Not finished: ${conversations(unread)} not read in time.`);
       else if (partial) said.push("Not finished: some could not be searched.");
       if (more) said.push("There may be more: only the best matches were read.");
@@ -69,6 +75,7 @@ function note(state: PastState): string {
 const WHO: Readonly<Record<TermSearchPastLine["role"], string>> = {
   user: "you",
   assistant: "agent",
+  brief: "brief",
   helper: "helper",
   kb: "kb",
   tool: "tool",
@@ -79,6 +86,7 @@ function Conversation({
   text,
   rows,
   filter,
+  another = false,
   where,
   door,
 }: {
@@ -86,6 +94,8 @@ function Conversation({
   text: string;
   rows: readonly HubRow[];
   filter?: HubFilter;
+  /** Of the conversation right above it: another session of it. */
+  another?: boolean;
   /** It runs now, in no terminal of its own. */
   where: BusyPlace | undefined;
   door: (href: string, said?: Omit<Said, "words">) => FoundDoor;
@@ -131,7 +141,12 @@ function Conversation({
         {act}
       </div>
       <p className="kb-hubfind__more" data-testid="hub-past-facts">
-        {[s.project ?? "", launchHarnessLabel(s.harness)].filter((f) => f !== "").join(" · ")}
+        {[
+          another ? "" : (s.project ?? ""),
+          launchHarnessLabel(s.harness),
+          another || s.origin !== undefined ? foundWords(s) : "",
+          runFact(s) ?? "",
+        ].filter((f) => f !== "").join(" · ")}
         {open !== null || where !== undefined || ended === "" ? null : (
           <>
             {" · "}
@@ -142,7 +157,7 @@ function Conversation({
         )}
       </p>
       {s.lines.length === 0 ? (
-        <p className="kb-hubfind__more">Not read in time. It may hold the text.</p>
+        <p className="kb-hubfind__more">{s.by_name ? "You gave it this name." : "Not read in time. It may hold the text."}</p>
       ) : (
         <ul className="kb-hubfind__hits">
           {s.lines.map((l, i) => (
@@ -181,17 +196,37 @@ export function PastSearch({
   entry?: string;
 }): ReactElement {
   const door = useFoundDoor(text, entry);
+  // The runs are closed again with every new answer, and open when there is nothing else to show.
+  const reply = state.k === "done" ? state.reply : null;
+  const [turned, setTurned] = useState<{ of: TermSearchPastReply; open: boolean } | null>(null);
+  const runs = reply === null ? [] : runsOf(reply);
+  const open = turned !== null && turned.of === reply ? turned.open : reply?.sessions.length === 0;
+  // The other ways of a conversation stand right under it.
+  const row = (s: TermSearchPastSession) =>
+    [s, ...(s.ways ?? [])].map((w) => (
+      <Conversation key={w.session_id} session={w} text={text} rows={rows} filter={filter} where={busy.get(w.session_id)} door={door} another={w !== s} />
+    ));
   return (
     <>
       {state.k === "idle" ? null : <h2 className="kb-hubfind__group">{heading}</h2>}
       <p className="kb-hubfind__note" role="status" data-testid="hub-past-note">
         {note(state)}
       </p>
-      {state.k !== "done"
-        ? null
-        : state.reply.sessions.map((s) => (
-            <Conversation key={s.session_id} session={s} text={text} rows={rows} filter={filter} where={busy.get(s.session_id)} door={door} />
-          ))}
+      {reply?.sessions.flatMap(row)}
+      {reply !== null && runs.length > 0 ? (
+        <p className="kb-hubfind__more">
+          <button
+            type="button"
+            className="kb-hubfind__act"
+            data-testid="hub-past-runs"
+            aria-expanded={open}
+            onClick={() => setTurned({ of: reply, open: !open })}
+          >
+            {runsText(runs.length)}
+          </button>
+        </p>
+      ) : null}
+      {open ? runs.flatMap(row) : null}
     </>
   );
 }

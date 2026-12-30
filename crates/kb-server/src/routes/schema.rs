@@ -118,6 +118,8 @@ const V0_0_1_TYPES: &[&str] = &[
     // both for live updates without a refetch.
     "session.captured",
     "session.deleted",
+    // A person gave a session a name, or took it back. Never the name itself.
+    "session.named",
     // Lance dataset maintenance — `compact_all` lifecycle. Emitted by
     // the startup auto-compact heuristic and by the explicit
     // `POST /api/kb/{kb}/compact` route. Payload carries `{kb, trigger,
@@ -301,6 +303,9 @@ const V0_0_1_TYPES: &[&str] = &[
     // durable mutation, payload `{rev}` only, never a name). Emitter:
     // `terminal::groups`.
     "groups.changed",
+    // Which session was opened from which changed (one event per change, payload
+    // `{rev}` only: no id, no text). Emitter: `session_links`.
+    "session.link",
 ];
 
 #[derive(Debug, Serialize)]
@@ -520,6 +525,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         ]}),
         "session.state" => json!({"type": kind, "payload": SESSION_STATE_KEYS}),
         "session.status" => json!({"type": kind, "payload": SESSION_STATUS_KEYS}),
+        "session.named" => json!({"type": kind, "payload": SESSION_NAMED_KEYS}),
         "spa.error" => json!({"type": kind, "payload": SPA_ERROR_KEYS}),
         "term.created" => json!({"type": kind, "payload": TERM_CREATED_KEYS}),
         "term.ended" => json!({"type": kind, "payload": TERM_ENDED_KEYS}),
@@ -533,6 +539,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "term.quiet" => json!({"type": kind, "payload": TERM_QUIET_KEYS}),
         "ideas.changed" => json!({"type": kind, "payload": IDEAS_CHANGED_KEYS}),
         "groups.changed" => json!({"type": kind, "payload": GROUPS_CHANGED_KEYS}),
+        "session.link" => json!({"type": kind, "payload": SESSION_LINK_KEYS}),
         _ => unreachable!("contains-check above"),
     };
     Json(schema).into_response()
@@ -633,9 +640,16 @@ pub const TERM_QUIET_KEYS: [&str; 1] = ["rev"];
 /// event; a client refetches.
 pub const IDEAS_CHANGED_KEYS: [&str; 1] = ["rev"];
 
+/// The declared payload keys of `session.named`: whose name it is, never the name.
+pub const SESSION_NAMED_KEYS: [&str; 1] = ["session_id"];
+
 /// The declared payload keys of `groups.changed`: the new revision, nothing else.
 /// A name never rides an event; a client refetches.
 pub const GROUPS_CHANGED_KEYS: [&str; 1] = ["rev"];
+
+/// The declared payload keys of `session.link`: the new revision, nothing else.
+/// Which sessions they are is in the lists; a client refetches.
+pub const SESSION_LINK_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `maintenance.backup.written`.
 pub const BACKUP_WRITTEN_KEYS: [&str; 3] = ["kb", "path", "remote"];

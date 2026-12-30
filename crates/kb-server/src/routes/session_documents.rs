@@ -50,6 +50,9 @@ const MASS_EDIT_LOOKUPS: usize = 10;
 pub enum WrittenHow {
     Wrote,
     Edited,
+    // A copy kept from the folder of the session (KEEPPLANS). A plain comment:
+    // the generated TypeScript type stays one line.
+    Kept,
 }
 
 /// The one session that stands for a document. A helper session, or a later
@@ -61,7 +64,8 @@ pub struct WrittenBy {
     pub kb: String,
     pub display_name: String,
     pub harness: String,
-    /// Start of the session that wrote or edited it (unix seconds).
+    /// Start of the session that wrote or edited it, or when the copy was kept
+    /// (unix seconds).
     pub at: i64,
     pub how: WrittenHow,
     /// How many other sessions wrote or edited it. Reads never count.
@@ -76,7 +80,7 @@ pub(super) struct Touch<'a> {
 }
 
 /// The parts of a segmented session are one session.
-fn logical_id(s: &SessionOut) -> &str {
+pub(super) fn logical_id(s: &SessionOut) -> &str {
     s.segment_of.as_deref().unwrap_or(&s.session_id)
 }
 
@@ -170,6 +174,7 @@ async fn first_writer<'a>(
             let did = match how {
                 WrittenHow::Wrote => t.wrote,
                 WrittenHow::Edited => t.edited,
+                WrittenHow::Kept => false,
             };
             if !did {
                 continue;
@@ -251,14 +256,21 @@ pub(super) const CARD_DOCUMENTS_CAP: usize = 20;
 /// taken for it.
 ///
 /// Memories and sessions have their own sections, and uploads to a terminal
-/// are not documents, so those corpora are left out.
+/// are not documents, so those corpora are left out. So is a document it has only
+/// because it copied the message in which an older session wrote it: the document
+/// names that one.
 pub(super) async fn documents_of(
     state: &Arc<KbHandles>,
     session: &SessionOut,
     rows: &[SessionFileRow],
 ) -> (Vec<DocumentItem>, u32) {
+    let links = crate::session_links::known(state).await;
     let mut by_kb: BTreeMap<&str, BTreeMap<&str, bool>> = BTreeMap::new();
     for r in rows {
+        let shares = &links.shares;
+        if shares.repeats_change(&r.session_id, &r.path, &r.action) {
+            continue;
+        }
         let (true, Some(kb), Some(id)) = (r.in_corpus, &r.target_kb, &r.target_artifact_id) else {
             continue;
         };

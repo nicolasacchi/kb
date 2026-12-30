@@ -19,6 +19,10 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
   color: var(--ink);
 }
+/* One that is taller than the window scrolls (Menu.tsx): its rows keep their height. */
+.kb-menu__surface > * {
+  flex-shrink: 0;
+}
 .kb-menu__surface--end {
   left: auto;
   right: 0;

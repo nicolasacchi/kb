@@ -56,7 +56,7 @@ describe("searchTerms", () => {
 });
 
 describe("searchPast", () => {
-  const PAST: TermSearchPastReply = { schema: "kb-term-search-past/1", sessions: [], more: false, partial: false };
+  const PAST: TermSearchPastReply = { schema: "kb-term-search-past/1", sessions: [], runs: [], more: false, partial: false };
 
   it("asks its own route with the same body and header", async () => {
     reply = () => json(200, PAST);

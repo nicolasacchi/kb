@@ -14,6 +14,8 @@
 import { memo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { WaysLine } from "../../components/sessions/WaysLine";
+import { rowCount } from "../../lib/sessionWays";
 import { relativeAge } from "../../lib/time";
 import { unsavedNote } from "../../lib/unsaved";
 import { TermAnswer } from "../answer/TermAnswer";
@@ -80,6 +82,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   // While the row shows its answers it says more than the preview, which would lie over them.
   const [answering, setAnswering] = useState(false);
   const peek = usePeekTrigger(term.id, { side: "below", disabled: phone || answering });
+  const count = rowCount(term);
   const age = term.started_unix > 0 ? relativeAge(term.started_unix, now) : "";
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
@@ -139,6 +142,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {term.harness}
             </span>
           ) : null}
+          {count === null ? null : (
+            <span className="kb-ways__count" data-testid="ways-count">
+              {count}
+            </span>
+          )}
         </span>
         <span className="kb-hub__line2">
           {pauseLine !== null ? (
@@ -271,6 +279,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         onPrefs={prefsAnnounced}
         {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
       />
+      {term.origin === undefined ? null : <WaysLine origin={term.origin} />}
       {live ? <GroupNote row={row} now={now} /> : null}
       {live ? <PullList row={row} now={now} /> : null}
       <ManyNote row={row} />

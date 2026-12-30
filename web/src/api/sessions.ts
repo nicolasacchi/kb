@@ -36,7 +36,11 @@ import type { SessionCommitsResponse } from "./generated/SessionCommitsResponse"
 // carries once such a brief was pasted into it.
 import type { HandoffOut } from "./generated/HandoffOut";
 import type { SessionLink } from "./generated/SessionLink";
+import type { SessionWay } from "./generated/SessionWay";
+import type { SharedAnswers } from "./generated/SharedAnswers";
+import type { WayPoint } from "./generated/WayPoint";
 import type { SaveNote } from "./generated/SaveNote";
+import type { LeftItem } from "./generated/LeftItem";
 // MI-W4.6 — the provenance thread's 3rd hop: per-commit touched-file
 // staleness.
 import type { TouchedFileOut } from "./generated/TouchedFileOut";
@@ -288,6 +292,16 @@ export type SummaryLane = {
   /// field means "none").
   continued_from?: SessionLink,
   continued_in?: SessionLink[],
+  /// The one link between sessions (`kb-session-link/1`), omitted when empty:
+  /// where this one came from, and what came from it.
+  origin?: SessionWay,
+  ways?: SessionWay[],
+  /// How many ways its conversation has, from 2 on.
+  way_count?: number,
+  /// The answers it holds that another session wrote first.
+  shared?: SharedAnswers,
+  /// The files changed both here and in another way since they parted.
+  changed_in_both?: string[],
 };
 
 export type OutcomeLane = {
@@ -326,6 +340,9 @@ export type FilesLane = {
   /// an older daemon.
   documents?: { kb: string, source_relative: string, title: string, action: string }[],
   documents_total?: number,
+  /// Left in the folder, the newest first, first 20. Absent from an older daemon.
+  left?: LeftItem[],
+  left_total?: number,
 };
 
 export type DecisionItem = {
@@ -1118,6 +1135,11 @@ interface LeftBehind {
   ids: readonly string[];
   notes: readonly RewoundNote[];
 }
+/** Where the other sessions of the conversation part from this one; absent when there is none. */
+function waysOf(body: Partial<SessionViewResponse>): { ways?: WayPoint[] } {
+  const ways = body.ways_at ?? [];
+  return ways.length > 0 ? { ways } : {};
+}
 function leftOf(body: Partial<SessionViewResponse>): { left?: LeftBehind } {
   const ids = [...(body.rewound_elsewhere ?? []), ...(body.rewound_turns ?? [])];
   return ids.length > 0 ? { left: { ids, notes: body.rewound_notes ?? [] } } : {};
@@ -1135,10 +1157,13 @@ export interface TurnsWithGen {
   turnsTotal: number;
   captureGen: string;
   left?: LeftBehind;
+  ways?: WayPoint[];
 }
 export interface GenProbe {
   unchanged: boolean;
   captureGen: string;
+  /** They can change while the capture stays: another session came from this one meanwhile. */
+  ways?: WayPoint[];
 }
 
 function viewUrl(sessionId: string, params: URLSearchParams): string {
@@ -1190,6 +1215,7 @@ export async function fetchTurnsWithGen(
     turnsTotal: body.turns_total ?? 0,
     captureGen: body.conversation?.capture_gen ?? "",
     ...leftOf(body),
+    ...waysOf(body),
   };
 }
 
@@ -1220,6 +1246,7 @@ export async function probeConversationGen(
   return {
     unchanged: body.conversation?.unchanged === true,
     captureGen: body.conversation?.capture_gen ?? "",
+    ...waysOf(body),
   };
 }
 

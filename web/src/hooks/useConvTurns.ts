@@ -27,6 +27,7 @@ import {
   mergeTurns,
   NOTHING_LEFT,
   visibleTurnCount,
+  withWays,
   type ConvTurnsValue,
   type LeftBehind,
 } from "../terminal/convview/mergeTurns";
@@ -99,7 +100,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
       const held = qc.getQueryData<ConvTurnsValue>(key);
       if (held && held.captureGen) {
         const probe = await probeConversationGen(sid as string, held.captureGen, signal);
-        if (probe.unchanged) return qc.getQueryData<ConvTurnsValue>(key) ?? held;
+        if (probe.unchanged) return withWays(qc.getQueryData<ConvTurnsValue>(key) ?? held, probe.ways);
       }
       let tail: TurnsWithGen | null = null;
       const newest = held && held.captureGen ? held.windows[held.windows.length - 1] : undefined;
@@ -119,7 +120,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
       // Re-read after the await: a loadOlder chain may have committed windows meanwhile.
       const heldNow = qc.getQueryData<ConvTurnsValue>(key);
       if (!tail) return heldNow ?? emptyValue();
-      return mergeTurns(heldNow, { total: tail.turnsTotal, captureGen: tail.captureGen, turns: tail.turns, left: tail.left });
+      return mergeTurns(heldNow, { total: tail.turnsTotal, captureGen: tail.captureGen, turns: tail.turns, left: tail.left, ways: tail.ways });
     },
   });
 

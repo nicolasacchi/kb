@@ -1151,6 +1151,7 @@ async fn api_unreachable_on_reader_host_even_with_valid_bearer() {
         ("POST", "/capture"),
         ("POST", "/api/sessions/find"),
         ("POST", "/api/slates-search"),
+        ("POST", "/api/search/words"),
         ("POST", "/api/lookup"),
     ] {
         let resp = send(

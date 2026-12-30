@@ -20,7 +20,7 @@ export default function WrittenByLine({
       {writtenBy === null && "No session known"}
       {writtenBy && (
         <>
-          {writtenBy.how === "edited" ? "Edited by " : "Written by "}
+          {writtenBy.how === "kept" ? "Kept from " : writtenBy.how === "edited" ? "Edited by " : "Written by "}
           <Link to={sessionTurnUrl(writtenBy.session_id, null)}>
             {writtenBy.display_name}
           </Link>

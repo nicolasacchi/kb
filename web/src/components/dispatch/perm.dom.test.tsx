@@ -59,6 +59,8 @@ function actions(over: Partial<DispatchActions> = {}): DispatchActions {
 }
 
 const NOW = 1_100_000;
+/** The field for a message is behind a button. */
+const writeMessage = (): void => void fireEvent.click(screen.getByTestId("dispatch-perm-message-open"));
 
 describe("the permission card", () => {
   it("shows session, tool and the scrubbed argument, and offers Allow once and Deny but no bare Approve", () => {
@@ -72,6 +74,15 @@ describe("the permission card", () => {
     expect(within(row).queryByRole("button", { name: /^Approve/ })).toBeNull();
   });
 
+  it("says in one sentence what the agent wants, shows the whole command and marks what is hard to undo", () => {
+    const a = perm({ shown_text: "cargo test && rm -rf /srv/demo/build", cwd: "/srv/demo", asked_by: "judge" });
+    render(<NeedsYou acts={[a]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.getByTestId("perm-says").textContent).toBe('The helper "judge" of Claude wants to run a command, in the project folder demo.');
+    expect(screen.getByTestId("dispatch-perm-args").textContent).toBe("cargo test && rm -rf /srv/demo/build");
+    expect(screen.getByTestId("perm-folder").textContent).toBe("Folder: /srv/demo");
+    expect(screen.getAllByTestId("perm-act").map((e) => e.dataset.act)).toEqual(["delete"]);
+  });
+
   it("Allow once sends the card's tool and argument hash", () => {
     render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
     fireEvent.click(screen.getByTestId("dispatch-perm-allow"));
@@ -82,6 +93,8 @@ describe("the permission card", () => {
     render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
     fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "Bash", "cafe01", undefined);
+    expect(screen.queryByTestId("dispatch-perm-message")).toBeNull();
+    writeMessage();
     fireEvent.change(screen.getByTestId("dispatch-perm-message"), { target: { value: "  PINEAPPLE  " } });
     fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "Bash", "cafe01", "PINEAPPLE");
@@ -189,6 +202,7 @@ describe("the permission card", () => {
     fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "bash", "beef02", undefined);
     // The same field, in the same words, as on a Claude card.
+    writeMessage();
     expect(screen.getByLabelText("Message to the model for d-9")).toBe(screen.getByTestId("dispatch-perm-message"));
     expect(screen.getByText("Message to the model (optional, with Deny)")).toBeTruthy();
     fireEvent.change(screen.getByTestId("dispatch-perm-message"), { target: { value: " use the other one " } });
@@ -225,6 +239,7 @@ describe("the permission card", () => {
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "allow", "plan_review", "f00d03", undefined);
     fireEvent.click(within(row).getByTestId("dispatch-perm-deny"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "plan_review", "f00d03", undefined);
+    writeMessage();
     fireEvent.change(within(row).getByTestId("dispatch-perm-message"), { target: { value: "  split step two  " } });
     fireEvent.click(within(row).getByTestId("dispatch-perm-deny"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "plan_review", "f00d03", "split step two");
@@ -244,6 +259,7 @@ describe("the permission card", () => {
     expect(within(row).getByTestId("dispatch-perm-hint").textContent).toMatch(/Allow once covers this one call only/);
     // The Always allow control is drawn as for any other tool (disabled here: no rule covers this tool).
     expect(within(row).getByTestId("dispatch-perm-always")).toBeTruthy();
+    writeMessage();
     fireEvent.change(within(row).getByTestId("dispatch-perm-message"), { target: { value: "no" } });
     fireEvent.click(within(row).getByTestId("dispatch-perm-deny"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "plan_review", "f00d04", "no");
@@ -276,7 +292,7 @@ describe("the permission card", () => {
     render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
     expect(screen.queryByTestId("dispatch-perm-harness")).toBeNull();
     expect(screen.queryByTestId("dispatch-perm-omp-note")).toBeNull();
-    expect(screen.getByTestId("dispatch-perm-message")).toBeTruthy();
+    expect(screen.getByTestId("dispatch-perm-message-open")).toBeTruthy();
   });
 
   it("classifies permission rows and proposals", () => {

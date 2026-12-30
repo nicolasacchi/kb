@@ -99,6 +99,28 @@ pub struct IdentityResponse {
     /// never omitted; independent of `[terminal]`. A daemon from before this field omits it
     /// entirely.
     pub guest: GuestIdentity,
+    /// The corpus of the desk, for `kb desk` without `--kb` and for `kb doctor --hooks`.
+    /// A daemon from before this field omits it entirely.
+    pub desk: DeskIdentity,
+}
+
+/// `[server.capture] desk_kb` as `GET /api/identity` reports it.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DeskIdentity {
+    /// The configured name, else `null` (never omitted). It may name a corpus that `kbs`
+    /// does not list: then the key is wrong.
+    pub kb: Option<String>,
+    /// The boundaries that may serve that corpus: `"reader"`, `"guest"`, or neither.
+    pub served_by: Vec<&'static str>,
+}
+
+/// Build the identity `desk` block from the live config. Pure.
+pub(crate) fn desk_identity(cfg: &kb_core::config::KbConfig) -> DeskIdentity {
+    DeskIdentity {
+        kb: cfg.desk_kb().map(str::to_string),
+        served_by: cfg.desk_served_by(),
+    }
 }
 
 /// `[guest]` as `GET /api/identity` reports it: two flags.
@@ -229,7 +251,7 @@ pub async fn get(
     // from the extension, fail closed when missing). The probe shares the
     // gate's caller-class step, so it equals what the gate would admit
     // (Origin/intent aside).
-    let (enabled, refuse, terminal, share, guest_enabled, guest_refuse) = {
+    let (enabled, refuse, terminal, share, guest_enabled, guest_refuse, desk) = {
         let cfg = state.config.read().await;
         (
             cfg.terminal.enabled(),
@@ -238,6 +260,7 @@ pub async fn get(
             share_identity(&cfg.share, |k| std::env::var(k).ok()),
             cfg.guest.enabled,
             cfg.guest.refuse_token_callers,
+            desk_identity(&cfg),
         )
     };
     let peer_ip = peer.as_ref().map(|Extension(ConnectInfo(addr))| addr.ip());
@@ -266,6 +289,7 @@ pub async fn get(
         terminal,
         share,
         guest,
+        desk,
     });
     // `no-store`: the SPA cross-checks this against window.location to
     // detect a mis-wired proxy — a cached response from a different
@@ -279,6 +303,27 @@ mod tests {
 
     fn term_cfg(json: serde_json::Value) -> kb_core::config::TerminalSection {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn desk_identity_names_the_key_and_who_else_reads_it() {
+        let of = |toml: &str| {
+            let cfg = kb_core::config::KbConfig::from_toml_str(toml).unwrap();
+            serde_json::to_value(desk_identity(&cfg)).unwrap()
+        };
+        assert_eq!(
+            of("[kb.only]\npath = \"/srv/only\"\n"),
+            serde_json::json!({"kb": null, "served_by": []}),
+            "one corpus is not a choice"
+        );
+        assert_eq!(
+            of(
+                "[server.capture]\ndesk_kb = \"notes\"\n[kb.a]\npath = \"/srv/a\"\n\
+                [kb.notes]\npath = \"/srv/notes\"\n\
+                [guest]\nenabled = true\nhostname = \"guest.example.com\"\ncorpora = [\"notes\"]\n"
+            ),
+            serde_json::json!({"kb": "notes", "served_by": ["guest"]})
+        );
     }
 
     #[test]

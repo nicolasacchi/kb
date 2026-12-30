@@ -261,7 +261,8 @@ test.describe("ASKBAR the bar on a phone", () => {
       expect(m.room, "nothing is wider than the screen").toBeLessThanOrEqual(0);
 
       await at(page, "needs-you-toggle").tap();
-      await expect(at(page, "needs-you-text")).toContainText("Synthetic permission needed");
+      await expect(at(page, "needs-you").locator('[data-testid="perm-says"]')).toContainText("wants to run a command");
+      await expect(at(page, "needs-you").locator('[data-testid="perm-card"]')).toContainText("says: Synthetic permission needed");
       await expect(at(page, "needs-you-toggle")).toHaveText("Hide");
       await expect(at(page, "needs-you-jump")).toHaveCount(0);
     });

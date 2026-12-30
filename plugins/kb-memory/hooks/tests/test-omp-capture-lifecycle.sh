@@ -292,6 +292,25 @@ test("a subagent's capture names no terminal, the main session's does", async ()
   }
 });
 
+test("a capture says who started this omp, a subagent's says nobody", async () => {
+  writeFileSync(`${ROOT}/hooks/kb-capture-omp.sh`, `#!/usr/bin/env bash\ncat >/dev/null\necho "by=\${KB_LAUNCHED_BY-unset} own=$KB_SESSION_ID" >"$STUB_DIR/by"\n`);
+  process.env.KB_CAPTURE_TIMEOUT_MS = "5000";
+  const { ompProcess } = M;
+  const before = ompProcess.launchedBy;
+  ompProcess.launchedBy = "boss-1";
+  try {
+    for (const [kind, want] of [["main", "by=boss-1"], ["sub", "by="]]) {
+      const s = stub(`by-${kind}`);
+      await makePi().get("session_shutdown")({}, { ...ctx, agent: { kind, id: "x", name: "n", depth: kind === "sub" ? 1 : 0 } });
+      expect(s.rd("by").split(" own=")[0]).toBe(want);
+    }
+    // Its own id stands in the environment by now; what was there before is kept.
+    expect(process.env.KB_SESSION_ID).toBe(ctx.sessionManager.getSessionId());
+  } finally {
+    ompProcess.launchedBy = before;
+  }
+});
+
 test("a session is marked one-shot only while every run of it had no UI", async () => {
   const reply = { type: "message", message: { role: "assistant" } };
   const run = (oneShot: boolean) => ({ type: "custom", customType: "kb.run", data: { v: 1, oneShot } });

@@ -2,7 +2,7 @@
 // QUOTE - the form of a quote, and the terminal's broken lines joined again.
 import { describe, expect, it } from "vitest";
 import { joinBroken } from "./joinLines";
-import { NOTHING_TO_QUOTE, ONE_LINE_ONLY, planQuote, QUOTE_MAX_CHARS, quoteRefusal, tidyQuote, TOO_LONG_TO_QUOTE, type QuoteAt } from "./quoteText";
+import { NOTHING_TO_PUT, NOTHING_TO_QUOTE, ONE_LINE_ONLY, planQuote, planWhole, QUOTE_MAX_CHARS, quoteRefusal, tidyQuote, TOO_LONG_TO_PUT, TOO_LONG_TO_QUOTE, type QuoteAt } from "./quoteText";
 import { screenText } from "./TermQuote";
 
 const at = (over: Partial<QuoteAt> = {}): QuoteAt => ({ harness: "claude", brackets: true, lead: false, touches: false, ...over });
@@ -101,5 +101,28 @@ describe("a selection of the screen", () => {
     expect(joinBroken("short\nother", "short\nother", 80, 0)).toBe("short\nother");
     const fenced = "```\nword word word word word word word word\nword\n```";
     expect(joinBroken(fenced, fenced, 42, 0)).toBe(fenced);
+  });
+});
+
+describe("a message put back on the prompt as it was (WAYS-BUTTON)", () => {
+  const whole = (text: string, over: Partial<QuoteAt> = {}): unknown => planWhole(text, at(over));
+
+  it.each(["claude", "omp"])("every line of it, with no mark around it, for %s", (harness) => {
+    expect(whole("Make it blue\n\n  and \"wide\"", { harness })).toEqual({ pastes: ['Make it blue\n\n  and "wide"'] });
+    expect(whole("one", { harness, lead: true })).toEqual({ pastes: ["\none"] });
+  });
+
+  it("a long one for omp goes in parts that are together the same text", () => {
+    const text = Array.from({ length: 200 }, (_, i) => `l${i}`).join("\n");
+    const plan = planWhole(text, at({ harness: "omp" }));
+    if ("refused" in plan) throw new Error(plan.refused);
+    expect(plan.pastes.length).toBeGreaterThan(1);
+    expect(plan.pastes.join("")).toBe(text);
+  });
+
+  it("is refused when it is empty, too long, or would run in a shell", () => {
+    expect(whole(" \n")).toEqual({ refused: NOTHING_TO_PUT });
+    expect(whole("x".repeat(QUOTE_MAX_CHARS + 1))).toEqual({ refused: TOO_LONG_TO_PUT });
+    expect(whole("a\nb", { harness: "shell" })).toEqual({ refused: ONE_LINE_ONLY });
   });
 });

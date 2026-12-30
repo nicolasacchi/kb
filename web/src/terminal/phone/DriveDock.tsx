@@ -37,6 +37,8 @@ import { LANDSCAPE_PHONE_QUERY } from "./queries";
 import { useLandscapePhone } from "./useLandscapePhone";
 import { useHoldUntilDone } from "../prompts/whenDone";
 import { KeepsColours } from "../KeepsColours";
+import { SwitchedWay } from "../SwitchedWay";
+import { WayStartLine } from "../ways/WayStartLine";
 import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import "./drive.css";
 
@@ -344,6 +346,8 @@ export function DriveDock(props: DriveDockProps) {
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <WhenDoneBar termId={termId} count={row?.when_done} goOn={row?.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
+      <SwitchedWay term={row} place="foot" />
+      <WayStartLine term={row} place="foot" />
       <AttachStatus termId={termId} inFlow asks={blocked} />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (

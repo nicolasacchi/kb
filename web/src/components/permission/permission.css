@@ -1,0 +1,146 @@
+/* PERMCARD - the one card of a permission question (PermissionCard.tsx). Tokens only. It has no border and no fill of
+ * its own: the place it stands in has them. */
+.kb-perm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  align-self: stretch;
+  min-width: 0;
+  color: var(--ink);
+  font: var(--fs-sm) / 1.5 var(--font-sans);
+}
+.kb-perm > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-perm__says {
+  font-weight: 600;
+}
+/* It wraps and has no height of its own: what is not shown is behind the button that says so. */
+.kb-perm__text {
+  margin: 0;
+  padding: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font: var(--fs-sm) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kb-perm__folder,
+.kb-perm__note {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-perm__folder > span {
+  font-family: var(--font-mono);
+}
+/* Calm: a line of text with a sign, not an alarm. */
+.kb-perm__act {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-2);
+}
+.kb-perm__act > svg {
+  flex: none;
+  margin-top: 0.25em;
+  color: var(--warn);
+}
+.kb-perm__warn {
+  padding: var(--pad-2);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-md);
+}
+
+/* Allow once and Deny have a place each, so neither moves when the other is not there: side by side, and on a phone
+ * one under the other, where a thumb could take both (styles/phone/consent.css). */
+.kb-perm__answers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pad-2);
+  /* The focus ring's room. */
+  padding: 2px;
+}
+.kb-perm__answer {
+  box-sizing: border-box;
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--touch-min);
+  padding: var(--pad-1) var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: 600 var(--fs-sm) / 1.3 var(--font-sans);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-perm__slot {
+  min-height: var(--touch-min);
+}
+.kb-perm__answer:is([data-place="allow"], [data-place="deny"]),
+.kb-perm__slot {
+  grid-column: auto;
+}
+.kb-perm__answer[data-place="allow"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.kb-perm__answer[data-place="move"] {
+  grid-column: auto;
+}
+.kb-perm__answer:hover:not(:disabled, [aria-disabled="true"]) {
+  background: var(--bg-card-hi);
+}
+.kb-perm__answer:is(:disabled, [aria-disabled="true"]) {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-perm__fold {
+  align-self: flex-start;
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: var(--fs-xs) / 1.4 var(--font-sans);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+:is(.kb-perm__answer, .kb-perm__fold):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+/* What is only of use to somebody who looks for it. */
+.kb-perm__more > summary {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.kb-perm__more > :not(summary) {
+  margin-top: var(--pad-2);
+}
+
+@media (max-width: 860px) {
+  .kb-perm__answer:is([data-place="allow"], [data-place="deny"]),
+  .kb-perm__slot {
+    grid-column: 1 / -1;
+  }
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-perm__more > summary {
+    min-height: var(--touch-min);
+    align-content: center;
+  }
+  .kb-perm__fold {
+    min-height: var(--touch-min);
+  }
+}

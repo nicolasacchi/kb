@@ -39,6 +39,8 @@ pub struct Fake {
     pub exists_delay_ms: Arc<AtomicUsize>,
     pub socket: std::path::PathBuf,
     pub projects: std::path::PathBuf,
+    /// The label of every terminal. `None`, as at first: a runner that keeps none.
+    pub label: Arc<Mutex<Option<serde_json::Value>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -105,6 +107,8 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
     let delay_ms = Arc::new(AtomicUsize::new(0));
     let exists_delay_ms = Arc::new(AtomicUsize::new(0));
     let exists_delay = exists_delay_ms.clone();
+    let label: Arc<Mutex<Option<serde_json::Value>>> = Arc::default();
+    let kept = label.clone();
     let (c, r, m, d, p) = (
         conns.clone(),
         reqs.clone(),
@@ -121,6 +125,7 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
             c.fetch_add(1, Ordering::SeqCst);
             let (r, m, d, p, list) = (r.clone(), m.clone(), d.clone(), p.clone(), list.clone());
             let (ids, exists_delay) = (ids.clone(), exists_delay.clone());
+            let kept = kept.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -130,7 +135,19 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
                 let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
                 r.lock().unwrap().push(v.clone());
                 let reply = match v["op"].as_str().unwrap_or_default() {
-                    "list" => list,
+                    "list" => match &*kept.lock().unwrap() {
+                        None => list,
+                        Some(label) => labelled(&list, label),
+                    },
+                    "set_meta" if kept.lock().unwrap().is_some() => {
+                        let mut kept = kept.lock().unwrap();
+                        if let Some(label) = v["label"].as_str() {
+                            let label = (!label.is_empty()).then_some(label);
+                            *kept = Some(label.into());
+                        }
+                        let data = serde_json::json!({"label": *kept, "pinned": false});
+                        serde_json::json!({"status":"ok","data":data}).to_string()
+                    }
                     "exists" => {
                         let ms = exists_delay.load(Ordering::SeqCst) as u64;
                         tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -206,8 +223,18 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
         exists_delay_ms,
         socket: sock,
         projects,
+        label,
         _dir: dir,
     }
+}
+
+/// The `list` reply with `label` on every row.
+fn labelled(list: &str, label: &serde_json::Value) -> String {
+    let mut list: serde_json::Value = serde_json::from_str(list).unwrap();
+    for row in list["data"].as_array_mut().unwrap() {
+        row["label"] = label.clone();
+    }
+    list.to_string()
 }
 
 /// The files of a session's agents, from the runner's real listing.

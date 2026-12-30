@@ -139,13 +139,14 @@ function withField(row: TermRow, field: (typeof FIELDS)[number], value: Value | 
 /**
  * The operator saves a label and/or a pin (see WRITES). Rejects when the server
  * did not take it; the row is back by then. A local copy that has not moved yet
- * steps aside for the act, and is back too when it fails.
+ * steps aside for the act, and is back too when it fails. False: the label is
+ * saved, and its session did not get the name that was to go with it.
  */
-export async function writeTermPrefs(client: QueryClient, id: string, patch: TermPrefsPatch): Promise<void> {
+export async function writeTermPrefs(client: QueryClient, id: string, patch: TermPrefsPatch): Promise<boolean> {
   const copy = loadLocalCopies().get(id);
   forgetLocalCopy(id, { label: patch.label !== undefined, pinned: patch.pinned !== undefined });
   try {
-    await save(client, id, patch);
+    return await save(client, id, patch);
   } catch (err) {
     if (patch.label !== undefined && copy?.label !== undefined) setLabel(id, copy.label);
     if (patch.pinned !== undefined && copy?.pinned && !loadLocalCopies().get(id)?.pinned) togglePin(id);
@@ -153,7 +154,7 @@ export async function writeTermPrefs(client: QueryClient, id: string, patch: Ter
   }
 }
 
-async function save(client: QueryClient, id: string, patch: TermPrefsPatch): Promise<void> {
+async function save(client: QueryClient, id: string, patch: TermPrefsPatch): Promise<boolean> {
   const e = editsOf(client);
   const act = ++e.acts;
   const row = cachedRow(client, id);
@@ -192,6 +193,7 @@ async function save(client: QueryClient, id: string, patch: TermPrefsPatch): Pro
     }
     forgetLocalCopy(id, { label: patch.label !== undefined, pinned: patch.pinned !== undefined });
     dropIfEmpty(e, id, mine);
+    return answer.session_named !== false;
   } catch (err) {
     for (const f of FIELDS) {
       const w = mine[f];

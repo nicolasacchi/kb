@@ -71,9 +71,16 @@ pub(crate) fn backfill_tree_path(apply: bool) -> String {
 /// cwd)` — first `type:"session"` record, head-capped like the hook (only
 /// the first 262144 bytes are read; the rest is never loaded).
 fn read_header(path: &Path) -> Header {
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Some(v) = header_line(path) else {
         return (None, None, None);
     };
+    let field = |key: &str| v.get(key).and_then(|x| x.as_str()).map(str::to_string);
+    (field("id"), field("parentSession"), field("cwd"))
+}
+
+/// The `session` header itself.
+fn header_line(path: &Path) -> Option<Value> {
+    let mut f = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     let _ = f.by_ref().take(262144).read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes);
@@ -82,16 +89,10 @@ fn read_header(path: &Path) -> Header {
             continue;
         };
         if v.get("type").and_then(|x| x.as_str()) == Some("session") {
-            let id = v.get("id").and_then(|x| x.as_str()).map(str::to_string);
-            let parent = v
-                .get("parentSession")
-                .and_then(|x| x.as_str())
-                .map(str::to_string);
-            let cwd = v.get("cwd").and_then(|x| x.as_str()).map(str::to_string);
-            return (id, parent, cwd);
+            return Some(v);
         }
     }
-    (None, None, None)
+    None
 }
 
 /// Walk `sessions_dir` and fold every `*.jsonl` file into [`TreeItem`]s.
@@ -256,6 +257,104 @@ pub async fn backfill_tree(
     Ok(())
 }
 
+/// What the headers of the omp files say about where each session was copied
+/// from. Only the sessions themselves: a file in a folder of its own below one
+/// belongs to a subagent.
+fn omp_links(sessions_dir: &Path) -> Vec<Value> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    collect_jsonl(sessions_dir, &mut files);
+    files.sort();
+    let is_session = |f: &PathBuf| {
+        let below = f.strip_prefix(sessions_dir).ok();
+        below.is_some_and(|p| p.components().count() <= 2)
+    };
+    files
+        .iter()
+        .filter(|f| is_session(f))
+        .filter_map(|f| {
+            let header = header_line(f)?;
+            let from = kb_core::sessions::links::omp_origin(&header)?;
+            let id = header.get("id")?.as_str()?;
+            Some(json!({ "session_id": id, "kind": from.kind, "from": from.session_id }))
+        })
+        .collect()
+}
+
+/// Captures one request reads. Each is compared with others of its folder, so a
+/// page can take a while.
+const LINKS_PAGE: u32 = 5;
+const LINKS_TIMEOUT_SECS: u64 = 600;
+
+/// `kb sessions backfill-tree --links [--apply]` — read the saved sessions once
+/// for which one each is from. Prints every link it finds; without `--apply`
+/// nothing is written.
+pub async fn backfill_links(
+    apply: bool,
+    sessions_dir: Option<&PathBuf>,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let dir = sessions_dir.cloned().unwrap_or_else(default_sessions_dir);
+    let Some(url) = http::detect_daemon(daemon, bearer).await else {
+        bail!("backfill-tree: no kb daemon answers — start the daemon first");
+    };
+    let client = http::client_with_timeout_and_bearer(LINKS_TIMEOUT_SECS, bearer)?;
+    let mut body = json!({ "omp": omp_links(&dir) });
+    let mut from: Option<(String, String)> = None;
+    // Each of the two captures of a pair tells it.
+    let mut found = std::collections::HashSet::new();
+    let mut read = 0u64;
+    loop {
+        let mut query = vec![
+            ("apply", apply.to_string()),
+            ("limit", LINKS_PAGE.to_string()),
+        ];
+        if let Some((kb, after)) = from.take() {
+            query.push(("kb", kb));
+            query.push(("after", after));
+        }
+        let v: Value = client
+            .post(format!("{url}/api/sessions/backfill-links"))
+            .query(&query)
+            .json(&body)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}/api/sessions/backfill-links"))?
+            .error_for_status()?
+            .json()
+            .await?;
+        body = json!({});
+        read += v["read"].as_u64().unwrap_or(0);
+        for link in v["links"].as_array().into_iter().flatten() {
+            if found.insert(link["session_id"].to_string()) {
+                println!("{}", link_line(link));
+            }
+        }
+        let next = |key: &str| v["next"][key].as_str().map(str::to_string);
+        match (next("kb"), next("after")) {
+            (Some(kb), Some(after)) => from = Some((kb, after)),
+            _ => break,
+        }
+    }
+    let wrote = if apply { "written" } else { "nothing written" };
+    println!("read={read} links={} ({wrote})", found.len());
+    Ok(())
+}
+
+/// `<session> <kind> <from> [message <n>] (<proof>)`.
+fn link_line(link: &Value) -> String {
+    let field = |key: &str| link[key].as_str().unwrap_or("?");
+    let at = link["n"].as_u64();
+    let at = at.map_or(String::new(), |n| format!(" message {n}"));
+    format!(
+        "{} {} {}{at} ({})",
+        field("session_id"),
+        field("kind"),
+        field("from"),
+        field("proof")
+    )
+}
+
 fn default_sessions_dir() -> PathBuf {
     super::import::expand_tilde(PathBuf::from("~/.omp/agent/sessions"))
 }
@@ -274,6 +373,36 @@ mod tests {
             backfill_tree_path(true),
             "/api/sessions/backfill-tree?apply=true"
         );
+    }
+
+    #[test]
+    fn omp_links_are_the_forks_and_never_a_subagent() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = dir.path().join("-work-demo");
+        let write = |name: &str, header: Value| {
+            let path = bucket.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("{header}\n")).unwrap();
+        };
+        let old = "0197a000-0000-7000-8000-000000000001";
+        let new = "0197a000-0000-7000-8000-000000000002";
+        write("a.jsonl", json!({"type": "session", "id": old}));
+        let fork = json!({
+            "type": "session", "id": new, "parentSession": old, "forkTrigger": "fork",
+        });
+        write("b.jsonl", fork.clone());
+        write("b/worker.jsonl", fork);
+        assert_eq!(
+            omp_links(dir.path()),
+            [json!({"session_id": new, "kind": "way", "from": old})]
+        );
+    }
+
+    #[test]
+    fn a_link_is_one_line() {
+        let link = json!({"session_id": "b", "kind": "back", "from": "a", "n": 7,
+            "proof": "shared-messages"});
+        assert_eq!(link_line(&link), "b back a message 7 (shared-messages)");
     }
 
     #[test]

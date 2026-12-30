@@ -13,6 +13,12 @@ import { FolioColophon } from "../FolioChrome";
 import PreviewInspector from "../PreviewInspector";
 import WrittenByLine from "./WrittenByLine";
 
+const who = vi.hoisted(() => ({ identity: null as unknown }));
+vi.mock("../../hooks/useArtifactHost", async (orig) => ({
+  ...(await orig<typeof import("../../hooks/useArtifactHost")>()),
+  knownIdentity: () => who.identity,
+}));
+
 const AT = 1_700_000_000;
 const DOC: DocSummary = {
   id: "abc123def456",
@@ -87,6 +93,7 @@ beforeEach(() => {
   })) as unknown as typeof window.matchMedia;
 });
 afterEach(() => {
+  who.identity = null;
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -105,6 +112,13 @@ describe("WrittenByLine", () => {
     mount(line());
     const el = await said();
     expect(el.textContent).toBe(`Edited by Write the plan, ${compactDate(AT)} +3 edited`);
+  });
+
+  it("says from which session a kept copy is, and when it was kept", async () => {
+    answer(200, { sessions: [], written_by: { ...wrote, how: "kept" } });
+    mount(line());
+    const el = await said();
+    expect(el.textContent).toBe(`Kept from Write the plan, ${compactDate(AT)}`);
   });
 
   it("says so when no session is known", async () => {
@@ -138,6 +152,25 @@ describe("the line in the panel", () => {
     const tags = document.querySelector(".kb-pinsp__tags")!;
     expect(el.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(calls).toHaveLength(1);
+  });
+
+  it("says that a kept copy may be older than its file, and only of a kept copy", async () => {
+    who.identity = { terminal: { enabled: true, files: { kb: "docs", federated: false }, exec: false } };
+    answer(200, { sessions: [], written_by: { ...wrote, how: "kept" } });
+    const words = "This is a copy. The file in the folder may have changed since.";
+    mount(panel({ ...DOC, source_relative: "kept/sess-1/plan-ab12.md" }));
+    expect(screen.getByText(words)).toBeTruthy();
+    cleanup();
+    answer(200, { sessions: [], written_by: wrote });
+    mount(panel(DOC));
+    await said();
+    expect(screen.queryByText(words)).toBeNull();
+  });
+
+  it("says that it is a copy also when only the answer tells", async () => {
+    answer(200, { sessions: [], written_by: { ...wrote, how: "kept" } });
+    mount(panel(DOC));
+    expect(await screen.findByText("This is a copy. The file in the folder may have changed since.")).toBeTruthy();
   });
 
   it("is not shown on the record of a session", () => {

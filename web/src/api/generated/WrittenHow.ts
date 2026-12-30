@@ -3,4 +3,4 @@
 /**
  * How the named session changed the document.
  */
-export type WrittenHow = "wrote" | "edited";
+export type WrittenHow = "wrote" | "edited" | "kept";

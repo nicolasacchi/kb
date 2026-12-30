@@ -3014,6 +3014,12 @@ a.kb-idschip:hover {
   gap: 6px;
   margin-bottom: 12px;
 }
+/* The line under a "save in" list (components/SaveIn.tsx). */
+.kb-savein-note {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
 .kb-promote__field span {
   color: var(--ink-dim);
   font-family: var(--font-mono);

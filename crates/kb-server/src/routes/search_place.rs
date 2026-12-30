@@ -154,6 +154,26 @@ impl Words {
     }
 }
 
+/// Tells a word that says something about a text from the words nearly every text
+/// has.
+pub(super) struct Telling(Words);
+
+impl Telling {
+    pub(super) fn new() -> Option<Self> {
+        Words::new().map(Self)
+    }
+
+    pub(super) fn says_something(&mut self, word: &str) -> bool {
+        let common = self.0.common();
+        self.0.of(word).iter().any(|term| !common.contains(term))
+    }
+
+    /// The index keeps it, so a search for it can find something.
+    pub(super) fn is_kept(&mut self, word: &str) -> bool {
+        !self.0.of(word).is_empty()
+    }
+}
+
 /// The names that narrow a search. `error:E0502` or `std::io` is a word like any
 /// other: the index was asked for it.
 const ATOMS: [&str; 9] = [
@@ -161,7 +181,7 @@ const ATOMS: [&str; 9] = [
 ];
 
 /// `tag:rust` narrows a search, it is not looked for.
-fn is_atom(word: &str) -> bool {
+pub(super) fn is_atom(word: &str) -> bool {
     word.split_once(':').is_some_and(|(name, value)| {
         ATOMS.iter().any(|a| a.eq_ignore_ascii_case(name))
             && !value.is_empty()

@@ -7,7 +7,9 @@
 mod common;
 
 use common::{capture_html, poll_until, wrap_transcript, Captured};
-use kb_core::config::{DaemonSection, DefaultsSection, KbConfig, KbSection, UiSection};
+use kb_core::config::{
+    DaemonSection, DefaultsSection, KbConfig, KbSection, ProjectSection, UiSection,
+};
 use kb_core::ids::ArtifactId;
 use kb_core::paths::KbPaths;
 use kb_core::sessions::{corpus_mounts, host_roots_for, set_corpus_mounts, CorpusMount};
@@ -85,6 +87,15 @@ fn capture(root: &Path, s: Captured<'_>) {
 /// by `seed` before it starts. `hosts` are the `[host_paths]` lines: a host
 /// folder and the corpus folder it is.
 async fn boot(hosts: &[(&str, &str)], seed: impl FnOnce(&Path)) -> Fx {
+    boot_with(hosts, BTreeMap::new(), seed).await
+}
+
+/// [`boot`] with declared projects.
+async fn boot_with(
+    hosts: &[(&str, &str)],
+    projects: BTreeMap<String, ProjectSection>,
+    seed: impl FnOnce(&Path),
+) -> Fx {
     let one = ONE_DAEMON.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -119,6 +130,7 @@ async fn boot(hosts: &[(&str, &str)], seed: impl FnOnce(&Path)) -> Fx {
                 (host.to_string(), served)
             })
             .collect(),
+        projects,
         kb,
         ..Default::default()
     };
@@ -289,6 +301,56 @@ fn omp_hook(tmp: &Path, session: &Path) {
     );
 }
 
+/// Put what the hook captured into the sessions corpus; how many files.
+fn seed_captured(hooks: &Path, root: &Path) -> usize {
+    let mut n = 0;
+    for f in std::fs::read_dir(hooks.join("captured")).unwrap() {
+        let f = f.unwrap();
+        // The stand-in leaves out the category the real `kb` writes.
+        let html = std::fs::read_to_string(f.path()).unwrap().replace(
+            "<head>",
+            "<head><meta name=\"kb-category\" content=\"memory-session\">",
+        );
+        let name = f.file_name();
+        write(root, &format!("sessions/{}", name.to_string_lossy()), &html);
+        n += 1;
+    }
+    n
+}
+
+/// KEEPPLANS: the real omp capture of a session that wrote a file outside every
+/// corpus. omp says of no write whether the file was new.
+#[tokio::test]
+async fn what_an_omp_session_made_outside_kb_is_left_in_the_folder() {
+    let fixtures = repo_file("plugins/kb-memory/hooks/tests/fixtures");
+    let sid = "fx01a034-0000-0000-0000-000000000001";
+    let raw = std::fs::read_to_string(fixtures.join("omp-session-commit.jsonl"))
+        .unwrap()
+        .replace("/tmp/widget.py", &format!("{HOST}/docs/plan.md"))
+        .replace("/tmp/kb-omp-fixture", HOST);
+    let file = format!("src/2026-08-24T11-00-00-000Z_{sid}.jsonl");
+    for (tool, left) in [("write", vec!["docs/plan.md"]), ("edit", Vec::new())] {
+        let hooks = tempfile::tempdir().unwrap();
+        let raw = raw.replace("\"name\":\"edit\"", &format!("\"name\":\"{tool}\""));
+        write(hooks.path(), &file, &raw);
+        std::fs::create_dir_all(hooks.path().join("captured")).unwrap();
+        omp_hook(hooks.path(), &hooks.path().join(&file));
+        let fx = boot(&[], |root| {
+            assert_eq!(seed_captured(hooks.path(), root), 1);
+        })
+        .await;
+        let card = fx.card(sid).await;
+        let listed: Vec<&str> = card["files"]["left"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, left, "{tool}");
+        assert_eq!(card["files"]["left_total"], left.len());
+    }
+}
+
 #[tokio::test]
 async fn an_omp_session_and_its_helper_link_the_same_way() {
     let fixtures = repo_file("plugins/kb-memory/hooks/tests/fixtures");
@@ -324,21 +386,7 @@ async fn an_omp_session_and_its_helper_link_the_same_way() {
     let fx = boot(&[(HOST, "papers")], |root| {
         write(root, "papers/plan.html", &page("Plan"));
         write(root, "papers/helper.html", &page("Helper page"));
-        let mut n = 0;
-        for f in std::fs::read_dir(hooks.path().join("captured")).unwrap() {
-            let f = f.unwrap();
-            // The stand-in leaves out the category the real `kb` writes.
-            let html = std::fs::read_to_string(f.path()).unwrap().replace(
-                "<head>",
-                "<head><meta name=\"kb-category\" content=\"memory-session\">",
-            );
-            write(
-                root,
-                &format!("sessions/{}", f.file_name().to_string_lossy()),
-                &html,
-            );
-            n += 1;
-        }
+        let n = seed_captured(hooks.path(), root);
         assert_eq!(n, 2, "one capture for the session, one for its helper");
     })
     .await;
@@ -607,4 +655,164 @@ async fn relink_files_repairs_what_was_stored_before_the_host_paths() {
         (&again["would_change"], &again["changed"]),
         (&json!(0), &json!(0))
     );
+}
+
+/// A copy of a session repeats the message that wrote the document. The first
+/// session wrote it, also when both start at the same second and the copy comes
+/// first by its id.
+#[tokio::test]
+async fn a_copied_write_leaves_one_author() {
+    let row = |uuid: &str, secs: i64, role: &str, content: Value| {
+        let at = chrono::DateTime::from_timestamp(DAY + secs, 0).unwrap();
+        json!({
+            "type": role, "uuid": uuid, "cwd": HOST, "promptSource": "typed",
+            "timestamp": at.format("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
+            "message": {"role": role, "id": format!("msg-{uuid}"), "content": content},
+        })
+        .to_string()
+    };
+    let write_of = |uuid: &str, secs: i64, tool: &str, rel: &str| {
+        let input = json!({"file_path": format!("{HOST}/{rel}")});
+        let call =
+            json!({"type": "tool_use", "id": format!("call-{uuid}"), "name": tool, "input": input});
+        row(uuid, secs, "assistant", json!([call]))
+    };
+    let common = [
+        row("a1", 0, "user", json!("Write the plan")),
+        write_of("a2", 30, "Write", "plan.html"),
+    ];
+    let first = [
+        row("a3", 60, "user", json!("Thank you")),
+        row("a4", 70, "assistant", json!("You are welcome.")),
+    ];
+    let copy = [
+        row("c1", 90, "user", json!("Now the other page")),
+        write_of("c2", 95, "Write", "other.html"),
+    ];
+    let fx = boot(&[(HOST, "papers")], |root| {
+        for rel in ["plan.html", "other.html"] {
+            write(root, &format!("papers/{rel}"), &page(rel));
+        }
+    })
+    .await;
+    let start = chrono::DateTime::from_timestamp(DAY, 0).unwrap();
+    let save = |sid: &str, own: &[String]| {
+        let name = format!("session-{}-{sid}.html", start.format("%Y%m%dT%H%M%SZ"));
+        let jsonl = [&common[..], own].concat().join("\n");
+        let html = wrap_transcript(sid, &jsonl);
+        write(fx.tmp.path(), &format!("sessions/{name}"), &html);
+    };
+    save("b-first", &first);
+    fx.card("b-first").await;
+    save("a-copy", &copy);
+    poll_until("the copy is compared", || async {
+        let url = format!("http://{}/api/sessions/a-copy", fx.addr);
+        let v: Value = reqwest::get(url).await.ok()?.json().await.ok()?;
+        (v["shared"]["session_id"] == "b-first").then_some(())
+    })
+    .await;
+    assert_eq!(
+        fx.written_by("papers", "plan.html").await,
+        by("b-first", "wrote", 0)
+    );
+    // What it wrote after the two parted is its own.
+    assert_eq!(
+        fx.written_by("papers", "other.html").await,
+        by("a-copy", "wrote", 0)
+    );
+    // The other direction says the same.
+    assert_eq!(
+        fx.documents("b-first").await,
+        [doc("papers", "plan.html", "write")]
+    );
+    assert_eq!(
+        fx.documents("a-copy").await,
+        [doc("papers", "other.html", "write")]
+    );
+    let why = |rel: &'static str| {
+        let url = format!("/api/why?path={HOST}/{rel}");
+        let fx = &fx;
+        async move {
+            let v = fx.get(&url).await;
+            let ids = v["sessions"].as_array().unwrap().iter();
+            ids.map(|s| s["session_id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(why("plan.html").await, ["b-first"]);
+    assert_eq!(why("other.html").await, ["a-copy"]);
+}
+
+/// The corpora of a project, from the folder its sessions ran in and from the
+/// configuration, with no folder of the host in any answer.
+#[tokio::test]
+async fn a_project_knows_its_corpora() {
+    let sid = "7a1f0c52-3d84-4b6e-9f10-5c2e8d7b6a43";
+    let turn = |kind: &str, at: i64, content: Value| {
+        let time = chrono::DateTime::from_timestamp(DAY + at, 0).unwrap();
+        json!({
+            "type": kind, "sessionId": sid, "cwd": "/home/me/project",
+            "timestamp": time.to_rfc3339(), "promptSource": "typed",
+            "message": {"role": kind, "content": content},
+        })
+        .to_string()
+    };
+    // Two prompts: somebody was there.
+    let jsonl = [
+        turn("user", 0, json!("Plan the beds")),
+        turn(
+            "assistant",
+            10,
+            json!([{"type": "text", "text": "Planned."}]),
+        ),
+        turn("user", 20, json!("And the paths")),
+        turn("assistant", 30, json!([{"type": "text", "text": "Done."}])),
+    ]
+    .join("\n");
+    let shed = ProjectSection {
+        label: Some("The shed".into()),
+        roots: vec!["/home/me/shed".into()],
+        corpora: vec!["papers".into()],
+        public: true,
+        ..Default::default()
+    };
+    let fx = boot_with(
+        &[(HOST, "papers"), ("/home/me/shed/notes", "notes")],
+        BTreeMap::from([("shed".to_string(), shed)]),
+        |root| write(root, "sessions/s.html", &wrap_transcript(sid, &jsonl)),
+    )
+    .await;
+
+    let named = fx.get("/api/project-corpora?project=shed").await;
+    assert_eq!(
+        named,
+        json!({
+            "label": "The shed",
+            "corpora": [
+                {"kb": "papers", "why": "named"},
+                {"kb": "notes", "why": "folder"},
+            ],
+            "outside": [
+                {"kb": "notes", "readers": false, "guests": false, "public_repo": true},
+            ],
+        })
+    );
+    // No line names this one: its session is all kb has.
+    let derived = poll_until("the project of the session", || async {
+        let got = fx.get("/api/project-corpora?project=project").await;
+        got.get("label").is_some().then_some(got)
+    })
+    .await;
+    assert_eq!(
+        derived["corpora"],
+        json!([{"kb": "papers", "why": "folder"}])
+    );
+    let nobody = fx.get("/api/project-corpora").await;
+    assert_eq!(nobody["corpora"], json!([]));
+    assert_eq!(nobody.get("label"), None);
+    for answer in [named, derived, nobody] {
+        let text = answer.to_string();
+        assert!(!text.contains("/home/"), "{text}");
+        assert!(!text.contains(&*fx.tmp.path().to_string_lossy()), "{text}");
+    }
 }

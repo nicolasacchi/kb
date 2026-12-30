@@ -22,9 +22,12 @@ import {
   writtenWords,
   type DayKey,
 } from "../../lib/day";
+import { wayFact } from "../../lib/sessionWays";
 import { sessionTurnUrl } from "../../lib/sessionsUrl";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { ContinueInTerminal } from "../ContinueInTerminal";
+import { RowMenu } from "./RowMenu";
+import { WorklogRows } from "./WorklogFamily";
 import "../../styles/terminalsHub.css";
 import "../../styles/terminalsHubPhone.css";
 import "../../terminal/hub/hubActions.css";
@@ -44,7 +47,8 @@ export interface RowPlace {
   phone: boolean;
 }
 
-function Row({ s, apart, stop, place, short = false }: { s: ChangesSession; apart: string | null; stop: boolean; place: RowPlace; short?: boolean }): ReactElement {
+/** `family`: it stands under the row of its conversation, so where they part is enough. */
+function Row({ s, apart, stop, place, short = false, family = false }: { s: ChangesSession; apart: string | null; stop: boolean; place: RowPlace; short?: boolean; family?: boolean }): ReactElement {
   const closing = closingWords(s);
   const tab = stop ? 0 : -1;
   return (
@@ -65,7 +69,7 @@ function Row({ s, apart, stop, place, short = false }: { s: ChangesSession; apar
             {closing}
           </span>
         )}
-        <span className="kb-wlog__facts">{rowFacts(s, place.today).join(" · ")}</span>
+        <span className="kb-wlog__facts">{[...rowFacts(s, place.today), wayFact(s, family)].filter((f) => f !== null).join(" · ")}</span>
       </Link>
       <ContinueInTerminal
         session={{ session_id: s.session_id, segment_of: s.conversation }}
@@ -73,6 +77,7 @@ function Row({ s, apart, stop, place, short = false }: { s: ChangesSession; apar
         className="kb-wlog__go"
         tabIndex={tab}
       />
+      <RowMenu sid={s.session_id} title={s.display_name} tabIndex={tab} />
     </li>
   );
 }
@@ -141,7 +146,10 @@ export interface WorklogGroupProps {
 
 export function WorklogGroup({ p, href, byDay, plan, commits, stop, place }: WorklogGroupProps): ReactElement {
   const { today, phone } = place;
-  const apart = useMemo(() => apartOf(p.sessions, today), [p.sessions, today]);
+  const apart = useMemo(() => {
+    const words = apartOf(p.sessions, today);
+    return new Map(p.sessions.map((s, i) => [s, words[i]]));
+  }, [p.sessions, today]);
   const sums = [groupSums(p), plan === undefined ? "" : planWords(plan)].filter((w) => w !== "").join(" · ");
   const more = moreConversations(p);
   const written = p.written;
@@ -157,9 +165,14 @@ export function WorklogGroup({ p, href, byDay, plan, commits, stop, place }: Wor
       </div>
       {p.sessions.length === 0 ? null : (
         <ul className="kb-wlog__list">
-          {p.sessions.map((s, i) => (
-            <Row key={`${s.kb}:${s.session_id}`} s={s} apart={apart[i]} stop={s.session_id === stop} place={place} />
-          ))}
+          <WorklogRows
+            rows={p.sessions}
+            stop={stop}
+            time={(s) => rowTime(s, today)}
+            row={(s, here, family) => (
+              <Row key={`${s.kb}:${s.session_id}`} s={s} apart={apart.get(s) ?? null} stop={here} place={place} family={family} />
+            )}
+          />
         </ul>
       )}
       {more === null ? null : (

@@ -1,5 +1,5 @@
 // What the page Search asks besides `GET /api/search`: past conversations, posts on boards, and what a pasted text is.
-// All three are reads that carry the words in the body, because a proxy writes whole addresses to its log. For the same
+// They are reads that carry the words in the body, because a proxy writes whole addresses to its log. For the same
 // reason an error here names the question and the status, never the words.
 
 import { currentDaemonBase } from "./base";
@@ -7,6 +7,8 @@ import { fetchDoc } from "./client";
 import type { LookupAllRequest } from "./generated/LookupAllRequest";
 import type { LookupAllResponse } from "./generated/LookupAllResponse";
 import type { ProjectOut } from "./generated/ProjectOut";
+import type { SearchWordsReply } from "./generated/SearchWordsReply";
+import type { SearchWordsRequest } from "./generated/SearchWordsRequest";
 import type { SessionsFindReply } from "./generated/SessionsFindReply";
 import type { SessionsFindRequest } from "./generated/SessionsFindRequest";
 import type { SessionsProjectsResponse } from "./generated/SessionsProjectsResponse";
@@ -32,6 +34,10 @@ export const findConversations = (q: SessionsFindRequest, signal?: AbortSignal):
 /** The posts of every board, archives too. */
 export const findPosts = (q: SlatesSearchRequest, signal?: AbortSignal): Promise<SlatesSearchResponse> =>
   ask("search on boards", "/api/slates-search", q, signal);
+
+/** After a search that found nothing or almost nothing: which word is nowhere, and what could be meant. */
+export const askAboutWords = (q: SearchWordsRequest, signal?: AbortSignal): Promise<SearchWordsReply> =>
+  ask("words of a search", "/api/search/words", q, signal);
 
 /**
  * What a pasted text is. `admitted`: the caller may use terminals; only then is it asked whether one is open.

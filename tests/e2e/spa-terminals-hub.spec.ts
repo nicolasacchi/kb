@@ -1203,7 +1203,7 @@ test.describe("ROAM labels, pins and program titles are the same in every browse
     await bTerm.locator('[data-testid="kb-term-switcher-btn"]').click();
     await expect(bTerm.locator(`[data-testid="kb-term-switcher-row"][data-term="${TERM_ID}"] .kb-term-switcher__title`)).toHaveText("Release train");
 
-    expect(meta.patches, "one save, of the label alone").toEqual([{ id: TERM_ID, body: { label: "Release train" } }]);
+    expect(meta.patches, "one save, of the label alone").toEqual([{ id: TERM_ID, body: { label: "Release train", name_session: true } }]);
     expect(await neverReloaded(bHub), "B's list is the document it opened").toBe(true);
     expect(await neverReloaded(bTerm), "B's terminal is the document it opened").toBe(true);
     // Neither browser keeps a copy of its own.
@@ -1291,7 +1291,7 @@ test.describe("ROAM labels, pins and program titles are the same in every browse
       "The label was not saved, so the old one is back: the terminal runner gave no answer",
     );
     await expect(nameOf(page, TERM_ID)).toHaveText("old name");
-    expect(meta.patches, "one try").toEqual([{ id: TERM_ID, body: { label: "new name" } }]);
+    expect(meta.patches, "one try").toEqual([{ id: TERM_ID, body: { label: "new name", name_session: true } }]);
     expect(await stored(page), "the refused label is not kept here either").toBeNull();
   });
 

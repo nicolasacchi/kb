@@ -57,7 +57,7 @@ async function openPhone(page: Page, harness: string, turns = 24, blockedOn?: st
 
 /** The label's contrast on its own button, for every answer button: the page's computed colours, translucent ones painted over what is under them. */
 const answerContrast = (page: Page): Promise<Array<{ id: string; ratio: number }>> =>
-  page.locator(".kb-drive__key--choice").evaluateAll((buttons) => {
+  page.locator(".kb-perm__answer").evaluateAll((buttons) => {
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
     const paint = (colour: string): number[] => {
       ctx.fillStyle = colour;
@@ -117,7 +117,7 @@ test.describe("READER phone 390x844", () => {
     stats.setBlocked(true, "Bash");
     const bar = page.locator(id("kb-drive-choicebar"));
     await expect(bar).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator(id("kb-drive-choice-caption"))).toHaveText("Waiting on you: Bash");
+    await expect(page.locator(id("kb-drive-choice-caption"))).toContainText("Claude wants to run a command");
     // Long enough for the answers to take a press, too: those that have just appeared take none.
     await page.waitForTimeout(1_000);
     // Still the open view to its icon; whatever of it is drawn ends above the question.
@@ -131,8 +131,8 @@ test.describe("READER phone 390x844", () => {
     if (g.convBottom !== null) expect(g.convBottom, JSON.stringify(g)).toBeLessThanOrEqual(g.choiceTop + 1);
     expect(g.choiceBottom, JSON.stringify(g)).toBeLessThanOrEqual(g.inner + 1);
 
-    await expect(page.locator(id("kb-drive-choice-1"))).toHaveAttribute("aria-label", "1. Yes");
-    await page.locator(id("kb-drive-choice-y")).click();
+    await expect(page.locator(id("kb-drive-choice-1"))).toHaveText("Allow once");
+    await page.locator(id("kb-drive-choice-1")).click();
     await expect.poll(() => stats.drive.map((c) => c.op)).toContain("keys");
     await page.waitForTimeout(400);
     await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
@@ -258,9 +258,9 @@ test.describe("READER phone 390x844", () => {
       await page.addInitScript((t) => window.localStorage.setItem("kb:prefs", JSON.stringify({ theme: t })), theme);
       await openPhone(page, "claude", 24, "Bash");
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await expect(page.locator(id("kb-drive-choice-y"))).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(id("kb-drive-choice-1"))).toBeVisible({ timeout: 15_000 });
       const measured = await answerContrast(page);
-      expect(measured.length).toBeGreaterThan(4);
+      expect(measured.map((m) => m.id)).toEqual(["kb-drive-choice-1", "kb-drive-choice-Esc"]);
       expect(measured.filter((m) => m.ratio < 4.5), JSON.stringify(measured)).toEqual([]);
     });
   }

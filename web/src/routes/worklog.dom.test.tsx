@@ -11,6 +11,7 @@ import { forgetWorklogSearch } from "../components/worklog/useWorklogSearch";
 import { wayBack } from "../lib/foundPlace";
 import { installMemStorage } from "../lib/memStorage.testutil";
 import { resetSingleKeysForTest, setSingleKeys, useSingleKeyGate } from "../lib/singleKeys";
+import { mkWay, ORIGIN_WORDS } from "../lib/sessionWays.testutil";
 import { sessionsUrl } from "../lib/sessionsUrl";
 import { refreshGroups } from "../terminal/groups/groupMoves";
 import { GROUPS_KEY } from "../terminal/groups/groupsApi";
@@ -38,7 +39,7 @@ vi.mock("../hooks/useSlates", async (o) => ({
   ...(await o<typeof import("../hooks/useSlates")>()),
   useSlatesAttention: () => m.questions,
 }));
-vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => m.phone }));
+vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => m.phone, usePhonePanel: () => m.phone }));
 vi.mock("../terminal/hub/useSwitchRows", () => ({ useSwitchRows: () => m.terms }));
 vi.mock("../terminal/hub/hubActions", async (o) => ({
   ...(await o<typeof import("../terminal/hub/hubActions")>()),
@@ -242,6 +243,35 @@ describe("the last seven days", () => {
     expect(screen.queryByTestId("worklog-commits")).toBeNull();
     expect(document.body.textContent).not.toContain("kb does not know when they were made");
     expect(screen.queryByRole("button", { name: /fold|open all/i })).toBeNull();
+  });
+
+  it.each([
+    ["a computer", false],
+    ["a phone", true],
+  ])("renames a conversation from its row's menu on %s", async (_where, phone) => {
+    m.phone = phone;
+    const days = globalThis.fetch;
+    const put: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/name")) return days(url, init);
+      if (init?.method === "PUT") {
+        put.push(`${url} ${String(init.body)}`);
+        reply = () => json(answer([project("alpha", { sessions: [talk("s-alpha", { display_name: "Garden plan" })] }), beta]));
+      }
+      return json({ session_id: "s-alpha", name: null });
+    });
+    mount();
+    await screen.findAllByTestId("worklog-group");
+    const more = within(row("s-alpha")).getByTestId("worklog-row-menu");
+    expect(more.getAttribute("aria-label")).toBe("More for work on s-alpha");
+    fireEvent.click(more);
+    fireEvent.click(await screen.findByTestId("worklog-rename"));
+    const input = await screen.findByLabelText("Name of the session");
+    fireEvent.change(input, { target: { value: "Garden plan" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(row("s-alpha").textContent).toContain("Garden plan"));
+    expect(put).toEqual(['/api/sessions/s-alpha/name {"name":"Garden plan"}']);
+    await waitFor(() => expect(screen.queryByTestId("session-rename-body")).toBeNull());
   });
 
   it("leads to the terminal a conversation runs in, and says so of one that runs elsewhere", async () => {
@@ -624,12 +654,41 @@ describe("the search", () => {
     m.identity = { terminal_admitted: false };
     mount();
     await screen.findAllByTestId("worklog-group");
+    const days = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      url.includes("/api/sessions?") ? new Response("", { status: 500 }) : days(url, init),
+    );
     reply = () => json({ sessions: [{ session_id: "s-old", kb: "sessions", display_name: "an old one", started_at: day(1), score: 1, harness: "omp", summary: "keep the rows" }] });
     ask("rows");
     const found = await screen.findByTestId("worklog-saved");
     expect(within(found).getByRole("link").getAttribute("href")).toBe("/sessions/s-old");
     expect(sent[0].url).toContain("/api/sessions/recollect");
     expect(screen.queryByText("Go on")).toBeNull();
+    // The names could not be asked for.
+    expect(screen.getByTestId("worklog-found-note").textContent).toBe("Found in 1 past conversation. Not finished: some could not be searched.");
+  });
+
+  it("for a caller without terminals finds a session by the name a person gave it, first and once", async () => {
+    m.identity = { terminal_admitted: false };
+    mount();
+    await screen.findAllByTestId("worklog-group");
+    const hit = (session_id: string, display_name: string, more = {}) => ({ session_id, kb: "sessions", display_name, started_at: day(1), harness: "omp", ...more });
+    const days = globalThis.fetch;
+    let more = {};
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      url.includes("/api/sessions?")
+        ? json({ sessions: [hit("s-plain", "garden"), hit("s-named", "Garden plan", { given_name: "Garden plan" })], ...more })
+        : days(url, init),
+    );
+    reply = () => json({ sessions: [hit("s-about", "about gardens"), hit("s-named", "Garden plan")] });
+    ask("garden");
+    await screen.findAllByTestId("worklog-saved");
+    expect(screen.getAllByTestId("worklog-saved").map((s) => s.dataset.session)).toEqual(["s-named", "s-about"]);
+    expect(screen.getByTestId("worklog-found-note").textContent).toBe("Found in 2 past conversations.");
+    // More sessions have the words than were looked through: one of them may have the name.
+    more = { next_cursor: 1, next_cursor_id: "x" };
+    ask("gardens");
+    await waitFor(() => expect(screen.getByTestId("worklog-found-note").textContent).toBe("Found in 2 past conversations. Not finished: some could not be searched."));
   });
 });
 
@@ -793,6 +852,55 @@ describe("the addresses of the pages that were here before", () => {
   });
 });
 
+describe("the ways of one conversation", () => {
+  const family = { family: "s-first", way_count: 2 };
+  const two = project("fonts", {
+    sessions: [
+      talk("s-2", { ...family, display_name: "Reader fonts, way 2", ended_at: day(8, 14), origin: mkWay() }),
+      talk("s-other"),
+      talk("s-first", { ...family, display_name: "Reader fonts" }),
+    ],
+    sessions_total: 3,
+    talks_total: 3,
+  });
+  const names = (): (string | undefined)[] => screen.getAllByTestId("worklog-row").map((r) => r.querySelector(".kb-wlog__name")?.textContent ?? undefined);
+
+  it("are one closed row in the place of the newest; a press opens it, a second one closes it", async () => {
+    reply = () => json(answer([two]));
+    mount();
+    const press = await screen.findByTestId("worklog-family-row");
+    expect(press.querySelector(".kb-wlog__name")?.textContent).toBe("Reader fonts");
+    expect(press.querySelector(".kb-wlog__facts")?.textContent).toMatch(/^\s*2 ways \u00b7 Friday /);
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+    expect(names()).toEqual(["work on s-other"]);
+    expect(press.compareDocumentPosition(row("s-other")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(group("-w-fonts")).getByText(/2 conversations/)).toBeTruthy();
+    fireEvent.click(press);
+    expect(names()).toEqual(["Reader fonts, way 2", "Reader fonts", "work on s-other"]);
+    expect(row("s-2").querySelector(".kb-wlog__facts")?.textContent).toContain("parts at message 12");
+    fireEvent.click(press);
+    expect(names()).toEqual(["work on s-other"]);
+  });
+
+  it("a closed one holds the page's Tab stop, and the arrows pass over it", async () => {
+    reply = () => json(answer([two]));
+    mount();
+    const first = await screen.findByTestId("worklog-family-row");
+    expect(first.tabIndex).toBe(0);
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("worklog-row"));
+  });
+
+  it("one that is alone in these days says where it came from", async () => {
+    reply = () => json(answer([project("fonts", { sessions: [talk("s-2", { ...family, origin: mkWay() })] })]));
+    mount();
+    await screen.findByTestId("worklog-row");
+    expect(screen.queryByTestId("worklog-family")).toBeNull();
+    expect(row("s-2").textContent).toContain(ORIGIN_WORDS);
+  });
+});
+
 describe("a named group", () => {
   const named = (id: string, name: string, closed_unix?: number) => ({ id, name, created_unix: 1, used_unix: 1, closed_unix, kept: true, heading: true });
   const saved = (session_id: string) => ({ kb: "sessions", session_id, display_name: `work on ${session_id}`, harness: "omp", started_at: day(1), ended_at: day(1, 1), folder: "alpha" });
@@ -870,6 +978,24 @@ describe("a named group", () => {
     fireEvent.click(screen.getByTestId("worklog-group-more"));
     await waitFor(() => expect(screen.getAllByTestId("worklog-item").map((i) => i.dataset.sessionId)).toEqual(["newer", "older"]));
     expect(within(row("newer")).getByTestId("continue-in-terminal")).toBeTruthy();
+  });
+
+  it("folds the ways of one conversation too, and a side question is no row", async () => {
+    const all = globalThis.fetch;
+    const family = { family: "s-first", way_count: 2 };
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      url.includes("/api/sessions?")
+        ? json({ sessions: [{ ...saved("s-2"), ...family, origin: mkWay() }, { ...saved("s-q"), ...family, aside: true }, { ...saved("s-first"), ...family }] })
+        : all(url, init),
+    );
+    mount("/sessions?group=g1");
+    const press = await screen.findByTestId("worklog-family-row");
+    expect(press.textContent).toContain("work on s-first");
+    expect(press.textContent).toContain("2 ways");
+    expect(screen.queryAllByTestId("worklog-row")).toHaveLength(0);
+    fireEvent.click(press);
+    expect(screen.getAllByTestId("worklog-item").map((i) => i.dataset.sessionId)).toEqual(["s-2", "s-first"]);
+    expect(row("s-2").textContent).toContain("parts at message 12");
   });
 
   it("opens a closed one again", async () => {

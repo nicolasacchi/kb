@@ -182,6 +182,7 @@ impl StorageKind {
         match msg {
             StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
+            | StorageMsg::RowsWithWord { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::RankedAmong { .. }

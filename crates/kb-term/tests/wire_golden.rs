@@ -80,6 +80,10 @@ fn request_goldens() -> Vec<&'static str> {
         "req_set_meta.json",
         "req_set_meta_pin.json",
         "req_set_look.json",
+        "req_copy.json",
+        "req_copy_whole.json",
+        "req_swap.json",
+        "req_swapped.json",
         "req_make_folder.json",
         "req_launch_look.json",
         "req_search.json",
@@ -101,6 +105,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_diff_base.json",
         "req_fs_changes.json",
         "req_fs_recent.json",
+        "req_fs_doc.json",
         "req_term_sessions.json",
         "req_session_holders.json",
         "req_usage_limits.json",
@@ -205,6 +210,11 @@ fn rpc_wire_goldens() {
         r#"{"op":"set_look","id":"abcd1234"}"#,
         r#"{"op":"set_look","id":"abcd1234","look":"sepia"}"#,
         r#"{"op":"set_look","id":"abcd1234","look":"dark","bg":"black"}"#,
+        r#"{"op":"copy","sid":"a"}"#,
+        r#"{"op":"copy","sid":"a","to_sid":"b","turn":"t-1"}"#,
+        r#"{"op":"swap","id":"abcd1234"}"#,
+        r#"{"op":"swap","id":"abcd1234","to_sid":"b","enter":true}"#,
+        r#"{"op":"swapped","id":"abcd1234"}"#,
         r#"{"op":"make_folder","parent":"/w"}"#,
         r#"{"op":"make_folder","parent":"/w","name":"a","recursive":true}"#,
         r#"{"op":"search","text":"ab","regex":true}"#,
@@ -472,6 +482,7 @@ fn golden_files_are_complete() {
             "session_info_meta.json",
             "session_info_look.json",
             "look_data.json",
+            "way_copy_data.json",
             "folder_data.json",
             "meta_data.json",
             "upload_data.json",
@@ -1015,6 +1026,14 @@ fn session_info_meta_matches_golden_and_an_older_row_has_none() {
     let old: SessionInfo =
         serde_json::from_slice(&read_golden("session_info.json")).expect("an older runner's row");
     assert_eq!(old.meta, None);
+}
+
+#[test]
+fn the_answer_of_a_copy_matches_its_golden() {
+    let bytes = read_golden("way_copy_data.json");
+    let data: kb_term::wire::WayCopyData = serde_json::from_slice(&bytes).unwrap();
+    assert!(!data.reused);
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
 }
 
 /// The look of a row, the launch that asks for one and the answer to a change:

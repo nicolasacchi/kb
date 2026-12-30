@@ -47,6 +47,9 @@ pub struct LeanViewResponse<'a> {
     /// The other left turns of the session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewound_elsewhere: Option<Vec<&'a str>>,
+    /// Where the other ways of the conversation stand in it (WAYS-SEEN).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ways_at: Option<Vec<super::session_ways_at::WayPoint>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline: Option<&'a [OutlineRow]>,
     #[serde(skip_serializing_if = "Option::is_none")]

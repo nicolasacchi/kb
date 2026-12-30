@@ -2,6 +2,9 @@
 //! what holds now. A forgotten memory is gone, and a replaced one stands last
 //! and names the memory in its place, also when that one is in another corpus.
 //! A search that does not ask for the kind is unchanged.
+//!
+//! SAMEFILTERS: `project=`, `since_unix=` and `until_unix=` keep what is of a
+//! project and of a period, and the answer says what was applied.
 //! Keyword mode, no embedder: every memory is plain synthetic text.
 
 mod common;
@@ -36,6 +39,8 @@ const FORGOTTEN: &str = "<meta name=\"kb-status\" content=\"forgotten\">";
 
 struct Corpus {
     name: &'static str,
+    /// Its folder, where that is not called like it.
+    folder: &'static str,
     scope: Option<&'static str>,
     files: Vec<(String, String)>,
 }
@@ -43,6 +48,7 @@ struct Corpus {
 fn corpus(name: &'static str, scope: Option<&'static str>, files: Vec<(&str, String)>) -> Corpus {
     Corpus {
         name,
+        folder: name,
         scope,
         files: files
             .into_iter()
@@ -62,7 +68,7 @@ async fn boot(corpora: Vec<Corpus>) -> Daemon {
     let tmp = tempfile::tempdir().unwrap();
     let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
     for c in &corpora {
-        let dir = tmp.path().join(c.name);
+        let dir = tmp.path().join(c.folder);
         std::fs::create_dir_all(&dir).unwrap();
         for (at, (rel, html)) in c.files.iter().enumerate() {
             let path = dir.join(rel);
@@ -123,7 +129,8 @@ async fn boot(corpora: Vec<Corpus>) -> Daemon {
         .await
         .expect("serve");
     for c in &corpora {
-        common::wait_docs_listed(addr, c.name, c.files.len()).await;
+        // One page of the list has 200 at most.
+        common::wait_docs_listed(addr, c.name, c.files.len().min(200)).await;
     }
     Daemon { _tmp: tmp, addr }
 }
@@ -295,10 +302,198 @@ async fn forgotten_memories_take_no_place_from_the_ones_that_hold() {
     ));
     let d = boot(vec![Corpus {
         name: "work",
+        folder: "work",
         scope: Some("project"),
         files,
     }])
     .await;
     let body = d.get(&format!("{ASK}&q=heron&limit=3")).await;
     assert_eq!(titles(&body), ["Now"], "{body}");
+}
+
+fn page(title: &str) -> String {
+    format!(
+        "<html><head><title>{title}</title></head><body><h1>{title}</h1>\
+         <p>a heron stood in the pond</p></body></html>"
+    )
+}
+
+/// The project `orchard`: a corpus with its name, one that lies in its folder,
+/// the memories of its own and one of all projects that is linked to it, which
+/// has replaced another.
+async fn orchard() -> Daemon {
+    let heron = "a heron was seen near the bridge";
+    let d = boot(vec![
+        corpus(
+            "orchard",
+            None,
+            vec![("barn.html", page("Barn")), ("gate.html", page("Gate"))],
+        ),
+        Corpus {
+            folder: "away/orchard",
+            ..corpus("handbook", None, vec![("rules.html", page("Rules"))])
+        },
+        corpus("other", None, vec![("pond.html", page("Pond"))]),
+        corpus(
+            "memory-orchard",
+            Some("project"),
+            vec![("own.html", memory("Own", "", heron))],
+        ),
+        corpus(
+            "memory-other",
+            Some("project"),
+            vec![("else.html", memory("Else", "", heron))],
+        ),
+        corpus(
+            "shared",
+            Some("global"),
+            vec![
+                ("old.html", memory("Old", "", heron)),
+                ("free.html", memory("Free", "", heron)),
+                (
+                    "linked.html",
+                    memory("Linked", &supersedes("old.html"), heron),
+                ),
+            ],
+        ),
+    ])
+    .await;
+    let links = format!(
+        "http://{}/api/kb/shared/memories/{}/links",
+        d.addr,
+        id_of("linked.html")
+    );
+    let put = reqwest::Client::new()
+        .put(links)
+        .json(&json!({"global": false, "linked_kbs": ["orchard"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put.status(), 200);
+    d
+}
+
+const DOCUMENTS: &str = "/api/search?scope=all&mode=keyword&holds=documents,files";
+
+fn sorted(body: &Value) -> Vec<&str> {
+    let mut got = titles(body);
+    got.sort_unstable();
+    got
+}
+
+/// With words and without: the same documents, and the answer names the corpora.
+#[tokio::test]
+async fn documents_of_a_project_are_those_of_the_corpora_kb_knows_to_be_its() {
+    let d = orchard().await;
+    for q in ["heron", ""] {
+        let body = d.get(&format!("{DOCUMENTS}&q={q}&project=orchard")).await;
+        assert_eq!(sorted(&body), ["Barn", "Gate", "Rules"], "{q:?}: {body}");
+        assert_eq!(
+            body["narrowed"]["corpora"],
+            json!(["handbook", "orchard"]),
+            "{body}"
+        );
+        assert_eq!(body["narrowed"]["cut"], false);
+
+        // Nothing is shown unfiltered for a name that nobody has.
+        let body = d.get(&format!("{DOCUMENTS}&q={q}&project=nowhere")).await;
+        assert!(titles(&body).is_empty(), "{q:?}: {body}");
+        assert_eq!(body["narrowed"]["corpora"], json!([]));
+        assert_eq!(body["narrowed"]["projects"], json!([]));
+
+        let one = format!("/api/search?mode=keyword&q={q}&project=orchard&kb=");
+        assert_eq!(sorted(&d.get(&format!("{one}orchard")).await).len(), 2);
+        let body = d.get(&format!("{one}other")).await;
+        assert!(titles(&body).is_empty(), "{q:?}: {body}");
+    }
+    // A request without a choice says nothing of one.
+    let body = d.get(&format!("{DOCUMENTS}&q=heron&project=%20")).await;
+    assert_eq!(titles(&body).len(), 4);
+    assert!(body.get("narrowed").is_none(), "{body}");
+}
+
+/// Its own corpus and the links, as recall decides. One that was replaced is
+/// there when the one in its place is, and one for every project is not.
+#[tokio::test]
+async fn memories_of_a_project_are_its_own_and_the_linked_ones() {
+    let d = orchard().await;
+    for q in ["heron", ""] {
+        let body = d.get(&format!("{ASK}&q={q}&project=orchard")).await;
+        assert_eq!(sorted(&body), ["Linked", "Old", "Own"], "{q:?}: {body}");
+        assert_eq!(titles(&body).last(), Some(&"Old"), "{q:?}: {body}");
+        assert_eq!(
+            body["narrowed"]["corpora"],
+            json!(["memory-orchard", "shared"])
+        );
+        let body = d.get(&format!("{ASK}&q={q}&project=other")).await;
+        assert_eq!(titles(&body), ["Else"], "{q:?}: {body}");
+    }
+}
+
+/// The start is in the period, the end is not.
+#[tokio::test]
+async fn a_period_keeps_what_changed_in_it() {
+    let d = orchard().await;
+    let body = d.get(&format!("{DOCUMENTS}&q=heron&detail=full")).await;
+    let changed = |title: &str| hit(&body, title)["mtime_unix"].as_i64().unwrap();
+    let (barn, gate) = (changed("Barn"), changed("Gate"));
+    assert!(barn < gate, "{body}");
+    for q in ["heron", ""] {
+        let ask = format!("/api/search?mode=keyword&kb=orchard&q={q}");
+        for (period, want) in [
+            (format!("since_unix={barn}"), vec!["Barn", "Gate"]),
+            (format!("since_unix={gate}"), vec!["Gate"]),
+            (format!("until_unix={gate}"), vec!["Barn"]),
+            (format!("since_unix={barn}&until_unix={gate}"), vec!["Barn"]),
+            // The later of two starts counts.
+            (format!("since=day&since_unix={gate}"), vec!["Gate"]),
+        ] {
+            let body = d.get(&format!("{ask}&{period}")).await;
+            assert_eq!(sorted(&body), want, "{q:?} {period}: {body}");
+            assert!(body["narrowed"].get("projects").is_none(), "{body}");
+        }
+        let body = d
+            .get(&format!(
+                "{DOCUMENTS}&q={q}&project=orchard&since_unix={gate}"
+            ))
+            .await;
+        assert_eq!(sorted(&body), ["Gate", "Rules"], "{body}");
+        assert_eq!(body["narrowed"]["since_unix"], gate);
+    }
+    let refused = reqwest::get(format!(
+        "http://{}{DOCUMENTS}&q=heron&since_unix=9&until_unix=9",
+        d.addr
+    ));
+    assert_eq!(refused.await.unwrap().status(), 400);
+}
+
+/// More rows have the word than are looked through: that is said.
+#[tokio::test]
+async fn a_choice_made_among_the_first_rows_only_says_so() {
+    let files = |n: usize| -> Vec<(String, String)> {
+        (0..n)
+            .map(|i| (format!("p-{i}.html"), page(&format!("P {i}"))))
+            .collect()
+    };
+    let d = boot(vec![
+        Corpus {
+            files: files(401),
+            ..corpus("many", None, Vec::new())
+        },
+        Corpus {
+            files: files(3),
+            ..corpus("few", None, Vec::new())
+        },
+    ])
+    .await;
+    let cut = |body: &Value| body["narrowed"]["cut"].as_bool().unwrap();
+    let ask = format!("{DOCUMENTS}&q=heron&since_unix=1");
+    common::poll_until("every page to be searchable", || async {
+        cut(&d.get(&ask).await).then_some(())
+    })
+    .await;
+    assert!(!cut(&d.get(&format!("{ask}&except=many")).await));
+    // A whole corpus is of its project: nothing in it is left out.
+    let ask = format!("{DOCUMENTS}&q=heron&project=many");
+    assert!(!cut(&d.get(&ask).await));
 }

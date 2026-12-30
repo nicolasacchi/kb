@@ -12,7 +12,7 @@ describe("toKeyView (which-key adapter)", () => {
       l: "Reading lists",
       n: "Notes",
       s: "Worklog",
-      b: "Slates (the board)",
+      b: "Boards",
       h: "History",
       t: "Topics rail: expand / shrink",
     });

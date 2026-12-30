@@ -50,10 +50,14 @@ export type Part<T, N = never> = {
   rows: readonly T[];
   /** They do not, or not all of them, and are near. */
   near: readonly N[];
+  /** They hold the words, and are runs that worked by themselves: said in one line, and shown when they are asked for. */
+  runs?: readonly T[];
   /** There are more than these, and a longer question would find them. */
   more: boolean;
   /** What gave no answer, or not in time, by its name. */
   missing: readonly string[];
+  /** How many projects have the name that was chosen. All of them are in the rows. */
+  called?: number;
   /** The search for what is near gave no answer. The rows are all there. */
   nearLate?: boolean;
   /** It is being asked again. The state and the rows stay until the answer. */
@@ -81,9 +85,10 @@ export type WideArgs = {
   /** The way of searching, the order and the filters. The filters are for documents. */
   mode: SearchOptions["mode"];
   filters: SearchOptions;
-  /** The choices under Conversations and under Boards. */
+  /** The choices under Conversations, under Memories (the day a memory was kept) and under Boards. */
   talks?: Pick<SessionsFindRequest, "project" | "since_unix" | "until_unix">;
-  posts?: Pick<SlatesSearchRequest, "board" | "since_unix">;
+  kept?: Pick<SessionsFindRequest, "project" | "since_unix" | "until_unix">;
+  posts?: Pick<SlatesSearchRequest, "board" | "since_unix" | "until_unix">;
 };
 
 /** A lane like "search.vector" is a corpus that did answer, from its words alone. */
@@ -98,7 +103,7 @@ function sameButLonger(asked: readonly unknown[] | undefined, words: string, doc
 
 const NONE: readonly never[] = [];
 
-type Answer<T, N> = { rows: readonly T[]; near?: readonly N[]; more?: boolean; missing: readonly string[]; nearLate?: boolean };
+type Answer<T, N> = Pick<Part<T, N>, "rows" | "missing" | "runs" | "nearLate" | "called"> & { near?: readonly N[]; more?: boolean };
 
 function partOf<A, T, N = never>(on: boolean, rested: boolean, r: UseQueryResult<A>, read: (a: A) => Answer<T, N>): Part<T, N> {
   const none = { rows: NONE, near: NONE, more: false, missing: NONE, retry: () => void r.refetch() };
@@ -110,15 +115,21 @@ function partOf<A, T, N = never>(on: boolean, rested: boolean, r: UseQueryResult
   return { ...none, state: "waiting" };
 }
 
-const hitsOf = (d: SearchResponse): Answer<SearchHit, never> => ({ rows: d.hits, missing: missingOf(d.degraded, "search") });
+const hitsOf = (d: SearchResponse): Answer<SearchHit, never> => ({
+  rows: d.hits,
+  missing: missingOf(d.degraded, "search"),
+  called: d.narrowed?.projects?.length,
+});
 
 /** The conversations that may hold the words and were not read in time are rows too: they say so themselves. */
 const talksOf = (d: SessionsFindReply): Answer<FoundConversation, FoundAbout> => ({
   rows: [...d.sessions, ...d.unread],
   near: d.about,
+  runs: d.runs,
   more: d.more,
   missing: missingOf(d.degraded, "words"),
   nearLate: missingOf(d.degraded, "recollect").length > 0,
+  called: d.projects?.length,
 });
 
 function postsOf(d: SlatesSearchResponse): Answer<FoundPost, FoundPost> {
@@ -163,6 +174,10 @@ export function useWideSearch(a: WideArgs): {
     mode: a.mode,
     scope: "all",
     holds: "memory",
+    project: a.kept?.project,
+    sinceUnix: a.kept?.since_unix,
+    untilUnix: a.kept?.until_unix,
+    sinceField: a.kept?.since_unix !== undefined || a.kept?.until_unix !== undefined ? "created" : undefined,
     limit: FEW_LIMIT,
     deadlineMs: WIDE_DEADLINE_MS,
     rich: true,

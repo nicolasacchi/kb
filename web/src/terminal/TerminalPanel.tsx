@@ -76,7 +76,7 @@ import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
 import { MoveGroupContext } from "./groups/context";
 import { ModelSwitchContext } from "./model/context";
-import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
+import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, FROM_EARLIER_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, TO_EARLIER_VERB, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -100,6 +100,9 @@ import { setOpenAs, useOpenAs } from "./openAs";
 import { coloursItem, useTerminalLook } from "./useTerminalLook";
 import { chooseKind } from "./liveLook";
 import { KeepsColours } from "./KeepsColours";
+import { SwitchedWay } from "./SwitchedWay";
+import { WaysMenuContext } from "./ways/context";
+import { WayStartLine } from "./ways/WayStartLine";
 import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
@@ -945,6 +948,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const changeModel = useContext(ModelSwitchContext);
   const moveGroup = useContext(MoveGroupContext);
+  const waysMenu = useContext(WaysMenuContext);
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
       onSelect: toggleConversation,
@@ -989,6 +993,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
     ...(changeModel ? [row(MODEL_VERB, { onSelect: changeModel, attrs: { "data-testid": "kb-term-more-model" } })] : []),
     row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
     row(ATTACH_VERB, { onSelect: () => fileRef.current?.click(), attrs: { "data-testid": "kb-term-more-attach" } }),
+    ...(waysMenu ? [row(FROM_EARLIER_VERB, { onSelect: waysMenu.openList, attrs: { "data-testid": "kb-term-more-from-earlier" } })] : []),
+    ...(waysMenu?.toEarlier ? [row(TO_EARLIER_VERB, { onSelect: waysMenu.toEarlier, attrs: { "data-testid": "kb-term-more-to-earlier" } })] : []),
     ...(expand.offered
       ? [
           row(byId(VERBS_GROUP, "expand"), {
@@ -1401,6 +1407,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       ) : null}
       <WhenDoneBar termId={props.termId} count={termRow?.when_done} goOn={termRow?.go_on} place="over" />
       <KeepsColours term={termRow} place="over" />
+      <SwitchedWay term={termRow} place="over" />
+      <WayStartLine term={termRow} place="over" />
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">
         {announce}
       </div>

@@ -7,6 +7,8 @@ import { fetchTags, type DocSummary } from "../../api/client";
 import type { ReadingSummary } from "../../api/reading";
 import { useFacetCounts } from "../../hooks/useFacetCounts";
 import type { MetaEdit } from "../../hooks/useMetaEdit";
+import { knownIdentity } from "../../hooks/useArtifactHost";
+import { useArtifactSessions } from "../../hooks/useSessions";
 import { recordsReadingKey, type ReadMarkControl } from "../../hooks/useReadMark";
 import { slugifyTag, tagColor, tagsFor } from "../../lib/derive";
 import type { TocHeading } from "../../lib/frameMessages";
@@ -44,12 +46,19 @@ export default function AboutTab(p: AboutTabProps) {
   const counts = useFacetCounts(kb);
   const records = useQuery<boolean>({ queryKey: recordsReadingKey(kb), queryFn: skipToken });
   const [details, setDetails] = useState(false);
+  // A document kept from the folder of a session (KEEPPLANS): its place says so before any answer, and the answer
+  // says it where the place is not known.
+  const { writtenBy } = useArtifactSessions(p.isSession ? null : kb, doc.id);
+  const copy =
+    writtenBy?.how === "kept" ||
+    (knownIdentity()?.terminal?.files?.kb === kb && doc.source_relative.startsWith("kept/"));
   const what = (
     <PanelSection title="This document">
       <p className="kb-pinsp__doc-title">{doc.title}</p>
       {doc.summary && <p className="kb-pinsp__doc-summary">{doc.summary}</p>}
       <Passport kb={kb} doc={doc} categoryCount={doc.kb_category ? counts.category(doc.kb_category) : undefined} />
       {!p.isSession && <WrittenByLine kb={kb} artifactId={doc.id} />}
+      {copy && <p className="kb-panel__hint">This is a copy. The file in the folder may have changed since.</p>}
     </PanelSection>
   );
   return (

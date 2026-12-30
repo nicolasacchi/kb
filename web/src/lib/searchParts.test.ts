@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SearchHit } from "../api/client";
 import type { CorpusRow } from "./corpora";
-import { byWords, documentsElsewhere, lookOf, looksOf, memoryHits, nearWords, postKind, postState, tooLong, whenOf, whenRange } from "./searchParts";
+import { aboutWords, byWords, documentsElsewhere, lookOf, looksOf, memoryHits, postKind, postState, tooLong, whenOf, whenRange } from "./searchParts";
 
 const KBS: CorpusRow[] = [
   { name: "notes", kind: "documents" },
@@ -85,17 +85,29 @@ describe("a long text", () => {
   });
 });
 
-describe("one wrong letter", () => {
-  it("the word is proposed as the documents write it, and the rest of the question stays", () => {
-    expect(nearWords("the rasberry text", ["About the Raspberry"])).toBe("the raspberry text");
+describe("the words that find nothing", () => {
+  const near = { text: "the raspberry text", changed: [{ asked: "rasberry", there: "raspberry" }] };
+  const of = (question: string, over: object, nothing = true) =>
+    aboutWords(question, { missing: [], near: null, each_found: false, ...over }, nothing);
+
+  it("the one word is named, and the question with the word that is there is proposed", () => {
+    const said = of("the rasberry text", { missing: ["rasberry"], near });
+    expect(said).toEqual({ near: "the raspberry text", say: "“rasberry” is the word that finds nothing." });
+    expect(of("a zzq and a qzz", { missing: ["zzq", "qzz"] }).say).toBe("“zzq” and “qzz” are the words that find nothing.");
   });
-  it("nothing is proposed for a word that is there, is short, or is the beginning of theirs", () => {
-    expect(nearWords("backup", ["Backup of the server"])).toBeNull();
-    expect(nearWords("bakc", ["back"])).toBeNull();
-    expect(nearWords("backup", ["backups"])).toBeNull();
-    expect(nearWords("garden", ["window"])).toBeNull();
+  it("a question of one word is not told what it was told already", () => {
+    expect(of("zzyzx", { missing: ["zzyzx"] })).toEqual({ near: null, say: null });
   });
-  it("accents make no other word", () => {
-    expect(nearWords("perche", ["Perché"])).toBeNull();
+  it("when each word is there, that is said, and only where nothing was found", () => {
+    expect(of("paint shed", { each_found: true }).say).toBe("Each word is there by itself, but not all of them together.");
+    expect(of("paint shed", { each_found: true }, false)).toEqual({ near: null, say: null });
+  });
+  it("with a hit on the page a proposal needs a word that is nowhere", () => {
+    expect(of("the rasberry text", { near }, false).near).toBeNull();
+    expect(of("the rasberry text", { missing: ["rasberry"], near }, false).near).toBe("the raspberry text");
+  });
+  it("nothing is known, nothing is said", () => {
+    expect(aboutWords("paint shed", undefined, true)).toEqual({ near: null, say: null });
+    expect(of("paint shed", {})).toEqual({ near: null, say: null });
   });
 });

@@ -17,6 +17,7 @@ import { Icon } from "@kb/ui/icons";
 import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
+import { originWords, rowCount } from "../../lib/sessionWays";
 import { Meter, RunTally, toneForContext } from "../charts";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen } from "../focusIntent";
@@ -46,6 +47,10 @@ interface SwitchRowProps {
   harness: string;
   fullScreen: boolean;
   headline: string;
+  /** The session it came from, in words; "" when it came from none. */
+  cameFrom: string;
+  /** "2 ways", on the first of them; "" otherwise. */
+  ways: string;
   /** Unix seconds the run state began, when known. */
   since: number | null;
   contextPct: number | null;
@@ -80,6 +85,8 @@ const SwitchRow = memo(function SwitchRow({
   harness,
   fullScreen,
   headline,
+  cameFrom,
+  ways,
   since,
   contextPct,
   current,
@@ -95,7 +102,7 @@ const SwitchRow = memo(function SwitchRow({
   const peek = usePeekTrigger(id, { disabled: current, side: "right" });
   const pct = contextPct === null ? null : Math.round(contextPct);
   // An unknown fact (a terminal that does not answer may have no harness) is left out, separator and all.
-  const meta = [project, harness, fullScreen ? "own screen" : ""].filter((s) => s !== "").join(" \u00b7 ");
+  const meta = [project, harness, fullScreen ? "own screen" : "", ways].filter((s) => s !== "").join(" \u00b7 ");
   const name = (
     <span className="kb-hubsw__name" dir="auto">
       {title}
@@ -163,6 +170,11 @@ const SwitchRow = memo(function SwitchRow({
         <span className="kb-hubsw__line" data-testid="switch-headline" dir="auto">
           {headline}
         </span>
+        {cameFrom === "" ? null : (
+          <span className="kb-hubsw__meta" data-testid="ways-line" dir="auto">
+            {cameFrom}
+          </span>
+        )}
         {pct !== null ? (
           <span className="kb-hubsw__ctx" data-testid="switch-context">
             <Meter value={contextPct} label={`Context ${pct}%`} tone={toneForContext(contextPct)} />
@@ -306,6 +318,8 @@ export function HubSwitcher({
       harness={r.term.harness}
       fullScreen={r.term.renderer === "fullscreen"}
       headline={r.activity.headline}
+      cameFrom={r.term.origin === undefined ? "" : originWords(r.term.origin)}
+      ways={rowCount(r.term) ?? ""}
       since={r.activity.since}
       contextPct={r.activity.contextPct}
       current={r.term.id === currentId}

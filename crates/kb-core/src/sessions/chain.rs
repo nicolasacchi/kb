@@ -93,10 +93,22 @@ pub(crate) fn live_order(records: &[Value], notes: &mut Vec<String>) -> Vec<usiz
                 is_chain_type(r) && !flag(r, "isSidechain") && str_of(r, "uuid").is_some()
             })
         });
-    let Some(mut cur) = leaf else {
+    let Some(leaf) = leaf else {
         return Vec::new();
     };
+    order_from(records, leaf, notes)
+}
 
+/// The walk of [`live_order`] from the record `leaf` back to the beginning, also
+/// from one that the conversation left behind.
+pub(crate) fn order_from(records: &[Value], leaf: usize, notes: &mut Vec<String>) -> Vec<usize> {
+    let by_uuid: HashMap<&str, usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| is_chain_type(r))
+        .filter_map(|(i, r)| str_of(r, "uuid").map(|u| (u, i)))
+        .collect();
+    let mut cur = leaf;
     let mut order = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
     loop {

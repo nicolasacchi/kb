@@ -24,7 +24,7 @@
 #   --list  print "<lane> <script>" for every script and exit.
 set -u
 
-EXPECTED=17
+EXPECTED=18
 
 LANE_1=(
   # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
@@ -58,6 +58,8 @@ LANE_3=(
   test-wake-desk.sh
   # The start text on the groups of terminals, for both as well.
   test-wake-group.sh
+  # WAYS-ACT - the sentence at the start of another way, for both tools.
+  test-way-start.sh
 )
 # Lane 4: the real-socket users (see the header). Keep them in one lane.
 LANE_4=(

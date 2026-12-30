@@ -195,6 +195,15 @@ check "uninstall removes the link of a removed skill" no "$(exists "$AGENT/skill
 check "uninstall leaves only what is not ours" "kb-audit theirs" "$(find "$AGENT/skills" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 check "uninstall removes every command" no "$(exists "$AGENT/commands")"
 
+# A checkout with the hooks alone (a sparse one) has no skills to link.
+BARE="$TMPROOT/bare/plugins"; mkdir -p "$BARE/kb-memory"
+cp -R "$PLUGINS_DIR/kb-memory/hooks" "$BARE/kb-memory/hooks"
+for times in once twice; do
+  bash "$BARE/kb-memory/hooks/install-omp-hooks.sh" --agent-dir "$TMPROOT/bare-agent" >/dev/null 2>&1
+  check "hooks alone, $times: install succeeds" 0 "$?"
+done
+check "hooks alone: nothing but the hooks is made" "agents extensions" "$(find "$TMPROOT/bare-agent" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+
 echo
 echo "== $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]

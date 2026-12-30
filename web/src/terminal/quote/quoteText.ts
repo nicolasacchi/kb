@@ -17,8 +17,10 @@ const PASTE_MAX_BYTES = 30_000;
 const TAB = 4;
 
 export const NOTHING_TO_QUOTE = "There is no text to quote.";
+export const NOTHING_TO_PUT = "There is no text in that message.";
 export const TOO_LONG_TO_QUOTE = "That is too long to quote. Select a part of it.";
 export const TOO_LONG_FOR_MESSAGE = "That is too long to quote in one message. Select a part of it.";
+export const TOO_LONG_TO_PUT = "That message is too long to put on the prompt. Copy it instead.";
 export const ONE_LINE_ONLY = "This program takes only one short line without double quotes.";
 
 /** Tabs become the spaces they stand for: the programs replace them by their own number. */
@@ -81,15 +83,32 @@ export function planQuote(text: string, at: QuoteAt): QuotePlan {
   const front = at.lead ? "\n" : "";
   if (lines.length === 1 && t.length <= ONE_LINE_MAX && !t.includes('"')) return { pastes: [`${front}"${t}" `] };
 
-  const limit = pasteLineLimit(at.harness);
+  const pastes = split(lines.map((l) => `> ${l}\n`), front, at.harness);
+  return pastes === null ? { refused: TOO_LONG_TO_QUOTE } : { pastes: [...pastes.slice(0, -1), `${pastes[pastes.length - 1]}\n`] };
+}
+
+/** `text` as it is, every line of it: a message the person wrote before (WAYS-BUTTON). In order, or why it is not put there. */
+export function planWhole(text: string, at: QuoteAt): QuotePlan {
+  const t = tidyQuote(text);
+  if (t === "") return { refused: NOTHING_TO_PUT };
+  const lines = t.split("\n");
+  if (t.length > QUOTE_MAX_CHARS || lines.length > QUOTE_MAX_LINES) return { refused: TOO_LONG_TO_PUT };
+  if (!takesLines(at.harness, at.brackets)) return lines.length > 1 ? { refused: ONE_LINE_ONLY } : { pastes: [`${at.touches ? " " : ""}${t}`] };
+  const last = lines.length - 1;
+  const pastes = split(lines.map((l, i) => (i === last ? l : `${l}\n`)), at.lead ? "\n" : "", at.harness);
+  return pastes === null ? { refused: TOO_LONG_TO_PUT } : { pastes };
+}
+
+/** `rows` behind `front`, in as few pastes as the program and the route take. Null: one row alone is too large. */
+function split(rows: readonly string[], front: string, harness: string): string[] | null {
+  const limit = pasteLineLimit(harness);
   const pastes: string[] = [];
   let part = front;
   let count = 0;
   let size = 0;
-  for (const l of lines) {
-    const row = `> ${l}\n`;
+  for (const row of rows) {
     const more = bytes(row);
-    if (more > PASTE_MAX_BYTES) return { refused: TOO_LONG_TO_QUOTE };
+    if (more > PASTE_MAX_BYTES) return null;
     if (count > 0 && (count >= limit || size + more > PASTE_MAX_BYTES)) {
       pastes.push(part);
       part = "";
@@ -100,6 +119,6 @@ export function planQuote(text: string, at: QuoteAt): QuotePlan {
     count += 1;
     size += more;
   }
-  pastes.push(`${part}\n`);
-  return { pastes };
+  pastes.push(part);
+  return pastes;
 }

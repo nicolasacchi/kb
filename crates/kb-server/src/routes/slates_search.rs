@@ -173,30 +173,16 @@ fn look(
             board: slug.to_string(),
             archive,
         };
-        // The ledger BEFORE its archives: with a rotation in between, a post is
-        // then read twice, which `Board` settles. The other way it is missed.
-        let live = match load_for_read(paths, &slug, true) {
-            Ok(Some(loaded)) => loaded.posts,
+        match read_board(paths, &slug) {
+            Ok(Some((board, silent))) => {
+                unreadable.extend(silent.into_iter().map(|n| unread(Some(n))));
+                boards += 1;
+                search.read(board);
+            }
             // Purged since it was listed.
-            Ok(None) => continue,
-            Err(_) => {
-                unreadable.push(unread(None));
-                continue;
-            }
-        };
-        let Ok(files) = archives(paths, &slug) else {
-            unreadable.push(unread(None));
-            continue;
-        };
-        let mut old: Vec<Vec<Post>> = Vec::with_capacity(files.len());
-        for (generation, file) in files {
-            match read_ledger(&file) {
-                Ok(posts) => old.push(posts),
-                Err(_) => unreadable.push(unread(Some(generation))),
-            }
+            Ok(None) => {}
+            Err(_) => unreadable.push(unread(None)),
         }
-        boards += 1;
-        search.read(Board::new(slug, live, old));
     }
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
     let found = search.finish(limit, now_unix, &LivePolicy::default(), presence);
@@ -209,6 +195,29 @@ fn look(
         late,
         ms: 0,
     })
+}
+
+/// A board with its archives, and the numbers of the archives that cannot be
+/// read. `None`: there is no such board any more.
+pub(super) fn read_board(
+    paths: &KbPaths,
+    slug: &SlateSlug,
+) -> kb_core::Result<Option<(Board, Vec<u32>)>> {
+    // The ledger BEFORE its archives: with a rotation in between, a post is
+    // then read twice, which `Board` settles. The other way it is missed.
+    let Some(loaded) = load_for_read(paths, slug, true)? else {
+        return Ok(None);
+    };
+    let files = archives(paths, slug)?;
+    let mut old: Vec<Vec<Post>> = Vec::with_capacity(files.len());
+    let mut silent = Vec::new();
+    for (generation, file) in files {
+        match read_ledger(&file) {
+            Ok(posts) => old.push(posts),
+            Err(_) => silent.push(generation),
+        }
+    }
+    Ok(Some((Board::new(slug.clone(), loaded.posts, old), silent)))
 }
 
 /// The archives of a board, `ledger.<n>.jsonl`, by number.

@@ -24,7 +24,7 @@ export interface LookAsk {
 const ask = (look: Look): LookAsk => (terminalColours().ownTheme ? { look, own_theme: true } : { look });
 
 /** A launch with the look of this page, or with `look`. As it was for a runner that takes none. */
-export function withLook(body: LaunchBody, look: Look = settingKind()): LaunchBody {
+export function withLook<B extends Omit<LaunchBody, "cwd">>(body: B, look: Look = settingKind()): B {
   return takesLook() ? { ...body, ...ask(look) } : body;
 }
 

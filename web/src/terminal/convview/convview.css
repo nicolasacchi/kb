@@ -479,6 +479,10 @@
     --kbcv-lane: calc(var(--fs-xs) * 2.75);
   }
 
+  .kb-convview__turn--from {
+    --kbcv-lane: calc(var(--fs-xs) * 9);
+  }
+
   .kb-convview__time {
     display: none;
   }
@@ -732,6 +736,32 @@
   border-color: var(--kbcv-accent);
 }
 
+/* WAYS-BUTTON: "From here", on what the person wrote. Its room is always there, so the text beside it never moves. */
+.kb-convview__turn--from {
+  --kbcv-lane: calc(var(--fs-xs) * 14);
+}
+
+.kb-convview__from {
+  min-height: 1.9em;
+  padding: 0 0.5em;
+  background: var(--kbcv-bg);
+  color: var(--kbcv-dim);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kb-convview__from:hover {
+  color: var(--kbcv-fg);
+  border-color: var(--kbcv-accent);
+}
+
+.kb-convview__from[aria-disabled="true"] {
+  cursor: default;
+}
+
 /* An answer's actions stay together: under the time where the strip is too short for all, and one
  * under the other where it holds a single button. */
 .kb-convview__acts {
@@ -746,6 +776,7 @@
 }
 
 .kb-convview__copy:focus-visible,
+.kb-convview__from:focus-visible,
 .kb-cvmd__copy:focus-visible,
 .kb-cvmd__pre:focus-visible,
 .kb-cvmd__tablewrap:focus-visible,
@@ -770,6 +801,16 @@
     min-height: 44px;
     border-color: transparent;
     background: transparent;
+  }
+
+  .kb-convview__from {
+    min-height: 44px;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .kb-convview:not([data-phone]) .kb-convview__turn--from {
+    --kbcv-lane: calc(44px + var(--fs-xs) * 6.5);
   }
 
   .kb-convview__turn {
@@ -1313,6 +1354,11 @@
 
 .kb-convview__leftbtn {
   flex: none;
+  /* A link looks as a button does here. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   padding: 0.25em 0.75em;
   background: none;
   color: var(--kbcv-fg);

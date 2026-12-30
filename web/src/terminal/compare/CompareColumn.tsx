@@ -21,7 +21,9 @@ import { RunBadge } from "../hub/RunBadge";
 import { opensHere } from "../hub/railModel";
 import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "../hub/termHub";
 import { resultNote } from "../many/manyModel";
-import { deriveNeeds } from "../needs/needsYou";
+import { PermissionCard } from "../../components/permission/PermissionCard";
+import { factsOfRow } from "../../lib/permissionWords";
+import { asksPermission, deriveNeeds } from "../needs/needsYou";
 import { chooseView } from "../openAs";
 import { endedLine } from "../pause/pauseModel";
 import { sourceNote } from "../review/ReviewAnswer";
@@ -64,13 +66,18 @@ function Note({ children, id }: { children: ReactNode; id: string }): ReactEleme
 function Asks({ row }: { row: HubRow }): ReactElement {
   const { id, harness } = row.term;
   const needs = deriveNeeds(row.live ?? undefined, undefined);
+  const permission = needs !== null && row.live !== null && asksPermission(row.live) ? factsOfRow(row.live, harness) : null;
   return (
     <div className="kb-compare__asks" data-testid="compare-asks">
       <p className="kb-compare__askhead">
         <Icon.Warn aria-hidden="true" width={16} height={16} />
         {agentName(harness)} asks you something
       </p>
-      <p dir="auto">{needs?.text ?? row.activity.headline}</p>
+      {permission !== null ? (
+        <PermissionCard facts={permission} answers={[]} text={{ testId: "compare-asks-text" }} />
+      ) : (
+        <p dir="auto">{needs?.text ?? row.activity.headline}</p>
+      )}
       {needs !== null && needs.options.length > 0 ? (
         <ul>
           {needs.options.map((option, i) => (

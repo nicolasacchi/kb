@@ -19,6 +19,7 @@ import { useConfirm } from "../components/ConfirmProvider";
 import { toast } from "../lib/toast";
 import { fetchIdentity } from "../api/client";
 import { fetchSlatePostDetail, SlateApiError } from "../api/slates";
+import { boardError, isNoBoard } from "../lib/boardWords";
 import { isEditableTarget } from "../lib/keymap";
 import { clearSlateDraft } from "../lib/slateDraft";
 import { foldedText } from "../lib/slateFolded";
@@ -108,7 +109,7 @@ export default function SlateBoardRoute() {
   const activeKb = useActiveKb();
   const codeUrl = useCodeUrlForKb(activeKb ?? undefined);
 
-  useDocumentTitle(slug ? `${slug} · slate` : "Slate");
+  useDocumentTitle(slug ? `${slug} · board` : "Board");
   const scrollKey = `/slates/${slug}${params.toString() ? `?${params}` : ""}`;
   // Declared BEFORE the restore, so a fresh arrival at a post is not pulled
   // back to a place kept from an earlier visit.
@@ -523,7 +524,9 @@ export default function SlateBoardRoute() {
         <div className="slate-board__error" role="alert">
           {board
             ? "The board could not be read again, so what is shown may be old."
-            : `Couldn’t load ${slug}: ${error}`}{" "}
+            : isNoBoard(error)
+              ? `There is no board named ${slug}. A project gets one with its first post.`
+              : `Couldn’t load ${slug}: ${boardError(error)}`}{" "}
           <button type="button" className="slate-board__retry" onClick={retry}>
             Try again
           </button>
@@ -611,7 +614,7 @@ export default function SlateBoardRoute() {
         open={historyOpen}
         rows={history.rows}
         loading={history.loading}
-        error={history.error}
+        error={history.error && boardError(history.error)}
         onRetry={history.retry}
         onClose={closeHistory}
         mobile={isMobile}

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DispatchAct } from "../../api/dispatch";
+import { queryClient } from "../../api/queryClient";
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
@@ -49,6 +50,8 @@ const asks = (...lines: string[]): Answer => ({
 const tokenOf = (a: Answer): string => (a.body as { prompt: { token: string } }).prompt.token;
 /** One without: the approved tool runs, say. */
 const RUNS: Answer = { status: 200, body: { text: "Running\n", truncated: false, prompt: null } };
+/** What the card says of `REQUEST`; the rows here name no folder. */
+const SAYS = "Claude wants to run a command.";
 const YES_NO = asks(" Do you want to proceed?", " \u276f 1. Yes", "   2. No");
 const NEXT = asks(" Remove it?", " \u276f 1. Yes", "   2. No");
 
@@ -99,6 +102,10 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/perm-decision")) {
+        wire.sent.push({ url: input, body: JSON.parse(String(init?.body)) });
+        return reply((await wire.keys.shift()) ?? { status: 200, body: { ids: ["d-9"] } });
+      }
       if (input.startsWith("/api/dispatch")) {
         if (wire.dispatchHeld !== null) await wire.dispatchHeld;
         return wire.acts === null ? reply({ status: 404, body: null }) : reply({ status: 200, body: { items: wire.acts, next_cursor: null } });
@@ -175,35 +182,49 @@ async function press(id: string): Promise<void> {
 }
 
 describe("what is asked", () => {
-  it("says it in words and shows the prompt on the screen, with the choice bar's keys for the harness", async () => {
+  it("says it in words and shows the prompt on the screen, with Allow once and Deny in front", async () => {
     await show(rowOf());
-    expect(screen.getByTestId("answer-question").textContent).toBe("PermissionBashcargo test");
+    expect(screen.getByTestId("answer-question").textContent).toBe(SAYS);
     // The prompt alone, not what stands above it.
     expect(screen.getByTestId("answer-screen").textContent).toBe(" Do you want to proceed?\n \u276f 1. Yes\n   2. No");
-    for (const id of ["1", "2", "y", "n", "Esc"]) expect(key(id)).toBeTruthy();
-    // The prompt has no such option; and every option has its digit, so nothing depends on where the selection is.
-    for (const id of ["3", "4", "more", "Enter", "Up", "Down"]) expect(screen.queryByTestId(`answer-${id}`), id).toBeNull();
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Allow once", "Deny"]);
+    expect([key("1").textContent, key("Esc").textContent]).toEqual(["Allow once", "Deny"]);
+    // "2. No" is Deny by another key, and y and n name no option of the prompt.
+    for (const id of ["2", "3", "y", "n", "more", "Enter", "Up", "Down"]) expect(screen.queryByTestId(`answer-${id}`), id).toBeNull();
     expect(wire.sent).toEqual([]);
+  });
+
+  it("an answer that allows more than this one call comes after them, in the program's own words", async () => {
+    wire.screen = asks(" Go?", " \u276f 1. Yes", "   2. Yes, and don't ask again for: cargo", "   3. No");
+    await show(rowOf());
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Allow once", "Deny", "Yes, and don't ask again for: cargo"]);
+    await press("2");
+    expect(wire.sent.map((s) => (s.body as { keys: string[] }).keys)).toEqual([["2"]]);
+  });
+
+  it("a command that is hard to undo is marked, also in a part that only the screen has", async () => {
+    wire.screen = asks(" Bash command", "   cargo test && rm -rf build", " Go?", " \u276f 1. Yes", "   2. No");
+    await show(rowOf());
+    expect(screen.getAllByTestId("perm-act").map((e) => e.dataset.act)).toEqual(["delete"]);
   });
 
   it("the digits from 5 on are behind a button, as far as there are options", async () => {
     wire.screen = asks(" Which?", ...Array.from({ length: 6 }, (_, i) => `${i === 0 ? " \u276f" : "  "} ${i + 1}. Option`));
-    await show(rowOf());
+    await show(rowOf({ request: { kind: "question", question: "Which?" } }));
     expect(screen.queryByTestId("answer-5")).toBeNull();
     fireEvent.click(key("more"));
     expect(key("6")).toBeTruthy();
     expect(screen.queryByTestId("answer-7")).toBeNull();
   });
 
-  it("the group and every key are named with the terminal, a digit with the words of its option", async () => {
+  it("the group and every key are named with the terminal, also Allow once and Deny", async () => {
     await show(rowOf());
     const group = screen.getByRole("group", { name: "Answer Build" });
     // What was reported, then what the screen shows.
     const described = (group.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
-    expect(described).toEqual(["PermissionBashcargo test", screen.getByTestId("answer-screen").textContent]);
-    expect(screen.getByRole("button", { name: "1. Yes, Build" })).toBe(key("1"));
-    expect(screen.getByRole("button", { name: "2. No, Build" })).toBe(key("2"));
-    expect(screen.getByRole("button", { name: "Escape, Build" })).toBe(key("Esc"));
+    expect(described).toEqual([SAYS, screen.getByTestId("answer-screen").textContent]);
+    expect(screen.getByRole("button", { name: "Allow once, Build" })).toBe(key("1"));
+    expect(screen.getByRole("button", { name: "Deny, Build" })).toBe(key("Esc"));
     for (const b of screen.getAllByRole("button")) expect(b.getAttribute("aria-label")).toMatch(/, Build$/);
   });
 
@@ -221,8 +242,10 @@ describe("what is asked", () => {
     wire.screen = RUNS;
     change(rowOf({ blocked_since_unix: 102 }));
     await pass();
-    expect(region.textContent).toBe("Running");
+    // What was reported, and beside it what the terminal shows instead.
+    expect(region.textContent).toBe("cargo test");
     expect(region.getAttribute("aria-live")).toBe("off");
+    expect(screen.getByTestId("answer-tail").textContent).toBe("Running");
   });
 
   it("a prompt that is not whole has no key, and it says why", async () => {
@@ -331,7 +354,8 @@ describe("never blind", () => {
 
   it("a question that kb cannot confirm says so", async () => {
     await show(rowOf({ asks_unsure: true } as Partial<LiveStatusRow>));
-    expect(screen.getByTestId("answer-question").textContent).toBe("May still be waiting for youBashcargo test");
+    expect(screen.getByTestId("answer-question").textContent).toBe(SAYS);
+    expect(panel()?.textContent).toContain("May still be waiting for you.");
   });
 
   it("a read begun for the question before is not taken for this one's", async () => {
@@ -357,7 +381,7 @@ describe("never blind", () => {
     await show(rowOf());
     expect(screen.queryAllByRole("button")).toEqual([key("look")]);
     expect(note()).toBe(UNSEEN_COPY);
-    expect(screen.getByTestId("answer-screen").textContent).toBe("Running");
+    expect(screen.getByTestId("answer-tail").textContent).toBe("Running");
   });
 });
 
@@ -417,7 +441,7 @@ describe("Look again", () => {
 
 describe("an answer", () => {
   it.each([
-    ["claude", "2", ["2"]],
+    ["claude", "1", ["1"]],
     ["claude", "Esc", ["Esc"]],
     ["omp", "deny", ["Esc"]],
   ])("%s, %s: the choice bar's keys, to its own terminal, with the token of the prompt on show", async (harness, id, keys) => {
@@ -432,7 +456,7 @@ describe("an answer", () => {
     await show(rowOf());
     fireEvent.click(key("1"));
     fireEvent.click(key("1"));
-    fireEvent.click(key("2"));
+    fireEvent.click(key("Esc"));
     await pass();
     expect(wire.sent).toHaveLength(1);
     expect(note()).toBe("Sending\u2026");
@@ -455,7 +479,7 @@ describe("an answer", () => {
     await press("1");
     expect(note()).toBe("");
     await pass(SETTLE_MS);
-    await press("2");
+    await press("Esc");
     expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(YES_NO), tokenOf(NEXT)]);
   });
 
@@ -508,8 +532,8 @@ describe("an answer", () => {
     await pass(SETTLE_MS);
     expect(note()).toBe("");
     expect(off("1")).toBe(false);
-    await press("2");
-    expect(wire.sent.map((s) => (s.body as { keys: string[] }).keys)).toEqual([["1"], ["2"]]);
+    await press("Esc");
+    expect(wire.sent.map((s) => (s.body as { keys: string[] }).keys)).toEqual([["1"], ["Esc"]]);
   });
 
   it("one that has left the screen stays answered, however long the agent says nothing", async () => {
@@ -637,6 +661,9 @@ describe("what the daemon refuses", () => {
     expect(said.err).toHaveBeenCalledExactlyOnceWith(copy);
     expect(again).toHaveBeenCalledWith({ queryKey: LIVE_SESSIONS_KEY });
     expect(screen.getByTestId("answer-screen").textContent).toContain("Remove it?");
+    // A toast goes by itself: the card keeps saying that the press was for another question, until the next one.
+    expect(note()).toBe(type === PROMPT_CHANGED_TYPE ? STALE_PROMPT_COPY : "");
+    expect(STALE_PROMPT_COPY).toContain("Nothing was sent.");
     await pass(SETTLE_MS);
     await press("1");
     expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(YES_NO), tokenOf(NEXT)]);
@@ -674,22 +701,76 @@ describe("a terminal the Dispatch board answers for", () => {
     ...over,
   });
 
-  it.each([
-    ["an open act is addressed to it", act_({ to: { session_id: "s-a", harness: "claude", cwd_basename: "" } })],
-    [
-      "its permission request waits on the board",
-      act_({
-        kind: "answer",
-        state: "pending-operator",
-        actor: { label: "claimed", kind: "session", id: "s-a", harness: "claude", strength: "claimed" },
-        answers: { tool: "Bash", args_sha: "x", args_scrubbed: "cargo test" },
-      }),
-    ],
-  ])("shows no answers: %s", async (_name, a) => {
-    wire.acts = [a];
+  const perm = (over: Partial<DispatchAct> = {}): Partial<DispatchAct> =>
+    act_({
+      kind: "answer",
+      state: "pending-operator",
+      actor: { label: "claimed", kind: "session", id: "s-a", harness: "claude", strength: "claimed" },
+      to: { session_id: "s-a", harness: "claude", cwd_basename: "demo" },
+      answers: { tool: "Bash", args_sha: "sha-1", args_scrubbed: "cargo test" },
+      ...over,
+    });
+
+  it("shows no answers while an open act is addressed to it", async () => {
+    wire.acts = [act_({ to: { session_id: "s-a", harness: "claude", cwd_basename: "" } })];
     await show(rowOf());
     expect(panel()).toBeNull();
     expect(wire.reads).toEqual([]);
+  });
+
+  it("its permission request has the same card, whole, and is answered on the board: the screen is not read, no key is sent", async () => {
+    wire.acts = [perm({ shown_text: "cargo test\nrm -rf build", cwd: "/w/demo" })];
+    await show(rowOf());
+    expect(screen.getByTestId("answer-question").textContent).toBe("Claude wants to run a command, in the project folder demo.");
+    expect(screen.getByTestId("answer-screen").textContent).toBe("cargo test\nrm -rf build");
+    expect(screen.getByTestId("perm-act").dataset.act).toBe("delete");
+    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Allow once, Build", "Deny, Build"]);
+    await press("allow");
+    expect(wire.sent).toEqual([{ url: "/api/dispatch/d-1/perm-decision", body: { decision: "allow", tool: "Bash", args_sha: "sha-1" } }]);
+    expect(note()).toBe(SENT_COPY);
+    // Once.
+    await press("deny");
+    expect(wire.sent).toHaveLength(1);
+    expect(wire.reads).toEqual([]);
+  });
+
+  it("a request that changed: nothing is sent, the card says so, and goes on saying it beside the new one", async () => {
+    wire.acts = [perm()];
+    await show(rowOf());
+    wire.keys.push({ status: 409, body: { type: "urn:kb:errors:stale-block", detail: "d-1 is no longer the request you saw: the tool or arguments changed" } });
+    await press("allow");
+    expect(note()).toBe(STALE_PROMPT_COPY);
+    wire.acts = [perm({ id: "d-2", answers: { tool: "Bash", args_sha: "sha-2", args_scrubbed: "cargo doc" } })];
+    await act(async () => void (await client.invalidateQueries({ queryKey: ["dispatch"] })));
+    await pass();
+    expect(screen.getByTestId("answer-screen").textContent).toBe("cargo doc");
+    expect(note()).toBe(STALE_PROMPT_COPY);
+    // The new card has just taken the old one's place.
+    await press("allow");
+    expect(wire.sent).toHaveLength(1);
+    await pass(SETTLE_MS);
+    await press("allow");
+    expect(wire.sent[1]).toEqual({ url: "/api/dispatch/d-2/perm-decision", body: { decision: "allow", tool: "Bash", args_sha: "sha-2" } });
+  });
+
+  it("a request that was answered elsewhere says so, and that nothing was sent", async () => {
+    queryClient.setQueryData(LIVE_SESSIONS_KEY, []);
+    wire.acts = [perm()];
+    await show(rowOf());
+    wire.keys.push({ status: 409, body: { type: "urn:kb:errors:stale-block", detail: "d-1 is no longer the request you saw: it was answered or closed" } });
+    await press("deny");
+    expect(said.info).toHaveBeenCalledExactlyOnceWith("Already answered. Nothing was sent.");
+    expect(note()).toBe("Already answered. Nothing was sent.");
+    queryClient.clear();
+  });
+
+  it("a part that kb hid cannot be allowed here either", async () => {
+    wire.acts = [perm({ text_redacted: true, consent_note: "kb hid part of this call." })];
+    await show(rowOf());
+    expect(off("allow")).toBe(true);
+    await press("allow");
+    expect(wire.sent).toEqual([]);
+    expect(screen.getByTestId("perm-consent").textContent).toBe("kb hid part of this call.");
   });
 
   it("nor while that is not known; an act for another session does not count", async () => {

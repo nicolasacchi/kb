@@ -6,6 +6,7 @@ import {
   boardHref,
   boardAsk,
   boardHolds,
+  boardPermission,
   buildBoardFilter,
   chainStoppable,
   chainSummaries,
@@ -384,5 +385,41 @@ describe("DISP32 resume cost line", () => {
   it("a pending resume is a deliverable act that needs the operator", () => {
     expect(isPending({ kind: "resume", state: "pending-operator" })).toBe(true);
     expect(isPending({ kind: "resume", state: "queued" })).toBe(false);
+  });
+});
+
+describe("boardPermission", () => {
+  const NOW_MS = 2_000_000;
+  const ask = (seq: number, args: string, over: Partial<DispatchAct> = {}): DispatchAct =>
+    act(seq, {
+      kind: "answer",
+      state: "pending-operator",
+      actor: { label: "claimed", kind: "session", id: "s-a", harness: "claude", strength: "claimed" },
+      to: { session_id: "s-a", harness: "claude", cwd_basename: "repo" },
+      answers: { tool: "Bash", args_sha: `sha-${seq}`, args_scrubbed: args },
+      ...over,
+    });
+  const of = (acts: DispatchAct[], row: { tool?: string; line?: string } = { tool: "bash" }): string | undefined =>
+    boardPermission(acts, { session_id: "s-a", ...row }, NOW_MS)?.id;
+
+  it("is the session's own request that waits, of the tool that its row names", () => {
+    expect(of([ask(1, "ls")])).toBe("d-1");
+    expect(of([ask(1, "ls")], { tool: "Edit" })).toBeUndefined();
+    expect(of([ask(1, "ls")], {})).toBe("d-1");
+  });
+
+  it("of two helpers' requests it is the one whose command the row reports, else the oldest", () => {
+    const two = [ask(1, "ls -la"), ask(2, "cargo test --all")];
+    expect(of(two, { tool: "Bash", line: "cargo test" })).toBe("d-2");
+    expect(of(two)).toBe("d-1");
+  });
+
+  it("is never another session's, an agent's proposal, a decided one or one whose time is up", () => {
+    const other = { session_id: "s-b", harness: "claude", cwd_basename: "repo" };
+    expect(of([ask(1, "ls", { to: other })])).toBeUndefined();
+    expect(of([ask(1, "ls", { parent: "d-9" })])).toBeUndefined();
+    expect(of([ask(1, "ls", { state: "queued" })])).toBeUndefined();
+    expect(of([ask(1, "ls", { expires_at: NOW_MS / 1000 })])).toBeUndefined();
+    expect(of([act(1, { state: "pending-operator" })])).toBeUndefined();
   });
 });

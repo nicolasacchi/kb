@@ -8,6 +8,7 @@ import type { FoundConversation } from "../../api/generated/FoundConversation";
 const m = vi.hoisted(() => ({ identity: null as { terminal_admitted: boolean } | null }));
 vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => m.identity }));
 
+import { mkWay, ORIGIN_WORDS } from "../../lib/sessionWays.testutil";
 import ConversationCard, { AboutCard } from "./ConversationCard";
 
 const LINES = [
@@ -71,6 +72,12 @@ describe("ConversationCard", () => {
     expect(hrefs()).toEqual(["/sessions/sid-1"]);
   });
 
+  it("one that is found by the name a person gave it says so, and opens at its start", () => {
+    show(talk({ title: "The disk", lines: [], how: "name" }));
+    expect(document.querySelector(".kb-search-card__snippet")?.textContent).toBe("You gave it this name.");
+    expect(hrefs()).toEqual(["/sessions/sid-1"]);
+  });
+
   it("opens it with the way back to this very search", () => {
     const Page = () => <output data-testid="page">{JSON.stringify(useLocation().state)}</output>;
     render(
@@ -112,6 +119,68 @@ describe("ConversationCard", () => {
     show(talk({ lines: [{ ...LINES[1], helper: "find the cause", helper_session: "sid-2" }] }));
     expect(document.querySelector(".kb-search-card__snippet")?.textContent).toBe("find the cause: is the disk full");
     expect(hrefs()).toEqual(["/sessions/sid-2#t-000000000002"]);
+  });
+});
+
+describe("a run", () => {
+  const facts = () => document.querySelector(".kb-search-card__facts")?.textContent;
+
+  it("says no more of who started it than is known, and what it was told is its brief", () => {
+    show(talk({ run: "recorded", started_by: "sid-9", lines: [{ ...LINES[1], who: "brief" }] }));
+    expect(facts()).toMatch(/started by an agent$/);
+    expect(document.querySelector(".kb-search-card__snippet")?.textContent).toBe("brief: is the disk full");
+    cleanup();
+    show(talk({ run: "recorded" }));
+    expect(facts()).toMatch(/ran by itself$/);
+    cleanup();
+    show(talk({ run: "guess" }));
+    expect(facts()).toMatch(/maybe started by an agent$/);
+    cleanup();
+    show(talk());
+    expect(facts()).not.toMatch(/started|by itself/);
+  });
+});
+
+describe("the ways of one conversation", () => {
+  const ways = [
+    talk({ session_id: "sid-2", title: "The slow search, way 2", origin: mkWay(), lines: [{ ...LINES[1], left_behind: true }, { ...LINES[2], part: "sid-2b" }] }),
+    talk({ session_id: "sid-3", title: "The first one", lines: [], how: null }),
+  ];
+
+  it("stand under it in one card, each with its own lines", () => {
+    show(talk({ ways }));
+    expect(screen.getAllByTestId("search-conversation")).toHaveLength(1);
+    const [two, three] = screen.getAllByTestId("found-way");
+    expect([...two.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "/sessions/sid-2#t-000000000002",
+      "/sessions/sid-2#t-000000000002",
+      "/sessions/sid-2b#t-000000000003",
+    ]);
+    expect(two.textContent).toContain(ORIGIN_WORDS);
+    expect(two.textContent).toContain("you · left behind: is the disk full");
+    expect(two.querySelector("mark")?.textContent).toBe("disk");
+    expect(three.querySelector("a")?.getAttribute("href")).toBe("/sessions/sid-3");
+    expect(three.textContent).toContain("The first way");
+    expect(three.textContent).toContain("Not read in time.");
+  });
+
+  it("have only their best line where a card has only its best", () => {
+    show(talk({ ways }), "one");
+    expect(screen.getAllByTestId("found-way")[0].querySelectorAll("a")).toHaveLength(2);
+  });
+
+  it("on a phone their further lines wait behind the same button", () => {
+    show(talk({ lines: LINES.slice(0, 1), ways }), "folded");
+    expect(screen.getAllByTestId("found-way")[0].querySelectorAll("a")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "1 more line" }));
+    expect(screen.getAllByTestId("found-way")[0].querySelectorAll("a")).toHaveLength(3);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("a conversation that is itself another way says of which", () => {
+    show(talk({ origin: mkWay() }));
+    expect(document.querySelector(".kb-search-card__facts")?.textContent).toContain(ORIGIN_WORDS);
+    expect(screen.queryByTestId("found-ways")).toBeNull();
   });
 });
 

@@ -101,7 +101,7 @@ export const REGISTRY: readonly Binding[] = [
   // two had to move, and silently re-pointing an existing chord is worse
   // than picking a free letter. `g b` (board) is unclaimed by every row in
   // this table. Recorded as a deviation in the SL4 report.
-  { keys: "g b", scope: "global", group: "Navigation", label: "Slates (the board)", actionId: "nav.slates" },
+  { keys: "g b", scope: "global", group: "Navigation", label: "Boards", actionId: "nav.slates" },
   { keys: "g h", scope: "global", group: "Navigation", label: "History", actionId: "nav.history" },
   { keys: "g ,", scope: "global", group: "Navigation", label: "Settings", actionId: "nav.settings" },
   { keys: "g t", scope: "global", group: "Navigation", label: "Topics rail: expand / shrink", actionId: "nav.tocToggle" },
@@ -237,15 +237,15 @@ export const REGISTRY: readonly Binding[] = [
   // not stop a sibling on the same target. The route guards with
   // `isEditableTarget` (this module's own export) and bails while the
   // composer or the history drawer is open.
-  { keys: "j / k", scope: "slates", group: "Slates", label: "Move the cursor across cards in reading order", actionId: "slate.cursor", when: "routes/slateBoard.tsx" },
-  { keys: "Enter", scope: "slates", group: "Slates", label: "Unfold the focused card's body", actionId: "slate.unfold", when: "routes/slateBoard.tsx — a card focused" },
-  { keys: "m", scope: "slates", group: "Slates", label: "Mark the focused card (+1)", actionId: "slate.mark", when: "routes/slateBoard.tsx — a card focused" },
-  { keys: "x", scope: "slates", group: "Slates", label: "Drop the focused card", actionId: "slate.drop", when: "routes/slateBoard.tsx — a card focused" },
-  { keys: "e", scope: "slates", group: "Slates", label: "Edit the focused card (opens the composer, submits as a supersede)", actionId: "slate.edit", when: "routes/slateBoard.tsx — desktop, a card focused" },
-  { keys: "p", scope: "slates", group: "Slates", label: "Pin / unpin the focused card", actionId: "slate.pin", when: "routes/slateBoard.tsx — desktop, operator identity" },
-  { keys: "c", scope: "slates", group: "Slates", label: "Compose a post", actionId: "slate.compose", when: "routes/slateBoard.tsx" },
-  { keys: "t", scope: "slates", group: "Slates", label: "Topic filter", actionId: "slate.topic", when: "routes/slateBoard.tsx" },
-  { keys: "h", scope: "slates", group: "Slates", label: "History — dropped and superseded posts", actionId: "slate.history", when: "routes/slateBoard.tsx" },
+  { keys: "j / k", scope: "slates", group: "Board", label: "Move the cursor across cards in reading order", actionId: "slate.cursor", when: "routes/slateBoard.tsx" },
+  { keys: "Enter", scope: "slates", group: "Board", label: "Unfold the focused card's body", actionId: "slate.unfold", when: "routes/slateBoard.tsx — a card focused" },
+  { keys: "m", scope: "slates", group: "Board", label: "Mark the focused card (+1)", actionId: "slate.mark", when: "routes/slateBoard.tsx — a card focused" },
+  { keys: "x", scope: "slates", group: "Board", label: "Drop the focused card", actionId: "slate.drop", when: "routes/slateBoard.tsx — a card focused" },
+  { keys: "e", scope: "slates", group: "Board", label: "Edit the focused card (opens the composer, submits as a supersede)", actionId: "slate.edit", when: "routes/slateBoard.tsx — desktop, a card focused" },
+  { keys: "p", scope: "slates", group: "Board", label: "Pin / unpin the focused card", actionId: "slate.pin", when: "routes/slateBoard.tsx — desktop, operator identity" },
+  { keys: "c", scope: "slates", group: "Board", label: "Compose a post", actionId: "slate.compose", when: "routes/slateBoard.tsx" },
+  { keys: "t", scope: "slates", group: "Board", label: "Topic filter", actionId: "slate.topic", when: "routes/slateBoard.tsx" },
+  { keys: "h", scope: "slates", group: "Board", label: "History — dropped and superseded posts", actionId: "slate.history", when: "routes/slateBoard.tsx" },
 
   // Terminals (HUBSWITCH) — the switcher column's own grammar on
   // /terminals/:id. DOC-ONLY (`scope: "terminals"`), dispatched by ONE document

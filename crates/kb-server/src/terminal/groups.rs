@@ -1279,7 +1279,7 @@ impl Doc {
 }
 
 /// The session a part of a long one belongs to: `<id>-p02` is `<id>`.
-fn raw_session(id: &str) -> &str {
+pub(crate) fn raw_session(id: &str) -> &str {
     match id.rsplit_once("-p") {
         Some((whole, n))
             if !whole.is_empty() && n.len() >= 2 && n.bytes().all(|b| b.is_ascii_digit()) =>
@@ -1550,6 +1550,10 @@ pub(crate) async fn runs_again(state: &Arc<KbHandles>, term: &str) {
 /// EVERY path that binds one calls this or [`follow`]; a session whose first beat
 /// came before the terminal was known would lose its group otherwise.
 pub(crate) async fn bound(state: &Arc<KbHandles>, session: &str, term: &str) {
+    // Every way a session comes to a terminal leads here, so this is also the one
+    // point where the act that opened the terminal learns its session.
+    crate::session_links::bound(state, session, term).await;
+    super::way::bound(state, session, term).await;
     let session = raw_session(session);
     let Ok(doc) = read(state).await else { return };
     if !doc.sessions.contains_key(session) && !doc.terms.contains_key(term) {
@@ -1593,7 +1597,7 @@ fn waits(rec: &TermRecord) -> bool {
 
 /// What the runner's list says of a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Listed {
+pub(crate) enum Listed {
     /// Or it does not answer: then it may.
     Runs,
     Over,

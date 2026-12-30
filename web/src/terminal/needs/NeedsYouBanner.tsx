@@ -9,6 +9,9 @@
 // be dismissed. Phone (PHONEMIN): one compact line; Show opens the whole text, Dismiss hides this one question
 // (browser memory only); it is out of sight while the conversation view or the More sheet is open (needsYou.css).
 //
+// A permission (PERMCARD) is named by the sentence of its card, and the phone's Show opens that card without its
+// answers: they are in the dock under it, and on the computer in the terminal under the bar.
+//
 // It says no more than kb knows: a question that may have been answered is "May still be waiting for you", in a quiet
 // tone, and with no connection it only says when the question came. Every press asks first whether the question
 // still stands (`useAskJump`). No xterm import.
@@ -22,12 +25,15 @@ import { useConversation } from "../../hooks/useConversation";
 import { useBoardAsk } from "../../hooks/useDispatch";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
+import { PermissionCard } from "../../components/permission/PermissionCard";
 import { rowRequest } from "../../lib/liveRowWire";
+import { HARD_ACT_WORDS } from "../../lib/permissionActs";
+import { factsOfRow, type PermissionFacts } from "../../lib/permissionWords";
 import { askFocus } from "../focusIntent";
 import { useTermRail } from "../rail/context";
 import { UNSURE_WORDS, moreWords, rowAsks } from "./askFacts";
 import { CHECKED_MS } from "./stillAsking";
-import { NEEDS_KIND_LABEL, askedByLine, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
+import { NEEDS_KIND_LABEL, askedByLine, asksPermission, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
 import { useAskJump } from "./useAskJump";
 import "./needsYou.css";
 
@@ -50,9 +56,29 @@ export function resetNeedsDismissedForTests(): void {
   dismissed.clear();
 }
 
-function Body({ needs }: { needs: NeedsYou }): ReactElement {
+function Body({ needs, permission }: { needs: NeedsYou; permission: PermissionFacts | null }): ReactElement {
   return (
     <div className="kb-needs__main">
+      {permission !== null ? (
+        <PermissionCard facts={permission} answers={[]} unsure={needs.unsure ? `${UNSURE_WORDS}.` : undefined} text={{ testId: "needs-you-text" }} />
+      ) : (
+        <Asked needs={needs} />
+      )}
+      {needs.lastLine ? (
+        <p className="kb-needs__last" data-testid="needs-you-last">
+          {needs.lastLine}
+        </p>
+      ) : null}
+      <p className="kb-needs__fresh" data-testid="needs-you-fresh">
+        {FRESH[needs.source]}
+      </p>
+    </div>
+  );
+}
+
+function Asked({ needs }: { needs: NeedsYou }): ReactElement {
+  return (
+    <>
       <p className="kb-needs__label">
         <span>{needs.unsure ? UNSURE_WORDS : NEEDS_KIND_LABEL[needs.kind]}</span>
         {needs.askedBy ? (
@@ -73,15 +99,7 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
           {needs.options.join(" / ")}
         </p>
       ) : null}
-      {needs.lastLine ? (
-        <p className="kb-needs__last" data-testid="needs-you-last">
-          {needs.lastLine}
-        </p>
-      ) : null}
-      <p className="kb-needs__fresh" data-testid="needs-you-fresh">
-        {FRESH[needs.source]}
-      </p>
-    </div>
+    </>
   );
 }
 
@@ -96,7 +114,17 @@ export function askedAt(sinceUnix: number | undefined, nowMs: number): string {
 }
 
 /** Everything the one line says, for its title. */
-function wholeText(needs: NeedsYou): string {
+function wholeText(needs: NeedsYou, permission: PermissionFacts | null): string {
+  if (permission !== null) {
+    return [
+      ...(needs.unsure ? [`${UNSURE_WORDS}.`] : []),
+      permission.says,
+      ...(permission.text !== undefined ? [permission.text] : []),
+      ...permission.acts.map((a) => HARD_ACT_WORDS[a]),
+      ...permission.notes,
+      ...(needs.more !== undefined ? [moreWords(needs.more)] : []),
+    ].join("\n");
+  }
   return [
     needs.unsure ? UNSURE_WORDS : NEEDS_KIND_LABEL[needs.kind],
     ...(needs.askedBy ? [askedByLine(needs.askedBy, needs.tool)] : []),
@@ -106,8 +134,16 @@ function wholeText(needs: NeedsYou): string {
   ].join("\n");
 }
 
-function Line({ needs }: { needs: NeedsYou }): ReactElement {
-  const line = firstLine(needs.text);
+function Line({ needs, permission }: { needs: NeedsYou; permission: PermissionFacts | null }): ReactElement {
+  const line = firstLine(permission?.text ?? (permission !== null && needs.source === "none" ? "" : needs.text));
+  if (permission !== null) {
+    return (
+      <>
+        <span className="kb-needs__line-kind">{needs.unsure ? UNSURE_WORDS : permission.says}</span>
+        {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
+      </>
+    );
+  }
   return (
     <>
       <span className="kb-needs__line-kind">{needs.unsure ? UNSURE_WORDS : NEEDS_KIND_LABEL[needs.kind]}</span>
@@ -173,6 +209,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
   const conv = useConversation(sid);
   const boardAct = useBoardAsk(sid, rowRequest(row)?.kind);
   const needs = useMemo(() => deriveNeeds(row, conv.data), [row, conv.data]);
+  const permission = useMemo(() => (asksPermission(row) ? factsOfRow(row, row.harness) : null), [row]);
   // The words may change while the question stays the same one (a capture brings its text): its block names it.
   const askKey = `${row.blocked_since_unix ?? ""}|${row.request?.summary ?? row.request?.question ?? ""}`;
   const jump = useAskJump({
@@ -246,7 +283,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
         <Notice
           tone={needs.unsure ? "info" : "warn"}
           className="kb-needs-desk__strip"
-          attrs={{ ...marks, title: wholeText(needs) }}
+          attrs={{ ...marks, title: wholeText(needs, permission) }}
           actions={
             <Buttons onLost={onLost}>
               <More needs={needs} />
@@ -268,7 +305,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
           }
         >
           <span data-testid="needs-you-line">
-            <Line needs={needs} />
+            <Line needs={needs} permission={permission} />
           </span>
         </Notice>
       </div>
@@ -279,7 +316,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
     <section className="kb-needs kb-needs--phone" data-expanded={expanded ? "1" : "0"} {...marks}>
       <div className="kb-needs__bar">
         <p className="kb-needs__line" data-testid="needs-you-line">
-          <Line needs={needs} />
+          <Line needs={needs} permission={permission} />
         </p>
         <More needs={needs} />
         <button
@@ -311,7 +348,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
       </div>
       {expanded ? (
         <>
-          <Body needs={needs} />
+          <Body needs={needs} permission={permission} />
           {onBoard ? toBoard("kb-needs__jump") : null}
           {captured ? toTurn("kb-needs__jump") : null}
         </>

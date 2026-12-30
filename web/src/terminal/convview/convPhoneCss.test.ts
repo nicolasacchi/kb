@@ -151,4 +151,14 @@ describe("convphone.css", () => {
       expect(b).not.toContain("translateY(-50%)");
     }
   });
+
+  it("From here is a finger wide and high, readable, and gives the text its own room (WAYS-BUTTON)", () => {
+    const from = block(".kb-convview[data-phone] .kb-convview__from");
+    expect(from).toContain("min-width: var(--touch-min)");
+    expect(from).toContain("min-height: var(--touch-min)");
+    // The dim ink on the prompt's band is measured in convContrast.test.ts.
+    expect(from).toContain("color: var(--kbcv-dim)");
+    const head = block(".kb-convview[data-phone] .kb-convview__turn--from > .kb-convview__turnhead");
+    expect(head).toContain("width: auto");
+  });
 });

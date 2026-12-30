@@ -22,6 +22,7 @@ import { EMPTY_CTX, type LinkCtx } from "../convview/convLinks";
 import { statesFromPrefs } from "../convview/convState";
 import { useConvTheme } from "../convview/convTheme";
 import { useConvViewPrefs } from "../convview/convViewPrefs";
+import { FromHereContext } from "../ways/context";
 import { ConvSaveContext } from "../convview/save/saveContext";
 import { ConvQuoteContext } from "../quote/quoteContext";
 import { ConvProvisionalContext } from "../convview/tailContext";
@@ -161,6 +162,7 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
     >
       <ConvPhoneContext.Provider value={p.phone}>
         <ConvRunContext.Provider value={null}>
+          <FromHereContext.Provider value={null}>
           <ConvSaveContext.Provider value={null}>
           <ConvQuoteContext.Provider value={null}>
             <ConvProvisionalContext.Provider value={open}>
@@ -170,6 +172,7 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
             </ConvProvisionalContext.Provider>
           </ConvQuoteContext.Provider>
           </ConvSaveContext.Provider>
+          </FromHereContext.Provider>
         </ConvRunContext.Provider>
       </ConvPhoneContext.Provider>
       {p.large === true && !atEnd ? (

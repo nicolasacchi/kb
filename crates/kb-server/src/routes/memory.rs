@@ -35,6 +35,7 @@ mod list;
 mod pairs;
 
 pub use groups::groups;
+pub(in crate::routes) use pairs::project_name;
 
 const DEFAULT_LIMIT: usize = 5;
 const MAX_LIMIT: usize = 50;
@@ -743,7 +744,7 @@ pub(crate) fn in_scope(scope: &str, project: Option<&str>, name: &KbName, ctx: &
 /// The project whose agents alone read this memory corpus; `None` for a global
 /// one.
 fn own_project<'a>(name: &'a KbName, ctx: &KbContext) -> Option<&'a str> {
-    (ctx.memory_scope.as_deref() == Some("project")).then(|| pairs::project_name(name.as_str()))
+    (ctx.memory_scope.as_deref() == Some("project")).then(|| project_name(name.as_str()))
 }
 
 #[allow(clippy::result_large_err)]
@@ -2764,16 +2765,19 @@ pub async fn recalled_by(
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
     let partials = super::buffered_join(futs, state.fanout_cap).await;
+    let names = state.session_names.seen();
     let mut rows: Vec<RecalledByRow> = partials
         .into_iter()
         .flatten()
         .map(|(session_kb, r)| RecalledByRow {
             session_kb,
-            session_id: r.session_id,
-            session_title: r
-                .title
+            session_title: names
+                .of(&r.session_id, r.segment_of.as_deref())
+                .map(str::to_string)
+                .or(r.title)
                 .filter(|t| !t.trim().is_empty())
                 .or_else(|| r.first_user_prompt.filter(|p| !p.trim().is_empty())),
+            session_id: r.session_id,
             turn_id: r.turn_id,
             recalled_at: r.recalled_at,
             used: r.used,

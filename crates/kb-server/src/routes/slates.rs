@@ -1269,12 +1269,15 @@ async fn doc_title_anywhere(state: &KbHandles, id: &str) -> Option<String> {
 
 /// `session:<sid>` → the NEWEST capture's title (invariant #11's
 /// newest-capture rule; `sessions_get` already returns the superset row).
+/// The name a person gave the session comes before it.
 async fn session_title(state: &KbHandles, sid: &str) -> Option<String> {
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Option<String>>> = Vec::new();
     for ctx in state.kbs.values() {
         let sid = sid.to_string();
         futs.push(Box::pin(async move {
-            let row = ctx.storage.sessions_get(sid).await.ok().flatten()?;
+            let mut row = ctx.storage.sessions_get(sid).await.ok().flatten()?;
+            names.put_on(&mut row);
             row.title.or(row.first_user_prompt)
         }));
     }

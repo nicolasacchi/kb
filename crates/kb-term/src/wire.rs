@@ -950,6 +950,39 @@ pub enum Request {
         /// The new look.
         look: Look,
     },
+    /// Copy the session file of a conversation up to just before one of its
+    /// messages, under the new id `to_sid` (see `runner::way`): the start of
+    /// another way of it. The host's own `kb` makes it, beside the source, which
+    /// is only read. Answers [`WayCopyData`]; the same request twice answers with
+    /// the copy that is there. Offered with `ways`.
+    Copy {
+        /// The whole id of the source session.
+        sid: String,
+        /// The id of the copy: a lowercase UUID the caller chose.
+        to_sid: String,
+        /// The turn id (`t-` and 12 hex characters) of the message the copy ends
+        /// before; absent for the whole conversation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    /// Change the conversation in a running terminal to `to_sid`: type
+    /// `/resume <to_sid>` on its empty prompt, and Enter only when the prompt
+    /// then holds exactly that (see `runner::way`). Claude Code and omp only. An
+    /// answer says that it was typed, not that the conversation came up.
+    Swap {
+        /// Session id.
+        id: String,
+        /// The session of the same tool to open.
+        to_sid: String,
+    },
+    /// The conversation `to_sid` came up in the terminal after a `swap`: what a
+    /// pause or a start of the runner resumes from now on.
+    Swapped {
+        /// Session id.
+        id: String,
+        /// The session that is open now.
+        to_sid: String,
+    },
     /// Make ONE new folder for a new project (see `runner::folder`): never its
     /// parents, and never anything in a folder that is there already. The
     /// runner answers [`FolderData`], for a folder that was there too, so the
@@ -1119,6 +1152,20 @@ pub enum Request {
     FsRecent {
         /// Session id.
         id: String,
+    },
+    /// Read one document below the folder a session worked in, whether or not
+    /// that session still has a terminal (KEEPPLANS). `cwd` is what the capture
+    /// of the session recorded; it is resolved and refused as a browse root
+    /// is, and `path` is opened beneath it as by `fs_get`, hard denies
+    /// included. Only a Markdown or HTML file of at most 8 MiB is read, whole.
+    /// READ-ONLY; the runner answers a header carrying [`FsGetData`] followed
+    /// on the same connection by exactly `len` raw bytes. An older runner
+    /// answers `bad-request` (unknown variant `fs_doc`).
+    FsDoc {
+        /// The folder, absolute.
+        cwd: String,
+        /// The document, relative to that folder.
+        path: String,
     },
     /// Which harness session each terminal hosts, as the RUNNER can attest
     /// it (DISPREBIND): for every listed terminal the runner reads the
@@ -1303,6 +1350,9 @@ pub const RUNNER_OPS: &[&str] = &[
     "exists",
     "set_meta",
     "set_look",
+    "copy",
+    "swap",
+    "swapped",
     "make_folder",
     "search",
     "viewer_open",
@@ -1318,6 +1368,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_diff",
     "fs_changes",
     "fs_recent",
+    "fs_doc",
     "term_sessions",
     "session_holders",
     "usage_limits",
@@ -1337,8 +1388,10 @@ pub const RUNNER_OPS: &[&str] = &[
 /// `set_look` is there), `memory`, `ended` and `pause` (the ops of that name), and
 /// `exit_records` (the listing carries `ended` and `unresponsive`), and
 /// `launch_rules` (a `launch` may carry `rules`), and `agents` (`fs_agents`,
-/// and `fs_tail` may carry `side`), and `holders` (`session_holders`). An older
-/// runner answers `ping` without the key, which reads as "none of these".
+/// and `fs_tail` may carry `side`), and `holders` (`session_holders`), and `ways`
+/// (`copy`, `swap` and `swapped`; the host's `kb` may still be too old, which
+/// `copy` says as `copy:too_old`). An older runner answers `ping` without the key,
+/// which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
     "launch_look",
@@ -1349,6 +1402,7 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_rules",
     "agents",
     "holders",
+    "ways",
 ];
 
 /// Longest `rules` of a launch.
@@ -1441,6 +1495,21 @@ pub struct GridData {
     pub rows: u16,
     /// Grid owner, if any.
     pub owner: Option<String>,
+}
+
+/// Success payload for `copy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayCopyData {
+    /// The tool whose file it is.
+    pub harness: Harness,
+    /// The id of the copy.
+    pub session_id: String,
+    /// The last message both have, if any row has a name.
+    pub message_key: Option<String>,
+    /// The copy ends before a turn that was going on at the message.
+    pub from_last_step: bool,
+    /// The copy was there already.
+    pub reused: bool,
 }
 
 /// Success payload for `exists` (`{"exists": ...}`).
@@ -3153,7 +3222,16 @@ mod bph_s1_wire_tests {
 
     #[test]
     fn capabilities_name_every_new_op() {
-        for op in ["memory", "ended", "pause", "set_look", "session_holders"] {
+        for op in [
+            "memory",
+            "ended",
+            "pause",
+            "set_look",
+            "session_holders",
+            "copy",
+            "swap",
+            "swapped",
+        ] {
             assert!(RUNNER_OPS.contains(&op), "{op} missing from RUNNER_OPS");
         }
         for cap in [
@@ -3162,6 +3240,7 @@ mod bph_s1_wire_tests {
             "memory",
             "ended",
             "pause",
+            "ways",
             "exit_records",
             "launch_rules",
             "agents",

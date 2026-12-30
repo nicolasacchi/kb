@@ -523,6 +523,120 @@ fn put_look(addr: std::net::SocketAddr, id: &str, body: &str) -> reqwest::Reques
         .body(body.to_string())
 }
 
+/// The four routes that take a conversation to another way of it, and the launch
+/// that opens one: each with a whole request, for a caller that may.
+const WAYS: [(&str, &str, &str); 5] = [
+    (
+        "GET",
+        "/api/terms/way?session_id=s1&turn_id=t-0123456789ab",
+        "",
+    ),
+    ("GET", "/api/terms/abcd1234/way", ""),
+    (
+        "POST",
+        "/api/terms/abcd1234/go-back",
+        r#"{"session_id":"s1","turn_id":"t-0123456789ab","request":"press-0001"}"#,
+    ),
+    (
+        "POST",
+        "/api/terms/abcd1234/return",
+        r#"{"session_id":"s0","request":"press-0001"}"#,
+    ),
+    (
+        "POST",
+        "/api/terms",
+        r#"{"harness":"omp","way_from":{"session_id":"s1","turn_id":"t-0123456789ab","request":"press-0001"}}"#,
+    ),
+];
+
+fn ask_way(
+    addr: std::net::SocketAddr,
+    (method, path, body): (&str, &str, &str),
+) -> reqwest::RequestBuilder {
+    client()
+        .request(method.parse().unwrap(), format!("{}{path}", base_url(addr)))
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+}
+
+// invariant:4 another way of a conversation is made by the operator alone: a token
+// caller, a page of an artifact and one without intent never reach the runner
+#[tokio::test]
+async fn way_route_refusals_never_dial_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let own = origin_header(addr);
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let artifact = "http://x.artifacts.localhost";
+    for route in WAYS {
+        for headers in [
+            vec![("Origin", own.as_str())],
+            vec![("Origin", artifact), ("x-kb-intent", "terminal")],
+            vec![
+                ("Origin", own.as_str()),
+                ("x-kb-intent", "terminal"),
+                ("Authorization", token.as_str()),
+            ],
+            // Through a proxy, by nobody kb knows.
+            vec![
+                ("Origin", own.as_str()),
+                ("x-kb-intent", "terminal"),
+                ("X-Forwarded-For", "203.0.113.7"),
+            ],
+        ] {
+            let mut req = ask_way(addr, route);
+            for (name, value) in &headers {
+                req = req.header(*name, *value);
+            }
+            let status = req.send().await.unwrap().status().as_u16();
+            assert!(
+                matches!(status, 401 | 403),
+                "{route:?} {headers:?} {status}"
+            );
+        }
+    }
+    for (method, path, body) in [
+        ("GET", "/api/terms/way?session_id=a%20b", ""),
+        ("GET", "/api/terms/way?session_id=s1&turn_id=3", ""),
+        ("GET", "/api/terms/BAD_ID/way", ""),
+        ("POST", "/api/terms/BAD_ID/go-back", WAYS[2].2),
+        ("POST", "/api/terms/abcd1234/go-back", WAYS[3].2),
+        (
+            "POST",
+            "/api/terms/abcd1234/return",
+            "{\"session_id\":\"s0\"}",
+        ),
+    ] {
+        let resp = ask_way(addr, (method, path, body))
+            .header("Origin", own.as_str())
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{path} {body}");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn way_routes_are_not_there_while_the_terminals_are_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(TerminalSection::default(), &fake, false).await;
+    for route in WAYS {
+        let req = ask_way(addr, route)
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal");
+        assert_eq!(
+            req.send().await.unwrap().status().as_u16(),
+            404,
+            "{route:?}"
+        );
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
 /// The gate row of `PUT /api/terms/{id}/look`, then what it refuses itself. The
 /// runner is dialled for none of it.
 #[tokio::test]
@@ -1013,6 +1127,10 @@ async fn every_terms_route_enforces_intent_and_origin() {
         ("/search", "{\"text\":\"needle\"}"),
         ("/search/past", "{\"text\":\"needle\"}"),
         ("/turns/abcd1234", "{\"act\":\"stop\"}"),
+        (
+            "/files/keep",
+            "{\"session_id\":\"s\",\"path\":\"docs/a.md\"}",
+        ),
     ];
     for (suffix, body) in &posts {
         for intent in [None, Some("nope")] {

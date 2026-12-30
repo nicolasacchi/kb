@@ -7,6 +7,9 @@
 # other case the context is byte for byte what it was. Claude Code and omp run
 # this same script, so both are run here, each as it calls it.
 #
+# When the daemon names a corpus for the desk (`kb desk where` prints it), the
+# command is the one without --kb.
+#
 # Fake `kb` on PATH; `jq` is real.
 #
 # Runnable standalone:  bash plugins/kb-memory/hooks/tests/test-wake-desk.sh
@@ -36,13 +39,16 @@ export PATH="$TMPROOT/bin:$PATH"
 unset KB_TERM_ID KB_HARNESS KB_SESSION_ID KB_DAEMON_URL CLAUDE_PLUGIN_ROOT
 
 # Answers `desk --help` as told: 0 knows the verb, 2 is an older one. Every
-# `desk` call of the hook leaves its arguments behind. `tell` has its own test.
+# `desk` call of the hook leaves its arguments behind. `desk where` prints the
+# corpus of FAKE_DESK_HOME; without one it fails, as a kb or a daemon that is too
+# old for it does. `tell` has its own test.
 cat >"$TMPROOT/bin/kb" <<EOF2
 #!/usr/bin/env bash
 [ "\$1" = version ] && echo 1
 [ "\$1" = tell ] && exit 2
 if [ "\$1" = desk ]; then
   printf '%s\n' "\$*" >>"$TMPROOT/desk-calls"
+  [ "\$2" != where ] || { [ -n "\${FAKE_DESK_HOME:-}" ] && echo "\$FAKE_DESK_HOME"; exit; }
   exit "\${FAKE_DESK_RC:-0}"
 fi
 exit 0
@@ -69,6 +75,8 @@ echo "== kb-wake.sh sentence on kb desk =="
 
 WANT='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
 
+SHORT="${WANT/ --kb KB/}"
+
 for harness in claude omp; do
   rm -f "$TMPROOT/desk-calls"
   plain="$(wake "$harness")"
@@ -80,9 +88,15 @@ for harness in claude omp; do
   if [ "$(printf '%s\n' "$out" | grep -cxF "$WANT")" = 1 ]; then ok "$harness: an agent in a terminal is told once"; else bad "$harness: an agent in a terminal is told once"; fi
   # Nothing else of the text changes, and it stays one short paragraph.
   if [ "$((${#out} - ${#plain}))" = "$((${#WANT} + 2))" ]; then ok "$harness: it adds that sentence and no more"; else bad "$harness: it adds that sentence and no more"; fi
-  [ "$(cat "$TMPROOT/desk-calls" 2>/dev/null)" = "desk --help" ] && ok "$harness: the hook offers nothing itself" || bad "$harness: the hook offers nothing itself"
+  [ "$(cat "$TMPROOT/desk-calls" 2>/dev/null)" = "$(printf 'desk where\ndesk --help')" ] && ok "$harness: the hook offers nothing itself" || bad "$harness: the hook offers nothing itself"
 
   [ "$(wake "$harness" KB_TERM_ID=abcd1234 FAKE_DESK_RC=2)" = "$plain" ] && ok "$harness: a kb without the verb, nothing" || bad "$harness: a kb without the verb, nothing"
+
+  rm -f "$TMPROOT/desk-calls"
+  out="$(wake "$harness" KB_TERM_ID=abcd1234 FAKE_DESK_HOME=notes)"
+  if [ "$(printf '%s\n' "$out" | grep -cxF "$SHORT")" = 1 ]; then ok "$harness: with a desk corpus the command has no --kb"; else bad "$harness: with a desk corpus the command has no --kb"; fi
+  if [ "$((${#out} - ${#plain}))" = "$((${#SHORT} + 2))" ]; then ok "$harness: and the longer text is gone"; else bad "$harness: and the longer text is gone"; fi
+  [ "$(cat "$TMPROOT/desk-calls" 2>/dev/null)" = "desk where" ] && ok "$harness: one question is enough" || bad "$harness: one question is enough"
 done
 
 echo

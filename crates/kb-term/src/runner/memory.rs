@@ -314,6 +314,15 @@ pub fn parse_tmux_facts(stdout: &str, harness: Option<&str>) -> TermTmuxFacts {
     facts
 }
 
+/// The text in the input box, from the same output ([`composer::typed`]).
+pub fn parse_typed(stdout: &str, harness: &str) -> Option<String> {
+    let mut lines = stdout.lines();
+    let mut cursor = lines.next()?.split('\t').skip(3);
+    let x = cursor.next()?.trim().parse().ok()?;
+    let y = cursor.next()?.trim().parse().ok()?;
+    composer::typed(harness, &lines.collect::<Vec<_>>(), x, y)
+}
+
 /// The one tmux command line that answers every tmux-derived fact: a
 /// TAB-separated facts line, then the visible screen (no `-J`, so rows keep
 /// their index; `-e`, because a suggestion differs from typed text only in how

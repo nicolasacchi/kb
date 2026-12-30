@@ -386,6 +386,21 @@
   width: calc(3 * var(--touch-min));
 }
 
+/* "From here" stands beside Copy, as wide as its words. */
+.kb-convview[data-phone] .kb-convview__turn--from > .kb-convview__turnhead {
+  width: auto;
+}
+
+.kb-convview[data-phone] .kb-convview__from {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 0.4em;
+  border: 0;
+  background: transparent;
+  color: var(--kbcv-dim);
+  font-size: var(--fs-sm);
+}
+
 .kb-convview[data-phone] .kb-convview__acts {
   flex-wrap: nowrap;
 }

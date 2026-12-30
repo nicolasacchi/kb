@@ -2,7 +2,6 @@
 
 /**
  * Which rung of the daemon's one name ladder produced a row's `name`.
- * `Operator` is reserved (browser-local hub labels stay client-side) and is
- * never produced today.
+ * `Operator` is the name a person gave the session: it wins over every other.
  */
 export type NameSource = "operator" | "native" | "derived" | "fallback";

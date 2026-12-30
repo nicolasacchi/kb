@@ -50,7 +50,7 @@ use kb_core::guest::render::{
 };
 use kb_core::guest::session_text::{self, Input, Page, TurnRef};
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
-use kb_core::sessions::live::LiveState;
+use kb_core::sessions::live::{LiveState, NameSource};
 use kb_core::sessions::view::Turn;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -215,8 +215,20 @@ fn waiting_for(row: &LiveStatusRow) -> Option<WaitingFor> {
     })
 }
 
+/// [`redact_for_non_loopback`], and the name a person gave the session stays
+/// inside: it was written for that person's own pages.
+fn redact_for_guest(row: &mut LiveStatusRow) {
+    row.name_rungs
+        .retain(|(source, _)| *source != NameSource::Operator);
+    if row.name_source == Some(NameSource::Operator) {
+        row.name = None;
+        row.name_source = Some(NameSource::Fallback);
+    }
+    redact_for_non_loopback(row);
+}
+
 /// The wire item of one visible row. `row` has been through
-/// `redact_for_non_loopback` already.
+/// [`redact_for_guest`] already.
 fn item_of(row: &LiveStatusRow, project: &str, state: &str) -> SessionItem {
     SessionItem {
         id: row.session_id.clone(),
@@ -274,7 +286,7 @@ pub(super) async fn list_sessions(call: &Call<'_>) -> Done {
         .into_iter()
         .filter_map(|(mut r, project)| {
             let state = state_word(r.state)?;
-            redact_for_non_loopback(&mut r);
+            redact_for_guest(&mut r);
             Some(item_of(&r, &project, state))
         })
         .collect();
@@ -450,7 +462,7 @@ pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
 
     // The header, scrubbed.
     let mut redacted = live.clone();
-    redact_for_non_loopback(&mut redacted);
+    redact_for_guest(&mut redacted);
     let state = state_word(live.state).unwrap_or("working");
     let mut head = vec![format!(
         "session {id} · {project} · {} · {state}, {}{}",

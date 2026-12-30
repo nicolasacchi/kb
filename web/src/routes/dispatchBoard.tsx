@@ -38,7 +38,7 @@ import {
 } from "../lib/dispatchBoard";
 import { toast } from "../lib/toast";
 import { queryClient } from "../api/queryClient";
-import { ALREADY_ANSWERED } from "../terminal/needs/askFacts";
+import { ANSWERED_UNSENT, CARD_CLOSED } from "../terminal/needs/askFacts";
 import { stillAsks } from "../terminal/needs/useAskJump";
 import { AskQuestions } from "../components/dispatch/AskQuestions";
 import { NeedsYou } from "../components/dispatch/NeedsYou";
@@ -50,8 +50,6 @@ import "../styles/dispatch.css";
 
 /** The action keys (`useDispatchActions`) of the cards that answer a question; the others release a message. */
 const QUESTION_CARDS: ReadonlySet<string> = new Set(["perm", "keys", "answer"]);
-/** Said when a card can answer no more while its session still waits. */
-const CARD_CLOSED = "This card is closed. Look at the terminal.";
 /** One dialog of one session: its next one is another card. */
 const blockKey = (k: KeysEntry): string => `keys:${k.offer.session_id}:${k.offer.blocked_since_unix}`;
 
@@ -110,7 +108,7 @@ export default function DispatchBoardRoute() {
           const term = live.rows.find((r) => r.session_id === sid)?.term ?? "";
           const asks = how !== "answered" && (await stillAsks(queryClient, term, sid));
           if (asks && how === "unseen") throw e;
-          toast.info(asks ? CARD_CLOSED : ALREADY_ANSWERED);
+          toast.info(asks ? CARD_CLOSED : ANSWERED_UNSENT);
           setGone((cur) => new Set(cur).add(offer === undefined ? id : blockKey(offer)));
           throw e;
         }

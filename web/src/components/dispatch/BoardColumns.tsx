@@ -164,6 +164,7 @@ export function BoardColumns({
                     offer={k.offer}
                     name={k.name}
                     summary={k.summary}
+                    row={k.row}
                     canAct={canAct}
                     actions={actions}
                   />

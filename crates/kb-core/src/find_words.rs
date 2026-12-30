@@ -115,7 +115,7 @@ impl Folded {
     }
 
     /// Every word, as ranges of [`Self::text`]: runs of letters and digits.
-    fn words(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+    pub(crate) fn words(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         let mut rest = self.text.char_indices().peekable();
         std::iter::from_fn(move || {
             let start = rest.find(|(_, c)| c.is_alphanumeric())?.0;

@@ -16,9 +16,9 @@ For the component/hook reference, see
 | `/search` | Search: one field over documents, conversations, memories and boards. The corpus you are in answers first, the rest comes under it. A pasted link or id is offered to open. Cmd+K is the quick version. |
 | `/memory` | Agent memory: first the one question that needs a person ("To check"), then the memories agents can recall, newest first and by project: "Every project" leads, each group shows three and "Show all", and `?group=<project>` (`*` = every project) is all of one. Everything one can do with a memory is behind the row's "…"; the order of the list and "How memory works" (the policy, and a preview of what an agent would get) are behind the page's own. |
 | `/sessions` | Worklog — what was done in the last 7 days, or on one day, project by project (see [Worklog](#worklog)). |
-| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. A line that a search found leads here. What a helper of Claude Code said is in no transcript of its own: the page of its conversation shows it on top, **Said by helper X**, with the words marked and a little around it (`?agent=<id>#t-<id>`; on a phone the message alone, with a button for the rest). A helper of omp has a page of its own, and the strip above its transcript names the conversation it worked for. The arrow back leads to the results the line was found in, at the same place; without such results, to the Worklog. Under the title stands one filled button: **Open terminal** when the session runs in a terminal of kb, else **Go on**, which opens the launcher with the session (nothing starts until you confirm); a caller without terminals has no button, and a session that runs now outside kb, or as a helper inside a terminal, says so in words instead (**Go on here anyway** is then behind "..."). All the rest is behind the "..." menu, on a phone the More sheet: Continue in omp or in Claude Code, Copy resume command (for Claude Code with the session's folder, so it works from anywhere), Copy session ID, Download to resume elsewhere, the related sessions and the transcript. **Documents** lists the corpus documents it wrote or edited, each a link; Files is the plain list of every path. |
+| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. A line that a search found leads here. What a helper of Claude Code said is in no transcript of its own: the page of its conversation shows it on top, **Said by helper X**, with the words marked and a little around it (`?agent=<id>#t-<id>`; on a phone the message alone, with a button for the rest). A helper of omp has a page of its own, and the strip above its transcript names the conversation it worked for. The arrow back leads to the results the line was found in, at the same place; without such results, to the Worklog. Under the title stands one filled button: **Open terminal** when the session runs in a terminal of kb, else **Go on**, which opens the launcher with the session (nothing starts until you confirm); a caller without terminals has no button, and a session that runs now outside kb, or as a helper inside a terminal, says so in words instead (**Go on here anyway** is then behind "..."). When the project has corpora of documents, the line of facts ends with a link **Documents of NAME**. All the rest is behind the "..." menu, on a phone the More sheet: Rename (a name of yours, up to 40 characters, that stays with the session also when its terminal is gone and wins over what the program calls it; **Use the automatic name** takes it back), Continue in omp or in Claude Code, Copy resume command (for Claude Code with the session's folder, so it works from anywhere), Copy session ID, Download to resume elsewhere, the related sessions and the transcript. **Documents** lists the corpus documents it wrote or edited, each a link. Below them, **Left in the folder** names the Markdown and HTML files the session made that are in no corpus: the newest three, the others behind "N more". **Keep in kb** stores a copy that you can read and search; the row then shows the copy, its date and that the file may have changed since, and **Keep again** replaces the copy (its Versions show what changed). A file that is gone, or that seems to hold a password or a key, is not kept and the row says so. A file the session only edited is not listed, nor one made by a shell command; omp does not record whether a write made a file or replaced it, so there a file it had not read before counts as made. Without terminals the list has no button. Files is the plain list of every path. |
 | `/day` | Leads to the Worklog with one day shown (`/sessions?days=1`). |
-| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from "..." on the Terminals page, from the Worklog for a caller without terminals, and from Ctrl+K): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the header of the Terminals page says "N to decide", and so does the Worklog for a caller without terminals; it links to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
+| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from "..." on the Terminals page, from the Worklog for a caller without terminals, and from Ctrl+K): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the header of the Terminals page says "N to decide", and so does the Worklog for a caller without terminals; it links to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards ([the one card](#the-permission-card) with Allow once and Deny, and on this page also a message to the agent and Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/guests` | The Guests board (only when `[guest]` is on; linked from Settings, under the daemon's numbers, from Ctrl+K and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, those doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/_review` | To review: every terminal whose agent finished a turn since you last looked, one card each with its last answer and a field to reply (same callers as `/terminals`; see [kb-term.md](kb-term.md#to-review)). |
@@ -26,8 +26,8 @@ For the component/hook reference, see
 | `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the eight-tab right rail (open, mini or hidden). With `?beside=<id>` a second terminal stands beside it on desktop (see [kb-term.md](kb-term.md#two-terminals-side-by-side)). `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
-| `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
-| `/slates/<slug>` | One slate's board. `?topic=` filters, `?history=1` opens the history drawer, `?post=<n>` opens at one post: it is brought into view and marked once (folded posts are unfolded first); a post the board does not draw (dropped, edited, closed, unknown) gets one card on top. The back arrow returns to the page that sent you, when it said so. |
+| `/slates` | Boards — the board of every project, ranked by attention (see below). Sits under the Worklog door. |
+| `/slates/<slug>` | One project's board. `?topic=` filters, `?history=1` opens the history drawer, `?post=<n>` opens at one post: it is brought into view and marked once (folded posts are unfolded first); a post the board does not draw (dropped, edited, closed, unknown) gets one card on top. The back arrow returns to the page that sent you, when it said so. |
 | `/lists` | Reading lists. |
 | `/lists/<kb>/<id>` | One reading list. |
 | `/board/<kb>/<listId>` | A reading list laid out as a board. |
@@ -80,7 +80,10 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   search field, **Recent** (the last five you opened), **Active** (a new document
   in the last 60 days, newest first) and one closed row **N more** for the quiet,
   empty and paused ones. With eight corpora or fewer everything is listed.
-  Typing searches all of them, the closed ones too. The menu lists places of
+  Typing searches all of them, the closed ones too. When you come from a
+  terminal, a session or a board, the corpora of its project stand on top, under
+  **This project: NAME** ([which ones](configuration.md#projectsid)). They stay
+  there until you open another project or load the page again. The menu lists places of
   documents: a corpus of memories or sessions is found by typing its name, and
   opens the Memory or the Sessions page. On those pages the pill says
   **Corpora**, and a pick opens that corpus in the Library. In Ctrl+K, two
@@ -130,6 +133,11 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   pages, so their corpora are not listed among the corpora: a page whose
   address names none opens the first corpus of documents, and Capture, a new
   list, a new note, saving an answer and promoting a memory offer only those.
+  Where you save (Capture, an answer, a memory, a new reading list), the corpora
+  of the project you came from are first, and a corpus that others can see is
+  marked `(public)` or `(open outside)`. For a capture, an answer and a memory a
+  line below the list says how. The corpus the list starts on does not change
+  while it is open.
   With a memory or a session open, the doors lead back to the document corpus
   used last, and Memory always opens on every memory. Search finds all of them,
   each kind in a group of its own. The Memory page
@@ -186,11 +194,14 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
     Words looked for only here are not kept among your last searches. When no conversation has the
     words and not all that may have them were read, the page says so. A text of more than 500 characters is looked
     for in documents and memories only, and that is said too.
+    When two projects have the name you chose, both are here and a line says so; in the list
+    they are told apart by their ids.
   - **Memories.** A row names its project; one that was replaced leads to the memory
-    that stands in its place.
+    that stands in its place. **When** (the day a memory was kept) and **Project** (kept in it or
+    linked to it) narrow them.
   - **Boards.** Every post, the archives too. One that is on its board opens it there; one that was
     closed, dropped or archived unfolds in the list and says what became of it. **Board** (`board=`)
-    keeps one.
+    keeps one, **When** the posts of a time.
   - **Nothing found** is one sentence, which leaves out what gave no answer, with at most
     one button: take off the choices or the filter, or search a word as your documents write it. kb never
     searches other words by itself.
@@ -263,7 +274,9 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   after that jump the list waits for its button before it loads more. The
   Worklog has its own section below. A session's page says in one sentence how
   the checks after its last edit ended ("cargo test passed after the last edit",
-  words only) and lists them. Lists, Notes and
+  words only) and lists them. Where other sessions belong with it, the block
+  **Ways** names them (see [the ways of a conversation](#the-ways-of-a-conversation)).
+  Lists, Notes and
   Settings share one centred page frame.
 - **On a phone.** A bottom tab bar offers Terminals (when the terminal tier admits you),
   Worklog, Library, Inbox and More; it is hidden in the reader. More opens the
@@ -582,7 +595,8 @@ Beside a project's name stand its sums: conversations, commits, documents. Each
 conversation is one row of three lines: its name, the last thing the agent said,
 and when it ran, in what, with how many commits and failed checks. The row opens
 the session's page; the button beside it goes on with the session in a terminal,
-or says where it runs already. `j` and `k`, or the arrows, move between the rows.
+or says where it runs already. **Rename** behind "..." gives it a name of yours,
+which stays with it. `j` and `k`, or the arrows, move between the rows.
 A session that was saved in parts is one conversation. One that ran in a working
 copy of the repository (a git worktree) stands under the repository; the name of
 its folder is beside the title where two rows have one name.
@@ -596,6 +610,11 @@ Three lines under the rows stay closed until you open them:
 - **Short runs**: sessions with one request only, often started by another agent.
   Their commits are in the sum of the project.
 
+The ways of one conversation are one row, "Reader fonts, 2 ways", closed until you
+press it, at the place of the most recent one; the same under a named group. A side
+question and a way in which nothing was said yet are no rows; their time and their
+commits are in the sums.
+
 With one day shown, a caller the terminal tier admits also sees what each project
 used of the plan. What is cut is counted ("8 more conversations"), and what kb
 could not read is named above the list. Nothing is scored, and no text is written
@@ -603,7 +622,8 @@ by a model: everything is counted or quoted.
 
 **Search past conversations** searches what was said in all of them, not only in
 these days. For a caller with terminals it is the same search as on the Terminals
-page; for any other it searches the saved sessions. The words are never put in the
+page; for any other it searches the saved sessions. A session is also found by the
+name you gave it, and then says so. The words are never put in the
 address; `?q=` in a link fills the field in and asks.
 
 What runs now is not on this page: one line, "2 running now, 1 needs you", leads to
@@ -632,7 +652,44 @@ called like the folder, `?term=<id>` to the terminal. The views of the old list
 answers them (`GET /api/sessions/threads`, `/projects`, `/work`, `/funnel`), and
 `kb sessions` has verbs for the threads, the ledger and the funnel.
 
-## Slates (the board)
+
+## The ways of a conversation
+
+A conversation can go on in more than one session: another way of it from an earlier
+message, a step back, a handover to the other tool, a next part. kb says so with the
+same words everywhere, for Claude Code and for omp:
+
+- **Terminals.** A row that came from another session has a second line, `Another way,
+  from message 12 of "Reader fonts"`, which leads to that one: to its terminal while it
+  runs in one, else to its page. The first way says `2 ways` beside its name. The line
+  comes with the row, so no row moves.
+- **The conversation.** Where the two part stands one line with **Open**: `Another way
+  starts here: "..."` in the earlier one, `Up to here it is the same as "..."` in the new
+  one. Several from one place are one line, `3 other ways start here`, with **Show**. After
+  you went back, the earlier way ends with `The terminal went on from before message 12.`
+  and the terminal says `This terminal went back to before message 12.` with **Earlier way**.
+  When you wrote on in the earlier way later, the line stands where the two part instead.
+- **A session's page.** The block **Ways** (on a phone also in **More**) says who made this
+  one and when, names the others (five, then `and N more`), what this one shares with
+  another, and which files were changed in both. Changes made by commands are not counted.
+- **Worklog** has [one row](#worklog) for all of them, and **both searches** one result, with one line
+  for each other way and its own hit.
+- **The terminal.** When the tool itself went to another way by its own command, one line
+  says so until you close it: `This is now another way. The first one is here.`
+- **From here.** In a terminal of kb each of your messages has the button **From here**:
+  another way from that message, or back to it. See [kb-term.md](kb-term.md#from-here-on-the-screen).
+
+What kb does not know it says: `point not known` (then there is no line in the
+conversation), `not saved yet` (**Open** goes to the terminal), `The other way is no longer
+saved` (and there is no link). A way that kb only found is never told as yours. Links are
+shown and never change an order.
+
+## Boards
+
+The pages say **Board** and nothing else: the menu, the titles, the session page and
+the panel beside a terminal. The addresses (`/slates`), the command (`kb slate`)
+and what agents read keep the older word, **slate**, and Ctrl+K finds the page by
+both (`web/src/lib/boardWords.ts` rewords what the daemon says about a board).
 
 A **slate** is one project's coordination surface: an append-only ledger of
 short posts that every agent reads as a text digest (`kb slate open`) and
@@ -641,9 +698,9 @@ same projection* — it adds every visual device the injected digest refuses
 (icons, colour, two card sizes, a quieter ink with age, columns, swimlanes, drawings)
 and **not one fact the CLI cannot print**.
 
-`/slates` lists every slate ranked by **attention** — unacknowledged hands +
+`/slates` lists every board ranked by **attention** — unacknowledged hands +
 open asks + contested takes + stale takes — then by recency, with closed
-slates last. That same sum is the badge on the Slates nav row (hidden at
+boards last. That same sum is the badge on the Boards nav row (hidden at
 zero). A row says it as "3 waiting", or as "2 questions for you" when
 questions to you are all that waits. `g b` opens the list. Each row also carries a quiet **`served N`**
 count (v0.42, D27): how many sessions have reported a cursor on that slate.
@@ -651,8 +708,8 @@ It is attribution, never a read receipt, and it is never a rank term.
 
 `/slates/<slug>` is the board:
 
-- A full-width **NOW band** (`role="status"`) on top: the slate's name and a
-  link back to all slates, one row per topic with its now line, then the WARN
+- A full-width **NOW band** (`role="status"`) on top: the project's name and a
+  link back to all boards, one row per topic with its now line, then the WARN
   rows. A warn never ages out. The band stays in view while you scroll, unless
   it has more than four rows: then it scrolls away with the rest.
 - Five columns below it — **HANDS · ASKS · TAKES · FOUND + IDEA · TRIED** —
@@ -711,7 +768,7 @@ It is attribution, never a read receipt, and it is never a rank term.
 - The **composer** (`post` on the NOW band, or `c`) takes a kind (default
   `found`), a 200-character line with a counter, a topic, refs, a subject for
   take/hand, a failed reason for tried, and a Markdown body. Text that was not
-  posted is kept in this browser, one draft per slate and per post it answers
+  posted is kept in this browser, one draft per board and per post it answers
   or rewrites: closing the form, a reload or a refusal does not lose it, and
   **Start over** drops it. A
   ` ```mermaid ` fence in a body renders as a **drawing** inside
@@ -924,9 +981,50 @@ named as what it is ("Stopped by the out-of-memory killer").
 - **Phone.** `styles/phone/pause.css` (`:root:root` rules, 44 px targets via `--touch-min`); the ended card's
   Resume is sticky at the bottom; actions live in the row's sheet.
 
+### The permission card
+
+A permission question of Claude Code or omp is shown by one card
+(`web/src/components/permission/PermissionCard.tsx`), the same on a computer and on
+a phone. From top to bottom:
+
+1. One sentence: who wants to do what, in which project folder. "Claude wants to run
+   a command, in the project folder demo."
+2. The command, the path or the address, whole. A text of more than 8 lines or 600
+   characters (16 and 1200 for a prompt read off the terminal's screen) is folded, and
+   the button under it says how long it is: "Show all: 3,120 characters, 60 lines".
+3. The full folder, where kb knows it.
+4. A line with a mark, only where the act is hard to undo. The list is closed
+   (`web/src/lib/permissionActs.ts`): deletes files or data, force push, changes a file
+   outside the folder the session works in, publishes, sends to a server or to other people. It reads
+   the text and nothing else. No mark means that nothing on the list was found; it never
+   means "safe", and the card does not say so.
+5. What kb does not know: that the text is only the first line, that a hook cut it, that
+   the folder was not reported. An older hook reports less, and so does either
+   program for a tool without a command, a path or an address: there it says more.
+6. The answers, always in this order: **Allow once**, **Deny**, then the other answers of
+   the program in its own words, then omp's two arrows. Where an answer is not there, no
+   other one takes its place.
+
+| Where | What it shows | How it is answered |
+|---|---|---|
+| Dispatch page, list and columns | the card, plus a message to the agent and Always allow this for… | on the board |
+| Terminals page row, hover preview, conversation panel | the card | on the board while it has the request, else with a key of the prompt on the screen |
+| Phone dock of a terminal | the card in place of the choice bar, at most 45% of the screen, it scrolls in itself | the same |
+| Now tab, compared terminals, the phone's notice after Show | the card without answers | beside it, or by the link there |
+| The computer's notice above a terminal | one line: the sentence and the first line of the text; the title has all of it | its button leads to the question |
+| A notification and a push | the name of the terminal and that it needs you, no text | opens the page |
+
+A press answers the question on the card. The board compares the tool and the hash of
+the argument, the terminal the prompt itself; when either changed or has its answer,
+nothing is sent and the card says "The question changed. Nothing was sent. Check it and
+answer again." or that it was answered. Who may answer is unchanged. A plan review of omp has the card on the
+Dispatch page only, with "Approve plan" and "Keep planning".
+
 ### Choice bar keys per harness
 
-The phone Drive dock shows a choice bar while the bound session is blocked.
+The phone Drive dock shows a choice bar while the bound session is blocked; for a
+permission question it is [the card](#the-permission-card), with the keys below behind
+its answers.
 What a button sends depends on the harness that raised the prompt and what it
 asked, from one map (`web/src/terminal/phone/choiceKeys.ts`). Only combinations
 that were observed on a real session send keys; every other one shows the
@@ -934,8 +1032,9 @@ options as text with "Answer this in the terminal".
 
 | Harness and prompt | Buttons (one press = one request) |
 |---|---|
-| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Esc: one key each. Every option has its digit, so there is no Enter, Up or Down (the key bar below has them) |
-| omp, tool approval | Deny (Esc), Up, Down, and Enter with the words of the option the terminal marks ("Approve", or the answer for the session once Down has marked it) |
+| claude, permission | Allow once (the digit of the plain Yes), Deny (Esc), then each other option in its own words (its digit) |
+| claude, any other prompt | 1-4 (5-9 behind a disclosure), y, n, Esc: one key each. Every option has its digit, so there is no Enter, Up or Down (the key bar below has them) |
+| omp, tool approval | Allow once (Enter, while the terminal marks "Approve"), Deny (Esc), or another marked option in its own words (Enter), then Up and Down |
 | omp, ask form | Up, Down, and Enter with the words of the marked option; the options are listed as text, with a sentence that says how they are answered |
 | omp plan review | none in the bar: read-only text and the hint, which is a link to the Dispatch page while the plan waits there. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice, the review stays open at the terminal although the card is gone |
 | no request on the beat, any other harness | none: read-only text and the hint |
@@ -948,7 +1047,7 @@ Enter may have no effect there.
 
 Enter takes whatever the program has marked, so it carries the words of the option
 the prompt on the screen marks: with a draft in omp's composer the mark is on Deny,
-and Enter says so. Every key but Up and Down names the prompt it answers, and the
+and then there is no Enter: Deny has its own button. Every key but Up and Down names the prompt it answers, and the
 daemon looks at the screen again in the request that writes the key (`prompt` on
 `POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
 nothing is sent and a toast says so. When no prompt is found on the screen, or not all

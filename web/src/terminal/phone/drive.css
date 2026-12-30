@@ -227,6 +227,20 @@
   flex-wrap: wrap;
 }
 
+/* PERMCARD - a permission question is the card, whole: it scrolls in here and leaves the terminal its half. */
+.kb-drive__choice[data-card] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  max-height: 45dvh;
+  padding: var(--pad-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kb-drive__choice[data-card] > * {
+  flex: none;
+}
+
 .kb-drive__choice-options {
   flex: 1 0 100%;
   margin: 0;
@@ -648,6 +662,15 @@
   body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice {
     min-height: var(--touch-min);
     padding-block: 0;
+  }
+
+  /* The card keeps its sentence and its answers in sight; the terminal above it shows the command. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice[data-card] {
+    max-height: 45dvh;
+    padding-block: var(--pad-1);
+  }
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice[data-card] :is(.kb-perm__text, .kb-perm__fold, .kb-perm__folder, .kb-perm__note:not([role])) {
+    display: none;
   }
 
   /* The terminal lists the options. */

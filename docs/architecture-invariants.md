@@ -406,7 +406,11 @@ passes `terminal::holders::second_copy`, which asks the runner anew. One that is
 dispatch) and nothing is launched. Only `second_copy: true` in the body of `POST
 /api/terms` passes it, which a page sends for the operator's own "Go on here anyway" (or
 his yes to Restart a terminal that does not answer), and it widens nothing else: gate, cap
-and lock stay. The check stops no program. The list of holders goes from the runner to
+and lock stay. A start with `way_from` opens a copy that kb makes for it, so it is never
+asked whether its conversation runs: it takes no copy that a program outside has
+(`held_outside`), and of two starts of one copy the second is refused (`just_started`).
+`return` opens a session that was there before and is refused while another program has
+it (`held_by_another`). The check stops no program. The list of holders goes from the runner to
 the server and no further: a page gets the place, never a pid or a file name, and
 neither a log nor an event names a holder. A launch's `renderer` is a
 closed enum (`classic`|`fullscreen`) validated at the route AND again at the
@@ -456,6 +460,15 @@ something, nothing into a line that may hold another text (`terminal::say`, shar
 the timed launches). It is on disk as said before the first byte goes, the tries are
 counted and end, and any beat that begins a turn ends the wait. A hook can say that a turn
 failed; it can neither turn the switch on nor choose the text.
+
+*KEEPPLANS addendum (2026-12-30): keep without a terminal.* `POST /api/terms/files/keep`
+(`terminal/keep_left.rs`, `gate`) names a session, which may have ended, and one path. The
+path must be on the list read again from that session's capture (`routes/session_left.rs`)
+and the folder is the capture's: neither comes from the caller, and a path that is not
+listed never dials the runner. The runner op `fs_doc` resolves the folder as a browse root
+and opens beneath it (containment and hard denies as `fs_get`), one Markdown or HTML file,
+whole. The secrets scrub REFUSES here instead of redacting (422, nothing written), because
+the document is stored as itself. Nothing is read before a press.
 
 *KBT2 addendum (2026-11-30): later routes, same gate.* `GET /api/terms/files/kept`
 (the kept-files list) and `GET /api/terms/{id}/diff?path=` (a per-file diff of the
@@ -540,6 +553,14 @@ file is the tail's own, one function for all four: `agents_read::named_agent` (t
 verified binding, the pair in the listing). A new route for one agent goes through it and
 checks nothing by itself. No CLI verb, `Cache-Control: no-store`, and neither the guest
 nor the reader Host has a way to them.
+
+*PERMCARD addendum (2026-12-30): two act reads say more to the operator.* A waiting
+permission request on `GET /api/dispatch` and `GET /api/dispatch/{id}` carries the
+session's `cwd`, the whole scrubbed argument (`shown_text`) and `shown_cut` only when the
+read passes `gate_read`, the rule the `cwd` of a waiting `start` has. The daemon holds the
+text in memory, never in the ledger, a log, an event or a push; every other caller gets
+the capped line it got before. Who may answer is unchanged, and an answer still names the
+tool and the hash of what was shown.
 
 *OPENIT addendum (2026-12-30): one ordinary read with a gated part.* `POST
 /api/lookup` says what a pasted text is and rides `auth_bearer` like the other
@@ -637,7 +658,8 @@ operator's own page. The text is content here too: never logged (an index error 
 without its words, which can repeat the query), never on an event, never in the queries
 ring. So the handler never calls `routes::search`. It adds no index: the keyword lane over
 the captures (#11) names the conversations, each once by its newest capture and a chain as
-one, and the captures are then read through the one interpreter, scrubbed first with the
+one, and the captures are then read through the one interpreter (the ways of one
+conversation as one result, grouped after that order, #11), scrubbed first with the
 secrets floor. The reading has one deadline of 2 s; what was not read by then is named
 and the answer is `partial`. Nothing of it is cached or persisted.
 
@@ -821,7 +843,10 @@ and a disabled `[guest]` mounts and creates nothing.
   reader's floor (memory-scope, `memory*`/`sessions*` names, a `memory*`
   default category, the `[terminal.files]` corpus, the capture destination)
   with NO waiver. A key `unsafe_allow_personal_corpora` under `[guest]` is
-  ignored; `[guest] acknowledge_capture_corpora` is its own list.
+  ignored; `[guest] acknowledge_capture_corpora` is its own list. The desk
+  corpus (`[server.capture] desk_kb`) is no refusal: `KbConfig::desk_warnings`
+  warns at start, in validation and in `kb doctor --hooks` when a reader or
+  guest link opens it, and the key is never derived.
   `render::ABSENT` names what the surface does not serve: memory, sessions,
   slate, dispatch, terminal, mcp (a key that may follow sessions is not told
   `sessions` and `terminal`). Validation refuses a hostname that is
@@ -897,6 +922,19 @@ there is never written in, emptied or replaced: `created: false` is an answer, s
 repeat is harmless. Git is a fixed argv without a shell, with a time limit, and its
 failure leaves the folder. It is a mutation behind `gate` like the launch, needs
 launching to be on, and neither the name nor the path is logged or on an event.
+
+*Addendum (2026-12-30): another way of a conversation.* `way_from` of a launch,
+`go-back` and `return` are mutations behind `gate`, the plan and the state reads behind
+`gate_read`; no CLI verb, no agent and no transcript reaches them. Going back and
+returning type one fixed line (`/resume <id>`, an id kb made or knows to be a way of the
+same conversation) into a terminal at the operator's press, and only when nothing in it
+can be lost: `way.rs::why_not_here` refuses what works, asks, waits, holds text, may run
+something in the background, is open twice or is not saved, and **what cannot be told is
+a refusal**. The runner reads the prompt again before AND after it types, holds the keys
+of all viewers meanwhile, and sends Enter only when exactly its own text is there. Success
+is the VERIFIED start of the expected id in that terminal and nothing else; the runner's
+stored resume id changes only then (`swapped`). No text of a prompt, a message or a
+command is in a log, an event or the ledger.
 
 ### 5. `<template id="kb-prompt">` convention
 
@@ -1010,10 +1048,11 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   old ledger, rename, then meta. An archive named after the CURRENT generation is
   a rotation cut off: `settle` finishes or undoes it at start and before every
   write. *BOARDFIND (2026-12):* the search on boards (`kb_core::slate::find`,
-  `POST /api/slates-search`) is the one route that reads archives. It reads the
+  `POST /api/slates-search`) and the words of a search (`POST /api/search/words`,
+  through the same `read_board`) are the routes that read archives. They read the
   ledger first and its archives after, so that a rotation in between hides
-  nothing, takes secrets out BEFORE it compares a word, so that it cannot confirm
-  one, and is a read: no marker, no event, no index. *A displaced `now` stays displaced* when the post that displaced it is
+  nothing, take secrets out BEFORE they compare a word, so that they cannot confirm
+  one, and are reads: no marker, no event, no index. *A displaced `now` stays displaced* when the post that displaced it is
   dropped or closed (`now` only); `edit` brings its text back.
 - **KBT2 amendment (2026-11) — two more members of the sidecar family, both
   operator-only and terminal-tier.** `<state>/term-prompts/<slug>.json`
@@ -1081,6 +1120,22 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   An idea is saved as taken before its terminal starts, so none starts twice. A token
   can close an idea, and the next one then has its turn: it was the operator who lined
   that one up.
+  *Addendum (2026-12-30, NAMESTAYS): the names a person gives to sessions.*
+  `<state>/session-names.json` (`kb-session-names/1`: by the id of the whole
+  conversation, the name, when, and which user gave it) follows the same file and lock
+  rules (`session_names::SessionNames`, `session.named` `{session_id}` on a change,
+  never the name). It is the one place of a given name: no transcript, capture or file
+  of a harness is written, so a re-index cannot lose it and a later title cannot win.
+  Every reader puts it on the row with `GivenNames` before `display_name_of` or the
+  live ladder looks at a title; a new reader of session rows builds them with
+  `SessionOut::named`. Nothing copies it to another session: a fork, a
+  go-back that starts a session of its own, a continuation and a helper have none until
+  a person gives one. Who may write it (#4):
+  whoever may use `/api`, tokens included, because a name is metadata like a document's
+  tags, starts nothing and types nothing; the user is written beside it as attribution.
+  Only the label of the session's terminal needs `gate`. The guest tier strips the rung
+  (`redact_for_guest`), and the CLI has no verb for it. A name is found, never ranked:
+  the search puts those that are called so first and does not touch the order of the rest.
   *Addendum (2026-12-30): the named groups of terminals.* `<state>/groups.json`
   (`kb-groups/1`: the groups, and which session or terminal stands in which, who chose
   that and when) follows the same file and lock rules (`terminal::groups::GroupsBook`,
@@ -1100,6 +1155,20 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   the operator never kept. A terminal that is moved out of such a group takes the sessions
   it had before `/clear` along. An unreadable or newer file is left as it is: every row is by
   project and every write is refused.
+  *Addendum (2026-12-30): which session came from which.* `<state>/session-links.jsonl`
+  (`kb-session-link/1`, `session_links.rs`) is append-only under one lock: a row BEFORE
+  the act, one with its terminal, one when the first verified session in that terminal
+  is known. Every path that binds one ends in `groups::bound`, and that is the one place
+  that completes an act; a terminal that ends without a session is a failed act. Rows
+  are folded by `request`, so the same act twice is one link. A torn last line spoils
+  only itself; a file of a newer schema is not written, and the act goes on. The ROUTE
+  says who: a launch behind `gate` is `you`; `POST /api/sessions/links` rides the
+  ordinary login, only ever writes `agent`, and only for the verified session of the
+  terminal it names (#4). It starts, types and reads nothing. `session.link` `{rev}`
+  fires on a change only. An act that NAMES its new session (another way, going back:
+  `plan_named`) is completed by that session alone; another one in the terminal fails it,
+  and the right one that comes late still opens it. Its `request` is the operator's
+  press, and unlike the other acts it does not happen when it cannot be written down.
   *Addendum (2026-12-28): the hours of the line.* `queue.hours` (`from`, `to`, `zone`)
   says when the task may start one; they are set by the same terminal-tier route and
   read by the one clock of the quiet hours (`terminal/hours.rs`). The file is
@@ -2022,6 +2091,39 @@ session_card.rs` (verbatim-text CLI contract). The kb-session-work/1
 work grouping is a surfaced-never-scored read over the same lineage
 columns, slate structure and job rows.
 
+*Which session came from which (V0054, 2026-12-30).* One record, `kb-session-link/1`,
+and one reader, `kb_core::sessions::links::resolve`: the ledger of the acts (#6) says
+what, who and when; the files say where the two part (`origin_*` on the `sessions` row,
+because Claude Code and omp delete their files). A session has at most ONE origin. A
+link is a pointer the tool itself wrote, or messages the two really share (same key AND
+same time, so one equal short omp id is none); the same first words, the same folder or
+the same minute are never one. What is not known is absent, never guessed. A later
+capture that lacks the fact erases nothing. `/clear` and a `/resume` into a session that
+exists are no links. `origin` and `ways` are on the list, the detail, the card, the brief
+and the terminal rows, and `continued_from`/`continued_in` are filled from the same
+record. Never in `parent_session_id`/`root_session_id` (those mean a helper, and a
+parent alone who started a run), and
+SURFACED, NEVER SCORED (`links::no_ranking_module_names_the_links`). The start beat's
+`came_from` (omp) fills the gap before the first capture. *Shown (2026-12-30):* the words
+are one module (`web/src/lib/sessionWays.ts`) and the parts one pair (`components/sessions/
+WaysLine.tsx`, `WaysBlock.tsx`): a new place takes them, it writes no sentence of its own.
+Where two part inside a conversation is `ways_at` of `/view` (`routes/session_ways_at.rs`),
+derived per read, a point that is not known left out. One row or result for a conversation
+is put together after the order is made.
+
+*Shared history counts once (V0055, 2026-12-30).* Another way of a conversation is a
+COPY of it, so whatever puts sessions together has the common part twice unless it asks
+`kb_core::sessions::shared`. The rule: a session's own stored figures never change; a
+read that SUMS or ATTRIBUTES (folders, projects, ledger, work, changes, usage by session,
+the author of a document, by-commit) gives the common part to the older session, and to
+the oldest one still saved when that is gone, so nothing is ever counted zero times.
+Equal message keys decide (`shared_json` on the `sessions` row: figures and paths, no
+message text), never a time or a guess; what was not compared counts in full. A search
+puts the ways of one conversation together AFTER ranking: no score changes, the order
+between conversations stays, and a way that is not shown as a row is named by the one
+that is. The sessions list folds nothing. A new read over several sessions asks
+`Shares` before it adds.
+
 **Episodic-memory retrieval (R0–R5).** Sessions are an *episodic* memory the
 agent PULLS on demand — distinct from the curated *semantic* memory (`kb
 remember`/`recall`), which it pushes every turn. Load-bearing constraints:
@@ -2110,7 +2212,11 @@ a document exists: draw a link only from a resolved `source_relative`. The
 reverse lookup matches `target_kb` AND the id, because ids collide across
 corpora. `written_by` and the card's `documents` are computed at read time and
 surfaced, never a rank, sort or filter term; a session capture never has a
-`written_by`.
+`written_by`. The card's `files.left` (KEEPPLANS) is the same kind of field: the
+Markdown and HTML files the transcript says the session MADE
+(`kb_core::sessions::left`), below its folder and in no corpus. It is named from the
+capture, so it never says that a file is still there. A copy that was kept answers
+`written_by.how = kept`, found by its place (`filestore::session_of_document`).
 
 **Wave-0 amendment (kb-code program, 2026-07-18) — the capture envelope is a
 split contract, and the session↔commit join is exact going forward.**
@@ -2344,8 +2450,12 @@ a slug takes the one of the newest capture with the same `project_key` or the
 same `cwd`. It is read-time only: no column, no rewritten row, and the daemon
 runs no git. A group and its `?project=` filter must hold the same sessions, so
 a new list takes its predicate from `ProjectRule::filter` and never compares
-`project_key` by itself; a raw `project_key` in the filter keeps meaning its one
-folder. The slugs of a corpus are one read (`StorageHandle::session_projects`),
+`project_key` by itself. A SEARCH takes `ProjectRule::asked`: it accepts the label
+that a list shows as well, keeps every project that has it, and the answer names
+them (`ProjectRule::named`). `GET /api/search?project=` decides from the same names
+which corpora and memories are of a project (`routes/search_project.rs`), and what
+cannot be told is left out, never let through. In both, a raw `project_key` keeps
+meaning its one folder. The slugs of a corpus are one read (`StorageHandle::session_projects`),
 kept until a session of it is written. The slug is display and grouping, never
 a rank. Two repositories with one folder name are one project, as they are one
 `memory-<slug>` corpus.
@@ -2438,6 +2548,25 @@ them. They keep the id, because a run a person started as the terminal's only
 program looks the same and must still be found. `parent_session_id` is shown,
 never sorted by. `POST /api/lookup` (2026-12) reads the same rows for a pasted
 terminal link and leaves the one-shot runs out when anything else ran there.
+
+**Who started a run (AGENTRUNS, 2026-12-30).** Whether a session was a one-shot run is
+read from its own transcript, never stored in a column: Claude Code's `entrypoint`,
+codex's `originator`, omp's `kb.run` entries, which the adapter hands on as `one_shot`
+true or false. A capture that has none of them says nothing
+(`sessions::transcript_one_shot` is `None`), which is not "no". The session whose agent
+started the run is in the environment that the run inherits; the hooks pass it in
+`KB_CAPTURE_PARENT`, `kb sessions capture` keeps it for a one-shot run only (an
+interactive session started from another one is the person's), as one envelope line,
+`<meta name="kb-started-by">`, and the indexer takes it as `parent_session_id` where the
+transcript names no parent. `root_session_id` stays NULL: the run is no helper inside
+that conversation and is not folded into it. Like the
+terminal it is a client's hint and gates nothing. In the search in conversations a
+recorded run is in a list of its own, its request is a `brief` and never `you`, and a
+client that shows the answer MUST say how many there are and open them. A guess from the
+text (`sessions::looks_like_a_brief`, one closed rule) may only put a conversation
+behind the others of its list; it never moves it out of the list and never changes who
+said a line. "Short" has one rule, `sessions::is_short_run`, for the Worklog, `kb
+sessions list` and this search.
 
 **W5 amendment — the harness lane (memo R5/R8, moonshots M5 Phase 1),
 2026-07-29.** `sessions.harness` (V0029, `NOT NULL DEFAULT 'claude'`)
@@ -2886,7 +3015,7 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere (the operator's own "Save to kb" on one answer writes that answer as an ordinary note through the notes route, #16; nothing else of the view is ever kept); the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, asked_by? <=64, summary? <=120, question? <=240, options? <=4 x <=80}`; *ASKTODO:* `asked_by` is the asking subagent's name, shown in the web app and never put in a device message) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, asker, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere (the operator's own "Save to kb" on one answer writes that answer as an ordinary note through the notes route, #16; nothing else of the view is ever kept); the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, asked_by? <=64, summary? <=120, question? <=240, options? <=4 x <=80}`; *ASKTODO:* `asked_by` is the asking subagent's name, shown in the web app and never put in a device message) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, asker, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback`, with the name a person gave the session before all of them (`operator`, *NAMESTAYS* in #6; never to a guest); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
@@ -3185,6 +3314,14 @@ sessions, no search and no recall reads it, and it feeds no rank. It answers nam
 and folders, the name of a project's last session through the secrets scrub, and
 never prompt or transcript text; nothing of it is logged, evented or persisted (the
 rows are held in memory until a session is written).
+
+*The corpora of a project (PROJCORPORA, 2026-12-30).* `GET /api/project-corpora`
+(`kb_core::sessions::project_corpora`, one pure rule) reads the same grouping
+(`starts::main_folders`) for the folder of a project that `[projects]` does not
+declare. It is on the plain tier, so it answers names only, never a folder, whoever
+asks. It offers corpora: no search, recall, access rule or rank reads it. `outside`
+says what is known (the reader and guest ceilings, `[projects.<id>] public`); a corpus
+that is not in it is not known to be seen, and nothing may call it private.
 
 *Short runs (PASTPAGE, 2026-12-30).* `GET /api/changes?detail=day&fold=short` sets the
 conversations of at most one request apart (`user_turns` summed over a conversation's own
@@ -3915,8 +4052,12 @@ was proposed for each project) by `ideas.changed`,
 `["term","push"]` (the push devices and their quiet hours) by `term.quiet`,
 `["groups"]` (the named groups of terminals) by `groups.changed`, which re-lists
 `["terms"]` too, whose rows say their group; `["group-sessions"]` (one group's saved
-sessions in the Worklog) has no SSE tie, so its rows do not move while they are read
-(finite `staleTime` of 30 s, and a move made in the same tab);
+sessions in the Worklog) does not follow that event, so its rows do not move while they
+are read (finite `staleTime` of 30 s, and a move made in the same tab); `session.named`
+re-reads every query that shows a session by its name (`SESSION_NAME_READS` in
+`api/sessionName.ts`, this one included: a name changes, no row does);
+`session.link` (which session came from which) reads `["terms"]`, the cards, the
+conversations and the days again, and not `["group-sessions"]`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
@@ -3972,6 +4113,12 @@ never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
 again when the launcher opens on an older answer. The launcher holds the order of
 the first answer until it closes: a refresh moves no row.
 
+*Project corpora addendum (2026-12-30).* `["project-corpora",project]`
+(`GET /api/project-corpora`, `web/src/components/chrome/ProjectHereKeeper.tsx`) is a
+no-SSE-tie exception: finite `staleTime` (5 min), no poll. The keeper at the app root is
+its one reader; everything else takes the answer from `web/src/lib/projectHere.ts`, so a
+menu has its rows before it opens.
+
 *Worklog addendum (2026-12-26, amended 2026-12-30).* `["changes","day",since,until,
 project]` (`GET /api/changes?detail=day&fold=short`, `web/src/hooks/useDay.ts`) is
 bridged like `["changes",since]`: the same prefix, the same burst gate on
@@ -3990,6 +4137,16 @@ in files on the host, so nobody could send an event. Finite `staleTime` and a po
 none while it is hidden, one read when it is shown again if the answer is stale, every
 2 s while a job is being ended, and none after the first answer of a host without the
 queue. The answer of "Go first" and "Stop" is put into the cache.
+
+*WAYS-BUTTON (2026-12-30).* `["terms","way",id]` (how the last change kb made of a
+terminal's conversation stands) and `["terms","way-plan",sid,turn]` (what `From here`
+would do at one message) are children of `["terms"]`, so `term.state` and `session.link`
+read them again in every browser. The first is asked only where kb made a change, and
+polled (1.5 s) only while one is under way; the second only while its sheet is open. After
+going back the turns both ways have are DRAWN from the earlier way's key
+(`convview/useWentBack.ts`), never written into the key of the new session: what is
+stored for a session is only what its own capture says. The text of a message put back on
+the prompt is held in memory only; the browser keeps ids (`kb:term.ways-pressed`).
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET
@@ -4250,7 +4407,7 @@ left. Only `useOpenView` decides which of the two is mounted.
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
 own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
-`term.commands`, `term.launches`, `term.quiet`, `ideas.changed`, `groups.changed`) and `session.status`
+`term.commands`, `term.launches`, `term.quiet`, `ideas.changed`, `groups.changed`), `session.link`, `session.named` and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
@@ -5140,6 +5297,10 @@ Load-bearing:
   (browser-local nav preference, not daemon UI state) — no new query/SSE (#23),
   no BroadcastChannel (#24). `search.tsx` uses the shared `useKbs()` (not a
   private `fetchKbs`) so its default matches the pill's.
+- **The project the person came from is only offered** (`lib/projectHere.ts`, 2026-12-30):
+  module memory of the tab, written by `ProjectHereKeeper` alone from the terminal,
+  session or board in the address. It puts rows first in the menu and in the lists where
+  one saves. It never selects the active kb, and it is not stored.
 - **Connection-loss surfacing (E1)** — `DaemonDownBanner` (also subscribe-only on
   `useDaemonStatus`, never a new connection #24) shows a slim banner when the SSE
   link drops. Gate it on a **per-daemon** connected signal
@@ -5362,7 +5523,7 @@ together, with goldens.
 | Reader chrome action-model (v0.20) | `web/src/components/chrome/ContextBar.tsx` (artifact verbs + fullscreen) + `web/src/routes/detail.tsx` (`showBody`, `o`/immersive) + `web/src/components/PreviewInspector.tsx` (the six tabs) + `web/src/hooks/useInspectorTab.ts` (semantics: invariant #30) |
 | Resilience: confirm/toast/error-boundary (v0.20) | `web/src/components/ConfirmProvider.tsx` (`useConfirm`) + `web/src/components/settings/ConfirmModal.tsx` (optional `expectedToken`) + `web/src/lib/toast.ts` + `web/src/components/{Toasts,ErrorBoundary}.tsx` (semantics: invariant #32) |
 | Scroll restoration (v0.20) | `web/src/hooks/useScrollRestoration.ts` + `web/src/lib/lastGalleryUrl.ts` (gallery and search record, ContextBar back replays) + `history.scrollRestoration="manual"` in `web/src/main.tsx` (semantics: invariant #31) |
-| kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `recentKbs`, `rememberKb`) + `web/src/hooks/useRememberedCorpus.ts` (cold-seed) + `web/src/components/chrome/CorpusPicker.tsx` + `web/src/lib/corpusGroups.ts` + `web/src/hooks/useSwitchCorpus.ts` + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/hooks/useDocumentKb.ts` + `web/src/lib/corpora.ts` + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
+| kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `recentKbs`, `rememberKb`) + `web/src/hooks/useRememberedCorpus.ts` (cold-seed) + `web/src/components/chrome/CorpusPicker.tsx` + `web/src/lib/corpusGroups.ts` + `web/src/lib/projectHere.ts` + `web/src/hooks/useSwitchCorpus.ts` + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/hooks/useDocumentKb.ts` + `web/src/lib/corpora.ts` + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
 | Lazy CodeMirror at composer mount (v0.20) | `web/src/components/LazyMarkdownEditor.tsx` (React.lazy wrapper, forwardRef-preserving) — imported by `CommentsPanel`/`CommentModal`/`NoteEditor`; `editor.css` ships in the `MarkdownEditor` lazy chunk (was eager in `main.tsx`) |
 | Permalink OpenGraph meta (v0.20) | `crates/kb-server/src/routes/spa.rs` (`serve_artifact_shell`/`artifact_meta_tags`/`inject_head_meta`/`escape_html_attr`) (semantics: invariant #34) |
 | Quick capture — engine (staged uploads, provenance stamping, opt-in sanitize) | `crates/kb-core/src/capture.rs` (filename policy + collision loop, md front-matter / html head-splice stamping, `ammonia` sanitize profile, url/text stub builder, id derivation shared with the indexer — #27) + `[server.capture]`/`capture_dir` in `crates/kb-core/src/config.rs` |
@@ -5371,6 +5532,7 @@ together, with goldens.
 | Quick capture — SPA sheet + share-target landing | `web/src/{api/capture.ts,components/CaptureSheet.tsx}` (picker/drag-drop/paste, kb picker, sanitize toggle) + `web/src/lib/capturedParam.ts` (`?captured=` parser, consumed by `app.tsx`'s one-shot toast) + Cmdk/drawer entries dispatching `kb:capture.open` + `web/public/manifest.webmanifest`'s `share_target` |
 | Slate engine (kb-slate/1: types, validation, `project`/`project_append`/`project_finish`, liveness, displaced/nudge) | `crates/kb-core/src/slate.rs` + `crates/kb-core/src/paths.rs` (`slate_dir`/`slate_ledger_file`/`slate_meta_file`/`slate_archive_file`) + `crates/kb-core/tests/slate_fixtures/*.jsonl` (see invariant #6's SLATE amendment) |
 | Search on boards (words over ledgers and archives; state, order, extract) | `crates/kb-core/src/slate/find.rs` (over the word rules of `find_words.rs`) + `crates/kb-server/src/routes/slates_search.rs` (files, time limit, unreadable boards) |
+| Which word of a search finds nothing, and the nearest one that is there | `crates/kb-core/src/near_words.rs` (pure) + `Storage::rows_with_word` + `crates/kb-server/src/routes/search_words.rs` + `crates/kb-cli/src/commands/search_words.rs` + `web/src/hooks/useSearchWords.ts`, `aboutWords` in `web/src/lib/searchParts.ts` |
 | Slate HTTP routes + per-slate lock + `slate.updated` SSE | `crates/kb-server/src/routes/slates.rs` + `crates/kb-server/src/slate_registry.rs` (`SlateRegistry`, the `LiveRegistry` precedent) + `KbHandles::slate_lock_for` in `state.rs` |
 | Slate CLI verbs (`kb slate open/take/found/drop/edit/mark/pin/promote/…`) | `crates/kb-cli/src/commands/slate.rs` (see its module doc — the CLI never renders a digest, exit codes 1/2/3, the client-side cursor/topic markers) + `Cmd::Slate`/`SlateAction` in `main.rs` |
 | Slate hook wiring (session-start hybrid block, per-prompt delta, protocol paragraph) | `plugins/kb-memory/hooks/{kb-wake.sh,kb-recall.sh,kb-omp.ts,memory-protocol.txt,CLAUDE.memory.md}` + `plugins/kb-memory/hooks/tests/test-*-slate.sh` |

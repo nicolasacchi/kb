@@ -256,7 +256,7 @@ describe("hub header (phone)", () => {
   it("has the boards (ELSEWHERE)", () => {
     mount();
     fireEvent.click(screen.getByTestId("hub-menu"));
-    expect(within(screen.getByTestId("hub-menu-sheet")).getByTestId("hub-boards").textContent).toBe("All boards");
+    expect(within(screen.getByTestId("hub-menu-sheet")).getByTestId("hub-boards").textContent).toBe("Boards");
   });
 
   it("below the cap the heading is quiet", () => {

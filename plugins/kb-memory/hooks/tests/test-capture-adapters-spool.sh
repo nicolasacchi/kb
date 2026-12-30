@@ -221,5 +221,20 @@ printf '#!/usr/bin/env bash\ncat "%s"\n' "$TMPROOT/oc-child.json" >"$TMPROOT/hoo
 got="$(hook_term opencode ses_oc0001 </dev/null)"
 if [ "$got" = "term=" ]; then ok "opencode: a subagent's capture names no terminal"; else bad "opencode: a subagent's capture names no terminal (got '$got')"; fi
 
+echo "== a hook's capture says which session started its own =="
+parent_line() { grep -h '^parent=' "$TMPROOT/$1-hook/spool"/*.meta 2>/dev/null; }
+is_parent() { if [ "$3" = "parent=$2" ]; then ok "$1"; else bad "$1 (got '$3')"; fi; }
+rm -rf "$TMPROOT/codex-hook" "$TMPROOT/omp-hook"
+printf '{"transcript_path":"%s"}' "$ROLLOUT" | KB_SESSION_ID=boss-1 hook_term codex >/dev/null
+is_parent "codex: from the environment of the agent that ran it" boss-1 "$(parent_line codex)"
+omp_in="$(printf '{"session_file":"%s","session_id":"%s"}' "$OMPS" "$(sid_of omp)")"
+KB_LAUNCHED_BY=boss-2 KB_SESSION_ID="$(sid_of omp)" hook_term omp <<<"$omp_in" >/dev/null
+is_parent "omp: as its extension says it" boss-2 "$(parent_line omp)"
+rm -rf "$TMPROOT/omp-hook"
+KB_LAUNCHED_BY="" KB_SESSION_ID=main hook_term omp <<<"$omp_in" >/dev/null
+is_parent "omp: a subagent names nobody" "" "$(parent_line omp)"
+KB_SESSION_ID=boss-1 run_adapter codex "$TMPROOT/failbin:$PATH" "$TMPROOT/codex-hook/sessions" "$TMPROOT/codex-hook/spool"
+is_parent "a backfill does not take the session it is typed in" "" "$(parent_line codex)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

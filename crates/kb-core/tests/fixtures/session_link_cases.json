@@ -1,0 +1,153 @@
+{
+  "omp": [
+    {
+      "name": "fork-names-the-parent-by-id",
+      "header": {"id": "0c000000-0000-4000-8000-000000000001", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "fork"},
+      "expect": {"kind": "way", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": null}
+    },
+    {
+      "name": "branch-names-the-parent-by-path",
+      "header": {"id": "0c000000-0000-4000-8000-000000000002", "parentSession": "/sessions/bucket/2026-09-01T10-00-00-000Z_0a000000-0000-4000-8000-000000000001.jsonl", "forkTrigger": "fork"},
+      "expect": {"kind": "way", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": null}
+    },
+    {
+      "name": "rewind-says-where",
+      "header": {"id": "0c000000-0000-4000-8000-000000000003", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "rewind", "forkedAt": "bbbb0002", "branchOf": "0a000000-0000-4000-8000-000000000001"},
+      "expect": {"kind": "way", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": "bbbb0002"}
+    },
+    {
+      "name": "forked-at-a-row-the-copy-does-not-have",
+      "header": {"id": "0c000000-0000-4000-8000-000000000004", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "edit", "forkedAt": "ffff0009"},
+      "expect": {"kind": "way", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": "ffff0009"}
+    },
+    {
+      "name": "continued-in-another-file",
+      "header": {"id": "0c000000-0000-4000-8000-000000000005", "parentSession": "0a000000-0000-4000-8000-000000000001", "continuationOf": "0a000000-0000-4000-8000-000000000001"},
+      "expect": {"kind": "continued", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": null}
+    },
+    {
+      "name": "a-copy-that-goes-on-in-another-file-is-from-the-copy",
+      "header": {"id": "0c000000-0000-4000-8000-00000000000d", "parentSession": "0b000000-0000-4000-8000-000000000001", "continuationOf": "0b000000-0000-4000-8000-000000000001", "forkTrigger": "rewind", "forkedAt": "bbbb0002", "branchOf": "0a000000-0000-4000-8000-000000000001"},
+      "expect": {"kind": "continued", "session_id": "0b000000-0000-4000-8000-000000000001", "at_id": null}
+    },
+    {
+      "name": "side-question",
+      "header": {"id": "0c000000-0000-4000-8000-000000000006", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "btw"},
+      "expect": {"kind": "question", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": null}
+    },
+    {
+      "name": "side-job",
+      "header": {"id": "0c000000-0000-4000-8000-000000000007", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "tan"},
+      "expect": {"kind": "question", "session_id": "0a000000-0000-4000-8000-000000000001", "at_id": null}
+    },
+    {
+      "name": "a-helper-is-no-way",
+      "header": {"id": "0c000000-0000-4000-8000-000000000008", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "task"},
+      "expect": null
+    },
+    {
+      "name": "a-trigger-kb-does-not-know",
+      "header": {"id": "0c000000-0000-4000-8000-000000000009", "parentSession": "0a000000-0000-4000-8000-000000000001", "forkTrigger": "something-new"},
+      "expect": null
+    },
+    {
+      "name": "names-itself",
+      "header": {"id": "0c000000-0000-4000-8000-00000000000a", "parentSession": "0c000000-0000-4000-8000-00000000000a", "forkTrigger": "fork"},
+      "expect": null
+    },
+    {
+      "name": "a-reference-that-is-no-id",
+      "header": {"id": "0c000000-0000-4000-8000-00000000000b", "parentSession": "not an id", "forkTrigger": "fork"},
+      "expect": null
+    },
+    {
+      "name": "an-ordinary-session",
+      "header": {"id": "0c000000-0000-4000-8000-00000000000c"},
+      "expect": null
+    }
+  ],
+  "claude": [
+    {
+      "name": "branch-stamps-every-copied-row",
+      "child": [
+        {"key": "a1", "who": "you", "min": 1, "of": "old"},
+        {"key": "a2", "who": "tool", "min": 2, "of": "old"},
+        {"key": "a3", "who": "you", "min": 3, "of": "old"},
+        {"key": "a4", "who": "tool", "min": 4, "of": "old"},
+        {"key": "c1", "who": "you", "min": 20}
+      ],
+      "expect": {"kind": "way", "from": "old", "key": "a4", "n": 2, "own": 5}
+    },
+    {
+      "name": "branch-of-a-branch-names-the-last-one",
+      "child": [
+        {"key": "a1", "who": "you", "min": 1, "of": "old"},
+        {"key": "a2", "who": "tool", "min": 2, "of": "old"},
+        {"key": "b1", "who": "you", "min": 10, "of": "mid"},
+        {"key": "b2", "who": "tool", "min": 11, "of": "mid"},
+        {"key": "c1", "who": "you", "min": 20}
+      ],
+      "expect": {"kind": "way", "from": "mid", "key": "b2", "n": 2, "own": 5}
+    },
+    {
+      "name": "fork-session-whose-answers-name-the-old-one",
+      "child": [
+        {"key": "a1", "who": "you", "min": 1},
+        {"key": "a2", "who": "tool", "min": 2, "asked": "old"},
+        {"key": "c1", "who": "you", "min": 20},
+        {"key": "c2", "who": "tool", "min": 21}
+      ],
+      "expect": {"kind": "way", "from": "old", "key": null, "n": null, "own": null}
+    },
+    {
+      "name": "fork-session-without-a-pointer",
+      "child": [
+        {"key": "a1", "who": "you", "min": 1},
+        {"key": "a2", "who": "tool", "min": 2},
+        {"key": "c1", "who": "you", "min": 20}
+      ],
+      "expect": null
+    },
+    {
+      "name": "a-copy-that-begins-at-a-compaction",
+      "child": [
+        {"key": "s1", "who": "summary", "min": 5, "of": "old"},
+        {"key": "a6", "who": "you", "min": 6, "of": "old"},
+        {"key": "c1", "who": "you", "min": 20}
+      ],
+      "expect": {"kind": "way", "from": "old", "key": "a6", "n": null, "own": 3}
+    }
+  ],
+  "shared": [
+    {
+      "name": "both-went-on",
+      "first": ["a1 you 1", "a2 tool 2", "a3 you 5"],
+      "second": ["a1 you 1", "a2 tool 2", "c1 you 9"],
+      "expect": {"younger": "second", "kind": "way", "key": "a2", "n": 1, "own": 3}
+    },
+    {
+      "name": "the-old-one-stopped",
+      "first": ["a1 you 1", "a2 tool 2", "c1 you 9"],
+      "second": ["a1 you 1", "a2 tool 2"],
+      "expect": {"younger": "first", "kind": "continued", "key": "a2", "n": 1, "own": 3}
+    },
+    {
+      "name": "copied-from-the-middle",
+      "first": ["a1 you 1", "a2 tool 2", "s1 you 3", "a4 tool 4"],
+      "second": ["s1 you 3", "a4 tool 4", "c1 you 9"],
+      "expect": {"younger": "second", "kind": "continued", "key": "a4", "n": 2, "own": 3}
+    },
+    {
+      "name": "an-exact-copy",
+      "first": ["a1 you 1", "a2 tool 2"],
+      "second": ["a1 you 1", "a2 tool 2"],
+      "expect": {"younger": null, "kind": "same", "key": "a2", "n": 1, "own": 3}
+    },
+    {
+      "name": "same-words-at-the-same-time-and-nothing-shared",
+      "first": ["a1 you 1", "a2 tool 2"],
+      "second": ["b1 you 1", "b2 tool 2"],
+      "expect": null
+    }
+  ]
+}

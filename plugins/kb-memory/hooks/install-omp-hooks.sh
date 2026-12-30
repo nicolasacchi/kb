@@ -184,6 +184,8 @@ entry_state() {
 check_entries() { # 0 unless an install would add one
   missing=0
   while IFS="$(printf '\t')" read -r kind name src; do
+    # A checkout with the hooks alone has no entries: one empty line.
+    [ -n "$name" ] || continue
     entry_state "$kind" "$name" "$src"
     case "$STATE" in
       installed) echo "omp: $kind $name installed — $WHERE" ;;
@@ -199,6 +201,8 @@ EOF
 
 install_entries() {
   while IFS="$(printf '\t')" read -r kind name src; do
+    # A checkout with the hooks alone has no entries: one empty line.
+    [ -n "$name" ] || continue
     entry_state "$kind" "$name" "$src"
     case "$STATE" in
       shared) echo "omp: $kind $name already there — $WHERE" ;;
@@ -217,6 +221,8 @@ EOF
 # since left it), and stale ones to another checkout.
 uninstall_entries() {
   while IFS="$(printf '\t')" read -r kind name src; do
+    # A checkout with the hooks alone has no entries: one empty line.
+    [ -n "$name" ] || continue
     entry_state "$kind" "$name" "$src"
     case "$STATE" in
       installed) unlink_one "$src" "$AGENT_DIR/${kind}s" "$WHERE" "$kind $name" ;;

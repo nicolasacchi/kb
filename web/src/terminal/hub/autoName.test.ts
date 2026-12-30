@@ -167,6 +167,12 @@ describe("resolveTitle ladder", () => {
     expect(resolveTitle(input({ ...everything, label: "mine" }))).toEqual({ title: "mine", source: "label" });
   });
 
+  it("the name a person gave the session comes before what the program calls it", () => {
+    const named = live({ name: "Garden plan", name_source: "operator" });
+    expect(resolveTitle(input({ ...everything, live: named }))).toEqual({ title: "Garden plan", source: "label" });
+    expect(resolveTitle(input({ ...everything, live: named, label: "mine" })).title).toBe("mine");
+  });
+
   it("an empty label is no label", () => {
     expect(resolveTitle(input({ ...everything, label: "" })).source).toBe("native");
   });

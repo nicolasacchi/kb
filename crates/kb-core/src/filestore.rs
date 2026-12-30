@@ -17,6 +17,12 @@
 //! `index_content`. A caller may pass a scrub hook that runs on the text
 //! before escaping.
 //!
+//! [`store_document`] is the second door: a Markdown or HTML document a
+//! session made is stored as ITSELF, not as a stub, so it reads and is searched
+//! like any document. It sits at `kept/<session>/<slug>-<hash8>.<ext>`, one
+//! place per session and original path ([`document_rel`]): keeping it again
+//! replaces it, and the versions of that document show the change.
+//!
 //! This module is a pure library: it never indexes, serves or opens a
 //! `.kbblob` itself, and it has no routes or runner dependency. Callers own
 //! the policy (which kb, which quota, which scrub).
@@ -43,6 +49,8 @@ const NAME_DISPLAY_MAX: usize = 200;
 pub enum FileStoreError {
     #[error("bad terminal id")]
     BadTermId,
+    #[error("not a document of a session")]
+    BadDocument,
     #[error("timestamp {0} is out of range")]
     BadTime(i64),
     #[error("files quota exceeded: {used} bytes used, limit {limit}")]
@@ -229,9 +237,71 @@ fn keep_char(c: char) -> bool {
     c == '\n' || c == '\t' || !c.is_control()
 }
 
-/// Sum of every `*.kbblob` under `root` (no symlink follow).
+/// Folder of the corpus that holds the documents of [`store_document`].
+pub const DOCUMENTS_DIR: &str = "kept";
+
+/// Where the document `rel_path` (below the folder of session `session_id`) is
+/// kept, relative to the corpus. `None` for anything but Markdown and HTML, and
+/// for a session id that could not be a folder name.
+pub fn document_rel(session_id: &str, rel_path: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if !valid_upload_session(session_id) || session_id.starts_with('.') {
+        return None;
+    }
+    let (_, slug, ext) = name_parts(rel_path);
+    let ext = match ext.as_str() {
+        "md" | "markdown" => "md",
+        "html" | "htm" => "html",
+        _ => return None,
+    };
+    let hash = hex::encode(Sha256::digest(rel_path.as_bytes()));
+    Some(format!(
+        "{DOCUMENTS_DIR}/{session_id}/{slug}-{}.{ext}",
+        &hash[..8]
+    ))
+}
+
+/// The session whose document is kept at `rel`; `None` for every other file of
+/// the corpus.
+pub fn session_of_document(rel: &str) -> Option<&str> {
+    let mut parts = rel.split('/');
+    let (dir, session, file) = (parts.next()?, parts.next()?, parts.next()?);
+    let ours = dir == DOCUMENTS_DIR
+        && parts.next().is_none()
+        && valid_upload_session(session)
+        && file.contains('.');
+    ours.then_some(session)
+}
+
+/// Store the bytes of a document at its [`document_rel`], over what was there,
+/// and return that place. The bytes are stored as they are: the caller has
+/// looked for secrets.
+pub fn store_document(
+    source_root: &Path,
+    session_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+    quota_bytes: u64,
+) -> Result<String, FileStoreError> {
+    let rel = document_rel(session_id, rel_path).ok_or(FileStoreError::BadDocument)?;
+    let place = source_root.join(&rel);
+    let before = std::fs::metadata(&place).map(|m| m.len()).unwrap_or(0);
+    let used = blob_bytes_used(source_root).saturating_sub(before);
+    if used.saturating_add(bytes.len() as u64) > quota_bytes {
+        return Err(FileStoreError::Quota {
+            used,
+            limit: quota_bytes,
+        });
+    }
+    write_atomic(&place, bytes)?;
+    Ok(rel)
+}
+
+/// Sum of every `*.kbblob` under `root` and of every kept document (no symlink
+/// follow).
 fn blob_bytes_used(root: &Path) -> u64 {
     let mut total = 0u64;
+    let documents = root.join(DOCUMENTS_DIR);
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -244,7 +314,8 @@ fn blob_bytes_used(root: &Path) -> u64 {
             if md.is_dir() {
                 stack.push(ent.path());
             } else if md.is_file()
-                && ent.path().extension().and_then(|e| e.to_str()) == Some(BLOB_EXT)
+                && (ent.path().extension().and_then(|e| e.to_str()) == Some(BLOB_EXT)
+                    || dir.starts_with(&documents))
             {
                 total += md.len();
             }
@@ -489,6 +560,47 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_document_has_one_place_per_session_and_path() {
+        let place = document_rel("s-1", "docs/My Plan.md").unwrap();
+        assert!(place.starts_with("kept/s-1/my-plan-"), "{place}");
+        assert!(place.ends_with(".md"), "{place}");
+        assert_eq!(document_rel("s-1", "docs/My Plan.md").unwrap(), place);
+        assert_ne!(document_rel("s-1", "old/My Plan.md").unwrap(), place);
+        assert_ne!(document_rel("s-2", "docs/My Plan.md").unwrap(), place);
+        assert!(document_rel("s-1", "r.HTM").unwrap().ends_with(".html"));
+        for (session, path) in [
+            ("..", "a.md"),
+            ("a/b", "a.md"),
+            ("", "a.md"),
+            ("s-1", "a.rs"),
+        ] {
+            assert_eq!(document_rel(session, path), None, "{session} {path}");
+        }
+        assert_eq!(session_of_document(&place), Some("s-1"));
+        for other in ["2026/11/ab12/x.html", "kept/x.md", "kept/a/b/c.md", "x.md"] {
+            assert_eq!(session_of_document(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_document_kept_again_replaces_the_first_and_counts_once() {
+        let t = tempfile::tempdir().unwrap();
+        let keep = |bytes: &[u8], quota| store_document(t.path(), "s-1", "plan.md", bytes, quota);
+        let first = keep(b"# One\n", 10).unwrap();
+        assert_eq!(read(t.path(), &first), "# One\n");
+        // 6 of 10 bytes are the copy that is replaced.
+        assert_eq!(keep(b"# Two!!\n", 10).unwrap(), first);
+        assert_eq!(read(t.path(), &first), "# Two!!\n");
+        assert_eq!(all_files(t.path()).len(), 1);
+        assert!(matches!(
+            store_document(t.path(), "s-1", "other.md", b"xyz", 10),
+            Err(FileStoreError::Quota { used: 8, .. })
+        ));
+        // The originals of uploads and the documents share one limit.
+        assert_eq!(blob_bytes_used(t.path()), 8);
     }
 
     #[test]

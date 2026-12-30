@@ -2,6 +2,8 @@
 import type { SessionCheckOut } from "./SessionCheckOut";
 import type { SessionEvidenceOut } from "./SessionEvidenceOut";
 import type { SessionLink } from "./SessionLink";
+import type { SessionWay } from "./SessionWay";
+import type { SharedAnswers } from "./SharedAnswers";
 
 export type SessionDetail = { 
 /**
@@ -40,8 +42,9 @@ unnamed_edits: Array<string>,
  */
 unnamed_edits_total: number, id: string, kb: string, artifact_id: string, session_id: string, started_at: number, ended_at: number, duration_ms: number, message_count: number, first_user_prompt?: string, memory_count: number, source_relative: string, 
 /**
- * aiTitle from the persisted V0017 `sessions.title` column. `None` when
- * the transcript had no aiTitle (old sessions / un-reindexed rows).
+ * The name a person gave it, else the aiTitle from the persisted V0017
+ * `sessions.title` column. `None` when there is neither (old sessions /
+ * un-reindexed rows).
  */
 title?: string, 
 /**
@@ -50,6 +53,10 @@ title?: string,
  * Never null.
  */
 display_name: string, 
+/**
+ * The name a person gave it; absent while it has an automatic one.
+ */
+given_name?: string, 
 /**
  * A1 — the session's modal working directory (full path), or `None`.
  */
@@ -223,4 +230,4 @@ project_slug?: string,
  * marker on its first real prompt. Omitted for an ordinary session so
  * a lineage-less row serialises byte-identically.
  */
-continued_from?: SessionLink, };
+continued_from?: SessionLink, origin?: SessionWay, ways?: Array<SessionWay>, way_count?: number, shared?: SharedAnswers, changed_in_both?: Array<string>, family?: string, aside?: boolean, };

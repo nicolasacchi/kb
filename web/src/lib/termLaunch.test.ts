@@ -11,6 +11,7 @@ import {
   pickLaunchHarness,
   resumeHarnesses,
   validateCwd,
+  wayBody,
 } from "./termLaunch";
 
 describe("launch harness set", () => {
@@ -105,5 +106,20 @@ describe("binding poll bounds (docs/kb-term.md says 2 s and 2 min)", () => {
   it("are 2 seconds and 2 minutes", () => {
     expect(BOUND_POLL_MS).toBe(2_000);
     expect(BOUND_DEADLINE_MS).toBe(120_000);
+  });
+});
+
+describe("another way (WAYS-BUTTON)", () => {
+  it("names the message and the press; without a message it is the end", () => {
+    expect(wayBody("claude", "s-1", "t-7", "r-1", { cwd: "/w" })).toEqual({ harness: "claude", cwd: "/w", way_from: { session_id: "s-1", turn_id: "t-7", request: "r-1" } });
+    expect(wayBody("omp", "s-1", null, "r-1")).toEqual({ harness: "omp", way_from: { session_id: "s-1", request: "r-1" } });
+  });
+
+  it("sends no folder that would be refused, and the full screen where the first one has it", () => {
+    expect(wayBody("claude", "s-1", null, "r-1", { cwd: "not/absolute", renderer: "fullscreen" })).toEqual({
+      harness: "claude",
+      renderer: "fullscreen",
+      way_from: { session_id: "s-1", request: "r-1" },
+    });
   });
 });

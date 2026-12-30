@@ -96,17 +96,21 @@ wait_secs="${KB_PERM_WAIT_SECS:-120}"
 [ "$wait_secs" -le 300 ] || wait_secs=300
 
 # One body, built from stdin only. String values are cut at 4000 characters so
-# a huge Write cannot push the request over the daemon's body cap (the daemon
-# shows a capped, scrubbed argument anyway).
+# a huge Write cannot push the request over the daemon's body cap; the command,
+# which the operator decides on, at 16000. A value that was cut ends in the
+# daemon's own mark, so the card says that there is more.
 body="$(printf '%s' "$input" | jq -c --argjson wait "$wait_secs" '
-  def w: if type == "object" then map_values(w)
-         elif type == "array" then map(w)
-         elif type == "string" and length > 4000 then .[0:4000]
+  def w($n): if type == "object" then map_values(w($n))
+         elif type == "array" then map(w($n))
+         elif type == "string" and length > $n then .[0:$n] + "...[truncated]"
          else . end;
+  def capped: . as $t | w(4000)
+         | if type == "object" and ($t.command | type) == "string"
+           then .command = ($t.command | w(16000)) else . end;
   if type != "object" then empty
   elif (.session_id | type) != "string" or .session_id == "" then empty
   elif (.tool_name | type) != "string" or .tool_name == "" then empty
-  else {session_id, tool_name, tool_input: ((.tool_input // {}) | w), wait_secs: $wait} end' 2>/dev/null)" || body=""
+  else {session_id, tool_name, tool_input: ((.tool_input // {}) | capped), wait_secs: $wait} end' 2>/dev/null)" || body=""
 [ -n "$body" ] || exit 0
 
 sid="$(printf '%s' "$body" | jq -r '.session_id' 2>/dev/null)" || sid=""

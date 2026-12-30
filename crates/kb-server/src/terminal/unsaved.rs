@@ -147,6 +147,12 @@ impl UnsavedBook {
         });
     }
 
+    /// A turn began after the last one that ended, as far as the beats say. A
+    /// compaction in the middle of one changes nothing here.
+    pub(crate) fn runs(&self, session: &str) -> bool {
+        self.turns().get(session).is_some_and(|t| t.began > t.last)
+    }
+
     pub(crate) fn forget(&self, session: &str) {
         self.turns().remove(session);
     }

@@ -75,6 +75,14 @@ function nonEmpty(s: string | undefined): string | undefined {
 /** The tools whose dialog is a question or a plan review: they name themselves, and ask for no permission. */
 const ASKING_TOOLS: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode", "ask", "plan_review"]);
 
+/** PERMCARD: the row asks for a permission, and says for which tool or that it is one. Such a question has the one card. */
+export function asksPermission(row: LiveStatusRow): boolean {
+  const request = rowRequest(row);
+  if (request) return request.kind === "permission";
+  const tool = nonEmpty(row.blocked_tool);
+  return tool !== undefined && !ASKING_TOOLS.has(tool);
+}
+
 /**
  * The question of the last turn that has no answer yet, only when the capture is at least as new as the block:
  * an older one cannot know what raised it. An unparsable `capture_gen` or an unknown block time gives none.

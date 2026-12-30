@@ -19,6 +19,7 @@
 
 use crate::sessions::card::{LiveLane, SessionLink};
 use crate::sessions::checks::{Outcome, Verdict};
+use crate::sessions::links::SessionWay;
 use crate::sessions::truncate_chars_ellipsis;
 use serde::Serialize;
 
@@ -293,6 +294,13 @@ pub struct LineageLane {
     pub segment_chain: Vec<String>,
     pub segment_truncated: bool,
     pub child_total: u64,
+    /// Which session it came from and which came from it (`kb-session-link/1`);
+    /// at most as many ways as parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionWay>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<SessionWay>,
+    pub ways_total: u32,
     pub continued_from: Option<SessionLink>,
     pub continued_in_total: u32,
 }
@@ -786,15 +794,16 @@ pub fn fit(b: &mut SessionBrief) {
             if b.lineage.child_total > 0 {
                 parts.push(format!("children {}", b.lineage.child_total));
             }
-            if let Some(f) = &b.lineage.continued_from {
-                parts.push(format!(
-                    "continued from {}:{}",
-                    clean(&f.harness, CAP_ID),
-                    clean(&f.session_id, CAP_ID)
-                ));
+            if let Some(origin) = &b.lineage.origin {
+                // By its id: the reader is an agent, and a name costs more.
+                let bare = SessionWay {
+                    title: None,
+                    ..origin.clone()
+                };
+                parts.push(clean(&bare.origin_words(), CAP_ID * 2));
             }
-            if b.lineage.continued_in_total > 0 {
-                parts.push(format!("continued in {}", b.lineage.continued_in_total));
+            if b.lineage.ways_total > 0 {
+                parts.push(format!("{} came from it", b.lineage.ways_total));
             }
             let line = if parts.is_empty() {
                 "lineage: none".to_string()

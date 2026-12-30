@@ -111,7 +111,7 @@ for (const { what, viewport, extra, touch } of [
       const fake = await install(page);
       await page.goto(`${BASE}/terminals`);
       await shows(page, extra, true, 20_000);
-      const yes = page.getByRole("button", { name: `1. Yes, ${NAME}` });
+      const yes = page.getByRole("button", { name: `Allow once, ${NAME}` });
       await expect(yes).toHaveAttribute("aria-disabled", "false");
       await page.waitForTimeout(SETTLED);
       await (touch ? yes.tap() : yes.click());

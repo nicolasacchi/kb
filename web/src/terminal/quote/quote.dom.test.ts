@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetToasts, peekToasts } from "../../lib/toast";
 import { rigFetch, type FetchRig } from "../phone/driveTestkit";
-import { NO_PROMPT, quoteOnPrompt } from "./quote";
+import { NO_PROMPT, putOnPrompt, quoteOnPrompt } from "./quote";
 import { tellQuotePlace, type QuotePlace } from "./quotePlace";
 import { ONE_LINE_ONLY, TOO_LONG_FOR_MESSAGE } from "./quoteText";
 
@@ -113,4 +113,26 @@ it("a shell never gets several lines; without a place nothing is written", async
   await rest();
   expect(says()).toEqual([ONE_LINE_ONLY]);
   expect(rig.calls).toEqual([]);
+});
+
+describe.each(["claude", "omp"])("a message put back on the prompt of %s (WAYS-BUTTON)", (harness) => {
+  it("arrives with all its lines in one paste and is not sent", async () => {
+    place({ rowHasText: () => false, brackets: () => true, viewer: () => "ws-1" });
+    expect(putOnPrompt(T, harness, "Make it blue\n\nand wide")).toBe(true);
+    await rest();
+    expect(rig.calls.map((c) => [c.url, c.json])).toEqual([[`/api/terms/${T}/paste`, { text: "Make it blue\n\nand wide", viewer: "ws-1" }]]);
+  });
+
+  it("goes into the open message field, and a refused paste is named a message", async () => {
+    const quote = vi.fn();
+    const end = tellQuotePlace(T, { field: () => ({ quote }), brackets: () => true });
+    expect(putOnPrompt(T, harness, "a\nb")).toBe(true);
+    expect(quote.mock.calls).toEqual([["a\nb", false]]);
+    end();
+    place({ rowHasText: () => false, brackets: () => true });
+    rig.reply(409, { detail: "The terminal is busy" });
+    putOnPrompt(T, harness, "a\nb");
+    await rest();
+    expect(says()).toEqual(["The message is not on the prompt: The terminal is busy"]);
+  });
 });

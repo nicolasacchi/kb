@@ -7,6 +7,7 @@
 // browses the host's directories: suggestions come only from data it already
 // holds.
 
+import type { TermWayFrom } from "../api/generated/TermWayFrom";
 import type { LaunchBody } from "../api/terms";
 
 export type LaunchHarness = { id: string; label: string; experimental: boolean };
@@ -79,6 +80,24 @@ export function resumeHarnesses(harness: string): string[] {
 /// wrote itself. No renderer: a session handed to Claude takes none.
 export function continueBody(harness: string, cwd: string, sid: string): LaunchBody {
   return TAKES_ANY_SESSION.includes(harness) ? { harness, cwd, handoff_from: sid } : { harness, cwd, resume_sid: sid };
+}
+
+/// The launch of another way. Without `cwd` it opens in the folder of the conversation.
+export type WayBody = Pick<LaunchBody, "harness" | "renderer" | "group" | "look" | "own_theme"> & { cwd?: string; way_from: TermWayFrom };
+
+/// The body that opens another way of the conversation `sid`: just before the message `turnId`, or, without one, from
+/// where it stands now. `request` names the press. The model is that of the conversation, so none is sent.
+export function wayBody(
+  harness: string,
+  sid: string,
+  turnId: string | null,
+  request: string,
+  at: { cwd?: string | null | undefined; renderer?: string | null | undefined } = {},
+): WayBody {
+  const body: WayBody = { harness, way_from: { session_id: sid, ...(turnId === null ? {} : { turn_id: turnId }), request } };
+  if (at.cwd && validateCwd(at.cwd) === null) body.cwd = at.cwd;
+  if (at.renderer === "fullscreen" && FULLSCREEN_HARNESSES.includes(harness)) body.renderer = "fullscreen";
+  return body;
 }
 
 /// What going on with a session of `from` in `to` does, for the launcher.

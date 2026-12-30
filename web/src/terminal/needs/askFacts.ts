@@ -9,6 +9,10 @@ export const UNSURE_WORDS = "May still be waiting for you";
 
 /** What is said to a press on a question that is no longer there. */
 export const ALREADY_ANSWERED = "Already answered";
+/** The same to a press that was an answer. */
+export const ANSWERED_UNSENT = "Already answered. Nothing was sent.";
+/** Said when a card of the Dispatch board can answer no more while its session still waits. */
+export const CARD_CLOSED = "This card is closed. Nothing was sent. Look at the terminal.";
 
 export interface AskFacts {
   unsure: boolean;

@@ -8,7 +8,7 @@
 // on asking for it.
 
 import { useCallback, useRef, useState } from "react";
-import { DispatchApiError, type DispatchAct, type DispatchList, type DispatchRead } from "../api/dispatch";
+import { CHANGED_COPY, DispatchApiError, questionChanged, type DispatchAct, type DispatchList, type DispatchRead } from "../api/dispatch";
 import { queryClient } from "../api/queryClient";
 import type { LiveStatusRow } from "../api/sessions";
 import { markAnswered } from "../lib/answeredHere";
@@ -32,14 +32,14 @@ export function refusalCaption(e: unknown): string {
       return "Operator actions need both [dispatch] and [terminal] enabled on the daemon.";
     }
     if (e.status === 403) return `Refused by the terminal gate: ${e.message}`;
-    return e.message;
+    return questionChanged(e) ? CHANGED_COPY : e.message;
   }
   return e instanceof Error ? e.message : String(e);
 }
 
 /** The act `id` in what the board has read, whichever of its lists holds it. */
 function knownAct(id: string): DispatchAct | undefined {
-  for (const list of ["pending", "list"]) {
+  for (const list of ["pending", "list", "open"]) {
     const read = queryClient.getQueryData<DispatchRead<DispatchList>>(["dispatch", list]);
     const act = read?.kind === "ok" ? read.data.items.find((a) => a.id === id) : undefined;
     if (act !== undefined) return act;

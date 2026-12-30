@@ -31,7 +31,7 @@ export const VERB_TEXT: Record<IconVerb, { name: string; what: string }> = {
   libraryDensity: { name: "Density", what: "Change how many rows fit." },
   composerFormat: { name: "Formatting", what: "Show the formatting toolbar." },
   savedQueries: { name: "Saved queries", what: "Open saved queries." },
-  slateMark: { name: "Mark", what: "Flag a slate post." },
+  slateMark: { name: "Mark", what: "Flag a post on the board." },
   hideFromIndex: { name: "Hide from index", what: "Exclude this from the search index." },
   undo: { name: "Reopen", what: "Undo, or reopen what was closed." },
   panelLeft: { name: "Left panel", what: "Show or hide the left panel." },

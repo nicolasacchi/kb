@@ -2050,7 +2050,7 @@ describe("ELSEWHERE: what runs in no terminal, the boards and Dispatch", () => {
     serve([], null);
     mount();
     fireEvent.click(screen.getByTestId("hub-more"));
-    expect(screen.getByTestId("hub-boards").textContent).toBe("All boards");
+    expect(screen.getByTestId("hub-boards").textContent).toBe("Boards");
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByTestId("hub-dispatch")).toBeNull();
   });

@@ -131,7 +131,9 @@ describe("sinceYouLeft", () => {
         archived_in_window: false,
       },
     });
-    expect(countsLine(p)).toBe("9 sessions · 7 commits · slate 2 new");
+    expect(countsLine(p)).toBe("9 sessions · 7 commits · board 2 new");
+    const put = { ...p.slate!, posts_total: 0, other_total: 0, archived_in_window: true };
+    expect(countsLine(project({ slate: put }))).toBe("old board archived");
     expect(countsLine(project({ sessions_total: 1, commit_count: 1 }))).toBe(
       "1 session · 1 commit",
     );

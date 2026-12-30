@@ -267,6 +267,57 @@ async fn a_filter_is_about_every_match_and_a_period_about_the_message() {
     assert_eq!(reply["more"], true);
 }
 
+/// A conversation without a slug shows its folder, and that name finds it. Two
+/// projects that are shown by one name are both searched, and both named.
+#[tokio::test]
+async fn a_project_is_asked_for_by_the_name_that_is_shown() {
+    let at = |sid: &str, n: u32, cwd: &str| {
+        let mut said = prompt(sid, n, 8 + n, "a quokka mirror");
+        said["cwd"] = json!(cwd);
+        capture(sid, 8 + n, &[said])
+    };
+    let (name, html) = at("slugged", 3, "/work/x");
+    let slug = "<meta name=\"kb-project-slug\" content=\"other\"></head>";
+    let d = boot(
+        &[
+            at("alone", 1, "/work/shed"),
+            at("folder", 2, "/work/other"),
+            (name, html.replacen("</head>", slug, 1)),
+        ],
+        &["alone", "folder", "slugged"],
+    )
+    .await;
+    let of = |project: &'static str| {
+        let d = &d;
+        async move { find(d, json!({"text": "quokka mirror", "project": project})).await }
+    };
+    let reply = common::poll_until("every capture to be searchable", || async {
+        let reply = of("other").await;
+        (ids(&reply, "sessions").len() == 2).then_some(reply)
+    })
+    .await;
+    for found in reply["sessions"].as_array().unwrap() {
+        assert_eq!(found["project"], "other", "{reply}");
+    }
+    let named = json!([
+        {"project": "-work-other", "label": "other"},
+        {"project": "other", "label": "other"},
+    ]);
+    assert_eq!(reply["projects"], named, "{reply}");
+
+    // Each of them alone, by its id.
+    let reply = of("-work-other").await;
+    assert_eq!(ids(&reply, "sessions"), ["folder"], "{reply}");
+    assert_eq!(reply["projects"].as_array().unwrap().len(), 1);
+    let reply = of("shed").await;
+    assert_eq!(ids(&reply, "sessions"), ["alone"], "{reply}");
+    let reply = of("nowhere").await;
+    assert!(ids(&reply, "sessions").is_empty(), "{reply}");
+    assert_eq!(reply["projects"], json!([]));
+    let reply = find(&d, json!({"text": "quokka mirror"})).await;
+    assert!(reply.get("projects").is_none(), "{reply}");
+}
+
 /// A part of the chain `whole`.
 fn part(whole: &str, idx: u32, n: u32, hour: u32, text: &str) -> (String, String) {
     let sid = format!("{whole}-p{idx:02}");
@@ -373,6 +424,61 @@ async fn what_was_left_behind_is_found_at_both_doors_in_both_tools() {
     // The filters hold for these too.
     let one = find(&d, json!({"text": "the bilby", "tool": "omp"})).await;
     assert_eq!(ids(&one, "sessions"), ["marked"], "{one}");
+}
+
+/// More runs than one list holds, each a better match of the index and newer than
+/// what the person said, and one the environment of which named its parent.
+#[tokio::test]
+async fn runs_do_not_bury_a_conversation_and_are_all_there_at_both_doors() {
+    let run = |i: u32| {
+        let sid = format!("run-{i:02}");
+        let mut asked = prompt(&sid, i + 1, 12, "quokka mirror quokka mirror");
+        asked["entrypoint"] = json!("sdk-cli");
+        let (name, html) = capture(&sid, 12, &[asked]);
+        let by = kb_core::sessions::render_started_by_meta(Some("talk"));
+        (name, html.replacen("</head>", &format!("{by}</head>"), 1))
+    };
+    let filler = "and what else is there to see ".repeat(40);
+    let long = format!("a quokka mirror {filler}");
+    let mut files: Vec<(String, String)> = (0..14).map(run).collect();
+    let talk = [
+        prompt("talk", 50, 8, &long),
+        prompt("talk", 51, 9, "and then?"),
+    ];
+    files.push(capture("talk", 9, &talk));
+    let sids: Vec<String> = (0..14).map(|i| format!("run-{i:02}")).collect();
+    let mut known: Vec<&str> = sids.iter().map(String::as_str).collect();
+    known.push("talk");
+    let d = boot(&files, &known).await;
+    let ask = json!({"text": "quokka mirror", "limit": 1});
+    let reply = common::poll_until("every capture to be searchable", || async {
+        let reply = find(&d, ask.clone()).await;
+        (ids(&reply, "runs").len() == 14 && ids(&reply, "sessions").len() == 1).then_some(reply)
+    })
+    .await;
+    assert_eq!(ids(&reply, "sessions"), ["talk"], "{reply}");
+    // They are no further conversations of the first list.
+    assert_eq!(reply["more"], false, "{reply}");
+    assert!(ids(&reply, "about").is_empty(), "{reply}");
+    let first = &reply["runs"][0];
+    assert_eq!(first["run"], "recorded");
+    assert_eq!(first["started_by"], "talk");
+    assert_eq!(first["lines"][0]["who"], "brief");
+    assert_eq!(reply["sessions"][0]["run"], Value::Null);
+    let past = find_in_terminals(&d, "quokka mirror").await;
+    assert_eq!(ids(&past, "sessions"), ["talk"], "{past}");
+    assert_eq!(ids(&past, "runs"), ids(&reply, "runs"), "{past}");
+    assert_eq!(past["runs"][0]["lines"][0]["role"], "brief");
+
+    // A run that is only about the same thing says so, and is after the others.
+    let near = find(&d, json!({"text": "quokka mirror nosuchword"})).await;
+    let about = near["about"].as_array().unwrap();
+    let marks: Vec<bool> = about.iter().map(|a| a["run"] == "recorded").collect();
+    assert_eq!(about[0]["session_id"], "talk", "{near}");
+    assert!(
+        !marks[0] && marks.len() > 1 && marks[1..].iter().all(|m| *m),
+        "{near}"
+    );
 }
 
 #[derive(Clone, Default)]

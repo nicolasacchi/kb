@@ -1622,7 +1622,7 @@ test.describe("CONVNEED phone needs-you banner @phone", () => {
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     expect(top).toBe(true);
     await show.tap();
-    await expect(page.locator('[data-testid="needs-you-text"]')).toBeVisible();
+    await expect(banner.locator('[data-testid="perm-says"]')).toBeVisible();
     await expect(show).toHaveText("Hide");
     // ASKBAR: no capture has a permission request, so nothing leads to the Conversation tab from here.
     await expect(page.locator('[data-testid="needs-you-jump"]')).toHaveCount(0);

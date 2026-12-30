@@ -206,7 +206,7 @@ fn unknown_root() -> Response<Body> {
 }
 
 /// 501: the runner predates `browse_roots` and rejected the request.
-fn runner_too_old() -> Response<Body> {
+pub(crate) fn runner_too_old() -> Response<Body> {
     no_store(crate::terminal::gate::Problem::response(
         ERR_TERMINAL_RUNNER_TOO_OLD,
         StatusCode::NOT_IMPLEMENTED,

@@ -37,6 +37,7 @@ import { termPanelCode } from "../termCode";
 import { useTermTitle } from "../useTermTitle";
 import { EndedCard } from "../pause/EndedCard";
 import { useFullscreen } from "../useFullscreen";
+import { WaysHost } from "../ways/WaysHost";
 import { useIsOnlyPane } from "./paneContext";
 import { useFirstPrompt } from "./useFirstPrompt";
 
@@ -262,7 +263,11 @@ export function TermPane({
     <Suspense fallback={loading}>
       <TermRestartHost row={row} termId={termId} harness={harness}>
         <ModelSwitchContext.Provider value={changeModel}>
-          <MoveGroupContext.Provider value={moveGroup}>{view}</MoveGroupContext.Provider>
+          <MoveGroupContext.Provider value={moveGroup}>
+            <WaysHost termId={termId} harness={harness} row={row} sid={binding.sid} presumed={binding.presumed} {...(name ? { name } : {})}>
+              {view}
+            </WaysHost>
+          </MoveGroupContext.Provider>
           {phonePanel && alone ? <AgentLargePage termId={termId} /> : null}
           {choosing && changeModel ? (
             <ModelDialog

@@ -35,6 +35,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// PERMCARD: a row that names a permission has the card instead of the bar (ChoiceBar.omp.test.tsx has both programs).
 // OMPKEYS: these are the Claude bar's tests (the digits and y/n are Claude's keys); omp is in ChoiceBar.omp.test.tsx.
 const show = (over: Partial<ReturnType<typeof mkDrive>> = {}): Mounted => {
   m = mount(<ChoiceBar drive={mkDrive({ harness: "claude", ...over })} />);
@@ -60,15 +61,15 @@ describe("ChoiceBar", () => {
   });
 
   it("shows the caption and buttons 1-4 while blocked, and sends nothing by itself", () => {
-    rows = [{ ...ASKS, blocked_tool: "Bash" }];
+    rows = [ASKS];
     show();
-    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: Bash");
+    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: a prompt");
     for (const k of ["1", "2", "3", "4"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
     expect(maybeById(m!.host, "kb-drive-choice-5")).toBeNull();
     expect(rig.sent()).toEqual([]);
   });
 
-  it("names what it is waiting on: tool, else reason, else a prompt", () => {
+  it("names what it is waiting on: the reason, else a prompt", () => {
     rows = [{ ...ASKS, detail_reason: "plan approval" }];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: plan approval");
@@ -79,9 +80,9 @@ describe("ChoiceBar", () => {
   });
 
   it("says that it may be over when kb cannot confirm the question", () => {
-    rows = [{ ...ASKS, blocked_tool: "Bash", asks_unsure: true } as Partial<LiveStatusRow>];
+    rows = [{ ...ASKS, detail_reason: "plan approval", asks_unsure: true } as Partial<LiveStatusRow>];
     show();
-    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("May still be waiting for you: Bash");
+    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("May still be waiting for you: plan approval");
   });
 
   it("discloses 5-9 behind a button", () => {
@@ -222,7 +223,7 @@ describe("ChoiceBar", () => {
 
   // PHUI-TERM: ONE 52 px row; the caption ellipsizes visually but stays whole in the DOM and is the group's description.
   it("the whole caption is the group's accessible description", () => {
-    rows = [{ ...ASKS, blocked_tool: "Bash" }];
+    rows = [{ ...ASKS, detail_reason: "plan approval" }];
     show();
     const group = byId(m!.host, "kb-drive-choicebar");
     const cap = byId(m!.host, "kb-drive-choice-caption");

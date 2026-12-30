@@ -240,9 +240,13 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
       if (row.term.label === undefined) {
         setLabel(row.term.id, label);
         onPrefs();
-      } else if (label !== row.label) {
-        writeTermPrefs(qc, row.term.id, { label }).catch((e: unknown) =>
-          toast.err(`The label was not saved, so the old one is back: ${refusal(e)}`),
+      } else if (label !== row.label || (label !== null && row.live !== null && row.live.name_source !== "operator")) {
+        // The same label again is for a session that does not have it yet.
+        writeTermPrefs(qc, row.term.id, { label, name_session: true }).then(
+          (named) => {
+            if (!named) toast.err("The terminal is renamed. Its session could not keep the name.");
+          },
+          (e: unknown) => toast.err(`The label was not saved, so the old one is back: ${refusal(e)}`),
         );
       }
     },

@@ -209,6 +209,16 @@ describe("a line of an omp helper", () => {
   });
 });
 
+describe("a line of a run that an agent started", () => {
+  it("names the conversation of that agent, and does not call the run its helper", async () => {
+    talks.run = talk("run", { parent_session_id: "s1" });
+    show("run", line());
+    follow();
+    await screen.findByRole("link", { name: "talk s1" });
+    expect(screen.getByTestId("session-context-of").textContent).toBe("started by the agent of talk s1");
+  });
+});
+
 describe("a line of a Claude Code helper", () => {
   it("shows the message on top of the conversation's page: who said it, the words marked, a little around it", async () => {
     show("s1", ofHelper);

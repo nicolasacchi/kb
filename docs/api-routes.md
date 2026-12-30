@@ -249,6 +249,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/metrics/page` | `routes::metrics::page` |
 | GET | `/api/metrics/usage` | `routes::metrics::usage` |
 | GET | `/api/notes` | `routes::notes::list_all` |
+| GET | `/api/project-corpora` | `routes::project_corpora::get` |
 | GET | `/api/proposals` | `routes::proposals::list` |
 | GET | `/api/queries/zero-hit` | `routes::search::queries_zero_hit_all` |
 | GET | `/api/review-notes` | `routes::review_notes::list` |
@@ -256,7 +257,9 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/saved-queries` | `routes::saved_queries::upsert` |
 | DELETE | `/api/saved-queries/{name}` | `routes::saved_queries::delete` |
 | GET | `/api/search` | `routes::search::get` |
+| POST | `/api/search/words` | `routes::search_words::words` |
 | GET | `/api/sessions` | `routes::sessions::list` |
+| POST | `/api/sessions/backfill-links` | `crate::session_links::backfill` |
 | POST | `/api/sessions/backfill-project-key` | `routes::sessions::backfill_project_key` |
 | POST | `/api/sessions/backfill-tree` | `routes::sessions::backfill_tree` |
 | POST | `/api/sessions/beat` | `routes::sessions::beat` |
@@ -269,6 +272,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/folders` | `routes::sessions::folders` |
 | GET | `/api/sessions/funnel` | `routes::sessions::funnel` |
 | GET | `/api/sessions/ledger` | `routes::sessions::ledger` |
+| POST | `/api/sessions/links` | `crate::session_links::report` |
 | GET | `/api/sessions/live-status` | `routes::sessions::live_status` |
 | GET | `/api/sessions/live-touches` | `routes::sessions::live_touches` |
 | GET | `/api/sessions/presence` | `routes::sessions::presence` |
@@ -295,6 +299,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/{session_id}/handoff` | `routes::session_handoff::handoff` |
 | GET | `/api/sessions/{session_id}/live` | `routes::sessions::live` |
 | GET | `/api/sessions/{session_id}/memories` | `routes::sessions::memories` |
+| GET | `/api/sessions/{session_id}/name` | `crate::session_names::read` |
+| PUT | `/api/sessions/{session_id}/name` | `crate::session_names::write` |
 | GET | `/api/sessions/{session_id}/raw` | `routes::sessions::raw` |
 | GET | `/api/sessions/{session_id}/readings` | `routes::sessions::readings` |
 | GET | `/api/sessions/{session_id}/recalls` | `routes::sessions::recalls` |
@@ -349,6 +355,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/terms/commands` | `terminal::command_store::delete` |
 | GET | `/api/terms/commands` | `terminal::command_store::get` |
 | PUT | `/api/terms/commands` | `terminal::command_store::put` |
+| POST | `/api/terms/files/keep` | `terminal::keep_left::keep_left` |
 | GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
 | GET | `/api/terms/memory` | `routes::terms_pause::memory` |
@@ -356,6 +363,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/search/past` | `terminal::search_past::search` |
 | GET | `/api/terms/turns` | `terminal::turns::list` |
 | POST | `/api/terms/turns/{id}` | `terminal::turns::act` |
+| GET | `/api/terms/way` | `terminal::way::plan` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/agents` | `terminal::agents_read::agents` |
 | GET | `/api/terms/{id}/agents/{agent}/about` | `terminal::agents_about::about` |
@@ -370,6 +378,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/file` | `terminal::files_read::file` |
 | POST | `/api/terms/{id}/files` | `terminal::upload::terms_files` |
 | POST | `/api/terms/{id}/files/keep` | `terminal::upload::terms_files_keep` |
+| POST | `/api/terms/{id}/go-back` | `terminal::way::go_back` |
 | DELETE | `/api/terms/{id}/go-on` | `terminal::go_on::turn_off` |
 | PUT | `/api/terms/{id}/go-on` | `terminal::go_on::turn_on` |
 | GET | `/api/terms/{id}/grid` | `routes::terms::grid` |
@@ -387,10 +396,12 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/{id}/release-size` | `routes::terms::release_size` |
 | POST | `/api/terms/{id}/resize` | `routes::terms::resize` |
 | POST | `/api/terms/{id}/resume` | `routes::terms_pause::resume_term` |
+| POST | `/api/terms/{id}/return` | `terminal::way::go_to` |
 | POST | `/api/terms/{id}/take-size` | `routes::terms::take_size` |
 | POST | `/api/terms/{id}/ticket` | `routes::terms::ticket` |
 | POST | `/api/terms/{id}/upload` | `terminal::upload::terms_upload` |
 | POST | `/api/terms/{id}/viewer-close` | `routes::terms::viewer_close` |
+| GET | `/api/terms/{id}/way` | `terminal::way::step` |
 | GET | `/api/terms/{id}/ws` | `terminal::ws::upgrade` |
 | GET | `/api/turn` | `routes::turn::get` |
 | GET | `/api/usage-by-session` | `terminal::usage_by_session::get` |

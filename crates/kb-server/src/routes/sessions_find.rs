@@ -7,7 +7,8 @@
 //! its own, on request.
 //!
 //! Two lists, made at the same time. [`past_text`] has the conversations that
-//! hold the words, with the lines; no model is asked. Recollect has those that
+//! hold the words, with the lines, and [`past_names`] puts before them those that
+//! a person gave such a name; no model is asked. Recollect has those that
 //! are about the same thing. It may be late or fail without a loss for the
 //! first, and is then named in `degraded`.
 
@@ -21,6 +22,7 @@ use axum::extract::State;
 use axum::http::Response;
 use axum::response::IntoResponse;
 use kb_core::find_words::Asked;
+use kb_core::sessions::links::SessionWay;
 use kb_core::sessions::live::scrub_line_opt;
 use kb_core::sessions::ProjectRule;
 use kb_core::storage::sqlite::SessionScope;
@@ -28,9 +30,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{degraded_of, within_deadline, DegradedLane, QueryErrorClass};
-use crate::routes::past_text::{self, line_with_most, project_of, title_of, MAX_LINE_CHARS};
+use crate::routes::past_names;
+use crate::routes::past_text::{
+    self, line_with_most, project_of, runs_among, title_of, MAX_LINE_CHARS,
+};
+use crate::routes::search_project::{projects_named, FoundProject};
 use crate::routes::sessions::{
     project_rule, recollect_compose, session_rows_until, RecollectForFind, RecollectParams,
+    RecollectWay,
 };
 use crate::routes::terms::no_store;
 use crate::routes::{ask_text, check_ask, read_ask, refuse_ask, MAX_ASK_CHARS};
@@ -46,6 +53,8 @@ const NEAR_LIMIT: u32 = 30;
 /// How long recollect has, and how much longer its answer is waited for.
 const NEAR_TIME: Duration = Duration::from_secs(3);
 const NEAR_GRACE: Duration = Duration::from_millis(500);
+/// How long its answer may take to learn which of them are runs.
+const RUNS_TIME: Duration = Duration::from_millis(300);
 
 const FIELDS: &str = "text, project, folder, tool, since_unix, until_unix, limit";
 
@@ -55,7 +64,8 @@ const FIELDS: &str = "text, project, folder, tool, since_unix, until_unix, limit
 // A field this daemon does not know is refused: a filter that is not applied
 // must not look as if it were.
 //
-// `project`, `folder`: as the sessions list takes them. `tool`: a harness, such
+// `project`: the id or the label of a project, as a list shows it; of several
+// with one name all are meant. `folder`: as the sessions list takes it. `tool`: a harness, such
 // as `claude` or `omp`. `since_unix` (included) and `until_unix` (not included)
 // are about the time of a message, not the start of its conversation.
 // `limit`: the most conversations, 1 to 50.
@@ -106,26 +116,39 @@ fn question(body: &[u8]) -> Result<SessionsFindRequest, Response<Body>> {
 // The wire types of the answer. No `Debug` where there is text.
 
 // `sessions`: they hold the words, best first. `unread`: they may hold them, and
-// were not read in time; no lines. `about`: about the same thing, none that is
-// in the other two. `more`: others may match and were not looked at. `partial`:
+// were not read in time; no lines. `runs`: the runs that worked by themselves
+// and hold the words, or may hold them (no lines); in no other list, and all of
+// them, so that their number is what was found. `about`: about the same thing, none that is
+// in the others. `more`: others may match and were not looked at. `partial`:
 // something could not be searched, or not in time; `degraded` names the corpora
 // (lane `words` for the first list, `recollect` and `recollect.vector` for
 // `about`; the last one only lost the model and was answered by words).
+// `projects`: every project that has the name that was asked for; empty when no
+// project has it. Absent when none was asked for.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Serialize)]
 pub struct SessionsFindReply {
     pub schema: String,
     pub sessions: Vec<FoundConversation>,
     pub unread: Vec<FoundConversation>,
+    pub runs: Vec<FoundConversation>,
     pub about: Vec<FoundAbout>,
     pub more: bool,
     pub partial: bool,
     pub degraded: Vec<DegradedLane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub projects: Option<Vec<FoundProject>>,
 }
 
 // One conversation, whatever its tool. `helper_of`: it is a helper's own, and
-// the one it worked for is not captured. `at_unix`: when its first line was said.
-// `ended_unix`: its last activity.
+// the one it worked for is not captured. `run`: it worked by itself, or maybe
+// did. `started_by`: the session whose agent started the run, as the environment
+// of the run said; often it is not known. `at_unix`: when its first line was said.
+// `ended_unix`: its last activity. `ways`: other sessions of the same conversation
+// that hold the words too, each with the lines that are its own: they have no
+// place of their own in the list. One without lines was not read in time.
+// `origin`: the session it came from; only where `ways` are named.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Serialize)]
 pub struct FoundConversation {
@@ -137,34 +160,60 @@ pub struct FoundConversation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub helper_of: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub run: Option<FoundRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub started_by: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub at_unix: i64,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub ended_unix: i64,
     pub how: Option<FoundHow>,
     pub lines: Vec<FoundLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub ways: Option<Vec<FoundConversation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<SessionWay>,
 }
 
-// How a conversation matches, the best first: the whole phrase, all the words in
-// one message, all the words but not in one message.
+// A run that worked by itself: nobody could go on talking to it. `recorded`: the
+// capture says how it was started. `guess`: it does not, and its one request
+// reads like a brief.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FoundRun {
+    Recorded,
+    Guess,
+}
+
+// How a conversation matches, the best first: by the name a person gave it (it
+// can have no lines then), the whole phrase, all the words in one message, all
+// the words but not in one message.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FoundHow {
+    Name,
     Phrase,
     Message,
     Conversation,
 }
 
 // Whose words a line has, in the order they are shown: the operator's own in the
-// main conversation, the agent's, a helper's (what it was asked included), what
-// kb handed over, what a tool was told or answered.
+// main conversation, the agent's, what a recorded run was asked, a helper's (what
+// it was asked included), what kb handed over, what a tool was told or answered.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FoundWho {
     You,
     Agent,
+    Brief,
     Helper,
     Kb,
     Tool,
@@ -204,7 +253,9 @@ pub struct FoundLine {
 
 // A conversation about the same thing. `text`: a line of its digest, or of its
 // first prompt; of the helper's when `helper` is there. `at_unix`: its last
-// activity, not after the period asked for.
+// activity, not after the period asked for. `run`: as of a conversation; those
+// that are one are last. `ways`, `origin`: as recollect has them, for the other
+// sessions of the same conversation.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Serialize)]
 pub struct FoundAbout {
@@ -222,6 +273,15 @@ pub struct FoundAbout {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub helper_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub run: Option<FoundRun>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<RecollectWay>>", optional))]
+    pub ways: Vec<RecollectWay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<SessionWay>,
 }
 
 /// `POST /api/sessions/find`.
@@ -236,14 +296,14 @@ pub async fn find(State(state): State<Arc<KbHandles>>, body: Bytes) -> Response<
     let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
     let rule = project_rule(&state).await;
     let scope = SessionScope {
-        project: rule.filter(ask.project.as_deref().unwrap_or_default()),
+        project: rule.asked(ask.project.as_deref().unwrap_or_default()),
         folder: ask.folder.as_deref().map(|f| f.trim().to_string()),
         from: ask.since_unix,
         until: ask.until_unix,
         harness: ask.tool.iter().cloned().collect(),
     };
     let (words, near) = both(
-        Box::pin(past_text::find(&state, &ask.text, &asked, &scope, &rule)),
+        Box::pin(past_names::find(&state, &ask.text, &asked, &scope, &rule)),
         Box::pin(nearby(&state, &ask, &asked, &rule)),
         NEAR_TIME + NEAR_GRACE,
     )
@@ -273,10 +333,12 @@ pub async fn find(State(state): State<Arc<KbHandles>>, body: Bytes) -> Response<
         schema: SCHEMA.to_string(),
         sessions: found.sessions,
         unread: found.unread,
+        runs: found.runs,
         about,
         more,
         partial: found.partial || !found.degraded.is_empty(),
         degraded: found.degraded,
+        projects: ask.project.as_deref().map(|p| projects_named(&rule, p)),
     };
     no_store(axum::Json(reply).into_response())
 }
@@ -353,6 +415,14 @@ async fn nearby(
     let ids: Vec<String> = got.sessions.iter().map(|s| s.session_id.clone()).collect();
     let full = ids.len() >= NEAR_LIMIT as usize;
     let (rows, silent) = session_rows_until(state, &ids, None, "recollect").await;
+    let runs = within_deadline(Some(Instant::now() + RUNS_TIME), runs_among(state, &rows));
+    let runs = runs.await.unwrap_or_default();
+    let known = crate::session_links::known(state).await;
+    // The line with the words, else the text itself.
+    let line_of = |t: String| {
+        let line = line_with_most(&t, asked).unwrap_or(t);
+        scrub_line_opt(&line, MAX_LINE_CHARS)
+    };
     let about = got.sessions.into_iter().filter_map(|s| {
         let row = rows.get(&s.session_id)?;
         let ended = row.ended_at.max(row.started_at);
@@ -371,13 +441,27 @@ async fn nearby(
                 .helper_name
                 .and_then(|n| scrub_line_opt(&n, MAX_LINE_CHARS)),
             helper_session: s.helper_session_id,
+            run: runs.contains(&s.session_id).then_some(FoundRun::Recorded),
+            ways: s
+                .ways
+                .into_iter()
+                .map(|w| RecollectWay {
+                    display_name: scrub_line_opt(&w.display_name, MAX_LINE_CHARS)
+                        .unwrap_or_default(),
+                    summary: w.summary.and_then(line_of),
+                    ..w
+                })
+                .collect(),
+            origin: s.origin,
             session_id: s.session_id,
             kb: s.kb,
             harness: s.harness,
         };
-        Some((row.conversation_key().to_string(), found))
+        let one = known.shares.conversation(row.conversation_key());
+        Some((one, found))
     });
-    let about = about.collect();
+    let mut about: Vec<(String, FoundAbout)> = about.collect();
+    about.sort_by_key(|(_, found)| found.run.is_some());
     let mut degraded = got.degraded;
     degraded.extend(silent);
     Nearby {

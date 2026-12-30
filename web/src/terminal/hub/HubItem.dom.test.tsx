@@ -19,6 +19,7 @@ vi.mock("../peek", () => ({
 }));
 vi.mock("./HubRowActions", () => ({ HubRowActions: () => null }));
 
+import { mkWay, ORIGIN_WORDS } from "../../lib/sessionWays.testutil";
 import { shareLiveRows } from "../../hooks/useLiveSessions";
 import { __resetLooked, writeMark } from "../looked";
 import { HubItem } from "./HubItem";
@@ -79,6 +80,44 @@ describe("a session nobody saves", () => {
   });
 });
 
+
+describe("the ways of a conversation", () => {
+  const show = (o: Parameters<typeof mkTerm>[1], phone: boolean): HTMLElement => {
+    const [row] = joinHub([mkTerm("a", o)], [], { labels: {}, pins: new Set() });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ul>
+            <HubItem row={row} now={1_000_000_000_000} phone={phone} onBusy={() => {}} />
+          </ul>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return screen.getByTestId("hub-item");
+  };
+  it.each([false, true])("the first row says how many there are, the other where it came from (phone=%s)", (phone) => {
+    const first = show({ way_count: 2 }, phone);
+    expect(within(first).getByTestId("ways-count").textContent).toBe("2 ways");
+    expect(within(first).queryByTestId("ways-line")).toBeNull();
+    cleanup();
+    const second = show({ way_count: 2, origin: mkWay() }, phone);
+    expect(within(second).queryByTestId("ways-count")).toBeNull();
+    const line = within(second).getByTestId("ways-line");
+    expect(line.textContent).toBe(ORIGIN_WORDS);
+    // A link in a link would open the wrong one.
+    expect(line.closest('[data-testid="hub-row"]')).toBeNull();
+  });
+  it("one with nothing written yet still shows its earlier way", () => {
+    const row = show({ session_id: null, origin: mkWay({ kind: "back" }) }, false);
+    expect(within(row).getByTestId("ways-line").textContent).toContain("Went back to before message 12");
+    expect(within(row).getByTestId("ways-open").getAttribute("href")).toBe("/sessions/s-first");
+  });
+  it("a terminal without another way has no line", () => {
+    const row = show({}, false);
+    expect(within(row).queryByTestId("ways-count")).toBeNull();
+    expect(within(row).queryByTestId("ways-line")).toBeNull();
+  });
+});
 
 describe("HubItem", () => {
   it("a terminal with no known harness has no harness chip and no empty piece in its name", () => {
@@ -246,7 +285,7 @@ describe("HubItem", () => {
         }),
       );
       render(page(asking(), phone));
-      const one = await screen.findByRole("button", { name: "1. Yes, Build" });
+      const one = await screen.findByRole("button", { name: "Allow once, Build" });
       const link = screen.getByTestId("hub-row");
       expect(link.contains(one)).toBe(false);
       expect(screen.getByTestId("hub-item").contains(one)).toBe(true);

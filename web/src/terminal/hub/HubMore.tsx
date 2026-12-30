@@ -13,7 +13,7 @@ import { boardHref } from "../../lib/dispatchBoard";
 import { questionsText } from "./boards";
 import "./hubActions.css";
 
-const BOARDS = "All boards";
+const BOARDS = "Boards";
 
 /** The questions on every board, and the acts of Dispatch that wait for a decision. Nothing when neither has one. */
 export function HubAsks(): ReactElement | null {

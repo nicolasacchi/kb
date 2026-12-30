@@ -108,6 +108,14 @@ describe("the corpus", () => {
     expect(defaultCorpus([], "widgets")).toBe("");
   });
 
+  it("takes the corpus the project offers before the first of all, never before a choice or the project's own", () => {
+    expect(defaultCorpus(kbs, "unknown", "lab")).toBe("lab");
+    expect(defaultCorpus(kbs, "unknown", "gone")).toBe("docs");
+    expect(defaultCorpus(kbs, "widgets", "lab")).toBe("widgets");
+    rememberCorpus("unknown", "docs");
+    expect(defaultCorpus(kbs, "unknown", "lab")).toBe("docs");
+  });
+
   it("is offered among the corpora that hold documents, and a remembered one that is not offered counts as no choice", () => {
     const rows = noteCorpora([
       { ...kb("memory", "global"), kind: "memory" as const },

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Icon } from "@kb/ui/icons";
 import { Sheet } from "@kb/ui/Sheet";
 import { barVerb } from "../moreVerbs";
+import { WaysMenuContext } from "../ways/context";
 import { MoreSheet, restoreFocusAfterMore, type MoreSheetProps } from "./MoreSheet";
 import { createMoreActions, type MoreActionsStore } from "./moreActions";
 import { phoneIconGuide } from "./iconGuide";
@@ -611,5 +612,44 @@ describe("MoreSheet rows of the agent's own keys", () => {
     expect(row.textContent).toContain("Not attached");
     click("kb-term-more-key-a");
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("MoreSheet rows of the ways (WAYS-BUTTON)", () => {
+  const under = (toEarlier: (() => void) | null, openList = vi.fn()) => {
+    register();
+    const p = props();
+    m = mount(
+      <WaysMenuContext.Provider value={{ openList, toEarlier }}>
+        <MoreSheet {...p} />
+      </WaysMenuContext.Provider>,
+    );
+    return { p, openList };
+  };
+
+  it("are above Commands, and Switch only while there is an earlier way", () => {
+    const { p, openList } = under(null);
+    const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? "");
+    expect(rows.indexOf("kb-term-more-from-earlier")).toBeGreaterThanOrEqual(0);
+    expect(rows.indexOf("kb-term-more-from-earlier")).toBeLessThan(rows.indexOf("kb-term-more-commands"));
+    expect(must("kb-term-more-from-earlier").textContent).toContain("From an earlier message...");
+    expect(q("kb-term-more-to-earlier")).toBeNull();
+    click("kb-term-more-from-earlier");
+    expect(openList).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Switch goes to the earlier way", () => {
+    const to = vi.fn();
+    under(to);
+    expect(must("kb-term-more-to-earlier").textContent).toContain("Switch to the earlier way");
+    click("kb-term-more-to-earlier");
+    expect(to).toHaveBeenCalledTimes(1);
+  });
+
+  it("are not drawn for another tool", () => {
+    show(props());
+    expect(q("kb-term-more-from-earlier")).toBeNull();
+    expect(q("kb-term-more-to-earlier")).toBeNull();
   });
 });

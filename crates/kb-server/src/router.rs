@@ -132,6 +132,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // v0.34 Y1 — configured ∪ observed users (attribution directory).
         .route("/users", get(routes::users::list))
         .route("/kbs", get(routes::kbs::list))
+        // The corpora of a project, and which corpora are seen outside. Names
+        // only: it never answers a folder of the host.
+        .route("/project-corpora", get(routes::project_corpora::get))
         // TM-track — queryable metrics snapshot (coarse always; detailed when
         // `[server] metrics = true`). A Read route, auth + loopback-bypass
         // like /identity + /stats; no rate-limit bucket.
@@ -544,6 +547,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             axum::routing::put(terminal::go_on::turn_on).delete(terminal::go_on::turn_off),
         )
         .route("/terms/memory", get(routes::terms_pause::memory))
+        .route("/terms/way", get(terminal::way::plan))
+        .route("/terms/{id}/way", get(terminal::way::step))
+        .route("/terms/{id}/go-back", post(terminal::way::go_back))
+        .route("/terms/{id}/return", post(terminal::way::go_to))
         .route(
             "/terms/{id}/look",
             axum::routing::put(terminal::look::set_look),
@@ -721,6 +728,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // it would be the name of a board. A POST for the reason given at
         // `/sessions/find`; it writes nothing, not even a cursor.
         .route("/slates-search", post(routes::slates_search::search))
+        // Which word of a search is nowhere, and what could be meant. A POST for
+        // the same reason, and a read too.
+        .route("/search/words", post(routes::search_words::words))
         // SL2 (`docs/research/kb-slate-design-2026-09.html` §9) — the
         // per-project blackboard. Daemon-wide (NO `{kb}` segment: a slate
         // keys on a PROJECT, and a project maps to several kbs or none —
@@ -906,6 +916,13 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/sessions/backfill-tree",
             post(routes::sessions::backfill_tree),
         )
+        // Which session was opened from which: what an agent reports of its own
+        // command, and `kb sessions backfill-tree --links`.
+        .route("/sessions/links", post(crate::session_links::report))
+        .route(
+            "/sessions/backfill-links",
+            post(crate::session_links::backfill),
+        )
         // `kb sessions relink-files`: where the stored session files lead,
         // recomputed after `[host_paths]` or a corpus folder changed.
         .route(
@@ -993,6 +1010,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route(
             "/sessions/{session_id}/research",
             get(routes::sessions::research),
+        )
+        // The name a person gives the session.
+        .route(
+            "/sessions/{session_id}/name",
+            get(crate::session_names::read).put(crate::session_names::write),
         )
         // SP3 — stream a portable `.kbsession.zip` (manifest + raw transcript)
         // for cross-machine `claude -r` resume via `kb sessions pull`. Forces
@@ -1325,6 +1347,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/files/keep",
             post(terminal::upload::terms_files_keep),
         )
+        // KEEPPLANS: the same for a session, which may have no terminal.
+        .route("/terms/files/keep", post(terminal::keep_left::keep_left))
         .layer(DefaultBodyLimit::max(terminal::upload::KEEP_BODY_LIMIT));
     let review_routes = Router::new()
         // R8 — the whole-document write POST is retired; the CLI (R6) and

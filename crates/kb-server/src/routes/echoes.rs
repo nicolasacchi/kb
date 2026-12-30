@@ -214,7 +214,7 @@ pub async fn list(
     // multi-capture in SQL, #11, but `collapse_newest_capture` below
     // re-applies it defensively/purely so the policy is unit-testable
     // without a DB).
-    let sessions = match ctx
+    let mut sessions = match ctx
         .storage
         .sessions_list(
             u32::MAX,
@@ -231,6 +231,8 @@ pub async fn list(
         Ok(r) => r,
         Err(e) => return error_to_problem_json(&e),
     };
+    let names = state.session_names.seen();
+    sessions.iter_mut().for_each(|row| names.put_on(row));
     items.extend(worked_echoes(&buckets, sessions));
 
     // CT-E6 — the beliefs lane. `echoes` is per-kb only (no `scope=all` —

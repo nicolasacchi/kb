@@ -253,6 +253,7 @@ impl<'a, S: crate::runner::supervisor::Supervisor> HiddenInput<'a, S> {
 
 impl<S: crate::runner::supervisor::Supervisor> InputSink for HiddenInput<'_, S> {
     async fn deliver(&mut self, bytes: Vec<u8>) -> Result<(), RunnerError> {
+        self.runner.keys_free(self.id).await?;
         let open = self
             .runner
             .viewer_pump_for_input(self.id, self.viewer)

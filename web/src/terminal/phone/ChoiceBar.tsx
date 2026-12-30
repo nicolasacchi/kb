@@ -19,16 +19,23 @@
 // PHUI-TERM: ONE 52 px row (a 2 px warn rule, a one-line caption that ellipsizes, the 44 px keys). A truncated
 // caption stays whole in the DOM and is the group's accessible description, so nothing is lost to the ellipsis.
 
+//
+// PERMCARD: a permission question is not one row: it is the one card (`answer/PermissionAsk.tsx`), whole, and it
+// scrolls inside the room it has. Answered on the board while that has the request, else with the prompt's keys.
+
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
-import { useDispatchHolds } from "../../hooks/useDispatch";
+import { useBoardPermission, useDispatchHolds } from "../../hooks/useDispatch";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import type { DispatchAct } from "../../api/dispatch";
 import type { LiveStatusRow } from "../../api/sessions";
 import { UNSURE_COPY, askFacts } from "../asks";
 import { isDigit } from "../answer/answerModel";
+import { BoardPermission, KeyPermission, type PermissionPlace } from "../answer/PermissionAsk";
 import { LOOK_LABEL, useAnswer } from "../answer/useAnswer";
-import { requestKey, type ChoiceButton } from "./choiceKeys";
+import { asksPermission } from "../needs/needsYou";
+import { choiceKeysFor, requestKey, type ChoiceButton } from "./choiceKeys";
 import type { Drive } from "./driveApi";
 import { useTapPress } from "./useTapPress";
 
@@ -41,7 +48,48 @@ export interface ChoiceBarProps {
 export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const { rows } = useLiveSessions();
   const row = rows.find((r) => r.term === drive.termId && r.blocked);
-  return row ? <Bar drive={drive} row={row} onTyped={onTyped} /> : null;
+  if (row === undefined) return null;
+  return asksPermission(row) ? <Permission drive={drive} row={row} onTyped={onTyped} /> : <Bar drive={drive} row={row} onTyped={onTyped} />;
+}
+
+const CARD_IDS = "kb-drive-choice";
+
+function Permission({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
+  const board = useBoardPermission(row);
+  const saysId = useId();
+  // Read-only where the board does not have it and nobody ever saw how this program takes its answer.
+  const mode = board === null && choiceKeysFor(drive.harness, row.request).mode === "readonly" ? "readonly" : "keys";
+  if (mode === "readonly") return <Bar drive={drive} row={row} onTyped={onTyped} />;
+  // The card scrolls: it answers on a tap, never on contact.
+  const at: PermissionPlace = { ids: CARD_IDS, tabIndex: -1, saysId, saysTestId: `${CARD_IDS}-caption`, saysRole: "status", textTestId: `${CARD_IDS}-text` };
+  return (
+    <div className="kb-drive__choice" data-card="permission" data-testid="kb-drive-choicebar" data-mode="keys" role="group" aria-label="Answer the prompt" aria-describedby={saysId}>
+      {board !== null ? <OnBoard act={board} live={row} at={at} onSent={onTyped} /> : <ByKeys drive={drive} row={row} at={at} onTyped={onTyped} />}
+    </div>
+  );
+}
+
+function OnBoard({ act, live, at, onSent }: { act: DispatchAct; live: LiveStatusRow; at: PermissionPlace; onSent?: () => void }) {
+  const tap = useTapPress();
+  return <BoardPermission act={act} live={live} onSent={onSent} {...at} bind={tap} />;
+}
+
+function ByKeys({ drive, row, at, onTyped }: ChoiceBarProps & { row: LiveStatusRow; at: PermissionPlace }) {
+  const answer = useAnswer(drive, { live: row, key: requestKey(row) }, onTyped);
+  const tap = useTapPress();
+  return (
+    <>
+      <KeyPermission live={row} harness={drive.harness} answer={answer} readOut {...at} bind={tap} />
+      <p className="kb-drive__choice-hint" role="status" data-testid="kb-drive-choice-hint">
+        {answer.note}
+      </p>
+      {answer.look !== null ? (
+        <button type="button" tabIndex={-1} className="kb-drive__key kb-drive__key--choice" data-testid="kb-drive-choice-look" {...tap("look", answer.look)}>
+          {LOOK_LABEL}
+        </button>
+      ) : null}
+    </>
+  );
 }
 
 /** Where a prompt without keys is answered: on the Dispatch page while it waits there, else as `hint` says. */

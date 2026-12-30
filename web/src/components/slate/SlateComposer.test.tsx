@@ -22,6 +22,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
+describe("SlateComposer on a closed board", () => {
+  it("says board", () => {
+    render(<SlateComposer slug="demo" open closed topics={[]} onClose={vi.fn()} onSubmit={vi.fn()} />);
+    expect(screen.getByRole("alert").textContent).toBe("This board is closed. Reopen it before posting.");
+  });
+});
+
 describe("SlateComposer keeps text that was not posted", () => {
   const form = (seed: object | undefined, onSubmit = vi.fn().mockResolvedValue(undefined), onClose = vi.fn()) => {
     const r = render(

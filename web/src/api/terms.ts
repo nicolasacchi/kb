@@ -24,11 +24,13 @@ import { BROWSER_HEADER, browserId } from "../terminal/browserId";
 import { beginLookRead, publishLooks, type Look } from "../terminal/toldLook";
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
+import type { TermWayMade } from "./generated/TermWayMade";
 import type { GroupBy } from "./generated/GroupBy";
 import type { LiveState } from "./generated/LiveState";
 import type { TermItem } from "./generated/TermItem";
 import { decodeGoOn } from "./goOnDecode";
 import { decodeEnded, decodeMemoryFacts, decodePausing } from "./pauseDecode";
+import { decodeWay } from "./wayDecode";
 
 /**
  * The intent-header pair the terminal gate requires on every POST and
@@ -118,6 +120,8 @@ export type TermRow = Omit<
 export interface TermPrefsPatch {
   label?: string | null;
   pinned?: boolean;
+  /** With `label`: a person renames it, so the session it has now gets the name too. */
+  name_session?: true;
 }
 
 /** The renderer choice of Claude and omp (`classic` is the default and is never sent). */
@@ -192,6 +196,8 @@ export interface LaunchResult {
   renderer?: "fullscreen";
   /** It started, but its place could not be saved: it stands under its project. */
   group_not_saved?: true;
+  /** Only for a launch with `way_from`. */
+  way?: TermWayMade;
 }
 
 /** The `POST /api/terms` body (`terms.rs` `LaunchBody`). */
@@ -354,6 +360,12 @@ export function decodeTermRow(raw: unknown): TermRow | null {
     if (groupAt !== null) row.group_at_unix = groupAt;
     if (raw.group_alone === true) row.group_alone = true;
   }
+  // The session it came from, what came from it, and how many ways the conversation has.
+  const origin = decodeWay(raw.origin);
+  if (origin !== null) row.origin = origin;
+  const ways = (Array.isArray(raw.ways) ? raw.ways : []).flatMap((w) => decodeWay(w) ?? []);
+  if (ways.length > 0) row.ways = ways;
+  if (nonNegInt(raw.way_count) && raw.way_count > 1) row.way_count = raw.way_count;
   return row;
 }
 
@@ -517,7 +529,10 @@ export async function killTerm(
  * `TermsApiError` (409: the runner is too old to keep them; 404: gone); a reply
  * without both fields is a 502.
  */
-export async function patchTerm(termId: string, patch: TermPrefsPatch): Promise<{ label: string | null; pinned: boolean }> {
+export async function patchTerm(
+  termId: string,
+  patch: TermPrefsPatch,
+): Promise<{ label: string | null; pinned: boolean; session_named?: boolean }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}`, {
     method: "PATCH",
     headers: {
@@ -528,12 +543,14 @@ export async function patchTerm(termId: string, patch: TermPrefsPatch): Promise<
     body: JSON.stringify(patch),
   });
   if (!res.ok) throw await termsError(res);
-  const body = (await res.json().catch(() => null)) as { label?: unknown; pinned?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as { label?: unknown; pinned?: unknown; session_named?: unknown } | null;
   const label = body?.label;
   if ((label !== null && typeof label !== "string") || typeof body?.pinned !== "boolean") {
     throw new TermsApiError(502, null, "bad label and pin reply");
   }
-  return { label, pinned: body.pinned };
+  // Only when it was asked, and the terminal has a session.
+  const named = typeof body.session_named === "boolean" ? { session_named: body.session_named } : {};
+  return { label, pinned: body.pinned, ...named };
 }
 
 /**

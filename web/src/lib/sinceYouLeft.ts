@@ -54,15 +54,15 @@ export function projectHref(p: Pick<ChangesProject, "project" | "source">): stri
   return sessionsUrl({ project: p.project });
 }
 
-/// "3 sessions · 7 commits · slate 2 new", from server totals only.
+/// "3 sessions · 7 commits · board 2 new", from server totals only.
 export function countsLine(p: ChangesProject): string {
   const parts: string[] = [];
   if (p.sessions_total > 0) parts.push(plural(p.sessions_total, "session", "sessions"));
   if (p.commit_count > 0) parts.push(plural(p.commit_count, "commit", "commits"));
   if (p.slate) {
     const n = p.slate.posts_total + p.slate.other_total + p.slate.retracted_total;
-    if (n > 0) parts.push(`slate ${n} new`);
-    else if (p.slate.archived_in_window) parts.push("slate rotated");
+    if (n > 0) parts.push(`board ${n} new`);
+    else if (p.slate.archived_in_window) parts.push("old board archived");
   }
   return parts.join(" · ");
 }

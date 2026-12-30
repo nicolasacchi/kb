@@ -1904,6 +1904,11 @@ export type SearchOptions = {
   holds?: string;
   except?: string;
   deadlineMs?: number;
+  // Only what is of a project (its id or its label), and of a period: the first
+  // second is in it, the last one is not. `sinceField` says which date.
+  project?: string;
+  sinceUnix?: number;
+  untilUnix?: number;
   signal?: AbortSignal;
 };
 
@@ -1944,6 +1949,9 @@ export function search(
   if (o.holds) params.set("holds", o.holds);
   if (o.except) params.set("except", o.except);
   if (o.deadlineMs != null) params.set("deadline_ms", String(o.deadlineMs));
+  if (o.project) params.set("project", o.project);
+  if (o.sinceUnix != null) params.set("since_unix", String(o.sinceUnix));
+  if (o.untilUnix != null) params.set("until_unix", String(o.untilUnix));
   return get<SearchResponse>(`/api/search?${params.toString()}`, o.signal);
 }
 

@@ -42,6 +42,7 @@ import {
   showsRecallStats,
   type DocChurn,
 } from "./eventScope";
+import { SESSION_NAME_READS } from "./sessionName";
 import { sse } from "./sse";
 import type { TermRow } from "./terms";
 import { patchQuery } from "../lib/patchQuery";
@@ -261,9 +262,14 @@ export const queryClient = new QueryClient({
 //                                   there, are fields of the `["terms"]` rows,
 //                                   so the same event re-lists those
 //   ["group-sessions", id, project]  the saved sessions of one group in the
-//                                   Worklog. No SSE tie: rows must not move
-//                                   while they are read. Finite staleTime
-//                                   (30 s), and a move made in this tab
+//                                   Worklog. Rows must not move while they are
+//                                   read, so its one event is `session.named`
+//                                   (a name changes, no row does). Finite
+//                                   staleTime (30 s), and a move made in this tab
+//   ["session-name", sid]          the name a person gave a session, read by the
+//                                   small window that changes it
+//                                   (`components/RenameSession.tsx`) each time it
+//                                   opens and never kept: `gcTime: 0`, no SSE tie
 //   ["term", "memory"]             BPH-S3 — the pause feature's pressure facts and
 //                                   "Next to pause" queue (`GET /api/terms/memory`,
 //                                   `terminal/pause/usePause.ts`). Finite
@@ -295,6 +301,17 @@ export const queryClient = new QueryClient({
 //                                   read again at most every 30 s, only to say
 //                                   that it changed; that answer is compared
 //                                   and never put into the cache.
+//   ["terms", "way", id]            how the last change of a terminal's
+//                                   conversation stands (`GET /api/terms/{id}/
+//                                   way`, `terminal/ways/useWayStep.ts`): asked
+//                                   only where kb changed one. A child of
+//                                   `["terms"]`, so `term.state` and
+//                                   `session.link` read it again in every
+//                                   browser; polled (1.5 s) only while such a
+//                                   change is under way.
+//   ["terms", "way-plan", sid, turn]  what "From here" would do at one message
+//                                   (`GET /api/terms/way`), while its sheet is
+//                                   open; the same events read it again.
 //   ["term", "diff", id, path, ...]  one file's lines. For Review changes the key
 //                                   carries the base and the file's stamp, so
 //                                   a file that was written again is another
@@ -368,7 +385,8 @@ export const queryClient = new QueryClient({
 //                                   card and those of the parent, root and
 //                                   continued session the event names,
 //                                   slate.updated the cards on that slate,
-//                                   dispatch.updated the sessions it names.
+//                                   dispatch.updated the sessions it names,
+//                                   session.link all that are mounted.
 //   ["sessions", "conversation", sid] CONVRAIL — the terminal Conversation
 //                                   rail's `GET /api/sessions/{sid}/view
 //                                   ?fields=conversation` projection
@@ -376,11 +394,14 @@ export const queryClient = new QueryClient({
 //                                   Infinity, no polling; the queryFn sends
 //                                   the held capture_gen back as conv_gen and
 //                                   keeps its rows on `unchanged:true`.
-//                                   Invalidated on session.captured alone
+//                                   Invalidated on session.captured
 //                                   (scoped to the captured session, any part
 //                                   of its chain): the projection is built from
 //                                   the capture, so a live-state change cannot
-//                                   move it.
+//                                   move it. session.link reads it again too:
+//                                   where other sessions part is not in the
+//                                   capture, so it can change with the same
+//                                   capture_gen (`useConvTurns`).
 //   ["sessions", "card", sid, "children"] A4 — the card's paged children
 //                                   (`GET /api/sessions/{sid}/children`,
 //                                   the session page's own useInfiniteQuery).
@@ -968,11 +989,27 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(["term", "memory"]);
   });
   on("term.memory", () => invalidate(["term", "memory"]));
+  // A person gave a session a name, or took it back (payload is the session's id only). A name is on many pages, and
+  // this happens at a person's pace: every read that shows one, whichever session it is of.
+  on("session.named", (p) => {
+    for (const key of SESSION_NAME_READS) {
+      if (key[0] === "session") invalidateSession(key, sidOf(p));
+      else invalidate(key);
+    }
+  });
   // A named group was made, renamed, kept or closed, or something was moved: which one each terminal is in is in the
   // list of terminals (payload is the rev only).
   on("groups.changed", () => {
     invalidate(["groups"]);
     invalidate(["terms"]);
+  });
+  // A link between two sessions was made or taken back (payload is the rev only): the terminals say where they came
+  // from, the page of a session names its ways, and a conversation has a line where another one parts. The rows of a
+  // named group (`["group-sessions"]`) do not move while they are read.
+  on("session.link", () => {
+    invalidate(["terms"]);
+    invalidate(["sessions", "card"]);
+    invalidate(["sessions", "conversation"]);
   });
   // CMDSETTINGS — the command catalogue overlay changed (payload is the rev only).
   on("term.commands", () => invalidate(["term", "commands"]));
@@ -1320,7 +1357,7 @@ export function startSseInvalidationBridge(): () => void {
   // so every older handler's invalidations keep their order. Prefix match
   // reaches every ["changes", since] entry.
   const changesGate = makeBurstGate(() => invalidate(["changes"]));
-  for (const t of ["session.captured", "slate.updated", "slate.deleted"]) {
+  for (const t of ["session.captured", "session.link", "slate.updated", "slate.deleted"]) {
     on(t, () => changesGate(""));
   }
 

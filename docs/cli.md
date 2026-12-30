@@ -218,7 +218,12 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     unset files corpus, an unreachable
                                     daemon or no runner on this host is
                                     a SKIP, never a WARN, so `--strict`
-                                    ignores it. With `KB_TERM_DAEMON_URL`
+                                    ignores it. `desk-corpus` names the
+                                    corpus of `kb desk` (`desk_kb`): WARN
+                                    when it is not there, a reader or guest
+                                    link opens it, or it is the upload corpus
+                                    of the terminals; SKIP when none is set.
+                                    With `KB_TERM_DAEMON_URL`
                                     set, three more: `term-daemon-url` (both
                                     addresses, and whether a token file is
                                     used), `term-daemon-terminals` (it
@@ -391,7 +396,7 @@ kb queries rm <name> [--daemon URL] [--json]
                                     isn't there.
 kb search <words> [--also WORDS]... [--kind documents|conversations|memories|boards]
    [--project NAME] [--since WHEN] [--tool claude|codex|opencode|grok|omp]
-   [--limit N] [--daemon URL] [--json]
+   [--runs] [--limit N] [--daemon URL] [--json]
                                     Looks for the words in documents, past
                                     conversations, memories and boards, and
                                     prints each kind under its name: 3 hits
@@ -399,7 +404,11 @@ kb search <words> [--also WORDS]... [--kind documents|conversations|memories|boa
                                     --limit. Every hit prints the `kb show`
                                     command that opens it at that place. What
                                     is only near in meaning stands under a line
-                                    that says so. A pasted id, link or file
+                                    that says so. The ways of one
+                                    conversation are one hit: `also in another
+                                    way:` names each other one that has the
+                                    words, with its own command (`ways` in
+                                    --json). A pasted id, link or file
                                     name is looked up first ("THIS REFERENCE").
                                     The answer has 4,000 characters at most
                                     (more only when --limit asks for more), and
@@ -409,26 +418,57 @@ kb search <words> [--also WORDS]... [--kind documents|conversations|memories|boa
                                     --also: the same thought in other words,
                                     for example in the other language; both are
                                     searched and joined, and each hit says
-                                    which words found it. --project: the
-                                    project of a conversation, the board of a
-                                    post, the memories kept in or linked to it.
+                                    which words found it. --project: only what
+                                    is of a project, by the name a hit shows or
+                                    by its id. A memory: kept in it or linked to
+                                    it. A document: in a corpus kb knows to be
+                                    its (declared in [projects], called like it,
+                                    one of its project_slugs, or in its folder).
+                                    A post: on the board with this name. When
+                                    several projects have the name, all are
+                                    searched, a line says so and names their
+                                    ids; an id asks for one alone.
                                     --since: today, yesterday, week, month or
-                                    YYYY-MM-DD. --tool: conversations and posts
-                                    of one tool. A kind that a choice cannot
-                                    apply to is left out and named (documents
-                                    have no --project; use --kb).
-                                    --json: `groups` ([{kind, hits, more}];
+                                    YYYY-MM-DD, and it means when a message or
+                                    post was written, a memory was kept, a
+                                    document last changed. --tool: conversations
+                                    and posts of one tool. What a choice cannot
+                                    apply to, and what an older daemon would
+                                    not filter, is named as left out or not
+                                    searched, never shown unfiltered.
+                                    Runs that worked by themselves (`claude
+                                    -p`, `codex exec`, `omp -p`) are no hits
+                                    among the conversations: one line says how
+                                    many match and gives the command that
+                                    prints them, with --runs. --runs: only
+                                    these; each says "started by an agent" or
+                                    "ran by itself". A conversation that only
+                                    reads like such a run stays among the
+                                    others, last, with "maybe started by an
+                                    agent".
+                                    --json: `groups` ([{kind, hits, more,
+                                    runs?}]; `runs` is how many of them match;
                                     each hit has `match` words | unread (it may
                                     have them, not read in time) | some_words |
                                     meaning, `found_with` and `open`), `opens`
                                     (what a pasted reference is), `searched`,
                                     `late`, `failed`, `not_searched`,
-                                    `left_out`, `note`, `ms`, `source`. With
+                                    `left_out`, `projects` ([{project, label}],
+                                    with --project), `note`, `ms`, `source`. With
                                     words alone also `hits`, as before.
                                     Exit 0 also when nothing is found or one
                                     part is late; 1 when nothing answered, when
                                     the choices do not fit together, or when
                                     --json could not get its `hits`.
+                                    With two hits or fewer one line says which
+                                    word finds nothing ("x" is the word that
+                                    finds nothing), and when a word near it is
+                                    really there: Did you mean "y"?, with the
+                                    command that searches it. kb does not search
+                                    it by itself. --json: `words` {missing,
+                                    near {text, changed, command}, each_found,
+                                    partial}. Not with --also, for a pasted
+                                    reference, or without a daemon.
                                     It never narrows to the current project by
                                     itself, and it reads no open terminal.
 kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
@@ -444,7 +484,10 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     flags are named). An empty <q> is this
                                     search too. When no daemon runs, words
                                     alone are looked for in the documents on
-                                    the disk (keyword-only).
+                                    the disk (keyword-only). The line about a
+                                    word that finds nothing is printed here too,
+                                    except with --mode semantic, --category,
+                                    --read-from, --read-to and --offline.
                                     With neither --kb nor --scope, this
                                     search on a daemon that serves more than
                                     one kb goes across all of them (one-line stderr
@@ -1401,7 +1444,8 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     `term-commands.json`,
                                     `term-launches.json`, `term-looked.json`,
                                     `term-rules.json`, `ideas.json`,
-                                    `groups.json`, `ebooks.json`, `dispatch/`,
+                                    `groups.json`, `session-links.jsonl`, `session-names.json`,
+                                    `ebooks.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
                                     once, in one kb's tarball. Reader links are
@@ -1533,7 +1577,7 @@ kb sessions segment-plan --source <omp.jsonl> --state <file> [--target-bytes N] 
 kb sessions drop-part --session-id <raw>-p<NN> --segment-of <raw> [--out DIR] [--json]
                                     v0.46 SEG-PR2 — remove ONE continuation part (NN >= 2) of a segmented omp session from the sessions corpus, so the daemon's own delete cascade (the watcher sees the file leave) clears its index rows, sidecars and comments. Finds the capture the way the writer does and removes it only when it is VERIFIED to be that part (its embedded `sessionId` is `--session-id` and its `segmentOf` is `--segment-of`); part 1, a plain session or any unverified file is refused (non-zero exit, file kept). Idempotent: nothing found is success. The omp adapter calls it when a rewind/fork or `/clear` behind a frozen boundary orphans parts; the adapter itself never removes corpus files. `--json` prints `{session_id, dropped, refused}`. Filesystem-only
 kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys, or the later one that added cloud secret keys (`aws_secret_access_key = …`, `"SecretAccessKey"`, `AccountKey=`), `ASIA…` key ids, URL passwords (`scheme://user:password@host`), `Basic` and `Cookie` headers, `.netrc` logins, quoted passwords with punctuation, and the prefixed tokens of GitLab, npm, Hugging Face, Stripe, SendGrid, DigitalOcean, Slack apps and webhooks, and Google OAuth. A kb daemon token on its own is 64 hex characters, which nothing tells apart from a SHA-256, so it is only redacted behind a label, a `Bearer` or an env name. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
-kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
+kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). A run that says which session started it is marked `[started by an agent]`, any other session with at most one request `[short, 1 request]`, the rule of the Worklog's short runs. v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness, over main sessions (subagent captures are counted apart, in their own column; `kb doctor --hooks` does the same): user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
 kb inbox [--limit N] [--json] [--daemon URL]
@@ -1570,8 +1614,9 @@ kb sessions folders                    List the folders (working directories) se
 kb sessions backfill-project-key [--apply] [--daemon URL]
                                     fill NULL `project_key` from the row's
                                     repo_root or cwd; a dry run unless --apply
-kb sessions backfill-tree [--apply] [--sessions-dir DIR] [--batch N]
-                                    V0047 — walk the host omp sessions tree (`~/.omp/agent/sessions`) and fill NULL lineage columns (`parent_session_id`, `root_session_id`, `project_slug`) on omp rows through the daemon (`POST /api/sessions/backfill-tree`). Dry-run by default (prints `would_change=<n> changed=<n> unmatched=<n>` — rows; rows; items); `--apply` writes. Never overwrites a non-NULL value. Requires a running daemon (no offline path)
+kb sessions backfill-tree [--apply] [--links] [--sessions-dir DIR] [--batch N]
+                                    V0047 — walk the host omp sessions tree (`~/.omp/agent/sessions`) and fill NULL lineage columns (`parent_session_id`, `root_session_id`, `project_slug`) on omp rows through the daemon (`POST /api/sessions/backfill-tree`). Dry-run by default (prints `would_change=<n> changed=<n> unmatched=<n>` — rows; rows; items); `--apply` writes. Never overwrites a non-NULL value. Requires a running daemon (no offline path).
+                                    `--links` does something else: it reads every saved session once for which session it came from (another way, a step back, a copy of a side question), by what the tools wrote in the files and by the messages two of them share, and prints one line for each. Two that only began alike are not linked. Dry-run by default; `--apply` writes, a second run changes nothing
 kb sessions relink-files [--apply] [--daemon URL]
                                     recompute which document every stored session file leads to; run it once after `[host_paths]` or the folder of a corpus changed (new captures are linked by themselves). Dry-run by default: prints `would_change=<n> changed=<n> scanned=<n>`, then per corpus how many rows are newly linked, how many of those files exist on disk and how many lose their link, then the corpora no session file leads to. `--apply` writes; a second run changes nothing. Requires a running daemon (no offline path)
 kb sessions rollup [--folder] [--project] [--substance] [--limit N]
@@ -1694,7 +1739,11 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     else makes the copy. LINEAGE: every brief and transplant preamble opens with
                                     `[kb-handoff from <harness> session <id>]`; kb reads that marker from the new
                                     session's first prompt as `continued_from` (surfaced as `continued_in` on the
-                                    source session, never scored). `--json` prints one `kb-handoff/1` object
+                                    source session, never scored). With `--transplant` in a kb terminal it also tells kb
+                                    which session the new one is from, once its file is there (`POST
+                                    /api/sessions/links`); when kb does not answer or cannot confirm it, the handoff
+                                    goes on. A brief has the `kb-handoff` marker instead: the id of the session that
+                                    reads it is not known. `--json` prints one `kb-handoff/1` object
                                     (`mode`, `source`, `target`, `cwd`, `notes`, `command`, `dry_run`, plus
                                     `chars`/`truncated`/`brief_path` or `transcript_path`/`new_session_id`/
                                     `omitted_turns`/`launch: {way: "resume"|"transplant", why, command}`, which
@@ -2457,9 +2506,13 @@ kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
                                     model), as an argv vector in the
                                     target's working directory: `claude -p
                                     <prompt> --resume <id> --fork-session
-                                    --output-format json --permission-mode
-                                    dontAsk --max-turns N`, or `omp -p
-                                    --fork <id> <prompt>`. The prompt is
+                                    --session-id <new id> --output-format json
+                                    --permission-mode dontAsk --max-turns N`,
+                                    or `omp -p --fork <id> --session-id
+                                    <new id> <prompt>`. The new id is chosen
+                                    by this command, so kb knows which
+                                    session the side question is also when
+                                    the child says nothing. The prompt is
                                     always the fixed sentence "Side question
                                     about this session (answer briefly,
                                     change nothing): " plus the question, so
@@ -2628,12 +2681,17 @@ kb dispatch watch [--session SID] [--timeout S] [--json]
                                     Every `kb dispatch` verb takes `--json`
                                     (the daemon's response verbatim) and
                                     `--daemon URL`.
-kb desk {offer,update,ls,wait,expire,promote}
+kb desk {offer,update,where,ls,wait,expire,promote}
                                     ephemeral LLM↔human handoff. Offer a
                                     draft, wait for comments, re-push, or
                                     graduate it out of handoff/. A draft
                                     offered from a kb terminal appears in
                                     that terminal's Files tab.
+                                    Without --kb, offer, update, ls and wait
+                                    use the corpus that `desk_kb` under
+                                    `[server.capture]` names, else the only
+                                    one. With several and no key they refuse
+                                    and say how to set it.
                                     offer <FILE|-> --as SLUG [--kb NAME]
                                     [--title T] [--tags T,T] [--ttl DUR]
                                     [--sanitize] [--open] [--json]
@@ -2646,6 +2704,9 @@ kb desk {offer,update,ls,wait,expire,promote}
                                     --sanitize opts into HTML sanitize
                                     (default off). --open best-effort
                                     xdg-opens the permalink.
+                                    One line of the answer says where the
+                                    person finds the draft, and whether
+                                    `kb tell` can announce it from here.
                                     An overwrite without --ttl keeps the
                                     expiry of the draft. A file that is not
                                     valid UTF-8 is refused, here and by
@@ -2655,6 +2716,9 @@ kb desk {offer,update,ls,wait,expire,promote}
                                     replace the text of a draft and keep its
                                     category, tags, session and expiry (--ttl
                                     renews it). Only under handoff/.
+                                    where [--json] [--daemon URL]: print the
+                                    corpus `desk_kb` names. Exit 1 with the
+                                    reason when none is set.
                                     ls [--kb NAME | --all] [--json]
                                     [--daemon URL]: GET /api/desk. --all is
                                     fleet-wide and conflicts with --kb.
@@ -2702,10 +2766,14 @@ kb recollect [<query>] [--similar-to SESSION_ID] [--folder NAME]
                                     never asserted as truth (unlike recall).
                                     A matching sub-agent session is shown as
                                     its parent session, naming the helper;
+                                    two ways of one conversation are one
+                                    result, `also in` naming the other;
                                     --tree flat shows every session. The
                                     filters come before the search counts, so
                                     a better match in another project hides
-                                    nothing. --since keeps a session whose
+                                    nothing. --project takes the name a list
+                                    shows or the id; projects with one name are
+                                    all searched. --since keeps a session whose
                                     last activity is in that time, whenever it
                                     began. The last lines say when the search
                                     stopped before it had read everything, and

@@ -124,7 +124,7 @@ impl OpenState {
 }
 
 /// The operator's words on a row; absent and empty are both none.
-fn label_of(item: &TermItem) -> Option<String> {
+pub(super) fn label_of(item: &TermItem) -> Option<String> {
     let label = item.extra.get("label")?.as_str()?.trim();
     (!label.is_empty()).then(|| label.to_string())
 }
@@ -436,7 +436,8 @@ pub(crate) async fn tick(state: &Arc<KbHandles>, now: i64) {
         .running
         .iter()
         .map(|h| (h.term.id.clone(), Listed::Runs));
-    let listed = runs.chain(seen.over.iter().map(over)).collect();
+    let listed: Vec<_> = runs.chain(seen.over.iter().map(over)).collect();
+    crate::session_links::settle(state, seen.at, &listed).await;
     groups::tidy(state, seen.at, listed, &fold).await;
     let note = open.note();
     let before = note.as_deref();

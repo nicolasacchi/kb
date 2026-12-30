@@ -102,7 +102,8 @@ impl UsageSlot {
         }
     }
 
-    fn take(&mut self, other: &UsageSlot) {
+    /// Take the tokens and the cost of `other` away again, never below nothing.
+    pub fn take(&mut self, other: &UsageSlot) {
         self.input = self.input.saturating_sub(other.input);
         self.output = self.output.saturating_sub(other.output);
         self.cache_read = self.cache_read.saturating_sub(other.cache_read);

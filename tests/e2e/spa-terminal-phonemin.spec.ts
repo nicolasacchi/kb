@@ -360,7 +360,7 @@ for (const vp of [
       const strip = page.locator(id("needs-you"));
       await expect(strip).toBeVisible({ timeout: 25_000 });
       await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
-      await expect(page.locator(id("needs-you-text"))).toHaveCount(0);
+      await expect(strip.locator(id("perm-card"))).toHaveCount(0);
 
       // The strip and the header rows share no pixel, and the strip starts below them.
       const parts = { strip: id("needs-you"), bar: ".kb-term-phone__bar", watch: ".kb-term-phone__watch" };
@@ -397,7 +397,7 @@ for (const vp of [
 
       // Show: the full card, scrolling inside the screen, header still reachable.
       await page.locator(id("needs-you-toggle")).click();
-      await expect(page.locator(id("needs-you-text"))).toBeVisible();
+      await expect(strip.locator(id("perm-says"))).toBeVisible();
       await expect(page.locator(id("needs-you-toggle"))).toHaveText("Hide");
       const open = await box(page, id("needs-you"));
       expect(open.y + open.height, "expanded card ends inside the viewport").toBeLessThanOrEqual(vp.h + 0.5);

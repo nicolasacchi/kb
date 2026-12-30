@@ -295,9 +295,17 @@ describe("a board opened at a post", () => {
     expect(screen.getByRole("link", { name: "Back to search results" }).getAttribute("href")).toBe(RESULTS);
   });
 
+  it("a board is called board in the title of the tab, and one that is not there is said so", async () => {
+    h.board.mockRejectedValue(new SlateApiError("Not Found: slate-unknown: no slate", 404, { code: "slate-unknown" } as never));
+    mount("/slates/garden");
+    expect((await screen.findByRole("alert")).textContent).toContain("There is no board named garden.");
+    expect(document.title).toMatch(/^garden · board\b/);
+    expect(document.body.textContent).not.toMatch(/slate(?!s\/garden)/i);
+  });
+
   it("leads to all boards when nobody named where it came from", async () => {
     mount("/slates/garden?post=7");
-    expect((await screen.findByRole("link", { name: "All slates" })).getAttribute("href")).toBe("/slates");
+    expect((await screen.findByRole("link", { name: "Boards" })).getAttribute("href")).toBe("/slates");
   });
 
   it("does not pull a new arrival to a place kept from an earlier visit", async () => {

@@ -13,6 +13,7 @@ import {
   questionsForYouOn,
   splitQuiet,
 } from "../lib/slateLanes";
+import { boardError } from "../lib/boardWords";
 import { glyphForKind } from "../lib/slateGlyphs";
 import SlateIcon from "../components/slate/SlateIcon";
 import EmptyState from "../components/EmptyState";
@@ -60,7 +61,7 @@ function BackLink() {
 }
 
 export default function SlatesRoute() {
-  useDocumentTitle("Slates");
+  useDocumentTitle("Boards");
   const { slates, loading, error, retry } = useSlates();
   const isMobile = useIsMobile();
   const rows = orderSlates(slates);
@@ -100,7 +101,7 @@ export default function SlatesRoute() {
           {served > 0 && (
             <span
               className="slates-row__served"
-              title={`${served} session${served === 1 ? " has" : "s have"} been served this slate. It says who got it, never who read it.`}
+              title={`${served} session${served === 1 ? " has" : "s have"} been served this board. It says who got it, never who read it.`}
             >
               served {served}
             </span>
@@ -155,7 +156,7 @@ export default function SlatesRoute() {
     <div className="slates-view">
       <BackLink />
       <header className="slates-view__head">
-        <h1 className="slates-view__title">Slates</h1>
+        <h1 className="slates-view__title">Boards</h1>
         <p className="slates-view__sub">
           One board per project: what is in flight, who holds what, what has
           already been tried. The same ledger every agent reads as a digest.
@@ -165,21 +166,21 @@ export default function SlatesRoute() {
       {error && (
         <div className="slates-view__error" role="alert">
           {rows.length > 0
-            ? "The slates could not be read again, so this list may be old."
-            : `Couldn’t load the slates: ${error}`}{" "}
+            ? "The boards could not be read again, so this list may be old."
+            : `Couldn’t load the boards: ${boardError(error)}`}{" "}
           <button type="button" className="slate-board__retry" onClick={retry}>
             Try again
           </button>
         </div>
       )}
 
-      {loading && <LoadingRows rows={4} rowHeight="98px" label="Loading slates" />}
+      {loading && <LoadingRows rows={4} rowHeight="98px" label="Loading the boards" />}
 
       {!error && !loading && rows.length === 0 && isMobile && (
         <StateCard
           kind="empty"
-          title="No slates yet"
-          reason="A slate is created by the first post to it, from an agent or from this page once one exists."
+          title="No boards yet"
+          reason="A project gets its board with the first post. An agent writes it, or you do with this command."
           cli='kb slate post found "…"'
         />
       )}
@@ -187,8 +188,8 @@ export default function SlatesRoute() {
       {!error && !loading && rows.length === 0 && !isMobile && (
         <EmptyState
           icon={<Icon.Tasks />}
-          title="No slates yet"
-          hint="A slate is created by the first post to it, from an agent or from this page once one exists."
+          title="No boards yet"
+          hint="A project gets its board with the first post. An agent writes it, or you do with this command."
           cli="kb slate post found &quot;…&quot;"
         />
       )}

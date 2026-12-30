@@ -2,25 +2,31 @@
 // the only way to answer from here is one key typed into its terminal. The card shows the session, the tool and the
 // scrubbed one-line summary the registry holds, and two buttons. Allow once and Deny send the offer back VERBATIM
 // (the daemon computed its tool, hash and block instant and compares them twice); this file never derives any of it.
+// PERMCARD: it is the same card as everywhere (`permission/PermissionCard.tsx`).
 // With no key map for the harness, version or tool the buttons are absent and a caption says why.
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { answerKeys, type KeysOffer } from "../../api/dispatch";
+import type { LiveStatusRow } from "../../api/sessions";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
+import { factsOfRow } from "../../lib/permissionWords";
+import { PermissionCard } from "../permission/PermissionCard";
 
 export interface KeysCardProps {
   offer: KeysOffer;
   /** The row's display name, and the scrubbed request summary the live registry holds. */
   name?: string;
   summary?: string;
+  /** The row that asks: its program, its folder and its helper. */
+  row?: LiveStatusRow;
   /** False when the caller cannot use the operator routes (terminal tier not admitted). */
   canAct: boolean;
   actions: DispatchActions;
 }
 
 /** Both labels are present exactly when the daemon found a key map and nothing answered this block yet. */
-export function KeysCard({ offer, name, summary, canAct, actions }: KeysCardProps) {
+export function KeysCard({ offer, name, summary, row, canAct, actions }: KeysCardProps) {
   const key = `keys:${offer.session_id}`;
   const busy = actions.busy(key);
   const err = actions.error(key);
@@ -41,6 +47,9 @@ export function KeysCard({ offer, name, summary, canAct, actions }: KeysCardProp
     });
   };
   const who = name ?? offer.session_id;
+  // The offer names the tool that it answers; the line is the registry's.
+  const request = { ...row?.request, kind: "permission" as const, tool: offer.tool, ...(summary !== undefined ? { summary } : {}) };
+  const facts = factsOfRow({ ...row, blocked: true, request } as LiveStatusRow, row?.harness ?? "");
   return (
     <li
       className="kb-dispatch__need"
@@ -50,58 +59,54 @@ export function KeysCard({ offer, name, summary, canAct, actions }: KeysCardProp
     >
       <div className="kb-dispatch__need-head">
         <span className="kb-dispatch__target">{who}</span>
-        <span className="kb-dispatch__verb">is blocked on a permission</span>
-        <span className="kb-dispatch__arrow" aria-hidden="true">
-          for
-        </span>
-        <span className="kb-dispatch__target" data-testid="dispatch-keys-tool">
-          {offer.tool}
-        </span>
       </div>
-      {summary !== undefined && summary !== "" && (
-        <pre className="kb-dispatch__text" data-testid="dispatch-keys-summary" tabIndex={0} aria-label={`Request of ${who}`}>
-          {summary}
-        </pre>
-      )}
-      {offer.consent_note && (
-        <p className="kb-dispatch__warn" role="note" data-testid="dispatch-keys-note">
-          {offer.consent_note}
-        </p>
-      )}
-      {canKey ? (
-        <>
-          <p className="kb-dispatch__hint">
-            No hook request exists for this dialog, so an answer is typed into the terminal: Allow once presses the
-            dialog&apos;s plain Yes, Deny presses Esc. {offer.deny_note}
+      <PermissionCard
+        facts={facts}
+        text={{ testId: "dispatch-keys-summary", label: `Request of ${who}` }}
+        warn={offer.consent_note ? { testId: "dispatch-keys-note", text: offer.consent_note } : undefined}
+        answers={
+          canKey
+            ? [
+                {
+                  id: "allow",
+                  testId: "dispatch-keys-allow",
+                  label: offer.allow_label,
+                  aria: `${offer.allow_label} for ${who} by key`,
+                  place: "allow",
+                  off: off || offer.text_redacted === true,
+                  press: () => tap("allow"),
+                },
+                {
+                  id: "deny",
+                  testId: "dispatch-keys-deny",
+                  label: offer.deny_label,
+                  aria: `${offer.deny_label} for ${who} by key`,
+                  place: "deny",
+                  off,
+                  press: () => tap("deny"),
+                },
+              ]
+            : []
+        }
+      >
+        {canKey ? (
+          <details className="kb-perm__more">
+            <summary>Details</summary>
+            <dl className="kb-dispatch__answers">
+              <dt>Tool</dt>
+              <dd data-testid="dispatch-keys-tool">{offer.tool}</dd>
+            </dl>
+            <p className="kb-dispatch__hint">
+              No hook request exists for this dialog, so an answer is typed into the terminal: Allow once presses the
+              dialog&apos;s plain Yes, Deny presses Esc. {offer.deny_note}
+            </p>
+          </details>
+        ) : (
+          <p className="kb-dispatch__hint" data-testid="dispatch-keys-why">
+            {offer.why ?? "No key map for this dialog."} Answer it in the terminal.
           </p>
-          <div className="kb-dispatch__btns">
-            <button
-              type="button"
-              className="kb-dispatch__btn kb-dispatch__btn--approve"
-              data-testid="dispatch-keys-allow"
-              disabled={off || offer.text_redacted}
-              onClick={() => tap("allow")}
-              aria-label={`${offer.allow_label} for ${who} by key`}
-            >
-              {offer.allow_label}
-            </button>
-            <button
-              type="button"
-              className="kb-dispatch__btn"
-              data-testid="dispatch-keys-deny"
-              disabled={off}
-              onClick={() => tap("deny")}
-              aria-label={`${offer.deny_label} for ${who} by key`}
-            >
-              {offer.deny_label}
-            </button>
-          </div>
-        </>
-      ) : (
-        <p className="kb-dispatch__hint" data-testid="dispatch-keys-why">
-          {offer.why ?? "No key map for this dialog."} Answer it in the terminal.
-        </p>
-      )}
+        )}
+      </PermissionCard>
       {busy && (
         <p className="kb-dispatch__hint" role="status" data-testid="dispatch-keys-state">
           Sending...

@@ -40,6 +40,17 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* The way to the documents of the project, under everything else. */
+.kb-nowrail__docs {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.kb-nowrail__docs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  color: var(--accent);
+}
 .kb-nowrail__fresh,
 .kb-nowrail__muted,
 .kb-nowrail__none {

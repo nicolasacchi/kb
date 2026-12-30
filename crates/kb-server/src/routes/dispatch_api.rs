@@ -29,11 +29,13 @@
 //!   before it leaves (the ledger scrubbed it once at write time; this is the
 //!   second layer for rows an older scrub missed). `body.len` and `sha256`
 //!   stay the stored values.
-//! - One field depends on WHO reads: `cwd`, the full working directory a
-//!   pending `start` would be launched in. It is held in the daemon's memory
-//!   for the launch, never in the ledger, and only a read that passes the
-//!   terminal tier's `gate_read` gets it. The folder name in `to` is what the
-//!   sender chose to look familiar; the operator decides on the whole path.
+//! - Three fields depend on WHO reads: `cwd`, the full working directory a
+//!   pending `start` would be launched in, or in which a session that asks
+//!   for a permission works; and `shown_text` with `shown_cut`, all of what
+//!   that session asked. They are held in the daemon's memory, never in the
+//!   ledger, and only a read that passes the terminal tier's `gate_read` gets
+//!   them. The folder name in `to` is what the sender chose to look familiar;
+//!   the operator decides on the whole path.
 //! - A pending act whose shown text is not the whole truth says so
 //!   (`text_redacted`, `target_unclear` and a sentence in `consent_note`).
 //!   Only the daemon's memory knows the real text, so [`fill_shown_text`]
@@ -221,11 +223,21 @@ pub struct ActFields {
     /// at read time, never stored, never scored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consent_note: Option<String>,
-    /// Only for a `pending-operator` `start`, and only in a read that passed
-    /// the terminal tier's gate: the full directory held for the launch.
-    /// Never stored; gone after a restart, like the held text.
+    /// Only for a `pending-operator` `start` or permission request, and only
+    /// in a read that passed the terminal tier's gate: the full directory held
+    /// for the launch, or the one the asking session works in. Never stored;
+    /// gone after a restart, like the held text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// PERMCARD: only for a `pending-operator` permission request, and only
+    /// in a read that passed the terminal tier's gate: the whole argument, of
+    /// which `answers.args_scrubbed` has the start or a summary. Scrubbed with
+    /// the same floor, held in memory only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown_text: Option<String>,
+    /// PERMCARD: `shown_text` is not all of it: the harness's hook cut it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shown_cut: bool,
     /// Only for a `pending-operator` act: the secrets scrub changed its text,
     /// so the text shown is not all of what would run or be sent. The daemon
     /// refuses to allow or to approve it as it stands (409 `text-redacted`).
@@ -905,6 +917,8 @@ impl ActFields {
             side_question: ix.side_question_of(r),
             resume_cost: None,
             cwd: None,
+            shown_text: None,
+            shown_cut: false,
             text_redacted: false,
             target_unclear: false,
             asked_by: None,
@@ -1289,16 +1303,36 @@ async fn fill_resume_cost(
     }
 }
 
-/// Name the full launch directory of a pending `start` (see the module doc).
-/// The caller has checked that this read is the operator's.
-fn fill_start_cwd(state: &KbHandles, act: &mut ActFields) {
-    if act.kind != Kind::Start || act.state != "pending-operator" {
+/// Name the full directory of a pending `start` or permission request, and the
+/// whole argument of the latter (see the module doc). The caller has checked
+/// that this read is the operator's.
+fn fill_operator_only(state: &KbHandles, act: &mut ActFields) {
+    if act.state != "pending-operator" {
         return;
     }
-    act.cwd = state
-        .dispatch_start
-        .current()
-        .and_then(|svc| svc.pending_cwd(act.seq));
+    if act.kind == Kind::Start {
+        act.cwd = state
+            .dispatch_start
+            .current()
+            .and_then(|svc| svc.pending_cwd(act.seq));
+    }
+    if act.kind != Kind::Answer {
+        return;
+    }
+    let request = act.parent.as_deref().unwrap_or(&act.id);
+    if state.dispatch_start.perms.marks(request).is_none() {
+        return;
+    }
+    if let Some(whole) = state.dispatch_start.perms.whole_of(request) {
+        act.shown_text = Some(whole.text);
+        act.shown_cut = whole.cut;
+    }
+    act.cwd = act
+        .to
+        .as_ref()
+        .and_then(|t| t.session_id.as_deref())
+        .and_then(|sid| state.live_registry.row_of(sid))
+        .and_then(|row| row.cwd);
 }
 
 /// Say what the shown text of a pending act leaves out (see the module doc).
@@ -1378,7 +1412,7 @@ pub async fn list(
                 fill_resume_cost(&state, &mut item.act, &stopped).await;
                 fill_shown_text(&state, &mut item.act);
                 if operator {
-                    fill_start_cwd(&state, &mut item.act);
+                    fill_operator_only(&state, &mut item.act);
                 }
             }
             no_store_json(page)
@@ -1426,7 +1460,7 @@ pub async fn show(
             fill_resume_cost(&state, &mut w.act, &stopped).await;
             fill_shown_text(&state, &mut w.act);
             if gate_read(&state, &headers, &identity).await.is_ok() {
-                fill_start_cwd(&state, &mut w.act);
+                fill_operator_only(&state, &mut w.act);
             }
             no_store_json(w)
         }

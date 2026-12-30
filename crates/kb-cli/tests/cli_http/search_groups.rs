@@ -384,11 +384,45 @@ async fn a_choice_narrows_and_what_it_cannot_narrow_is_named() {
     let f = boot().await;
     let text = f.ok(&["search", "walrus paint", "--project", "shed"]);
     assert!(text.contains("BOARDS\n"), "{text}");
+    // No corpus is called like it: documents are named, never shown unfiltered.
     assert!(
-        text.contains("Left out: documents (--project does not apply; use --kb)."),
+        text.contains("documents (kb knows no corpus of this project)"),
         "{text}"
     );
     assert!(!text.contains("DOCUMENTS"), "{text}");
+
+    // The project of the conversations, by the folder they show.
+    let text = f.ok(&["search", "walrus paint", "--project", "proj"]);
+    assert!(text.contains("CONVERSATIONS\n"), "{text}");
+    assert!(text.contains(&format!("kb show '{TALK}")), "{text}");
+    // A corpus with the name of the project is its corpus.
+    let text = f.ok(&["search", "walrus paint", "--project", "notes"]);
+    assert!(text.contains("DOCUMENTS\n1. Shed"), "{text}");
+    assert!(
+        text.contains("no conversation (no project has this name)"),
+        "{text}"
+    );
+
+    // What was written long ago is not of today; the documents changed now.
+    let text = f.ok(&["search", "walrus paint", "--since", "today"]);
+    assert!(text.contains("DOCUMENTS\n1. Shed"), "{text}");
+    assert!(!text.contains("CONVERSATIONS"), "{text}");
+    let out = f.kb(&[
+        "search",
+        "walrus",
+        "--kind",
+        "documents",
+        "--project",
+        "shed",
+    ]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("kb knows no corpus"), "{said}");
+    // An empty name is a mistake, not an old daemon and not every project.
+    let out = f.kb(&["search", "walrus paint", "--project", " "]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("--project is empty"), "{said}");
 
     // `slates` is another name of the boards.
     let text = f.ok(&["search", "walrus paint", "--kind", "slates"]);
@@ -413,6 +447,41 @@ async fn nothing_found_is_an_answer() {
     assert!(text.starts_with("Nothing with these words.\n"), "{text}");
     assert!(text.contains("--also"), "{text}");
     assert!(text.lines().last().unwrap().starts_with("Searched: "));
+}
+
+/// `walrsu` is nowhere. What could be meant is offered, and not searched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_with_a_typing_error_is_named_and_the_nearest_one_offered() {
+    let f = boot().await;
+    let text = f.ok(&["search", "walrsu"]);
+    assert!(text.starts_with("Nothing with these words.\n"), "{text}");
+    let line = format!(
+        "\"walrsu\" finds nothing. Did you mean \"walrus\"? Not searched; to search it: \
+         kb search 'walrus' --daemon '{}'",
+        f.url
+    );
+    assert!(text.lines().any(|l| l == line), "{text}");
+    assert!(
+        !text.contains("kb show"),
+        "nothing else was searched: {text}"
+    );
+
+    let said: Value = serde_json::from_str(&f.ok(&["search", "walrsu", "--json"])).unwrap();
+    assert_eq!(said["words"]["missing"], json!(["walrsu"]), "{said}");
+    assert_eq!(said["words"]["near"]["text"], "walrus", "{said}");
+    let found: Value = serde_json::from_str(&f.ok(&["search", "walrus", "--json"])).unwrap();
+    assert!(found.get("words").is_none(), "enough was found: {found}");
+
+    // The search over one corpus says it too, for that corpus.
+    let one = f.ok(&["search", "walrsu", "--kb", "notes", "--mode", "keyword"]);
+    assert!(one.contains("kb search 'walrus' --kb 'notes'"), "{one}");
+    let wide = f.ok(&["search", "walrsu", "--scope", "all"]);
+    assert!(wide.contains("kb search 'walrus' --scope 'all'"), "{wide}");
+    let other = f.ok(&["search", "walrsu plan", "--kb", "ops", "--mode", "keyword"]);
+    assert!(
+        other.contains("\"walrsu\" is the word that finds nothing."),
+        "{other}"
+    );
 }
 
 /// Without its `hits` a script must not go on; the rest is printed all the same.

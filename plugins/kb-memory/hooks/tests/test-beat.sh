@@ -1772,6 +1772,8 @@ g2_row() { # <label> <payload> <expected summary or NONE>
 g2_row "Bash multi-line" "$(pp Bash '{"command":"ls -la\necho two"}')" "ls -la"
 g2_row "Edit file_path" "$(pp Edit '{"file_path":"/work/demo/src/a.rs","old_string":"SECRET"}')" "/work/demo/src/a.rs"
 g2_row "Read file_path" "$(pp Read '{"file_path":"/work/demo/README.md"}')" "/work/demo/README.md"
+g2_row "an address" "$(pp WebFetch '{"url":"https://example.com/docs","prompt":"SECRET"}')" "https://example.com/docs"
+g2_row "a notebook" "$(pp NotebookEdit '{"notebook_path":"/work/demo/n.ipynb","new_source":"SECRET"}')" "/work/demo/n.ipynb"
 g2_row "MCP tool, no summary" "$(pp mcp__srv__do.it '{"arg":"X"}')" "NONE"
 g2_row "300-char command capped at 120" "$(pp Bash "$(jq -nc --arg c "$LONGC" '{command:$c}')")" "$(printf 'C%.0s' $(seq 1 120))"
 g2_row "control chars stripped" "$(pp Bash "$(jq -nc --arg c "$(printf 'echo\a hi\tthere')" '{command:$c}')")" "echo hi there"
@@ -2539,6 +2541,23 @@ printf '%s' "$ex_batch" 2>/dev/null | env PATH="$EXB" "$BEAT_THROTTLE" claude cl
 [ "$(exec_names)" = bash ] && ok "a batch without a question starts no program but the hook" || bad "batch cost: $(exec_names)"
 hook_asks "$(marker_path he12)" add "" "Bash:1"
 hk_is "with one, the whole payload is read" "unblocked - - agent - -" "$(hk PostToolBatch "$ex_batch")"
+
+# --- which session omp made this one out of -----------------------------------
+cf_in='{"session_id":"s-new","cwd":"/tmp/proj-a","came_from":{"session_id":"s-old","kind":"way","more":1}}'
+o="$(beat_dryrun omp start "$cf_in")"
+[ "$(jq -c '.came_from' <<<"$o" 2>/dev/null)" = '{"session_id":"s-old","kind":"way"}' ] \
+  && ok "came_from: the start beat of omp says it" || bad "came_from (got: $o)"
+cf_bad=0
+for cf in "omp prompt" "omp end" "claude start"; do
+  o="$(beat_dryrun ${cf% *} "${cf#* }" "$cf_in")"
+  [ "$(jget "$o" 'has("came_from")')" = "false" ] || { cf_bad=1; echo "        [$cf] sent: $o"; }
+done
+for cf in '"s-old"' '{"session_id":"s-old"}' '{"kind":"way"}' 'null' '[1]'; do
+  o="$(beat_dryrun omp start '{"session_id":"s-new","cwd":"/tmp/proj-a","came_from":'"$cf"'}')"
+  [ "$(jget "$o" '.event')" = "start" ] && [ "$(jget "$o" 'has("came_from")')" = "false" ] \
+    || { cf_bad=1; echo "        [$cf] sent: $o"; }
+done
+[ "$cf_bad" -eq 0 ] && ok "came_from: no other beat has it, and one it cannot read is left out" || bad "came_from refusals"
 
 echo
 echo "passed=$PASS failed=$FAIL"

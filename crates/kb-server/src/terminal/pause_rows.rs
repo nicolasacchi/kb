@@ -219,6 +219,9 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         group_harness: None,
         group_at_unix: None,
         group_alone: None,
+        origin: None,
+        ways: None,
+        way_count: None,
         extra,
     }
 }

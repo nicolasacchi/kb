@@ -27,6 +27,7 @@ vi.mock("../../../hooks/useKbs", () => ({
   }),
 }));
 
+import { forgetProjectHere, setProjectHere } from "../../../lib/projectHere";
 import { SaveAnswerSheet } from "./SaveAnswerSheet";
 import { forgetSavedForTests } from "./saveNote";
 
@@ -175,5 +176,47 @@ describe("the sheet", () => {
     fireEvent.click(screen.getByTestId("save-answer-cancel"));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(outside).not.toHaveBeenCalled();
+  });
+});
+
+describe("an answer of a project whose corpora kb knows", () => {
+  const seen = (kb: string) => ({ kb, readers: false, guests: false, public_repo: true });
+  const know = (place: string, outside = [] as ReturnType<typeof seen>[]) =>
+    setProjectHere({ place, onPage: true, project: "tools", label: "tools", corpora: ["widgets"], outside });
+  beforeEach(() => {
+    m.card = { card: { summary: { display_name: "Compare the caches", project_slug: "tools" } }, loading: false };
+  });
+  afterEach(() => act(forgetProjectHere));
+
+  it("starts on the project's corpus, listed first, and says why", () => {
+    know("session:sid-1");
+    open();
+    expect(field("corpus").value).toBe("widgets");
+    expect(field("corpus").querySelector("optgroup")?.label).toBe("This project: tools");
+    expect(screen.getByTestId("save-in-note").textContent).toBe("Belongs to tools.");
+  });
+
+  it("stays where it started when the answer comes after it was opened", () => {
+    open();
+    expect(field("corpus").value).toBe("docs");
+    act(() => know("terminal:t1"));
+    expect(field("corpus").querySelector("optgroup")?.label).toBe("This project: tools");
+    expect(field("corpus").value).toBe("docs");
+  });
+
+  it("does not start on a public one", () => {
+    know("terminal:t1", [seen("widgets")]);
+    open();
+    expect(field("corpus").value).toBe("docs");
+    fireEvent.change(field("corpus"), { target: { value: "widgets" } });
+    expect(screen.getByTestId("save-in-note").textContent).toBe("Belongs to tools. It is in a public repository.");
+  });
+
+  it("is not offered the corpora of another project on the page", () => {
+    m.card = { card: { summary: { display_name: "x", project_slug: "other" } }, loading: false };
+    know("terminal:t1");
+    open();
+    expect(field("corpus").value).toBe("docs");
+    expect(field("corpus").querySelector("optgroup")).toBeNull();
   });
 });

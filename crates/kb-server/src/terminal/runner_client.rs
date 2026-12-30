@@ -115,6 +115,10 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // tmux calls of up to 5 s and one write of up to 2 s, and goes on when
         // the relay hangs up.
         RunnerRequest::SetLook { .. } => Duration::from_secs(30),
+        // WAYS-ACT — the runner gives the copy 90 s; typing takes some tmux calls
+        // and up to 3 s for the prompt to show it.
+        RunnerRequest::Copy { .. } => Duration::from_secs(100),
+        RunnerRequest::Swap { .. } | RunnerRequest::Swapped { .. } => Duration::from_secs(30),
         // The runner gives git 10 s, and the disk may be slow.
         RunnerRequest::MakeFolder { .. } => Duration::from_secs(30),
         // SEARCH — the runner stops by itself after 2 s.
@@ -129,7 +133,9 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         }
         // FXLS — a chunk read: the runner opens, reads up to 8 MiB and
         // writes it back; a listing walks at most a few thousand entries.
-        RunnerRequest::FsGet { .. } | RunnerRequest::FsLs { .. } => Duration::from_secs(30),
+        RunnerRequest::FsGet { .. } | RunnerRequest::FsLs { .. } | RunnerRequest::FsDoc { .. } => {
+            Duration::from_secs(30)
+        }
         // CHGDIFF — the runner's own git deadline is 10 s, for the list as for
         // one diff. FILERECENT — a bounded depth-3 walk.
         RunnerRequest::FsDiff { .. }
@@ -254,6 +260,22 @@ impl UnixRunner {
         let line = serde_json::to_string(&req).map_err(|_| RunnerError::BadReply)?;
         let budget = op_budget(&req, self.timeout);
         match tokio::time::timeout(budget, self.fs_get_round_trip(line, len)).await {
+            Err(_) => Err(RunnerError::Timeout),
+            Ok(outcome) => outcome,
+        }
+    }
+
+    /// Read one document whole, below the folder a session worked in
+    /// (KEEPPLANS): the framing of [`fs_get`](Self::fs_get), no terminal.
+    pub(crate) async fn fs_doc(&self, cwd: &str, path: &str) -> Result<FsGetReply, RunnerError> {
+        let req = RunnerRequest::FsDoc {
+            cwd: cwd.to_string(),
+            path: path.to_string(),
+        };
+        let line = serde_json::to_string(&req).map_err(|_| RunnerError::BadReply)?;
+        let budget = op_budget(&req, self.timeout);
+        let most = super::upload::CHUNK_MAX_BYTES as u64;
+        match tokio::time::timeout(budget, self.fs_get_round_trip(line, most)).await {
             Err(_) => Err(RunnerError::Timeout),
             Ok(outcome) => outcome,
         }
@@ -1167,6 +1189,18 @@ mod tests {
             git: true,
         };
         assert_eq!(op_budget(&folder, base), Duration::from_secs(30));
+        // The runner stops a copy after 90 s.
+        let copy = RunnerRequest::Copy {
+            sid: "a".into(),
+            to_sid: "b".into(),
+            before: None,
+        };
+        assert!(op_budget(&copy, base) > Duration::from_secs(90));
+        let swap = RunnerRequest::Swap {
+            id: "abcd1234".into(),
+            to_sid: "b".into(),
+        };
+        assert_eq!(op_budget(&swap, base), Duration::from_secs(30));
         // EXEC: the command's own limit plus 15 s, with the runner's
         // default (30) and clamp (1..=120) applied, never below the base.
         let exec = |timeout_secs: Option<u64>| RunnerRequest::Exec {

@@ -13,9 +13,11 @@ import {
   CLOSE_VERB,
   END_VERB,
   FONT_RESET_VERB,
+  FROM_EARLIER_VERB,
   MORE_VERBS,
   MORE_VERB_IDS,
   SLIM_AWAY,
+  TO_EARLIER_VERB,
   VERBS_GROUP,
   VIEW_GROUP,
   barGroup,
@@ -41,7 +43,7 @@ const PHONE_LABELS: Partial<Record<MoreVerbId, string>> = {
 };
 
 describe("moreVerbs", () => {
-  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Upload files, Expand output, Full screen, Hide bar, Move to group, the second terminal, then View, then Close and End", () => {
+  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Upload files, the earlier messages, Expand output, Full screen, Hide bar, Move to group, the second terminal, then View, then Close and End", () => {
     expect(MORE_VERB_IDS).toEqual([
       "conversation",
       "conversationOnly",
@@ -54,6 +56,8 @@ describe("moreVerbs", () => {
       "model",
       "find",
       "attach",
+      "fromEarlier",
+      "toEarlier",
       "expand",
       "fullscreen",
       "hideBar",
@@ -109,6 +113,12 @@ describe("moreVerbs", () => {
     expect(ATTACH_VERB.bar).toBeUndefined();
     expect(MORE_VERB_IDS.indexOf("attach")).toBe(MORE_VERB_IDS.indexOf("find") + 1);
     expect(BAR_VERBS.map((v) => v.id as string)).not.toContain("attach");
+  });
+
+  it("the earlier messages are rows only, after Upload files", () => {
+    for (const v of [FROM_EARLIER_VERB, TO_EARLIER_VERB]) expect(v.bar).toBeUndefined();
+    expect(FROM_EARLIER_VERB.label).toBe("From an earlier message...");
+    expect(TO_EARLIER_VERB.label).toBe("Switch to the earlier way");
   });
 
   it("the Colours row says what the terminal is drawn in now", () => {

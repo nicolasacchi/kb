@@ -333,6 +333,18 @@ impl KbPaths {
         self.state.join("groups.json")
     }
 
+    /// `<state>/session-links.jsonl` — which session was opened from which, by
+    /// whom and when: one line for each step of an act (`kb-session-link/1`).
+    pub fn session_links_file(&self) -> PathBuf {
+        self.state.join("session-links.jsonl")
+    }
+
+    /// `<state>/session-names.json` — the names a person gave to sessions
+    /// (`kb-session-names/1`).
+    pub fn session_names_file(&self) -> PathBuf {
+        self.state.join("session-names.json")
+    }
+
     /// `<state>/ebooks.json` — the books sent to Folio, which of them are kept
     /// up to date, and which comment came from which note (`kb-ebooks/1`).
     pub fn ebooks_file(&self) -> PathBuf {
@@ -633,6 +645,18 @@ impl KbPaths {
             ),
             member("ideas.json", self.ideas_file(), Daemon, Persistent(Copy)),
             member("groups.json", self.groups_file(), Daemon, Persistent(Copy)),
+            member(
+                "session-links.jsonl",
+                self.session_links_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
+                "session-names.json",
+                self.session_names_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
             member("ebooks.json", self.ebooks_file(), Daemon, Persistent(Copy)),
             // Not packed: whoever has it can send notifications to the
             // operator's devices. After a restore a device registers again.
@@ -1225,6 +1249,26 @@ mod tests {
         assert!(!paths
             .term_commands_file()
             .starts_with(tmp.path().join("corpus")));
+    }
+
+    /// The given names are ONE daemon-wide file in the state dir, outside every
+    /// kb dir: `kb reset` and a re-index leave them.
+    #[test]
+    fn session_names_member_is_daemon_persistent_and_outside_every_kb_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let kb = KbName::new("canon").unwrap();
+        let file = paths.session_names_file();
+        assert_eq!(file, tmp.path().join("state/smoke/session-names.json"));
+        let members = paths.state_members(&kb);
+        let m = members
+            .iter()
+            .find(|m| m.name == "session-names.json")
+            .expect("session-names.json must be registered");
+        assert_eq!(m.scope, StateScope::Daemon);
+        assert!(m.is_persistent());
+        assert_eq!(m.path, file);
+        assert!(!file.starts_with(paths.kb_state(&kb)));
     }
 
     /// The saved launches are ONE daemon-wide file in the state dir,

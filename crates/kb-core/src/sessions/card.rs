@@ -10,7 +10,9 @@
 //! decisions, commit subjects). Every list has an explicit total order;
 //! no `HashMap` iteration reaches output.
 
+use crate::sessions::links::{link_lines, SessionWay};
 use crate::sessions::live::{Confidence, Holder, LiveState, SaveNote};
+use crate::sessions::shared::SharedAnswers;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -175,13 +177,25 @@ pub struct SummaryLane {
     /// V0047 lineage (surfaced, never scored); `None` for top-level rows.
     pub root_session_id: Option<String>,
     pub parent_session_id: Option<String>,
-    /// V0048 handoff lineage (surfaced, never scored): the session this one
-    /// continues, read from the marker on its first real prompt. Absent for
-    /// an ordinary session.
+    /// Which session it came from and which came from it (`kb-session-link/1`,
+    /// surfaced, never scored). Absent when kb knows of none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionWay>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<SessionWay>,
+    /// How many ways the conversation has, what this one copied of an older one,
+    /// and the files another way changed too, as a session row says them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedAnswers>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed_in_both: Vec<String>,
+    /// The older field of `origin`, only where the conversation goes on. Absent
+    /// for an ordinary session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continued_from: Option<SessionLink>,
-    /// V0048 handoff lineage (surfaced, never scored): the newest sessions
-    /// whose `continued_from` is this session (any kb). Absent when none.
+    /// The same for `ways`, the newest first. Absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub continued_in: Vec<SessionLink>,
     /// How many newest-capture rows share this tree root (the same count
@@ -299,6 +313,35 @@ pub struct DocumentItem {
     pub action: String,
 }
 
+/// A Markdown or HTML file the session made below the folder it worked in, and
+/// that is in no corpus (KEEPPLANS). Named from the transcript: whether it is
+/// still there is not known.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LeftItem {
+    // Below the folder of the session. (Plain comments: a doc comment would be
+    // copied into the generated TS binding.)
+    pub path: String,
+    // When the session last wrote it (unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub at: Option<i64>,
+    // The copy somebody kept in kb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub kept: Option<KeptCopy>,
+}
+
+/// Where a kept copy is, and when it was kept (unix seconds). Also the answer
+/// of the keep door.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct KeptCopy {
+    pub kb: String,
+    pub source_relative: String,
+    pub at: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct FilesLane {
     pub available: bool,
@@ -316,6 +359,10 @@ pub struct FilesLane {
     pub documents: Vec<DocumentItem>,
     /// Every such document, not just the emitted ones.
     pub documents_total: u32,
+    /// The documents left in the folder, the newest first, first 20.
+    pub left: Vec<LeftItem>,
+    /// Every such file, not just the emitted ones.
+    pub left_total: u32,
 }
 
 impl FilesLane {
@@ -789,17 +836,8 @@ fn render_section_lines(card: &SessionCard) -> Vec<(String, Vec<String>)> {
         if let Some(parent) = &s.parent_session_id {
             lines.push(sanitize_line(&format!("parent: {parent}")));
         }
-        if let Some(from) = &s.continued_from {
-            lines.push(sanitize_line(&format!(
-                "continued from: {} {}",
-                from.harness, from.session_id
-            )));
-        }
-        for to in &s.continued_in {
-            lines.push(sanitize_line(&format!(
-                "continued in: {} {}",
-                to.harness, to.session_id
-            )));
+        for line in link_lines(s.origin.as_ref(), &s.ways) {
+            lines.push(sanitize_line(&line));
         }
         lines.push(sanitize_line(&format!("children: {}", s.child_total)));
         if s.segment_chain.len() >= 2 {
@@ -1320,6 +1358,11 @@ mod tests {
             segment_chain: Vec::new(),
             root_session_id: Some("root-1".to_string()),
             parent_session_id: None,
+            origin: None,
+            ways: Vec::new(),
+            way_count: None,
+            shared: None,
+            changed_in_both: Vec::new(),
             continued_from: Some(SessionLink {
                 harness: "claude".to_string(),
                 session_id: "src-1".to_string(),

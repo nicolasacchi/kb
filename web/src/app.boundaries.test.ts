@@ -111,6 +111,7 @@ const REQUIRED = [
   "pulse",
   "peek",
   "page-count",
+  "project-here",
 ];
 
 describe("app.tsx boundaries (BPH-A1, invariant #32)", () => {
@@ -136,6 +137,7 @@ describe("app.tsx boundaries (BPH-A1, invariant #32)", () => {
     const by = (l: string) => hosts.find((h) => h.label === l)!;
     expect(by("notify").skippedInSafe).toBe(true);
     expect(by("page-count").skippedInSafe).toBe(true);
+    expect(by("project-here").skippedInSafe).toBe(true);
     expect(by("pulse").skippedInSafe).toBe(true);
     expect(by("peek").skippedInSafe).toBe(true);
     expect(by("new-build-notice").skippedInSafe).toBe(true);

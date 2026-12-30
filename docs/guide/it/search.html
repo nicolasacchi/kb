@@ -40,6 +40,7 @@
   <ol>
     <li><a href="#modes">Tre modi</a></li>
     <li><a href="#cli">CLI e API</a></li>
+    <li><a href="#words">Quando una parola non trova niente</a></li>
     <li><a href="#filters">Ambito e filtri</a></li>
     <li><a href="#models">Embedding e modelli</a></li>
     <li><a href="#bench">Misurare la qualità</a></li>
@@ -75,6 +76,11 @@ kb search "borrow checker" --offline          # keyword-only, no daemon
 # HTTP (loopback needs no token)
 curl -s 'http://127.0.0.1:4000/api/search?q=borrow&amp;kb=canon&amp;mode=hybrid'</code></pre>
 <p><code>kb find &lt;path-or-name&gt;</code> risolve l’id a 12 hex e i path quando si sa già all’incirca quale file. <code>kb get</code> / <code>kb cat</code> recuperano metadati o HTML una volta che si ha un id; <code>kb read</code> apre il permalink SPA (o il file locale) nel browser, non scarica il contenuto su stdout.</p>
+</section>
+
+<section id="words">
+<h2>Quando una parola non trova niente</h2>
+<p>Con due risultati o meno, la pagina Cerca e <code>kb search</code> dicono qual è la parola che non trova niente. Se una parola vicina c’è davvero, la propongono: <em>raspberry</em> per <code>rasberry</code>, <em>caffè</em> per <code>caffe</code>, <em>backup plan</em> per <code>backupplan</code>. Nella pagina è un solo pulsante, nel terminale un solo comando. kb non cerca mai l’altra parola da solo.</p>
 </section>
 
 <section id="filters">

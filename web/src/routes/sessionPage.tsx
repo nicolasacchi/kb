@@ -37,6 +37,7 @@ import { ResearchSection } from "../components/sessions/ResearchSection";
 import { HandoffDialog, handoffTargets } from "../components/HandoffPanel";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
 import CommentBody from "../components/CommentBody";
+import { RENAME_LABEL, RenameSession } from "../components/RenameSession";
 import { SessionSnooze, useSnoozeMoreRows } from "../components/SnoozeControl";
 import { useSessionGroup, useSessionPlace } from "../components/SessionGroup";
 import { useIdentity } from "../hooks/useArtifactHost";
@@ -44,13 +45,17 @@ import { useGroups } from "../terminal/groups/useGroups";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
 import { formatActiveDuration, harnessGlyph } from "../lib/sessionChips";
 import { HelperSaid } from "../components/sessions/HelperSaid";
+import { LeftInFolder } from "../components/sessions/LeftInFolder";
 import { SessionProse } from "../components/sessions/SessionProse";
+import { hasWays, WaysBlock, wayRows, type WaysOf } from "../components/sessions/WaysBlock";
 import { apartHints } from "../lib/sessionApart";
 import { helperOf, helperTurnUrl, replayUrl, sessionsUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
+import { boardReason } from "../lib/boardWords";
 import { saidAt, wayBack, type WayBack } from "../lib/foundPlace";
 import { docKey, setLastResult } from "../lib/lastGalleryUrl";
 import { sessionExportUrl, triggerDownload } from "../lib/download";
+import { useDocsDoor } from "../lib/projectHere";
 import { launchHarnessLabel } from "../lib/termLaunch";
 import { relativeAge } from "../lib/time";
 import { toast } from "../lib/toast";
@@ -97,6 +102,16 @@ function Section({
   );
 }
 
+/// WAYS-SEEN - the sessions that belong with this one. Nothing where there are none.
+function WaysSection({ of, open, now }: { of: WaysOf; open: boolean; now: number }) {
+  if (!hasWays(of)) return null;
+  return (
+    <Section name="ways" title="Ways" open={open}>
+      <WaysBlock of={of} nowMs={now} />
+    </Section>
+  );
+}
+
 /// WAYS - the session's state, in the words of the Terminals page (`runState.ts`): waiting and cold are "idle". A
 /// session that finished, or that the daemon presumes ended, keeps its own word; one that is not live has ended.
 /// `runs`: a program holds it all the same (the page says where), so a long silence is no end.
@@ -125,6 +140,7 @@ function QuietLine({ card, now, runs, group }: { card: SessionCard; now: number;
   const sum = card.summary;
   const { terminal, live } = card;
   const ended = pageState(live, runs).mark === "ended";
+  const docs = useDocsDoor("session", card.session_id);
   const at = (secs: number) => ({ title: `${relativeAge(secs, now)} ago`, children: fmtDate(secs) });
   const inParent = terminal.available && terminal.admitted && terminal.via === "root";
   const facts: ReactNode[] = [
@@ -154,6 +170,12 @@ function QuietLine({ card, now, runs, group }: { card: SessionCard; now: number;
       ) : (
         <span data-testid="session-term-root-link">Terminal in parent session</span>
       )),
+    // Last, because its answer can come after the rest: nothing on the line moves.
+    docs && (
+      <Link to={docs.to} title={docs.title} data-testid="session-project-docs">
+        {docs.text}
+      </Link>
+    ),
   ].filter(Boolean);
   return (
     <p className="kb-sp__sub" data-testid="session-facts">
@@ -226,6 +248,7 @@ function PageHead({
 }) {
   const navigate = useNavigate();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const backTo: WayBack = from ?? { to: sessionsUrl() };
   // A part of a long session runs where the session does. The chain says so at once, but only while the first part has a
   // capture. A subagent runs in its parent's terminal, which the card names as well.
@@ -237,7 +260,19 @@ function PageHead({
   const root = card.summary.root_session_id;
   const admitted = useIdentity()?.terminal_admitted === true;
   const group = useSessionGroup(root ?? sid, { title, project: card.summary.project_slug ?? "", movable: admitted && !root });
-  const base = group.row === null ? given : [group.row, ...given];
+  const rename: MoreRow = {
+    icon: <Icon.Pen aria-hidden="true" />,
+    label: RENAME_LABEL,
+    testId: "session-rename-open",
+    onSelect: () => setRenaming(true),
+  };
+  const base = group.row === null ? [rename, ...given] : [rename, group.row, ...given];
+  const dialogs = (
+    <>
+      {group.dialog}
+      {renaming ? <RenameSession sid={sid} title={title} onClose={() => setRenaming(false)} /> : null}
+    </>
+  );
   // ELSEWHERE - a session that runs now is not gone on with here: a line says where it runs, and the second copy is
   // behind "...", with what it would mean.
   const busy = door?.kind === "busy" ? door : null;
@@ -287,7 +322,7 @@ function PageHead({
           />
         </div>
         {facts}
-        {group.dialog}
+        {dialogs}
       </header>
     );
   }
@@ -325,7 +360,7 @@ function PageHead({
         renderLink={renderLink}
         rows={rows}
       />
-      {group.dialog}
+      {dialogs}
     </header>
   );
 }
@@ -516,6 +551,7 @@ function LiveOnlyPage({
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={phone} />
       <SessionSnooze sid={sid} />
+      <WaysSection of={card.summary} open={!phone} now={now} />
     </div>
   );
 }
@@ -659,11 +695,12 @@ function Page() {
   const recalled = card.memory.available ? card.memory.recalled : [];
   const documents = card.files.available ? (card.files.documents ?? []) : [];
   const documentsTotal = Math.max(card.files.documents_total ?? 0, documents.length);
+  const left = card.files.available ? (card.files.left ?? []) : [];
   // A section with nothing in it is not drawn: one line at the end of the page names them all. A lane that could
   // not be read keeps its section, because it has a reason to give.
   const has = {
     children: !card.children.available || card.children.total > 0,
-    documents: documents.length > 0,
+    documents: documents.length > 0 || left.length > 0,
     files: !card.files.available || card.files.total > 0,
     decisions: !card.decisions.available || card.decisions.total > 0,
     commits: !card.commits.available || card.commits.commits.length > 0,
@@ -685,7 +722,7 @@ function Page() {
     has.decisions ? null : "decisions",
     has.commits ? null : "commits",
     has.memory ? null : "memories",
-    has.slate ? null : "slate",
+    has.slate ? null : "board",
     has.comments ? null : "comments and readings",
     has.images || images.loading ? null : "images",
   ].filter((s) => s !== null);
@@ -706,7 +743,7 @@ function Page() {
 
   const leaf = (n: string) => "/sessions/" + encodeURIComponent(n);
 
-  // What "..." holds: the other ways to go on, then the lineage (root/parent, continued from/in), the replay and the
+  // What "..." holds: the other ways to go on, then the root or parent session, on a phone the sessions that belong with it, the replay and the
   // transcript, which a phone draws nowhere else.
   const other = handoffTargets(sum.harness)[0];
   const moreRows: MoreRow[] = [];
@@ -734,20 +771,14 @@ function Page() {
       testId: "session-tree-link",
     });
   }
-  if (sum.continued_from) {
+  // On a phone the block of the page is far down: its sessions are here too.
+  for (const row of isMobile ? wayRows(sum) : []) {
     moreRows.push({
       icon: <Icon.Branch aria-hidden="true" />,
-      label: `continued from ${sum.continued_from.harness} session`,
-      href: leaf(sum.continued_from.session_id),
-      testId: "session-continued-from",
-    });
-  }
-  for (const l of sum.continued_in ?? []) {
-    moreRows.push({
-      icon: <Icon.Branch aria-hidden="true" />,
-      label: `continued in ${l.harness} session`,
-      href: leaf(l.session_id),
-      testId: "session-continued-in",
+      label: row.label,
+      caption: row.caption,
+      href: row.href,
+      testId: "session-way",
     });
   }
   moreRows.push({
@@ -791,25 +822,6 @@ function Page() {
             {sum.root_session_id ? "root session" : "parent session"}
           </Link>
         </>
-      )}
-      {sum.continued_from && (
-        <>
-          {" · "}
-          <Link to={leaf(sum.continued_from.session_id)} data-testid="session-continued-from">
-            continued from {sum.continued_from.harness} session
-          </Link>
-        </>
-      )}
-      {sum.continued_in && sum.continued_in.length > 0 && (
-        <span data-testid="session-continued-in">
-          {" · continued in "}
-          {sum.continued_in.map((l, i) => (
-            <span key={`${l.session_id}:${i}`}>
-              {i > 0 && ", "}
-              <Link to={leaf(l.session_id)}>{l.harness} session</Link>
-            </span>
-          ))}
-        </span>
       )}
     </>
   );
@@ -905,6 +917,8 @@ function Page() {
         )}
       </Section>
 
+      <WaysSection of={sum} open={open} now={now} />
+
       {!isMobile && (
       <Section name="transcript" title="Transcript" open={open}>
         <p className="kb-sp__links">
@@ -940,9 +954,11 @@ function Page() {
         <ChildrenSection sid={sid} lane={card.children} open={open || wanted === "sec-children"} />
       )}
 
-      {/* Only corpus documents, each a link; Files below stays the plain list of paths. */}
+      {/* Corpus documents, each a link, then what the session left outside kb; Files below stays the plain list of
+          paths. */}
       {has.documents && (
-      <Section name="documents" title={`Documents · ${documentsTotal}`} open={open}>
+      <Section name="documents" title={documentsTotal > 0 ? `Documents · ${documentsTotal}` : "Documents"} open={open}>
+        {documents.length > 0 && (
         <ul className="kb-sp__list kb-sp__docs">
           {documents.map((d) => (
             <li key={`${d.kb}:${d.source_relative}`}>
@@ -954,9 +970,11 @@ function Page() {
             </li>
           ))}
         </ul>
+        )}
         {documentsTotal > documents.length && (
           <p className="kb-sp__caption">showing {documents.length} of {documentsTotal}</p>
         )}
+        <LeftInFolder sid={sid} items={left} total={Math.max(card.files.left_total ?? 0, left.length)} />
       </Section>
       )}
 
@@ -1110,9 +1128,9 @@ function Page() {
       )}
 
       {has.slate && (
-      <Section name="slate" title="Slate" open={open}>
+      <Section name="slate" title="Board" open={open}>
         {!card.slate.available ? (
-          <Unavailable reason={card.slate.reason} />
+          <Unavailable reason={boardReason(card.slate.reason)} />
         ) : (
           <>
             <p>

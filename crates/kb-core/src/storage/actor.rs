@@ -41,11 +41,13 @@ use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpda
 use crate::metrics::{PipelineMetrics, StorageKind};
 use crate::queue_wait::QueueWait;
 use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
+use crate::sessions::links::{LinkRow, OriginFacts};
+use crate::sessions::shared::Twice;
 use crate::sessions::starts::StartRow;
 use crate::sessions::CorpusProjects;
 use crate::storage::lance::{
     CompactStats, DatasetStats, DocSummary, EmbeddingPair, RecallFilter, RecallQuery, RecallRow,
-    RowFilter, RowKinds, Storage,
+    RowFilter, RowKinds, Storage, WordAsk, WordRow,
 };
 use crate::storage::schema::{ChunkDoc, Doc};
 use crate::storage::sqlite::{
@@ -396,6 +398,11 @@ pub enum StorageMsg {
         q: String,
         limit: u32,
         reply: oneshot::Sender<Result<Vec<crate::boundary_search::BoundaryCandidate>>>,
+    },
+    /// The rows with a word, or with one near it. See `Storage::rows_with_word`.
+    RowsWithWord {
+        ask: WordAsk,
+        reply: oneshot::Sender<Result<Vec<WordRow>>>,
     },
     /// v0.1: vector-only semantic query. `query_vec` must match the kb's
     /// embedding model dimension (384 for bge-small).
@@ -1373,6 +1380,8 @@ pub enum StorageMsg {
         folder: Option<String>,
         /// P6 — optional keyword filter (title/first_user_prompt/cwd).
         q: Option<String>,
+        /// The sessions `q` finds by a name kept elsewhere.
+        named: Vec<String>,
         /// W3.A — optional `?project=` filter (SQL WHERE, same coherence
         /// rule as `folder`).
         project: crate::sessions::ProjectFilter,
@@ -1421,12 +1430,6 @@ pub enum StorageMsg {
         parent_of: Option<String>,
         reply: oneshot::Sender<Result<Vec<String>>>,
     },
-    /// V0048 — the sessions continuing a session by handoff
-    /// (`Db::sessions_continued_in`).
-    SessionsContinuedIn {
-        session_id: String,
-        reply: oneshot::Sender<Result<Vec<(String, String)>>>,
-    },
     /// BRIEF13 — newest-capture session ids starting with a prefix
     /// (`Db::sessions_ids_with_prefix`).
     SessionsIdsWithPrefix {
@@ -1447,6 +1450,7 @@ pub enum StorageMsg {
     },
     /// Sessions enrichment — the folder facet (distinct cwd + count + latest).
     SessionsFolders {
+        twice: HashMap<String, Twice>,
         reply: oneshot::Sender<Result<Vec<FolderStats>>>,
     },
     /// v0.44 F10 — per-session recall-coverage inputs (derived, read-only).
@@ -1457,6 +1461,7 @@ pub enum StorageMsg {
     /// W3.A/P4 — the `/api/sessions/projects` facet's per-project rollup.
     SessionsProjectsStats {
         rule: crate::sessions::ProjectRule,
+        twice: HashMap<String, Twice>,
         reply: oneshot::Sender<Result<Vec<ProjectStatsRow>>>,
     },
     /// What the captures say about slugs (`Db::sessions_project_rows`).
@@ -1624,6 +1629,42 @@ pub enum StorageMsg {
         usage_json: String,
         only_missing: bool,
         reply: oneshot::Sender<Result<usize>>,
+    },
+    /// V0054 — store what one capture says of its origin
+    /// (`Db::sessions_set_origin`).
+    SessionsSetOrigin {
+        artifact_id: String,
+        facts: Box<OriginFacts>,
+        reply: oneshot::Sender<Result<usize>>,
+    },
+    /// V0055 — store what one capture shares with its family
+    /// (`Db::sessions_set_shared`).
+    SessionsSetShared {
+        artifact_id: String,
+        shared_json: String,
+        reply: oneshot::Sender<Result<usize>>,
+    },
+    /// V0055 — every capture that was compared (read lane).
+    SessionsSharedParts {
+        reply: oneshot::Sender<Result<Vec<(String, bool, String)>>>,
+    },
+    /// V0054 — the captures with a link, and those of some ids (read lane).
+    SessionsLinkRows {
+        ids: Vec<String>,
+        reply: oneshot::Sender<Result<Vec<LinkRow>>>,
+    },
+    /// V0054 — where a copy without a pointer is looked for (read lane).
+    SessionsLinkNeighbours {
+        session_id: String,
+        since_unix: i64,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<String>>>,
+    },
+    /// V0054 — a page of the walk over every capture (read lane).
+    SessionsLinkCaptures {
+        after: String,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<(String, String, String)>>>,
     },
     /// V0053 — the usage of the sessions active since an instant (read lane).
     SessionsUsageSince {
@@ -1898,6 +1939,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
         // Searches — the latency-sensitive foreground reads.
         StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
+            | StorageMsg::RowsWithWord { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::RankedAmong { .. }
@@ -2022,7 +2064,6 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsChildrenPage { .. }
             | StorageMsg::SessionsChildrenCount { .. }
             | StorageMsg::SessionsRootOf { .. }
-            | StorageMsg::SessionsContinuedIn { .. }
             | StorageMsg::SessionsIdsWithPrefix { .. }
             | StorageMsg::SessionsChildCounts { .. }
             | StorageMsg::SessionsFolders { .. }
@@ -2051,6 +2092,10 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsActiveSince { .. }
             | StorageMsg::SessionsUsageSince { .. }
             | StorageMsg::SessionsUsageMissing { .. }
+            | StorageMsg::SessionsLinkRows { .. }
+            | StorageMsg::SessionsSharedParts { .. }
+            | StorageMsg::SessionsLinkNeighbours { .. }
+            | StorageMsg::SessionsLinkCaptures { .. }
             | StorageMsg::SessionResearchForSession { .. }
             | StorageMsg::SessionResearchForSessions { .. }
             | StorageMsg::SessionResearchByJob { .. }
@@ -2096,6 +2141,7 @@ fn is_lance_read(msg: &StorageMsg) -> bool {
         msg,
         StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
+            | StorageMsg::RowsWithWord { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::RankedAmong { .. }
@@ -2203,6 +2249,9 @@ async fn serve_lance_read(storage: &Storage, msg: StorageMsg) {
         }
         StorageMsg::BoundaryCandidates { q, limit, reply } => {
             let _ = reply.send(storage.boundary_candidates(&q, limit).await);
+        }
+        StorageMsg::RowsWithWord { ask, reply } => {
+            let _ = reply.send(storage.rows_with_word(&ask).await);
         }
         StorageMsg::VectorQuery {
             query_vec,
@@ -2600,6 +2649,7 @@ impl MessageClass {
             } => Self::Listing,
             StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
+            | StorageMsg::RowsWithWord { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::RankedAmong { .. }
@@ -2618,7 +2668,6 @@ impl MessageClass {
             | StorageMsg::SessionsChildrenCount { .. }
             | StorageMsg::SessionsChildrenIds { .. }
             | StorageMsg::SessionsRootOf { .. }
-            | StorageMsg::SessionsContinuedIn { .. }
             | StorageMsg::SessionsIdsWithPrefix { .. }
             | StorageMsg::SessionsChildCounts { .. }
             | StorageMsg::SessionsFolders { .. }
@@ -2650,6 +2699,10 @@ impl MessageClass {
             | StorageMsg::SessionsActiveSince { .. }
             | StorageMsg::SessionsUsageSince { .. }
             | StorageMsg::SessionsUsageMissing { .. }
+            | StorageMsg::SessionsLinkRows { .. }
+            | StorageMsg::SessionsSharedParts { .. }
+            | StorageMsg::SessionsLinkNeighbours { .. }
+            | StorageMsg::SessionsLinkCaptures { .. }
             | StorageMsg::MemoryRecallsCountsForIds { .. }
             | StorageMsg::MemoryRecallsWeeklyForIds { .. }
             | StorageMsg::MemoryRecallsServedToSession { .. }
@@ -3918,6 +3971,7 @@ impl StorageActor {
             // rather than caught by a wildcard, so a new message has to choose.
             msg @ (StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
+            | StorageMsg::RowsWithWord { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::RankedAmong { .. }
@@ -4997,6 +5051,7 @@ impl StorageActor {
                 before_id,
                 folder,
                 q,
+                named,
                 project,
                 substance,
                 harness,
@@ -5011,6 +5066,7 @@ impl StorageActor {
                     before_id,
                     folder.as_deref(),
                     q.as_deref(),
+                    &named,
                     &project,
                     &substance,
                     &harness,
@@ -5058,9 +5114,6 @@ impl StorageActor {
                         .sessions_children_ids(root_of.as_deref(), parent_of.as_deref()),
                 );
             }
-            StorageMsg::SessionsContinuedIn { session_id, reply } => {
-                let _ = reply.send(self.db.sessions_continued_in(&session_id));
-            }
             StorageMsg::SessionsIdsWithPrefix {
                 prefix,
                 limit,
@@ -5074,14 +5127,14 @@ impl StorageActor {
             StorageMsg::SessionsChildCounts { ids, reply } => {
                 let _ = reply.send(self.db.sessions_child_counts(&ids));
             }
-            StorageMsg::SessionsFolders { reply } => {
-                let _ = reply.send(self.db.sessions_folders());
+            StorageMsg::SessionsFolders { twice, reply } => {
+                let _ = reply.send(self.db.sessions_folders(&twice));
             }
             StorageMsg::SessionsRecallCoverage { since_unix, reply } => {
                 let _ = reply.send(self.db.sessions_recall_coverage(since_unix));
             }
-            StorageMsg::SessionsProjectsStats { rule, reply } => {
-                let _ = reply.send(self.db.sessions_projects_stats(&rule));
+            StorageMsg::SessionsProjectsStats { rule, twice, reply } => {
+                let _ = reply.send(self.db.sessions_projects_stats(&rule, &twice));
             }
             StorageMsg::SessionsProjectRows { reply } => {
                 let _ = reply.send(self.db.sessions_project_rows());
@@ -5234,6 +5287,44 @@ impl StorageActor {
                     .db
                     .sessions_set_usage(&artifact_id, &usage_json, only_missing);
                 let _ = reply.send(result);
+            }
+            StorageMsg::SessionsSetOrigin {
+                artifact_id,
+                facts,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_set_origin(&artifact_id, &facts));
+            }
+            StorageMsg::SessionsSetShared {
+                artifact_id,
+                shared_json,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_set_shared(&artifact_id, &shared_json));
+            }
+            StorageMsg::SessionsSharedParts { reply } => {
+                let _ = reply.send(self.db.sessions_shared_parts());
+            }
+            StorageMsg::SessionsLinkRows { ids, reply } => {
+                let _ = reply.send(self.db.sessions_link_rows(&ids));
+            }
+            StorageMsg::SessionsLinkCaptures {
+                after,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_link_captures(&after, limit));
+            }
+            StorageMsg::SessionsLinkNeighbours {
+                session_id,
+                since_unix,
+                limit,
+                reply,
+            } => {
+                let near = self
+                    .db
+                    .sessions_link_neighbours(&session_id, since_unix, limit);
+                let _ = reply.send(near);
             }
             StorageMsg::SessionsUsageSince {
                 since_unix,
@@ -5964,6 +6055,12 @@ impl StorageHandle {
         limit: u32,
     ) -> Result<Vec<crate::boundary_search::BoundaryCandidate>> {
         self.send_and_await(|reply| StorageMsg::BoundaryCandidates { q, limit, reply })
+            .await
+    }
+
+    /// The rows with a word, or with one near it. See `Storage::rows_with_word`.
+    pub async fn rows_with_word(&self, ask: WordAsk) -> Result<Vec<WordRow>> {
+        self.send_and_await(|reply| StorageMsg::RowsWithWord { ask, reply })
             .await
     }
 
@@ -7652,6 +7749,7 @@ impl StorageHandle {
             before_id,
             folder,
             q,
+            Vec::new(),
             project,
             substance,
             harness,
@@ -7672,6 +7770,7 @@ impl StorageHandle {
         before_id: Option<String>,
         folder: Option<String>,
         q: Option<String>,
+        named: Vec<String>,
         project: crate::sessions::ProjectFilter,
         substance: Vec<String>,
         harness: Vec<String>,
@@ -7685,6 +7784,7 @@ impl StorageHandle {
             before_id,
             folder,
             q,
+            named,
             project,
             substance,
             harness,
@@ -7758,13 +7858,6 @@ impl StorageHandle {
         .await
     }
 
-    /// V0048 — `(harness, session_id)` of every session continuing
-    /// `session_id` by handoff (see `Db::sessions_continued_in`).
-    pub async fn sessions_continued_in(&self, session_id: String) -> Result<Vec<(String, String)>> {
-        self.send_and_await(|reply| StorageMsg::SessionsContinuedIn { session_id, reply })
-            .await
-    }
-
     /// BRIEF13 — `(session_id, harness, title)` of the newest-capture
     /// sessions whose id starts with `prefix` (see
     /// `Db::sessions_ids_with_prefix`).
@@ -7795,9 +7888,13 @@ impl StorageHandle {
     }
 
     /// Sessions enrichment — the folder facet: `(cwd, count, latest_started_at)`
-    /// per distinct working directory, newest-active first.
-    pub async fn sessions_folders(&self) -> Result<Vec<FolderStats>> {
-        self.send_and_await(|reply| StorageMsg::SessionsFolders { reply })
+    /// per distinct working directory, newest-active first. `twice` is what the
+    /// sums leave out (see `Db::sessions_folders`).
+    pub async fn sessions_folders(
+        &self,
+        twice: HashMap<String, Twice>,
+    ) -> Result<Vec<FolderStats>> {
+        self.send_and_await(|reply| StorageMsg::SessionsFolders { twice, reply })
             .await
     }
 
@@ -7815,8 +7912,9 @@ impl StorageHandle {
     pub async fn sessions_projects_stats(
         &self,
         rule: crate::sessions::ProjectRule,
+        twice: HashMap<String, Twice>,
     ) -> Result<Vec<ProjectStatsRow>> {
-        self.send_and_await(|reply| StorageMsg::SessionsProjectsStats { rule, reply })
+        self.send_and_await(|reply| StorageMsg::SessionsProjectsStats { rule, twice, reply })
             .await
     }
 
@@ -8112,6 +8210,82 @@ impl StorageHandle {
             artifact_id,
             usage_json,
             only_missing,
+            reply,
+        })
+        .await
+    }
+
+    /// V0054 — store what one capture says of the session it was copied from
+    /// (see `Db::sessions_set_origin`). Returns the rows written.
+    pub async fn sessions_set_origin(
+        &self,
+        artifact_id: String,
+        facts: OriginFacts,
+    ) -> Result<usize> {
+        self.send_and_await(|reply| StorageMsg::SessionsSetOrigin {
+            artifact_id,
+            facts: Box::new(facts),
+            reply,
+        })
+        .await
+    }
+
+    /// V0055 — store what a capture shares with its family (see
+    /// `Db::sessions_set_shared`).
+    pub async fn sessions_set_shared(
+        &self,
+        artifact_id: String,
+        shared_json: String,
+    ) -> Result<usize> {
+        self.send_and_await(|reply| StorageMsg::SessionsSetShared {
+            artifact_id,
+            shared_json,
+            reply,
+        })
+        .await
+    }
+
+    /// V0055 — `(session_id, is_newest, shared_json)` of every capture that was
+    /// compared (see `Db::sessions_shared_parts`).
+    pub async fn sessions_shared_parts(&self) -> Result<Vec<(String, bool, String)>> {
+        self.send_and_await(|reply| StorageMsg::SessionsSharedParts { reply })
+            .await
+    }
+
+    /// V0054 — every capture with a link of any kind, of what it is linked to,
+    /// and of `ids` (see `Db::sessions_link_rows`).
+    pub async fn sessions_link_rows(&self, ids: Vec<String>) -> Result<Vec<LinkRow>> {
+        self.send_and_await(|reply| StorageMsg::SessionsLinkRows { ids, reply })
+            .await
+    }
+
+    /// V0054 — `(artifact_id, session_id, source_relative)` of the newest
+    /// captures after `after`, a page at a time.
+    pub async fn sessions_link_captures(
+        &self,
+        after: String,
+        limit: u32,
+    ) -> Result<Vec<(String, String, String)>> {
+        self.send_and_await(|reply| StorageMsg::SessionsLinkCaptures {
+            after,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    /// V0054 — the other sessions of the same tool and folder that were
+    /// active since then (see `Db::sessions_link_neighbours`).
+    pub async fn sessions_link_neighbours(
+        &self,
+        session_id: String,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        self.send_and_await(|reply| StorageMsg::SessionsLinkNeighbours {
+            session_id,
+            since_unix,
+            limit,
             reply,
         })
         .await
@@ -10366,6 +10540,18 @@ mod tests {
         assert!(lane(|reply| StorageMsg::BoundaryCandidates {
             q: "x".into(),
             limit: 5,
+            reply
+        }));
+        assert!(lane(|reply| StorageMsg::RowsWithWord {
+            ask: WordAsk {
+                terms: "x".into(),
+                letters: 1,
+                same_start: false,
+                place: crate::storage::lance::WordIn::Text,
+                rows: RowFilter::All,
+                live: false,
+                limit: 5,
+            },
             reply
         }));
         assert!(lane(|reply| StorageMsg::RankedAmong {

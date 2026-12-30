@@ -21,6 +21,7 @@ import { OpenTermsProvider } from "../components/ContinueInTerminal";
 import { GroupPicker, NamedGroupView } from "../components/worklog/NamedGroupView";
 import { BoardsLine, RunningLine } from "../components/worklog/WorklogAside";
 import { WorklogFound } from "../components/worklog/WorklogFound";
+import { rowIds } from "../components/worklog/WorklogFamily";
 import { ANY_ROW, GROUP_ROW, WorklogGroup, type RowPlace } from "../components/worklog/WorklogGroup";
 import { useWorklogSearch } from "../components/worklog/useWorklogSearch";
 import { useIdentity } from "../hooks/useArtifactHost";
@@ -215,7 +216,7 @@ function Worklog(): ReactElement {
     return out;
   }, [all.resp, one.resp, active]);
 
-  const ids = useMemo(() => projects.flatMap((p) => p.sessions.map((s) => s.session_id)), [projects]);
+  const ids = useMemo(() => projects.flatMap((p) => rowIds(p.sessions)), [projects]);
   const { stop, listProps } = useRowRoving(ids, GROUP_ROW);
   useRowLetters(ANY_ROW);
   const place = useMemo<RowPlace>(() => ({ today, from, admitted, phone }), [today, from, admitted, phone]);

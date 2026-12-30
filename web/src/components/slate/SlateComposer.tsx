@@ -300,7 +300,7 @@ export default function SlateComposer({
 
         {closed && (
           <p className="slate-composer__note" role="alert">
-            This slate is closed. Reopen it before posting.
+            This board is closed. Reopen it before posting.
           </p>
         )}
 
@@ -500,7 +500,7 @@ export default function SlateComposer({
             <LazyMarkdownEditor
               value={body}
               onChange={editBody}
-              ariaLabel="slate post body"
+              ariaLabel="board post body"
               textareaClassName="slate-composer__mirror"
               placeholder="optional — 2,000 characters. A ```mermaid fence draws."
               onSubmit={() => {
@@ -536,7 +536,7 @@ export default function SlateComposer({
       detent={detent}
       onDetentChange={setDetent}
       onClose={onClose}
-      title="Slate composer"
+      title="Write on the board"
       titleHidden
       slim
       peek="fit"

@@ -1,5 +1,6 @@
 import type { SearchHit } from "../api/client";
 import type { FoundPost } from "../api/generated/FoundPost";
+import type { SearchWordsReply } from "../api/generated/SearchWordsReply";
 import { kindOf, type CorpusRow } from "./corpora";
 
 // The parts of the page Search. Documents, conversations, memories and posts are never one list: each kind is asked by
@@ -130,50 +131,32 @@ const STATE_WORDS: Readonly<Record<FoundPost["state"], string>> = {
 export const postState = (p: Pick<FoundPost, "state" | "archived">): string =>
   (STATE_WORDS[p.state] ?? p.state) || (p.archived ? "archived" : "");
 
-// --- one wrong letter -------------------------------------------------------------------------------------------
+// --- the words that find nothing ----------------------------------------------------------------------------------
 
-const plain = (s: string): string => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 const wordsIn = (s: string): string[] => s.match(/[\p{L}\p{N}]+/gu) ?? [];
 
-/** How many letters to change, add or take away to make `b` of `a`; `most + 1` when it is more than `most`. */
-function letters(a: string, b: string, most: number): number {
-  if (Math.abs(a.length - b.length) > most) return most + 1;
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i += 1) {
-    const next = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      next.push(Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
-    }
-    if (Math.min(...next) > most) return most + 1;
-    row = next;
-  }
-  return row[b.length];
+function named(words: readonly string[]): string {
+  const all = words.map((w) => `“${w}”`);
+  const last = all.pop() ?? "";
+  return all.length === 0 ? last : `${all.join(", ")} and ${last}`;
 }
 
-const SHORTEST = 5;
-
 /**
- * The question with one word written as `texts` write it, when a word of it is nearly one of theirs; null without one.
- * Only a proposal: the page never searches other words than were typed.
+ * What the page says about the words of `question`, from what the daemon knows. `near`: the question with the nearest
+ * words that are there, to be searched when the person presses it. `say`: which word is the one that finds nothing.
+ * `nothing`: there is no hit at all; with one, only a word that is nowhere is worth a line.
  */
-export function nearWords(question: string, texts: readonly string[]): string | null {
-  const theirs = new Map<string, string>();
-  for (const w of texts.flatMap(wordsIn)) {
-    const p = plain(w);
-    if (p.length >= SHORTEST && !theirs.has(p)) theirs.set(p, w.toLowerCase());
+export function aboutWords(
+  question: string,
+  answer: Pick<SearchWordsReply, "missing" | "near" | "each_found"> | undefined,
+  nothing: boolean,
+): { near: string | null; say: string | null } {
+  if (answer === undefined || (!nothing && answer.missing.length === 0)) return { near: null, say: null };
+  const { missing } = answer;
+  const near = answer.near?.text ?? null;
+  // Of a question of one word "nothing with these words" has said it.
+  if (missing.length > 0 && missing.length < wordsIn(question).length) {
+    return { near, say: `${named(missing)} ${missing.length === 1 ? "is the word that finds" : "are the words that find"} nothing.` };
   }
-  for (const asked of wordsIn(question)) {
-    const a = plain(asked);
-    if (a.length < SHORTEST || theirs.has(a)) continue;
-    const most = a.length >= 8 ? 2 : 1;
-    let best: { word: string; off: number } | null = null;
-    for (const [p, word] of theirs) {
-      // The search finds a word by its beginning, so that is no other word.
-      if (p.startsWith(a)) continue;
-      const off = letters(a, p, most);
-      if (off <= most && (best === null || off < best.off)) best = { word, off };
-    }
-    if (best !== null) return question.replace(asked, best.word);
-  }
-  return null;
+  return { near, say: nothing && answer.each_found ? "Each word is there by itself, but not all of them together." : null };
 }

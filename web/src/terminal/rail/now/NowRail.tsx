@@ -9,10 +9,11 @@
 // last section is its empty seam.
 
 import { Fragment, useMemo, type MouseEvent, type ReactElement } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { useConversation } from "../../../hooks/useConversation";
+import { useDocsDoor } from "../../../lib/projectHere";
 import { useNowTick } from "../../../hooks/useNowTick";
 import { useSnoozedRows } from "../../../hooks/useSnoozedRows";
 import { useSessionCard } from "../../../hooks/useSessionCard";
@@ -29,6 +30,9 @@ import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { NO_AGENTS, useTermAgents, type TermAgents } from "../../../hooks/useTermAgents";
 import { isWorkingRow } from "../../convview/convState";
 import { UNSURE_WORDS, moreWords, rowAsks } from "../../needs/askFacts";
+import { asksPermission } from "../../needs/needsYou";
+import { PermissionCard } from "../../../components/permission/PermissionCard";
+import { factsOfRow, type PermissionFacts } from "../../../lib/permissionWords";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection } from "./nowModel";
@@ -78,10 +82,13 @@ interface LiveAgents {
 function Body({
   s,
   live,
+  permission,
   onOpen,
   onOpenBoard,
 }: {
   s: NowSection;
+  /** PERMCARD: the facts of the permission that is asked; null for any other question. */
+  permission: PermissionFacts | null;
   live: LiveAgents;
   onOpen: (e: MouseEvent, termId: string) => void;
   onOpenBoard?: () => void;
@@ -92,12 +99,14 @@ function Body({
         <div className="kb-nowrail__needs" data-testid="now-needs-body" data-kind={s.needs.kind}>
           <p className="kb-nowrail__lead">
             {s.needs.unsure ? UNSURE_WORDS : NEEDS_LABEL[s.needs.kind]}
-            {s.needs.tool ? <span className="kb-nowrail__tool"> {s.needs.tool}</span> : null}
+            {s.needs.tool && permission === null ? <span className="kb-nowrail__tool"> {s.needs.tool}</span> : null}
             {s.needs.more !== undefined ? <span className="kb-nowrail__age"> {moreWords(s.needs.more)}</span> : null}
             {s.needs.since ? <span className="kb-nowrail__age" data-testid="now-needs-age"> {s.needs.since}</span> : null}
           </p>
           {/* With nothing else known the lead already says "Waiting for you". */}
-          {(s.needs.kind === "waiting" || s.needs.unsure) && s.needs.textSource === "default" ? null : (
+          {permission !== null ? (
+            <PermissionCard facts={permission} answers={[]} text={{ testId: "now-needs-text" }} />
+          ) : (s.needs.kind === "waiting" || s.needs.unsure) && s.needs.textSource === "default" ? null : (
             <p className="kb-nowrail__q" data-testid="now-needs-text" data-source={s.needs.textSource}>
               {s.needs.text}
             </p>
@@ -228,6 +237,7 @@ export function NowRail(): ReactElement {
   const { termId, harness, sid, presumed, selectTab } = useTermRail();
   const navigate = useNavigate();
   const nowMs = useNowTick(30_000);
+  const docs = useDocsDoor("terminal", termId);
   const { rows: live } = useLiveSessions();
   const row = sid ? (live.find((r) => r.session_id === sid) ?? null) : null;
   // The row the badge counts: none while the session is snoozed.
@@ -270,6 +280,8 @@ export function NowRail(): ReactElement {
     [termId, sid, row, needsRow, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
   );
 
+  const permission = useMemo(() => (needsRow !== null && asksPermission(needsRow) ? factsOfRow(needsRow, needsRow.harness) : null), [needsRow]);
+
   const open = (e: MouseEvent, id: string): void => {
     focusOnOpen(e, id);
     openTerminal(navigate, id);
@@ -302,11 +314,19 @@ export function NowRail(): ReactElement {
                   ) : null
                 }
               />
-              <Body s={s} live={{ phone, agents: verified ? agents : NO_AGENTS, nowMs }} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
+              <Body s={s} permission={permission} live={{ phone, agents: verified ? agents : NO_AGENTS, nowMs }} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
             </section>
           )}
         </Fragment>
       ))}
+      {/* At the end: its answer can come after the rest, and nothing above it moves. */}
+      {docs ? (
+        <p className="kb-nowrail__docs">
+          <Link to={docs.to} title={docs.title} data-testid="now-project-docs">
+            {docs.text}
+          </Link>
+        </p>
+      ) : null}
     </div>
   );
 }

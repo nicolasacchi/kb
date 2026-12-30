@@ -15,7 +15,8 @@ import { openPhoneReader } from "./fixtures/reader";
 // PHUI-TERM turns the TERMINAL rows into assertions against the paper's budget (the conversation
 // and hub rows are measured exactly as before and still assert nothing about sizes). Chrome is the
 // sheet's height minus the Watch pane's: idle (composer mode, replies shown) at most 215, busy
-// (choice bar, guard line, attachment chip) at most 320, and with the soft keyboard up (vvh 480
+// (choice bar, guard line, attachment chip) at most 320; PERMCARD: a permission question is the whole card in
+// place of the 52 px bar, up to 45% of the screen, past which it scrolls in itself; and with the soft keyboard up (vvh 480
 // and 440) direct typing at most 115 and the composer at most 165. BEFORE (PHUI0, direct mode,
 // 390x760): top chrome 153 (handle 20 + header bar 53 + extra row 53 + status row 26), dock 153
 // closed and 105 with the keyboard up.
@@ -389,7 +390,8 @@ test.describe("PHUI0 phone layout probe", () => {
       expect(rows.find((r) => r.keyboard === "vvh480" && r.region === "quick replies")!.box, "replies give way to the keyboard").toBeNull();
     });
 
-    // Busy: the choice bar (52), a guard line (20) and an attachment chip (44) on top of idle: at most 320.
+    // Busy: a permission's card (at most 45% of the screen), a guard line (20) and an attachment chip (44) on top
+    // of idle: at most 320 without the 52 px bar that the card replaces, and the card.
     test(`phone terminal busy ${sz}`, async ({ page }, info) => {
       await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
       const stats = await openTerm(page, size);
@@ -406,9 +408,12 @@ test.describe("PHUI0 phone layout probe", () => {
       await expect(page.locator(".kb-drive__caption")).toBeVisible();
       await expect(page.locator(".kb-drive__attached")).toBeVisible();
       const rows = await record(page, info, "terminal-busy", size, TERM_PROBE);
-      assertCaps(rows, sz, { closed: 320 });
+      const card = Math.ceil(size.height * 0.45);
+      assertCaps(rows, sz, { closed: 320 - 52 + card });
       const closed = (name: string): Box => rows.find((r) => r.keyboard === "closed" && r.region === name)!.box!;
-      expect(closed("choice bar").h).toBe(52);
+      expect(closed("choice bar").h).toBeLessThanOrEqual(card);
+      // The terminal is still there above it.
+      expect(closed("watch").h).toBeGreaterThan(60);
       expect(closed("guard row").h).toBeLessThanOrEqual(22);
     });
 

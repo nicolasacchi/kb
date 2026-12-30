@@ -173,7 +173,7 @@ function fallbackName({ project, harness, started = 0 }: TitleInput): string {
 }
 
 /**
- * The ONE ladder: operator label, the harness's own session name, the title
+ * The ONE ladder: operator label, the name a person gave the session, the harness's own session name, the title
  * the program set on its terminal, the daemon's derived name, the name this
  * browser last saw, then a fallback. A rung whose value tidies to nothing
  * falls through to the next. The program title is the one the runner reports;
@@ -190,6 +190,9 @@ function fallbackName({ project, harness, started = 0 }: TitleInput): string {
 export function resolveTitle(input: TitleInput): { title: string; source: TitleSource } {
   const { label, live, remembered } = input;
   if (label !== null && label !== "") return { title: label, source: "label" };
+  // The name a person gave the session, where the list of terminals does not say it.
+  const given = live?.name_source === "operator" ? live.name : null;
+  if (given) return { title: given, source: "label" };
   const ctx: TitleContext = { harness: input.harness, project: input.project, cwd: input.cwd };
   const tidy = (raw: string | null | undefined): string | null => (raw == null ? null : tidyTitle(raw, ctx));
 

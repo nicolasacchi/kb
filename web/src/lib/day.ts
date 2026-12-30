@@ -5,6 +5,7 @@
 import type { ChangesChecks, ChangesProject, ChangesResponse, ChangesSession, ChangesShortRuns } from "../api/changes";
 import type { UsageBySessionReply } from "../api/generated/UsageBySessionReply";
 import type { UsageProjectRow } from "../api/generated/UsageProjectRow";
+import { foldFamilies, originWords } from "./sessionWays";
 import { GUIDE, usedWords } from "../terminal/limits/whoUsedModel";
 import { plainMarkdown } from "./plainMarkdown";
 import { launchHarnessLabel } from "./termLaunch";
@@ -116,9 +117,10 @@ export function checkWords(c: ChangesChecks | undefined): string | null {
 export function headline(resp: ChangesResponse): string {
   const t = resp.totals;
   if (t === undefined) return "";
+  const talks = resp.projects.reduce((n, p) => n - folded(p), t.conversations);
   return [
     t.projects > 0 ? plural(t.projects, "project") : null,
-    t.conversations > 0 ? plural(t.conversations, "conversation") : null,
+    talks > 0 ? plural(talks, "conversation") : null,
     t.commits > 0 ? plural(t.commits, "commit") : null,
     checkWords(t.checks),
     workWords(t),
@@ -131,7 +133,7 @@ export function headline(resp: ChangesResponse): string {
 export function projectFacts(p: ChangesProject): string[] {
   const written = p.written ? p.written.memories + p.written.documents : 0;
   return [
-    p.sessions_total > 0 ? plural(p.sessions_total, "conversation") : null,
+    p.sessions_total > 0 ? plural(p.sessions_total - folded(p), "conversation") : null,
     p.commit_count > 0 ? plural(p.commit_count, "commit") : null,
     checkWords(p.checks),
     workWords(p),
@@ -151,11 +153,15 @@ export function writtenWords(w: { memories: number; documents: number }): string
 /** The conversations of a project without its short runs. */
 export const talksOf = (p: ChangesProject): number => p.talks_total ?? p.sessions_total;
 
+/** The ways of one conversation are one: how many of those listed are none of their own. */
+const folded = (p: ChangesProject): number => p.sessions.length - foldFamilies(p.sessions).length;
+const conversationsOf = (p: ChangesProject): number => talksOf(p) - folded(p);
+
 /** Beside the name of a project: "8 conversations, 31 commits, 5 documents". The commits are all of them. */
 export function groupSums(p: ChangesProject): string {
   const docs = p.written?.documents ?? 0;
   return [
-    talksOf(p) > 0 ? plural(talksOf(p), "conversation") : null,
+    conversationsOf(p) > 0 ? plural(conversationsOf(p), "conversation") : null,
     p.commit_count > 0 ? plural(p.commit_count, "commit") : null,
     docs > 0 ? plural(docs, "document") : null,
   ]
@@ -297,7 +303,7 @@ export function dayMarkdown(
   const talk = (s: ChangesSession): string => {
     const closing = closingWords(s);
     const open = s.live !== undefined ? ", still open" : "";
-    return `- **${s.display_name}** (${[...(s.worktree ? [s.worktree] : []), ...sessionFacts(s, days)].join(", ")}${open})${closing === "" ? "" : `: ${closing}`}`;
+    return `- **${s.display_name}** (${[...(s.worktree ? [s.worktree] : []), ...sessionFacts(s, days), ...(s.origin ? [originWords(s.origin)] : [])].join(", ")}${open})${closing === "" ? "" : `: ${closing}`}`;
   };
   for (const p of resp.projects) {
     const used = plan.get(p.project);

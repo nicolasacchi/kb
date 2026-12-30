@@ -13,6 +13,7 @@
 // is always there, has one then (`CLOSE_VERB`), and `HIDE_BAR_VERB` is offered.
 
 import type { IconName } from "@kb/ui/iconVerbs";
+import { FROM_EARLIER, SWITCH } from "./ways/waysModel";
 
 export type MoreVerbId =
   | "conversation"
@@ -29,6 +30,8 @@ export type MoreVerbId =
   | "expand"
   | "fullscreen"
   | "hideBar"
+  | "fromEarlier"
+  | "toEarlier"
   | "moveGroup"
   | "beside"
   | "swapSides"
@@ -204,6 +207,11 @@ export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text
 /** Menu only, after Commands: the model in the title bar is its button there, where the bar has room for it. */
 export const MODEL_VERB: MoreVerb = { id: "model", label: "Change model", icon: "Swap" };
 
+/** Menu only, after Upload files, for Claude Code and omp: the last messages, to try another way from one or to go back to it. */
+export const FROM_EARLIER_VERB: MoreVerb = { id: "fromEarlier", label: FROM_EARLIER, icon: "Fork" };
+/** After that, while the terminal went back and the earlier way is there. */
+export const TO_EARLIER_VERB: MoreVerb = { id: "toEarlier", label: SWITCH, icon: "Undo" };
+
 /** Menu only, before Open beside, and only for a daemon that has groups: where the terminal stands in the lists. */
 export const MOVE_GROUP_VERB: MoreVerb = { id: "moveGroup", label: "Move to group\u2026", icon: "Group" };
 
@@ -222,20 +230,17 @@ export const CLOSE_VERB: MoreVerb = {
 export const ATTACH_VERB: MoreVerb = { id: "attach", label: "Upload files", icon: "Paperclip" };
 
 /** The rows that are no icon of the bar, by the verb they follow. */
-const FOLLOWS: Partial<Record<MoreVerbId, MoreVerb>> = {
-  conversation: CONVERSATION_ONLY_VERB,
-  fontUp: FONT_RESET_VERB,
-  commands: MODEL_VERB,
-  fullscreen: HIDE_BAR_VERB,
-  find: ATTACH_VERB,
+const FOLLOWS: Partial<Record<MoreVerbId, readonly MoreVerb[]>> = {
+  conversation: [CONVERSATION_ONLY_VERB],
+  fontUp: [FONT_RESET_VERB],
+  commands: [MODEL_VERB],
+  fullscreen: [HIDE_BAR_VERB],
+  find: [ATTACH_VERB, FROM_EARLIER_VERB, TO_EARLIER_VERB],
 };
 
 /** Every verb in menu order. */
 export const MORE_VERBS: readonly MoreVerb[] = [
-  ...VERBS_GROUP.flatMap((v) => {
-    const next = FOLLOWS[v.id];
-    return next ? [v, next] : [v];
-  }),
+  ...VERBS_GROUP.flatMap((v) => [v, ...(FOLLOWS[v.id] ?? [])]),
   MOVE_GROUP_VERB,
   ...SPLIT_GROUP,
   ...VIEW_GROUP,

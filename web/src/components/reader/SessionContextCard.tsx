@@ -45,13 +45,14 @@ function writeExpanded(artifactId: string, on: boolean): void {
   }
 }
 
-/// A helper with a transcript of its own (omp): the conversation it worked for, by its name.
-function HelperOf({ root }: { root: string }) {
-  const { detail } = useSessionHead(root);
+/// A helper with a transcript of its own (omp): the conversation it worked for, by its name. A run that an agent started
+/// by itself (it has a parent and no root) is no helper: the conversation that agent was in.
+function WorksFor({ session, helper }: { session: string; helper: boolean }) {
+  const { detail } = useSessionHead(session);
   return (
     <span className="kb-sesctx__of" data-testid="session-context-of">
-      helper of{" "}
-      <Link to={sessionTurnUrl(root, null)} dir="auto">
+      {helper ? "helper of" : "started by the agent of"}{" "}
+      <Link to={sessionTurnUrl(session, null)} dir="auto">
         {detail ? sessionDisplayName(detail) : "another conversation"}
       </Link>
     </span>
@@ -99,8 +100,9 @@ export default function SessionContextCard({
   const showFollowChip =
     onToggleFollow !== undefined && presence.status !== "idle";
 
-  const root = session.root_session_id ?? session.parent_session_id;
-  const ofEl = root && root !== session.session_id ? <HelperOf root={root} /> : null;
+  const from = session.root_session_id ?? session.parent_session_id;
+  const ofEl =
+    from && from !== session.session_id ? <WorksFor session={from} helper={Boolean(session.root_session_id)} /> : null;
 
   const previewEl = preview ? (
     <span className="kb-sesctx__outcome">

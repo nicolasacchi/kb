@@ -21,7 +21,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import type { TermRow } from "../../api/terms";
 import { useConfirm } from "../../components/ConfirmProvider";
 import { cwdBase } from "../../components/TermControls";
-import { useDispatchHolds } from "../../hooks/useDispatch";
+import { useBoardPermission, useDispatchHolds } from "../../hooks/useDispatch";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { toast } from "../../lib/toast";
@@ -39,6 +39,9 @@ import { phoneFullscreenAvailable } from "../fullscreen";
 import { chipText, trustedOwner } from "../gridOwner";
 import { agentName } from "../harnessCaps";
 import { KeepsColours } from "../KeepsColours";
+import { SwitchedWay } from "../SwitchedWay";
+import { WaysMenuContext } from "../ways/context";
+import { WayStartLine } from "../ways/WayStartLine";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import type { HubRow } from "../hub/termHub";
 import { withLimitChip } from "../limits/limitsModel";
@@ -47,8 +50,9 @@ import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
 import { MoveGroupContext } from "../groups/context";
 import { ModelSwitchContext } from "../model/context";
-import { ATTACH_VERB, CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
+import { ATTACH_VERB, CLOSE_VERB, END_VERB, FROM_EARLIER_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, TO_EARLIER_VERB, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { UNSURE_WORDS, askFacts, rowAsks, surelyAsks } from "../needs/askFacts";
+import { asksPermission } from "../needs/needsYou";
 import { asksNow, foundAnswered, liveRowOf } from "../needs/stillAsking";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
@@ -123,6 +127,8 @@ function useBoxHeight(box: HTMLElement | null): number | null {
 function Ask({ row, harness, onTerminal }: { row: HubRow; harness: string; onTerminal: () => void }): ReactElement {
   const asking = askingOf(row);
   const held = useDispatchHolds(asking?.live.session_id ?? "");
+  // Answered right here, on the card.
+  const onCard = useBoardPermission(asking !== null && asksPermission(asking.live) ? asking.live : null) !== null;
   const unsure = row.live !== null && askFacts(row.live).unsure;
   return (
     <div className="kb-convpanel__ask" data-testid="convpanel-ask">
@@ -130,7 +136,7 @@ function Ask({ row, harness, onTerminal }: { row: HubRow; harness: string; onTer
       {asking === null ? (
         <p className="kb-convpanel__note">{unsure ? `${UNSURE_WORDS}.` : `${agentName(harness)} is waiting for you.`}</p>
       ) : null}
-      {asking !== null && held === true ? (
+      {asking !== null && held === true && !onCard ? (
         <p className="kb-convpanel__note" data-testid="convpanel-dispatch">
           This question waits on the <Link to="/dispatch">Dispatch page</Link>.
         </p>
@@ -374,6 +380,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const look = useTerminalLook(termId);
   const changeModel = useContext(ModelSwitchContext);
   const moveGroup = useContext(MoveGroupContext);
+  const waysMenu = useContext(WaysMenuContext);
 
   const conversation = (
     <div className={`${phone ? "kb-term-phone__watch" : "kb-term__pane"}${look.className}`} {...look.attrs} ref={setBox}>
@@ -412,6 +419,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
       <WhenDoneBar termId={termId} count={row.when_done} goOn={row.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
+      <SwitchedWay term={row} place="foot" />
+      <WayStartLine term={row} place="foot" />
       {phone ? <AttachStatus termId={termId} inFlow asks={blocked} /> : null}
       <Composer
         drive={drive}
@@ -536,6 +545,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     ...(changeModel ? [item(MODEL_VERB, "kb-term-more-model", { onSelect: changeModel })] : []),
     item(verb(VERBS_GROUP, "find"), "kb-term-more-find", { onSelect: openFind }),
     ...(alive ? [item(ATTACH_VERB, "kb-term-more-attach", { onSelect: () => fileRef.current?.click() })] : []),
+    ...(waysMenu ? [item(FROM_EARLIER_VERB, "kb-term-more-from-earlier", { onSelect: waysMenu.openList })] : []),
+    ...(waysMenu?.toEarlier ? [item(TO_EARLIER_VERB, "kb-term-more-to-earlier", { onSelect: waysMenu.toEarlier })] : []),
     item(verb(VERBS_GROUP, "fullscreen"), "kb-term-more-fullscreen", { label: fs.on ? "Exit full screen" : "Full screen", onSelect: fs.toggle }),
     ...(fs.on
       ? [

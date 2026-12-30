@@ -6,7 +6,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub, type WholeTermRow } from "../hub/termHub";
 import { choiceKeysFor } from "../phone/choiceKeys";
-import { SHOWN_COLS, answerKeys, askingOf, markedOption, movesOnly, optionsOf, refuses, shownLines, withOptions } from "./answerModel";
+import { SHOWN_COLS, answerKeys, askingOf, markedOption, movesOnly, optionsOf, permissionKeys, refuses, shownLines, withOptions } from "./answerModel";
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 
@@ -145,5 +145,39 @@ describe("optionsOf", () => {
 
   it("none once the form asks its next question", () => {
     expect(optionsOf(options, [" \u2713 Which?", "    \u2713 Alpha   Beta", " Which size?", " \u276f \u25cb Small"])).toEqual([]);
+  });
+});
+
+describe("permissionKeys", () => {
+  const of = (harness: string, prompt: string[]): string[] => {
+    const plan = choiceKeysFor(harness, REQUEST);
+    const keys = withOptions(answerKeys(plan, markedOption(prompt)), prompt);
+    return permissionKeys(prompt.length > 0 ? keys : answerKeys(plan, null), prompt.length > 0).map((k) => `${k.place} ${k.key.id} ${k.label}`);
+  };
+
+  it("claude: Allow once is the plain Yes, Deny is Esc, what allows more keeps its own words, and a second No is not there", () => {
+    expect(of("claude", ["Go?", " \u276f 1. Yes", "   2. Yes, and don't ask again for: cargo", "   3. No, and tell Claude what to do (esc)"])).toEqual([
+      "allow 1 Allow once",
+      "deny Esc Deny",
+      "other 2 Yes, and don't ask again for: cargo",
+    ]);
+  });
+
+  it("claude: with no plain Yes there is no Allow once", () => {
+    expect(of("claude", ["Go?", " \u276f 1. Yes, for this session", "   2. No"])).toEqual(["deny Esc Deny", "other 1 Yes, for this session"]);
+  });
+
+  it("omp: the marked answer is Allow once only when it is the plain one", () => {
+    const moves = ["move Up Up", "move Down Down"];
+    expect(of("omp", [" \u276f Approve", "   Deny"])).toEqual(["allow Enter Allow once", "deny deny Deny", ...moves]);
+    expect(of("omp", [" \u276f Approve Once", "   Deny"])[0]).toBe("allow Enter Allow once");
+    expect(of("omp", ["   Approve", " \u276f Approve bash for this session"])).toEqual(["deny deny Deny", "other Enter Approve bash for this session", ...moves]);
+    expect(of("omp", ["   Approve", " \u276f Deny"])).toEqual(["deny deny Deny", ...moves]);
+    // It also sends the draft.
+    expect(of("omp", ["   Approve", " \u276f Deny and send"])).toEqual(["deny deny Deny", "other Enter Deny and send", ...moves]);
+  });
+
+  it("before the screen was read the two answers hold their places", () => {
+    expect(of("claude", [])).toEqual(["allow 1 Allow once", "deny Esc Deny"]);
   });
 });

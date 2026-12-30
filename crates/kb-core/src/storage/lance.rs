@@ -383,6 +383,51 @@ impl RecallFilter {
     }
 }
 
+/// Where [`Storage::rows_with_word`] looks, and what it reads of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordIn {
+    /// Every column a search looks in. No text is read.
+    Anywhere,
+    /// The title and the text of a document.
+    Text,
+    /// These, and what of a conversation only the word index has.
+    Talk,
+}
+
+impl WordIn {
+    fn columns(self) -> &'static [&'static str] {
+        match self {
+            Self::Anywhere => FTS_COLUMNS,
+            Self::Text => &["title", "body"],
+            Self::Talk => &["title", "body", "code"],
+        }
+    }
+}
+
+/// One look into the index for a word. No `Debug`: what was asked must not reach
+/// a log line by accident.
+#[derive(Clone)]
+pub struct WordAsk {
+    /// Any of these words.
+    pub terms: String,
+    /// How many letters may be more, less or other (0: the word itself).
+    pub letters: u32,
+    /// The first letter must be the same.
+    pub same_start: bool,
+    pub place: WordIn,
+    pub rows: RowFilter,
+    /// Leave out what was forgotten.
+    pub live: bool,
+    pub limit: u32,
+}
+
+/// A row that has the word, or one near it. `text` is empty for
+/// [`WordIn::Anywhere`], and cut at [`crate::near_words::MAX_TEXT_BYTES`].
+pub struct WordRow {
+    pub id: String,
+    pub text: String,
+}
+
 /// What a memory recall asks of one corpus.
 #[derive(Debug, Clone)]
 pub enum RecallQuery {
@@ -2070,6 +2115,108 @@ impl Storage {
             }
         };
         Ok(FullTextSearchQuery::new_query(fts_query))
+    }
+
+    /// The rows with one of the words of `ask`, or with a word that is near one,
+    /// best first. A look into the word list of the index that is there, and the
+    /// text of at most `ask.limit` rows.
+    ///
+    /// A row the index does not cover yet is compared with the word itself only
+    /// (see [`Self::fuzzy_query`]).
+    pub async fn rows_with_word(&self, ask: &WordAsk) -> Result<Vec<WordRow>> {
+        let fail = |e: &dyn std::fmt::Display| crate::Error::Storage(format!("lance word: {e}"));
+        let indexed: Vec<String> = self
+            .table
+            .list_indices()
+            .await
+            .map_err(|e| fail(&e))?
+            .into_iter()
+            .filter(|idx| idx.index_type == IndexType::FTS)
+            .flat_map(|idx| idx.columns)
+            .collect();
+        let columns = ask.place.columns();
+        // The index compares the first BYTE, so it is asked for only where that
+        // is a whole letter.
+        let same_start = ask.same_start && ask.terms.starts_with(|c: char| c.is_ascii());
+        // The index has only stems (`scaffold`), and lance compares a near word as
+        // it was typed: `scafolding` is four letters away from it, its stem one.
+        // Not for `Anywhere`, which says what a search finds.
+        let mut terms = ask.terms.clone();
+        if ask.letters > 0 && ask.place != WordIn::Anywhere {
+            let stems = crate::boundary_search::Analyzer::new()?.query_terms(&ask.terms);
+            let mut stems: Vec<String> = stems.into_iter().collect();
+            stems.retain(|stem| ask.terms.split(' ').all(|t| t != stem));
+            stems.sort_unstable();
+            for stem in stems {
+                terms.push(' ');
+                terms.push_str(&stem);
+            }
+        }
+        // Per column, for the reason given at `fuzzy_query`.
+        let leaves: Vec<MatchQuery> = columns
+            .iter()
+            .filter(|c| indexed.iter().any(|i| i == *c))
+            .map(|c| {
+                MatchQuery::new(terms.clone())
+                    .with_column(Some(c.to_string()))
+                    .with_fuzziness(Some(ask.letters))
+                    .with_prefix_length(u32::from(same_start))
+            })
+            .collect();
+        if leaves.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = FtsQuery::MultiMatch(MultiMatchQuery {
+            match_queries: leaves,
+        });
+        let live = ask.live.then(|| {
+            format!(
+                "(kb_status IS NULL OR kb_status != '{}')",
+                escape_literal(crate::memory::STATUS_FORGOTTEN)
+            )
+        });
+        let predicate = [ask.rows.predicate(), live]
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| format!("{a} AND {b}"));
+        let read = match ask.place {
+            WordIn::Anywhere => &[][..],
+            _ => columns,
+        };
+        let projection: Vec<&str> = std::iter::once("id").chain(read.iter().copied()).collect();
+        let query = self
+            .filtered_query(predicate)
+            .full_text_search(FullTextSearchQuery::new_query(query));
+        let stream = select_ranked(query, &projection, BM25_SCORE)
+            .limit(ask.limit as usize)
+            .execute()
+            .await
+            .map_err(|e| fail(&e))?;
+        let batches: Vec<arrow::record_batch::RecordBatch> =
+            stream.try_collect().await.map_err(|e| fail(&e))?;
+        let mut rows = Vec::new();
+        for batch in &batches {
+            let Some([ids]) = required_strings(batch, ["id"], "rows_with_word", &self.decode_skips)
+            else {
+                continue;
+            };
+            let texts: Vec<_> = read
+                .iter()
+                .filter_map(|name| string_column(batch, name))
+                .collect();
+            for i in (0..batch.num_rows()).filter(|i| !ids.is_null(*i)) {
+                let mut text = String::new();
+                for column in texts.iter().filter(|c| !c.is_null(i)) {
+                    text.push_str(crate::near_words::head(column.value(i)));
+                    text.push('\n');
+                }
+                rows.push(WordRow {
+                    id: ids.value(i).to_string(),
+                    text,
+                });
+            }
+        }
+        Ok(rows)
     }
 
     /// GSEARCH — candidates for a search on a trust boundary, each with the
@@ -6936,6 +7083,74 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_word_is_looked_up_by_itself_and_by_what_is_near() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::open(dir.path(), None).await.unwrap();
+        let mut gone = fixture_doc("c", "Gone", "a raspberry that was forgotten");
+        gone.kb_status = Some(crate::memory::STATUS_FORGOTTEN.into());
+        let mut talk = fixture_doc("d", "Talk", "words about jam");
+        talk.kb_category = Some(crate::sessions::MEMORY_SESSION_CATEGORY.into());
+        talk.code = "strawberry".into();
+        s.upsert_docs(&[
+            fixture_doc("a", "Fruit", "the raspberry is red"),
+            fixture_doc("b", "Tools", "a hammer"),
+            gone,
+            talk,
+        ])
+        .await
+        .unwrap();
+        s.update_fts_index().await.unwrap();
+        let ask = |terms: &str, letters: u32| WordAsk {
+            terms: terms.into(),
+            letters,
+            same_start: false,
+            place: WordIn::Text,
+            rows: RowFilter::Documents,
+            live: true,
+            limit: 5,
+        };
+        let ids = |rows: Vec<WordRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert!(s
+            .rows_with_word(&ask("rasberry", 0))
+            .await
+            .unwrap()
+            .is_empty());
+        let near = s.rows_with_word(&ask("rasberry", 1)).await.unwrap();
+        assert!(near[0].text.contains("the raspberry is red"));
+        assert_eq!(ids(near), ["a"], "a forgotten row is left out");
+        let any = ask("hammer nowhere", 0);
+        assert_eq!(ids(s.rows_with_word(&any).await.unwrap()), ["b"]);
+        let two = WordAsk {
+            same_start: true,
+            ..ask("raspbarri", 2)
+        };
+        assert_eq!(ids(s.rows_with_word(&two).await.unwrap()), ["a"]);
+        // What only the word index has of a conversation, and only when asked for.
+        let of_talk = |place| WordAsk {
+            place,
+            rows: RowFilter::Transcripts,
+            ..ask("strawbery", 1)
+        };
+        assert!(s
+            .rows_with_word(&of_talk(WordIn::Text))
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            ids(s.rows_with_word(&of_talk(WordIn::Talk)).await.unwrap()),
+            ["d"]
+        );
+        let anywhere = WordAsk {
+            place: WordIn::Anywhere,
+            rows: RowFilter::All,
+            ..ask("strawberry", 0)
+        };
+        let there = s.rows_with_word(&anywhere).await.unwrap();
+        assert!(there[0].text.is_empty());
+        assert_eq!(ids(there), ["d"]);
     }
 
     // GC-D1 — the flag's whole reason to exist: a single-letter typo the

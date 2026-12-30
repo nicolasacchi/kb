@@ -11,8 +11,11 @@ use crate::config::RetentionSection;
 use crate::ids::{ErrorId, RunId, SourceSlug};
 use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpdate};
 use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
+use crate::sessions::links::{FileOrigin, LeftAt, LinkKind, LinkProof, LinkRow, OriginFacts};
+use crate::sessions::shared::Twice;
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod embedded {
@@ -329,17 +332,53 @@ const SESSIONS_USAGE_SQL: &str = "SELECT session_id,
      ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC
      LIMIT ?2";
 
+/// [`Db::sessions_link_rows`]. Each arm runs on a partial index (V0045, V0048,
+/// V0054) or on the session id.
+const SESSIONS_LINK_ROWS_SQL: &str = "SELECT session_id, harness, title,
+            substr(first_user_prompt, 1, 400), started_at,
+            origin_kind, origin_harness, origin_session_id, origin_at_key,
+            origin_at_n, origin_proof, first_message_key, own_from_line,
+            continued_from_harness, continued_from_session_id,
+            segment_of, segment_idx
+     FROM sessions
+     WHERE session_id IN (
+         SELECT session_id FROM sessions WHERE origin_session_id IS NOT NULL
+         UNION SELECT origin_session_id FROM sessions WHERE origin_session_id IS NOT NULL
+         UNION SELECT session_id FROM sessions WHERE continued_from_session_id > ''
+         UNION SELECT continued_from_session_id FROM sessions
+               WHERE continued_from_session_id > ''
+         UNION SELECT session_id FROM sessions WHERE segment_of IS NOT NULL
+         UNION SELECT segment_of FROM sessions WHERE segment_of IS NOT NULL
+         UNION SELECT value FROM json_each(?1)
+     )
+     ORDER BY session_id ASC, is_newest DESC, ended_at DESC, artifact_id ASC";
+
+/// [`Db::sessions_link_neighbours`], over the index on `cwd`. A helper has a root;
+/// a run that an agent started has only a parent, and can be a copy.
+const SESSIONS_LINK_NEIGHBOURS_SQL: &str = "SELECT COALESCE(s.segment_of, s.session_id)
+     FROM sessions me
+     JOIN sessions s ON s.cwd = me.cwd AND s.harness = me.harness
+     WHERE me.is_newest = 1 AND me.session_id = ?1
+       AND s.is_newest = 1 AND s.root_session_id IS NULL
+       AND s.ended_at >= ?2
+       AND COALESCE(s.segment_of, s.session_id) <> COALESCE(me.segment_of, me.session_id)
+     GROUP BY COALESCE(s.segment_of, s.session_id)
+     ORDER BY COALESCE(MAX(s.first_message_key = me.first_message_key), 0) DESC,
+              MIN(ABS(s.ended_at - me.ended_at)) ASC,
+              COALESCE(s.segment_of, s.session_id) ASC
+     LIMIT ?3";
+
 /// [`Db::sessions_project_rows`]. No index holds these columns, so this reads
 /// every capture; the older ones too, because the newest of a session may be
 /// the one that was made after its directory was gone.
-const SESSIONS_PROJECT_ROWS_SQL: &str = "SELECT project_key, cwd, project_slug,
+const SESSIONS_PROJECT_ROWS_SQL: &str = "SELECT project_key, cwd, repo_root, project_slug,
             MAX(MAX(ended_at, started_at)) AS latest
      FROM sessions
-     GROUP BY project_key, cwd, project_slug
-     ORDER BY latest DESC, project_slug ASC, project_key ASC, cwd ASC
+     GROUP BY project_key, cwd, repo_root, project_slug
+     ORDER BY latest DESC, project_slug ASC, project_key ASC, cwd ASC, repo_root ASC
      LIMIT ?1";
 
-/// Most combinations of key, directory and slug one corpus answers with, the
+/// Most combinations of key, directory, repository and slug one corpus answers with, the
 /// latest first: a bound on what the daemon keeps in memory.
 const PROJECT_ROWS_MAX: u32 = 20_000;
 
@@ -361,7 +400,7 @@ const START_ROWS_MAX: u32 = 3_000;
 /// [`Db::sessions_projects_stats`], over `idx_sessions_newest_started` (V0049).
 const SESSIONS_PROJECTS_STATS_SQL: &str = "SELECT project_key, repo_root, cwd, project_slug,
             COALESCE(segment_of, session_id), harness, started_at, error_count,
-            files_edited_count, token_total, commit_count, active_secs
+            files_edited_count, token_total, commit_count, active_secs, session_id
      FROM sessions
      WHERE is_newest = 1
      ORDER BY started_at DESC, artifact_id ASC";
@@ -6107,7 +6146,7 @@ impl Db {
         let uncovered = served_uncovered_pred("mr");
         let sql = format!(
             "SELECT mr.session_id, mr.turn_id, mr.recalled_at, s.title, s.first_user_prompt,
-                    COALESCE(s.started_at, mr.recalled_at, 0), mr.used, mr.pos
+                    COALESCE(s.started_at, mr.recalled_at, 0), mr.used, mr.pos, s.segment_of
              FROM memory_recalls mr
              LEFT JOIN sessions s ON s.artifact_id = (
                  CASE WHEN {served} THEN (
@@ -6136,6 +6175,7 @@ impl Db {
                     started_at: r.get(5)?,
                     used: r.get::<_, i64>(6)? != 0,
                     pos: r.get::<_, Option<i64>>(7)?.map(i64_as_u32_sat),
+                    segment_of: r.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -6602,6 +6642,7 @@ impl Db {
             before_id,
             folder,
             q,
+            &[],
             project,
             substance,
             harness,
@@ -6613,7 +6654,8 @@ impl Db {
     /// [`Self::sessions_list_with`] over only the sessions `only` names, by raw
     /// session id: a row stays when the conversation it is a part of, or its tree
     /// root, is one of them. It filters; the order is that of the whole list. An
-    /// empty slice lists nothing, `None` is no such filter.
+    /// empty slice lists nothing, `None` is no such filter. `named`: the sessions
+    /// that `q` finds by a name kb keeps outside this table (all parts of each).
     #[allow(clippy::too_many_arguments)]
     pub fn sessions_list_of(
         &self,
@@ -6623,6 +6665,7 @@ impl Db {
         before_id: Option<String>,
         folder: Option<&str>,
         q: Option<&str>,
+        named: &[String],
         project: &crate::sessions::ProjectFilter,
         substance: &[String],
         harness: &[String],
@@ -6636,6 +6679,7 @@ impl Db {
             before_id,
             folder,
             q,
+            named,
             project,
             substance,
             harness,
@@ -6663,6 +6707,7 @@ impl Db {
         before_id: Option<String>,
         folder: Option<&str>,
         q: Option<&str>,
+        named: &[String],
         project: &crate::sessions::ProjectFilter,
         substance: &[String],
         harness: &[String],
@@ -6737,10 +6782,20 @@ impl Db {
             let like = format!("%{}%", query.trim().replace('%', "\\%").replace('_', "\\_"));
             binds.push(Box::new(like));
             let p = binds.len();
-            conds.push(format!(
-                "(title LIKE ?{p} ESCAPE '\\' OR first_user_prompt LIKE ?{p} ESCAPE '\\' \
-                  OR cwd LIKE ?{p} ESCAPE '\\')"
-            ));
+            let mut any = format!(
+                "title LIKE ?{p} ESCAPE '\\' OR first_user_prompt LIKE ?{p} ESCAPE '\\' \
+                  OR cwd LIKE ?{p} ESCAPE '\\'"
+            );
+            if !named.is_empty() {
+                binds.push(Box::new(
+                    serde_json::Value::from(named.to_vec()).to_string(),
+                ));
+                let p = binds.len();
+                any.push_str(&format!(
+                    " OR COALESCE(segment_of, session_id) IN (SELECT value FROM json_each(?{p}))"
+                ));
+            }
+            conds.push(format!("({any})"));
         }
         // `project=`: the SQL form of the one rule (`ProjectFilter::matches`).
         let mut bind = |v: &str| {
@@ -6941,6 +6996,159 @@ impl Db {
         Ok(n)
     }
 
+    /// V0054 — store what a capture's transcript says of the session it was
+    /// copied from. Not in `SessionRow`'s upsert, like the usage: only the
+    /// links read it. What is absent leaves the stored value alone, so a later
+    /// capture that lost the fact never erases it; a point that is not known
+    /// does not erase one that was found for the same origin. Returns the rows
+    /// written.
+    pub fn sessions_set_origin(&mut self, artifact_id: &str, facts: &OriginFacts) -> Result<usize> {
+        let o = facts.origin.as_ref();
+        let n = self.conn.execute(
+            "UPDATE sessions SET
+                origin_at_key = CASE
+                    WHEN ?4 IS NULL OR (?5 IS NULL AND origin_session_id IS ?4)
+                    THEN origin_at_key ELSE ?5 END,
+                origin_at_n = CASE
+                    WHEN ?4 IS NULL OR (?6 IS NULL AND origin_session_id IS ?4)
+                    THEN origin_at_n ELSE ?6 END,
+                origin_kind = COALESCE(?2, origin_kind),
+                origin_harness = COALESCE(?3, origin_harness),
+                origin_session_id = COALESCE(?4, origin_session_id),
+                origin_proof = COALESCE(?7, origin_proof),
+                first_message_key = COALESCE(?8, first_message_key),
+                own_from_line = COALESCE(?9, own_from_line)
+             WHERE artifact_id = ?1",
+            params![
+                artifact_id,
+                o.map(|o| o.kind.as_str()),
+                o.map(|o| o.harness.as_str()),
+                o.map(|o| o.session_id.as_str()),
+                o.and_then(|o| o.left_at.message_key.as_deref()),
+                o.and_then(|o| o.left_at.n),
+                o.map(|o| o.proof.as_str()),
+                facts.first_message_key,
+                facts.own_from_line,
+            ],
+        )?;
+        Ok(n)
+    }
+
+    /// V0054 — every capture of a session that has a link of any kind, of one
+    /// that is linked to, and of `ids`: the newest capture of a session first.
+    /// Over the partial indexes, because the columns lie behind the large ones
+    /// of the row. For `links::fold_rows`; the order is only which capture wins.
+    pub fn sessions_link_rows(&self, ids: &[String]) -> Result<Vec<LinkRow>> {
+        let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string());
+        let mut stmt = self.conn.prepare_cached(SESSIONS_LINK_ROWS_SQL)?;
+        let rows = stmt
+            .query_map(params![ids], |r| {
+                let text = |i: usize| r.get::<_, Option<String>>(i);
+                let kind = text(5)?.and_then(|k| LinkKind::parse(&k));
+                let proof = text(10)?.and_then(|p| LinkProof::parse(&p));
+                let origin = match (kind, text(6)?, text(7)?, proof) {
+                    (Some(kind), Some(harness), Some(session_id), Some(proof)) => {
+                        Some(FileOrigin {
+                            kind,
+                            harness,
+                            session_id,
+                            left_at: LeftAt {
+                                message_key: text(8)?,
+                                n: r.get(9)?,
+                            },
+                            proof,
+                        })
+                    }
+                    _ => None,
+                };
+                Ok(LinkRow {
+                    session_id: r.get(0)?,
+                    harness: r.get(1)?,
+                    title: text(2)?,
+                    first_user_prompt: text(3)?,
+                    started_at: r.get(4)?,
+                    marker: text(13)?.zip(text(14)?),
+                    facts: OriginFacts {
+                        origin,
+                        first_message_key: text(11)?,
+                        own_from_line: r.get(12)?,
+                    },
+                    segment_of: text(15)?,
+                    segment_idx: r.get(16)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// V0055 — store what a capture has in common with the others of its family
+    /// (the text of `shared::SharedPart::to_column`). Beside the upsert, like the
+    /// origin. Returns the rows written.
+    pub fn sessions_set_shared(&mut self, artifact_id: &str, shared_json: &str) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE sessions SET shared_json = ?2 WHERE artifact_id = ?1",
+            params![artifact_id, shared_json],
+        )?;
+        Ok(n)
+    }
+
+    /// V0055 — `(session_id, is_newest, shared_json)` of every capture that was
+    /// compared, the newest of a session first: until the new capture of a
+    /// session is compared, what the one before it said still holds.
+    pub fn sessions_shared_parts(&self) -> Result<Vec<(String, bool, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT session_id, is_newest, shared_json FROM sessions
+             INDEXED BY idx_sessions_shared
+             WHERE shared_json IS NOT NULL
+             ORDER BY session_id ASC, is_newest DESC, ended_at DESC, artifact_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// V0054 — `(artifact_id, session_id, source_relative)` of the newest
+    /// captures after `after` in the order of their ids, at most `limit`: one
+    /// page of the walk over every capture.
+    pub fn sessions_link_captures(
+        &self,
+        after: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT artifact_id, session_id, source_relative FROM sessions
+             WHERE is_newest = 1 AND artifact_id > ?1
+             ORDER BY artifact_id ASC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![after, i64::from(limit)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// V0054 — the other sessions of the same tool in the folder of `session_id`
+    /// that were active at or after `since_unix`, each by its whole id, at most
+    /// `limit`: where a copy without a pointer is looked for. First those that
+    /// begin with the same message, then those that ended nearest in time, as a
+    /// session and its copy do. A helper is no copy of anything.
+    pub fn sessions_link_neighbours(
+        &self,
+        session_id: &str,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_LINK_NEIGHBOURS_SQL)?;
+        let rows = stmt
+            .query_map(params![session_id, since_unix, i64::from(limit)], |r| {
+                r.get(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// V0053 — the newest captures active at or after `since_unix` with their
     /// usage by time, latest activity first, at most `limit`. The order is only
     /// which rows a cut list keeps.
@@ -7015,7 +7223,11 @@ impl Db {
     /// [`newest_capture_pred`]: without it a multi-capture session inflated
     /// `count` (and `SUM(files_edited_count)` / `SUM(token_total)`) once per
     /// Stop — the folder facet's long-standing double-count.
-    pub fn sessions_folders(&self) -> Result<Vec<FolderStats>> {
+    ///
+    /// `twice`: what a session only repeats of an older one, by session id; the
+    /// sums leave it out ([`crate::sessions::shared`]). The counts of sessions do
+    /// not change.
+    pub fn sessions_folders(&self, twice: &HashMap<String, Twice>) -> Result<Vec<FolderStats>> {
         // PF-R1 (V0040) — self-referential, reads the materialized flag
         // directly (see `sessions_list`'s identical note).
         let sql = "SELECT cwd, COUNT(DISTINCT COALESCE(segment_of, session_id)), MAX(started_at), MIN(started_at),
@@ -7026,7 +7238,7 @@ impl Db {
              GROUP BY cwd
              ORDER BY MAX(started_at) DESC";
         let mut stmt = self.conn.prepare_cached(sql)?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map([], |r| {
                 Ok(FolderStats {
                     cwd: r.get(0)?,
@@ -7038,6 +7250,26 @@ impl Db {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut of = self.conn.prepare_cached(
+            "SELECT cwd, files_edited_count, token_total FROM sessions
+             WHERE session_id = ?1 AND is_newest = 1",
+        )?;
+        for (session, twice) in twice {
+            let row = of.query_row(params![session], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            });
+            let Some((Some(cwd), files, tokens)) = row.optional()? else {
+                continue;
+            };
+            if let Some(sum) = rows.iter_mut().find(|f: &&mut FolderStats| f.cwd == cwd) {
+                sum.edited_total -= twice.files.min(files);
+                sum.token_total -= twice.tokens.min(tokens);
+            }
+        }
         Ok(rows)
     }
 
@@ -7088,7 +7320,7 @@ impl Db {
         Ok(rows)
     }
 
-    /// Every combination of derived key, directory and slug the captures of
+    /// Every combination of derived key, directory, repository and slug the captures of
     /// this corpus have, the latest active first
     /// ([`crate::sessions::CorpusProjects`]).
     pub fn sessions_project_rows(&self) -> Result<Vec<crate::sessions::ProjectRow>> {
@@ -7098,8 +7330,9 @@ impl Db {
                 Ok(crate::sessions::ProjectRow {
                     key: r.get(0)?,
                     cwd: r.get(1)?,
-                    slug: r.get(2)?,
-                    latest: r.get(3)?,
+                    root: r.get(2)?,
+                    slug: r.get(3)?,
+                    latest: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -7135,12 +7368,14 @@ impl Db {
     /// (#11) summed per project of `rule`, the latest started first. The rows
     /// are folded here and not in SQL because the rule groups them, and a
     /// session captured in parts counts once in its project although its parts
-    /// can have run in two working copies.
+    /// can have run in two working copies. `twice` is left out of the sums, as in
+    /// [`Self::sessions_folders`].
     pub fn sessions_projects_stats(
         &self,
         rule: &crate::sessions::ProjectRule,
+        twice: &HashMap<String, Twice>,
     ) -> Result<Vec<ProjectStatsRow>> {
-        use std::collections::{BTreeMap, HashMap, HashSet};
+        use std::collections::{BTreeMap, HashSet};
         /// The logical sessions behind the counts of one project.
         #[derive(Default)]
         struct Counted {
@@ -7174,10 +7409,14 @@ impl Db {
             let (sum, counted) = &mut out[i];
             sum.latest = sum.latest.max(started);
             sum.earliest = sum.earliest.min(started);
-            sum.edited_total += r.get::<_, i64>(8)?;
-            sum.token_total += r.get::<_, i64>(9)?;
-            sum.commit_total += r.get::<_, i64>(10)?;
-            sum.active_secs_total += r.get::<_, i64>(11)?;
+            let session: String = r.get(12)?;
+            let less = twice.get(&session).copied().unwrap_or_default();
+            // What it has itself, never less than nothing.
+            let own = |i: usize, less: i64| r.get::<_, i64>(i).map(|n| n - less.min(n));
+            sum.edited_total += own(8, less.files)?;
+            sum.token_total += own(9, less.tokens)?;
+            sum.commit_total += own(10, less.commits)?;
+            sum.active_secs_total += own(11, less.active_secs)?;
             if r.get::<_, i64>(7)? > 0 {
                 counted.failed.insert(logical.clone());
             }
@@ -7724,26 +7963,6 @@ impl Db {
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
                 ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// V0048 — the sessions that CONTINUE `session_id` by handoff: every
-    /// newest-capture row whose `continued_from_session_id` equals it, as
-    /// `(harness, session_id)` pairs, newest start first (one pair per
-    /// continuing session id even when several captures or segment parts
-    /// carry the column). SURFACED, never scored.
-    pub fn sessions_continued_in(&self, session_id: &str) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT harness, session_id FROM sessions
-             WHERE is_newest = 1 AND continued_from_session_id = ?1
-             GROUP BY harness, session_id
-             ORDER BY MAX(started_at) DESC, session_id ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![session_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -9948,6 +10167,8 @@ pub struct MemoryRecalledByRow {
     pub title: Option<String>,
     pub first_user_prompt: Option<String>,
     pub started_at: i64,
+    /// The first part of the chain it is a later part of (V0045).
+    pub segment_of: Option<String>,
     /// CT-C5 (V0037) — did the recalling session go on to explicitly
     /// reference this memory in a later turn? See `DerivedRecall::used` for
     /// the exact (deliberately conservative) semantics.
@@ -13821,6 +14042,7 @@ mod tests {
                     before_id,
                     None,
                     None,
+                    &[],
                     &Default::default(),
                     &[],
                     &[],
@@ -14044,7 +14266,7 @@ mod tests {
         })
         .unwrap();
 
-        let folders = db.sessions_folders().unwrap();
+        let folders = db.sessions_folders(&HashMap::new()).unwrap();
         let a = folders
             .iter()
             .find(|f| f.cwd == "/p/a")
@@ -14775,7 +14997,9 @@ mod tests {
             "kimi"
         );
         // The harness-mix rollup groups by the stored string, no closed-set join.
-        let stats = db.sessions_projects_stats(&Default::default()).unwrap();
+        let stats = db
+            .sessions_projects_stats(&Default::default(), &HashMap::new())
+            .unwrap();
         assert_eq!(stats[0].harness_mix.get("kimi"), Some(&1), "{stats:?}");
         // The shared resume table gives it an honest not-resumable sentence.
         assert!(crate::sessions::resume_command("kimi", "sid-kimi", None).contains("not resumable"));
@@ -20136,39 +20360,6 @@ mod tests {
     }
 
     #[test]
-    fn sessions_continued_in_lists_newest_continuations_only() {
-        let mut db = db();
-        let cont = |aid: &str, sid: &str, ts: i64, from: &str| {
-            let mut r = session_row(aid, sid, ts);
-            r.harness = "claude".to_string();
-            r.continued_from_harness = Some("omp".to_string());
-            r.continued_from_session_id = Some(from.to_string());
-            r
-        };
-        db.sessions_upsert(&cont("c-old", "cont-a", 100, "src-1"))
-            .unwrap();
-        db.sessions_upsert(&cont("c-new", "cont-b", 200, "src-1"))
-            .unwrap();
-        db.sessions_upsert(&cont("c-other", "cont-c", 300, "src-2"))
-            .unwrap();
-        // An older capture of cont-a (same session id, earlier start) is not newest.
-        db.sessions_upsert(&cont("c-old-cap", "cont-a", 50, "src-1"))
-            .unwrap();
-        db.sessions_upsert(&session_row("plain", "plain-1", 400))
-            .unwrap();
-
-        let got = db.sessions_continued_in("src-1").unwrap();
-        assert_eq!(
-            got,
-            vec![
-                ("claude".to_string(), "cont-b".to_string()),
-                ("claude".to_string(), "cont-a".to_string()),
-            ]
-        );
-        assert!(db.sessions_continued_in("nobody").unwrap().is_empty());
-    }
-
-    #[test]
     fn sessions_ids_with_prefix_is_a_newest_only_sorted_binary_range() {
         let mut db = db();
         for (aid, sid, ts) in [
@@ -20936,6 +21127,175 @@ mod tests {
     }
 
     #[test]
+    fn v0054_keeps_where_a_session_was_copied_from() {
+        use crate::sessions::links::fold_rows;
+        let mut db = db();
+        let old = session_row("art-old", "sid-old", 1_000);
+        let new = session_row("art-new", "sid-new", 2_000);
+        let mut again = session_row("art-again", "sid-new", 3_000);
+        again.ended_at = 9_000;
+        for r in [&old, &new] {
+            db.sessions_upsert(r).unwrap();
+        }
+        let origin = |key: Option<&str>, n| OriginFacts {
+            origin: Some(FileOrigin {
+                kind: LinkKind::Way,
+                harness: "claude".into(),
+                session_id: "sid-old".into(),
+                left_at: LeftAt {
+                    message_key: key.map(str::to_string),
+                    n,
+                },
+                proof: LinkProof::ToolPointer,
+            }),
+            first_message_key: Some("k1".into()),
+            own_from_line: None,
+        };
+        db.sessions_set_origin("art-new", &origin(Some("k4"), Some(2)))
+            .unwrap();
+        // Read again without the point, then without anything at all.
+        db.sessions_set_origin("art-new", &origin(None, None))
+            .unwrap();
+        db.sessions_set_origin("art-new", &OriginFacts::default())
+            .unwrap();
+        // The row written again, and a second capture that does not know.
+        db.sessions_upsert(&new).unwrap();
+        db.sessions_upsert(&again).unwrap();
+        let rows = fold_rows(db.sessions_link_rows(&[]).unwrap());
+        assert_eq!(
+            rows.len(),
+            2,
+            "both ends, and the parent has no link itself"
+        );
+        let got = rows["sid-new"].facts.clone();
+        assert_eq!(got, origin(Some("k4"), Some(2)));
+        assert_eq!(rows["sid-old"].facts.origin, None);
+        // A session of no link is read only when it is asked for.
+        db.sessions_upsert(&session_row("art-3", "sid-3", 1))
+            .unwrap();
+        let asked = db.sessions_link_rows(&["sid-3".to_string()]).unwrap();
+        assert!(asked.iter().any(|r| r.session_id == "sid-3"));
+        assert_eq!(db.sessions_link_rows(&[]).unwrap().len(), 3);
+        // The neighbours are those of the same folder that were still active.
+        let near = |since, limit| db.sessions_link_neighbours("sid-new", since, limit);
+        assert_eq!(near(0, 10).unwrap(), ["sid-old", "sid-3"]);
+        assert!(near(1 << 40, 10).unwrap().is_empty());
+        // The walk over every capture, page by page.
+        let page = |after: &str| -> Vec<String> {
+            let page = db.sessions_link_captures(after, 2).unwrap();
+            page.into_iter().map(|(artifact, ..)| artifact).collect()
+        };
+        assert_eq!(page(""), ["art-3", "art-again"]);
+        assert_eq!(page("art-again"), ["art-old"]);
+    }
+
+    #[test]
+    fn v0055_keeps_what_a_session_shares_with_its_family() {
+        let mut db = db();
+        let new = session_row("art-new", "sid-new", 2_000);
+        let mut again = session_row("art-again", "sid-new", 3_000);
+        again.ended_at = 9_000;
+        db.sessions_upsert(&session_row("art-old", "sid-old", 1_000))
+            .unwrap();
+        db.sessions_upsert(&new).unwrap();
+        assert!(db.sessions_shared_parts().unwrap().is_empty());
+        assert_eq!(db.sessions_set_shared("art-new", "[1,{}]").unwrap(), 1);
+        // The row written again keeps it, and so does a later capture that was
+        // not compared yet.
+        db.sessions_upsert(&new).unwrap();
+        db.sessions_upsert(&again).unwrap();
+        let one = |newest: bool, text: &str| ("sid-new".to_string(), newest, text.to_string());
+        assert_eq!(db.sessions_shared_parts().unwrap(), [one(false, "[1,{}]")]);
+        db.sessions_set_shared("art-again", "[1,{\"common\":[]}]")
+            .unwrap();
+        let got = db.sessions_shared_parts().unwrap();
+        assert_eq!(got[0], one(true, "[1,{\"common\":[]}]"), "newest first");
+    }
+
+    #[test]
+    fn what_a_session_copied_is_in_the_sums_once() {
+        let mut db = db();
+        for (artifact, sid) in [("a", "old"), ("b", "way")] {
+            db.sessions_upsert(&session_row(artifact, sid, 1_000))
+                .unwrap();
+        }
+        let none = HashMap::new();
+        let twice = Twice {
+            files: 1,
+            tokens: 2_345,
+            commits: 1,
+            active_secs: 100,
+        };
+        let twice = HashMap::from([("way".to_string(), twice)]);
+        let sum = |t| db.sessions_projects_stats(&Default::default(), t).unwrap();
+        let (all, once) = (sum(&none), sum(&twice));
+        assert_eq!((all.len(), once.len()), (1, 1));
+        let (all, once) = (&all[0], &once[0]);
+        assert_eq!(all.count, once.count, "both are sessions");
+        assert_eq!(once.token_total, all.token_total - 2_345);
+        assert_eq!(once.edited_total, all.edited_total - 1);
+        assert_eq!(once.commit_total, all.commit_total - 1);
+        assert_eq!(once.active_secs_total, all.active_secs_total - 100);
+        let folders = |t| db.sessions_folders(t).unwrap().remove(0);
+        let (all, once) = (folders(&none), folders(&twice));
+        assert_eq!(once.token_total, all.token_total - 2_345);
+        assert_eq!(once.edited_total, all.edited_total - 1);
+        assert_eq!(once.count, all.count);
+        // More than it has itself takes nothing from another one.
+        let twice = HashMap::from([(
+            "way".to_string(),
+            Twice {
+                tokens: i64::MAX,
+                ..Twice::default()
+            },
+        )]);
+        assert_eq!(folders(&twice).token_total, 12_345);
+        // Its own row is as it was.
+        let own = db.sessions_get("way").unwrap().unwrap();
+        assert_eq!(own.token_total, 12_345);
+    }
+
+    #[test]
+    fn a_copy_is_looked_for_where_it_can_be_first() {
+        let mut db = db();
+        let mut add = |sid: &str, ended: i64, change: fn(&mut SessionRow)| {
+            let mut row = session_row(&format!("art-{sid}"), sid, 1);
+            row.ended_at = ended;
+            change(&mut row);
+            db.sessions_upsert(&row).unwrap();
+        };
+        add("me", 5_000, |_| {});
+        add("far", 90_000, |_| {});
+        add("near", 5_100, |_| {});
+        add("begins-the-same", 70_000, |_| {});
+        // One session in two parts is one, a helper and another tool are none.
+        add("long", 80_000, |_| {});
+        add("long-p02", 80_001, |r| {
+            r.segment_of = Some("long".into());
+            r.segment_idx = Some(2);
+        });
+        add("helper", 5_000, |r| {
+            r.parent_session_id = Some("near".into());
+            r.root_session_id = Some("near".into());
+        });
+        // A run that an agent started is a conversation.
+        add("run", 5_050, |r| r.parent_session_id = Some("near".into()));
+        add("other-tool", 5_000, |r| r.harness = "omp".into());
+        add("elsewhere", 5_000, |r| r.cwd = Some("/work/other".into()));
+        for sid in ["me", "begins-the-same"] {
+            let facts = OriginFacts {
+                first_message_key: Some("k1".into()),
+                ..OriginFacts::default()
+            };
+            let artifact = format!("art-{sid}");
+            db.sessions_set_origin(&artifact, &facts).unwrap();
+        }
+        let near = |limit| db.sessions_link_neighbours("me", 0, limit).unwrap();
+        assert_eq!(near(10), ["begins-the-same", "run", "near", "long", "far"]);
+        assert_eq!(near(2), ["begins-the-same", "run"]);
+    }
+
+    #[test]
     fn v0048_adds_columns_and_index() {
         let db = db();
         for col in ["continued_from_harness", "continued_from_session_id"] {
@@ -21174,6 +21534,7 @@ mod tests {
                 None,
                 None,
                 None,
+                &[],
                 &Default::default(),
                 &[],
                 &[],
@@ -21197,6 +21558,40 @@ mod tests {
         assert_eq!(list(Some(back), true, true), list(Some(both), true, true));
         // An empty set is no rows, not every row.
         assert!(list(Some(&[]), false, false).is_empty());
+    }
+
+    /// `q` also finds the sessions a caller knows under another name, all parts
+    /// of each, and still those it finds by the row itself.
+    #[test]
+    fn a_name_kept_elsewhere_widens_the_keyword_and_nothing_else() {
+        let db = seg_fixture();
+        let list = |q: Option<&str>, named: &[&str]| -> Vec<String> {
+            let named: Vec<String> = named.iter().map(|s| s.to_string()).collect();
+            let project = Default::default();
+            let rows = db.sessions_list_of(
+                None,
+                100,
+                None,
+                None,
+                None,
+                q,
+                &named,
+                &project,
+                &[],
+                &[],
+                false,
+                true,
+            );
+            let mut ids: Vec<String> = rows.unwrap().into_iter().map(|r| r.session_id).collect();
+            ids.sort();
+            ids
+        };
+        let q = Some("no row says this");
+        assert!(list(q, &[]).is_empty());
+        let parts = ["chain-x", "chain-x-p02", "chain-x-p03"];
+        assert_eq!(list(q, &["chain-x"]), parts);
+        // Without a keyword there is nothing to widen.
+        assert_eq!(list(None, &["chain-x"]), list(None, &[]));
     }
 
     #[test]
@@ -21363,6 +21758,8 @@ mod tests {
             kb: None,
             code_url: None,
             code_repo: None,
+            corpora: Vec::new(),
+            public: false,
         };
         let known = CorpusProjects::from_rows(db.sessions_project_rows().unwrap());
         let known = vec![std::sync::Arc::new(known)];
@@ -21386,7 +21783,7 @@ mod tests {
         let every = list(&Default::default());
         assert_eq!(every.len(), 15);
         for (n, rule) in rules.iter().enumerate() {
-            let cards = db.sessions_projects_stats(rule).unwrap();
+            let cards = db.sessions_projects_stats(rule, &HashMap::new()).unwrap();
             let shown: i64 = cards.iter().map(|c| c.count).sum();
             assert_eq!(shown, 14, "rule {n}: all but the one without facts");
             for card in &cards {
@@ -21410,7 +21807,32 @@ mod tests {
                     .collect();
                 assert_eq!(ids(&list(&filter)), ids(&kept), "rule {n}: {asked}");
             }
+            // The same of a search, for every name a list shows.
+            let shown = cards.iter().map(|c| c.project.label.as_str());
+            let keys = every.iter().filter_map(|r| r.project_facts().raw_key());
+            let more = ["kb", "acme", "tell", "see", "other", "%", "_", "gone", "/"];
+            for asked in shown.chain(keys).chain(more) {
+                let filter = rule.asked(asked);
+                let kept: Vec<SessionRow> = every
+                    .iter()
+                    .filter(|r| filter.matches(r.project_facts()))
+                    .cloned()
+                    .collect();
+                assert_eq!(ids(&list(&filter)), ids(&kept), "rule {n}: {asked}");
+            }
+            for card in &cards {
+                let rows = ids(&list(&rule.asked(&card.project.label)));
+                let own = ids(&list(&rule.filter(&card.project.id)));
+                assert!(own.iter().all(|id| rows.contains(id)), "rule {n}: {own:?}");
+            }
         }
+        // Without a slug a list shows the folder, and the folder is accepted.
+        assert_eq!(ids(&list(&rules[1].filter("plain"))), [""; 0]);
+        assert_eq!(ids(&list(&rules[1].asked("plain"))), ["plain"]);
+        assert_eq!(ids(&list(&rules[1].asked("nokey"))), ["no-key"]);
+        assert_eq!(ids(&list(&rules[1].asked("tell"))), [""; 0], "it is kb");
+        let acme = ids(&list(&rules[2].asked("The acme")));
+        assert_eq!(acme, ["acme", "acme-copy"]);
 
         let kb = |rule: &ProjectRule| ids(&list(&rule.filter("kb")));
         assert_eq!(
@@ -21464,7 +21886,9 @@ mod tests {
             r.segment_of = (sid != "chain").then(|| "chain".to_string());
             db.sessions_upsert(&r).unwrap();
         }
-        let cards = db.sessions_projects_stats(&Default::default()).unwrap();
+        let cards = db
+            .sessions_projects_stats(&Default::default(), &HashMap::new())
+            .unwrap();
         assert_eq!(cards.len(), 1);
         let kb = &cards[0];
         assert_eq!((kb.project.id.as_str(), kb.count), ("kb", 1));
@@ -21478,13 +21902,15 @@ mod tests {
         let db = seg_fixture();
         // Folder facet: 2 logical sessions in the one cwd; edited totals are
         // the SUM over the 4 newest captures (disjoint slices).
-        let folders = db.sessions_folders().unwrap();
+        let folders = db.sessions_folders(&HashMap::new()).unwrap();
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].count, 2, "chain-x counts once");
         assert_eq!(folders[0].edited_total, 4 * 2);
         assert_eq!(folders[0].token_total, 4 * 12_345);
         // Projects home.
-        let proj = db.sessions_projects_stats(&Default::default()).unwrap();
+        let proj = db
+            .sessions_projects_stats(&Default::default(), &HashMap::new())
+            .unwrap();
         assert_eq!(proj.len(), 1);
         assert_eq!(proj[0].count, 2);
         assert_eq!(

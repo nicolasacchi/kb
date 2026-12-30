@@ -75,7 +75,8 @@
 //                                    (an unblocked beat that names it), and
 //                                    notes the pid of a service `bash` started.
 //   tool_approval_requested        ≈ Notification — blocked beat (request:
-//                                    permission, tool + one-line reason).
+//                                    permission, tool + the first line of what
+//                                    it wants to do, or the reason).
 //   tool_approval_resolved         ≈ (no Claude analogue) — unblocked beat.
 //   plan_review_requested          ≈ (no Claude analogue) — blocked beat
 //                                    (tool_name plan_review; the plan TITLE only,
@@ -105,9 +106,9 @@
 // directory and the sibling scripts resolve regardless of repo location.
 import { spawn } from "node:child_process";
 import { constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
-import { chmod, copyFile, mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 /**
  * Where the hook scripts live: this file's own directory. omp loads the launch
@@ -361,7 +362,17 @@ export type MainAgent = {
  * one object per process.
  */
 const PROCESS_KEY = Symbol.for("kb-memory.omp-process");
-export const ompProcess: { main: MainAgent | null } = ((globalThis as any)[PROCESS_KEY] ??= { main: null });
+export const ompProcess: { main: MainAgent | null; launchedBy?: string } = ((globalThis as any)[PROCESS_KEY] ??= {
+  main: null,
+  // The session whose agent started this omp, when one did. Read once, before
+  // sessionInfo() writes this session's own id over it.
+  launchedBy:
+    process.env.KB_SESSION_ID ||
+    process.env.CLAUDE_CODE_SESSION_ID ||
+    process.env.GROK_SESSION_ID ||
+    process.env.CODEX_THREAD_ID ||
+    "",
+});
 
 /** Whether a process is there; one that belongs to somebody else (EPERM) is. */
 function pidAlive(pid: number): boolean {
@@ -429,6 +440,20 @@ export function blockRequest(
     if (opts.length) r.options = opts;
   }
   return r;
+}
+
+/**
+ * The first line of what an approval is about, as kb-beat-permission.sh gives it
+ * for Claude: the command's, else the path or the address; "" for any other tool.
+ */
+export function approvalLine(tool: unknown, input: unknown): string {
+  if (!input || typeof input !== "object") return "";
+  const i = input as Record<string, unknown>;
+  if (tool === "bash") {
+    return typeof i.command === "string" ? (i.command.split("\n").map((l) => oneLine(l, 120)).find((l) => l) ?? "") : "";
+  }
+  const at = [i.path, i.file_path, i.notebook_path, i.url].find((v) => typeof v === "string" && v);
+  return oneLine(at, 120);
 }
 
 /**
@@ -1382,6 +1407,84 @@ export function lastAssistant(messages: unknown): any {
   return undefined;
 }
 
+/** The id a header field names: a session id, or the path of its file. */
+function sessionOf(ref: unknown): string {
+  if (typeof ref !== "string") return "";
+  const name = ref.split("/").pop() ?? "";
+  const id = name.endsWith(".jsonl") ? (name.slice(0, -6).split("_").pop() ?? "") : name === ref ? name : "";
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) ? id : "";
+}
+
+/**
+ * The session omp made this one out of, by the header of its file: another way,
+ * a file it goes on in, or a side question. The third reader of these fields,
+ * after `omp_origin` (kb_core::sessions::links) and `cap_origin`
+ * (kb-capture-omp.sh): session_link_cases.json pins all three. A helper and a
+ * trigger kb does not know are nothing, and so is going back to a session that
+ * was there: only its header counts, never which one was open before.
+ */
+export function cameFrom(header: any): { session_id: string; kind: string } | null {
+  const goesOn = header?.continuationOf !== undefined && header.continuationOf !== null && header.continuationOf !== false;
+  const kinds: Record<string, string> = {
+    fork: "way", rewind: "way", edit: "way", retry: "way", btw: "question", tan: "question",
+  };
+  const trigger = header?.forkTrigger;
+  const kind = goesOn ? "continued" : typeof trigger === "string" && Object.hasOwn(kinds, trigger) ? kinds[trigger] : "";
+  if (!kind) return null;
+  // A file that omp goes on in keeps `branchOf` of the file before it.
+  const id = sessionOf(goesOn ? header.continuationOf : header.branchOf) || sessionOf(header.parentSession);
+  return id && id !== header.id ? { session_id: id, kind } : null;
+}
+
+/**
+ * Told once, with the first message of another way of a conversation: the files
+ * of the project were not taken back with it. kb-wake.sh says the same words to
+ * Claude Code.
+ */
+export const TOOK_BACK =
+  "This conversation was taken back to an earlier point. Files are as they are now, not as they were then: read a file again before you change it. Another session may work in this folder too.";
+
+/**
+ * True for a copy of a session up to one message in which nothing was said yet,
+ * when the session it was copied from goes on after that point. A copy of all of
+ * it was not taken back.
+ */
+export async function tookBack(sm: any): Promise<boolean> {
+  try {
+    const header = sm?.getHeader?.();
+    const at = header?.forkedAt;
+    if (cameFrom(header)?.kind !== "way" || typeof at !== "string" || !at) return false;
+    const entries: any[] = sm.getEntries?.() ?? [];
+    const spoken = (e: any) => e?.type === "message" && ["user", "assistant"].includes(e.message?.role);
+    const here = entries.findIndex((e) => e?.id === at);
+    if (here < 0 || entries.slice(here + 1).some(spoken)) return false;
+    const from = cameFrom(header)!.session_id;
+    const dir = dirname(String(sm.getSessionFile?.() || ""));
+    const name = (await readdir(dir)).find((f) => f === `${from}.jsonl` || f.endsWith(`_${from}.jsonl`));
+    if (!name) return false;
+    let seen = false;
+    for (const line of (await readFile(join(dir, name), "utf8")).split("\n")) {
+      if (seen && line.includes('"type":"message"')) {
+        try {
+          if (spoken(JSON.parse(line))) return true;
+        } catch {}
+      }
+      seen ||= line.includes(`"id":${JSON.stringify(at)}`);
+    }
+  } catch {}
+  return false;
+}
+
+/** `cameFrom` of the session that is open, as a start beat carries it. */
+function origin(ctx: any): { came_from?: { session_id: string; kind: string } } {
+  try {
+    const from = cameFrom(ctx?.sessionManager?.getHeader?.());
+    return from ? { came_from: from } : {};
+  } catch {
+    return {};
+  }
+}
+
 /** The stdin of `kb-beat.sh omp resend` that says `last` again. */
 export function resendPayload(last: LastBeat): Record<string, unknown> {
   // Why a turn failed is not said again: the daemon acts on that. Without it
@@ -1969,7 +2072,9 @@ export function permPollSecs(env: Record<string, string | undefined>): number {
 }
 
 const PERM_VALUE_CAP = 2000;
-const PERM_BODY_CAP = 16 * 1024;
+/** The command is what the operator decides on: his card shows all of it (kb-perm.sh has the same cap). */
+const PERM_COMMAND_CAP = 16000;
+const PERM_BODY_CAP = 64 * 1024;
 
 /** The permission POST's JSON text: the one wire shape every capture sends. */
 function permBodyText(sid: string, tool: string, input: unknown, waitSecs: number, cut: boolean): string {
@@ -2009,6 +2114,11 @@ function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
     if (entries.length > 50) st.cut = true;
     for (const [k, x] of entries.slice(0, 50)) {
       if (k.length > 64) st.cut = true;
+      if (depth === 0 && k === "command" && typeof x === "string") {
+        if (x.length > PERM_COMMAND_CAP) st.cut = true;
+        out[k] = capAnswer(x, PERM_COMMAND_CAP);
+        continue;
+      }
       out[capAnswer(k, 64)] = permCapValue(x, depth + 1, st);
     }
     return out;
@@ -2021,9 +2131,9 @@ function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
 /**
  * The JSON body of the permission POST, or null when `session_id`/`tool_name`
  * are unusable. The arguments are the event's `input` when it is a plain object
- * (each string capped at 2000 chars), else the short `prompt.compact` line when
+ * (each string capped at 2000 chars, `command` at 16000), else the short `prompt.compact` line when
  * the event carries one (a string value: the daemon summarizes and caps it),
- * else `{}`. `prompt.full` is never read. The whole body is held under 16 KiB.
+ * else `{}`. `prompt.full` is never read. The whole body is held under 64 KiB.
  * Whenever ANY value, array, key or the whole input was cut, the body carries
  * `truncated: true` so the daemon never treats the argument as complete.
  */
@@ -2680,10 +2790,11 @@ export default function kbMemoryOmp(pi: {
    * stop the next. Not awaited by the caller: omp's switch does not wait.
    */
   function sessionChanged(old: Info | null, info: Info, ctx: any) {
+    const from = origin(ctx);
     const env = { KB_BEAT_AT_MS: String(Date.now()) };
-    const tell = async (event: string, of: Info) => {
+    const tell = async (event: string, of: Info, extra = {}) => {
       await run(join(HOOKS, "kb-beat.sh"), ["omp", event], {
-        input: { session_id: of.sid, cwd: of.cwd, model: of.model },
+        input: { session_id: of.sid, cwd: of.cwd, model: of.model, ...extra },
         timeoutMs: 2_000,
         env,
       }).catch(() => {});
@@ -2692,7 +2803,7 @@ export default function kbMemoryOmp(pi: {
     const job = (async () => {
       await before;
       if (old) await tell("end", old);
-      await tell("start", info);
+      await tell("start", info, from);
     })();
     switching = job;
     void job.then(() => {
@@ -2905,8 +3016,11 @@ export default function kbMemoryOmp(pi: {
       signal,
       // Whoever looks up a terminal wants the session the operator drove in it. A
       // subagent shares this process and may have ended last, so its capture
-      // names no terminal.
-      ...(info.isSub ? { env: { KB_TERM_ID: "" } } : {}),
+      // names no terminal. Nor who started this omp: its own record names the
+      // session it works for.
+      env: info.isSub
+        ? { KB_TERM_ID: "", KB_LAUNCHED_BY: "" }
+        : { KB_LAUNCHED_BY: ompProcess.launchedBy ?? "" },
     }).catch(() => {});
     let jobs = capturesRunning.get(info.sid);
     if (!jobs) capturesRunning.set(info.sid, (jobs = new Set()));
@@ -4741,7 +4855,7 @@ export default function kbMemoryOmp(pi: {
       // bypasses the floor and statusDecision, so a restarted sid cannot be
       // held by a previous run's floor.
       rememberMain(info);
-      beat("start", info);
+      beat("start", info, origin(ctx));
       readMode(info, ctx);
       // The registry row only exists once the start beat lands: let it.
       const startDelay = envSecs("KB_STATUS_START_DELAY_MS", 1500);
@@ -4897,6 +5011,7 @@ export default function kbMemoryOmp(pi: {
     ]);
 
     const parts: string[] = [];
+    if (first && (await tookBack(ctx.sessionManager))) parts.push(TOOK_BACK);
     const w = wake ? claudeContextOf(wake.stdout) : "";
     if (w) parts.push(w);
     const r = recall ? claudeContextOf(recall.stdout) : "";
@@ -5275,7 +5390,8 @@ export default function kbMemoryOmp(pi: {
         message: capAnswer(`${tool}: ${reason}`, 120),
         ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
         kb_request: blockRequest("permission", typeof event?.toolName === "string" ? event.toolName : "", {
-          summary: event?.reason,
+          // The reason stays in `message`, which is how the page tells the two apart.
+          summary: approvalLine(event?.toolName, event?.input) || event?.reason,
         }),
       }, atMs);
       liveCapture(info, true);

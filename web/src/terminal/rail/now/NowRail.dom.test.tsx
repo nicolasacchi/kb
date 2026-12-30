@@ -38,6 +38,7 @@ vi.mock("../../pulse/usePulse", () => ({
   },
 }));
 
+import { forgetProjectHere, setProjectHere } from "../../../lib/projectHere";
 import { LiveTerminal, MOUSE } from "../../focusTestKit";
 import { NowRail } from "./NowRail";
 import { useNowBadge } from "./useNowBadge";
@@ -225,11 +226,13 @@ describe("NowRail", () => {
     expect(convMock.calls.at(-1)).toBe(SID);
   });
 
-  it("shows the pending request under its kind and tool", () => {
+  it("shows a permission as the card says it, without answers", () => {
     const request = { kind: "permission", tool: "Bash", summary: "Run cargo test" };
     live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90, request })];
     render(<NowRail />, { wrapper: wrap(SID) });
-    expect(screen.getByTestId("now-needs-body").textContent).toBe("Permission needed Bash 1m agoRun cargo test");
+    expect(screen.getByTestId("now-needs-body").textContent).toMatch(/^Permission needed 1m agoClaude wants to run a command.*Run cargo test/);
+    expect(screen.getByTestId("now-needs-text").textContent).toBe("Run cargo test");
+    expect(within(screen.getByTestId("perm-card")).queryAllByRole("button")).toEqual([]);
   });
 
   it("says \"Waiting for you\" once when nothing else is known", () => {
@@ -242,7 +245,7 @@ describe("NowRail", () => {
     const request = { kind: "permission", tool: "Bash", summary: "Run cargo test" };
     live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90, request, asks_unsure: true, asks_more: 2 })];
     render(<NowRail />, { wrapper: wrap(SID) });
-    expect(screen.getByTestId("now-needs-body").textContent).toBe("May still be waiting for you Bash and 2 more 1m agoRun cargo test");
+    expect(screen.getByTestId("now-needs-body").textContent).toMatch(/^May still be waiting for you and 2 more 1m agoClaude wants to run a command.*Run cargo test/);
   });
 
   it("does not read the conversation while the session is not blocked", () => {
@@ -425,5 +428,26 @@ describe("useNowBadge", () => {
       </MemoryRouter>
     );
     expect(renderHook(() => useNowBadge(), { wrapper: guess }).result.current).toBeUndefined();
+  });
+});
+
+describe("the documents of the project", () => {
+  afterEach(() => act(forgetProjectHere));
+  const at = { place: "terminal:t1", onPage: true, project: "garden", label: "garden", corpora: ["plans"], outside: [] };
+
+  it("are one press away, at the end where nothing moves for them", () => {
+    setProjectHere(at);
+    render(<NowRail />, { wrapper: wrap(SID) });
+    const link = screen.getByTestId("now-project-docs");
+    expect([link.textContent, link.getAttribute("href")]).toEqual(["Documents of garden", "/?kb=plans"]);
+    expect(screen.getByTestId("now-rail").lastElementChild?.contains(link)).toBe(true);
+  });
+
+  it("are not offered beside another terminal, or without a corpus", () => {
+    setProjectHere({ ...at, place: "terminal:t9" });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.queryByTestId("now-project-docs")).toBeNull();
+    act(() => setProjectHere({ ...at, corpora: [] }));
+    expect(screen.queryByTestId("now-project-docs")).toBeNull();
   });
 });

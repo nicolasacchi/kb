@@ -263,5 +263,15 @@
     "version": 53,
     "name": "session_usage",
     "checksum": "11271454520133069713"
+  },
+  {
+    "version": 54,
+    "name": "session_origin",
+    "checksum": "14636489955712096343"
+  },
+  {
+    "version": 55,
+    "name": "session_shared",
+    "checksum": "663168865857475653"
   }
 ]

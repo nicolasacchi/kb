@@ -199,6 +199,7 @@ fn fixed_probes() -> Vec<(&'static str, String)> {
         ("DELETE", "/api/kb/beta"),
         ("POST", "/api/sessions/find"),
         ("POST", "/api/slates-search"),
+        ("POST", "/api/search/words"),
         ("POST", "/api/lookup"),
     ] {
         out.push((m, p.to_string()));

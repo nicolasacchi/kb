@@ -2,11 +2,13 @@
 //
 // A4 — the /sessions/:sid page against fixture cards. Each behaviour must fail without the change it pins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { mkWay } from "../lib/sessionWays.testutil";
 import SessionPage, { ChildrenSection, pageState } from "./sessionPage";
 import type { LiveLane, SessionDetail } from "../api/sessions";
+import { forgetProjectHere, setProjectHere } from "../lib/projectHere";
 
 // HUBHOST: the Continue door reads the caller's identity (terminal_admitted),
 // not the card, so the identity is a per-test knob.
@@ -362,6 +364,17 @@ describe("SessionPage", () => {
     const files = screen.getByTestId("session-sec-files");
     expect(sec.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(files.querySelector("a")).toBeNull();
+  });
+
+  it("lists what the session left in its folder under Documents, and no number of documents it does not have", async () => {
+    const card = fullCard();
+    Object.assign(card.files, { left: [{ path: "docs/plan.md", at: 1_700_000_000 }], left_total: 1 });
+    vi.stubGlobal("fetch", mockFetch({ card }));
+    renderPage();
+    const sec = await screen.findByTestId("session-sec-documents");
+    expect(sec.querySelector("h2")!.textContent).toBe("Documents");
+    expect(within(sec).getByRole("heading", { level: 3, name: "Left in the folder" })).toBeTruthy();
+    expect(within(sec).getByText("docs/plan.md")).toBeTruthy();
   });
 
   it("has no Documents section when the session touched none", async () => {
@@ -839,6 +852,20 @@ describe("SessionPage", () => {
     expect(screen.queryByTestId("session-sec-commits")).toBeNull();
     expect(screen.queryByTestId("session-sec-children")).toBeNull();
     expect(screen.getByTestId("session-sec-files")).toBeTruthy();
+  });
+
+  it("the board of the project is called Board, there or not", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    expect((await screen.findByTestId("session-sec-slate")).querySelector("summary")!.textContent).toContain("Board");
+    cleanup();
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard({ slate: { available: false, reason: "no slate", posts: [], total: 0 } }) }));
+    renderPage();
+    expect((await screen.findByTestId("session-sec-slate")).textContent).toContain("no board");
+    cleanup();
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard({ slate: { available: true, posts: [], total: 0 } }) }));
+    renderPage();
+    expect((await screen.findByTestId("session-nothing-recorded")).textContent).toBe("Nothing recorded for: board.");
   });
 
   it("Research is a closed section with its number, and the live lane has none", async () => {
@@ -1345,8 +1372,10 @@ describe("SessionPage - phone", () => {
       summary: {
         ...(base.summary as Record<string, unknown>),
         root_session_id: "root-0001",
-        continued_from: { session_id: "prev-0001", harness: "omp" },
+        continued_from: { session_id: "s-first", harness: "omp" },
         continued_in: [{ session_id: "next-0001", harness: "claude" }],
+        origin: mkWay({ kind: "handover", harness: "omp", by: "unknown" }),
+        ways: [mkWay({ session_id: "next-0001", title: "Way 2" }), mkWay({ session_id: "aside-0001", title: "A question", kind: "question" })],
       },
     });
   };
@@ -1383,8 +1412,12 @@ describe("SessionPage - phone", () => {
     fireEvent.click(await screen.findByTestId("session-more"));
     const tree = await screen.findByTestId("session-tree-link");
     expect(tree.getAttribute("href")).toBe("/sessions/root-0001");
-    expect(screen.getByTestId("session-continued-from").getAttribute("href")).toBe("/sessions/prev-0001");
-    expect(screen.getByTestId("session-continued-in").getAttribute("href")).toBe("/sessions/next-0001");
+    // One row for each other session, a side question is none; the old lines are gone.
+    const ways = screen.getAllByTestId("session-way");
+    expect(ways.map((w) => w.getAttribute("href"))).toEqual(["/sessions/s-first", "/sessions/next-0001"]);
+    expect(ways[1].textContent).toContain("another way, from message 12");
+    expect(screen.queryByTestId("session-continued-from")).toBeNull();
+    expect(screen.queryByTestId("session-continued-in")).toBeNull();
     expect(screen.getByTestId("session-transcript-replay").getAttribute("href")).toContain(`/replay/demo/${SID}`);
     await waitFor(() => expect(screen.getByTestId("session-transcript-reader")).toBeTruthy());
   });
@@ -1407,6 +1440,37 @@ describe("pageState", () => {
   });
 });
 
+describe("SessionPage - the ways", () => {
+  it("one block names what belongs together, in the place of continued from and in", async () => {
+    const base = fullCard();
+    const summary = {
+      ...(base.summary as Record<string, unknown>),
+      continued_from: { session_id: "s-first", harness: "claude" },
+      origin: mkWay({ by: "unknown" }),
+      ways: [mkWay({ session_id: "next-0001", title: "Way 3", left_at: { n: 20 } })],
+      way_count: 3,
+      shared: { session_id: "s-first", title: "Reader fonts", answers: 87 },
+      changed_in_both: ["a.css"],
+    };
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard({ summary }) }));
+    renderPage();
+    const block = await screen.findByTestId("session-sec-ways");
+    expect(block.querySelector("h2")?.textContent).toBe("Ways");
+    expect(screen.getByTestId("ways-this").textContent).toBe('This one: another way, from message 12 of "Reader fonts".');
+    expect(screen.getAllByTestId("ways-item").map((i) => i.textContent)).toEqual(["Reader fontswhere it came from", "Way 3another way, from message 20"]);
+    expect(screen.getByTestId("ways-both").querySelector("summary")?.textContent).toBe("1 file changed in both ways");
+    expect(screen.queryByTestId("session-continued-from")).toBeNull();
+    expect(screen.queryByTestId("session-way")).toBeNull();
+  });
+
+  it("a session that stands alone has no such block", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    await screen.findByTestId("session-sec-outcome");
+    expect(screen.queryByTestId("session-sec-ways")).toBeNull();
+  });
+});
+
 describe("SessionPage - desktop", () => {
   it("keeps the back paragraph, the Transcript section and an open Outcome", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
@@ -1415,6 +1479,87 @@ describe("SessionPage - desktop", () => {
     expect(container.querySelector(".kb-sp__back")).not.toBeNull();
     expect(screen.queryByTestId("session-titlebar")).toBeNull();
     expect((screen.getByTestId("session-sec-outcome") as HTMLDetailsElement).open).toBe(true);
+  });
+});
+
+describe("Rename", () => {
+  function withName(base: ReturnType<typeof mockFetch>, start: string | null, refuse = false) {
+    let name = start;
+    const put: string[] = [];
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (!u.endsWith(`/api/sessions/${SID}/name`)) return base(url as never);
+      if (init?.method === "PUT") {
+        put.push(String(init.body));
+        if (refuse) return new Response(JSON.stringify({ title: "Bad Request", detail: "Choose other words." }), { status: 400 });
+        name = (JSON.parse(String(init.body)) as { name: string }).name || null;
+      }
+      return new Response(JSON.stringify({ session_id: SID, name }), { status: 200 });
+    });
+    return { f, put };
+  }
+  const openIt = async (): Promise<HTMLInputElement> => {
+    fireEvent.click(await screen.findByTestId("session-more"));
+    fireEvent.click(await screen.findByTestId("session-rename-open"));
+    await screen.findByTestId("session-rename-body");
+    return screen.getByLabelText("Name of the session") as HTMLInputElement;
+  };
+
+  it.each([
+    ["captured", {}],
+    ["live", { capture_pending: true }],
+  ])("is behind ... of a %s session and gives it a name", async (_what, over) => {
+    const { f, put } = withName(mockFetch({ card: fullCard(over) }), null);
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    const input = await openIt();
+    // It has an automatic name: nothing to take back, and that name is not put in the field as if it were given.
+    expect(input.value).toBe("");
+    expect(screen.queryByTestId("session-name-back")).toBeNull();
+    fireEvent.change(input, { target: { value: "x".repeat(41) } });
+    expect(screen.getByRole("alert").textContent).toBe("Use at most 40 characters.");
+    fireEvent.change(input, { target: { value: "Garden plan" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.queryByTestId("session-rename-body")).toBeNull());
+    expect(put).toEqual(['{"name":"Garden plan"}']);
+  });
+
+  it("takes the given name back with one press, and the page reads its names again", async () => {
+    const base = mockFetch({ card: fullCard() });
+    const { f, put } = withName(base, "Garden plan");
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    const input = await openIt();
+    fireEvent.click(await screen.findByTestId("session-name-back"));
+    expect(input.value).toBe("Garden plan");
+    const cards = () => base.mock.calls.filter(([u]) => String(u).endsWith("/card")).length;
+    const before = cards();
+    await waitFor(() => expect(screen.queryByTestId("session-rename-body")).toBeNull());
+    expect(put).toEqual(['{"name":""}']);
+    await waitFor(() => expect(cards()).toBeGreaterThan(before));
+  });
+
+  it("says it when the name it has could not be read, and still gives it one", async () => {
+    const { f, put } = withName(mockFetch({ card: fullCard() }), null);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      String(url).endsWith("/name") && init?.method !== "PUT" ? new Response("{}", { status: 404 }) : f(url, init)));
+    renderPage();
+    const input = await openIt();
+    await screen.findByTestId("session-name-unread", undefined, { timeout: 4000 });
+    fireEvent.change(input, { target: { value: "Garden plan" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(put).toEqual(['{"name":"Garden plan"}']));
+  });
+
+  it("stays open and says why when the name was not kept", async () => {
+    const { f } = withName(mockFetch({ card: fullCard() }), null, true);
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    const input = await openIt();
+    fireEvent.change(input, { target: { value: "Garden plan" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect((await screen.findByTestId("session-rename-error")).textContent).toBe("Not renamed. Choose other words.");
+    expect(input.value).toBe("Garden plan");
   });
 });
 
@@ -1474,5 +1619,23 @@ describe("the group of a session", () => {
     expect(screen.queryByTestId("session-group")).toBeNull();
     fireEvent.click(screen.getByTestId("session-more"));
     expect(screen.queryByTestId("session-move-group")).toBeNull();
+  });
+});
+
+describe("the documents of the project", () => {
+  afterEach(() => act(forgetProjectHere));
+
+  it("are the last thing on the quiet line, and only when the project has some", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    const line = await screen.findByTestId("session-facts");
+    const before = line.textContent;
+    expect(screen.queryByTestId("session-project-docs")).toBeNull();
+    act(() =>
+      setProjectHere({ place: `session:${SID}`, onPage: true, project: "demo", label: "demo", corpora: ["plans"], outside: [] }),
+    );
+    const link = screen.getByTestId("session-project-docs");
+    expect(link.getAttribute("href")).toBe("/?kb=plans");
+    expect(line.textContent).toBe(`${before} \u00b7 Documents of demo`);
   });
 });

@@ -306,6 +306,44 @@ pub fn fs_get_with(
     ))
 }
 
+/// Whether [`fs_doc`] reads a file of this name: Markdown or HTML.
+pub fn is_document(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["md", "markdown", "html", "htm"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
+/// Read the whole document `path` below `root`, with the containment and the
+/// hard denies of [`fs_get`]. Only a relative path, only Markdown or HTML, and
+/// at most one chunk ([`CHUNK_MAX_BYTES`]), so that what is returned is one
+/// read of one open file. Blocking: run it off the async workers.
+pub fn fs_doc(root: &Path, path: &str) -> Result<(FsGetData, Vec<u8>), RunnerError> {
+    if path.is_empty() || Path::new(path).is_absolute() {
+        return Err(RunnerError::BadRequest(
+            "the document is named by a path below the folder".to_string(),
+        ));
+    }
+    if !is_document(path) {
+        return Err(RunnerError::NotAFile(
+            "only Markdown and HTML files are read here".to_string(),
+        ));
+    }
+    let (head, bytes) = fs_get(root, path, 0, CHUNK_MAX_BYTES)?;
+    if head.size > CHUNK_MAX_BYTES {
+        return Err(RunnerError::TooLarge(format!(
+            "the document is over {CHUNK_MAX_BYTES} bytes"
+        )));
+    }
+    if head.len != head.size {
+        return Err(RunnerError::Busy(
+            "the file is being written; try again".to_string(),
+        ));
+    }
+    Ok((head, bytes))
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) mod sys {
     use std::collections::BTreeMap;
@@ -640,6 +678,16 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_markdown_and_html_are_documents() {
+        for yes in ["a.md", "docs/PLAN.MD", "x.markdown", "r.html", "r.HTM"] {
+            assert!(is_document(yes), "{yes}");
+        }
+        for no in ["a", "md", "a.md.key", "a.rs", "a.txt", "a.md/x"] {
+            assert!(!is_document(no), "{no}");
+        }
+    }
 
     #[test]
     fn split_path_handles_relative_absolute_and_garbage() {

@@ -15,6 +15,7 @@ import BottomTabBar from "./components/chrome/BottomTabBar";
 import DaemonDownBanner from "./components/chrome/DaemonDownBanner";
 import NewBuildNotice from "./components/chrome/NewBuildNotice";
 import PageCounter from "./components/chrome/PageCounter";
+import ProjectHereKeeper from "./components/chrome/ProjectHereKeeper";
 import HotkeyRoot from "./components/chrome/HotkeyRoot";
 import { useIsMobile } from "./hooks/useIsMobile";
 import Cmdk from "./components/Cmdk";
@@ -552,6 +553,12 @@ export default function App() {
       {!safe && (
         <HostBoundary label="page-count">
           <PageCounter />
+        </HostBoundary>
+      )}
+      {/* Which project the page is of, and its corpora, for the corpus menu and the "save in" lists. */}
+      {!safe && (
+        <HostBoundary label="project-here">
+          <ProjectHereKeeper />
         </HostBoundary>
       )}
       {!safe && (

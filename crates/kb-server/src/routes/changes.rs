@@ -51,7 +51,7 @@
 
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{classify_query_error, degraded_of, DegradedLane, QueryErrorClass};
-use crate::routes::sessions::{display_name_of, project_rule};
+use crate::routes::sessions::{commit_name, display_name_of, project_rule};
 use crate::routes::slates::{
     asks_for_you, facts_opts, list_slugs, load_for_read, presence_slice, Loaded,
 };
@@ -64,7 +64,9 @@ use axum::{
     Json,
 };
 use kb_core::paths::KbPaths;
+use kb_core::sessions::links::SessionWay;
 use kb_core::sessions::live::{LivePolicy, LiveState};
+use kb_core::sessions::shared::Shares;
 use kb_core::sessions::{ProjectFacts, ProjectIdentity, ProjectRule};
 use kb_core::slate::{self, HideReason, Kind, Post, Presence, SlateSlug};
 use kb_core::storage::sqlite::{SessionCommitRow, SessionRow};
@@ -171,6 +173,18 @@ pub struct ChangesSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub conversation: Option<String>,
+    // Only with `detail=day`: the session it came from, how many ways its
+    // conversation has, and a name that every session of the conversation has
+    // here. Absent for one without a link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<SessionWay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub way_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub family: Option<String>,
 }
 
 // Checks of the window. One that ran several times in a conversation counts
@@ -545,6 +559,7 @@ pub(crate) fn fold_sessions(
     caller: Option<&str>,
     rule: &ProjectRule,
     asked: Option<&str>,
+    shares: &Shares,
 ) -> SessionsFold {
     let mut degraded: Vec<DegradedLane> = Vec::new();
     let mut scan_capped = false;
@@ -589,6 +604,8 @@ pub(crate) fn fold_sessions(
                 continue;
             }
             let commit_rows = commit_map.remove(&row.session_id).unwrap_or_default();
+            // What it copied of an older session, that one did.
+            let commit_rows = shares.own_commits(&row.session_id, commit_rows, commit_name);
             let commit_n = commit_rows.iter().filter(|c| c.kind == "commit").count() as u64;
             let commits_total = commit_rows.len() as u64;
             // Rows arrive seq ASC; the wire is newest first.
@@ -629,6 +646,9 @@ pub(crate) fn fold_sessions(
                 worktree: None,
                 requests: None,
                 conversation: None,
+                origin: None,
+                way_count: None,
+                family: None,
             };
             let g = group_of(&mut groups, &project);
             g.latest_unix = g.latest_unix.max(activity);
@@ -1041,6 +1061,7 @@ pub async fn get(
     let until = window.until;
 
     // Sessions + commits: one fan-out, submission order (#28).
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, CorpusSessions>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter() {
         futs.push(Box::pin(async move {
@@ -1056,6 +1077,10 @@ pub async fn get(
             let rows = read.map_err(|e| {
                 tracing::warn!(kb = %kb_name, error = %e, "sessions of the window failed in changes");
                 classify_query_error(&e.to_string())
+            });
+            let rows = rows.map(|mut rows| {
+                rows.iter_mut().for_each(|r| names.put_on(r));
+                rows
             });
             let commits = match &rows {
                 Ok(r) if !r.is_empty() => {
@@ -1094,6 +1119,8 @@ pub async fn get(
     });
 
     let rule = &project_rule(&state).await;
+    let known = crate::session_links::known(&state).await;
+    let shares = &known.shares;
     let body = if whole_day {
         let terminals = state.config.read().await.terminal.enabled();
         let live = day::live_now(&state, terminals, now);
@@ -1105,6 +1132,7 @@ pub async fn get(
             rule,
             project_filter,
             &live,
+            shares,
             fold_short,
         );
         let written = day::read_written(&state, &fold.known, span).await;
@@ -1113,9 +1141,11 @@ pub async fn get(
             day::join_blocked(&mut fold, &live, caller, rule, project_filter);
         }
         let walk = slates.await.unwrap_or_default();
-        day::compose(window, now, project_filter, fold, walk)
+        let mut body = day::compose(window, now, project_filter, fold, walk);
+        day::name_ways(&state, &known, &mut body);
+        body
     } else {
-        let fold = fold_sessions(inputs, since, caller, rule, project_filter);
+        let fold = fold_sessions(inputs, since, caller, rule, project_filter, shares);
         let walk = slates.await.unwrap_or_default();
         compose(window, now, project_filter, fold, walk.lanes, walk.skipped)
     };
@@ -1166,7 +1196,15 @@ mod tests {
     }
 
     fn fold(inputs: Vec<CorpusSessions>, since: i64, caller: Option<&str>) -> SessionsFold {
-        fold_sessions(inputs, since, caller, &ProjectRule::default(), None)
+        let shares = Shares::default();
+        fold_sessions(
+            inputs,
+            since,
+            caller,
+            &ProjectRule::default(),
+            None,
+            &shares,
+        )
     }
 
     fn only_group(f: SessionsFold) -> ChangesProject {
@@ -1253,9 +1291,18 @@ mod tests {
             kb: None,
             code_url: None,
             code_repo: None,
+            corpora: Vec::new(),
+            public: false,
         };
         let rule = ProjectRule::new(vec![def], vec![]);
-        let f = fold_sessions(vec![corpus("k", vec![a, b])], 50, None, &rule, None);
+        let f = fold_sessions(
+            vec![corpus("k", vec![a, b])],
+            50,
+            None,
+            &rule,
+            None,
+            &Shares::default(),
+        );
         let g = only_group(f);
         assert_eq!(g.project, "kb");
         assert_eq!(g.label, "Knowledge Base");
@@ -1280,7 +1327,14 @@ mod tests {
             vec![corpus("k", rows), corpus("l", vec![copy_of("notes", "n")])]
         };
         let ask = |asked: Option<&str>| -> Vec<(String, String, u64)> {
-            let f = fold_sessions(rows(), 50, None, &ProjectRule::default(), asked);
+            let f = fold_sessions(
+                rows(),
+                50,
+                None,
+                &ProjectRule::default(),
+                asked,
+                &Shares::default(),
+            );
             let (groups, _, _) = finalize_groups(f.groups, asked, MAX_PROJECTS);
             groups
                 .into_iter()

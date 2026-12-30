@@ -2,7 +2,8 @@
 //!
 //! A conversation is ONE entry here however it was captured: its parts, its
 //! subagents and a copy of it in a second corpus are folded into the session
-//! that names it. Everything is counted or quoted from reads that exist:
+//! that names it. Another way of a conversation is an entry of its own, with what
+//! it did itself: what it copied is of the older one. Everything is counted or quoted from reads that exist:
 //!
 //! | lane | source |
 //! |------|--------|
@@ -113,8 +114,10 @@ pub(super) type LiveMap = BTreeMap<String, LiveNow>;
 /// one whose terminal is still there.
 pub(super) fn live_now(state: &KbHandles, terminals: bool, now: i64) -> LiveMap {
     let registry = &state.live_registry;
+    let names = state.session_names.seen();
     let mut out = LiveMap::new();
-    for (row, live_state, _) in registry.snapshot(now) {
+    for (mut row, live_state, _) in registry.snapshot(now) {
+        names.put_on_title(&row.session_id, None, &mut row.title);
         if row.holder == Holder::Ended {
             continue;
         }
@@ -175,8 +178,11 @@ pub(super) struct DayFold {
 /// One capture of the day.
 struct Member {
     kb: String,
+    /// With the seconds at work that are its own.
     row: SessionRow,
     commits: Vec<SessionCommitRow>,
+    /// The last second of what it copied of an older session.
+    copied_until: Option<i64>,
 }
 
 fn is_of(row: &SessionRow, session: &str) -> bool {
@@ -198,11 +204,13 @@ fn conversation_of(row: &SessionRow, all: &BTreeMap<String, Member>) -> String {
 /// Seconds at work inside the span, and whether that is only the most it can
 /// have been: a capture has one figure for the whole session, so one that
 /// reaches out of the day is bounded by the time it was there.
-fn active_in(row: &SessionRow, span: Span) -> (i64, bool) {
+fn active_in(m: &Member, span: Span) -> (i64, bool) {
+    let row = &m.row;
     if span.holds_all(row) {
         return (row.active_secs, false);
     }
-    let from = row.started_at.max(span.since);
+    let began = row.started_at.max(m.copied_until.unwrap_or(i64::MIN));
+    let from = began.max(span.since);
     let to = last_activity(row).min(span.until).min(span.now);
     (row.active_secs.min((to - from).max(0)), true)
 }
@@ -224,7 +232,9 @@ fn checks_of(members: &[&Member], span: Span) -> Option<ChangesChecks> {
                 Some(at) => span.holds(at),
                 None => span.holds_all(&m.row),
             };
-            if !in_span {
+            // It copied the run with its message: the older session ran it.
+            let copied = check.at.is_some_and(|at| m.copied_until >= Some(at));
+            if !in_span || copied {
                 continue;
             }
             let rank = (
@@ -272,7 +282,7 @@ fn commits_of(members: &[&Member]) -> Vec<ChangesCommit> {
 /// number that was recorded, never a guess at who asked. A helper inside a
 /// terminal is short although it runs.
 fn is_short(requests: u64, open: Option<&LiveNow>) -> bool {
-    requests <= 1 && open.is_none_or(|l| l.inside)
+    kb_core::sessions::is_short_run(requests) && open.is_none_or(|l| l.inside)
 }
 
 /// The name of a conversation: the title its latest part goes by, else one an
@@ -294,6 +304,7 @@ fn name_of(head: &Member, own: &[&Member]) -> String {
 /// clock, the project rule and what is live are the caller's. `asked` is the
 /// `?project=` of the request ([`group_project`]). `fold_short` keeps the short
 /// conversations apart; every count stays of all.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fold(
     inputs: Vec<CorpusSessions>,
     span: Span,
@@ -301,6 +312,7 @@ pub(super) fn fold(
     rule: &ProjectRule,
     asked: Option<&str>,
     live: &LiveMap,
+    shares: &Shares,
     fold_short: bool,
 ) -> DayFold {
     let mut degraded: Vec<DegradedLane> = Vec::new();
@@ -327,7 +339,7 @@ pub(super) fn fold(
                 HashMap::new()
             }
         };
-        for row in rows {
+        for mut row in rows {
             if caller.is_some_and(|c| is_of(&row, c)) {
                 continue;
             }
@@ -336,9 +348,13 @@ pub(super) fn fold(
                 continue;
             }
             let id = row.session_id.clone();
+            let commits = commits.remove(&id).unwrap_or_default();
+            let copied = shares.repeats(&id).map_or(0, |c| c.active_secs);
+            row.active_secs -= copied.min(row.active_secs);
             let member = Member {
                 kb: kb.clone(),
-                commits: commits.remove(&id).unwrap_or_default(),
+                commits: shares.own_commits(&id, commits, commit_name),
+                copied_until: shares.repeats_until(&id),
                 row,
             };
             all.insert(id, member);
@@ -419,7 +435,7 @@ pub(super) fn fold(
         let mut active_secs = 0;
         let mut active_is_most = false;
         for m in &own {
-            let (secs, most) = active_in(&m.row, span);
+            let (secs, most) = active_in(m, span);
             active_secs += secs;
             active_is_most |= most;
         }
@@ -467,7 +483,15 @@ pub(super) fn fold(
             worktree: worktree_of(rule, facts, &project),
             requests: fold_short.then_some(requests),
             conversation: (fold_short && owner != head.row.session_id).then(|| owner.clone()),
+            // `name_ways` knows.
+            origin: None,
+            way_count: None,
+            family: None,
         };
+        // What was done in it counts; it is no row of its own.
+        if shares.is_aside(&owner) {
+            continue;
+        }
         if short {
             group.day.short.push((at, session));
         } else {
@@ -806,6 +830,24 @@ pub(super) fn compose(
     }
 }
 
+/// Say of every conversation listed what it came from. The names are not of the
+/// day: the other one can be an older day's.
+pub(super) fn name_ways(
+    state: &KbHandles,
+    known: &crate::session_links::Known,
+    body: &mut ChangesResponse,
+) {
+    for project in &mut body.projects {
+        let short = project.short_runs.iter_mut().flat_map(|s| &mut s.sessions);
+        for session in project.sessions.iter_mut().chain(short) {
+            let of = known.of_family(&session.session_id);
+            session.origin = known.origin_of(state, &session.session_id);
+            session.way_count = of.way_count;
+            session.family = of.family;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,8 +912,12 @@ mod tests {
     }
 
     fn folded(inputs: Vec<CorpusSessions>, live: &LiveMap) -> DayFold {
+        folded_with(inputs, live, &Shares::default())
+    }
+
+    fn folded_with(inputs: Vec<CorpusSessions>, live: &LiveMap, shares: &Shares) -> DayFold {
         let rule = ProjectRule::default();
-        fold(inputs, span(), None, &rule, None, live, false)
+        fold(inputs, span(), None, &rule, None, live, shares, false)
     }
 
     fn answer(day: DayFold) -> ChangesResponse {
@@ -943,6 +989,93 @@ mod tests {
         let shas: Vec<&str> = s.commits.iter().filter_map(|c| c.sha.as_deref()).collect();
         assert_eq!(shas, ["c3", "b2", "a1"], "newest first, each once");
         assert_eq!((s.commits_total, totals.commits), (3, 3));
+    }
+
+    #[test]
+    fn what_a_way_copied_is_of_the_older_one_alone() {
+        use crate::session_links::copied;
+        use kb_core::sessions::shared::Common;
+        let sha = |s: &str| Some(s.to_string());
+        // The two part at DAY + 200.
+        let at = chrono::DateTime::from_timestamp(DAY + 200, 0).unwrap();
+        let common = Common {
+            until: at.format("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
+            since: Some("2099-01-01T00:00:00.000Z".into()),
+            active_secs: 40,
+            commits: vec![("commit".into(), sha("a1"), sha("subject a1"))],
+            ..Common::default()
+        };
+        let mut old = row("old", DAY + 100, DAY + 300);
+        old.evidence_json = evidence(vec![check(0, DAY + 150, "cargo test", "pass")]);
+        let mut new = row("new", DAY + 100, DAY + 900);
+        new.evidence_json = evidence(vec![
+            check(0, DAY + 150, "cargo test", "pass"),
+            check(1, DAY + 800, "cargo clippy", "fail"),
+        ]);
+        let inputs = || {
+            let commits = vec![
+                commit("old", 0, "commit", "a1"),
+                commit("new", 0, "commit", "a1"),
+                commit("new", 1, "commit", "b2"),
+            ];
+            vec![corpus("k", vec![new.clone(), old.clone()], commits)]
+        };
+        let shares = copied(common.clone(), &["old", "new"]);
+        let resp = answer(folded_with(inputs(), &LiveMap::new(), &shares));
+        let totals = resp.totals.unwrap();
+        assert_eq!((totals.conversations, totals.commits), (2, 2));
+        assert_eq!(totals.active_secs, 60 + 20);
+        assert_eq!((totals.checks.passed, totals.checks.failed), (1, 1));
+        let of = |id: &str| {
+            let mut all = resp.projects[0].sessions.iter();
+            let s = all.find(|s| s.session_id == id).unwrap();
+            let shas = s.commits.iter().filter_map(|c| c.sha.clone());
+            shas.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (of("old"), of("new")),
+            (vec!["a1".into()], vec!["b2".into()])
+        );
+        // With the older one deleted it is all of the one that remains.
+        let shares = copied(common, &["new"]);
+        let mut inputs = inputs();
+        inputs[0].rows.as_mut().unwrap().truncate(1);
+        let totals = answer(folded_with(inputs, &LiveMap::new(), &shares));
+        let totals = totals.totals.unwrap();
+        assert_eq!((totals.commits, totals.active_secs), (2, 60));
+        assert_eq!((totals.checks.passed, totals.checks.failed), (1, 1));
+    }
+
+    #[test]
+    fn a_way_with_nothing_said_in_it_is_no_row() {
+        use crate::session_links::copied;
+        use kb_core::sessions::shared::Common;
+        let at = chrono::DateTime::from_timestamp(DAY + 200, 0).unwrap();
+        let common = |since: Option<&str>| Common {
+            until: at.format("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
+            since: since.map(str::to_string),
+            ..Common::default()
+        };
+        let rows = |shares: &Shares| {
+            let both = vec![
+                row("old", DAY + 100, DAY + 300),
+                row("new", DAY + 100, DAY + 900),
+            ];
+            let resp = answer(folded_with(
+                vec![corpus("k", both, vec![])],
+                &LiveMap::new(),
+                shares,
+            ));
+            assert_eq!(
+                resp.totals.unwrap().conversations as usize,
+                resp.projects[0].sessions.len()
+            );
+            ids(&resp.projects[0].sessions).join(" ")
+        };
+        let empty = copied(common(None), &["old", "new"]);
+        assert_eq!(rows(&empty), "old");
+        let said = copied(common(Some("2099-01-01T00:00:00.000Z")), &["old", "new"]);
+        assert_eq!(rows(&said), "new old");
     }
 
     #[test]
@@ -1177,6 +1310,7 @@ mod tests {
             cwd: Some(cwd.into()),
             slug: slug.map(str::to_string),
             latest: DAY - 9,
+            ..Default::default()
         };
         let known = vec![memory("/t/see", Some("kb")), memory("/t/see", None)];
         let known = vec![std::sync::Arc::new(CorpusProjects::from_rows(known))];
@@ -1187,6 +1321,8 @@ mod tests {
             kb: None,
             code_url: None,
             code_repo: None,
+            corpora: Vec::new(),
+            public: false,
         };
         let rule = ProjectRule::new(vec![acme], known);
         // The third copy has no slug of its own, and one session is in the
@@ -1205,7 +1341,16 @@ mod tests {
         asks.cwd = Some("/t/see".into());
         let live = LiveMap::from([("new".to_string(), asks)]);
         let ask = |asked: Option<&str>| {
-            let mut day = fold(inputs(), span(), None, &rule, asked, &live, false);
+            let mut day = fold(
+                inputs(),
+                span(),
+                None,
+                &rule,
+                asked,
+                &live,
+                &Shares::default(),
+                false,
+            );
             join_blocked(&mut day, &live, None, &rule, asked);
             compose(window(), NOW, asked, day, SlateWalk::default())
         };
@@ -1256,7 +1401,16 @@ mod tests {
     ) -> ChangesResponse {
         let inputs = vec![corpus("k", rows, commits)];
         let rule = ProjectRule::default();
-        let day = fold(inputs, span(), None, &rule, None, live, true);
+        let day = fold(
+            inputs,
+            span(),
+            None,
+            &rule,
+            None,
+            live,
+            &Shares::default(),
+            true,
+        );
         compose(window(), NOW, None, day, walk)
     }
 
@@ -1372,7 +1526,16 @@ mod tests {
         let good = corpus("good", vec![asked("s", DAY + 10, 1)], vec![]);
         let live = LiveMap::new();
         let rule = ProjectRule::default();
-        let day = fold(vec![lost, good], span(), None, &rule, None, &live, true);
+        let day = fold(
+            vec![lost, good],
+            span(),
+            None,
+            &rule,
+            None,
+            &live,
+            &Shares::default(),
+            true,
+        );
         let resp = answer(day);
         assert_eq!(resp.degraded.unwrap().len(), 1);
         assert_eq!(resp.projects[0].short_runs.as_ref().unwrap().total, 1);
@@ -1400,7 +1563,16 @@ mod tests {
         let inputs = vec![corpus("k", rows, vec![])];
         let live = LiveMap::new();
         let rule = ProjectRule::default();
-        let day = fold(inputs, span(), Some("me"), &rule, None, &live, false);
+        let day = fold(
+            inputs,
+            span(),
+            Some("me"),
+            &rule,
+            None,
+            &live,
+            &Shares::default(),
+            false,
+        );
         let resp = answer(day);
         assert_eq!(resp.trivial_sessions_hidden, 1);
         assert_eq!(resp.totals.unwrap().conversations, 1);

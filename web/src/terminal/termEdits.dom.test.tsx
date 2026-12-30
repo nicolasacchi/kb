@@ -711,7 +711,7 @@ describe("the list on the page", () => {
       expect(item("a").textContent).toContain("build box");
       expect(order()).toEqual(["a", "b"]);
     });
-    expect(d.patches.map((p) => p.patch)).toEqual([{ label: "build box" }, { pinned: true }]);
+    expect(d.patches.map((p) => p.patch)).toEqual([{ label: "build box", name_session: true }, { pinned: true }]);
     expect(loadPrefs()).toMatchObject({ labels: {}, pins: new Set() });
     expect(peekToasts()).toEqual([]);
     // Saving the name it has is no act.

@@ -1348,6 +1348,42 @@ older daemon **refuses to boot** on a migrated `index.db` (the
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
 
+## Rolling back across V0054 (which session came from which)
+
+V0054 adds eight nullable columns to `sessions` (`origin_kind`, `origin_harness`,
+`origin_session_id`, `origin_at_key`, `origin_at_n`, `origin_proof`,
+`first_message_key`, `own_from_line`) and one index. No row is changed by the
+migration. New captures are read for it as they arrive; the older ones once, with
+`kb sessions backfill-tree --links` (a dry run; add `--apply`). What was done from kb
+itself is in `<state>/session-links.jsonl`, which an older daemon does not read and
+leaves alone.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db` (the
+`refuse_if_volume_ahead` guard names both epochs). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration. The columns
+are for showing only. The next upgrade fills them again from the captures; what
+only a file said that its tool has since deleted, and no capture holds, is lost.
+
+## Rolling back across V0055 (what two sessions share)
+
+V0055 adds one nullable column to `sessions`, `shared_json`, and one partial index. It
+holds what a session has in common with other ways of the same conversation: figures,
+times, commit subjects and file paths, no text of a message. No row is changed by the
+migration. It is filled when a capture arrives and, for the sessions that are linked
+already, in the background some seconds after a start, one conversation at a time.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db`. To roll back, follow the
+same three steps as for V0054, with the `kb backup` taken before the upgrade. Nothing
+is lost: the next upgrade reads it from the captures again.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent
@@ -1356,7 +1392,7 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-`term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
+`term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `session-links.jsonl`, `session-names.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
 `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, the devices that
 get push messages, which is a secret, nor `term-open.json`, `term-go-on.json`
 and `term-merges.json`, which say what runs on this machine) rides in the same tarball for

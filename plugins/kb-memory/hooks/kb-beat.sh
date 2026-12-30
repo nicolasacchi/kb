@@ -173,6 +173,9 @@
 #                                 `resend` with `resent_event` and the ORIGINAL `at`: a
 #                                 daemon that does not know it refuses it, and none
 #                                 takes it for something new.
+#   (start, omp) `came_from` {session_id, kind}: the session omp made this one out
+#                                 of (kb-omp.ts reads it in the header of the file);
+#                                 rides the start beat as a top-level `came_from`.
 #   KB_BEAT_AT                   internal: the UTC second a tool call happened, set
 #                                 by the two tool-call gates, which send detached
 #                                 (kb-hook-lib.sh hook_beat_detached). Becomes `at` of
@@ -284,7 +287,7 @@ _beat_t1() {
 # answer, the prompt) and the structured ones are read where they are used.
 in_sid="" in_cwd="" in_model="" in_tool="" in_tpath="" in_agent=""
 in_trigger="" in_source="" in_pmode="" in_ntype="" in_gtype="" in_hook_event="" in_message="" in_reason=""
-in_failed="" in_resent="" in_resent_at="" in_call="" in_scope="" in_stopped=""
+in_failed="" in_resent="" in_resent_at="" in_call="" in_scope="" in_stopped="" in_from="" in_from_kind=""
 _fields="$(printf '%s' "$input" | jq -r '
   def tidy: gsub("\u001f"; "") | sub("\n+\\z"; "");
   def raw: if . == null or . == false then "" elif type == "string" then tidy else (tostring | tidy) end;
@@ -298,14 +301,15 @@ _fields="$(printf '%s' "$input" | jq -r '
     (.resent_event | str),
     (.resent_at | if type == "number" and . == floor and . >= 1000000000 and . <= 9999999999
       then todate else "" end),
-    (.kb_call | str), (.kb_scope | str), (if .kb_stopped == true then "1" else "" end), "" ]
+    (.kb_call | str), (.kb_scope | str), (if .kb_stopped == true then "1" else "" end),
+    (.came_from | if type == "object" then (.session_id | str), (.kind | str) else "", "" end), "" ]
   | join("\u001f")' 2>/dev/null)" || true
 # Not a JSON object: nothing to send. A read of the empty text would put its
 # newline into the first field.
 [ -n "$_fields" ] || exit 0
 IFS=$'\x1f' read -r -d '' in_sid in_cwd in_model in_tool in_tpath in_agent in_trigger in_source \
   in_pmode in_ntype in_gtype in_hook_event in_message in_reason in_failed in_resent in_resent_at \
-  in_call in_scope in_stopped _ <<<"$_fields" || true
+  in_call in_scope in_stopped in_from in_from_kind _ <<<"$_fields" || true
 
 # A resend is built as the event it says again; only its wire name and `at` differ.
 resent_event=""
@@ -1106,6 +1110,9 @@ case "$lease_secs" in '' | *[!0-9]*) lease_secs=900 ;; esac
 wire_event="$event"
 [ -z "$resent_event" ] || wire_event=resend
 
+# Only a session that begins comes from another one.
+[ "$wire_event" = "start" ] && [ "$harness" = "omp" ] && [ -n "$in_from_kind" ] || in_from=""
+
 # The free-text fields go in on stdin, joined by the ASCII unit separator
 # (dropped from the two fields that may still hold one), in the order the
 # filter unpacks them.
@@ -1116,6 +1123,8 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --arg harness "$harness" \
   --arg event "$wire_event" \
   --arg resent_event "$resent_event" \
+  --arg came_from "$in_from" \
+  --arg came_kind "$in_from_kind" \
   --arg at "$at" \
   --arg host "$host" \
   --argjson at_ms "$at_ms" \
@@ -1148,6 +1157,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
    | {v: 1, session_id: $session_id, harness: $harness, event: $event, at: $at}
    + (if $at_ms > 0 then {at_ms: $at_ms} else {} end)
    + (if $resent_event != "" then {resent_event: $resent_event} else {} end)
+   + (if $came_from != "" then {came_from: {session_id: $came_from, kind: $came_kind}} else {} end)
    + (if $host != "" then {host: $host} else {} end)
    + (if $pid > 0 then {pid: $pid} else {} end)
    + (if $term != "" then {term: $term} else {} end)

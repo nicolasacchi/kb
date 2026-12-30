@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 
 const FIXTURE_TOKEN: &str = "test-token-session-card-fixture";
 
-async fn boot() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths) {
+pub(crate) async fn boot() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths) {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();

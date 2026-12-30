@@ -116,3 +116,43 @@ export function answerKeys(plan: ChoicePlan, marked: string | null): ChoiceButto
   const enter = plan.buttons.filter((b) => b.id === "Enter").map((b) => ({ id: b.id, label: marked, aria: marked, seq: b.seq }));
   return [...named, ...plan.buttons.filter(movesOnly), ...enter];
 }
+
+/** PERMCARD: the words of the two answers that every permission question has. */
+export const ALLOW_ONCE = "Allow once";
+export const DENY = "Deny";
+
+export interface PermissionKey {
+  key: ChoiceButton;
+  label: string;
+  place: "allow" | "deny" | "other" | "move";
+}
+
+/** A choice of the program that allows this one call and nothing more. */
+const PLAIN_YES = /^(?:yes|approve(?: once)?)$/i;
+/** One that refuses: Esc does the same, and has its own button. */
+const PLAIN_NO = /^(?:no\b|deny$)/i;
+
+/**
+ * The answers of a permission question among the `keys` on offer, in one order and with the same words for every
+ * program: Allow once, Deny, then what else the program offers in its own words, then omp's two arrows. `seen`: the
+ * prompt was read; until then no key counts, and Claude's first digit holds the place of Allow once.
+ */
+export function permissionKeys(keys: readonly ChoiceButton[], seen: boolean): PermissionKey[] {
+  const deny = keys.filter(refuses).map((key) => ({ key, label: DENY, place: "deny" as const }));
+  const digits = keys.filter(isDigit);
+  const allow: PermissionKey[] = [];
+  const other: PermissionKey[] = [];
+  if (!seen) {
+    for (const key of digits.slice(0, 1)) allow.push({ key, label: ALLOW_ONCE, place: "allow" });
+    return [...allow, ...deny];
+  }
+  const enter = keys.filter((b) => b.id === "Enter");
+  for (const key of [...digits, ...enter]) {
+    const words = key.aria.replace(/^[1-9]\. /, "").trim();
+    if (PLAIN_NO.test(words)) continue;
+    if (PLAIN_YES.test(words) && allow.length === 0) allow.push({ key, label: ALLOW_ONCE, place: "allow" });
+    else other.push({ key, label: words, place: "other" });
+  }
+  const moves = keys.filter(movesOnly).map((key) => ({ key, label: key.aria, place: "move" as const }));
+  return [...allow, ...deny, ...other, ...moves];
+}

@@ -60,6 +60,7 @@ done
 snap="$(cat "$T")"
 echo "$(basename "$T")" >>"$MOCK_KB_LOG"
 echo "$(basename "$T"):${KB_CAPTURE_TERM-unset}" >>"$MOCK_KB_LOG.term"
+echo "$(basename "$T"):${KB_CAPTURE_PARENT-unset}" >>"$MOCK_KB_LOG.parent"
 echo "${KB_CAPTURE_DETACHED:-0}" >>"$MOCK_KB_LOG.detached"
 [ -z "${MOCK_KB_SLEEP:-}" ] || sleep "$MOCK_KB_SLEEP"
 [ "${MOCK_KB_RC:-0}" = 0 ] || exit "$MOCK_KB_RC"
@@ -72,6 +73,7 @@ KB
   : >"$MOCK_KB_LOG"
   : >"$MOCK_KB_LOG.end"
   : >"$MOCK_KB_LOG.term"
+  : >"$MOCK_KB_LOG.parent"
   : >"$MOCK_KB_LOG.detached"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
   export XDG_CACHE_HOME="$rig/cache" CLAUDE_CODE_SESSION_ATTENDED=1
@@ -424,6 +426,33 @@ wait_for "the sweep of another terminal clears them" intents_is 0
 wait_for "and its worker ends" workers_gone
 check "each session keeps its own terminal, never the sweeper's" \
   "a.jsonl:ab12cd34ef b.jsonl: " "$(terms)"
+
+echo "== the session that started a run goes with its own capture =="
+parents() { sort "$MOCK_KB_LOG.parent" | tr '\n' ' '; }
+setup_rig parent-direct
+export CLAUDE_CODE_SESSION_ATTENDED=0
+CLAUDE_CODE_SESSION_ID=sess-a stop # a session a person opened
+KB_SESSION_ID=boss-1 CLAUDE_CODE_SESSION_ID=sess-a stop
+CLAUDE_CODE_SESSION_ID=boss-2 stop
+CODEX_THREAD_ID=boss-3 stop
+KB_SESSION_ID='not an id' stop
+check "only a session that is not itself is passed on" \
+  "a.jsonl: a.jsonl: a.jsonl:boss-1 a.jsonl:boss-2 a.jsonl:boss-3 " "$(parents)"
+
+setup_rig parent-intent
+export MOCK_KB_RC=1 KB_CAPTURE_SEGMENT_BYTES=1
+KB_SESSION_ID=boss-1 stop
+stop_other
+wait_for "both captures failed" workers_gone
+check "one intent names who started it, the other has no such field" "boss-1 none " \
+  "$(find "$rig/locks" -name '*.intent' -exec jq -r '.parent // "none"' {} \; | sort | tr '\n' ' ')"
+unset MOCK_KB_RC
+: >"$MOCK_KB_LOG.parent"
+age_intents
+KB_SESSION_ID=somebody sweep
+wait_for "the sweep of another session clears them" intents_is 0
+wait_for "and its worker ends" workers_gone
+check "each session keeps its own, never the sweeper's" "a.jsonl:boss-1 b.jsonl: " "$(parents)"
 
 echo "== the programs an attended Stop starts =="
 # shellcheck source=lib-exec-count.sh

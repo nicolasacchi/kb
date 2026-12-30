@@ -247,7 +247,7 @@ test("pure: the body is JSON only, hostile arguments stay inside it, strings are
   expect(c.tool_input).toBe("Command: echo hi");
   const none = JSON.parse(M.permRequestBody(SID, evt({ input: undefined, prompt: { full: "X" } }), 120).text);
   expect(none.tool_input).toEqual({});
-  // Whole body held under 16 KiB (many wide values).
+  // Many wide values: only the start of each is sent.
   const wide: Record<string, string> = {};
   for (let i = 0; i < 40; i++) wide["k" + i] = "z".repeat(2000);
   const w = M.permRequestBody(SID, evt({ input: wide }), 120);
@@ -256,8 +256,12 @@ test("pure: the body is JSON only, hostile arguments stay inside it, strings are
   expect(b.truncated).toBe(true); // `long` was cut above
   expect(JSON.parse(M.permRequestBody(SID, evt({ input: { command: "echo hi" } }), 120).text).truncated).toBeUndefined();
   const flagged = (input: any) => JSON.parse(M.permRequestBody(SID, evt({ input }), 120).text).truncated;
-  expect(flagged({ command: "x".repeat(2001) })).toBe(true);
-  expect(flagged({ command: "x".repeat(2000) })).toBeUndefined();
+  // PERMCARD: a long command arrives whole; any other value stops at 2000.
+  expect(flagged({ command: "x".repeat(16001) })).toBe(true);
+  const longCmd = JSON.parse(M.permRequestBody(SID, evt({ input: { command: "x".repeat(16000) } }), 120).text);
+  expect(longCmd.tool_input.command.length).toBe(16000);
+  expect(longCmd.truncated).toBeUndefined();
+  expect(flagged({ note: "x".repeat(2001) })).toBe(true);
   expect(flagged({ list: Array.from({ length: 51 }, (_, i) => i) })).toBe(true);
   expect(flagged({ ["k".repeat(65)]: "v" })).toBe(true);
   expect(flagged({ a: { b: { c: { d: "deep" } } } })).toBe(true);
@@ -415,11 +419,11 @@ test("a poll error whose giveup reply carries a tap applies that one answer; a b
 test("a command over the cap is posted with truncated: true", async () => {
   daemon.polls = ["gone"];
   const h = makePi();
-  await h.get("tool_approval_requested")(evt({ input: { command: "echo " + "a".repeat(3000) } }), mkCtx());
+  await h.get("tool_approval_requested")(evt({ input: { command: "echo " + "a".repeat(17000) } }), mkCtx());
   expect(await until(() => posts().length >= 1)).toBe(true);
   const b = JSON.parse(posts()[0].body);
   expect(b.truncated).toBe(true);
-  expect(b.tool_input.command.length).toBe(2000);
+  expect(b.tool_input.command.length).toBe(16000);
 });
 
 test("the slim 16 KiB fallback is posted with truncated: true", async () => {
@@ -637,13 +641,13 @@ test("the existing blocked beat is unchanged for an event without answerable", a
 });
 
 test("pure: a cut never splits an emoji - tool text, compact line, key and slim fallback", () => {
-  const tool = M.permRequestBody(SID, evt({ input: { command: "a".repeat(1999) + EMOJI + "tail" } }), 120);
+  const tool = M.permRequestBody(SID, evt({ input: { command: "a".repeat(15999) + EMOJI + "tail" } }), 120);
   expect(tool.text).not.toMatch(LONE_ESCAPE);
-  expect(JSON.parse(tool.text).tool_input.command).toBe("a".repeat(1999));
+  expect(JSON.parse(tool.text).tool_input.command).toBe("a".repeat(15999));
   expect(JSON.parse(tool.text).truncated).toBe(true);
   // One unit earlier the whole emoji fits under the cap.
-  const fits = JSON.parse(M.permRequestBody(SID, evt({ input: { command: "a".repeat(1998) + EMOJI + "tail" } }), 120).text);
-  expect(fits.tool_input.command).toBe("a".repeat(1998) + EMOJI);
+  const fits = JSON.parse(M.permRequestBody(SID, evt({ input: { command: "a".repeat(15998) + EMOJI + "tail" } }), 120).text);
+  expect(fits.tool_input.command).toBe("a".repeat(15998) + EMOJI);
   const compact = M.permRequestBody(SID, evt({ input: undefined, prompt: { compact: "c".repeat(1999) + EMOJI + "tail" } }), 120);
   expect(compact.text).not.toMatch(LONE_ESCAPE);
   expect(JSON.parse(compact.text).tool_input).toBe("c".repeat(1999));
@@ -663,14 +667,14 @@ test("pure: a cut never splits an emoji - tool text, compact line, key and slim 
 test("a tool text whose cap falls inside an emoji is posted as valid JSON with no lone surrogate", async () => {
   daemon.polls = ["gone"];
   const h = makePi();
-  await h.get("tool_approval_requested")(evt({ input: { command: "a".repeat(1999) + EMOJI + " and more text" } }), mkCtx());
+  await h.get("tool_approval_requested")(evt({ input: { command: "a".repeat(15999) + EMOJI + " and more text" } }), mkCtx());
   expect(await until(() => posts().length >= 1)).toBe(true);
   const raw = posts()[0].body;
   expect(raw).not.toMatch(LONE_ESCAPE);
   const b = JSON.parse(raw);
   expect(loneSurrogate(b.tool_input.command)).toBe(false);
   // Cut before the emoji or after it, never through it.
-  expect(["a".repeat(1999), "a".repeat(1999) + EMOJI]).toContain(b.tool_input.command);
+  expect(["a".repeat(15999), "a".repeat(15999) + EMOJI]).toContain(b.tool_input.command);
   expect(b.truncated).toBe(true);
   expect(await until(() => giveups().length >= 1)).toBe(true);
 }, 20_000);

@@ -827,6 +827,7 @@ name = "cfglock"
 [server.rate_limit]
 [server.attachments]
 [server.capture]
+desk_kb = "notes"
 [share.cloudflare]
 account_id = "a"
 team_domain = "t"

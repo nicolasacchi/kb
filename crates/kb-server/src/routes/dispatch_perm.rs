@@ -93,6 +93,14 @@ use crate::state::KbHandles;
 
 /// Bytes of the argument kept on the row and on the wire.
 pub(crate) const ARG_CAP: usize = 2000;
+/// Bytes of the argument an operator's read gets ([`whole_arg`]): held in
+/// memory for as long as the request waits, never in the ledger.
+const WHOLE_CAP: usize = 64 * 1024;
+/// No hook cuts a value it sends to fewer characters than this. Claude's hook
+/// marks each value it cut; omp's says only that it cut something.
+const HOOK_CUT_MIN: usize = 290;
+/// The tool name omp's hook posts a plan review under.
+const PLAN_REVIEW: &str = "plan_review";
 /// The visible marker on an argument the caller or the daemon cut.
 const TRUNC_MARK: &str = "...[truncated]";
 /// Bytes of the one-line summary of an unknown tool's arguments.
@@ -406,6 +414,8 @@ struct PermEntry {
     /// proposal reuses it so both rows hash the same source.
     args: String,
     marks: Marks,
+    /// The whole argument for the operator's card ([`whole_arg`]). Memory only.
+    whole: Option<WholeArg>,
     /// ASKTODO: the subagent that asked, for the card. Memory only: never a
     /// ledger field, never part of what a rule or a decision matches.
     asked_by: Option<String>,
@@ -521,6 +531,7 @@ impl PermStore {
             args_len: cmd.len(),
             args: cmd.to_string(),
             marks: Marks::default(),
+            whole: None,
             asked_by: None,
             ask: AskKey {
                 call: None,
@@ -564,6 +575,12 @@ impl PermStore {
     /// request is over (or after a restart).
     pub(crate) fn marks(&self, id: &str) -> Option<Marks> {
         self.lock().get(id).map(|e| e.marks)
+    }
+
+    /// The whole argument of request `id`; `None` once the request is over
+    /// (or after a restart), or when the call has none.
+    pub(crate) fn whole_of(&self, id: &str) -> Option<WholeArg> {
+        self.lock().get(id).and_then(|e| e.whole.clone())
     }
 
     /// The subagent that made request `id`, if it was one.
@@ -659,6 +676,59 @@ pub(crate) fn shown_arg(tool: &str, input: &Value) -> Shown {
     let mut text = args_base(tool, input, suffix.len(), &mut marks);
     text.push_str(&suffix);
     Shown { text, marks }
+}
+
+/// All of the argument that reached kb, for the operator's card.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WholeArg {
+    /// Scrubbed like [`Shown::text`], never shortened below [`WHOLE_CAP`].
+    pub text: String,
+    /// The harness's hook, or that cap, cut it: there is more.
+    pub cut: bool,
+}
+
+/// What [`shown_arg`] shows, whole: the command or the path of a tool kb knows,
+/// else every field of the input on a line of its own. What the scrub hides or
+/// spells out in it goes into `marks`. `truncated`: the hook said that it cut
+/// something, which for a file tool is as a rule the text it writes, not its path.
+pub(crate) fn whole_arg(
+    tool: &str,
+    input: &Value,
+    truncated: bool,
+    marks: &mut Marks,
+) -> Option<WholeArg> {
+    let field = |k: &str, v: &Value| match v.as_str() {
+        Some(s) => format!("{k}={s}"),
+        None => format!("{k}={v}"),
+    };
+    let (raw, hook_cut) = match (direct_arg(tool, input), input) {
+        (Some(d), _) if !d.others.is_empty() => {
+            let own = d.text.map(|t| format!("{}={t}", d.key));
+            let rest = d.others.iter().map(|(k, v)| field(k, v));
+            let all: Vec<String> = own.into_iter().chain(rest).collect();
+            (all.join("\n"), truncated)
+        }
+        (Some(DirectArg { text: Some(t), .. }), _) => (
+            t.to_string(),
+            truncated && t.chars().count() >= HOOK_CUT_MIN,
+        ),
+        // omp's one line about a call whose arguments it did not give; of a
+        // plan the title is all that is asked for.
+        (_, Value::String(s)) => (s.clone(), truncated || tool != PLAN_REVIEW),
+        (_, Value::Object(m)) => {
+            let all: Vec<String> = m.iter().map(|(k, v)| field(k, v)).collect();
+            (all.join("\n"), truncated)
+        }
+        _ => return None,
+    };
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let text = show_text(&raw, WHOLE_CAP, marks);
+    Some(WholeArg {
+        cut: hook_cut || text.lines().any(|l| l.ends_with(TRUNC_MARK)),
+        text,
+    })
 }
 
 /// [`shown_arg`] without the flag suffix; the cuts leave `reserve` bytes of
@@ -1182,6 +1252,7 @@ async fn post_core(
         text: mut args,
         mut marks,
     } = shown_arg(&tool, &req.tool_input);
+    let whole = whole_arg(&tool, &req.tool_input, req.truncated, &mut marks);
     let mut raw = raw_arg_for(&tool, &req.tool_input);
     if req.truncated {
         raw.complete = false;
@@ -1303,6 +1374,7 @@ async fn post_core(
             args_len: args.len(),
             args: args.clone(),
             marks,
+            whole,
             asked_by: req.asked_by,
             ask: ask.clone(),
             polled: now,
@@ -1958,6 +2030,52 @@ mod tests {
         }
     }
 
+    /// PERMCARD: the ledger's text is a summary or stops at the cap; the
+    /// operator's card gets all that reached kb, and is told of a cut.
+    #[test]
+    fn the_whole_argument_has_every_value_and_says_when_a_hook_cut_it() {
+        let whole = |tool: &str, input: Value, truncated: bool| {
+            let mut marks = Marks::default();
+            let w = whole_arg(tool, &input, truncated, &mut marks).expect("an argument");
+            (w.text, w.cut, marks)
+        };
+        let long = "x".repeat(ARG_CAP * 2);
+        assert_eq!(
+            whole("Bash", json!({"command": long}), false),
+            (long.clone(), false, Marks::default())
+        );
+        // The summary keeps 60 characters of a value and says nothing.
+        let url = format!("https://example.com/{}", "a".repeat(100));
+        assert!(!args_for("WebFetch", &json!({"url": url})).contains(&url));
+        let (text, cut, _) = whole("WebFetch", json!({"n": 3, "url": url}), false);
+        assert_eq!(
+            (text.as_str(), cut),
+            (format!("n=3\nurl={url}").as_str(), false)
+        );
+        // Claude's hook marks the value it cut.
+        assert!(
+            whole(
+                "Bash",
+                json!({"command": format!("{long}{TRUNC_MARK}")}),
+                false
+            )
+            .1
+        );
+        // omp's says that it cut something: the text of a file, not its path.
+        assert!(!whole("write", json!({"path": "/w/a.rs", "content": "x"}), true).1);
+        assert!(whole("bash", json!({"command": "x".repeat(HOOK_CUT_MIN)}), true).1);
+        assert!(whole("mcp__x__go", json!({"q": "x"}), true).1);
+        // One line about a call is not the call; the title of a plan is whole.
+        assert!(whole("bash", json!("Run a command"), false).1);
+        assert!(!whole(PLAN_REVIEW, json!("Refactor the loader"), false).1);
+        // A secret that the summary cuts away is marked all the same.
+        let hidden = json!({"q": format!("{} {SENTINEL}", "x".repeat(80))});
+        assert!(!shown_arg("mcp__x__go", &hidden).marks.redacted);
+        let (text, _, marks) = whole("mcp__x__go", hidden, false);
+        assert!(marks.redacted && !text.contains(SENTINEL));
+        assert!(whole_arg("mcp__x__go", &json!({}), false, &mut Marks::default()).is_none());
+    }
+
     #[test]
     fn a_file_tool_is_read_by_its_harness_key_and_a_second_place_makes_it_incomplete() {
         let unclear = |tool: &str, input: Value| {
@@ -2185,6 +2303,7 @@ mod tests {
                 args_len: 4,
                 args: String::new(),
                 marks: Marks::default(),
+                whole: None,
                 asked_by: None,
                 ask: AskKey::default(),
                 polled: 0,
@@ -2214,6 +2333,7 @@ mod tests {
                     args_len: 0,
                     args: String::new(),
                     marks: Marks::default(),
+                    whole: None,
                     asked_by: None,
                     ask: AskKey::default(),
                     polled: 0,
@@ -2239,6 +2359,7 @@ mod tests {
             args_len: 0,
             args: String::new(),
             marks: Marks::default(),
+            whole: None,
             asked_by: None,
             ask: AskKey::default(),
             polled: 0,

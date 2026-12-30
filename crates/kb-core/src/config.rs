@@ -687,6 +687,62 @@ impl KbConfig {
         self.kb.keys().next().map(|k| k.as_str().to_string())
     }
 
+    /// `[server.capture] desk_kb`, trimmed; blank counts as not set. The name
+    /// is NOT checked against `[kb.*]`: whoever reports it says so.
+    pub fn desk_kb(&self) -> Option<&str> {
+        let name = self.server.capture.as_ref()?.desk_kb.as_deref()?.trim();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// The boundaries (`"reader"`, `"guest"`) that may serve the desk corpus:
+    /// the surface is on, lists the corpus and is not refused it. Whoever
+    /// holds a link or key for it there can read the drafts too.
+    pub fn desk_served_by(&self) -> Vec<&'static str> {
+        let Some(kb) = self.desk_kb() else {
+            return Vec::new();
+        };
+        let lists = |corpora: &[String]| corpora.iter().any(|c| c == kb);
+        let mut by = Vec::new();
+        if self.reader.enabled && lists(&self.reader.corpora) && self.reader_refusal(kb).is_none() {
+            by.push("reader");
+        }
+        if self.guest.enabled && lists(&self.guest.corpora) && self.guest_refusal(kb).is_none() {
+            by.push("guest");
+        }
+        by
+    }
+
+    /// What is wrong with `[server.capture] desk_kb`, in plain words. Config
+    /// validation reports these and the daemon logs them at start.
+    pub fn desk_warnings(&self) -> Vec<String> {
+        let Some(kb) = self.desk_kb() else {
+            return Vec::new();
+        };
+        if !self.kb.keys().any(|k| k.as_str() == kb) {
+            return vec![format!(
+                "`{kb}` is not a configured kb; `kb desk` without --kb is refused until this is \
+                 fixed"
+            )];
+        }
+        let mut found: Vec<String> = self
+            .desk_served_by()
+            .into_iter()
+            .map(|by| {
+                format!(
+                    "drafts go to `{kb}`, and `[{by}] corpora` lists it: whoever has a {by} link \
+                     to `{kb}` can read them. Name a corpus here that is not listed there"
+                )
+            })
+            .collect();
+        if self.terminal.files_kb() == Some(kb) {
+            found.push(format!(
+                "`{kb}` is also the upload corpus (`[terminal.files] kb`), and the Files tab of a \
+                 terminal lists no draft from it. Name another corpus here"
+            ));
+        }
+        found
+    }
+
     /// Why `kb` may NOT be served by the reader surface, or `None` when it
     /// may. One function, used by config validation AND by the daemon at
     /// boot, so the two cannot disagree. Names alone are never the only
@@ -1471,6 +1527,15 @@ pub struct ProjectSection {
     pub code_url: Option<String>,
     /// The `:repo` segment kb-code routes use for this project, if any.
     pub code_repo: Option<String>,
+    /// More corpora of this project (`[kb.<name>]`), for those that lie outside
+    /// `roots`. A corpus inside a root needs no line
+    /// ([`crate::sessions::project_corpora`]).
+    #[serde(default)]
+    pub corpora: Vec<String>,
+    /// The repository in `roots` is public. kb cannot find that out by itself;
+    /// said here, a corpus inside is marked where something is saved to it.
+    #[serde(default)]
+    pub public: bool,
 }
 
 /// D1 — daemon-wide defaults. Currently two fields; structured as a
@@ -2343,6 +2408,12 @@ pub struct CaptureSection {
     /// first configured kb (`KbConfig.kb`'s first `BTreeMap` entry, i.e.
     /// lexicographically-first name — deterministic without this key set).
     pub default_kb: Option<String>,
+    /// The corpus of the desk: where `kb desk offer`, `ls`, `update` and
+    /// `wait` go when no `--kb` is given. `None` = not chosen, and nothing
+    /// chooses in its place: with several corpora those verbs then ask for
+    /// `--kb`. Read it through [`KbConfig::desk_kb`].
+    #[serde(default)]
+    pub desk_kb: Option<String>,
 }
 
 impl CaptureSection {
@@ -3391,6 +3462,9 @@ impl KbConfig {
                 }
             }
         }
+        for message in self.desk_warnings() {
+            issues.push(ValidationIssue::warn("/server/capture/desk_kb", message));
+        }
 
         // [webhooks] — a malformed / SSRF-blocked url is a hard error (the
         // bridge could never POST it safely); an empty url or empty
@@ -3941,6 +4015,22 @@ impl KbConfig {
                     format!("/projects/{id}/roots"),
                     "no roots declared: this project will never match a session (it stays \
                      reachable only if a session's auto-derived key happens to equal the id)"
+                        .to_string(),
+                ));
+            }
+            for (i, name) in proj.corpora.iter().enumerate() {
+                if !self.kb.keys().any(|k| k.as_str() == name) {
+                    issues.push(ValidationIssue::warn(
+                        format!("/projects/{id}/corpora/{i}"),
+                        format!("`{name}` is not a configured [kb.*] corpus, so it is left out"),
+                    ));
+                }
+            }
+            if proj.public && proj.roots.is_empty() {
+                issues.push(ValidationIssue::warn(
+                    format!("/projects/{id}/public"),
+                    "public = true needs roots: without them only a corpus in the folder where \
+                     the project's sessions ran is known to be in the public repository"
                         .to_string(),
                 ));
             }
@@ -6672,6 +6762,7 @@ mod tests {
             max_file_bytes: Some(0),
             max_request_bytes: None,
             default_kb: None,
+            desk_kb: None,
         });
         assert!(c
             .validate()
@@ -6686,6 +6777,7 @@ mod tests {
             max_file_bytes: None,
             max_request_bytes: Some(0),
             default_kb: None,
+            desk_kb: None,
         });
         assert!(c
             .validate()
@@ -6700,6 +6792,7 @@ mod tests {
             max_file_bytes: Some(10 * 1024 * 1024),
             max_request_bytes: Some(1024),
             default_kb: None,
+            desk_kb: None,
         });
         let issues = c.validate();
         assert!(issues
@@ -6710,6 +6803,7 @@ mod tests {
             max_file_bytes: Some(10 * 1024 * 1024),
             max_request_bytes: Some(20 * 1024 * 1024),
             default_kb: None,
+            desk_kb: None,
         });
         assert!(!c
             .validate()
@@ -6724,6 +6818,7 @@ mod tests {
             max_file_bytes: None,
             max_request_bytes: None,
             default_kb: Some("nope".into()),
+            desk_kb: None,
         });
         let issues = c.validate();
         assert!(issues
@@ -6735,11 +6830,91 @@ mod tests {
             max_file_bytes: None,
             max_request_bytes: None,
             default_kb: Some("canon".into()),
+            desk_kb: None,
         });
         assert!(!c
             .validate()
             .iter()
             .any(|i| i.pointer == "/server/capture/default_kb"));
+    }
+
+    /// The warnings on `desk_kb`, over three plain corpora and `extra`.
+    fn desk_issues(extra: &str) -> Vec<String> {
+        let c = KbConfig::from_toml_str(&format!(
+            "[kb.alpha]\npath = \"/tmp/a\"\n[kb.beta]\npath = \"/tmp/b\"\n\
+             [kb.gamma]\npath = \"/tmp/g\"\n{extra}"
+        ))
+        .unwrap();
+        c.validate()
+            .into_iter()
+            .filter(|i| i.pointer == "/server/capture/desk_kb")
+            .map(|i| {
+                assert!(!i.is_hard(), "{}", i.message);
+                i.message
+            })
+            .collect()
+    }
+
+    const DESK_BETA: &str = "[server.capture]\ndesk_kb = \"beta\"\n";
+
+    #[test]
+    fn the_desk_corpus_is_only_what_the_key_names() {
+        let desk = |toml: &str| {
+            let c = KbConfig::from_toml_str(toml).unwrap();
+            c.desk_kb().map(str::to_string)
+        };
+        let one = "[kb.only]\npath = \"/tmp/o\"\n";
+        assert_eq!(desk(one), None, "never derived");
+        assert_eq!(
+            desk(&format!("{one}[server.capture]\ndefault_kb = \"only\"\n")),
+            None,
+            "the share target is another choice"
+        );
+        assert_eq!(desk("[server.capture]\ndesk_kb = \"  \"\n"), None);
+        assert_eq!(desk(DESK_BETA).as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn a_desk_corpus_that_is_missing_is_a_warning() {
+        assert!(desk_issues("").is_empty());
+        assert!(desk_issues(DESK_BETA).is_empty());
+        let gone = desk_issues("[server.capture]\ndesk_kb = \"nope\"\n");
+        assert_eq!(gone.len(), 1);
+        assert!(
+            gone[0].contains("`nope` is not a configured kb"),
+            "{gone:?}"
+        );
+    }
+
+    #[test]
+    fn a_desk_corpus_served_by_a_boundary_is_a_warning() {
+        let reader = |on: bool, corpora: &str| {
+            format!(
+                "{DESK_BETA}[reader]\nenabled = {on}\nhostname = \"reader.example.com\"\n\
+                 corpora = {corpora}\n"
+            )
+        };
+        let guest = "[guest]\nenabled = true\nhostname = \"guest.example.com\"\n\
+                     corpora = [\"beta\"]\n";
+        let found = desk_issues(&reader(true, "[\"beta\"]"));
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].contains("`[reader] corpora` lists it"),
+            "{found:?}"
+        );
+        assert!(desk_issues(&reader(true, "[\"gamma\"]")).is_empty());
+        assert!(desk_issues(&reader(false, "[\"beta\"]")).is_empty());
+        let found = desk_issues(&format!("{DESK_BETA}{guest}"));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("`[guest] corpora` lists it"), "{found:?}");
+        let both = desk_issues(&format!("{}{guest}", reader(true, "[\"beta\"]")));
+        assert_eq!(both.len(), 2);
+        // A corpus the boundary refuses is not served there. This one is refused
+        // as the upload corpus, and that is a warning of its own.
+        let refused = format!("[terminal.files]\nkb = \"beta\"\n{DESK_BETA}{guest}");
+        let found = desk_issues(&refused);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("the upload corpus"), "{found:?}");
     }
 
     #[test]
@@ -6758,6 +6933,7 @@ mod tests {
             max_file_bytes: Some(42),
             max_request_bytes: None,
             default_kb: None,
+            desk_kb: None,
         };
         assert_eq!(sec.max_file_bytes(), 42);
     }
@@ -6773,6 +6949,7 @@ mod tests {
             max_file_bytes: None,
             max_request_bytes: Some(99),
             default_kb: None,
+            desk_kb: None,
         };
         assert_eq!(sec.max_request_bytes(), 99);
     }
@@ -8067,6 +8244,11 @@ mod docs_coverage_tests {
     }
 
     #[test]
+    fn every_capture_key_is_documented() {
+        assert_documented("server.capture", &["CaptureSection"]);
+    }
+
+    #[test]
     fn every_dispatch_key_is_documented() {
         assert_documented("dispatch", &["DispatchSection"]);
     }
@@ -8568,5 +8750,46 @@ path = "/tmp/guest-gamma"
             .validate()
             .iter()
             .any(|i| i.pointer == "/identity/users/0/name" && i.is_hard()));
+    }
+}
+
+#[cfg(test)]
+mod project_corpora_tests {
+    use super::*;
+
+    fn parsed(lines: &str) -> KbConfig {
+        KbConfig::from_toml_str(&format!(
+            "[projects.garden]\n{lines}\n[kb.notes]\npath = \"/srv/notes\"\n"
+        ))
+        .unwrap()
+    }
+
+    fn pointers(lines: &str) -> Vec<(String, bool)> {
+        let found = parsed(lines).validate().into_iter();
+        let ours = found.filter(|i| i.pointer.starts_with("/projects/"));
+        ours.map(|i| (i.pointer.clone(), i.is_hard())).collect()
+    }
+
+    #[test]
+    fn the_two_lines_are_optional_and_kb_goes_on_working() {
+        let old = parsed("roots = [\"/w/garden\"]\nkb = \"notes\"");
+        let old = &old.projects["garden"];
+        assert_eq!(old.kb.as_deref(), Some("notes"));
+        assert!(old.corpora.is_empty() && !old.public);
+        let new = parsed("roots = [\"/w/garden\"]\ncorpora = [\"notes\"]\npublic = true");
+        assert_eq!(new.projects["garden"].corpora, ["notes"]);
+        assert!(new.projects["garden"].public);
+    }
+
+    #[test]
+    fn a_line_that_does_nothing_is_a_warning() {
+        let fine = "roots = [\"/w/garden\"]\ncorpora = [\"notes\"]\npublic = true";
+        assert!(pointers(fine).is_empty());
+        let gone = "roots = [\"/w/garden\"]\ncorpora = [\"notes\", \"gone\"]";
+        assert_eq!(
+            pointers(gone),
+            [("/projects/garden/corpora/1".to_string(), false)]
+        );
+        assert!(pointers("public = true").contains(&("/projects/garden/public".into(), false)));
     }
 }

@@ -276,8 +276,9 @@ the question, so a generic Notification beat does not erase what a tool-specific
 beat said. Harnesses that cannot supply the text (Claude permission prompts) send kind
 and tool only. When a Claude subagent asks for a permission, the request also
 has `asked_by` (at most 64 characters): the subagent's `agent_type`, which is its
-agent name and not the label it was launched with. The web terminal and the Now
-band then say "Asked by <name> (<tool>)". An older hook sends none, and an older
+agent name and not the label it was launched with. [The permission
+card](web-ui.md#the-permission-card) then names it ("The helper "judge" of Claude wants
+to run a command"), and lines without a card say "Asked by <name> (<tool>)". An older hook sends none, and an older
 daemon ignores it. It is never part of a device message. A beat may also carry a top-level `first_prompt` (at most 70
 characters, sent once; the first one wins and `end` clears it), and a `status`
 beat may carry a top-level `title`, the harness's own session name.
@@ -288,7 +289,8 @@ hint) is dropped, never a partial. Nothing is persisted: it is registry memory,
 shown and never scored, and it cannot change the derived state.
 
 `live-status` rows carry `request`, `name` and `name_source`. The name comes from
-one ladder in the daemon: the harness's native title (`native`), then the kb
+one ladder in the daemon: the name a person gave the session (`operator`), then the
+harness's native title (`native`), then the kb
 title, then the first prompt (`derived`), then `<project> · <first 8 chars of the
 id>` (`fallback`). Non-loopback callers get the request and name re-validated and
 re-scrubbed; a name that fails falls to the next rung. `session.state` fires when
@@ -573,7 +575,7 @@ own interrupt stopped the turn.
 | Harness | How a question is raised and ends |
 |---|---|
 | Claude Code | Raised by its hooks (table above); ends by all the ways of the table above. |
-| omp | Explicit events for three kinds of block: `tool_approval_requested` / `tool_approval_resolved`; the `ask` form (`detail.tool: "ask"`, cleared by that call's `tool_result`; `KB_BEAT_ASK=0` turns this one off; the beat names the first question of the form only, and Up, Down and Enter answer each question and the Submit at its end from the web app: Enter takes the marked option, digits do nothing, and omp has no other way to answer it from outside); and plan review (`detail.tool: "plan_review"`, cleared by `plan_review_resolved`). They share one open-block set per session, and `unblocked` goes out when the last one closes; a subagent never touches it, and a session stop or shutdown drops it without a beat, except that a session stop keeps an open plan review: the session stays blocked until the review is answered, even if a turn starts and ends meanwhile. No plan text or form input is ever read. The operator can answer a plan review from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice (the option is disabled or not offered for that plan), nothing happens in omp and the review stays open at the terminal, although the card is gone. |
+| omp | Explicit events for three kinds of block: `tool_approval_requested` / `tool_approval_resolved` (the beat has the first line of the command, or the path or address, as Claude's has, else omp's reason); the `ask` form (`detail.tool: "ask"`, cleared by that call's `tool_result`; `KB_BEAT_ASK=0` turns this one off; the beat names the first question of the form only, and Up, Down and Enter answer each question and the Submit at its end from the web app: Enter takes the marked option, digits do nothing, and omp has no other way to answer it from outside); and plan review (`detail.tool: "plan_review"`, cleared by `plan_review_resolved`). They share one open-block set per session, and `unblocked` goes out when the last one closes; a subagent never touches it, and a session stop or shutdown drops it without a beat, except that a session stop keeps an open plan review: the session stays blocked until the review is answered, even if a turn starts and ends meanwhile. No plan text or form input is ever read. The operator can answer a plan review from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice (the option is disabled or not offered for that plan), nothing happens in omp and the review stays open at the terminal, although the card is gone. |
 | opencode | Only if its README plugin snippet is applied. |
 | codex | `PermissionRequest` hook raises it; ends with the `unblocked` of the next `PostToolUse`, a prompt, or turn end; its screen is not read. Needs the hook entries in `~/.codex/hooks.json` (README). |
 | Grok | A `permission_prompt` Notification raises it; ends by the same beats as for Claude; its screen is not read. Needs a hook file the operator adds (README); grok has no grant event. |

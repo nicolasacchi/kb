@@ -368,6 +368,7 @@ describe("asks and badge", () => {
     expect(sec(buildNow(base({ asks: null })), "asks")).toBeUndefined();
     const m = buildNow(base({ asks: [slateCard(4, "ask", { to: "you" })] }));
     expect(sec(m, "asks")!.open).toHaveLength(1);
+    expect(sec(m, "asks")!.fresh).toBe("as of board update");
   });
   it("badges 1 only for a blocked row", () => {
     expect(nowBadge(row({ blocked: true }))).toBe(1);

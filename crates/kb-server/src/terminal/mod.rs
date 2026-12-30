@@ -40,9 +40,12 @@ mod hours;
 pub(crate) mod idea_queue;
 pub mod ideas;
 pub mod input_turn;
+pub mod keep_left;
 pub mod keys_allow;
 pub mod launch_guard;
 pub mod launches;
+#[cfg(test)]
+mod links_tests;
 pub mod look;
 pub mod looked;
 pub mod media;
@@ -70,6 +73,7 @@ pub(crate) mod unsaved;
 pub mod upload;
 pub mod usage_by_session;
 pub mod usage_limits;
+pub(crate) mod way;
 pub(crate) mod when_done;
 pub mod wire;
 pub mod ws;
@@ -127,6 +131,13 @@ pub struct TerminalState {
     /// The named groups of terminals: the ONE daemon-wide lock around every
     /// load-modify-write, and the file as it was read last. See [`groups`].
     pub(crate) groups: groups::GroupsBook,
+    /// Which session was opened from which: the ONE daemon-wide lock around the
+    /// ledger, and what it and the captures said last. See
+    /// [`session_links`](crate::session_links).
+    pub(crate) links: crate::session_links::LinksBook,
+    /// The last change of each terminal's conversation, and the lock that lets
+    /// one act of a conversation run at a time. In memory only; see [`way`].
+    pub(crate) ways: way::WaysBook,
     /// The look a page named last, for the launches no page asks for. In memory
     /// only; see [`look`].
     pub(crate) last_look: look::LastLook,

@@ -1231,6 +1231,40 @@ async fn a_card_names_an_unclear_target_and_spells_out_invisible_characters() {
     assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
 }
 
+/// PERMCARD: the operator decides on all of the command, in its full folder.
+/// The ledger, and a read that is not the operator's, have what they had.
+#[tokio::test]
+async fn the_operators_read_has_the_whole_command_and_its_folder_and_nobody_elses_has() {
+    let s = on().await;
+    beat(s.addr, SID, "start").await;
+    let tail = "printf the-end-of-it";
+    let cmd = format!("printf {}\n{tail}", "x".repeat(3000));
+    let id = request(s.addr, SID, &cmd).await;
+    let plain = show(s.addr, &id).await;
+    for field in ["shown_text", "shown_cut", "cwd"] {
+        assert!(plain.get(field).is_none(), "{field}: {plain}");
+    }
+    assert!(!plain.to_string().contains(tail));
+    let operator = |path: String| {
+        reqwest::Client::new()
+            .get(format!("http://{}/api/dispatch{path}", s.addr))
+            .header("Origin", format!("http://{}", s.addr))
+            .header("x-kb-intent", "terminal")
+    };
+    let (st, card) = parsed(send(operator(format!("/{id}"))).await);
+    assert_eq!(st, 200, "{card}");
+    assert_eq!(card["shown_text"], cmd.as_str());
+    assert!(card.get("shown_cut").is_none(), "{card}");
+    assert_eq!(card["cwd"], "/work/proj");
+    let (_, list) = parsed(send(operator("?state=pending-operator".into())).await);
+    assert_eq!(list["items"][0]["shown_text"], cmd.as_str());
+    assert_eq!(on_disk(s._tmp.path(), tail), Vec::<String>::new());
+    // Decided: nothing of it is left to read.
+    assert_eq!(decide(s.addr, &id, "deny", None).await.0, 200);
+    let (_, over) = parsed(send(operator(format!("/{id}"))).await);
+    assert!(over.get("shown_text").is_none(), "{over}");
+}
+
 // ------------------------------------- DISP41 (questions) beside DISP42
 
 fn one_question() -> Value {

@@ -137,6 +137,7 @@ TRANSLATE='
   run_to() { shift; "$@"; }
   hook_deadline_init() { :; }
   hook_capture_term() { :; }
+  hook_capture_parent() { :; }
   hook_adapter_land() {
     command -v kb >/dev/null 2>&1 || { echo "kb-capture-codex.sh: kb not found - session $1 not captured" >&2; return 0; }
     kb sessions capture --transcript "$2" --session-id "$1" ${4:+--stamp "$4"} \
@@ -196,6 +197,7 @@ if [ "$#" -gt 0 ]; then
   for arg in "$@"; do capture_one "$arg"; done
 else
   hook_capture_term
+  hook_capture_parent
   input="$(cat)"
   tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
   [ -n "$tpath" ] && capture_one "$tpath"

@@ -14,8 +14,10 @@
 //! [`ROWS_PER_CORPUS`] of each corpus, and never opens a transcript.
 //!
 //! A subagent, and every part of a session that was captured in parts, counts
-//! to the session it belongs to, once. What is not in the figures is in the
-//! answer (`not_covered`), never estimated.
+//! to the session it belongs to, once. What a session copied of an older one is
+//! of the older one, as long as that one is saved
+//! ([`kb_core::sessions::shared`]). What is not in the figures is in the answer
+//! (`not_covered`), never estimated.
 //!
 //! The route is terminal tier: [`gate_read`] is the first statement, so token
 //! callers are refused and loopback does not bypass; there is no CLI verb. The
@@ -34,8 +36,9 @@ use axum::http::{HeaderMap, Response};
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use kb_core::sessions::live::{status_provider, LiveState};
+use kb_core::sessions::shared::Shares;
 use kb_core::sessions::usage_time::{
-    usage_of_capture, usage_slot, SessionUsage, UsageSlot, USAGE_KEEP_SECS,
+    usage_of_capture, usage_slot, ModelUsage, SessionUsage, UsageSlot, USAGE_KEEP_SECS,
 };
 use kb_core::sessions::ProjectRule;
 use kb_core::storage::sqlite::SessionUsageRow;
@@ -285,14 +288,64 @@ impl Group {
     }
 }
 
-/// Put the rows of every corpus together. Pure: the clock and the project
-/// rule are the caller's.
+/// Take out of each session what it only copied, step by step: a step goes to the
+/// older session that has it among its own figures here. One that is deleted, or
+/// that keeps no steps so old, takes nothing away.
+fn without_copies(read: &mut [(SessionUsageRow, Option<SessionUsage>)], shares: &Shares) {
+    let mut holders: HashSet<&str> = HashSet::new();
+    for (row, _) in read.iter() {
+        holders.extend(shares.older(&row.session_id).map(|c| c.with.as_str()));
+    }
+    if holders.is_empty() {
+        return;
+    }
+    /// `(session, model, provider, step)`.
+    type Step = (String, Option<String>, Option<String>, i64);
+    let mut held: HashSet<Step> = HashSet::new();
+    for (row, usage) in read.iter() {
+        let whole = shares.whole(&row.session_id);
+        if !holders.contains(whole) {
+            continue;
+        }
+        for m in usage.iter().flat_map(|u| &u.models) {
+            for slot in &m.slots {
+                let who = (m.model.clone(), m.provider.clone());
+                held.insert((whole.to_string(), who.0, who.1, slot.at));
+            }
+        }
+    }
+    for (row, usage) in read.iter_mut() {
+        let Some(usage) = usage else { continue };
+        let older: Vec<_> = shares.older(&row.session_id).collect();
+        for m in &mut usage.models {
+            for slot in &mut m.slots {
+                let copied = older.iter().find_map(|c| {
+                    let theirs = c.usage.models.iter();
+                    let mut theirs =
+                        theirs.filter(|t| t.model == m.model && t.provider == m.provider);
+                    let at = |t: &&ModelUsage| t.slots.iter().any(|s| s.at == slot.at);
+                    let t = theirs.find(at)?;
+                    let step = (c.with.clone(), m.model.clone(), m.provider.clone(), slot.at);
+                    let s = t.slots.iter().find(|s| s.at == slot.at)?;
+                    held.contains(&step).then_some(s)
+                });
+                if let Some(copied) = copied {
+                    slot.take(copied);
+                }
+            }
+        }
+    }
+}
+
+/// Put the rows of every corpus together. Pure: the clock, the project rule and
+/// what the sessions share are the caller's.
 fn compose(
     rows: Vec<SessionUsageRow>,
     window: Window,
     provider: Option<String>,
     now: i64,
     rule: &ProjectRule,
+    shares: &Shares,
 ) -> UsageBySessionReply {
     let from = window.start(now);
     let end = window.end();
@@ -304,7 +357,7 @@ fn compose(
             by_id.insert(row.session_id.clone(), row);
         }
     }
-    let read: Vec<(SessionUsageRow, Option<SessionUsage>)> = by_id
+    let mut read: Vec<(SessionUsageRow, Option<SessionUsage>)> = by_id
         .into_values()
         .map(|mut row| {
             let text = row.usage_json.take();
@@ -312,6 +365,7 @@ fn compose(
             (row, usage)
         })
         .collect();
+    without_copies(&mut read, shares);
     // Subagents their session's capture has counted: a capture of their own
     // tells the same tokens again.
     let told: HashSet<String> = read
@@ -363,7 +417,9 @@ fn compose(
             let in_window = |s: &&UsageSlot| s.at >= from && s.at < end;
             for slot in model.slots.iter().filter(in_window) {
                 sum.add(slot);
-                sum.at = sum.at.max(slot.at);
+                if slot.total() > 0 {
+                    sum.at = sum.at.max(slot.at);
+                }
             }
             if sum.total() == 0 {
                 continue;
@@ -551,11 +607,20 @@ pub async fn get(
         0
     };
     let rule = project_rule(&state).await;
+    let known = crate::session_links::known(&state).await;
     // A busy week is thousands of small texts to parse.
-    let composed =
-        tokio::task::spawn_blocking(move || compose(rows, window, provider, now, &rule)).await;
+    let composed = tokio::task::spawn_blocking(move || {
+        compose(rows, window, provider, now, &rule, &known.shares)
+    });
+    let composed = composed.await;
     match composed {
         Ok(mut reply) => {
+            let names = state.session_names.seen();
+            for row in &mut reply.sessions {
+                if let Some(name) = names.of_live(&row.session_id) {
+                    row.name = name.to_string();
+                }
+            }
             reply.not_covered.running = running;
             reply.not_covered.older_left_out = older_left_out;
             reply.not_covered.unread = unread;
@@ -633,7 +698,9 @@ async fn count_missing(state: &KbHandles) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kb_core::sessions::usage_time::{ModelUsage, USAGE_SLOT_SECS};
+    use crate::session_links::copied;
+    use kb_core::sessions::shared::Common;
+    use kb_core::sessions::usage_time::USAGE_SLOT_SECS;
 
     /// A step boundary, so `NOW - 5 h` is one too.
     const NOW: i64 = 1_800_000_000;
@@ -676,8 +743,28 @@ mod tests {
         window: Window,
         plan: Option<&str>,
     ) -> UsageBySessionReply {
+        reply_with(rows, window, plan, &Shares::default())
+    }
+
+    fn reply_with(
+        rows: Vec<SessionUsageRow>,
+        window: Window,
+        plan: Option<&str>,
+        shares: &Shares,
+    ) -> UsageBySessionReply {
         let rule = ProjectRule::default();
-        compose(rows, window, plan.map(str::to_string), NOW, &rule)
+        compose(rows, window, plan.map(str::to_string), NOW, &rule, shares)
+    }
+
+    /// `new` is another way of `old` and copied `used` of it.
+    fn two_ways(used: &SessionUsage, saved: &[&str]) -> Shares {
+        let common = Common {
+            until: "2026-12-01T10:00:00.000Z".into(),
+            answers: 2,
+            usage: used.clone(),
+            ..Common::default()
+        };
+        copied(common, saved)
     }
 
     fn sessions(r: &UsageBySessionReply) -> Vec<(&str, u64, f64)> {
@@ -714,6 +801,52 @@ mod tests {
         assert_eq!(got.cost_usd, None);
         let week = reply(rows, Window::SevenDays, None);
         assert_eq!(sessions(&week), [("long", 1130, 94.2), ("short", 70, 5.8)]);
+    }
+
+    #[test]
+    fn hours_two_ways_share_are_in_the_window_once() {
+        let both = usage(None, vec![slot(NOW - 7200, 40), slot(NOW - 3600, 5)]);
+        let mut old = usage(None, vec![slot(NOW - 7200, 40), slot(NOW - 3600, 25)]);
+        let new = usage(
+            None,
+            vec![slot(NOW - 7200, 40), slot(NOW - 3600, 8), slot(NOW, 100)],
+        );
+        let rows = |old: &SessionUsage| vec![row("new", "claude", &new), row("old", "claude", old)];
+        let shares = two_ways(&both, &["old", "new"]);
+        let got = reply_with(rows(&old), Window::FiveHours, None, &shares);
+        // 65 of the one, and of the other its own 3 and 100.
+        assert_eq!(got.tokens.total, 168);
+        assert_eq!(sessions(&got), [("new", 103, 61.3), ("old", 65, 38.7)]);
+        assert_eq!(got.projects[0].tokens.total, 168);
+        assert_eq!(got.providers[0].tokens, 168);
+        // Not compared, both have it.
+        let twice = reply(rows(&old), Window::FiveHours, None);
+        assert_eq!(twice.tokens.total, 213);
+        // The older one keeps no steps so old: what was used is not lost.
+        old.models[0].slots.remove(0);
+        let got = reply_with(rows(&old), Window::FiveHours, None, &shares);
+        assert_eq!(got.tokens.total, 168);
+        assert_eq!(sessions(&got), [("new", 143, 85.1), ("old", 25, 14.9)]);
+    }
+
+    #[test]
+    fn without_the_older_session_the_shared_hours_are_of_the_one_that_remains() {
+        let both = usage(None, vec![slot(NOW - 7200, 40)]);
+        let new = usage(None, vec![slot(NOW - 7200, 40), slot(NOW, 100)]);
+        let rows = vec![row("new", "claude", &new)];
+        let shares = two_ways(&both, &["new"]);
+        let got = reply_with(rows, Window::FiveHours, None, &shares);
+        assert_eq!(sessions(&got), [("new", 140, 100.0)]);
+    }
+
+    #[test]
+    fn a_way_with_no_hours_of_its_own_is_no_session_of_the_window() {
+        let both = usage(None, vec![slot(NOW - 7200, 40)]);
+        let rows = vec![row("new", "claude", &both), row("old", "claude", &both)];
+        let shares = two_ways(&both, &["old", "new"]);
+        let got = reply_with(rows, Window::FiveHours, None, &shares);
+        assert_eq!(sessions(&got), [("old", 40, 100.0)]);
+        assert_eq!((got.sessions_total, got.projects[0].sessions), (1, 1));
     }
 
     #[test]

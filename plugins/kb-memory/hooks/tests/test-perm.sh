@@ -379,8 +379,16 @@ if grep -qF -e 'touch' "$D"/argv.*; then bad "an argument reached a curl argv"; 
 # a huge string is cut before it is posted
 big="$(jq -nc --arg c "$(head -c 20000 /dev/zero | tr '\0' 'a')" '{session_id:"sess-b",tool_name:"Write",tool_input:{file_path:"/w/a",content:$c}}')"
 run "$big" FAKE_POLL_SEQ="allow"
-len="$(jq -r '.tool_input.content | length' "$D/body.1")"
-[ "$len" = 4000 ] && ok "strings over 4000 characters are cut before posting" || bad "content length $len"
+len="$(jq -r '.tool_input.content | rtrimstr("...[truncated]") | length' "$D/body.1")"
+[ "$len" = 4000 ] && ok "strings over 4000 characters are cut before posting, and marked" || bad "content length $len"
+# PERMCARD: the command is what the operator decides on.
+for n in 15000 20000; do
+  cmd="$(jq -nc --arg c "$(head -c "$n" /dev/zero | tr '\0' 'a')" '{session_id:"sess-b",tool_name:"Bash",tool_input:{command:$c,description:"d"}}')"
+  run "$cmd" FAKE_POLL_SEQ="allow"
+  got="$(jq -r '.tool_input.command | "\(rtrimstr("...[truncated]") | length) \(endswith("...[truncated]"))"' "$D/body.1")"
+  [ "$n" = 15000 ] && want="15000 false" || want="16000 true"
+  [ "$got" = "$want" ] && ok "a command of $n characters: $want" || bad "a command of $n characters: $got (want $want)"
+done
 
 # --- an orphaned hook ends --------------------------------------------------------------------
 D="$TMPROOT/orphan"

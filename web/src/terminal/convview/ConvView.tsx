@@ -55,6 +55,7 @@ import { AgentsFeed } from "../agents/AgentsFeed";
 import { ConvAgentsLine } from "../agents/ConvAgentsLine";
 import { useLargeAgent } from "../agents/agentLarge";
 import { useConvLinkCtx } from "./useConvLinkCtx";
+import { useWentBack } from "./useWentBack";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import {
   askingFooter,
@@ -85,6 +86,7 @@ import { ConvQuoteContext } from "../quote/quoteContext";
 import { useQuoteKey } from "../quote/quoteKey";
 import { tidyQuote } from "../quote/quoteText";
 import { useSelectionOffer } from "../quote/useSelectionOffer";
+import { sameWayLines, wayLines, type WayLines } from "../../lib/sessionWays";
 import { blockTurns } from "./convRows";
 import { isRunOpen, leftIds, leftLines, leftRuns, sameLeft, type LeftLine, type ListLeft } from "./leftBehind";
 import { DriveError, paste } from "../phone/driveApi";
@@ -258,7 +260,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const compact = phone && collapsed === null && props.height < CONV_COMPACT_BELOW_PX;
   const lp = useLongPressLabel();
   const footLp = useLongPressLabel();
-  const turns = useConvTurns(sid, { enabled: true });
+  // WAYS-BUTTON: after going back the turns both have stay on the page, until the copy has a capture of its own.
+  const { turns, went } = useWentBack(sid, props.harness, useConvTurns(sid, { enabled: true }));
   // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
   // turns request has the connection to itself (a phone on mobile data).
   const refsOn = turns.value !== undefined;
@@ -372,6 +375,15 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     const hidden = new Set(folded.flatMap((r) => r.ids));
     return groupTurns(allTurns.filter((t) => !hidden.has(t.id)));
   }, [allTurns, folded]);
+  // WAYS-SEEN: where another session parts from this one stands one line, with the way to it.
+  const points = turns.value?.ways;
+  const prevWays = useRef<WayLines | null>(null);
+  const listWays = useMemo(() => {
+    const own = allTurns.filter((t) => !t.sidechain).map((t) => t.id);
+    const next = points === undefined ? null : wayLines(points, own, new Set(grouped.blocks.flatMap((b) => blockTurns(b).map((t) => t.id))));
+    if (!sameWayLines(prevWays.current, next)) prevWays.current = next;
+    return prevWays.current;
+  }, [points, allTurns, grouped]);
   const runsRef = useRef(runs);
   runsRef.current = runs;
   const onLeft = useCallback((line: LeftLine): void => {
@@ -1038,6 +1050,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             line={line}
             left={listLeft}
             onLeft={onLeft}
+            ways={listWays}
+            went={went}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
             onOwnScroll={stopSeeking}

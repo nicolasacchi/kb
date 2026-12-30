@@ -226,6 +226,11 @@ function SimilarLane({ sid }: { sid: string | undefined }): ReactElement {
                 // The excerpt below is the helper's, not this session's.
                 <p className="kb-knowrail__summary">Matched in a sub-agent session: {s.helper_name}</p>
               ) : null}
+              {s.ways ? (
+                <p className="kb-knowrail__summary">
+                  Also in the same conversation: {s.ways.map((w) => w.display_name).join(", ")}
+                </p>
+              ) : null}
               {s.summary ? <p className="kb-knowrail__summary">{s.summary}</p> : null}
               <div className="kb-knowrail__tools">
                 <a

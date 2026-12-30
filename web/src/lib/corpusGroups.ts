@@ -13,7 +13,7 @@ export type MenuCorpus = CorpusRow & {
 };
 
 export type CorpusGroups<T> = {
-  /** The corpora of the project in view. Empty until a caller passes `here`. */
+  /** The corpora of the project the person comes from (`lib/projectHere.ts`). Empty when there is none. */
   here: T[];
   /** The last ones chosen, newest first. */
   recent: T[];

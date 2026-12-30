@@ -7,7 +7,7 @@
 //! kept. It needs no runner.
 //!
 //! The search itself is the one of the page Search and of `kb search`
-//! ([`past_text`]), so the same words name the same conversations. What is this
+//! ([`past_names`]), so the same words name the same conversations. What is this
 //! route's own is the gate, and the terminal each conversation runs in now.
 
 use std::sync::Arc;
@@ -18,13 +18,15 @@ use axum::http::{HeaderMap, Response};
 use axum::response::IntoResponse;
 use axum::Extension;
 use kb_core::find_words::Asked;
+use kb_core::sessions::links::SessionWay;
 use kb_core::storage::sqlite::SessionScope;
 use serde::Serialize;
 
 use crate::middleware::{error_to_problem_json, Identity};
-use crate::routes::past_text::{self, Found};
+use crate::routes::past_names;
+use crate::routes::past_text::Found;
 use crate::routes::sessions::project_rule;
-use crate::routes::sessions_find::{FoundConversation, FoundLine, FoundWho};
+use crate::routes::sessions_find::{FoundConversation, FoundHow, FoundLine, FoundRun, FoundWho};
 use crate::routes::terms::{bad_request, no_store};
 use crate::state::KbHandles;
 use crate::terminal::gate::gate;
@@ -41,6 +43,7 @@ const MAX_SESSIONS: usize = 12;
 // a log line or a panic message by accident. (Plain comments: ts-rs would copy
 // doc comments into the generated TS files.)
 
+// `runs`: the runs that worked by themselves; in no other list, and all of them.
 // `more`: other conversations may hold the text too. `partial`: something could
 // not be searched, or not in time.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -48,12 +51,15 @@ const MAX_SESSIONS: usize = 12;
 pub struct TermSearchPastReply {
     pub schema: String,
     pub sessions: Vec<TermSearchPastSession>,
+    pub runs: Vec<TermSearchPastSession>,
     pub more: bool,
     pub partial: bool,
 }
 
-// One conversation. `open_term`: the terminal it runs in now. No `lines`: it may
-// hold the text, but was not read in time.
+// One conversation. `open_term`: the terminal it runs in now. `by_name`: a person
+// gave it a name with these words. No `lines`: it may hold the text, but was not
+// read in time; with `by_name` the text is only in the name.
+// `run`, `started_by`: as the page Search has them.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Serialize)]
 pub struct TermSearchPastSession {
@@ -65,7 +71,25 @@ pub struct TermSearchPastSession {
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub ended_unix: i64,
     pub open_term: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub run: Option<FoundRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub started_by: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub by_name: bool,
     pub lines: Vec<TermSearchPastLine>,
+    // The other ways of the same conversation that hold the text too, each with
+    // its own lines: they have no place of their own in the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub ways: Option<Vec<TermSearchPastSession>>,
+    // The session it came from; only where `ways` are named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<SessionWay>,
 }
 
 // One line that holds the text, cut around it. `turn`: the turn it stands in, as
@@ -92,13 +116,15 @@ pub struct TermSearchPastLine {
     pub left_behind: bool,
 }
 
-// `kb`: a prompt that kb handed over. Nobody typed it there.
+// `brief`: what a run was asked. `kb`: a prompt that kb handed over. Nobody typed
+// either there.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TermSearchPastRole {
     User,
     Assistant,
+    Brief,
     Helper,
     Kb,
     Tool,
@@ -123,7 +149,7 @@ pub async fn search(
     };
     let rule = project_rule(&state).await;
     let everything = SessionScope::default();
-    let found = past_text::find(&state, &text, &asked, &everything, &rule).await;
+    let found = past_names::find(&state, &text, &asked, &everything, &rule).await;
     let Some(found) = found.filter(|f| !f.silent) else {
         return no_store(error_to_problem_json(&kb_core::Error::Internal(
             anyhow::anyhow!("the past conversations could not be searched"),
@@ -147,27 +173,45 @@ fn runs_in(state: &KbHandles, session: &str, now: i64) -> Option<String> {
 fn reply(found: Found, runs_in: impl Fn(&str) -> Option<String>) -> TermSearchPastReply {
     let partial = found.partial || !found.degraded.is_empty();
     let all = found.sessions.len() + found.unread.len();
-    let session = |s: FoundConversation| {
-        // A helper has no terminal of its own; it runs where its root does.
-        let open_term =
-            runs_in(&s.session_id).or_else(|| s.helper_of.as_deref().and_then(&runs_in));
-        TermSearchPastSession {
-            open_term,
-            session_id: s.session_id,
-            kb: s.kb,
-            title: s.title,
-            project: s.project,
-            harness: s.harness,
-            ended_unix: s.ended_unix,
-            lines: s.lines.into_iter().map(line).collect(),
-        }
-    };
     let sessions = found.sessions.into_iter().chain(found.unread);
     TermSearchPastReply {
         schema: SCHEMA.to_string(),
-        sessions: sessions.take(MAX_SESSIONS).map(session).collect(),
+        sessions: sessions
+            .take(MAX_SESSIONS)
+            .map(|s| session(s, &runs_in))
+            .collect(),
+        runs: found
+            .runs
+            .into_iter()
+            .map(|s| session(s, &runs_in))
+            .collect(),
         more: found.more || all > MAX_SESSIONS,
         partial,
+    }
+}
+
+fn session(
+    s: FoundConversation,
+    runs_in: &dyn Fn(&str) -> Option<String>,
+) -> TermSearchPastSession {
+    // A helper has no terminal of its own; it runs where its root does.
+    let of_root = || s.helper_of.as_deref().and_then(runs_in);
+    let open_term = runs_in(&s.session_id).or_else(of_root);
+    let ways = s.ways;
+    TermSearchPastSession {
+        open_term,
+        by_name: s.how == Some(FoundHow::Name),
+        session_id: s.session_id,
+        kb: s.kb,
+        title: s.title,
+        project: s.project,
+        harness: s.harness,
+        ended_unix: s.ended_unix,
+        run: s.run,
+        started_by: s.started_by,
+        lines: s.lines.into_iter().map(line).collect(),
+        ways: ways.map(|ways| ways.into_iter().map(|w| session(w, runs_in)).collect()),
+        origin: s.origin,
     }
 }
 
@@ -180,6 +224,7 @@ fn line(l: FoundLine) -> TermSearchPastLine {
         role: match l.who {
             FoundWho::You => TermSearchPastRole::User,
             FoundWho::Agent => TermSearchPastRole::Assistant,
+            FoundWho::Brief => TermSearchPastRole::Brief,
             FoundWho::Helper => TermSearchPastRole::Helper,
             FoundWho::Kb => TermSearchPastRole::Kb,
             FoundWho::Tool => TermSearchPastRole::Tool,
@@ -192,7 +237,6 @@ fn line(l: FoundLine) -> TermSearchPastLine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routes::sessions_find::FoundHow;
 
     fn found_line(who: FoundWho) -> FoundLine {
         FoundLine {
@@ -216,10 +260,14 @@ mod tests {
             project: None,
             harness: "omp".into(),
             helper_of: None,
+            run: None,
+            started_by: None,
             at_unix: 1,
             ended_unix: 2,
             how: (!lines.is_empty()).then_some(FoundHow::Phrase),
             lines,
+            ways: None,
+            origin: None,
         }
     }
 
@@ -238,6 +286,61 @@ mod tests {
         assert_eq!(answer(2, 1), (3, false, false));
         assert_eq!(answer(MAX_SESSIONS, 0), (MAX_SESSIONS, false, false));
         assert_eq!(answer(MAX_SESSIONS, 1), (MAX_SESSIONS, true, false));
+    }
+
+    #[test]
+    fn a_run_is_not_among_the_conversations_and_takes_no_place_of_theirs() {
+        let run = |id: &str| FoundConversation {
+            run: Some(FoundRun::Recorded),
+            started_by: Some("boss".into()),
+            ..conversation(id, vec![found_line(FoundWho::Brief)])
+        };
+        let own = (0..MAX_SESSIONS).map(|i| conversation(&format!("s{i:02}"), Vec::new()));
+        let found = Found {
+            sessions: own.collect(),
+            runs: vec![run("r1"), run("r2")],
+            ..Default::default()
+        };
+        let reply = reply(found, |_| None);
+        assert_eq!((reply.sessions.len(), reply.more), (MAX_SESSIONS, false));
+        let ids: Vec<&str> = reply.runs.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, ["r1", "r2"]);
+        let first = serde_json::to_value(&reply.runs[0]).unwrap();
+        assert_eq!(first["run"], "recorded");
+        assert_eq!(first["started_by"], "boss");
+        assert_eq!(first["lines"][0]["role"], "brief");
+        let own = serde_json::to_value(&reply.sessions[0]).unwrap();
+        assert!(own.get("run").is_none() && own.get("started_by").is_none());
+    }
+
+    #[test]
+    fn another_way_stands_under_its_conversation_with_its_own_terminal() {
+        let mut first = conversation("s1", vec![found_line(FoundWho::You)]);
+        first.ways = Some(vec![conversation("s2", vec![found_line(FoundWho::Agent)])]);
+        let found = Found {
+            sessions: vec![first],
+            ..Default::default()
+        };
+        let reply = reply(found, |s| (s == "s2").then(|| "term".to_string()));
+        assert_eq!((reply.sessions.len(), reply.more), (1, false));
+        assert_eq!(reply.sessions[0].open_term, None);
+        let ways = reply.sessions[0].ways.as_deref().unwrap_or_default();
+        assert_eq!(ways.len(), 1);
+        assert_eq!(ways[0].open_term.as_deref(), Some("term"));
+        assert_eq!(ways[0].lines.len(), 1);
+    }
+
+    #[test]
+    fn a_conversation_that_is_called_so_says_it_and_no_other_does() {
+        let mut called = conversation("a", Vec::new());
+        called.how = Some(FoundHow::Name);
+        let found = Found {
+            sessions: vec![called, conversation("b", vec![found_line(FoundWho::You)])],
+            ..Default::default()
+        };
+        let reply = serde_json::to_value(reply(found, |_| None)).unwrap();
+        assert_eq!(reply["sessions"][0]["by_name"], true);
+        assert!(reply["sessions"][1].get("by_name").is_none());
     }
 
     #[test]

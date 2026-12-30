@@ -2,7 +2,8 @@
 # kb-beat-permission.sh -- Claude's PermissionRequest hook, OBSERVE ONLY (GLANCE2).
 # It tells the live board WHAT is waiting for the operator: a blocked beat whose
 # `detail.request` is {kind: "permission", tool, summary}, where summary is the
-# Bash command's first line, else the file tool's `file_path`, else nothing.
+# Bash command's first line, else the file tool's path or the address that
+# would be opened, else nothing.
 #
 # The beat also names the call that asks (`kb_call`: the tool and a hash of its
 # input, never the input), so that the end of that call can say it was answered.
@@ -63,7 +64,7 @@ beat_in="$(printf '%s' "$input" | jq -c --argjson content "$content" --arg call 
     | (if $content == 0 then ""
        elif .tool_name == "Bash" then
          ([ $ti.command | strings | split("\n")[] | clean | select(length > 0) ] | .[0] // "")
-       else ($ti.file_path | clean) end | .[0:120]) as $summary
+       else ($ti.file_path // $ti.notebook_path // $ti.url | clean) end | .[0:120]) as $summary
     # A subagent asks: name it. The main thread has no agent_id (a session
     # started with --agent has agent_type alone, and is not a subagent).
     | (if $content == 0 or ((.agent_id // "") == "") then ""

@@ -2,7 +2,7 @@
 // press moves it and closes this; the toast that says so has the Undo. The menus of a terminal's row and of an
 // open terminal open it, and so may any surface that shows a session.
 
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { InlineNameField } from "@kb/ui/InlineNameField";
@@ -195,9 +195,18 @@ function MoveBody(props: MoveToGroupProps & { leave: (after?: () => void) => voi
   );
 }
 
-/** The computer's window for it. */
-function MoveDialog(props: MoveToGroupProps): ReactElement {
-  const { onClose } = props;
+export interface SmallWindowProps {
+  title: string;
+  /** The `id` of the phone's sheet. */
+  sheetId: string;
+  testId: string;
+  onClose: () => void;
+  /** What stands in it. `leave` closes it, and then runs what it is given. */
+  children: (leave: (after?: () => void) => void) => ReactNode;
+}
+
+/** The computer's window. */
+function SmallDialog({ title, testId, onClose, children }: SmallWindowProps): ReactElement {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement | null>(null);
   const closeRef = useRef(onClose);
@@ -224,29 +233,38 @@ function MoveDialog(props: MoveToGroupProps): ReactElement {
     after?.();
   };
   return (
-    <dialog ref={dialog} className="kb-groupmove__dialog" aria-modal="true" aria-labelledby={titleId} data-testid="group-move">
+    <dialog ref={dialog} className="kb-groupmove__dialog" aria-modal="true" aria-labelledby={titleId} data-testid={testId}>
       <header className="kb-groupmove__head">
-        <h2 id={titleId}>{TITLE}</h2>
-        <button type="button" className="kb-groupmove__close" data-testid="group-move-close" onClick={onClose}>
+        <h2 id={titleId}>{title}</h2>
+        <button type="button" className="kb-groupmove__close" data-testid={`${testId}-close`} onClick={onClose}>
           Close
         </button>
       </header>
-      <MoveBody {...props} leave={leave} />
+      {children(leave)}
     </dialog>
   );
 }
 
-export function MoveToGroup(props: MoveToGroupProps): ReactElement {
+/** One small question over the page: a window on a computer, a sheet on a phone. */
+export function SmallWindow(props: SmallWindowProps): ReactElement {
   const phone = usePhonePanel();
   return (
     <FullscreenPortal>
       {phone ? (
-        <HubSheet title={TITLE} id="kb-group-sheet" onClose={props.onClose}>
-          {({ dismiss }) => <MoveBody {...props} leave={dismiss} />}
+        <HubSheet title={props.title} id={props.sheetId} onClose={props.onClose}>
+          {({ dismiss }) => props.children(dismiss)}
         </HubSheet>
       ) : (
-        <MoveDialog {...props} />
+        <SmallDialog {...props} />
       )}
     </FullscreenPortal>
+  );
+}
+
+export function MoveToGroup(props: MoveToGroupProps): ReactElement {
+  return (
+    <SmallWindow title={TITLE} sheetId="kb-group-sheet" testId="group-move" onClose={props.onClose}>
+      {(leave) => <MoveBody {...props} leave={leave} />}
+    </SmallWindow>
   );
 }

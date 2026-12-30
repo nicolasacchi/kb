@@ -7,6 +7,7 @@ import { useKbs } from "../../hooks/useKbs";
 import { useSwitchCorpus } from "../../hooks/useSwitchCorpus";
 import { kindOf, memoryHref, type CorpusRow } from "../../lib/corpora";
 import { corpusGroups, isEmptyCorpus, matchCorpora, type MenuCorpus } from "../../lib/corpusGroups";
+import { useProjectHere } from "../../lib/projectHere";
 
 /// Where the memories or the sessions of a corpus are read.
 function elsewhereHref(row: CorpusRow): string {
@@ -15,8 +16,8 @@ function elsewhereHref(row: CorpusRow): string {
 
 type Section = { title: string; rows: MenuCorpus[]; elsewhere?: boolean };
 
-/// The list behind the corpus pill: a search field, the last corpora used, the
-/// ones that still receive documents, and one closed row for the others. One
+/// The list behind the corpus pill: a search field, the corpora of the project
+/// the person comes from, the last corpora used, the ones that still receive documents, and one closed row for the others. One
 /// component for the computer popover and the phone sheet, so both say the same.
 ///
 /// The field keeps the keyboard (a combobox): the arrows move the row it points
@@ -46,10 +47,11 @@ export default function CorpusPicker({
   const field = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const listId = useId();
+  const here = useProjectHere();
 
   const groups = useMemo(
-    () => corpusGroups<MenuCorpus>(kbs ?? [], opened.recent, opened.now),
-    [kbs, opened],
+    () => corpusGroups<MenuCorpus>(kbs ?? [], opened.recent, opened.now, here.corpora),
+    [kbs, opened, here.corpora],
   );
   const typed = text.trim() !== "";
   const first = [...groups.here, ...groups.recent, ...groups.active];
@@ -61,7 +63,7 @@ export default function CorpusPicker({
         { title: "Not documents", rows: matchCorpora(groups.elsewhere, text), elsewhere: true },
       ]
     : [
-        { title: "This project", rows: groups.here },
+        { title: `This project: ${here.label}`, rows: groups.here },
         { title: "Recent", rows: groups.recent },
         { title: groups.small ? "All" : "Active", rows: groups.active },
         { title: "More", rows: moreOpen ? groups.more : [] },

@@ -18,6 +18,7 @@
 use super::sessions_chain_view::{read_transcript, CaptureError};
 use crate::middleware::error_to_problem_json;
 use crate::replay_cache::CacheKey;
+use crate::session_names::GivenNames;
 use crate::state::KbHandles;
 use axum::{
     extract::{ConnectInfo, Path, Query, RawQuery, State},
@@ -96,8 +97,9 @@ pub struct SessionOut {
     pub first_user_prompt: Option<String>,
     pub memory_count: u64,
     pub source_relative: String,
-    /// aiTitle from the persisted V0017 `sessions.title` column. `None` when
-    /// the transcript had no aiTitle (old sessions / un-reindexed rows).
+    /// The name a person gave it, else the aiTitle from the persisted V0017
+    /// `sessions.title` column. `None` when there is neither (old sessions /
+    /// un-reindexed rows).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub title: Option<String>,
@@ -105,6 +107,10 @@ pub struct SessionOut {
     /// (SPA, CLI) agrees: title → first_user_prompt → short session id.
     /// Never null.
     pub display_name: String,
+    /// The name a person gave it; absent while it has an automatic one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub given_name: Option<String>,
     /// A1 — the session's modal working directory (full path), or `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
@@ -253,6 +259,43 @@ pub struct SessionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub continued_from: Option<kb_core::sessions::card::SessionLink>,
+    // Which session it came from and which came from it, from the one record of
+    // both (`kb-session-link/1`); `continued_from` is the older field of the same
+    // fact. Filled by the list and the detail route. Shown, never scored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<kb_core::sessions::links::SessionWay>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<kb_core::sessions::links::SessionWay>>", optional)
+    )]
+    pub ways: Vec<kb_core::sessions::links::SessionWay>,
+    // How many ways the conversation has, from two on. A side question, and a way
+    // in which nothing was said yet, is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub way_count: Option<u32>,
+    // What it copied of an older session that is saved. Its own figures count
+    // it, a sum over sessions does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub shared: Option<kb_core::sessions::shared::SharedAnswers>,
+    // The files another way of it changed too after the two parted, by the
+    // changes the tools recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<String>>", optional))]
+    pub changed_in_both: Vec<String>,
+    // The same for every session of its conversation; absent for one without a
+    // link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub family: Option<String>,
+    // A side question, or a way in which nothing was said yet: no row of its own
+    // where a page lists what was done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub aside: Option<bool>,
     /// The full parsed evidence, for the detail route's per-check list. Never
     /// serialised.
     #[serde(skip)]
@@ -495,41 +538,6 @@ pub(crate) async fn chain_parts(
     (parts, complete)
 }
 
-/// V0048 — the sessions that continue `session_id` by handoff, across every
-/// kb: each kb's newest-capture rows whose `continued_from_session_id`
-/// equals it (newest start first within a kb), deduplicated by session id.
-/// A failing kb reader is logged and skipped. SURFACED, never scored.
-pub(crate) async fn continued_in(
-    state: &Arc<KbHandles>,
-    session_id: &str,
-) -> Vec<kb_core::sessions::card::SessionLink> {
-    let mut futs: Vec<super::CorpusFut<'_, Vec<(String, String)>>> = Vec::new();
-    for (kb_name, ctx) in state.session_kbs() {
-        futs.push(Box::pin(async move {
-            ctx.storage
-                .sessions_continued_in(session_id.to_string())
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "sessions_continued_in failed");
-                    Vec::new()
-                })
-        }));
-    }
-    let mut seen = std::collections::HashSet::new();
-    super::buffered_join(futs, state.fanout_cap)
-        .await
-        .into_iter()
-        .flatten()
-        .filter(|(_, sid)| sid != session_id && seen.insert(sid.clone()))
-        .map(
-            |(harness, session_id)| kb_core::sessions::card::SessionLink {
-                harness,
-                session_id,
-            },
-        )
-        .collect()
-}
-
 /// V0045/seg1 — `session-view/1`'s additive `segment` block: where this
 /// capture sits in its chain. `None` for an ordinary (unsegmented) session.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -597,8 +605,9 @@ pub(crate) fn display_name_of(
 /// (`derived`) > `<project> · <first 8 chars of id>` (`fallback`; the id alone
 /// when the project is unknown). Every text rung goes through the 70-char
 /// single-line scrub; a rung that is empty or carries a surviving token
-/// pattern is skipped. `operator` is reserved and never produced. The CLI and
-/// SPA render the winner; nothing re-derives it.
+/// pattern is skipped. The name a person gave (`operator`) comes before all of
+/// these and is put there by [`GivenNames::put_first`]. The CLI and SPA render
+/// the winner; nothing re-derives it.
 pub(crate) fn live_name_rungs(
     native: Option<&str>,
     kb_title: Option<&str>,
@@ -653,7 +662,8 @@ impl SessionOut {
     /// never re-derive them differently. `memory_count` is filled later by
     /// the cross-kb fan-out; `title` comes from the persisted column (no
     /// lance read).
-    pub fn from_row(kb: &str, row: kb_core::storage::sqlite::SessionRow) -> Self {
+    /// Every route builds its rows with [`Self::named`].
+    fn from_row(kb: &str, row: kb_core::storage::sqlite::SessionRow) -> Self {
         // A3 — root-targeted resume: omp resumes only top-level sessions,
         // so a child row resumes its ROOT (then a segment chain head,
         // then its own id — the pre-A3 rule).
@@ -704,6 +714,7 @@ impl SessionOut {
             source_relative: row.source_relative,
             title: row.title,
             display_name,
+            given_name: None,
             cwd: row.cwd,
             folder,
             git_branch: row.git_branch,
@@ -745,8 +756,39 @@ impl SessionOut {
                 }),
                 _ => None,
             },
+            origin: None,
+            ways: Vec::new(),
+            way_count: None,
+            shared: None,
+            changed_in_both: Vec::new(),
+            family: None,
+            aside: None,
             evidence_full,
         }
+    }
+
+    /// Fill what the row says of its conversation.
+    pub(crate) fn is_of(&mut self, family: crate::session_links::OfFamily) {
+        self.way_count = family.way_count;
+        self.shared = family.shared;
+        self.changed_in_both = family.changed_in_both;
+        self.family = family.family;
+        self.aside = family.aside.then_some(true);
+    }
+
+    /// The wire row of a session, under the name a person gave it when there is
+    /// one.
+    pub(crate) fn named(
+        kb: &str,
+        mut row: kb_core::storage::sqlite::SessionRow,
+        names: &GivenNames,
+    ) -> Self {
+        let given = names.of(&row.session_id, row.segment_of.as_deref());
+        let given = given.map(str::to_string);
+        names.put_on(&mut row);
+        let mut out = Self::from_row(kb, row);
+        out.given_name = given;
+        out
     }
 
     /// V0045/seg1 — the logical-session key: the chain's raw id for a
@@ -1162,7 +1204,7 @@ mod read_deeper_tests {
 
 #[cfg(test)]
 mod fold_helpers_tests {
-    use super::{fold_helpers, FoldedRow};
+    use super::{fold_helpers, fold_ways, FoldedRow};
 
     fn ranked(rows: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
         rows.iter()
@@ -1211,6 +1253,43 @@ mod fold_helpers_tests {
     fn hits_without_a_root_are_untouched() {
         let got = fold_helpers(&ranked(&[("a", None), ("b", None)]));
         assert_eq!(got, vec![row("a", 0, None), row("b", 1, None)]);
+    }
+
+    /// Two ways of one conversation are one row, at the place of the better one;
+    /// it names the other, and what stood between them keeps its order.
+    #[test]
+    fn the_ways_of_a_conversation_are_one_row_at_the_place_of_the_best() {
+        let hits = || {
+            fold_helpers(&ranked(&[
+                ("other", None),
+                ("copy", None),
+                ("third", None),
+                ("first", None),
+                ("last", None),
+            ]))
+        };
+        let family = |sid: &str| match sid {
+            "copy" => "first".to_string(),
+            sid => sid.to_string(),
+        };
+        assert_eq!(
+            fold_ways(hits(), family),
+            vec![
+                (row("other", 0, None), vec![]),
+                (row("copy", 1, None), vec!["first".to_string()]),
+                (row("third", 2, None), vec![]),
+                (row("last", 4, None), vec![]),
+            ]
+        );
+        // Conversations with one way stay as they are.
+        let alone: Vec<FoldedRow> = fold_ways(hits(), str::to_string)
+            .into_iter()
+            .map(|(row, ways)| {
+                assert!(ways.is_empty());
+                row
+            })
+            .collect();
+        assert_eq!(alone, hits());
     }
 }
 
@@ -1649,6 +1728,8 @@ async fn list_page(
     // started_at/artifact_id) so they are deferred until after sort+truncate —
     // only the surviving page rows need them.
     let cursor_id = &cursor_id;
+    let names = &state.session_names.seen();
+    let named = &names.containing(params.q.as_deref().unwrap_or_default());
     let mut futs: Vec<super::CorpusFut<'_, Vec<SessionOut>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -1661,6 +1742,7 @@ async fn list_page(
                     cursor_id.clone(),
                     params.folder.clone(),
                     params.q.clone(),
+                    named.clone(),
                     project_filter.clone(),
                     substance.to_vec(),
                     harness.to_vec(),
@@ -1676,7 +1758,7 @@ async fn list_page(
                 }
             };
             rows.into_iter()
-                .map(|row| SessionOut::from_row(kb_name.as_str(), row))
+                .map(|row| SessionOut::named(kb_name.as_str(), row, names))
                 .collect()
         }));
     }
@@ -1705,6 +1787,7 @@ async fn list_page(
     out.iter_mut().for_each(|r| r.name_project(rule));
     annotate_segments(state, &mut out).await;
     annotate_child_counts(state, &mut out).await;
+    crate::session_links::name_sessions(state, &mut out).await;
     // Second pass — the page is now fixed, so fill `memory_count` for the
     // surviving rows ONLY. Counts stay capture-independent (#11 — `kb_session`
     // is a doc column, not a capture row). `title` needs no per-row lance read:
@@ -2072,13 +2155,15 @@ pub struct SessionFoldersResponse {
 /// `GET /api/sessions/folders` — the A1 folder facet: every distinct working
 /// directory across all corpora with its session count + latest activity,
 /// newest-active first. Counts for the same folder seen in multiple corpora
-/// are summed.
+/// are summed. What a session copied of an older one is in the sums once.
 pub async fn folders(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
+    let twice = &crate::session_links::twice(&state).await;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::FolderStats>>> =
         Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
-            ctx.storage.sessions_folders().await.unwrap_or_else(|e| {
+            let read = ctx.storage.sessions_folders(twice.clone()).await;
+            read.unwrap_or_else(|e| {
                 tracing::warn!(kb = %kb_name, error = %e, "sessions_folders failed");
                 Vec::new()
             })
@@ -2188,15 +2273,17 @@ pub struct SessionsProjectsResponse {
 /// `GET /api/sessions/projects` (P4/P6) — one card per project as
 /// [`ProjectRule`] names them: a declared `[projects.*]` entry, a repository
 /// with all its working copies, or a folder that is neither. Federated (#28),
-/// newest-capture scoped at the sqlite layer (#11).
+/// newest-capture scoped at the sqlite layer (#11). What a session copied of an
+/// older one is in the sums once.
 pub async fn projects(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     let rule = project_rule(&state).await;
+    let twice = &crate::session_links::twice(&state).await;
     let mut futs: Vec<super::CorpusFut<'_, Vec<ProjectStatsRow>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         let rule = rule.clone();
         futs.push(Box::pin(async move {
             ctx.storage
-                .sessions_projects_stats(rule)
+                .sessions_projects_stats(rule, twice.clone())
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(kb = %kb_name, error = %e, "sessions_projects_stats failed");
@@ -2709,6 +2796,8 @@ struct LedgerSessionRow {
     commits: Vec<LedgerCommitOut>,
     decisions: u32,
     research: Vec<String>,
+    /// Active seconds it only copied: in its own figure, not in the total.
+    copied_secs: i64,
 }
 
 /// `GET /api/sessions/ledger?project=&days=` (moonshots M4) — a VIEW over
@@ -2719,7 +2808,8 @@ struct LedgerSessionRow {
 /// `project=` within the trailing `days=` UTC window by calendar day, each
 /// day carrying its sessions (outcome + active time), the commits/decisions/
 /// research those sessions produced. Federated (#28); a bare project=/days=
-/// composition query, same posture as `funnel`/`research_rollup`.
+/// composition query, same posture as `funnel`/`research_rollup`. What a session
+/// copied of an older one is that one's: a day and the totals have it once.
 pub async fn ledger(
     State(state): State<Arc<KbHandles>>,
     Query(p): Query<LedgerParams>,
@@ -2740,6 +2830,9 @@ pub async fn ledger(
         .timestamp();
 
     let project_filter_ref = &project_filter;
+    let known = crate::session_links::known(&state).await;
+    let shares = &known.shares;
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Vec<LedgerSessionRow>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -2815,10 +2908,10 @@ pub async fn ledger(
                         .clone()
                         .unwrap_or_else(|| row.session_id.clone()),
                 );
-                let so = SessionOut::from_row(kb_name.as_str(), row);
-                let commits = commits_map
-                    .remove(&session_id)
-                    .unwrap_or_default()
+                let so = SessionOut::named(kb_name.as_str(), row, names);
+                let commits = commits_map.remove(&session_id).unwrap_or_default();
+                let commits = shares
+                    .own_commits(&session_id, commits, commit_name)
                     .into_iter()
                     .map(|c| LedgerCommitOut {
                         kind: c.kind,
@@ -2831,6 +2924,9 @@ pub async fn ledger(
                     .remove(&session_id)
                     .map(|d| d.len() as u32)
                     .unwrap_or(0);
+                let copied = shares.repeats(&session_id);
+                let decisions = decisions.saturating_sub(copied.map_or(0, |c| c.decisions));
+                let copied_secs = copied.map_or(0, |c| c.active_secs.min(so.active_secs));
                 let research = research_map
                     .remove(&session_id)
                     .unwrap_or_default()
@@ -2851,6 +2947,7 @@ pub async fn ledger(
                     commits,
                     decisions,
                     research,
+                    copied_secs,
                 });
             }
             out
@@ -2874,6 +2971,7 @@ pub async fn ledger(
 
     let mut logical_sessions: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
+    let mut copied_secs = 0;
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
     for row in super::buffered_join(futs, state.fanout_cap)
@@ -2886,6 +2984,7 @@ pub async fn ledger(
         // session's own `started_at` — never in practice, but `entry(..).
         // or_default()` keeps this total rather than silently dropping data.
         logical_sessions.insert(row.logical);
+        copied_secs += row.copied_secs;
         let entry = by_date.entry(row.date).or_default();
         entry.1.extend(row.commits);
         entry.2 += row.decisions;
@@ -2914,6 +3013,7 @@ pub async fn ledger(
     // session, so this equals the old per-row sum (a session id is unique
     // per kb in the newest-capture list).
     totals.sessions = logical_sessions.len() as u32;
+    totals.active_secs -= copied_secs;
 
     Json(LedgerResponse {
         project: p.project,
@@ -2921,6 +3021,13 @@ pub async fn ledger(
         days_out,
         totals,
     })
+}
+
+/// By what a commit of a session is found again in what it copied.
+pub(crate) fn commit_name(
+    c: &kb_core::storage::sqlite::SessionCommitRow,
+) -> (&str, Option<&str>, Option<&str>) {
+    (c.kind.as_str(), c.sha.as_deref(), c.subject.as_deref())
 }
 
 /// Rank `items` by frequency (desc), ties broken alphabetically —
@@ -3044,6 +3151,10 @@ pub struct WorkGroupOut {
     pub members: Vec<WorkMemberOut>,
     pub members_total: u32,
     pub counts: WorkCountsOut,
+    // How many ways the conversation in it has, from two on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub ways: Option<u32>,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -3119,6 +3230,7 @@ pub fn work_outcome_to_response(
                 parts: g.counts.parts,
                 active_secs: g.counts.active_secs,
             },
+            ways: None,
         })
         .collect();
     WorkResponse {
@@ -3264,9 +3376,11 @@ pub async fn work(
 
     let mut scanned: Vec<(String, kb_core::storage::sqlite::SessionRow, Vec<String>)> = Vec::new();
     let mut scan_capped = false;
+    let names = &state.session_names.seen();
     for (kb, per_kb, capped) in super::buffered_join(futs, state.fanout_cap).await {
         scan_capped |= capped;
-        for (row, ulids) in per_kb {
+        for (mut row, ulids) in per_kb {
+            names.put_on(&mut row);
             scanned.push((kb.clone(), row, ulids));
         }
     }
@@ -3302,7 +3416,9 @@ pub async fn work(
         takes.extend(take_edges_from_posts(slug, posts));
     }
 
-    // Row → core input. Member titles use the sessions display-name
+    let known = crate::session_links::known(&state).await;
+    // Row → core input. What a session copied is time of the older one.
+    // Member titles use the sessions display-name
     // ladder (`display_name_of`, the same one `SessionOut::from_row`
     // uses): persisted title, then first user prompt, then
     // `session <8>`. Every member keeps a title, so the SPA never has
@@ -3317,7 +3433,10 @@ pub async fn work(
             parent_session_id: row.parent_session_id.clone(),
             started_at: row.started_at,
             ended_at: row.ended_at,
-            active_secs: row.active_secs,
+            active_secs: {
+                let copied = known.shares.repeats(&row.session_id);
+                row.active_secs - copied.map_or(0, |c| c.active_secs.min(row.active_secs))
+            },
             harness: row.harness.clone(),
             cwd: row.cwd.clone(),
             title: Some(display_name_of(
@@ -3329,14 +3448,15 @@ pub async fn work(
         })
         .collect();
 
-    let outcome = kb_core::sessions::work::group_work(&work_sessions, &takes);
-    Json(work_outcome_to_response(
-        outcome,
-        p.project.clone(),
-        since,
-        scan_capped,
-        limit,
-    ))
+    let links = known.work_links();
+    let outcome = kb_core::sessions::work::group_work(&work_sessions, &takes, &links);
+    let mut reply = work_outcome_to_response(outcome, p.project.clone(), since, scan_capped, limit);
+    for group in &mut reply.groups {
+        let ids = group.members.iter().map(|m| m.session_id.as_str());
+        let ways = ids.filter_map(|id| known.of_family(id).way_count);
+        group.ways = ways.max();
+    }
+    Json(reply)
 }
 
 #[cfg(test)]
@@ -3579,7 +3699,7 @@ mod work_tests {
                 job_ulids: Vec::new(),
             },
         ];
-        let outcome = group_work(&sessions, &edges);
+        let outcome = group_work(&sessions, &edges, &[]);
         let resp = work_outcome_to_response(outcome, None, 0, false, 50);
         let text = serde_json::to_string(&resp).unwrap();
         assert!(!text.contains("LEAK-MARKER"), "slate text leaked: {text}");
@@ -3636,6 +3756,7 @@ const THREAD_SCAN_CAP: u32 = 1000;
 /// first. Deterministic, LLM-free.
 pub async fn threads(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     // Gather all sessions (bounded), as SessionOut, across corpora.
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Vec<SessionOut>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -3653,7 +3774,7 @@ pub async fn threads(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
                 .await
                 .map(|rows| {
                     rows.into_iter()
-                        .map(|r| SessionOut::from_row(kb_name.as_str(), r))
+                        .map(|r| SessionOut::named(kb_name.as_str(), r, names))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_else(|e| {
@@ -3673,6 +3794,7 @@ pub async fn threads(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     // list and detail routes) — `from_row` leaves it at 0, so annotate
     // before clustering, exactly like `list_page`/`get` do.
     annotate_child_counts(&state, &mut all).await;
+    crate::session_links::name_sessions(&state, &mut all).await;
     Json(ThreadsResponse {
         threads: cluster_threads(all),
     })
@@ -4534,7 +4656,9 @@ pub struct ByCommitParams {
 /// — the sha→session reverse lookup: every `session_commits` row across every
 /// corpus whose `sha` OR `sha_full` (V0025) starts with the given prefix
 /// (>=7 hex chars — shorter is 400, matching git's own abbreviation floor),
-/// newest-capture-scoped (#11), cross-kb fanned out (#28). Newest-first.
+/// newest-capture-scoped (#11), cross-kb fanned out (#28). Newest-first. A copy of
+/// the conversation that made the commit did not make it, so it is no match while
+/// the one it was copied from is.
 pub async fn by_commit(
     State(state): State<Arc<KbHandles>>,
     Query(params): Query<ByCommitParams>,
@@ -4549,6 +4673,7 @@ pub async fn by_commit(
         )));
     }
     let prefix = &prefix;
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Vec<CommitMatchOut>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -4564,7 +4689,12 @@ pub async fn by_commit(
                 }
             };
             rows.into_iter()
-                .map(|m| {
+                .map(|mut m| {
+                    names.put_on_title(
+                        &m.commit.session_id,
+                        m.segment_of.as_deref(),
+                        &mut m.title,
+                    );
                     let display_name = display_name_of(
                         m.title.as_deref(),
                         m.first_user_prompt.as_deref(),
@@ -4607,6 +4737,15 @@ pub async fn by_commit(
     {
         matches.retain(|m| m.session_id == sid || m.segment_of.as_deref() == Some(sid));
     }
+    let known = crate::session_links::known(&state).await;
+    let there: std::collections::HashSet<String> = matches
+        .iter()
+        .map(|m| m.segment_of.as_ref().unwrap_or(&m.session_id).clone())
+        .collect();
+    matches.retain(|m| {
+        let mut older = known.shares.older(&m.session_id);
+        !older.any(|c| there.contains(&c.with) && c.has_commit(&m.kind, m.sha.as_deref()))
+    });
     matches.sort_by(|a, b| {
         b.started_at
             .cmp(&a.started_at)
@@ -5255,6 +5394,10 @@ pub async fn artifact_sessions(
     let is_capture = doc.as_ref().is_some_and(|d| {
         d.kb_category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
     });
+    let kept = match &doc {
+        Some(d) => super::session_left::kept_from(&state, &target_kb, target_ctx, &d.path).await,
+        None => None,
+    };
     let origin: Option<String> = doc.and_then(|d| d.kb_session);
 
     // Resolve every touching session's row (display_name/started_at/kb/prompt)
@@ -5272,6 +5415,7 @@ pub async fn artifact_sessions(
         .cloned()
         .collect();
     let ids_ref = &ids;
+    let given = &state.session_names.seen();
     let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         meta_futs.push(Box::pin(async move {
@@ -5281,7 +5425,7 @@ pub async fn artifact_sessions(
                 .map(|rows| {
                     rows.into_iter()
                         .map(|row| {
-                            let so = SessionOut::from_row(kb_name.as_str(), row);
+                            let so = SessionOut::named(kb_name.as_str(), row, given);
                             (so.session_id.clone(), so)
                         })
                         .collect::<Vec<_>>()
@@ -5304,6 +5448,7 @@ pub async fn artifact_sessions(
         meta.entry(sid).or_insert(so); // first-wins in submission order
     }
 
+    let known = crate::session_links::known(&state).await;
     // Fold per session into its distinct action set (read+edit stays
     // read+edit). A name counts only for the time it meant this document.
     let mut sets: std::collections::BTreeMap<String, ArtifactActionSet> =
@@ -5312,6 +5457,13 @@ pub async fn artifact_sessions(
         let Some(so) = meta.get(&r.session_id) else {
             continue;
         };
+        // It only copied the message in which the older session did it.
+        if known
+            .shares
+            .repeats_change(&r.session_id, &r.path, &r.action)
+        {
+            continue;
+        }
         let name = &names[*at];
         let ended = so.ended_at.max(so.started_at);
         if name.from.is_some_and(|t| ended < t) || name.until.is_some_and(|t| so.started_at > t) {
@@ -5331,6 +5483,8 @@ pub async fn artifact_sessions(
 
     let written_by = if is_capture {
         None
+    } else if kept.is_some() {
+        kept
     } else {
         let touches = sets
             .iter()
@@ -5671,7 +5825,15 @@ pub async fn why(
         exact: bool,
     }
     let mut by_session: std::collections::BTreeMap<String, Agg> = std::collections::BTreeMap::new();
+    let known = crate::session_links::known(&state).await;
     for r in &rows {
+        // It only copied the message in which the older session did it.
+        if known
+            .shares
+            .repeats_change(&r.session_id, &r.path, &r.action)
+        {
+            continue;
+        }
         let exact = paths_align(&r.path, &path);
         let e = by_session.entry(r.session_id.clone()).or_insert(Agg {
             action_rank: 0,
@@ -5692,6 +5854,7 @@ pub async fn why(
     // 3. Batched session metadata (one IN-query per corpus; first-wins).
     let ids: Vec<String> = by_session.keys().cloned().collect();
     let ids_ref = &ids;
+    let names = &state.session_names.seen();
     let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         meta_futs.push(Box::pin(async move {
@@ -5701,7 +5864,7 @@ pub async fn why(
                 .map(|rows| {
                     rows.into_iter()
                         .map(|row| {
-                            let so = SessionOut::from_row(kb_name.as_str(), row);
+                            let so = SessionOut::named(kb_name.as_str(), row, names);
                             (so.session_id.clone(), so)
                         })
                         .collect::<Vec<_>>()
@@ -5897,6 +6060,29 @@ pub struct RecollectSessionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub helper_name: Option<String>,
+    // The other sessions of the same conversation that matched too, best first:
+    // they have no row of their own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<RecollectWay>>", optional))]
+    pub ways: Vec<RecollectWay>,
+    // The session it came from; only where `ways` are named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<kb_core::sessions::links::SessionWay>,
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize)]
+pub struct RecollectWay {
+    pub session_id: String,
+    pub display_name: String,
+    // What matched in this one, and the session it came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub origin: Option<kb_core::sessions::links::SessionWay>,
 }
 
 /// One capture a search found, best first from 0 among those its filters keep.
@@ -6002,8 +6188,14 @@ struct RecollectCorpus<'a> {
     fold: bool,
     /// Count the parts of a chain as one conversation.
     chains: bool,
+    /// Count the ways of a conversation as one. `None`: each by itself.
+    ways: Option<&'a kb_core::sessions::shared::Shares>,
     /// A session that is never in the answer.
     exclude: Option<&'a str>,
+    /// A conversation that is short ([`kb_core::sessions::is_short_run`]) is
+    /// given, and not counted: many of them are runs an agent started, and as
+    /// many as are wanted would leave no place for the person's own.
+    short_uncounted: bool,
     /// See [`RecollectForFind::quiet`].
     quiet: bool,
 }
@@ -6067,12 +6259,20 @@ impl RecollectCorpus<'_> {
         let mut conversations: HashSet<String> = HashSet::new();
         let mut by_artifact: HashMap<String, String> = HashMap::new();
         for c in captures {
-            if self.exclude != Some(c.session_id.as_str()) {
+            let short = self.short_uncounted
+                && c.segment_of.is_none()
+                && c.root_session_id.is_none()
+                && kb_core::sessions::is_short_run(u64::from(c.user_turns));
+            if self.exclude != Some(c.session_id.as_str()) && !short {
                 let root = c.root_session_id.filter(|root| {
                     self.fold && *root != c.session_id && self.exclude != Some(root.as_str())
                 });
                 let whole = root.or(c.segment_of.filter(|_| self.chains));
-                conversations.insert(whole.unwrap_or_else(|| c.session_id.clone()));
+                let whole = whole.unwrap_or_else(|| c.session_id.clone());
+                conversations.insert(match self.ways {
+                    Some(ways) => ways.conversation(&whole),
+                    None => whole,
+                });
             }
             by_artifact.insert(c.artifact_id, c.session_id);
         }
@@ -6133,12 +6333,14 @@ pub(super) struct WordHits {
 }
 
 /// The word half of recollect by itself: the captures `scope` keeps that have
-/// words of `q`, in every corpus, helpers counted as their root. No model has a
-/// part in it. Nothing of `q` reaches the log.
+/// words of `q`, in every corpus, helpers counted as their root and the `ways` of
+/// a conversation as one. No model has a part in it. Nothing of `q` reaches the
+/// log.
 pub(super) async fn word_hits(
     state: &KbHandles,
     q: &str,
     scope: &SessionScope,
+    ways: &kb_core::sessions::shared::Shares,
     deadline: Option<std::time::Instant>,
 ) -> WordHits {
     use crate::routes::context::{degraded_of, within_deadline, QueryErrorClass};
@@ -6166,7 +6368,9 @@ pub(super) async fn word_hits(
                 admitted,
                 fold: true,
                 chains: true,
+                ways: Some(ways),
                 exclude: None,
+                short_uncounted: true,
                 quiet: true,
             };
             read_deeper(deadline, |depth| corpus.read(depth)).await
@@ -6228,6 +6432,27 @@ fn fold_helpers(ranked: &[(String, Option<String>)]) -> Vec<FoldedRow> {
     rows
 }
 
+/// Put the rows of one conversation together, after the ranking: the first of
+/// them keeps its place and names the others. No score changes, and the rows of
+/// different conversations stay in their order.
+fn fold_ways(
+    rows: Vec<FoldedRow>,
+    conversation: impl Fn(&str) -> String,
+) -> Vec<(FoldedRow, Vec<String>)> {
+    let mut out: Vec<(FoldedRow, Vec<String>)> = Vec::new();
+    let mut at: std::collections::BTreeMap<String, usize> = Default::default();
+    for row in rows {
+        match at.entry(conversation(&row.session_id)) {
+            Entry::Occupied(first) => out[*first.get()].1.push(row.session_id),
+            Entry::Vacant(place) => {
+                place.insert(out.len());
+                out.push((row, Vec::new()));
+            }
+        }
+    }
+    out
+}
+
 /// Session rows by canonical id across every corpus that has them (one
 /// IN-query per corpus; first wins).
 async fn session_rows_by_id(
@@ -6251,6 +6476,7 @@ pub(super) async fn session_rows_until(
     use crate::routes::context::{classify_query_error, degraded_of, within_deadline};
     use crate::routes::context::{DegradedLane, QueryErrorClass};
     type Answer = Result<Vec<(String, SessionOut)>, DegradedLane>;
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Answer>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -6258,7 +6484,7 @@ pub(super) async fn session_rows_until(
             let class = match within_deadline(deadline, read).await {
                 Ok(Ok(rows)) => {
                     let named = rows.into_iter().map(|row| {
-                        let so = SessionOut::from_row(kb_name.as_str(), row);
+                        let so = SessionOut::named(kb_name.as_str(), row, names);
                         (so.session_id.clone(), so)
                     });
                     let named: Vec<(String, SessionOut)> = named.collect();
@@ -6759,7 +6985,7 @@ pub(crate) async fn recollect_compose(
     let scope = SessionScope {
         project: rule
             .as_ref()
-            .map(|r| r.filter(asked_project))
+            .map(|r| r.asked(asked_project))
             .unwrap_or_default(),
         folder: params
             .folder
@@ -6785,6 +7011,12 @@ pub(crate) async fn recollect_compose(
     let vbm = &vec_by_model;
     let efm = &embed_failures;
     let quiet = params.find.quiet;
+    // Which sessions are ways of one conversation. Late: each is its own.
+    let known = crate::session_links::known(&state);
+    let known = crate::routes::context::within_deadline(deadline, known)
+        .await
+        .unwrap_or_default();
+    let shares = Some(&known.shares);
     type Answer = (
         Vec<RecollectHit>,
         Option<crate::routes::context::DegradedLane>,
@@ -6834,7 +7066,9 @@ pub(crate) async fn recollect_compose(
                 admitted,
                 fold: tree_collapsed,
                 chains: quiet,
+                ways: shares.filter(|_| tree_collapsed),
                 exclude,
+                short_uncounted: false,
                 quiet,
             };
             match read_deeper(deadline, |depth| corpus.read(depth)).await {
@@ -6937,17 +7171,25 @@ pub(crate) async fn recollect_compose(
             (sid, root)
         })
         .collect();
-    let mut rows = fold_helpers(&ranked);
+    // The ways of one conversation repeat each other, so they are one row; the
+    // same `tree=flat` keeps each on its own.
+    let mut rows = fold_ways(fold_helpers(&ranked), |sid| {
+        if tree_collapsed {
+            known.shares.conversation(sid)
+        } else {
+            sid.to_string()
+        }
+    });
     // Another corpus may have filled the page.
     more_not_read &= rows.len() < RECOLLECT_WANTED;
     rows.truncate(limit);
 
     // 6. Capped set: commit count + staleness + assemble. Every session's
     // commits are read in one batch.
-    let ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
+    let ids: Vec<String> = rows.iter().map(|(r, _)| r.session_id.clone()).collect();
     let commits_by_session = fetch_commits(&state, &ids).await;
     let mut sessions = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (row, ways) in rows {
         // The hit that ranked the row: its score and matching excerpt.
         let c = &cands[row.best];
         let Some((hit, _)) = joined.get(&c.session_id) else {
@@ -6967,6 +7209,22 @@ pub(crate) async fn recollect_compose(
             .and_then(|i| joined.get(&cands[i].session_id))
             .map(|(_, h)| (h.session_id.clone(), h.display_name.clone()));
         let (helper_session_id, helper_name) = helper.unzip();
+        let ways = ways.into_iter().filter_map(|id| {
+            let hit = joined.get(&id);
+            let so = hit.map(|(_, so)| so).or_else(|| parents.get(&id))?;
+            Some(RecollectWay {
+                display_name: so.display_name.clone(),
+                summary: hit.and_then(|(h, _)| h.summary.clone()),
+                origin: known.origin_of(&state, &id),
+                session_id: id,
+            })
+        });
+        let ways: Vec<RecollectWay> = ways.collect();
+        let origin = if ways.is_empty() {
+            None
+        } else {
+            known.origin_of(&state, &so.session_id)
+        };
         let project = rule.project_of(so.project_facts()).map(|p| p.id);
         let commit_count = commits_by_session.get(&so.session_id).map_or(0, Vec::len);
         let age_days = kb_core::sessions::session_age_days(so.started_at, now_unix);
@@ -6990,6 +7248,8 @@ pub(crate) async fn recollect_compose(
             project,
             helper_session_id,
             helper_name,
+            ways,
+            origin,
         });
     }
 
@@ -7013,6 +7273,13 @@ pub async fn get(
     session.name_project(&project_rule(&state).await);
     annotate_segments(&state, std::slice::from_mut(&mut session)).await;
     annotate_child_counts(&state, std::slice::from_mut(&mut session)).await;
+    let known = crate::session_links::known(&state).await;
+    session.is_of(known.of_family(&session.session_id));
+    let ways = known.ways_of(&state, &session.session_id);
+    let continued_in = ways.continued_in();
+    session.continued_from = ways.continued_from();
+    session.origin = ways.origin;
+    session.ways = ways.ways;
     // memory_ids: scan every kb and concatenate. Bounded by
     // PER_SESSION_MEMORY_LIMIT per corpus so a runaway script can't
     // blow out the response. V0045/seg1 — for a chain's raw id the scan
@@ -7051,7 +7318,6 @@ pub async fn get(
         .collect();
     memory_ids.sort();
     memory_ids.dedup();
-    let continued_in = continued_in(&state, &session.session_id).await;
     let (checks, unnamed_edits, unnamed_edits_total) = match session.evidence_full.as_ref() {
         Some(ev) => (
             ev.checks.iter().map(|c| check_out(ev, c)).collect(),
@@ -8857,6 +9123,11 @@ pub struct SessionViewResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub rewound_elsewhere: Option<Vec<String>>,
+    // WAYS-SEEN: where the other ways of this conversation stand in it. With
+    // `turns` or `conversation`; absent when none has a known place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub ways_at: Option<Vec<super::session_ways_at::WayPoint>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub outline: Option<Vec<kb_core::sessions::view::OutlineRow>>,
@@ -9262,6 +9533,7 @@ mod subagent_view_tests {
             rewound_turns: None,
             rewound_notes: None,
             rewound_elsewhere: None,
+            ways_at: None,
             outline: None,
             tasks: None,
             subagents: None,
@@ -9451,6 +9723,12 @@ pub async fn view(
         })
         .filter(|v| !v.is_empty());
 
+    let ways_at = if subagent.is_none() && (fields.turns || fields.conversation) {
+        super::session_ways_at::ways_at(&state, &session_id, &place, &view).await
+    } else {
+        None
+    };
+
     let mut resp = if fields.lean {
         // TURNSLIM: borrowed, typed serialization straight from the cached view; the
         // kept turns are never cloned. `turns=all` keeps every result body whole.
@@ -9474,6 +9752,7 @@ pub async fn view(
                         .collect::<Vec<_>>()
                 })
                 .filter(|v| !v.is_empty()),
+            ways_at,
             outline: fields.outline.then_some(view.outline.as_slice()),
             tasks: fields.tasks.then_some(view.tasks_final.as_slice()),
             subagents: fields.subagents.then_some(view.subagents.as_slice()),
@@ -9505,6 +9784,7 @@ pub async fn view(
             rewound_turns: rewound_turns.map(|v| v.into_iter().map(str::to_string).collect()),
             rewound_notes: rewound_notes.map(|v| v.into_iter().cloned().collect()),
             rewound_elsewhere: None,
+            ways_at,
             outline: fields.outline.then(|| view.outline.clone()),
             tasks: fields.tasks.then(|| view.tasks_final.clone()),
             subagents: fields.subagents.then(|| view.subagents.clone()),
@@ -10191,6 +10471,10 @@ pub struct BeatBody {
     /// The event an `event == "resend"` beat says again: see [`resent_event`].
     #[serde(default)]
     pub resent_event: Option<String>,
+    /// On the `start` beat of a session omp made out of another one: `{session_id,
+    /// kind}`. A `Value` like `term`: any other shape is dropped, never a 400.
+    #[serde(default)]
+    pub came_from: Option<serde_json::Value>,
 }
 
 /// The `200` body of a `status` beat.
@@ -11041,6 +11325,16 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         .into_response();
     }
 
+    if body.event == "start" {
+        crate::session_links::began(
+            &state,
+            &row.session_id,
+            &row.harness,
+            row.cwd.as_deref(),
+            body.came_from.as_ref(),
+        );
+    }
+
     // A turn that a person stopped failed nothing, and frees nobody's message.
     let stopped = row
         .asks
@@ -11613,6 +11907,17 @@ fn apply_hook_names(
         r.name = rungs.first().map(|(_, n)| n.clone());
         r.name_source = rungs.first().map(|(s, _)| *s);
         r.name_rungs = rungs;
+    }
+}
+
+/// A name a person gave is the first rung of every row, over what the program
+/// calls the session.
+fn apply_given_names(rows: &mut [LiveStatusRow], names: &GivenNames) {
+    for r in rows.iter_mut() {
+        if names.put_first(&r.session_id, &mut r.name_rungs) {
+            r.name = r.name_rungs.first().map(|(_, n)| n.clone());
+            r.name_source = Some(NameSource::Operator);
+        }
     }
 }
 
@@ -12202,6 +12507,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
             apply_hook_names(&mut rows, &known, &beat_first_prompts);
         }
     }
+    apply_given_names(&mut rows, &state.session_names.seen());
 
     if opts.blocked {
         // Eight hours of silence ends the claim, as for any agent row.
@@ -13442,7 +13748,7 @@ mod lsc2_tests {
             "x",
         );
         assert_eq!(r[0], (NameSource::Derived, "ok".to_string()));
-        // `operator` is reserved: no input produces it
+        // `operator` is a given name (`apply_given_names`): no input makes one
         assert!(r.iter().all(|(s, _)| *s != NameSource::Operator));
     }
 
@@ -13461,6 +13767,34 @@ mod lsc2_tests {
         ]);
         assert_eq!(merged["s1"], (Some("t-b".into()), Some("p-b".into())));
         assert_eq!(merged["s2"], (Some("t-a".into()), Some("p-b".into())));
+    }
+
+    /// Over what the program calls it, on a row of either kind; taken back, the
+    /// automatic name is there again.
+    #[test]
+    fn a_given_name_wins_over_the_title_a_program_sets_later() {
+        let names = GivenNames::test(&[("a", "Garden plan")]);
+        for source in [StateSource::Hook, StateSource::Capture] {
+            let live = || {
+                let mut r = row(LiveState::Working, 10, "a");
+                r.source = source;
+                r.name_rungs = live_name_rungs(Some("set later"), None, None, None, "a");
+                r.name = Some("set later".to_string());
+                r.name_source = Some(NameSource::Native);
+                vec![r, row(LiveState::Working, 10, "b")]
+            };
+            let mut rows = live();
+            apply_given_names(&mut rows, &names);
+            assert_eq!(rows[0].name.as_deref(), Some("Garden plan"));
+            assert_eq!(rows[0].name_source, Some(NameSource::Operator));
+            assert_eq!(rows[1].name, None);
+            // Another machine sees it too.
+            redact_for_non_loopback(&mut rows[0]);
+            assert_eq!(rows[0].name.as_deref(), Some("Garden plan"));
+            let mut rows = live();
+            apply_given_names(&mut rows, &GivenNames::default());
+            assert_eq!(rows[0].name.as_deref(), Some("set later"));
+        }
     }
 
     #[test]
@@ -14611,7 +14945,8 @@ pub async fn by_artifact(
         .into_response();
     };
     let session_id = row.session_id.clone();
-    let mut session = SessionOut::from_row(kb_name.as_str(), row);
+    let names = &state.session_names.seen();
+    let mut session = SessionOut::named(kb_name.as_str(), row, names);
     session.memory_count = memories_of(&memory_counts(&state).await, &session_id);
     let newest = ctx
         .storage
@@ -14691,6 +15026,7 @@ pub async fn by_job(State(state): State<Arc<KbHandles>>, Path(ulid): Path<String
             .into_response();
     }
     let ulid_ref = &ulid;
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Vec<JobLinkMatch>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -14730,7 +15066,7 @@ pub async fn by_job(State(state): State<Arc<KbHandles>>, Path(ulid): Path<String
                 let started_at = session_row.started_at;
                 let session_id = session_row.session_id.clone();
                 let role = job_link_role(&session_row.harness);
-                let session = SessionOut::from_row(kb_name.as_str(), session_row);
+                let session = SessionOut::named(kb_name.as_str(), session_row, names);
                 out.push(JobLinkMatch {
                     role,
                     session_id,
@@ -14873,10 +15209,11 @@ pub(crate) async fn sessions_of_terminal(
         .await;
     // Named so the fan-out future type stays under `clippy::type_complexity`.
     type Found = Result<Vec<(Option<String>, TerminalSession)>, QueryErrorClass>;
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, (String, Found)>> = Vec::new();
     for &(kb_name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
-            let read = terminal_sessions_of(kb_name.as_str(), ctx, filter, term);
+            let read = terminal_sessions_of(kb_name.as_str(), ctx, filter, term, names);
             let found = match within_deadline(deadline, read).await {
                 Ok(Ok(rows)) => Ok(rows),
                 Ok(Err(e)) => {
@@ -14911,6 +15248,7 @@ async fn terminal_sessions_of(
     ctx: &crate::state::KbContext,
     filter: kb_core::storage::lance::RowFilter,
     term: &str,
+    names: &GivenNames,
 ) -> kb_core::Result<Vec<(Option<String>, TerminalSession)>> {
     ctx.storage.ensure_fts_index().await?;
     let word = kb_core::sessions::term_index_word(term);
@@ -14954,7 +15292,7 @@ async fn terminal_sessions_of(
             let whole = row.segment_of.clone();
             let harness = row.harness.clone();
             let parent_session_id = row.parent_session_id.clone();
-            let out = SessionOut::from_row(kb, row);
+            let out = SessionOut::named(kb, row, names);
             let session = TerminalSession {
                 session_id: out.session_id,
                 kb: out.kb,
@@ -15214,6 +15552,7 @@ pub(crate) async fn lookup_session(state: &Arc<KbHandles>, session_id: &str) -> 
     // FF-D — fan out the lookup; take the first match in BTreeMap order (same
     // as the serial scan). `title` is the persisted V0017 column now (no lance
     // read); the non-owning corpora return None early.
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Option<SessionOut>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
@@ -15232,7 +15571,7 @@ pub(crate) async fn lookup_session(state: &Arc<KbHandles>, session_id: &str) -> 
                     return None;
                 }
             };
-            Some(SessionOut::from_row(kb_name.as_str(), row))
+            Some(SessionOut::named(kb_name.as_str(), row, names))
         }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
@@ -15582,6 +15921,26 @@ mod seg1_tests {
             },
         );
         assert_eq!(d.resume, "claude -r sid-1");
+    }
+
+    #[test]
+    fn a_row_has_the_given_name_of_its_whole_session() {
+        let names = GivenNames::test(&[("raw", "Garden plan")]);
+        let of = |sid: &str, part_of: Option<&str>| {
+            let row = SessionRow {
+                session_id: sid.into(),
+                segment_of: part_of.map(str::to_string),
+                title: Some("set by the program".into()),
+                ..Default::default()
+            };
+            let out = SessionOut::named("k", row, &names);
+            assert_eq!(out.title.as_deref(), Some(out.display_name.as_str()));
+            (out.display_name, out.given_name)
+        };
+        let given = ("Garden plan".to_string(), Some("Garden plan".to_string()));
+        assert_eq!(of("raw", None), given);
+        assert_eq!(of("raw-p02", Some("raw")), given);
+        assert_eq!(of("other", None), ("set by the program".into(), None));
     }
 
     #[test]

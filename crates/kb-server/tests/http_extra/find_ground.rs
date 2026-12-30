@@ -8,11 +8,17 @@ use std::collections::BTreeSet;
 use kb_core::config::KbConfig;
 use kb_core::paths::KbPaths;
 use kb_server::routes::lookup_all::LookupAllRequest;
+use kb_server::routes::search_words::SearchWordsRequest;
 use kb_server::routes::sessions_find::SessionsFindRequest;
 use kb_server::routes::slates_search::SlatesSearchRequest;
 use serde_json::Value;
 
-const POSTS: [&str; 3] = ["/api/sessions/find", "/api/slates-search", "/api/lookup"];
+const POSTS: [&str; 4] = [
+    "/api/sessions/find",
+    "/api/slates-search",
+    "/api/lookup",
+    "/api/search/words",
+];
 
 fn shared() -> Value {
     serde_json::from_str(include_str!("../../../../tests/fixtures/search-asks.json")).unwrap()
@@ -28,6 +34,7 @@ fn through_its_type(path: &str, body: &Value) -> Value {
         "/api/sessions/find" => again::<SessionsFindRequest>(body),
         "/api/slates-search" => again::<SlatesSearchRequest>(body),
         "/api/lookup" => again::<LookupAllRequest>(body),
+        "/api/search/words" => again::<SearchWordsRequest>(body),
         other => panic!("no such search: {other}"),
     }
 }
@@ -78,7 +85,17 @@ fn a_request_of_the_shared_file_loses_nothing_in_its_type() {
                 let query = &request["query"];
                 for (key, value) in query.as_object().unwrap() {
                     // The daemon ignores a query name it does not know.
-                    let known = ["q", "mode", "scope", "holds"].contains(&key.as_str());
+                    let known = [
+                        "q",
+                        "mode",
+                        "scope",
+                        "holds",
+                        "project",
+                        "since_unix",
+                        "until_unix",
+                        "since_field",
+                    ]
+                    .contains(&key.as_str());
                     assert!(known && value.is_string(), "{name}: {key}");
                 }
                 query
@@ -95,6 +112,12 @@ fn a_request_of_the_shared_file_loses_nothing_in_its_type() {
         for left_out in ask["left_out"].as_array().into_iter().flatten() {
             assert!(!kinds.contains(left_out.as_str().unwrap()), "{name}");
         }
+    }
+    // Asked after the others, so it has a list of its own.
+    for ask in shared["words"].as_array().unwrap() {
+        let body = &ask["body"];
+        assert_eq!(&through_its_type("/api/search/words", body), body);
+        asked_paths.insert("/api/search/words".to_string());
     }
     for path in POSTS {
         assert!(asked_paths.contains(path), "nothing asks {path}");
@@ -117,6 +140,11 @@ async fn the_daemon_takes_every_request_of_the_shared_file() {
             let answer = sent.send().await.unwrap();
             assert_taken(answer, &format!("{}: {request}", ask["name"])).await;
         }
+    }
+    for ask in shared()["words"].as_array().unwrap() {
+        let url = format!("http://{addr}/api/search/words");
+        let answer = client.post(url).json(&ask["body"]).send().await.unwrap();
+        assert_taken(answer, &format!("{ask}")).await;
     }
 }
 

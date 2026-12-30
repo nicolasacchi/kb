@@ -99,9 +99,13 @@ pub mod live_adapters;
 pub mod projects;
 
 /// The projects the operator works on, for the launcher of new sessions
-/// (`GET /api/term-starts`). For launching only, never for search or recall
-/// (#11).
+/// (`GET /api/term-starts`) and for the corpora of a project. Never for search
+/// or recall (#11).
 pub mod starts;
+
+/// Which corpora belong to a project, by folder and by name. Offered only: never
+/// a rank, a filter or an access rule.
+pub mod project_corpora;
 
 /// CT-E5 — the PURE half of "save a session thread as a narrative reading
 /// list": lane ordering, de-duplication, entry notes, and the list
@@ -131,9 +135,21 @@ pub mod work;
 /// were, what they used, how they ended. Surfaced, never scored (invariant #11).
 pub mod workflow_agents;
 
+/// The documents a conversation made, from its transcript alone (KEEPPLANS).
+/// Surfaced, never scored (invariant #11).
+pub mod left;
+
 /// Session lineage fold (V0047): pure `(parent, root)` fold over the omp
 /// on-disk tree. SURFACED, never scored (invariant #11).
 pub mod lineage;
+
+/// `kb-session-link/1`: which session another one came from, out of the ledger
+/// of acts and the tools' own files. Pure; surfaced, never scored (#11).
+pub mod links;
+
+/// What the copies of one conversation have in common, so that a sum over
+/// several sessions has it once. Pure; surfaced, never scored (#11).
+pub mod shared;
 
 /// Cross-harness session handoff (omp ⇄ Claude Code), `kb-handoff/1`: the
 /// neutral conversation model, the LLM-free brief, and the transplant
@@ -411,6 +427,10 @@ pub struct SessionActivity {
     /// V0048 — the continued session's id, paired with
     /// `continued_from_harness` (both set or both `None`).
     pub continued_from_session_id: Option<String>,
+    /// V0054 — which session this one was copied from, as the tool wrote it
+    /// in the transcript, and the key of its first message. SURFACED, never
+    /// scored.
+    pub origin: links::OriginFacts,
     /// OL IDEA3 -- the verification commands the MAIN transcript ran, the
     /// counted edits and the successful pushes, folded by
     /// [`checks::Tracker`] in this same single pass. Persisted (as
@@ -925,17 +945,21 @@ fn parse_session_activity_lines<S: AsRef<str>>(
     let mut check_tracker = checks::Tracker::new();
     let mut usage_ledger = stats::UsageLedger::default();
     let mut usage_clock = usage_time::UsageClock::default();
+    let mut origin_scan = links::OriginScan::default();
 
     for line in lines {
         let line = line.as_ref().trim();
         if line.is_empty() {
+            origin_scan.skip();
             continue;
         }
         count += 1;
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             skipped_lines += 1;
+            origin_scan.skip();
             continue;
         };
+        origin_scan.feed(&v);
 
         if transcript_agent_id.is_none() {
             if let Some(id) = v.get("agentId").and_then(|x| x.as_str()) {
@@ -1297,6 +1321,7 @@ fn parse_session_activity_lines<S: AsRef<str>>(
             act.continued_from_session_id = Some(sid);
         }
     }
+    act.origin = origin_scan.finish();
     act.cwd = cwd_counts
         .into_iter()
         .max_by_key(|(_, n)| *n)
@@ -1438,14 +1463,46 @@ pub fn meta_term(html: &str) -> Option<String> {
 /// [`meta_term`] of a stored capture, reading its first few KiB only: a capture
 /// can be tens of MB.
 pub fn capture_file_term(path: &std::path::Path) -> Option<String> {
+    meta_term(&file_start(path, CAPTURE_ENVELOPE_HEAD_BYTES)?)
+}
+
+const STARTED_BY_META_OPEN: &str = r#"<meta name="kb-started-by" content=""#;
+
+/// The envelope line that says which session an agent started this run from, or
+/// nothing for text that is no session id. Like [`render_term_meta`] it is what
+/// the run's own environment said, so it is a hint and never proof.
+pub fn render_started_by_meta(session: Option<&str>) -> String {
+    session
+        .filter(|s| lineage::is_plain_token_pub(s))
+        .map(|s| format!("{STARTED_BY_META_OPEN}{s}\">\n"))
+        .unwrap_or_default()
+}
+
+/// The session id of [`render_started_by_meta`] in a capture's envelope head.
+/// Only the head is looked at.
+pub fn meta_started_by(html: &str) -> Option<String> {
+    let head = &html[..html.find("</head>")?];
+    let start = head.find(STARTED_BY_META_OPEN)? + STARTED_BY_META_OPEN.len();
+    let end = head[start..].find('"')? + start;
+    let val = &head[start..end];
+    lineage::is_plain_token_pub(val).then(|| val.to_string())
+}
+
+/// [`meta_started_by`] of a stored capture, reading its first few KiB only.
+pub fn capture_file_started_by(path: &std::path::Path) -> Option<String> {
+    meta_started_by(&file_start(path, CAPTURE_ENVELOPE_HEAD_BYTES)?)
+}
+
+/// The first `bytes` of a file as text.
+fn file_start(path: &std::path::Path, bytes: u64) -> Option<String> {
     use std::io::Read as _;
-    let mut head = Vec::new();
+    let mut start = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(CAPTURE_ENVELOPE_HEAD_BYTES)
-        .read_to_end(&mut head)
+        .take(bytes)
+        .read_to_end(&mut start)
         .ok()?;
-    meta_term(&String::from_utf8_lossy(&head))
+    Some(String::from_utf8_lossy(&start).into_owned())
 }
 
 /// Whether one transcript line says how its run was started: `true` for a
@@ -1453,31 +1510,99 @@ pub fn capture_file_term(path: &std::path::Path) -> Option<String> {
 /// person at it, `sdk-cli` for `claude -p`, `sdk-ts` and `sdk-py` for the SDK),
 /// also for a run an agent starts inside its own session. The codex adapter
 /// keeps codex's `originator` (`codex_exec` for `codex exec`; it is written when
-/// the session is created), and the omp adapter writes `one_shot` for a session
-/// only an omp without a UI (`omp -p`) ran.
+/// the session is created), and the omp adapter writes `one_shot`: `true` for a
+/// session only an omp without a UI (`omp -p`) ran, `false` for one that had a
+/// UI. An older omp said nothing, and neither does this then.
 fn line_one_shot(line: &str) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Start {
+        entrypoint: Option<String>,
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        originator: Option<String>,
+        one_shot: Option<bool>,
+    }
     if !line.contains("\"entrypoint\"") && !line.contains("\"adapter-meta\"") {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    if let Some(entry) = v.get("entrypoint").and_then(|e| e.as_str()) {
+    let start: Start = serde_json::from_str(line).ok()?;
+    if let Some(entry) = start.entrypoint {
         return Some(entry.starts_with("sdk-"));
     }
-    (v.get("type")?.as_str()? == "adapter-meta")
-        .then(|| v["originator"] == "codex_exec" || v["one_shot"] == true)
+    if start.kind? != "adapter-meta" {
+        return None;
+    }
+    start
+        .one_shot
+        .or_else(|| start.originator.map(|by| by == "codex_exec"))
+}
+
+/// How the runs of a transcript were started, as far as it says: `true` when
+/// each was a one-shot run (nobody could go on talking to it), `false` when a
+/// person was at one of them, `None` when it does not say.
+pub fn transcript_one_shot(jsonl: &str) -> Option<bool> {
+    let mut said = None;
+    for one_shot in jsonl.lines().filter_map(line_one_shot) {
+        if !one_shot {
+            return Some(false);
+        }
+        said = Some(true);
+    }
+    said
 }
 
 /// Whether a transcript is of one-shot runs only, as far as it says: one that
 /// does not say is not.
 pub fn transcript_is_one_shot(jsonl: &str) -> bool {
-    let mut said = false;
-    for one_shot in jsonl.lines().filter_map(line_one_shot) {
-        if !one_shot {
-            return false;
-        }
-        said = true;
-    }
-    said
+    transcript_one_shot(jsonl) == Some(true)
+}
+
+/// How much of a capture is read to learn how its first run was started.
+const CAPTURE_START_BYTES: u64 = 128 * 1024;
+
+/// How many of its records are looked at.
+const CAPTURE_START_RECORDS: usize = 200;
+
+/// What the first records of a capture say of how its run was started, as in
+/// [`transcript_one_shot`]. `html` may be the start of one only.
+pub fn capture_begins_one_shot(html: &str) -> Option<bool> {
+    let (_, records) = html.split_once("<pre>")?;
+    // A line that is cut is no JSON.
+    records
+        .lines()
+        .take(CAPTURE_START_RECORDS)
+        .take_while(|line| !line.starts_with("</pre>"))
+        .find_map(|line| line_one_shot(&html_unescape(line)))
+}
+
+/// [`capture_begins_one_shot`] of a stored capture, without reading the rest.
+pub fn capture_start_one_shot(path: &std::path::Path) -> Option<bool> {
+    capture_begins_one_shot(&file_start(path, CAPTURE_START_BYTES)?)
+}
+
+/// Whether a conversation of so many requests is a short one: often a run that
+/// an agent started. A number that was recorded, never a guess at who asked.
+/// The one rule for this, of the Worklog, of the search and of the CLI; that a
+/// later part of a long conversation is not short is the caller's to know.
+pub fn is_short_run(requests: u64) -> bool {
+    requests <= 1
+}
+
+/// The least characters and written lines of a [`looks_like_a_brief`].
+const BRIEF_MIN_CHARS: usize = 600;
+const BRIEF_MIN_LINES: usize = 5;
+
+/// Whether the ONLY request of a conversation reads like the brief an agent
+/// writes for another one: it begins by telling the reader what they are, in
+/// English, and goes on for many lines. A guess, for a transcript that does not
+/// say how it was started ([`transcript_one_shot`]). It may put a conversation
+/// behind the others and must never hide one: a person can write like this too.
+pub fn looks_like_a_brief(request: &str) -> bool {
+    let request = request.trim_start();
+    let role = ["You are a ", "You are an ", "You are the "];
+    role.iter().any(|r| request.starts_with(r))
+        && request.chars().count() >= BRIEF_MIN_CHARS
+        && request.lines().filter(|l| !l.trim().is_empty()).count() >= BRIEF_MIN_LINES
 }
 
 /// [`transcript_is_one_shot`] of a stored capture. It reads the whole file.
@@ -3859,6 +3984,52 @@ pub struct CorpusMount {
     pub host_roots: Vec<(PathBuf, PathBuf)>,
 }
 
+impl CorpusMount {
+    /// The folders of the host this corpus is made of, for
+    /// [`project_corpora`]. The nearest `[host_paths]` entry at or above the
+    /// corpus says where it lies; an entry below it adds the folder it brings
+    /// in. Without any the daemon runs on the host: the folder as configured
+    /// and as it really is.
+    pub fn host_folders(&self) -> Vec<PathBuf> {
+        let real = crate::paths::canonical_abs(&self.source_root);
+        let lead_in = |root: &Path, real_paths: bool| -> Vec<PathBuf> {
+            let mut above: Vec<(usize, PathBuf)> = Vec::new();
+            let mut found: Vec<PathBuf> = Vec::new();
+            for (host, served) in &self.host_roots {
+                let served = if real_paths {
+                    crate::paths::canonical_abs(served)
+                } else {
+                    served.clone()
+                };
+                if let Ok(below) = root.strip_prefix(&served) {
+                    let folder = if below.as_os_str().is_empty() {
+                        host.clone()
+                    } else {
+                        host.join(below)
+                    };
+                    above.push((served.components().count(), folder));
+                } else if served.starts_with(root) {
+                    found.push(host.clone());
+                }
+            }
+            let nearest = above.iter().map(|(depth, _)| *depth).max();
+            let at_it = above.into_iter().filter(|(d, _)| Some(*d) == nearest);
+            found.extend(at_it.map(|(_, folder)| folder));
+            found
+        };
+        let mut folders = lead_in(&self.source_root, false);
+        if folders.is_empty() {
+            folders = lead_in(&real, true);
+        }
+        if folders.is_empty() {
+            folders = vec![self.source_root.clone(), real];
+        }
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+}
+
 /// Do these two folders lie on one line: equal, or one above the other?
 /// Compared by component, on the paths as written and on their canonical form.
 pub fn folders_overlap(a: &Path, b: &Path) -> bool {
@@ -4581,6 +4752,86 @@ mod tests {
             "",
         ] {
             assert!(!transcript_is_one_shot(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_transcript_that_does_not_say_how_it_was_started_is_neither() {
+        for (jsonl, want) in [
+            (r#"{"type":"adapter-meta","harness":"omp"}"#, None),
+            (r#"{"type":"adapter-meta","one_shot":false}"#, Some(false)),
+            (r#"{"type":"user","entrypoint":"cli"}"#, Some(false)),
+            (r#"{"type":"user","entrypoint":"sdk-ts"}"#, Some(true)),
+            // The header of a later part says nothing against its records.
+            (
+                "{\"type\":\"adapter-meta\",\"harness\":\"claude\"}\n{\"entrypoint\":\"sdk-cli\"}",
+                Some(true),
+            ),
+            (r#"{"type":"user","message":{"content":"hi"}}"#, None),
+        ] {
+            assert_eq!(transcript_one_shot(jsonl), want, "{jsonl}");
+        }
+    }
+
+    #[test]
+    fn the_start_of_a_capture_is_enough_to_know_its_first_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("session.html");
+        let long = "é".repeat(CAPTURE_START_BYTES as usize);
+        let of = |first: &str| {
+            let page = format!(
+                "<head></head><pre>{{\"x\":\"&lt;\"}}\n{first}\n{{\"y\":\"{long}\"}}</pre>"
+            );
+            std::fs::write(&path, page).unwrap();
+            capture_start_one_shot(&path)
+        };
+        assert_eq!(
+            of("{\"entrypoint\":\"sdk-cli\",\"t\":\"&amp;\"}"),
+            Some(true)
+        );
+        assert_eq!(of("{\"entrypoint\":\"cli\"}"), Some(false));
+        assert_eq!(of("{}"), None);
+        assert_eq!(capture_start_one_shot(&tmp.path().join("gone.html")), None);
+    }
+
+    #[test]
+    fn who_started_a_run_is_read_from_the_head_only() {
+        let meta = render_started_by_meta(Some("ses-1"));
+        assert_eq!(meta, "<meta name=\"kb-started-by\" content=\"ses-1\">\n");
+        let page = |head: &str, body: &str| format!("<head>{head}</head><pre>{body}</pre>");
+        assert_eq!(meta_started_by(&page(&meta, "x")).as_deref(), Some("ses-1"));
+        assert_eq!(meta_started_by(&page("", &meta)), None);
+        for bad in ["", "-x", "a b", "a\"b", "a\nb"] {
+            assert_eq!(render_started_by_meta(Some(bad)), "", "{bad:?}");
+        }
+        assert_eq!(render_started_by_meta(None), "");
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("session.html");
+        std::fs::write(&path, page(&meta, &"é".repeat(9_000))).unwrap();
+        assert_eq!(capture_file_started_by(&path).as_deref(), Some("ses-1"));
+    }
+
+    #[test]
+    fn a_long_text_that_says_what_you_are_reads_like_a_brief_and_a_short_one_does_not() {
+        let lines = "Do this part of the work with care, and only this part of it.\n".repeat(12);
+        for role in [
+            "You are a builder.",
+            "You are an expert.",
+            "\nYou are the judge.",
+        ] {
+            assert!(looks_like_a_brief(&format!("{role}\n{lines}")), "{role}");
+        }
+        for by_a_person in [
+            "You are a star, thanks! Now fix the tests.".to_string(),
+            "You are the one who wrote this.\nWhy?\nWhat\nis\nit\nfor?".to_string(),
+            // One long paragraph, as it is dictated.
+            format!("You are a {}", "careful reader ".repeat(80)),
+            format!("You are right.\n{lines}"),
+            format!("I think you are a builder.\n{lines}"),
+            lines.clone(),
+            String::new(),
+        ] {
+            assert!(!looks_like_a_brief(&by_a_person), "{by_a_person}");
         }
     }
 

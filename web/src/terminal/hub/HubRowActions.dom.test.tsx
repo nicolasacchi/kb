@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermRow } from "../../api/terms";
 import { toast } from "../../lib/toast";
 
@@ -649,6 +650,25 @@ describe("Rename and Pin", () => {
     cleanup();
     mount(rowOf(term("a1")));
     expect(screen.getByTestId("hub-pin").title).toBe("Pin to the top (this browser only)");
+  });
+
+  it("Rename names the session too, also with a label the terminal had before; a carried label does not", async () => {
+    const live = { session_id: "s-1", name: "set by the program", name_source: "native" } as LiveStatusRow;
+    const err = vi.spyOn(toast, "err");
+    mount(joinHub([term("a1", { session_id: "s-1", label: "Garden plan", pinned: false, title: null })], [live], loadPrefs())[0]);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    fireEvent.keyDown(await screen.findByTestId("hub-rename-input"), { key: "Enter" });
+    const sent = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+    await waitFor(() => expect(sent()).toEqual([{ label: "Garden plan", name_session: true }]));
+    cleanup();
+    // It has the name already: the same words again are no change.
+    mount(joinHub([term("a1", { session_id: "s-1", label: "Garden plan", pinned: false, title: null })], [{ ...live, name_source: "operator" }], loadPrefs())[0]);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    fireEvent.keyDown(await screen.findByTestId("hub-rename-input"), { key: "Enter" });
+    expect(sent()).toHaveLength(1);
+    expect(err).not.toHaveBeenCalled();
   });
 
   it("Rename: Esc cancels without saving", async () => {

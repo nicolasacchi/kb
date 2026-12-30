@@ -424,7 +424,8 @@ fn document(kb: &KbName, row: DocSummary, section: Option<&str>) -> FoundThing {
 // --- conversations -----------------------------------------------------------
 
 fn conversation(look: &Lookup<'_>, kb: &KbName, row: SessionRow, turn: Option<&str>) -> FoundThing {
-    let mut session = SessionOut::from_row(kb.as_str(), row);
+    let names = look.state.session_names.seen();
+    let mut session = SessionOut::named(kb.as_str(), row, &names);
     session.name_project(&look.rule);
     let reference = FoundRef::Conversation {
         id: session.session_id.clone(),

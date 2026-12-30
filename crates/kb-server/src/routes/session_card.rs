@@ -12,8 +12,8 @@
 
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::sessions::{
-    capture_of, check_out, continued_in, lookup_session, newest_opens, resolve_readings,
-    session_chain_parts, widen_session_ids, Opens, ReadingRow, SessionOut,
+    capture_of, check_out, lookup_session, newest_opens, resolve_readings, session_chain_parts,
+    widen_session_ids, Opens, ReadingRow, SessionOut,
 };
 use crate::state::KbHandles;
 use axum::{
@@ -43,6 +43,8 @@ type FileRow = kb_core::storage::sqlite::SessionFileRow;
 type ResolvedDoc = ((String, String), (String, String));
 
 const CARD_FILES_CAP: usize = 100;
+/// The documents left in the folder: a short list, and how many there are.
+pub(super) const CARD_LEFT_CAP: usize = 20;
 const CARD_DECISIONS_CAP: usize = 50;
 const CARD_COMMITS_CAP: usize = 50;
 const CARD_RESEARCH_CAP: usize = 20;
@@ -186,6 +188,7 @@ async fn children_page(
 ) -> Vec<SessionOut> {
     let (root_of, parent_of) = pred.args();
     let fetch_limit = limit.saturating_add(1);
+    let names = &state.session_names.seen();
     let mut futs: Vec<super::CorpusFut<'_, Vec<SessionOut>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         let root_of = root_of.clone();
@@ -204,7 +207,7 @@ async fn children_page(
             {
                 Ok(r) => r
                     .into_iter()
-                    .map(|row| SessionOut::from_row(kb_name.as_str(), row))
+                    .map(|row| SessionOut::named(kb_name.as_str(), row, names))
                     .collect(),
                 Err(e) => {
                     tracing::warn!(kb = %kb_name, error = %e, "sessions_children_page failed");
@@ -1087,7 +1090,12 @@ fn summary_from(
         segment_chain,
         root_session_id: session.root_session_id.clone(),
         parent_session_id: session.parent_session_id.clone(),
-        continued_from: session.continued_from.clone(),
+        origin: None,
+        ways: Vec::new(),
+        way_count: None,
+        shared: None,
+        changed_in_both: Vec::new(),
+        continued_from: None,
         continued_in: Vec::new(),
         child_total: total,
         resume: session.resume.clone(),
@@ -1128,9 +1136,23 @@ pub(super) async fn summary_lane(
     };
     let mut lane = summary_from(total, session, segment_chain);
     if lane.available {
-        lane.continued_in = continued_in(state, session_id).await;
+        name_links(state, &mut lane, session_id).await;
     }
     lane
+}
+
+/// Where the session came from and what came from it.
+async fn name_links(state: &Arc<KbHandles>, lane: &mut SummaryLane, session_id: &str) {
+    let known = crate::session_links::known(state).await;
+    let of = known.of_family(session_id);
+    lane.way_count = of.way_count;
+    lane.shared = of.shared;
+    lane.changed_in_both = of.changed_in_both;
+    let ways = known.ways_of(state, session_id);
+    lane.continued_from = ways.continued_from();
+    lane.continued_in = ways.continued_in();
+    lane.origin = ways.origin;
+    lane.ways = ways.ways;
 }
 
 /// The children lane over `page`, a `CARD_CHILDREN_CAP` over-fetch. `total` is
@@ -1417,34 +1439,39 @@ type StatsKey = (String, String, i64, u64, u128);
 /// Test seam only: lets a test prove a repeat read is a memo HIT.
 pub static STATS_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// What one read of a capture's transcript answers for the card.
+pub(super) struct CaptureFacts {
+    stats: kb_core::sessions::stats::SessionStats,
+    /// The documents the session made ([`super::session_left`]).
+    pub made: Vec<kb_core::sessions::left::MadeDocument>,
+    /// The documents its helpers made, as they name them.
+    pub helpers_made: Vec<String>,
+    /// The folder it began in.
+    pub first_folder: Option<String>,
+}
+
+type FactsMemo = std::sync::Mutex<std::collections::HashMap<StatsKey, Arc<CaptureFacts>>>;
+
 /// STATSX4: a bounded `(kb, artifact_id, ended_at, len, mtime)` memo so the card's
 /// invalidation on every `session.state` does not re-walk a large transcript.
 /// The key moves whenever a re-capture lands (`ended_at`, file length or mtime
 /// changes). Concurrent first reads of one key each parse (no single-flight);
 /// the result is deterministic so the last insert wins harmlessly. The guard is never held across an await (invariant #15).
-fn stats_memo() -> &'static std::sync::Mutex<
-    std::collections::HashMap<StatsKey, Arc<kb_core::sessions::stats::SessionStats>>,
-> {
-    static MEMO: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<StatsKey, Arc<kb_core::sessions::stats::SessionStats>>,
-        >,
-    > = std::sync::OnceLock::new();
+fn stats_memo() -> &'static FactsMemo {
+    static MEMO: std::sync::OnceLock<FactsMemo> = std::sync::OnceLock::new();
     MEMO.get_or_init(Default::default)
 }
 
-/// The `stats` lane: `SessionStats` over the newest capture's transcript,
-/// computed per request (memoised per capture, never persisted). A capture
-/// that cannot be read or has no transcript degrades THIS lane only.
-/// SURFACED, NEVER SCORED (invariant #11).
-async fn stats_lane(
+/// [`CaptureFacts`] over the newest capture's transcript, computed per request
+/// (memoised per capture, never persisted). The error is a reason a lane shows.
+pub(super) async fn capture_facts(
     state: &Arc<KbHandles>,
     session: &SessionOut,
-    session_id: &str,
     chain_parts: &[SegmentPart],
-) -> StatsLane {
+) -> Result<Arc<CaptureFacts>, &'static str> {
+    let session_id = &session.session_id;
     let Some((kb, artifact_id, abs, mtime_unix)) = capture_of(state, session) else {
-        return StatsLane::unavailable("capture not found");
+        return Err("capture not found");
     };
     let (len, nanos) = match tokio::fs::metadata(&abs).await {
         Ok(m) => (
@@ -1457,7 +1484,7 @@ async fn stats_lane(
         ),
         Err(_) => (0, 0),
     };
-    // CAPSEG: a segmented session's stats cover the whole chain, not one slice.
+    // CAPSEG: a segmented session's facts cover the whole chain, not one slice.
     let chain = super::sessions_chain_view::members(state, chain_parts).await;
     let key: StatsKey = match &chain {
         Some(c) => (c.kb.clone(), c.key.clone(), c.mtime_unix, 0, 0),
@@ -1469,52 +1496,66 @@ async fn stats_lane(
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
         .cloned();
-    let stats = match hit {
-        Some(s) => s,
-        None => {
-            STATS_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let built = tokio::task::spawn_blocking(move || {
-                let jsonl = match chain_paths {
-                    Some(paths) => {
-                        super::sessions_chain_view::read_joined(&paths)
-                            .map_err(|e| e.to_string())?
-                            .0
-                    }
-                    None => {
-                        let html = std::fs::read_to_string(&abs).map_err(|e| e.to_string())?;
-                        kb_core::sessions::recover_jsonl_from_capture(&html)
-                            .ok_or_else(|| "no transcript in capture".to_string())?
-                    }
-                };
-                Ok::<_, String>(kb_core::sessions::stats::session_stats_for_jsonl(&jsonl))
-            })
-            .await;
-            match built {
-                Ok(Ok(s)) => {
-                    let s = Arc::new(s);
-                    let mut memo = stats_memo().lock().unwrap_or_else(|e| e.into_inner());
-                    if memo.len() >= STATS_MEMO_CAP {
-                        memo.clear();
-                    }
-                    memo.insert(key, s.clone());
-                    s
-                }
-                Ok(Err(e)) => {
-                    tracing::warn!(session_id = %session_id, error = %e, "card stats lane failed");
-                    return StatsLane::unavailable("capture unreadable");
-                }
-                Err(e) => {
-                    tracing::warn!(session_id = %session_id, error = %e, "card stats lane join failed");
-                    return StatsLane::unavailable("stats unavailable");
-                }
+    if let Some(facts) = hit {
+        return Ok(facts);
+    }
+    STATS_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let built = tokio::task::spawn_blocking(move || {
+        let (jsonl, helpers) = match chain_paths {
+            Some(paths) => {
+                let (jsonl, tail) =
+                    super::sessions_chain_view::read_joined(&paths).map_err(|e| e.to_string())?;
+                (jsonl, tail.subagents)
             }
+            None => {
+                let html = std::fs::read_to_string(&abs).map_err(|e| e.to_string())?;
+                let jsonl = kb_core::sessions::recover_jsonl_from_capture(&html)
+                    .ok_or_else(|| "no transcript in capture".to_string())?;
+                (jsonl, kb_core::sessions::extract_subagents_block(&html))
+            }
+        };
+        let helpers = helpers.map(|b| b.agents).unwrap_or_default();
+        Ok::<_, String>(CaptureFacts {
+            stats: kb_core::sessions::stats::session_stats_for_jsonl(&jsonl),
+            made: kb_core::sessions::left::made_documents(&jsonl),
+            helpers_made: kb_core::sessions::left::made_by_helpers(&helpers),
+            first_folder: kb_core::sessions::left::first_folder(&jsonl),
+        })
+    })
+    .await;
+    match built {
+        Ok(Ok(facts)) => {
+            let facts = Arc::new(facts);
+            let mut memo = stats_memo().lock().unwrap_or_else(|e| e.into_inner());
+            if memo.len() >= STATS_MEMO_CAP {
+                memo.clear();
+            }
+            memo.insert(key, facts.clone());
+            Ok(facts)
         }
-    };
-    StatsLane {
-        available: true,
-        reason: None,
-        model: session.model.clone().filter(|m| !m.is_empty()),
-        stats: Some((*stats).clone()),
+        Ok(Err(e)) => {
+            tracing::warn!(session_id = %session_id, error = %e, "card stats lane failed");
+            Err("capture unreadable")
+        }
+        Err(e) => {
+            tracing::warn!(session_id = %session_id, error = %e, "card stats lane join failed");
+            Err("stats unavailable")
+        }
+    }
+}
+
+/// The `stats` lane: `SessionStats` of [`capture_facts`]. A capture that cannot
+/// be read or has no transcript degrades THIS lane only (and leaves the list of
+/// documents left in the folder empty). SURFACED, NEVER SCORED (invariant #11).
+fn stats_lane(session: &SessionOut, facts: &Result<Arc<CaptureFacts>, &'static str>) -> StatsLane {
+    match facts {
+        Ok(facts) => StatsLane {
+            available: true,
+            reason: None,
+            model: session.model.clone().filter(|m| !m.is_empty()),
+            stats: Some(facts.stats.clone()),
+        },
+        Err(reason) => StatsLane::unavailable(*reason),
     }
 }
 
@@ -1673,9 +1714,11 @@ pub(super) fn live_only_card(
         .find(|(r, _, _)| r.session_id == session_id)?;
     let project =
         crate::routes::sessions::live_project(state, row.cwd.as_deref()).filter(|p| !p.is_empty());
-    let title = row
-        .title
+    let names = state.session_names.seen();
+    let given_name = names.of_live(session_id).map(str::to_string);
+    let title = given_name
         .as_deref()
+        .or(row.title.as_deref())
         .map(|t| kb_core::sessions::truncate_chars_ellipsis(t, LIVE_ONLY_TITLE_MAX_CHARS))
         .filter(|t| !t.trim().is_empty());
     let display_name = title
@@ -1697,6 +1740,11 @@ pub(super) fn live_only_card(
         segment_chain: Vec::new(),
         root_session_id: None,
         parent_session_id: None,
+        origin: None,
+        ways: Vec::new(),
+        way_count: None,
+        shared: None,
+        changed_in_both: Vec::new(),
         continued_from: None,
         continued_in: Vec::new(),
         child_total: 0,
@@ -1767,6 +1815,7 @@ pub async fn card(
         return match live_only_card(&state, Some(peer.ip()), identity.source, &session_id) {
             Some(mut card) => {
                 card.control = control_lane(&state, &session_id).await;
+                name_links(&state, &mut card.summary, &session_id).await;
                 card.text = render_text(&card);
                 Json(card).into_response()
             }
@@ -1784,7 +1833,7 @@ pub async fn card(
 
     let (
         mut summary,
-        (files, files_rows, files_ok),
+        (mut files, files_rows, files_ok),
         decisions,
         (commits, commit_rows, commits_ok),
         research,
@@ -1794,7 +1843,7 @@ pub async fn card(
         live,
         slate,
         children,
-        stats,
+        facts,
         control,
     ) = tokio::join!(
         summary_lane(&state, &session, &session_id, &chain_parts),
@@ -1808,10 +1857,15 @@ pub async fn card(
         async { live_lane(&state, &session_id) },
         slate_lane(&state, &session, Some(peer), &headers, &session_id),
         children_page(&state, &children_pred, None, CARD_CHILDREN_CAP),
-        stats_lane(&state, &session, &session_id, &chain_parts),
+        capture_facts(&state, &session, &chain_parts),
         control_lane(&state, &session_id)
     );
     let children = children_lane(&summary, children);
+    let stats = stats_lane(&session, &facts);
+    if let Ok(facts) = &facts {
+        (files.left, files.left_total) =
+            super::session_left::left_of(&state, &session, facts).await;
+    }
 
     let outcome = outcome_lane(
         &session,
@@ -1879,7 +1933,7 @@ mod tests {
 
     #[test]
     fn after_cursor_round_trips_and_malformed_400s() {
-        let mut out = SessionOut::from_row(
+        let mut out = SessionOut::named(
             "smoke",
             SqliteRow {
                 artifact_id: "a1".into(),
@@ -1887,6 +1941,7 @@ mod tests {
                 started_at: 1_700_000_000,
                 ..Default::default()
             },
+            &Default::default(),
         );
         out.display_name = "x".into();
         let enc = encode_after(&out);
@@ -1903,13 +1958,14 @@ mod tests {
         // The predicate helper is the one place the two agree: a root's
         // flood is its children whether the card or /children asks, and a
         // non-root session's children are its direct descendants.
-        let mut root = SessionOut::from_row(
+        let mut root = SessionOut::named(
             "smoke",
             SqliteRow {
                 artifact_id: "a1".into(),
                 session_id: "root-1".into(),
                 ..Default::default()
             },
+            &Default::default(),
         );
         assert!(matches!(
             children_predicate(&root),
@@ -1948,7 +2004,7 @@ mod tests {
     #[test]
     fn page_overfetch_splits_and_marks_next_cursor() {
         let mk = |at: i64, id: &str| {
-            SessionOut::from_row(
+            SessionOut::named(
                 "smoke",
                 SqliteRow {
                     artifact_id: "a".into(),
@@ -1956,6 +2012,7 @@ mod tests {
                     started_at: at,
                     ..Default::default()
                 },
+                &Default::default(),
             )
         };
         let page = vec![mk(1, "c1"), mk(2, "c2"), mk(3, "c3")];
@@ -1983,7 +2040,7 @@ mod tests {
 
     #[test]
     fn summary_marks_unavailable_when_children_unreadable() {
-        let out = SessionOut::from_row(
+        let out = SessionOut::named(
             "smoke",
             SqliteRow {
                 artifact_id: "a1".into(),
@@ -1991,6 +2048,7 @@ mod tests {
                 title: Some("synthetic title".into()),
                 ..Default::default()
             },
+            &Default::default(),
         );
         let lane = summary_from(Err(kb_core::Error::Storage("x".into())), &out, Vec::new());
         assert!(!lane.available);

@@ -602,11 +602,13 @@ pub(crate) fn wrap_envelope_spooled(
         None,
         None,
         None,
+        None,
     )
 }
 
 /// [`wrap_envelope_spooled`] plus where the session ran (`slug` is its project,
-/// `term` its kb terminal) and what the agents of its workflows used.
+/// `term` its kb terminal), the session whose agent started it as a run, and
+/// what the agents of its workflows used.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wrap_envelope_spooled_with_origin(
     ts: &str,
@@ -617,6 +619,7 @@ pub(crate) fn wrap_envelope_spooled_with_origin(
     sidecar_texts: &[kb_core::sidecar_spool::SidecarSpool],
     slug: Option<&str>,
     term: Option<&str>,
+    started_by: Option<&str>,
     workflows: Option<&kb_core::sessions::workflow_agents::WorkflowsBlock>,
 ) -> String {
     let esc = html_escape(raw_jsonl);
@@ -651,6 +654,7 @@ pub(crate) fn wrap_envelope_spooled_with_origin(
         .map(|s| format!("<meta name=\"kb-project-slug\" content=\"{s}\">\n"))
         .unwrap_or_default();
     let term_meta = kb_core::sessions::render_term_meta(term);
+    let started_by_meta = kb_core::sessions::render_started_by_meta(started_by);
     format!(
         "<!DOCTYPE html>\n\
          <html lang=\"en\"><head><meta charset=\"utf-8\">\n\
@@ -658,7 +662,7 @@ pub(crate) fn wrap_envelope_spooled_with_origin(
          <meta name=\"kb-category\" content=\"{MEMORY_SESSION_CATEGORY}\">\n\
          <meta name=\"kb-decay\" content=\"fast\">\n\
          <meta name=\"kb-session\" content=\"{sid}\">\n\
-         {slug_meta}{term_meta}</head><body>\n\
+         {slug_meta}{term_meta}{started_by_meta}</head><body>\n\
          <h1>Session transcript {ts}</h1>\n\
          <pre>{esc}</pre>\n\
          {tail}\
@@ -2470,6 +2474,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let some = wrap_envelope_spooled_with_origin(
             "20260301T090000Z",
@@ -2479,6 +2484,7 @@ mod tests {
             &[],
             &[],
             Some("my-proj"),
+            None,
             None,
             None,
         );
@@ -2520,6 +2526,7 @@ mod tests {
             Some(""),
             None,
             None,
+            None,
         );
         assert_eq!(empty, none, "empty slug must not emit a meta");
     }
@@ -2536,6 +2543,7 @@ mod tests {
                 &[],
                 None,
                 term,
+                None,
                 None,
             )
         };

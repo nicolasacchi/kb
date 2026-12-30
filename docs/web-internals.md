@@ -35,6 +35,8 @@ else comes from the daemon over HTTP + SSE.
 | Component | Renders | Key props |
 |---|---|---|
 | `chrome/Header` | The one 44px `@kb/ui/Spine`: corpus pill (its list is `chrome/CorpusPicker`), five doors (`lib/navItems.ts`; Terminals only when the caller is admitted), search button, chips, theme, Settings and `chrome/DaemonStatus` (the status dot + popover that replaced the footer status bar). Mobile: `chrome/NavSheet` on `@kb/ui/Sheet`. | `onOpenCmdk` |
+| `chrome/ProjectHereKeeper` | Nothing. Keeps `lib/projectHere.ts` right: the project of the terminal, session or board in the address, and its corpora. | (none) |
+| `SaveIn` | `SaveInOptions` and `SaveInNote`: the corpora of a list where one saves, those of the project first, and who can see the chosen one. | `rows`, `at` / `kb`, `at` |
 | `library/LibraryHead` | The top of the Library: name and count, Add, Search documents, folders, Filter, View, the page's `...`. | `kb`, `meta`, `phone`, `lists`, `filters`, `actions` |
 | `library/FilterPanel` | The filters behind the Filter button: folder, tags, read, date, more. Reads URL params. | (reads URL/daemon) |
 | `library/ViewPanel` | View, order, By folder, Compact rows. | `density`, `onDensity`, `onDone` |
@@ -64,7 +66,7 @@ else comes from the daemon over HTTP + SSE.
 | `DaemonDetail` | Per-daemon rows and fleet metrics, shared by the `chrome/DaemonStatus` popover and `StatusPill`. | (reads SSE) |
 | `search/SearchInput` | The field of `/search`; writes `q` after a short pause, at once on Enter. | `value`, `onChange`, `onEnter`, `onDown`, `phone` |
 | `search/FoundPart` | One group of `/search`: heading, rows, what did not answer, the way to more; its `LatePart` is the one line of a group that was not here in time. The order and the rule that nothing moves are in `routes/search.tsx`, the kinds in `lib/searchParts.ts`. | `title`, `count`, `failed`, `missing`, `busy`, `onRetry`, `note`, `foot` |
-| `search/ConversationCard`, `BoardCard`, `OpenCard` | The rows of `/search` that are no document: a conversation with its lines, a post, and what was pasted. | `talk` / `post` / `thing`, `query`, `nowMs`, `tabStop` |
+| `search/ConversationCard`, `BoardCard`, `OpenCard` | The rows of `/search` that are no document: a conversation with its lines and its other ways (`sessions/FoundWays` for those about the same thing), a post, and what was pasted. | `talk` / `post` / `thing`, `query`, `nowMs`, `tabStop` |
 | `search/FoundChoice` | One choice of `/search` (When, Project, Board): a button that says what is chosen, and its list. | `name`, `any`, `value`, `options`, `onPick`, `phone`, `note` |
 | `sessions/HelperSaid` | The card "Said by helper X" on top of a session's page: a message of a helper that is only in that session's capture. | `sid`, `agent`, `turn`, `said`, `phone` |
 | `search/SearchFilter` | What the Filter button of `/search` holds; the address is read once in `lib/searchFilters.ts`. | `kb`, `params`, `mode`, `noModel`, `sort`, `set`, `setMany` |
@@ -88,7 +90,8 @@ else comes from the daemon over HTTP + SSE.
 |---|---|---|
 | `useDocs` | `(kb, query: DocsQueryParams, pageSize=200) → {rows, total, isLoading, hasMore, error, loadMore, refresh}` | `GET /docs` (paged, debounced, AbortController) |
 | `useSearch` | `(q, mode, kb?) → {hits, ms, embedMs, cacheHit, loading, error}` | `GET /search` (150ms debounce) |
-| `useWideSearch` | `({q, entered, reference, documents, conversations, memories, boards, terminals, except, …}) → a part each: {state, rows, near, more, missing, retry}` | `GET /search?scope=all&holds=…&except=…`, `POST /sessions/find`, `POST /slates-search`, `POST /lookup` (after a 600 ms pause or Enter; not invalidated by SSE; pinned with `kb search` by `tests/fixtures/search-asks.json`) |
+| `useWideSearch` | `({q, entered, reference, documents, conversations, memories, boards, terminals, except, kept, called, …}) → a part each: {state, rows, near, runs?, more, missing, retry}` | `GET /search?scope=all&holds=…&except=…`, `POST /sessions/find`, `POST /slates-search`, `POST /lookup` (after a 600 ms pause or Enter; not invalidated by SSE; `kept` is the project and time of the memories, `called` the projects that share the chosen name; pinned with `kb search` by `tests/fixtures/search-asks.json`) |
+| `useSearchWords` | `({q, entered, on, kinds}) → {waiting, answer?}`: which word of a search is nowhere, and what could be meant | `POST /search/words`, only when the page Search has two rows or fewer (finite `staleTime`, no retry; a failure is not shown; pinned with `kb search` by `tests/fixtures/search-asks.json`) |
 | `useReview` | `(kb, artifactId) → {file, loading, error, staleCommentIds, …}` — one mutation per action (`addComment`, `resolveComment`, `editComment`, …) plus `setVerdict` | `GET/POST /review/{id}` + `comments.updated`, `comment.anchor_stale/_resolved` SSE |
 | `useReadingProgress` | `(kb?) → Map<id, {pct, isDone}>` — the furthest point and the state as the daemon answers them (`read_pct`, `read_state` on the caller's own open rows), never computed from the newest visit's scroll | `fetchHistory({kind:"open"})` + `history.recorded` SSE |
 | `useReadMark` | `(kb, id, live) → {state, mark, toggle} \| null` — the read state of the open document and the one action on it; also binds `x`. Key `["readingProgress", kb, "doc", id]`. A mark is undone from its toast | `GET …/artifacts/{id}/reading?lite=true`, `PUT …/artifacts/{id}/mark` |

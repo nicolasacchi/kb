@@ -113,10 +113,10 @@ test.describe("T18 phone Drive: composer", () => {
 });
 
 test.describe("T18 phone Drive: choice bar", () => {
-  test("shows only while the session is blocked; y sends the key; it goes away when the block clears", async ({ page }) => {
+  test("shows only while the session is blocked; Allow once sends the key of that option; it goes away when the block clears", async ({ page }) => {
     // The live-status poll is 10 s: flipping the fake's row is picked up on the next poll.
     test.setTimeout(90_000);
-    // OMPKEYS: y/n and the digits are the Claude bar's keys (omp's prompts do not take them).
+    // OMPKEYS: the digits are the Claude bar's keys (omp's prompts do not take them).
     const stats = (await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, viewer: VIEWER, harness: "claude" })) as Stats;
     stats.setBlocked(true, "Bash");
     await page.goto(`${BASE}/sessions/${SID}`);
@@ -125,14 +125,16 @@ test.describe("T18 phone Drive: choice bar", () => {
 
     const bar = page.locator(id("kb-drive-choicebar"));
     await expect(bar).toBeVisible({ timeout: 20_000 });
-    await expect(page.locator(id("kb-drive-choice-caption"))).toHaveText("Waiting on you: Bash");
-    await expect(page.locator(id("kb-drive-choice-1"))).toHaveAttribute("aria-label", "1. Yes");
+    await expect(page.locator(id("kb-drive-choice-caption"))).toContainText("Claude wants to run a command");
+    await expect(page.locator(id("kb-drive-choice-1"))).toHaveText("Allow once");
     // An answer that has only just appeared takes no press.
     await page.waitForTimeout(SETTLED);
-    await page.locator(id("kb-drive-choice-y")).click();
+    // The same two answers as everywhere, each with its place; no y and n beside them.
+    await expect(page.locator(".kb-perm__answer")).toHaveText(["Allow once", "Deny"]);
+    await page.locator(id("kb-drive-choice-1")).click();
     await expect.poll(() => ops(stats)).toEqual(["keys"]);
     // The prompt it is for goes with it; the daemon looks for it on the screen before it writes the key.
-    expect(stats.drive[0].json).toEqual({ keys: ["y"], viewer: VIEWER, prompt: stats.prompt!.token });
+    expect(stats.drive[0].json).toEqual({ keys: ["1"], viewer: VIEWER, prompt: stats.prompt!.token });
 
     stats.setBlocked(false);
     await expect(bar).toBeHidden({ timeout: 30_000 });
@@ -147,7 +149,7 @@ test.describe("T18 phone Drive: choice bar", () => {
       viewer: VIEWER,
     })) as Stats;
     const marking = (label: string) => ({
-      lines: [" Bash: cargo test", ...["Approve", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
+      lines: [" Bash: cargo test", ...["Approve", "Approve bash for this session", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
       token: `e2e ${label}`,
     });
     stats.prompt = marking("Approve");
@@ -155,19 +157,21 @@ test.describe("T18 phone Drive: choice bar", () => {
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     const enter = page.locator(id("kb-drive-choice-Enter"));
-    await expect(enter).toHaveText("Approve", { timeout: 20_000 });
+    await expect(enter).toHaveText("Allow once", { timeout: 20_000 });
     // No key that trusts the selection to be where the prompt put it.
     await expect(page.locator(`${id("kb-drive-choice-approve")}, ${id("kb-drive-choice-session")}`)).toHaveCount(0);
     // The prompt is read twice, and the bar has stood still for a while: the next read is the refusal's.
     await page.waitForTimeout(1_500 + SETTLED);
     stats.replyDrive("keys", 409, { type: "urn:kb:errors:term-prompt-changed", title: "Conflict", detail: "the question changed" });
-    stats.prompt = marking("Deny");
+    stats.prompt = marking("Approve bash for this session");
     await enter.click();
-    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
-    await expect(enter).toHaveText("Deny");
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The question changed. Nothing was sent. Check it and answer again.");
+    await expect(enter).toHaveText("Approve bash for this session");
+    // It is another answer: it does not take the place of Allow once.
+    await expect(enter).toHaveAttribute("data-place", "other");
     await page.waitForTimeout(SETTLED);
     await enter.click();
-    await expect.poll(() => stats.drive.map((c) => c.json)).toEqual(["Approve", "Deny"].map((o) => ({ keys: ["Enter"], prompt: `e2e ${o}`, viewer: VIEWER })));
+    await expect.poll(() => stats.drive.map((c) => c.json)).toEqual(["Approve", "Approve bash for this session"].map((o) => ({ keys: ["Enter"], prompt: `e2e ${o}`, viewer: VIEWER })));
   });
 
   test("Enter on a blocked row is refused 409 and the reason shows as the caption", async ({ page }) => {

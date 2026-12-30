@@ -89,17 +89,23 @@ enum Cmd {
         /// Look for one kind only.
         #[arg(long, value_enum)]
         kind: Option<commands::search_groups::Kind>,
+        /// Look for the runs that worked by themselves (`claude -p`, `codex
+        /// exec`, `omp -p`), most of them started by an agent. The other
+        /// searches only say how many there are.
+        #[arg(long, conflicts_with = "kind")]
+        runs: bool,
         /// The same thought in other words, for example in the other
         /// language. Both are searched and joined. May be repeated.
         #[arg(long, value_name = "WORDS")]
         also: Vec<String>,
-        /// The project of a conversation, the board of a post, the memories
-        /// kept in or linked to that project. Leaves documents out (use
-        /// `--kb`).
+        /// Only what is of this project, by the name a hit shows or by its id.
+        /// Memories: those kept in it or linked to it. Documents: the corpora
+        /// kb knows to be its. Posts: the board with this name. Two projects
+        /// with one name are both searched, and the answer says so.
         #[arg(long, value_name = "NAME")]
         project: Option<String>,
         /// today, yesterday, week, month or a date (YYYY-MM-DD): when a message
-        /// or post was written, a memory was kept, a document changed.
+        /// or post was written, a memory was kept, a document last changed.
         #[arg(long, value_name = "WHEN")]
         since: Option<String>,
         /// Conversations and posts of one tool. Leaves documents and memories
@@ -505,9 +511,10 @@ enum Cmd {
         /// Restrict to one project folder (basename or full cwd).
         #[arg(long)]
         folder: Option<String>,
-        /// Restrict to one project: a registered `[projects.*]` id, the
-        /// name of a repository (all its working copies), or a raw
-        /// project_key (that one folder). Composes (AND) with --folder.
+        /// Restrict to one project, by the name a list shows or by its id: a
+        /// registered `[projects.*]` id, the name of a repository (all its
+        /// working copies), or a raw project_key (that one folder). Projects
+        /// with one name are all searched. Composes (AND) with --folder.
         // Provenance: W4/W3.A
         #[arg(long)]
         project: Option<String>,
@@ -3154,7 +3161,7 @@ enum SessionsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Search sessions by keyword (title / first prompt / folder).
+    /// Search sessions by keyword (title / first prompt / folder / the name you gave it).
     Search {
         query: String,
         #[arg(long)]
@@ -3585,6 +3592,19 @@ enum SessionsAction {
         /// Report what would be written without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Internal, for kb's own buttons: copy the session file as it is, under
+        /// a new id, for another way of the conversation.
+        #[arg(long, hide = true, requires = "new_session_id", conflicts_with_all = [
+            "to", "transplant", "budget", "tail", "cwd", "from_capture", "from",
+            "daemon", "out", "print", "launch", "dry_run",
+        ])]
+        exact: bool,
+        /// Internal, with --exact: the turn id of the message the copy ends before.
+        #[arg(long, hide = true, requires = "exact")]
+        before: Option<String>,
+        /// Internal, with --exact: the id of the copy.
+        #[arg(long = "session-id", hide = true, requires = "exact")]
+        new_session_id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -3638,6 +3658,10 @@ enum SessionsAction {
         /// Write the lineage. Absent = dry-run; nothing is written.
         #[arg(long)]
         apply: bool,
+        /// Instead: read every saved session once for which session it came
+        /// from (another way, a step back, a copy), and print what is found.
+        #[arg(long)]
+        links: bool,
         /// The omp sessions directory to walk (default `~/.omp/agent/sessions`).
         #[arg(long)]
         sessions_dir: Option<std::path::PathBuf>,
@@ -3809,6 +3833,7 @@ enum DeskAction {
         /// Stable slug (output filename is `<slug>.<ext>`).
         #[arg(long = "as")]
         as_slug: String,
+        /// Default: `[server.capture] desk_kb` of the daemon.
         #[arg(long)]
         kb: Option<String>,
         #[arg(long)]
@@ -3836,6 +3861,7 @@ enum DeskAction {
         /// 12-hex id or source-relative path.
         target: String,
         file: String,
+        /// Default: `[server.capture] desk_kb` of the daemon.
         #[arg(long)]
         kb: Option<String>,
         /// New expiry from now (`45m`, `24h`, `7d`); otherwise it stays.
@@ -3846,8 +3872,17 @@ enum DeskAction {
         #[arg(long)]
         daemon: Option<String>,
     },
+    /// Print the corpus of the desk: what `offer`, `ls`, `update` and `wait`
+    /// use without `--kb` (`[server.capture] desk_kb`). Exit 1 when none is set.
+    Where {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
     /// List desk drafts via `GET /api/desk`.
     Ls {
+        /// Default: `[server.capture] desk_kb` of the daemon.
         #[arg(long)]
         kb: Option<String>,
         /// Fleet-wide (no kb filter); adds a KB column.
@@ -3869,6 +3904,7 @@ enum DeskAction {
         timeout: Option<u64>,
         #[arg(long)]
         json: bool,
+        /// Default: `[server.capture] desk_kb` of the daemon.
         #[arg(long)]
         kb: Option<String>,
         #[arg(long)]
@@ -5749,6 +5785,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Search {
             q,
             kind,
+            runs,
             also,
             project,
             since,
@@ -5782,6 +5819,7 @@ async fn run(cli: Cli) -> Result<()> {
                 commands::search::Choices {
                     also,
                     kind,
+                    runs,
                     project,
                     since,
                     tool,
@@ -6316,6 +6354,9 @@ async fn run(cli: Cli) -> Result<()> {
                         bearer.as_deref(),
                     )
                     .await
+                }
+                DeskAction::Where { json, daemon } => {
+                    commands::desk::home(json, daemon.as_deref(), bearer.as_deref()).await
                 }
                 DeskAction::Ls {
                     kb,
@@ -7697,8 +7738,20 @@ async fn run(cli: Cli) -> Result<()> {
                 print,
                 launch,
                 dry_run,
+                exact,
+                before,
+                new_session_id,
                 json,
             } => {
+                if let Some(new_session_id) = new_session_id.filter(|_| exact) {
+                    return commands::sessions_exact::run(commands::sessions_exact::ExactArgs {
+                        session_id,
+                        before,
+                        new_session_id,
+                        claude_config_dir,
+                        json,
+                    });
+                }
                 let bearer = read_bearer();
                 let args = commands::sessions_handoff::HandoffArgs {
                     session_id,
@@ -7753,11 +7806,21 @@ async fn run(cli: Cli) -> Result<()> {
             }
             SessionsAction::BackfillTree {
                 apply,
+                links,
                 sessions_dir,
                 batch,
                 daemon,
             } => {
                 let bearer = read_bearer();
+                if links {
+                    return commands::sessions_lineage::backfill_links(
+                        apply,
+                        sessions_dir.as_ref(),
+                        daemon.as_deref(),
+                        bearer.as_deref(),
+                    )
+                    .await;
+                }
                 commands::sessions_lineage::backfill_tree(
                     apply,
                     sessions_dir.as_ref(),
@@ -9752,6 +9815,26 @@ mod tests {
             let args = ["kb", "ebook"].iter().chain(wrong);
             assert!(Cli::try_parse_from(args).is_err(), "{wrong:?}");
         }
+    }
+
+    /// `--exact` is for kb's own buttons: it wants the id of the copy, goes with no
+    /// other product of the verb, and the help does not name it.
+    #[test]
+    fn the_exact_copy_is_an_internal_option() {
+        use clap::CommandFactory as _;
+        let verb = ["kb", "sessions", "handoff", "a1", "--exact"];
+        let with = |more: &[&str]| Cli::try_parse_from(verb.iter().chain(more).copied());
+        assert!(with(&["--session-id", "b2", "--before", "t-1", "--json"]).is_ok());
+        assert!(with(&[]).is_err());
+        assert!(with(&["--session-id", "b2", "--launch"]).is_err());
+        assert!(
+            Cli::try_parse_from(["kb", "sessions", "handoff", "a1", "--before", "t-1"]).is_err()
+        );
+        let mut cli = Cli::command();
+        let sessions = cli.find_subcommand_mut("sessions").unwrap();
+        let handoff = sessions.find_subcommand_mut("handoff").unwrap();
+        let help = handoff.render_long_help().to_string();
+        assert!(help.contains("--transplant") && !help.contains("--exact"));
     }
 
     /// v0.44 X4 — `sessions rescrub --dry-run` is a no-op spelling of the

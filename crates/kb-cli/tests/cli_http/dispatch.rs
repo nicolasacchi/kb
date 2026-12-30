@@ -1152,7 +1152,8 @@ async fn ask_fake(cfg: AskCfg) -> AskFake {
                 let (head, body) = read_request(&mut sock).await;
                 let first = head.lines().next().unwrap_or("").to_string();
                 let line = first.trim_end_matches(" HTTP/1.1").to_string();
-                let resp = if line.starts_with("POST /api/dispatch") {
+                let link = line == "POST /api/sessions/links";
+                let resp = if link || line.starts_with("POST /api/dispatch") {
                     s2.lock().unwrap().push((
                         line.clone(),
                         serde_json::from_str(&body).unwrap_or(Value::Null),
@@ -1258,9 +1259,13 @@ fn run_ask(
         .env("FAKE_DIR", dir)
         .env(bin_env, &bin)
         .env("KB_SESSION_ID", "parent-1")
+        .env_remove("KB_TERM_ID")
         .env("CLAUDE_CODE_SESSION_ID", "parent-claude-id")
         .args(["dispatch", "--daemon", &fake.url])
         .args(args);
+    if dir.join("in-terminal").exists() {
+        cmd.env("KB_TERM_ID", "abcd1234");
+    }
     if let Some(s) = stdin {
         cmd.write_stdin(s);
     }
@@ -1280,6 +1285,16 @@ fn argv_of(dir: &std::path::Path) -> Vec<String> {
         .collect();
     v.pop();
     v
+}
+
+/// The id `ask` chose for the copy: a lowercase uuid.
+fn new_id_of(dir: &std::path::Path) -> String {
+    let argv = argv_of(dir);
+    let at = argv.iter().position(|a| a == "--session-id").unwrap();
+    let id = argv[at + 1].clone();
+    assert_eq!(id.len(), 36, "{id}");
+    assert_eq!(id, id.to_lowercase());
+    id
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1307,6 +1322,8 @@ async fn ask_runs_the_observed_claude_fork_locally_and_reports_the_answer() {
             "--resume".into(),
             "child-1".into(),
             "--fork-session".into(),
+            "--session-id".into(),
+            new_id_of(dir.path()),
             "--output-format".into(),
             "json".into(),
             "--permission-mode".into(),
@@ -1346,6 +1363,36 @@ async fn ask_runs_the_observed_claude_fork_locally_and_reports_the_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_in_a_terminal_tells_the_daemon_the_pair_before_and_after() {
+    for (out, ended) in [(CLAUDE_OK, "opened"), ("not json", "failed")] {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("in-terminal"), "").unwrap();
+        let fake = ask_fake(happy(cwd.path(), "claude")).await;
+        run_ask(
+            dir.path(),
+            &fake,
+            "KB_DISPATCH_CLAUDE_BIN",
+            out,
+            &["ask", "child-1", "q"],
+            None,
+        );
+        let step = |state: &str| {
+            json!({
+                "term": "abcd1234", "session": "parent-1", "request": "ask-d-7",
+                "kind": "question", "state": state,
+                "from": {"harness": "claude", "session_id": "child-1"},
+                "child": {"harness": "claude", "session_id": new_id_of(dir.path())},
+            })
+        };
+        assert_eq!(
+            fake.posts("/api/sessions/links"),
+            vec![step("planned"), step(ended)]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hostile_question_runs_as_plain_text_and_nothing_executes() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
@@ -1366,7 +1413,7 @@ async fn a_hostile_question_runs_as_plain_text_and_nothing_executes() {
     );
     assert_eq!(r.code, 0, "{}", r.err);
     let argv = argv_of(dir.path());
-    assert_eq!(argv.len(), 11, "{argv:?}");
+    assert_eq!(argv.len(), 13, "{argv:?}");
     assert_eq!(argv[1], format!("{ASK_PREFIX}{q}"));
     assert_eq!(
         argv[2..],
@@ -1374,6 +1421,8 @@ async fn a_hostile_question_runs_as_plain_text_and_nothing_executes() {
             "--resume",
             "child-1",
             "--fork-session",
+            "--session-id",
+            new_id_of(dir.path()).as_str(),
             "--output-format",
             "json",
             "--permission-mode",
@@ -1413,7 +1462,7 @@ async fn ask_reads_stdin_clamps_the_bounds_and_json_is_one_object() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ask_runs_the_observed_omp_fork_and_names_no_fork_session() {
+async fn ask_runs_the_omp_fork_under_an_id_of_its_own_and_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
     let fake = ask_fake(happy(cwd.path(), "omp")).await;
@@ -1433,12 +1482,17 @@ async fn ask_runs_the_observed_omp_fork_and_names_no_fork_session() {
             "-p".to_string(),
             "--fork".into(),
             "child-1".into(),
+            "--session-id".into(),
+            new_id_of(dir.path()),
             format!("{ASK_PREFIX}who are you?"),
         ]
     );
     assert_eq!(
         fake.posts("/d-7/fork-report"),
-        vec![json!({"session_id": "parent-1", "outcome": "answered", "answer": "FORKED"})]
+        vec![json!({
+            "session_id": "parent-1", "outcome": "answered", "answer": "FORKED",
+            "fork_session_id": new_id_of(dir.path()),
+        })]
     );
 }
 

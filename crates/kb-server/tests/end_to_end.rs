@@ -24147,6 +24147,7 @@ async fn capture_rejects_oversize_413() {
         max_file_bytes: Some(16),
         max_request_bytes: None,
         default_kb: None,
+        desk_kb: None,
     });
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
         .await
@@ -24181,6 +24182,7 @@ async fn capture_multi_file_batch_combined_size_succeeds_under_max_request_bytes
         max_file_bytes: Some(1024 * 1024), // 1 MiB per file
         max_request_bytes: None,           // defaults to 64 MiB
         default_kb: None,
+        desk_kb: None,
     });
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
         .await
@@ -24234,6 +24236,7 @@ async fn capture_content_length_over_max_request_bytes_returns_413_with_detail()
         max_file_bytes: None,
         max_request_bytes: Some(512),
         default_kb: None,
+        desk_kb: None,
     });
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
         .await

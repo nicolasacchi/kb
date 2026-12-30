@@ -33,7 +33,7 @@ describe.each(["computer", "phone"])("the doors from the Terminals page, on a %s
   };
 
   it.each([
-    ["hub-boards", "All boards", "/slates"],
+    ["hub-boards", "Boards", "/slates"],
     ["hub-dispatch", "Dispatch", "/dispatch"],
   ])("%s is there with its name and leads to its page", (id, name, to) => {
     open();

@@ -726,3 +726,60 @@ fn a_runner_that_predates_browse_roots_answers_bad_request_to_the_unknown_field(
         br#"{"op":"fs_ls","id":"abcd1234","root":"browse:0","path":"","browse_roots":["/srv/a"]}"#;
     assert!(kb_term::runner::rpc::parse_request(ok).is_ok());
 }
+
+/// KEEPPLANS: a document below the folder of a session that has no terminal.
+#[tokio::test]
+async fn a_document_is_read_without_a_session_and_only_below_its_folder() {
+    let s = serve_runner(true).await;
+    let (mut r, mut w) = open(&s.sock).await;
+    let folder = s.browse.clone();
+    write(&folder, "docs/plan.md", b"# Plan\n");
+    write(&folder, "page.HTML", b"<p>x</p>");
+    write(&folder, "notes.txt", b"text");
+    write(&folder, ".env.md", b"KEY=1");
+    write(folder.parent().unwrap(), "outside.md", b"not yours");
+    std::os::unix::fs::symlink(
+        folder.parent().unwrap().join("outside.md"),
+        folder.join("link.md"),
+    )
+    .unwrap();
+    let ask = |cwd: &Path, path: &str| {
+        format!(
+            "{{\"v\":1,\"op\":\"fs_doc\",\"cwd\":{:?},\"path\":{path:?}}}",
+            cwd.to_str().unwrap()
+        )
+    };
+    let (head, body) = get_ok(&mut r, &mut w, &ask(&folder, "docs/plan.md")).await;
+    assert_eq!(body, b"# Plan\n");
+    assert_eq!(head["size"], 7);
+    assert_eq!(head["name"], "plan.md");
+    // The connection stays in step after the raw bytes.
+    let (_, body) = get_ok(&mut r, &mut w, &ask(&folder, "page.HTML")).await;
+    assert_eq!(body, b"<p>x</p>");
+    let absolute = folder.join("docs/plan.md");
+    for (path, code) in [
+        ("../outside.md", "outside-root"),
+        ("docs/../../outside.md", "outside-root"),
+        ("link.md", "not-a-file"),
+        ("notes.txt", "not-a-file"),
+        (".env.md", "denied"),
+        ("gone.md", "not-found"),
+        ("", "bad-request"),
+        (absolute.to_str().unwrap(), "bad-request"),
+    ] {
+        let got = refused(&mut r, &mut w, &ask(&folder, path)).await;
+        assert_eq!(got, code, "{path}");
+    }
+    let ssh = folder.join(".ssh");
+    write(&ssh, "a.md", b"x");
+    for (cwd, code) in [
+        (Path::new("/"), "bad-request"),
+        (Path::new("relative"), "bad-request"),
+        (ssh.as_path(), "denied"),
+        (folder.join("no-such-folder").as_path(), "not-found"),
+    ] {
+        let got = refused(&mut r, &mut w, &ask(cwd, "a.md")).await;
+        assert_eq!(got, code, "{}", cwd.display());
+    }
+    s.stop().await;
+}

@@ -201,6 +201,32 @@ m="$(KB_CAPTURE_TERM=ab12cd34ef meta_of /p/own $'/x\nterm=forged0001')"
 [ "$(term_of "$m")" = "term=ab12cd34ef" ] && ok "a newline in the cwd does not forge a terminal" || bad "a newline in the cwd forged a terminal ($(term_of "$m"))"
 m="$(unset KB_CAPTURE_TERM; meta_of /p/own $'/x\nterm=forged0001')"
 [ "$(term_of "$m")" = "term=" ] && ok "nor one where there is none" || bad "nor one where there is none ($(term_of "$m"))"
+parent_of() { printf '%s\n' "$1" | grep '^parent=' | tail -1; }
+m="$(KB_CAPTURE_PARENT=boss-1 meta_of /p/own $'/x\nparent=forged')"
+[ "$(parent_of "$m")" = "parent=boss-1" ] && ok "the session that started a run is recorded, and a newline does not forge it" || bad "the session that started a run ($(parent_of "$m"))"
+m="$(unset KB_CAPTURE_PARENT; meta_of /p/own $'/x\nparent=forged')"
+[ "$(parent_of "$m")" = "parent=" ] && ok "nor one where there is none" || bad "a parent where there is none ($(parent_of "$m"))"
+
+echo "== who started a run is the first session in the environment that is not its own =="
+by() { # <own id> [NAME=value ...] -> KB_CAPTURE_PARENT
+  local own="$1"; shift
+  (
+    unset KB_LAUNCHED_BY KB_SESSION_ID CLAUDE_CODE_SESSION_ID GROK_SESSION_ID CODEX_THREAD_ID
+    [ "$#" -eq 0 ] || export "$@"
+    hook_capture_parent "$own"
+    printf '%s' "$KB_CAPTURE_PARENT"
+  )
+}
+by_is() { [ "$2" = "$3" ] && ok "$1" || bad "$1 (got '$3')"; }
+by_is "the id kb gave the shell of the agent" a-1 "$(by me KB_SESSION_ID=a-1 CLAUDE_CODE_SESSION_ID=b-2)"
+by_is "else the one of Claude Code" b-2 "$(by me CLAUDE_CODE_SESSION_ID=b-2)"
+by_is "else the one of codex" c-3 "$(by me CODEX_THREAD_ID=c-3)"
+by_is "never the session itself" b-2 "$(by a-1 KB_SESSION_ID=a-1 CLAUDE_CODE_SESSION_ID=b-2)"
+by_is "nobody" "" "$(by me CLAUDE_CODE_SESSION_ID=me)"
+by_is "other text is no id" "" "$(by me KB_SESSION_ID='a b' CLAUDE_CODE_SESSION_ID=$'x\ny' GROK_SESSION_ID=-x)"
+by_is "omp says it itself, after it wrote its own id" z-9 "$(by me KB_LAUNCHED_BY=z-9 KB_SESSION_ID=me)"
+by_is "and also that there was nobody" "" "$(by me KB_LAUNCHED_BY= KB_SESSION_ID=main CLAUDE_CODE_SESSION_ID=b-2)"
+
 last_is "a newline in the cwd does not forge a corpus" "sessions_dir=/p/own" "$(meta_of /p/own $'/x\nsessions_dir=/forged')"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

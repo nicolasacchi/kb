@@ -21,7 +21,7 @@ export type NowSectionId = (typeof NOW_SECTION_ORDER)[number];
 
 export const LIVE_FRESH = "live, polled 10 s";
 export const CAPTURE_FRESH = "as of last capture";
-export const SLATE_FRESH = "as of slate update";
+export const SLATE_FRESH = "as of board update";
 export const TERMS_FRESH = "live, updates on change";
 const ANSWER_CLAMP = 600;
 const SIBLING_CAP = 8;

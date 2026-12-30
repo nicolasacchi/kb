@@ -2,10 +2,11 @@
 // The list behind the corpus pill: what is shown, what stays closed, what a
 // search finds, and the keyboard.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { rememberKb } from "../../api/prefs";
 import type { MenuCorpus } from "../../lib/corpusGroups";
+import { forgetProjectHere, getProjectHere, setProjectHere } from "../../lib/projectHere";
 import CorpusPicker from "./CorpusPicker";
 
 const h = vi.hoisted(() => ({ kbs: undefined as unknown, opts: undefined as unknown }));
@@ -60,9 +61,25 @@ beforeEach(() => {
   window.localStorage.clear();
   onClose.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  act(forgetProjectHere);
+});
 
 describe("CorpusPicker", () => {
+  it("lists the corpora of the project the person comes from first, under its name, and chooses none", () => {
+    setProjectHere({ ...getProjectHere(), place: "terminal:t1", project: "garden", label: "garden", corpora: ["quiet", "books"] });
+    rememberKb("books");
+    rememberKb("canon");
+    mount();
+    expect(screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["This project: garden", "Recent", "Active"]);
+    // A quiet one is not behind the closed row then, and none is listed twice.
+    expect(texts()).toEqual(["quiet 7", "books 7", "canon 7", "atlas 7", "drafts 7", "essays 7"]);
+    expect(where()).toBe("/?view=list&kb=canon");
+    press("Enter");
+    expect(where()).toBe("/?view=list&kb=quiet");
+  });
+
   it("shows the last used, the active ones, and one closed row for the others", () => {
     rememberKb("old-notes");
     rememberKb("canon");

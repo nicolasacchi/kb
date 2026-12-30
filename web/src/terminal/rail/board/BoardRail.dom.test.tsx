@@ -181,15 +181,15 @@ describe("BoardRail", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("a session without a project slug, and a 404 slate, both read No slate for this project", async () => {
+  it("a session without a project slug, and a 404 slate, both read No board for this project", async () => {
     detailMock.mockReturnValue({ detail: {} });
     mount();
-    expect(await screen.findByText("No slate for this project")).toBeTruthy();
+    expect(await screen.findByText("No board for this project")).toBeTruthy();
     cleanup();
     detailMock.mockReturnValue({ detail: { project_slug: "demo" } });
     boardReply = problem(404, "slate-unknown", "Not Found");
     mount();
-    expect(await screen.findByText("No slate for this project")).toBeTruthy();
+    expect(await screen.findByText("No board for this project")).toBeTruthy();
   });
 
   it("no slate is an answer: another mount and the tab's badge do not ask again, a first post does", async () => {
@@ -206,11 +206,11 @@ describe("BoardRail", () => {
     );
     const reads = (): number => vi.mocked(fetch).mock.calls.filter(([u]) => String(u).includes("/api/slates/demo")).length;
     render(ui);
-    await screen.findByText("No slate for this project");
+    await screen.findByText("No board for this project");
     cleanup();
     render(ui);
     // The session is read again first; the slate is not.
-    await screen.findByText("No slate for this project");
+    await screen.findByText("No board for this project");
     expect(reads()).toBe(1);
     // What the event of the first post does (api/queryClient.ts).
     boardReply = { status: 200, body: full() };
@@ -223,19 +223,19 @@ describe("BoardRail", () => {
     detailMock.mockReturnValue({ detail: null, loading: true });
     mount();
     expect(screen.getByText("Loading the session")).toBeTruthy();
-    expect(screen.queryByText("No slate for this project")).toBeNull();
+    expect(screen.queryByText("No board for this project")).toBeNull();
     cleanup();
     detailMock.mockReturnValue({ detail: null, loading: false });
     mount();
     expect(await screen.findByText("Could not load the session")).toBeTruthy();
-    expect(screen.queryByText("No slate for this project")).toBeNull();
+    expect(screen.queryByText("No board for this project")).toBeNull();
   });
 
   it("a daemon failure is not dressed up as an empty slate", async () => {
     boardReply = problem(500, "x", "Internal Server Error");
     mount();
     expect(await screen.findByText("Could not load the board")).toBeTruthy();
-    expect(screen.queryByText("No slate for this project")).toBeNull();
+    expect(screen.queryByText("No board for this project")).toBeNull();
   });
 
   it("answers in place: posts the exact body, then closes the form", async () => {

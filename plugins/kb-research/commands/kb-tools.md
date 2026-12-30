@@ -19,7 +19,7 @@ author, index, search, and explore artifacts — for example:
   <name>` forces a full re-scan).
 - `kb search "<words>"` — look something up: documents, past conversations,
   memories, boards (`--kind` for one; `--also` for the same words in the other
-  language). Each hit prints the `kb show <ref>` command that opens it. Before a
+  language; `--project` and `--since` for a part of them). Each hit prints the `kb show <ref>` command that opens it. Before a
   risky attempt, `--kind boards` shows what already failed.
 - `kb find <name>` / `kb search "<query>" --kb <name>` — locate artifacts of one
   kb.

@@ -78,7 +78,7 @@ impl Reach {
 
 /// `memory-alpha` holds the memories of the project `alpha`, and a link to
 /// either name means that project.
-pub(super) fn project_name(kb: &str) -> &str {
+pub(in crate::routes) fn project_name(kb: &str) -> &str {
     kb.strip_prefix("memory-")
         .filter(|rest| !rest.is_empty())
         .unwrap_or(kb)

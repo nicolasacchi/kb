@@ -25,6 +25,7 @@ import {
   whatWasDone,
   type DayStart,
 } from "./day";
+import { mkWay, ORIGIN_WORDS } from "./sessionWays.testutil";
 import { formatHistoryTime } from "./time";
 
 const HOUR = 3600;
@@ -227,6 +228,15 @@ describe("the words", () => {
     expect(copied).toContain("- **tidy up** (Claude Code, ");
   });
 
+  it("copies the ways of one conversation as one, and says which came from which", () => {
+    const family = { family: "s-first", way_count: 2 };
+    const sessions = [talk({ ...family, session_id: "s-2", origin: mkWay() }), talk({ ...family, session_id: "s-first" })];
+    const copied = dayMarkdown(answer({ projects: [project({ sessions })] }), "2026-05-01", 1, undefined, "en-US");
+    expect(copied).toContain("1 project · 2 conversations · ");
+    expect(copied).toContain("\n2 conversations · 5 commits");
+    expect(copied.split(ORIGIN_WORDS)).toHaveLength(2);
+  });
+
   it("copies an empty day as one", () => {
     const none = answer({ projects: [], projects_total: 0, totals: undefined });
     expect(dayMarkdown(none, "2026-05-01", 1, undefined, "en-US")).toBe("# Friday, May 1, 2026\n\nNothing recorded.\n");
@@ -266,6 +276,9 @@ describe("the words", () => {
     expect(groupSums(p)).toBe("3 conversations, 5 commits, 5 documents");
     expect(shortWords(short)).toBe("14 short runs, 1 commit");
     expect(shortWords({ ...short, total: 1, commits: 0 })).toBe("1 short run");
+    // The ways of one conversation are one.
+    const [one] = p.sessions;
+    expect(groupSums(project({ talks_total: 2, commit_count: 0, written: undefined, sessions: [{ ...one, family: "f" }, { ...one, family: "f" }] }))).toBe("1 conversation");
     expect(moreConversations(p)).toBe("2 more conversations");
     expect(moreConversations(project({ talks_total: 1 }))).toBeNull();
     // A daemon that does not fold short runs says none.

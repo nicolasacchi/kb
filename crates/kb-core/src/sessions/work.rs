@@ -2,21 +2,23 @@
 //! pieces of work by a FIXED ladder of named terms. Surfaced, never scored
 //! (#11): no module under `sessions/` that ranks may name this module.
 //!
-//! The ladder is the wire contract: [`TERMS`] lists the five grouping
+//! The ladder is the wire contract: [`TERMS`] lists the six grouping
 //! terms in the order edges are applied, and a group's `term` is the first
 //! term that contributed an edge (`"alone"` when none did). There is no
 //! score, rank, weight, confidence or relevance anywhere in this module:
 //! groups are ordered by recency only (last activity, newest first).
 //!
 //! Inputs are the per-capture rows the route scans (newest capture per
-//! session), plus slate-takeover edges derived from slate structure only.
+//! session), plus slate-takeover edges derived from slate structure only, plus
+//! which conversation a session is of ([`super::links`]): the ways of one, and
+//! what it was handed over to, are one piece of work.
 //! [`group_work`] is deterministic and independent of input order.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The fixed ladder: term names in the order edges are applied. `term` of
 /// a group is the first of these that contributed at least one edge.
-pub const TERMS: [&str; 5] = ["tree", "segment", "job", "slate_take", "cwd_time"];
+pub const TERMS: [&str; 6] = ["tree", "segment", "link", "job", "slate_take", "cwd_time"];
 
 /// Weak `cwd_time` links only join two singletons whose start follows the
 /// previous one's end by at most this many seconds (inclusive).
@@ -55,6 +57,19 @@ pub struct TakeEdge {
     pub slug: String,
     pub from_session: String,
     pub to_session: String,
+}
+
+/// Which conversation a session is of. Two sessions of one conversation join,
+/// whether or not the first one of it is in the window or saved at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkLink {
+    /// By the id of its first part.
+    pub session: String,
+    pub conversation: String,
+    /// A side question, or a way in which nothing was said yet, is no member of
+    /// the conversation: while one of its members is in the window it is left
+    /// out, and counted nowhere.
+    pub member: bool,
 }
 
 /// One logical session inside a group: the row set of one
@@ -207,10 +222,26 @@ fn member_order(nodes: &[Node], rows: &[&WorkSession], a: usize, b: usize) -> st
 /// Group `sessions` into pieces of work. Deterministic: inputs are sorted
 /// by `(started_at, kb, session_id)` first, so the output is identical for
 /// any permutation of the inputs.
-pub fn group_work(sessions: &[WorkSession], takes: &[TakeEdge]) -> WorkOutcome {
+pub fn group_work(sessions: &[WorkSession], takes: &[TakeEdge], links: &[WorkLink]) -> WorkOutcome {
+    let by_session: HashMap<&str, &WorkLink> =
+        links.iter().map(|l| (l.session.as_str(), l)).collect();
+    let link_of = |r: &WorkSession| {
+        let id = r.segment_of.as_deref().unwrap_or(&r.session_id);
+        by_session.get(id).copied()
+    };
+    let present: HashSet<&str> = sessions
+        .iter()
+        .filter_map(link_of)
+        .filter(|l| l.member)
+        .map(|l| l.conversation.as_str())
+        .collect();
+    let left_out = |r: &WorkSession| {
+        link_of(r).is_some_and(|l| !l.member && present.contains(l.conversation.as_str()))
+    };
+
     // Canonical order first: every later iteration is then input-order
     // independent.
-    let mut rows: Vec<&WorkSession> = sessions.iter().collect();
+    let mut rows: Vec<&WorkSession> = sessions.iter().filter(|r| !left_out(r)).collect();
     rows.sort_by(|a, b| {
         (a.started_at, &a.kb, &a.session_id).cmp(&(b.started_at, &b.kb, &b.session_id))
     });
@@ -284,7 +315,29 @@ pub fn group_work(sessions: &[WorkSession], takes: &[TakeEdge]) -> WorkOutcome {
         }
     }
 
-    // --- step 2b: job ----------------------------------------------------
+    // --- step 2b: link ---------------------------------------------------
+    // The sessions of one conversation join, by its name: the one the others
+    // came from can lie outside the window, or be deleted.
+    let conversations: Vec<Option<&str>> = nodes
+        .iter()
+        .map(|n| {
+            by_session
+                .get(n.id.as_str())
+                .map(|l| l.conversation.as_str())
+        })
+        .collect();
+    {
+        let mut first: HashMap<&str, usize> = HashMap::new();
+        for (i, conversation) in conversations.iter().enumerate() {
+            let Some(conversation) = *conversation else {
+                continue;
+            };
+            let &mut at = first.entry(conversation).or_insert(i);
+            union(&mut parent, at, i);
+        }
+    }
+
+    // --- step 2c: job ----------------------------------------------------
     // Nodes sharing a job ulid join. A ulid carried by more than
     // `WORK_JOB_FANOUT_CAP` nodes adds no edges and is skipped instead.
     {
@@ -317,7 +370,7 @@ pub fn group_work(sessions: &[WorkSession], takes: &[TakeEdge]) -> WorkOutcome {
         }
     }
 
-    // --- step 2c: slate_take ---------------------------------------------
+    // --- step 2d: slate_take ---------------------------------------------
     // An edge joins only when BOTH session ids resolve to a node. Either
     // a row `session_id` or a row `segment_of` resolves, so a takeover
     // onto a chain resolves to its logical node.
@@ -398,7 +451,15 @@ pub fn group_work(sessions: &[WorkSession], takes: &[TakeEdge]) -> WorkOutcome {
     for (_root, members) in comps.iter() {
         // Which terms contributed an edge inside this component? The same
         // predicates as the strong phases, evaluated per component.
-        let terms = component_terms(members, &nodes, &rows, &node_index, &resolve, takes);
+        let terms = component_terms(
+            members,
+            &nodes,
+            &rows,
+            &node_index,
+            &resolve,
+            &conversations,
+            takes,
+        );
         let term = terms.first().copied().unwrap_or("alone");
 
         let mut members = members.clone();
@@ -541,6 +602,7 @@ fn component_terms(
     rows: &[&WorkSession],
     node_index: &HashMap<(String, String), usize>,
     resolve: &HashMap<(&str, &str), usize>,
+    conversations: &[Option<&str>],
     takes: &[TakeEdge],
 ) -> Vec<&'static str> {
     let mut terms: Vec<&'static str> = Vec::new();
@@ -572,7 +634,16 @@ fn component_terms(
         terms.push(TERMS[1]);
     }
 
-    // job: two members share a ulid that step 2b actually joined with.
+    // link: two members are of one conversation.
+    {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut named = members.iter().filter_map(|&i| conversations[i]);
+        if named.any(|c| !seen.insert(c)) {
+            terms.push(TERMS[2]);
+        }
+    }
+
+    // job: two members share a ulid that step 2c actually joined with.
     // A ulid carried by more than WORK_JOB_FANOUT_CAP nodes added no
     // edges there (it is a skipped term), so crediting it here would
     // over-report — the same cap, applied to global carrier counts,
@@ -612,7 +683,7 @@ fn component_terms(
             }
         }
         if job {
-            terms.push(TERMS[2]);
+            terms.push(TERMS[3]);
         }
     }
 
@@ -638,7 +709,7 @@ fn component_terms(
             }
         }
         if take {
-            terms.push(TERMS[3]);
+            terms.push(TERMS[4]);
         }
     }
 
@@ -648,8 +719,7 @@ fn component_terms(
     // term landed inside this component. `segment` is a fold (step 1),
     // not an edge, so it does not block attribution: two segment chains
     // joined only by the weak phase attribute as [segment, cwd_time].
-    let has_strong =
-        terms.contains(&TERMS[0]) || terms.contains(&TERMS[2]) || terms.contains(&TERMS[3]);
+    let has_strong = [0, 2, 3, 4].iter().any(|&i| terms.contains(&TERMS[i]));
     if !has_strong && members.len() > 1 {
         let mut seq: Vec<usize> = members.to_vec();
         seq.sort_by(|&a, &b| node_order(nodes, a, b));
@@ -667,7 +737,7 @@ fn component_terms(
             }
         }
         if chained {
-            terms.push(TERMS[4]);
+            terms.push(TERMS[5]);
         }
     }
 
@@ -697,7 +767,10 @@ mod tests {
 
     #[test]
     fn ladder_order_is_the_wire_contract() {
-        assert_eq!(TERMS, ["tree", "segment", "job", "slate_take", "cwd_time"]);
+        assert_eq!(
+            TERMS,
+            ["tree", "segment", "link", "job", "slate_take", "cwd_time"]
+        );
         assert_eq!(WORK_CWD_GAP_SECS, 1800);
         assert_eq!(WORK_JOB_FANOUT_CAP, 50);
         assert_eq!(WORK_MEMBERS_CAP, 25);
@@ -711,7 +784,7 @@ mod tests {
         let mut b = ws("smoke", "child-b", 150, 250);
         b.root_session_id = Some("root-x".to_string());
         b.parent_session_id = Some("root-x".to_string());
-        let out = group_work(&[a, b], &[]);
+        let out = group_work(&[a, b], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         let g = &out.groups[0];
         assert_eq!(g.term, "tree");
@@ -732,7 +805,7 @@ mod tests {
         let mut b = ws("smoke", "child-b", 150, 250);
         b.root_session_id = Some("root-x".to_string());
         b.parent_session_id = Some("root-x".to_string());
-        let out = group_work(&[a, b, root], &[]);
+        let out = group_work(&[a, b, root], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         let g = &out.groups[0];
         assert_eq!(g.key, "smoke:root-x");
@@ -749,7 +822,7 @@ mod tests {
         p1.segment_of = Some("x".to_string());
         let mut p2 = ws("smoke", "x-p02", 300, 450);
         p2.segment_of = Some("x".to_string());
-        let out = group_work(&[p1, p2], &[]);
+        let out = group_work(&[p1, p2], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         let g = &out.groups[0];
         assert_eq!(g.counts.logical_sessions, 1);
@@ -764,7 +837,7 @@ mod tests {
         a.job_ulids = vec!["ulid-1".to_string()];
         let mut b = ws("smoke", "b", 300, 400);
         b.job_ulids = vec!["ulid-1".to_string()];
-        let out = group_work(&[a, b], &[]);
+        let out = group_work(&[a, b], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].term, "job");
 
@@ -775,7 +848,7 @@ mod tests {
             s.job_ulids = vec!["ulid-big".to_string()];
             many.push(s);
         }
-        let out = group_work(&many, &[]);
+        let out = group_work(&many, &[], &[]);
         assert!(out
             .skipped
             .iter()
@@ -789,7 +862,7 @@ mod tests {
             s.job_ulids = vec!["ulid-50".to_string()];
             fifty.push(s);
         }
-        let out = group_work(&fifty, &[]);
+        let out = group_work(&fifty, &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].term, "job");
         assert!(out.skipped.is_empty());
@@ -816,7 +889,7 @@ mod tests {
                 to_session: "unknown".into(),
             },
         ];
-        let out = group_work(&[a, b.clone()], &takes);
+        let out = group_work(&[a, b.clone()], &takes, &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].term, "slate_take");
 
@@ -828,7 +901,7 @@ mod tests {
             from_session: "x".into(),
             to_session: "b".into(),
         }];
-        let out = group_work(&[p1, b], &edges);
+        let out = group_work(&[p1, b], &edges, &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].counts.logical_sessions, 2);
         assert_eq!(out.groups[0].terms, vec!["slate_take"]);
@@ -838,26 +911,26 @@ mod tests {
     fn cwd_time_links_only_singletons_within_the_gap() {
         let a = ws("smoke", "a", 1000, 1100);
         let b = ws("smoke", "b", 2900, 3000); // gap exactly 1800
-        let out = group_work(&[a.clone(), b.clone()], &[]);
+        let out = group_work(&[a.clone(), b.clone()], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].term, "cwd_time");
 
         let c = ws("smoke", "c", 2901, 3000); // gap 1801
-        let out = group_work(&[a.clone(), c.clone()], &[]);
+        let out = group_work(&[a.clone(), c.clone()], &[], &[]);
         assert_eq!(out.groups.len(), 2);
 
         let d = ws("smoke", "d", 1050, 1200); // overlap
-        let out = group_work(&[a.clone(), d.clone()], &[]);
+        let out = group_work(&[a.clone(), d.clone()], &[], &[]);
         assert_eq!(out.groups.len(), 2);
 
         let mut e = ws("smoke", "e", 1900, 2000);
         e.cwd = Some("/w/other".to_string());
-        let out = group_work(&[a.clone(), e.clone()], &[]);
+        let out = group_work(&[a.clone(), e.clone()], &[], &[]);
         assert_eq!(out.groups.len(), 2);
 
         let mut f = ws("smoke", "f", 1900, 2000);
         f.cwd = Some(String::new());
-        let out = group_work(&[a.clone(), f], &[]);
+        let out = group_work(&[a.clone(), f], &[], &[]);
         assert_eq!(out.groups.len(), 2);
 
         // 60 s after a TREE group: the tree group is not a singleton.
@@ -866,7 +939,7 @@ mod tests {
         child.root_session_id = Some("root-x".to_string());
         child.parent_session_id = Some("root-x".to_string());
         let late = ws("smoke", "late", 1160, 1200);
-        let out = group_work(&[root, child, late], &[]);
+        let out = group_work(&[root, child, late], &[], &[]);
         assert_eq!(out.groups.len(), 2, "{out:?}");
     }
 
@@ -891,7 +964,7 @@ mod tests {
             to_session: "x".into(),
         }];
         let base = vec![root, child, p1, p2, j1, j2];
-        let expected = group_work(&base, &takes);
+        let expected = group_work(&base, &takes, &[]);
         // Every rotation plus the reverse.
         for shift in 0..base.len() {
             let rotated: Vec<WorkSession> = base
@@ -901,11 +974,15 @@ mod tests {
                 .take(base.len())
                 .cloned()
                 .collect();
-            assert_eq!(group_work(&rotated, &takes), expected, "rotation {shift}");
+            assert_eq!(
+                group_work(&rotated, &takes, &[]),
+                expected,
+                "rotation {shift}"
+            );
         }
         let mut reversed = base.clone();
         reversed.reverse();
-        assert_eq!(group_work(&reversed, &takes), expected, "reverse");
+        assert_eq!(group_work(&reversed, &takes, &[]), expected, "reverse");
     }
 
     #[test]
@@ -919,7 +996,7 @@ mod tests {
             c.active_secs = 100;
             sessions.push(c);
         }
-        let out = group_work(&sessions, &[]);
+        let out = group_work(&sessions, &[], &[]);
         assert_eq!(out.groups.len(), 1);
         assert_eq!(out.groups[0].counts.subagents, 5);
         assert_eq!(out.groups[0].counts.active_secs, 100);
@@ -935,7 +1012,7 @@ mod tests {
             c.parent_session_id = Some("root-x".to_string());
             sessions.push(c);
         }
-        let out = group_work(&sessions, &[]);
+        let out = group_work(&sessions, &[], &[]);
         assert_eq!(out.groups.len(), 1);
         let g = &out.groups[0];
         assert_eq!(g.members.len(), WORK_MEMBERS_CAP);
@@ -948,7 +1025,7 @@ mod tests {
         let a = ws("smoke", "a", 0, 100);
         let b = ws("smoke", "b", 0, 500);
         let c = ws("smoke", "c", 0, 500);
-        let out = group_work(&[a, b, c], &[]);
+        let out = group_work(&[a, b, c], &[], &[]);
         // b and c share last_activity 500: key ascending breaks the tie.
         assert_eq!(out.groups[0].key, "smoke:b");
         assert_eq!(out.groups[1].key, "smoke:c");
@@ -956,7 +1033,7 @@ mod tests {
     }
     #[test]
     fn capped_ulid_overlapping_tree_does_not_report_job() {
-        // 51 carriers of one ulid: step 2b adds no job edges (fanout cap),
+        // 51 carriers of one ulid: step 2c adds no job edges (fanout cap),
         // so attribution must not credit `job` even where two carriers are
         // also joined by a tree edge.
         let mut root = ws("smoke", "root-x", 50, 500);
@@ -971,7 +1048,7 @@ mod tests {
             s.job_ulids = vec!["ulid-big".to_string()];
             sessions.push(s);
         }
-        let out = group_work(&sessions, &[]);
+        let out = group_work(&sessions, &[], &[]);
         assert!(
             out.skipped
                 .iter()
@@ -1000,7 +1077,7 @@ mod tests {
         y1.segment_of = Some("y".to_string());
         let mut y2 = ws("smoke", "y-p02", 1620, 1700);
         y2.segment_of = Some("y".to_string());
-        let out = group_work(&[x1, x2, y1, y2], &[]);
+        let out = group_work(&[x1, x2, y1, y2], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].terms, vec!["segment", "cwd_time"], "{out:?}");
         assert_eq!(out.groups[0].term, "segment");
@@ -1011,7 +1088,7 @@ mod tests {
         let mut lone = ws("smoke", "only-child", 100, 200);
         lone.root_session_id = Some("root-x".to_string());
         lone.parent_session_id = Some("root-x".to_string());
-        let out = group_work(&[lone], &[]);
+        let out = group_work(&[lone], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         let g = &out.groups[0];
         assert_eq!(g.term, "alone");
@@ -1033,7 +1110,7 @@ mod tests {
         lone.root_session_id = Some("root-x".to_string());
         lone.parent_session_id = Some("root-x".to_string());
         let near = ws("smoke", "near", 1200, 1300);
-        let out = group_work(&[lone, near], &[]);
+        let out = group_work(&[lone, near], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         let g = &out.groups[0];
         assert_eq!(g.term, "cwd_time");
@@ -1048,7 +1125,7 @@ mod tests {
         let mut one = ws("smoke", "one", 1000, 1100);
         one.job_ulids = vec!["ulid-unique".to_string()];
         let near = ws("smoke", "near", 1200, 1300);
-        let out = group_work(&[one, near], &[]);
+        let out = group_work(&[one, near], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         assert_eq!(out.groups[0].term, "cwd_time", "{out:?}");
     }
@@ -1069,7 +1146,7 @@ mod tests {
         let mut peer = ws("smoke", "b-p00", 1000, 1100);
         peer.job_ulids = vec!["ulid-share".to_string()];
         // Input order is deliberately shuffled.
-        let out = group_work(&[b1, b2, peer], &[]);
+        let out = group_work(&[b1, b2, peer], &[], &[]);
         assert_eq!(out.groups.len(), 1, "{out:?}");
         let ids: Vec<&str> = out.groups[0]
             .members
@@ -1079,6 +1156,73 @@ mod tests {
         // The `b` chain is ONE logical member surfaced as its earliest
         // row (`b-p01`); `b-p02` is a later part of that same node.
         assert_eq!(ids, ["b-p00", "b-p01"], "{out:?}");
+    }
+
+    fn link(session: &str, conversation: &str) -> WorkLink {
+        WorkLink {
+            session: session.to_string(),
+            conversation: conversation.to_string(),
+            member: true,
+        }
+    }
+
+    #[test]
+    fn a_handover_and_a_way_are_one_piece_of_work_in_any_order() {
+        let first = ws("smoke", "first", 1_000, 2_000);
+        let way = ws("smoke", "way", 1_000, 9_000);
+        let mut handed = ws("smoke", "handed", 20_000, 30_000);
+        handed.cwd = Some("/w/other".to_string());
+        let alone = ws("smoke", "alone", 90_000, 90_100);
+        let links = [
+            link("first", "first"),
+            link("way", "first"),
+            link("handed", "first"),
+        ];
+        let base = [first, way, handed, alone];
+        let expected = group_work(&base, &[], &links);
+        assert_eq!(expected.groups.len(), 2, "{expected:?}");
+        let g = &expected.groups[1];
+        assert_eq!((g.term, g.members_total), ("link", 3));
+        assert_eq!(g.terms, ["link"]);
+        assert!(g.members.iter().all(|m| m.via == "link"));
+        for shift in 0..base.len() {
+            let mut turned = base.to_vec();
+            turned.rotate_left(shift);
+            assert_eq!(group_work(&turned, &[], &links), expected, "{shift}");
+            turned.reverse();
+            assert_eq!(group_work(&turned, &[], &links), expected, "{shift}");
+        }
+        // Without the links they are three pieces.
+        assert_eq!(group_work(&base, &[], &[]).groups.len(), 4);
+    }
+
+    #[test]
+    fn ways_stay_together_when_the_first_one_is_not_there() {
+        let mut b = ws("smoke", "b", 1_000, 2_000);
+        b.segment_of = Some("long".to_string());
+        let c = ws("other-kb", "c", 1_500, 9_000);
+        let links = [link("long", "gone"), link("c", "gone")];
+        let out = group_work(&[b, c], &[], &links);
+        assert_eq!(out.groups.len(), 1, "{out:?}");
+        assert_eq!(out.groups[0].term, "link");
+    }
+
+    #[test]
+    fn a_side_question_and_an_empty_way_are_no_members() {
+        let first = ws("smoke", "first", 1_000, 2_000);
+        let aside = ws("smoke", "aside", 1_000, 1_900);
+        let mut no_member = link("aside", "first");
+        no_member.member = false;
+        let links = [link("first", "first"), no_member];
+        let out = group_work(&[aside.clone(), first], &[], &links);
+        assert_eq!(out.groups.len(), 1, "{out:?}");
+        let g = &out.groups[0];
+        assert_eq!((g.term, g.members_total), ("alone", 1));
+        assert_eq!(g.counts.logical_sessions, 1);
+        assert_eq!(g.counts.active_secs, 1_000);
+        // With nothing of its conversation there it stays, or it would be gone.
+        let out = group_work(&[aside], &[], &links);
+        assert_eq!(out.groups.len(), 1);
     }
 
     // invariant:11 work grouping is surfaced, never scored

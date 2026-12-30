@@ -291,6 +291,12 @@ pub(crate) fn classify_runner_error(code: String, message: String) -> RunnerFail
     }
 }
 
+/// Whether the runner's refusal of a launch is about its folder: it is gone.
+pub(crate) fn is_no_folder(code: &str, message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    code.contains("cwd") || m.contains("cwd") || m.contains("no such file")
+}
+
 /// One runner call, with the capability check folded in.
 pub(crate) async fn run(
     state: &Arc<KbHandles>,
@@ -1159,8 +1165,7 @@ pub(crate) async fn do_resume(
             }
         }
         Err(RunnerFail::Refused { code, message }) => {
-            let m = message.to_ascii_lowercase();
-            if code.contains("cwd") || m.contains("cwd") || m.contains("no such file") {
+            if is_no_folder(&code, &message) {
                 Err(ResumeFail::CwdMissing)
             } else {
                 Err(ResumeFail::Runner(RunnerFail::Refused { code, message }))

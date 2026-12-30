@@ -7,6 +7,7 @@
     "`own`: names each side sets as it needs them. They may be in a request and are not compared. All the rest must be equal, and nothing may be added.",
     "The page may ask the corpus it is in by itself (`kb`, without `scope` and `holds`) and leave it out of the wide request (`except`). It never sends `also`; the command asks once for each wording.",
     "`left_out`: a kind that a choice cannot apply to. It is not asked, and it is named. It is never asked without the choice.",
+    "words: what is asked after a search that found nothing or almost nothing, `POST /api/search/words`. `searched` is the kinds that were asked; all four are not named.",
     "pasted: the text, its `kind`, and the reference as it is printed. `kind` null: only words, so nothing is looked up."
   ],
   "own": ["deadline_ms", "detail", "except", "limit"],
@@ -78,6 +79,43 @@
       ]
     },
     {
+      "name": "a project narrows every kind",
+      "asked": {"text": "paint for the shed", "kind": "all", "project": "notes"},
+      "requests": [
+        {"kind": "documents", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "documents,files", "project": "notes"}},
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "paint for the shed", "project": "notes"}},
+        {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "memory", "project": "notes"}},
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "paint for the shed", "board": "notes"}}
+      ]
+    },
+    {
+      "name": "a period is about the last change of a document",
+      "asked": {"text": "paint for the shed", "kind": "documents", "since_unix": 1764547200},
+      "requests": [
+        {"kind": "documents", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "documents,files", "since_unix": "1764547200", "since_field": "modified"}}
+      ]
+    },
+    {
+      "name": "and about the day a memory was kept",
+      "asked": {
+        "text": "paint for the shed",
+        "kind": "memories",
+        "project": "notes",
+        "since_unix": 1764547200,
+        "until_unix": 1765152000
+      },
+      "requests": [
+        {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "memory", "project": "notes", "since_unix": "1764547200", "until_unix": "1765152000", "since_field": "created"}}
+      ]
+    },
+    {
+      "name": "a period of a board has an end too",
+      "asked": {"text": "paint for the shed", "kind": "boards", "since_unix": 1764547200, "until_unix": 1765152000},
+      "requests": [
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "paint for the shed", "since_unix": 1764547200, "until_unix": 1765152000}}
+      ]
+    },
+    {
       "name": "a tool leaves out the kinds that have none",
       "asked": {"text": "paint for the shed", "kind": "all", "tool": "omp"},
       "requests": [
@@ -104,6 +142,16 @@
         {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "notes#968", "mode": "hybrid", "scope": "all", "holds": "memory"}},
         {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "notes#968"}}
       ]
+    }
+  ],
+  "words": [
+    {
+      "searched": {"text": "paint for the shde", "kinds": ["documents", "conversations", "memories", "boards"]},
+      "body": {"text": "paint for the shde"}
+    },
+    {
+      "searched": {"text": "paint for the shde", "kinds": ["conversations", "boards"]},
+      "body": {"text": "paint for the shde", "kinds": ["conversations", "boards"]}
     }
   ],
   "pasted": [

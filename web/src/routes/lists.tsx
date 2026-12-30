@@ -8,12 +8,14 @@ import { useKbs } from "../hooks/useKbs";
 import { useLists } from "../hooks/useLists";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import ListCard from "../components/lists/ListCard";
+import { SaveInOptions } from "../components/SaveIn";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { documentCorpora, offeredKb } from "../lib/corpora";
+import { useProjectHere } from "../lib/projectHere";
 import { isLastList } from "../lib/lastList";
 import { toast } from "../lib/toast";
 
@@ -35,6 +37,7 @@ function NewListForm({
   // when there is more than one; a single one is picked automatically.
   const { data: allKbs } = useKbs();
   const documentKb = useDocumentKb();
+  const at = useProjectHere();
   const kbs = documentCorpora(allKbs ?? []);
   const effectiveKb = offeredKb(kbs, kb || documentKb);
 
@@ -74,11 +77,7 @@ function NewListForm({
           onChange={(e) => setKb(e.target.value)}
           aria-label="kb for the new list"
         >
-          {kbs.map((k) => (
-            <option key={k.name} value={k.name}>
-              {k.name}
-            </option>
-          ))}
+          <SaveInOptions rows={kbs} at={at} />
         </select>
       )}
       <button

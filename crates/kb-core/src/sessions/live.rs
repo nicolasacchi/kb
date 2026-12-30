@@ -658,8 +658,7 @@ impl BlockedRequest {
 }
 
 /// Which rung of the daemon's one name ladder produced a row's `name`.
-/// `Operator` is reserved (browser-local hub labels stay client-side) and is
-/// never produced today.
+/// `Operator` is the name a person gave the session: it wins over every other.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

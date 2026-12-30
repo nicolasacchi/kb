@@ -24,6 +24,9 @@
 //! `[kb-handoff from <harness> session <id>]` marker, which the kb session
 //! parser reads back as `continued_from` lineage.
 //!
+//! `--exact` is none of these: the copy of a session file that kb's own buttons
+//! make, see [`super::sessions_exact`].
+//!
 //! The verb usually runs in the pane of a new terminal, so a failure is one
 //! plain sentence, and `--launch` waits for a key before the pane goes away.
 
@@ -41,6 +44,7 @@ use kb_core::sessions::handoff::transplant::{new_session_id, plan_transplant, Tr
 use kb_core::sessions::handoff::{
     claude, omp, Conversation, HandoffError, Harness, SourceHarness, SourceKind, HANDOFF_SCHEMA,
 };
+use kb_core::sessions::links::{LinkKind, LinkState};
 use kb_core::sessions::resume::is_plain_token;
 use kb_core::sessions::LIVE_WINDOW_SECS;
 
@@ -48,6 +52,7 @@ use super::import::{expand_tilde, sanitize_sid};
 use super::session_bundle::{
     resume_hint, whole_session_id, CaptureCorpus, CaptureTranscript, JoinedTranscript,
 };
+use super::session_link::OpensSession;
 use super::session_processes::Processes;
 use super::session_terminal::session_id_for;
 use super::sessions_unsaved::{last_entry_at, newest_copy, unsaved_dir};
@@ -149,7 +154,7 @@ fn wait_for_enter() {
     let _ = stdin.lock().read_line(&mut line);
 }
 
-fn env_path(name: &str) -> Option<PathBuf> {
+pub(super) fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -252,7 +257,8 @@ async fn handoff(mut args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
     let target = named_target.unwrap_or_else(|| conv.harness.other());
     if args.transplant {
         let way = own.unwrap_or_else(|| Err(why_a_copy(&args, conv.harness, target)));
-        run_transplant(
+        let source = (conv.harness.as_str(), conv.session_id.clone());
+        let placed = run_transplant(
             &args,
             conv,
             target,
@@ -260,7 +266,22 @@ async fn handoff(mut args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
             &home,
             cfg_dir.as_deref(),
             explicit_cfg_dir.as_deref(),
-        )
+        )?;
+        if !args.dry_run {
+            // The copy is there now. In the pane of a new terminal the daemon has
+            // this pair already and cannot confirm who asks: it says no.
+            let link = OpensSession {
+                request: format!("handoff-{}", placed.session_id),
+                kind: LinkKind::Handover,
+                from: (source.0, &source.1),
+                child: (target.as_str(), &placed.session_id),
+            };
+            link.tell(&lookup.daemon, bearer, LinkState::Opened).await;
+        }
+        match placed.launch {
+            Some(cmd) => exec_harness(cmd, target),
+            None => Ok(()),
+        }
     } else {
         run_brief(
             &args,
@@ -299,7 +320,7 @@ fn validate_flags(a: &HandoffArgs) -> Result<()> {
     Ok(())
 }
 
-fn home_dir() -> Result<PathBuf> {
+pub(super) fn home_dir() -> Result<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -1282,6 +1303,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 
 // --- transplant --------------------------------------------------------------
 
+/// The copy that [`run_transplant`] made, and what `--launch` starts.
+struct Placed {
+    session_id: String,
+    launch: Option<std::process::Command>,
+}
+
 fn run_transplant(
     args: &HandoffArgs,
     conv: Conversation,
@@ -1290,7 +1317,7 @@ fn run_transplant(
     home: &Path,
     cfg_dir: Option<&Path>,
     explicit_cfg_dir: Option<&Path>,
-) -> Result<()> {
+) -> Result<Placed> {
     let (cwd, warning) = resolve_cwd(args.cwd.clone(), conv.cwd.as_deref(), true)?;
     let plan = plan_transplant(
         &conv,
@@ -1368,12 +1395,20 @@ fn run_transplant(
         args.json,
     )?;
 
+    let mut launch = None;
     if args.launch {
         kb_core::stdio::stdout().flush()?;
-        let cmd = resume_process(target, &plan.new_session_id, &cwd, explicit_cfg_dir);
-        return exec_harness(cmd, target);
+        launch = Some(resume_process(
+            target,
+            &plan.new_session_id,
+            &cwd,
+            explicit_cfg_dir,
+        ));
     }
-    Ok(())
+    Ok(Placed {
+        session_id: plan.new_session_id,
+        launch,
+    })
 }
 
 /// The projects dir of the Claude Code that will be started.

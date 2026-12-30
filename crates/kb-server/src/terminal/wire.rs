@@ -409,6 +409,33 @@ pub enum RunnerRequest {
         /// The new look.
         look: Look,
     },
+    /// Copy the session file of a conversation on the host, up to just before
+    /// one of its messages, as the session `to_sid`: the start of another way of
+    /// it (WAYS-ACT). The runner answers [`WayCopyData`]. Offered with `ways`.
+    Copy {
+        /// The whole id of the source session.
+        sid: String,
+        /// The id of the copy, a lowercase UUID.
+        to_sid: String,
+        /// The turn id of the message the copy ends before; absent for all of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    /// Open the session `to_sid` in the running terminal `id`, by typing
+    /// `/resume` on its empty prompt. The answer says that it was typed.
+    Swap {
+        /// Session id.
+        id: String,
+        /// The session of the same tool to open.
+        to_sid: String,
+    },
+    /// The session `to_sid` came up in terminal `id`: what the runner resumes.
+    Swapped {
+        /// Session id.
+        id: String,
+        /// The session that is open now.
+        to_sid: String,
+    },
     /// Make one new folder for a new project; the runner answers
     /// [`TermFolder`], for a folder that was there already too. An older
     /// runner answers `bad-request` (unknown variant `make_folder`).
@@ -562,6 +589,17 @@ pub enum RunnerRequest {
     FsRecent {
         /// Session id.
         id: String,
+    },
+    /// Read one Markdown or HTML file below the folder a session worked in,
+    /// whether or not it still has a terminal (KEEPPLANS). The runner answers
+    /// a header carrying [`FsGetData`] followed on the same connection by
+    /// exactly `len` raw bytes, the whole file. An older runner answers
+    /// `bad-request` (unknown variant `fs_doc`).
+    FsDoc {
+        /// The folder, absolute: what the session's capture recorded.
+        cwd: String,
+        /// The document, relative to that folder.
+        path: String,
     },
     /// Which harness session each terminal hosts, as the runner attests it
     /// from the harness's own per-process record (DISPREBIND); the runner
@@ -1136,6 +1174,23 @@ pub struct FsTailData {
     pub lines: String,
 }
 
+/// The answer of `copy` (mirrors the runner's `WayCopyData`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayCopyData {
+    pub harness: Harness,
+    /// The id of the copy.
+    pub session_id: String,
+    /// The last message both have, if any row has a name.
+    #[serde(default)]
+    pub message_key: Option<String>,
+    /// The copy ends before a turn that was going on at the message.
+    #[serde(default)]
+    pub from_last_step: bool,
+    /// The copy was there already.
+    #[serde(default)]
+    pub reused: bool,
+}
+
 // A hand-written Debug: the derived one would print the transcript text
 // into any log line or panic message that formats this value.
 impl std::fmt::Debug for FsTailData {
@@ -1481,6 +1536,22 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_set_look.json"),
             ),
             (
+                "req_copy",
+                include_str!("../../../kb-term/tests/golden/req_copy.json"),
+            ),
+            (
+                "req_copy_whole",
+                include_str!("../../../kb-term/tests/golden/req_copy_whole.json"),
+            ),
+            (
+                "req_swap",
+                include_str!("../../../kb-term/tests/golden/req_swap.json"),
+            ),
+            (
+                "req_swapped",
+                include_str!("../../../kb-term/tests/golden/req_swapped.json"),
+            ),
+            (
                 "req_make_folder",
                 include_str!("../../../kb-term/tests/golden/req_make_folder.json"),
             ),
@@ -1535,6 +1606,10 @@ mod tests {
             (
                 "req_fs_recent",
                 include_str!("../../../kb-term/tests/golden/req_fs_recent.json"),
+            ),
+            (
+                "req_fs_doc",
+                include_str!("../../../kb-term/tests/golden/req_fs_doc.json"),
             ),
             (
                 "req_usage_limits",
@@ -1855,6 +1930,13 @@ mod tests {
             r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/"}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn way_copy_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/way_copy_data.json").trim_end();
+        let data: WayCopyData = serde_json::from_str(golden).unwrap();
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
     }
 
     #[test]

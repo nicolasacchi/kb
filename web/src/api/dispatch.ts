@@ -98,10 +98,18 @@ export interface DispatchAct {
    */
   consent_note?: string;
   /**
-   * Only on a `pending-operator` `start`, and only when this read passed the daemon's terminal gate: the full
-   * directory the session would start in. The target's `cwd_basename` is the folder name alone.
+   * Only on a `pending-operator` `start` or permission request, and only when this read passed the daemon's terminal
+   * gate: the full directory the session would start in, or works in. The target's `cwd_basename` is the folder name
+   * alone.
    */
   cwd?: string;
+  /**
+   * PERMCARD: only on a `pending-operator` permission request, by the same gate: the whole argument, of which
+   * `answers.args_scrubbed` has the start or a summary.
+   */
+  shown_text?: string;
+  /** PERMCARD: `shown_text` is not all of it: the hook that sent it cut it, or never had more. */
+  shown_cut?: true;
   /**
    * Only on a `pending-operator` act: the secrets scrub changed its text, so what is shown is not all of what would
    * run or be sent. The daemon answers 409 `text-redacted` to an allow, or to an approve without an edited text.
@@ -187,6 +195,15 @@ export function cardGone(e: unknown): CardGone | null {
   if (/no longer blocked/.test(e.message)) return "answered";
   if (/shows no question/.test(e.message)) return "unseen";
   return /answered or closed|answered, expired or replaced/.test(e.message) ? "closed" : null;
+}
+
+/** Said to a press on a question that changed before it arrived. */
+export const CHANGED_COPY = "The question changed. Nothing was sent. Check it and answer again.";
+
+/** The daemon refused an answer because another question stands there now: nothing was sent. */
+export function questionChanged(e: unknown): boolean {
+  if (!(e instanceof DispatchApiError) || (e.code !== "stale-block" && e.code !== "stale-dialog")) return false;
+  return cardGone(e) === null && /changed/.test(e.message);
 }
 
 async function readJson<T>(path: string, signal?: AbortSignal): Promise<DispatchRead<T>> {

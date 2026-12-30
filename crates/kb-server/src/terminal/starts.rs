@@ -27,6 +27,7 @@ use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::sessions::{live_name_rungs, project_rule};
 use crate::routes::terms::no_store;
 use crate::routes::{buffered_join, CorpusFut};
+use crate::session_names::GivenNames;
 use crate::state::KbHandles;
 use crate::terminal::gate::gate_read;
 use crate::terminal::pause;
@@ -110,11 +111,12 @@ pub async fn list(
     if let Some(look) = super::holders::recent(&state).await {
         running.extend(look.held_ids());
     }
+    let names = state.session_names.seen();
     // Some thousand rows to group and two hundred names to scrub.
     let made = tokio::task::spawn_blocking(move || {
         let tools = Harness::ALL.map(Harness::as_str);
         let rows = rows.iter().flat_map(|corpus| corpus.iter());
-        reply_of(compose(rows, now, &tools, &rule), &running)
+        reply_of(compose(rows, now, &tools, &rule), &running, &names)
     });
     match made.await {
         Ok(reply) => no_store(Json(reply).into_response()),
@@ -135,9 +137,10 @@ fn failed() -> Response<Body> {
     )))
 }
 
-fn reply_of(starts: Starts, running: &HashSet<String>) -> TermStarts {
+fn reply_of(starts: Starts, running: &HashSet<String>, names: &GivenNames) -> TermStarts {
     let projects = starts.projects.into_iter().map(|p| {
-        let last = p.last;
+        let mut last = p.last;
+        names.put_on_title(&last.session_id, None, &mut last.title);
         let rungs = live_name_rungs(
             None,
             last.title.as_deref(),
@@ -196,7 +199,15 @@ mod tests {
     fn reply(rows: &[StartRow], running: &[&str]) -> TermStarts {
         let tools = Harness::ALL.map(Harness::as_str);
         let starts = compose(rows.iter(), NOW, &tools, &ProjectRule::default());
-        reply_of(starts, &running.iter().map(|s| s.to_string()).collect())
+        let running = running.iter().map(|s| s.to_string()).collect();
+        let names = GivenNames::test(&[("s-named-01", "Shed")]);
+        reply_of(starts, &running, &names)
+    }
+
+    #[test]
+    fn a_given_name_comes_before_the_title() {
+        let got = reply(&[row("s-named-01", "yard", Some("a title"), "x")], &[]);
+        assert_eq!(got.projects[0].last.name, "Shed");
     }
 
     #[test]

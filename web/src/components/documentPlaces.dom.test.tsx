@@ -2,12 +2,13 @@
 // Every list that asks "where" offers corpora of documents only, whatever kind
 // of corpus is on screen: a memory, a session and a stored file live elsewhere.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import type { RecallHit } from "../api/client";
 import { setLastGalleryUrl } from "../lib/lastGalleryUrl";
+import { forgetProjectHere, getProjectHere, setProjectHere } from "../lib/projectHere";
 
 const m = vi.hoisted(() => ({
   mobile: false,
@@ -64,6 +65,7 @@ beforeEach(() => {
   m.links = [];
   window.localStorage.clear();
   setLastGalleryUrl("/", null);
+  forgetProjectHere();
 });
 afterEach(cleanup);
 
@@ -106,6 +108,55 @@ describe("Capture", () => {
   });
 });
 
+const seen = (kb: string, over = {}) => ({ kb, readers: false, guests: false, public_repo: false, ...over });
+const atProject = (over = {}) =>
+  setProjectHere({ ...getProjectHere(), place: "terminal:t1", onPage: true, project: "garden", label: "garden", corpora: ["papers"], ...over });
+const groupsOf = (s: HTMLElement) => Array.from(s.querySelectorAll("optgroup")).map((g) => g.label);
+
+describe("Capture at a project", () => {
+  for (const mobile of [false, true]) {
+    it(`offers the project's corpus first and says so (${mobile ? "phone" : "computer"})`, () => {
+      m.mobile = mobile;
+      atProject();
+      render(at("/terminals/t1", <CaptureSheet onClose={() => {}} />));
+      const select = screen.getByTestId("capture-kb") as HTMLSelectElement;
+      expect(groupsOf(select)).toEqual(["This project: garden", "Others"]);
+      expect(options(select)).toEqual(["papers", "notes"]);
+      expect(select.value).toBe("papers");
+      expect(screen.getByTestId("save-in-note").textContent).toBe("Belongs to garden.");
+    });
+  }
+
+  it("does not start on one that is seen outside, and says it when it is picked", () => {
+    atProject({ outside: [seen("papers", { public_repo: true })] });
+    render(at("/terminals/t1", <CaptureSheet onClose={() => {}} />));
+    const select = screen.getByTestId("capture-kb") as HTMLSelectElement;
+    expect(select.value).toBe("notes");
+    expect(select.options[0].text).toBe("papers (public)");
+    fireEvent.change(select, { target: { value: "papers" } });
+    expect(screen.getByTestId("save-in-note").textContent).toBe("Belongs to garden. It is in a public repository.");
+  });
+
+  it("does not change where a text goes when the answer comes after it was opened", () => {
+    render(at("/terminals/t1", <CaptureSheet onClose={() => {}} />));
+    const select = screen.getByTestId("capture-kb") as HTMLSelectElement;
+    expect(select.value).toBe("notes");
+    act(() => atProject());
+    expect(groupsOf(select)).toEqual(["This project: garden", "Others"]);
+    expect(select.value).toBe("notes");
+  });
+
+  it("starts on the corpus in the address, and away from the project on the one used last", () => {
+    atProject();
+    const first = render(at("/terminals/t1?kb=notes", <CaptureSheet onClose={() => {}} />));
+    expect((screen.getByTestId("capture-kb") as HTMLSelectElement).value).toBe("notes");
+    first.unmount();
+    atProject({ onPage: false });
+    render(at("/", <CaptureSheet onClose={() => {}} />));
+    expect((screen.getByTestId("capture-kb") as HTMLSelectElement).value).toBe("notes");
+  });
+});
+
 describe("a new reading list", () => {
   it("goes to a corpus of documents, the one in the address first", () => {
     render(at("/lists?kb=papers", <ListsRoute />));
@@ -113,6 +164,16 @@ describe("a new reading list", () => {
     const select = screen.getByLabelText("kb for the new list") as HTMLSelectElement;
     expect(options(select)).toEqual(["notes", "papers"]);
     expect(select.value).toBe("papers");
+  });
+
+  it("offers the corpora of the project first and marks what is seen outside", () => {
+    atProject({ onPage: false, outside: [seen("papers", { guests: true })] });
+    render(at("/lists", <ListsRoute />));
+    fireEvent.click(screen.getByRole("button", { name: "New list" }));
+    const select = screen.getByLabelText("kb for the new list") as HTMLSelectElement;
+    expect(groupsOf(select)).toEqual(["This project: garden", "Others"]);
+    expect(select.options[0].text).toBe("papers (open outside)");
+    expect(select.value).toBe("notes");
   });
 
   it("asks nothing when only one corpus holds documents", () => {
@@ -125,6 +186,18 @@ describe("a new reading list", () => {
 });
 
 describe("a memory", () => {
+  it("is not promoted to a place seen outside without a word", async () => {
+    atProject({ onPage: false, outside: [seen("notes", { readers: true })] });
+    render(
+      at("/memory", <MemoryPromoteModal srcKb="memory-alpha" artifactId="i" title="t" onClose={() => {}} onPromoted={() => {}} />),
+    );
+    const select = screen.getByLabelText("Destination kb") as HTMLSelectElement;
+    await waitFor(() => expect(options(select)).toEqual(["papers", "notes"]));
+    expect(select.value).toBe("notes");
+    expect(select.options[1].text).toBe("notes (2) (open outside)");
+    expect(screen.getByTestId("save-in-note").textContent).toBe("Reader links can show it to others.");
+  });
+
   it("is promoted to a corpus of documents", async () => {
     render(
       at("/memory", <MemoryPromoteModal srcKb="memory-alpha" artifactId="i" title="t" onClose={() => {}} onPromoted={() => {}} />),

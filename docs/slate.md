@@ -269,7 +269,8 @@ no post has them all. The answer is in
 
 ## The board (SPA)
 
-`/slates` (an inbox of every slate) and `/slates/:slug` (the full board,
+On screen a slate is called **Board**, everywhere; the command, the addresses and
+what agents read keep the word slate. `/slates` (the page Boards, every slate) and `/slates/:slug` (the full board,
 `?view=board`) render the SAME projection humans get from `kb slate
 open`, never truncated (the board scrolls instead). A NOW band sits on
 top; five columns follow section order (HANDS · ASKS · TAKES · FOUND+IDEA

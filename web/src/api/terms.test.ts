@@ -430,6 +430,14 @@ describe("terms API", () => {
     expect(calls[0].init?.body).toBe('{"label":"build box"}');
   });
 
+  it("patchTerm says whether the session of the terminal got the name", async () => {
+    for (const session_named of [true, false]) {
+      const calls = mockFetch(() => jsonResponse(200, { label: "Garden plan", pinned: false, session_named }));
+      await expect(patchTerm("a", { label: "Garden plan", name_session: true })).resolves.toMatchObject({ session_named });
+      expect(calls[0].init?.body).toBe('{"label":"Garden plan","name_session":true}');
+    }
+  });
+
   it("patchTerm throws the problem on a non-2xx and a 502 on a reply without both fields", async () => {
     const type = "urn:kb:errors:terminal-runner-too-old";
     mockFetch(() => jsonResponse(409, { type, title: "Conflict", detail: "old" }));

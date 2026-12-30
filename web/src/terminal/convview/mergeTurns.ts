@@ -8,6 +8,7 @@
 
 import type { Turn } from "../../api/generated/Turn";
 import type { SessionTurns } from "../../api/sessions";
+import type { WayPoint } from "../../api/generated/WayPoint";
 import { jsonEqual, sameItem } from "./leanTurn";
 
 /** What the conversation went back from: the turns, and what the agent wrote about them. */
@@ -28,6 +29,8 @@ export interface ConvTurnsValue {
   windows: TurnWindow[];
   /** What the conversation left behind, of the whole session. Absent = nothing. */
   left?: LeftBehind;
+  /** Where the other sessions of the conversation part from it, of the whole session. Absent = nowhere. */
+  ways?: readonly WayPoint[];
 }
 
 export interface TurnsTail {
@@ -35,6 +38,14 @@ export interface TurnsTail {
   captureGen: string;
   turns: Turn[];
   left?: LeftBehind;
+  ways?: readonly WayPoint[];
+}
+
+/** `held` with the points of a newer answer about the same capture; the same object when they say the same. */
+export function withWays(held: ConvTurnsValue, ways: readonly WayPoint[] | undefined): ConvTurnsValue {
+  if (jsonEqual(held.ways ?? [], ways ?? [])) return held;
+  const { ways: _, ...rest } = held;
+  return ways === undefined ? rest : { ...rest, ways };
 }
 
 export const NOTHING_LEFT: LeftBehind = { ids: [], notes: [] };
@@ -150,7 +161,13 @@ export function mergeTurns(prev: ConvTurnsValue | undefined, tail: TurnsTail): C
   const keep = !!prev && tail.total >= prev.total && sameTranscript(prev.windows, tail.turns);
   const tailWindow = windowOf(keep && prev ? reuseHeld(prev.windows, tail.turns) : tail.turns);
   const windows = keep && prev ? normalizeWindows([...prev.windows, tailWindow]) : tail.turns.length ? [tailWindow] : [];
-  return { total: tail.total, captureGen: tail.captureGen, windows, ...mergeLeft(keep ? prev?.left : undefined, tail.left) };
+  return {
+    total: tail.total,
+    captureGen: tail.captureGen,
+    windows,
+    ...mergeLeft(keep ? prev?.left : undefined, tail.left),
+    ...(tail.ways === undefined ? {} : { ways: tail.ways }),
+  };
 }
 
 /**

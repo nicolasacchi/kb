@@ -390,7 +390,7 @@ TRANSLATE='
    + (if ju != "" then {job_ulid: ju} else {} end)
    + ([$es[] | select(.type == "custom" and .customType == "kb.run")
        | (.data | objects | .oneShot) == true]
-      | if length > 0 and all then {one_shot: true} else {} end)
+      | if length > 0 then {one_shot: all} else {} end)
    + (if $ttitle != "" then {aiTitle: $ttitle} else {} end)
    + ($ARGS.named.lineage // {})),
   # WAYS-LEFT - what was left behind in the parts before this one, which stay
@@ -603,6 +603,7 @@ TRANSLATE='
   run_to() { shift; "$@"; }
   hook_deadline_init() { :; }
   hook_capture_term() { :; }
+  hook_capture_parent() { :; }
   hook_agent_safe_name() { return 1; }
   hook_spool_put_sidecars() { return 1; }
   hook_capture_lock_dir() { return 1; }
@@ -1088,6 +1089,58 @@ cap_lineage() {
   else
     printf '{}'
   fi
+}
+
+# cap_origin <src>: print {"originKind":...,"originSessionId":...,"originAt":...},
+# where omp made this file out of another session (`/fork`, `/branch`, a rewind
+# into a new file, a continuation, a side question); {} for every other file and
+# on ANY failure. The twin of `omp_origin` in kb_core::sessions::links, which
+# reads these fields back from the adapter-meta row; the shared fixture
+# session_link_cases.json pins both. A helper (`task`) and a trigger kb does not
+# know are no origin. A file that omp goes on in keeps `branchOf` and `forkedAt`
+# of the file before it: they are not about this one.
+# shellcheck disable=SC2016 # jq's own variables
+CAP_ORIGIN='
+  def session_of:
+    if type != "string" then empty
+    else (split("/") | last // "") as $name
+      | (if ($name | endswith(".jsonl")) then ($name[:-6] | split("_") | last // "")
+         elif $name == . then $name else empty end)
+      | select(test("\\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\\z"))
+    end;
+  select(.type == "session")
+  | (if (.continuationOf != null and .continuationOf != false) then "continued"
+     elif (.forkTrigger | IN("fork", "rewind", "edit", "retry")) then "way"
+     elif (.forkTrigger | IN("btw", "tan")) then "question"
+     else empty end) as $kind
+  | (first((if $kind == "continued" then .continuationOf else .branchOf end), .parentSession
+      | session_of) // empty) as $of
+  | select($of != (.id // ""))
+  | {originKind: $kind, originSessionId: $of}
+    + (.forkedAt | if $kind != "continued" and type == "string" and test("\\A[0-9A-Fa-f]{8}\\z")
+       then {originAt: .} else {} end)'
+cap_origin() {
+  local src="$1" origin at when
+  origin="$(head -c 262144 "$src" 2>/dev/null | capt jq -c "$CAP_ORIGIN" 2>/dev/null | head -1 || true)"
+  case "$origin" in '{'*) ;; *) printf '{}'; return 0 ;; esac
+  at="$(jq -r '.originAt // empty' <<<"$origin" 2>/dev/null || true)"
+  if [ -n "$at" ]; then
+    # The message by its id AND its time: eight characters alone are not enough
+    # to be the same one. A copy that does not have that row says no place.
+    when="$(capt grep -a -F "\"$at\"" -- "$src" 2>/dev/null \
+      | capt jq -R -r --arg at "$at" 'fromjson? | select(.id? == $at) | .timestamp | strings' 2>/dev/null | head -1 || true)"
+    origin="$(jq -c --arg at "$at" --arg when "$when" \
+      'if $when == "" then del(.originAt) else .originAt = ($at + "@" + $when) end' <<<"$origin" 2>/dev/null || true)"
+  fi
+  printf '%s' "${origin:-"{}"}"
+}
+
+# cap_header <src>: all that the adapter-meta row says of other sessions.
+cap_header() {
+  local lineage origin
+  lineage="$(cap_lineage "$tpath" "$1" || true)"
+  origin="$(cap_origin "$1" || true)"
+  jq -nc --argjson l "${lineage:-"{}"}" --argjson o "${origin:-"{}"}" '$l + $o' 2>/dev/null || printf '{}'
 }
 
 # Stage ONE subagent sidecar: lenient pre-clean, then the SAME TRANSLATE
@@ -1595,7 +1648,7 @@ cap_sc_stage() { # <src> <safe> <dest>
 # size cap (the target was halved, the pass must re-plan).
 cap_seg_convert() {
   local k="$1" pid="${PIDS[$1]}" d raw tmp trc erc edited snapsid dm segj lin
-  lin="$(cap_lineage "$tpath" "$CAP_SRC" || true)"
+  lin="$(cap_header "$CAP_SRC" || true)"
   [ -n "$lin" ] || lin='{}'
   d="${pdir:?}/$(printf '%02d' "$k")"
   raw="$CAP_RUN/part.raw"
@@ -2063,7 +2116,7 @@ capture_pass() {
   # (as the former script did) rather than the whole session being lost and
   # retried forever. Only a deadline kill / TERM aborts the pass.
   local lin
-  lin="$(cap_lineage "$tpath" "$CAP_SRC" || true)"
+  lin="$(cap_header "$CAP_SRC" || true)"
   [ -n "$lin" ] || lin='{}'
   cap_bg capt jq -c -s --arg file "$tpath" --argjson lineage "$lin" "$TRANSLATE" "$tmpclean" >"$tmpjsonl" 2>/dev/null
   trc=$?
@@ -2255,6 +2308,7 @@ else
   sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
   cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
   [ -n "$tpath" ] || exit 0
+  hook_capture_parent "$sid"
   capture_one "$tpath" "$sid" "$cwd" 0
 fi
 exit 0

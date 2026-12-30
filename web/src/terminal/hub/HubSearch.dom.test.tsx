@@ -12,6 +12,7 @@ import type { TermSearchPastSession } from "../../api/generated/TermSearchPastSe
 import type { TermSearchReply } from "../../api/generated/TermSearchReply";
 import type { TermRow } from "../../api/terms";
 import { takeFind } from "../findOffer";
+import { mkWay, ORIGIN_WORDS } from "../../lib/sessionWays.testutil";
 import { HubSearch, forgetSearch } from "./HubSearch";
 import { joinHub } from "./termHub";
 
@@ -69,6 +70,7 @@ const session = (id: string, o: Partial<TermSearchPastSession> = {}): TermSearch
 const past = (sessions: TermSearchPastSession[], o: Partial<TermSearchPastReply> = {}): TermSearchPastReply => ({
   schema: "kb-term-search-past/1",
   sessions,
+  runs: [],
   more: false,
   partial: false,
   ...o,
@@ -365,6 +367,25 @@ describe("the past conversations under the terminals", () => {
     expect(lines.map((l) => l.textContent)).toEqual(["find a needle helper", "a needle beside it helper", "Goal: the needle kb"]);
   });
 
+  it("a conversation with two ways is one result, and the other way stands right below it with its own lines", async () => {
+    mount();
+    type("needle");
+    enter();
+    const line = (text: string) => ({ turn: "t-222222222222", role: "user" as const, text, left_behind: false });
+    await answerPast(200, past([session("s1", { ways: [session("s1b", { lines: [line("needle of the copy")], origin: mkWay() })] }), session("s2")]));
+    // Two conversations, three places that hold the text.
+    expect(pastNote()).toBe("Found in 2 past conversations.");
+    const shown = screen.getAllByTestId("hub-past-session");
+    expect(shown.map((s) => s.dataset.session)).toEqual(["s1", "s1b", "s2"]);
+    expect(shown.map((s) => within(s).getByTestId("hub-past-facts").textContent)).toEqual([
+      "alpha · Codex · ended 3d ago",
+      `Codex · ${ORIGIN_WORDS} · ended 3d ago`,
+      "alpha · Codex · ended 3d ago",
+    ]);
+    expect(within(shown[1]).getByTestId("hub-past-line").textContent).toBe("needle of the copy you");
+    expect(within(shown[1]).getByTestId("hub-past-resume").getAttribute("href")).toContain("resume=s1b");
+  });
+
   it("Go on opens the launcher with the session and keeps the filter; an open one leads to its terminal instead", async () => {
     const rows = joinHub(
       [
@@ -408,8 +429,51 @@ describe("the past conversations under the terminals", () => {
     expect(screen.getByTestId("where").textContent).toBe('["/terminals/t1","",{"fromHub":true,"depth":1}]');
   });
 
+  it("runs that worked by themselves are one closed line under your own conversations, and their first message is the brief", async () => {
+    mount();
+    type("needle");
+    enter();
+    const run = session("r1", {
+      run: "recorded",
+      started_by: "s0",
+      lines: [{ turn: "t-0a1b2c3d4e5f", role: "brief", text: "find the needle", left_behind: false }],
+    });
+    await answerPast(200, past([session("s1"), session("s2", { run: "guess" })], { runs: [run, session("r2", { run: "recorded", lines: [] })] }));
+    const ids = () => screen.getAllByTestId("hub-past-session").map((s) => s.dataset.session);
+    expect(ids()).toEqual(["s1", "s2"]);
+    const line = screen.getByRole("button", { name: "2 runs that worked by themselves" });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(line);
+    expect(ids()).toEqual(["s1", "s2", "r1", "r2"]);
+    const [, maybe, first, second] = screen.getAllByTestId("hub-past-session").map((s) => within(s));
+    expect(first.getByTestId("hub-past-facts").textContent).toMatch(/^alpha · Codex · started by an agent/);
+    expect(first.getByTestId("hub-past-line").textContent).toMatch(/ brief$/);
+    expect(maybe.getByTestId("hub-past-facts").textContent).toContain("maybe started by an agent");
+    expect(second.getByTestId("hub-past-facts").textContent).toContain("ran by itself");
+    fireEvent.click(line);
+    expect(ids()).toEqual(["s1", "s2"]);
+  });
+
+  it("runs are open when nothing else was found, and a daemon that does not tell them apart has no such line", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answerPast(200, past([], { runs: [session("r1", { run: "recorded" })] }));
+    expect(screen.getByTestId("hub-past-runs").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("hub-past-facts").textContent).toContain("ran by itself");
+    cleanup();
+    forgetSearch();
+    mount();
+    type("needle");
+    enter();
+    await answerPast(200, { ...past([session("s1")]), runs: undefined });
+    expect(screen.getAllByTestId("hub-past-session")).toHaveLength(1);
+    expect(screen.queryByTestId("hub-past-runs")).toBeNull();
+  });
+
   it.each([
     ["nothing", 200, past([]), "Nothing found in past conversations."],
+    ["only runs", 200, past([], { runs: [session("r1", { run: "recorded" })] }), "Found only in runs that worked by themselves."],
     [
       "not all of them in time",
       200,
@@ -453,6 +517,15 @@ describe("the past conversations under the terminals", () => {
     expect(out.queryByTestId("hub-past-resume")).toBeNull();
     expect(out.getByTestId("hub-past-facts").textContent).toBe("alpha · Codex");
     expect(gone.getByTestId("hub-past-resume")).toBeTruthy();
+  });
+
+  it("one that is found by the name a person gave it counts as found, and says why", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answerPast(200, past([session("s1", { title: "Needle work", by_name: true, lines: [] })]));
+    expect(screen.getByTestId("hub-past-note").textContent).toBe("Found in 1 past conversation.");
+    expect(within(screen.getByTestId("hub-past-session")).getByText("You gave it this name.")).toBeTruthy();
   });
 
   it("one that was not read says so and can still be opened and resumed", async () => {

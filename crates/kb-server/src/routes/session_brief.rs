@@ -29,6 +29,7 @@ use axum::{
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::card::CAPTURE_PENDING_REASON;
 use kb_core::sessions::checks::Outcome;
+use kb_core::sessions::links::SessionWay;
 use kb_core::sessions::session_brief::*;
 use kb_core::sessions::view::{conversation, ConvOpts, SessionView};
 use serde::{Deserialize, Serialize};
@@ -536,6 +537,10 @@ async fn build_capture_brief(
     };
 
     // lineage -----------------------------------------------------------
+    let quoted = |way: &SessionWay| SessionWay {
+        title: q.opt(&way.title, CAP_NAME),
+        ..way.clone()
+    };
     b.lineage = if summary.available {
         LineageLane {
             available: true,
@@ -551,6 +556,14 @@ async fn build_capture_brief(
                 .map(|id| q.q(id, CAP_ID))
                 .collect(),
             child_total: summary.child_total,
+            origin: summary.origin.as_ref().map(quoted),
+            ways_total: summary.ways.len() as u32,
+            ways: summary
+                .ways
+                .iter()
+                .take(SEGMENT_LIST_CAP)
+                .map(quoted)
+                .collect(),
             continued_from: summary.continued_from.as_ref().map(|f| {
                 kb_core::sessions::card::SessionLink {
                     harness: q.q(&f.harness, CAP_ID),

@@ -26,6 +26,8 @@ export interface FakeServer {
   /** Per-request latency in ms (0 = resolve on a microtask). */
   delayMs: number;
   status: number;
+  /** Where other sessions part from this one (`ways_at`). */
+  ways?: unknown[];
 }
 
 export function makeServer(turns: Turn[], gen = "g1"): FakeServer {
@@ -73,6 +75,7 @@ export function stubView(srv: FakeServer) {
           rows: [],
         };
       }
+      if (srv.ways !== undefined) body.ways_at = srv.ways;
       return { ok: true, status: 200, json: async () => body };
     } finally {
       inFlight -= 1;

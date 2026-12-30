@@ -1,0 +1,228 @@
+/* WAYS-BUTTON: the sheet of the two actions at one of the person's messages (FromHereSheet.tsx). It wears the app's
+ * colours, not the terminal's. Tokens only. */
+
+/* Only stops the events; no box of its own. */
+.kb-fromhere__layer {
+  display: contents;
+}
+
+.kb-fromhere__dialog {
+  box-sizing: border-box;
+  width: min(460px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.kb-fromhere__dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.kb-fromhere__title {
+  margin: 0;
+  padding: var(--pad-3) var(--pad-3) 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.kb-fromhere {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  padding: var(--pad-3);
+}
+
+.kb-fromhere__quote {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-md);
+}
+
+.kb-fromhere__act {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+
+.kb-fromhere__go,
+.kb-fromhere__btn {
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
+.kb-fromhere__go {
+  width: 100%;
+  font-weight: 600;
+}
+
+.kb-fromhere__go:hover:not([aria-disabled="true"]),
+.kb-fromhere__btn:hover:not([aria-disabled="true"]) {
+  border-color: var(--accent);
+}
+
+.kb-fromhere__go[aria-disabled="true"],
+.kb-fromhere__btn[aria-disabled="true"] {
+  border-color: var(--rule);
+  background: none;
+  color: var(--ink-mute);
+  cursor: default;
+}
+
+.kb-fromhere__text {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.kb-fromhere__text--ink {
+  color: var(--ink);
+}
+
+/* Two lines whatever it says, so that a reason does not move what is under it. */
+.kb-fromhere__second {
+  min-height: 2.8em;
+}
+
+.kb-fromhere__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+
+.kb-fromhere__open {
+  color: inherit;
+}
+
+.kb-fromhere__more > summary {
+  width: fit-content;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.kb-fromhere__more[open] > :not(summary) {
+  margin-top: var(--pad-2);
+}
+
+.kb-fromhere__files {
+  max-height: 9em;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.kb-fromhere__list {
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.kb-fromhere__pick {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--pad-1) var(--pad-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.kb-fromhere__pick:hover {
+  background: var(--bg-panel-2);
+}
+
+.kb-fromhere__words {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-fromhere__time {
+  flex: none;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-fromhere__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--pad-2);
+}
+
+.kb-fromhere__btn--last {
+  margin-left: auto;
+}
+
+.kb-fromhere__go:focus-visible,
+.kb-fromhere__btn:focus-visible,
+.kb-fromhere__pick:focus-visible,
+.kb-fromhere__open:focus-visible,
+.kb-fromhere__more > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-fromhere__go,
+  .kb-fromhere__btn,
+  .kb-fromhere__pick {
+    min-height: var(--touch-min);
+  }
+
+  .kb-fromhere__more > summary {
+    min-height: var(--touch-min);
+    line-height: var(--touch-min);
+  }
+}
+
+/* It is asked from on top of the terminal's own sheet, so it stands above every other one, its scrim just under it. */
+.kb-sheet-scrim:has(+ #kb-from-here-sheet) {
+  z-index: calc(var(--z-modal) - 1);
+}
+
+#kb-from-here-sheet {
+  z-index: var(--z-modal);
+}
+
+#kb-from-here-sheet .kb-fromhere {
+  padding-bottom: calc(var(--pad-3) + env(safe-area-inset-bottom, 0px));
+}
+
+@media (forced-colors: active) {
+  .kb-fromhere__go[aria-disabled="true"],
+  .kb-fromhere__btn[aria-disabled="true"] {
+    border-color: GrayText;
+    color: GrayText;
+  }
+}

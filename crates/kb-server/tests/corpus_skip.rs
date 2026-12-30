@@ -614,11 +614,16 @@ async fn session_reads_ask_only_corpora_that_captured_a_session() {
 async fn the_card_repeats_no_session_read() {
     let d = boot(vec![docs_corpus(), sessions_corpus()]).await;
     d.settle().await;
-    d.get("/api/sessions/s-quokka-1/card").await;
-    // Session row, chain, children total, children page, continued-in,
-    // research, files (comments lane), plus the four lanes that read the
-    // session's own corpus: files, decisions, commits, recalls.
-    assert_eq!(d.count("sessions", MessageClass::SessionTables), 11);
+    // Session row, chain, children total, children page, research, files
+    // (comments lane), plus the four lanes that read the session's own corpus:
+    // files, decisions, commits, recalls. The links are kept for some seconds:
+    // the card that has to read them again asks more, the next one does not.
+    common::poll_until("a card that asks ten times", || async {
+        d.drain();
+        d.get("/api/sessions/s-quokka-1/card").await;
+        (d.count("sessions", MessageClass::SessionTables) == 10).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]

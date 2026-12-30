@@ -538,7 +538,7 @@ async fn build_since_response(
     since_unix: i64,
     to_unix: i64,
 ) -> Result<DaycardSinceResponse, kb_core::Error> {
-    let sessions_raw = ctx
+    let mut sessions_raw = ctx
         .storage
         .sessions_list(
             u32::MAX,
@@ -551,6 +551,8 @@ async fn build_since_response(
             Vec::new(),
         )
         .await?;
+    let names = state.session_names.seen();
+    sessions_raw.iter_mut().for_each(|row| names.put_on(row));
     let (sessions, sessions_truncated) =
         filter_sessions_in_window(sessions_raw, since_unix, to_unix);
 

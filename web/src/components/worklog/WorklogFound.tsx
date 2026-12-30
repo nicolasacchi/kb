@@ -3,11 +3,11 @@
 
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
-import type { RecollectSessionOut } from "../../api/generated/RecollectSessionOut";
 import { useFoundDoor } from "../../hooks/useFoundDoor";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { plural } from "../../lib/day";
 import { plainMarkdown } from "../../lib/plainMarkdown";
+import { foundWords } from "../../lib/sessionWays";
 import { sessionTurnUrl } from "../../lib/sessionsUrl";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { timeAgo } from "../../lib/time";
@@ -16,7 +16,8 @@ import { SEARCH_TEXT_MIN } from "../../api/termSearch";
 import { MatchedLine, matchIn } from "../../terminal/hub/MatchedLine";
 import { PastSearch, type PastState } from "../../terminal/hub/PastSearch";
 import { useSwitchRows } from "../../terminal/hub/useSwitchRows";
-import type { Found } from "./useWorklogSearch";
+import { FoundWays } from "../sessions/FoundWays";
+import type { Found, SavedSession } from "./useWorklogSearch";
 import "../../terminal/hub/hubSearch.css";
 
 const HEADING = "Found in past conversations";
@@ -27,7 +28,7 @@ function WithTerminals({ state, text, entry }: { state: PastState; text: string;
   return <PastSearch state={state} text={text} entry={entry} rows={rows} busy={busyPlaces(live, rows.map((r) => r.term))} heading={HEADING} />;
 }
 
-function Saved({ s, text, entry }: { s: RecollectSessionOut; text: string; entry: string }): ReactElement {
+function Saved({ s, text, entry }: { s: SavedSession; text: string; entry: string }): ReactElement {
   const door = useFoundDoor(text, entry);
   const line = plainMarkdown(s.summary ?? s.outcome ?? "");
   const began = timeAgo(s.started_at);
@@ -39,13 +40,14 @@ function Saved({ s, text, entry }: { s: RecollectSessionOut; text: string; entry
         </Link>
       </h3>
       <p className="kb-hubfind__more">
-        {[s.project ?? "", launchHarnessLabel(s.harness), began === "" ? "" : `began ${began}`].filter((f) => f !== "").join(" · ")}
+        {[s.project ?? "", launchHarnessLabel(s.harness), began === "" ? "" : `began ${began}`, s.origin === undefined ? "" : foundWords(s)].filter((f) => f !== "").join(" · ")}
       </p>
       {line === "" ? null : (
         <p className="kb-hubfind__more" dir="auto">
           <MatchedLine line={line} at={matchIn(line, text)} />
         </p>
       )}
+      <FoundWays ways={s.ways} hit={(t) => <MatchedLine line={t} at={matchIn(t, text)} />} door={door} />
     </section>
   );
 }

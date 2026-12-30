@@ -105,6 +105,20 @@ enum Turn {
     },
 }
 
+/// How the turn of a session stands, for one who changes its conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stands {
+    /// No beat of it was heard since the daemon started.
+    Unheard,
+    /// It began, and nothing was said in it since.
+    Begun,
+    Works,
+    /// Its turn is over; `helpers` work on.
+    Over {
+        helpers: bool,
+    },
+}
+
 /// The turn of a session, and when the newest beat that told of it was sent.
 #[derive(Debug, Clone, Copy)]
 struct Heard {
@@ -329,6 +343,21 @@ impl WhenDoneBook {
 
     fn turn(&self, sid: &str) -> Option<Turn> {
         self.lock().turns.get(sid).map(|h| h.turn)
+    }
+
+    pub(super) fn stands(&self, sid: &str) -> Stands {
+        let now = self.now();
+        match self.turn(sid) {
+            None => Stands::Unheard,
+            Some(Turn::Begun) => Stands::Begun,
+            Some(Turn::Over { since, helpers }) if now - since >= SETTLE_SECS => {
+                Stands::Over { helpers }
+            }
+            Some(Turn::Sent {
+                at, no_turn: true, ..
+            }) if now - at >= NO_TURN_SECS => Stands::Over { helpers: false },
+            Some(_) => Stands::Works,
+        }
     }
 
     /// Whether a beat of this session was heard since the daemon started.
@@ -988,7 +1017,9 @@ pub(super) mod tests {
         pub(in crate::terminal) state: Arc<KbHandles>,
         /// `(op, text or key)` of each call that writes.
         written: Arc<Mutex<Vec<(String, String)>>>,
-        /// The reply line by op.
+        /// Every call, whole.
+        asked: Arc<Mutex<Vec<serde_json::Value>>>,
+        /// The reply line by op; `$to_sid` in it is that of the call.
         replies: Arc<Mutex<HashMap<String, String>>>,
         /// See [`Rig::parks_a_paste`].
         park: Arc<Mutex<Option<Park>>>,
@@ -1024,21 +1055,27 @@ pub(super) mod tests {
         let replies = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let park = Arc::new(Mutex::new(None::<Park>));
         let (log, says, parks) = (written.clone(), replies.clone(), park.clone());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let all = asked.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (log, says, parks) = (log.clone(), says.clone(), parks.clone());
+                let all = all.clone();
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(stream);
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
                     let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                    all.lock().unwrap().push(req.clone());
                     let op = req["op"].as_str().unwrap_or_default().to_string();
                     let what = match op.as_str() {
                         "keys" => &req["input"]["named"][0],
                         _ => &req["text"],
                     };
                     let what = what.as_str().unwrap_or("^U").to_string();
+                    let to_sid = req["to_sid"].as_str().unwrap_or_default();
                     let reply = says.lock().unwrap().get(&op).cloned();
+                    let reply = reply.map(|r| r.replace("$to_sid", to_sid));
                     let parked = match op.as_str() {
                         "paste" => parks.lock().unwrap().take(),
                         _ => None,
@@ -1058,6 +1095,7 @@ pub(super) mod tests {
         Rig {
             state,
             written,
+            asked,
             replies,
             park,
             tmp,
@@ -1073,6 +1111,12 @@ pub(super) mod tests {
         pub(in crate::terminal) fn answers(&self, op: &str, data: &str) {
             let line = format!("{{\"status\":\"ok\",\"data\":{data}}}\n");
             self.replies.lock().unwrap().insert(op.to_string(), line);
+        }
+
+        /// The calls of `op`, in order.
+        pub(in crate::terminal) fn asked(&self, op: &str) -> Vec<serde_json::Value> {
+            let all = self.asked.lock().unwrap();
+            all.iter().filter(|r| r["op"] == op).cloned().collect()
         }
 
         /// The runner hangs up on `op` without a word.

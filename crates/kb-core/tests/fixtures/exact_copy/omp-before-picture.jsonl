@@ -1,0 +1,11 @@
+{"type":"title","v":1,"title":"Colour fonts","source":"auto","updatedAt":"2026-12-01T10:01:00.000Z","pad":"   "}
+{"type":"session","version":3,"id":"0b0b0b0b-0000-7000-8000-000000000002","timestamp":"2026-12-02T08:00:00.000Z","cwd":"/work/fonts","parentSession":"0a0a0a0a-0000-7000-8000-000000000001","forkTrigger":"fork","forkedAt":"0000000a","branchOf":"0a0a0a0a-0000-7000-8000-000000000001"}
+{"type":"model_change","id":"00000001","parentId":null,"timestamp":"2026-12-01T10:01:00.000Z","model":"lab/lab"}
+{"type":"message","id":"00000002","parentId":"00000001","timestamp":"2026-12-01T10:02:00.000Z","message":{"role":"user","content":[{"type":"text","text":"first"}]}}
+{"type":"message","id":"00000003","parentId":"00000002","timestamp":"2026-12-01T10:03:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}
+{"type":"message","id":"00000005","parentId":"00000003","timestamp":"2026-12-01T10:05:00.000Z","message":{"role":"user","content":[{"type":"text","text":"three tools"}]}}
+{"type":"message","id":"00000006","parentId":"00000005","timestamp":"2026-12-01T10:06:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"three"},{"type":"toolCall","id":"c0","name":"bash","arguments":{"command":"echo \"a, {b}\""}},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"echo \"a, {b}\""}},{"type":"toolCall","id":"c2","name":"bash","arguments":{"command":"echo \"a, {b}\""}}]}}
+{"type":"message","id":"00000007","parentId":"00000006","timestamp":"2026-12-01T10:07:00.000Z","message":{"role":"toolResult","content":[{"type":"text","text":"out 0"}],"toolCallId":"c0","toolName":"bash"}}
+{"type":"message","id":"00000008","parentId":"00000007","timestamp":"2026-12-01T10:08:00.000Z","message":{"role":"toolResult","content":[{"type":"text","text":"out 1"}],"toolCallId":"c1","toolName":"bash"}}
+{"type":"message","id":"00000009","parentId":"00000008","timestamp":"2026-12-01T10:09:00.000Z","message":{"role":"toolResult","content":[{"type":"text","text":"out 2"}],"toolCallId":"c2","toolName":"bash"}}
+{"type":"message","id":"0000000a","parentId":"00000009","timestamp":"2026-12-01T10:10:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}

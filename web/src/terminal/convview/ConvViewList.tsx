@@ -75,6 +75,7 @@ import { ConvBlockHostContext, type ConvBlockHost } from "./ConvExec";
 import { ConvRunContext } from "./ConvRun";
 import { ConvOpenedContext, ConvToolLine } from "./ConvToolLine";
 import { ConvLeftBehind } from "./ConvLeftBehind";
+import { ConvWayLine } from "./ConvWayLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
 import {
   decisionKinds,
@@ -121,13 +122,18 @@ import type { LinkCtx } from "./convLinks";
 import { sameLeftLine, type LeftLine, type ListLeft } from "./leftBehind";
 import { edgeTurns, placeDelta, readPlace, type ConvPlace, type ReadingPlace } from "./readingPlace";
 import type { ReaderMove } from "./readerKeys";
+import type { WentBack } from "./useWentBack";
+import { roomStill, roomUnder } from "./roomUnder";
+import type { WayLines } from "../../lib/sessionWays";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
 import { WorkflowAgents, WorkflowEnd } from "../agents/WorkflowTable";
 import { ConvSaveContext } from "./save/saveContext";
+import { FromHereContext } from "../ways/context";
+import { FROM_HERE, isMine } from "../ways/waysModel";
 import { ConvQuoteContext } from "../quote/quoteContext";
 import { ConvProvisionalContext } from "./tailContext";
-import { IN_PROGRESS, IN_PROGRESS_COPY_TITLE } from "./tailText";
+import { IN_PROGRESS, IN_PROGRESS_COPY_TITLE, IN_PROGRESS_FROM_TITLE } from "./tailText";
 
 export type { ConvPlace } from "./readingPlace";
 
@@ -245,6 +251,10 @@ interface Props {
   left?: ListLeft | null;
   /** Show the messages of such a line there, or fold them again. */
   onLeft?(line: LeftLine): void;
+  /** WAYS-SEEN: where other sessions part from this one. Must keep its identity while it says the same. */
+  ways?: WayLines | null;
+  /** WAYS-BUTTON: the terminal went back, and the turns from one on are gone. What is on the screen stays where it is. */
+  went?: WentBack | null;
   /**
    * The test id of the scroller. The view finds ITS OWN list by the default one (the keyboard's way back
    * from Find, the phone's touch rule, the e2e suite), so a list drawn inside another part of the view
@@ -579,6 +589,10 @@ interface RowViewProps extends RowProps {
   /** The lines where the conversation went back, and which turns were left. */
   left: ListLeft | null;
   onLeft(line: LeftLine, from: HTMLElement): void;
+  /** The lines where other sessions part, and those that show each of theirs. */
+  ways: WayLines | null;
+  openWays: ReadonlySet<string>;
+  onWay(key: string, from: HTMLElement): void;
 }
 
 const NO_SPANS: readonly WorkSpan[] = [];
@@ -599,6 +613,8 @@ const rowPropsEqual = (p: RowViewProps, n: RowViewProps): boolean =>
   p.onLeft === n.onLeft &&
   (p.left === n.left ||
     n.row.turns.every((t) => sameLeftLine(p.left?.before.get(t.id), n.left?.before.get(t.id)) && p.left?.ids.has(t.id) === n.left?.ids.has(t.id))) &&
+  p.onWay === n.onWay &&
+  ((p.ways === n.ways && p.openWays === n.openWays) || n.row.turns.every((t) => !p.ways?.before.has(t.id) && !n.ways?.before.has(t.id))) &&
   p.row.end === n.row.end &&
   blockKey(p.row.block) === blockKey(n.row.block) &&
   p.states === n.states &&
@@ -625,6 +641,9 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
   const quote = useContext(ConvQuoteContext);
   const written = !human && turn.items.some((it) => it.item === "Prose" && it.text.trim() !== "");
   const onSave = save !== null && written ? () => save(turn) : null;
+  // WAYS-BUTTON: on what the person wrote, also on what the conversation left behind.
+  const ask = useContext(FromHereContext);
+  const fromHere = ask !== null && human && isMine(turn) ? () => ask(turn) : null;
   const time = timeOf(turn.ts);
   const rows: ReactElement[] = [];
   // PHUICONV: on the phone, consecutive folded items collect here and flush as ONE summary row.
@@ -708,7 +727,7 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
   );
   return (
     <div
-      className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}${onSave !== null ? " kb-convview__turn--acts" : ""}${props.left ? " kb-convview__turn--left" : ""}`}
+      className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}${onSave !== null ? " kb-convview__turn--acts" : ""}${fromHere !== null ? " kb-convview__turn--from" : ""}${props.left ? " kb-convview__turn--left" : ""}`}
       data-turn={turn.id}
       data-testid="convview-turn"
     >
@@ -719,6 +738,19 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
             {IN_PROGRESS}
           </span>
         ) : null}
+        {fromHere === null ? null : (
+          <button
+            type="button"
+            className="kb-convview__from"
+            data-testid="convview-from-here"
+            title={inProgress ? IN_PROGRESS_FROM_TITLE : "Try another way from this message, or go back to it"}
+            {...(inProgress ? { "aria-disabled": true } : {})}
+            onMouseDown={keepFocus}
+            onClick={() => (inProgress ? undefined : fromHere())}
+          >
+            {FROM_HERE}
+          </button>
+        )}
         {human ? (
           <button
             type="button"
@@ -778,10 +810,14 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
 
 // Each turn is handed only its own part of its block's work runs (compared by value in turnPropsEqual,
 // so an untouched turn stays put).
-const RowView = memo(function RowView({ row, line, left, onLeft, ...rest }: RowViewProps): ReactElement {
+const RowView = memo(function RowView({ row, line, left, onLeft, ways, openWays, onWay, ...rest }: RowViewProps): ReactElement {
   const back = (id: string): ReactElement | null => {
     const at = left?.before.get(id);
     return at === undefined ? null : <ConvLeftBehind line={at} onShow={onLeft} />;
+  };
+  const other = (id: string): ReactElement | null => {
+    const at = ways?.before.get(id);
+    return at === undefined ? null : <ConvWayLine line={at} open={openWays.has(at.key)} onShow={onWay} />;
   };
   return (
     <section
@@ -791,6 +827,7 @@ const RowView = memo(function RowView({ row, line, left, onLeft, ...rest }: RowV
     >
       {row.turns.map((t) => (
         <Fragment key={t.id}>
+          {other(t.id)}
           {back(t.id)}
           {line !== null && line.id === t.id ? (
             <p className="kb-convview__since" data-testid="convview-since">
@@ -803,6 +840,20 @@ const RowView = memo(function RowView({ row, line, left, onLeft, ...rest }: RowV
     </section>
   );
 }, rowPropsEqual);
+
+const drawnTurns = (list: HTMLElement): HTMLElement[] => Array.from(list.querySelectorAll<HTMLElement>("[data-turn]"));
+
+/** Where an element begins, from the top of the list. */
+const startOf = (list: HTMLElement, el: HTMLElement): number => el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+
+/** The height of the list without the room under it. Not `scrollHeight`: a short list says the height that shows. */
+const heightWithout = (list: HTMLElement, room: HTMLElement): number => startOf(list, room) + Number.parseFloat(getComputedStyle(list).paddingBottom || "0");
+
+/** Where the last drawn turn ends, from the top of the list. */
+function turnsEnd(list: HTMLElement): number {
+  const rows = list.querySelector<HTMLElement>(".kb-convview__virt") ?? Array.from(list.querySelectorAll<HTMLElement>("[data-block]")).at(-1);
+  return rows ? rows.getBoundingClientRect().bottom - list.getBoundingClientRect().top + list.scrollTop : 0;
+}
 
 /** The id of the turn a node is in. A node between two turns (a range can end there) counts as in the first turn of its row. */
 function turnIdAt(n: Node | null): string | undefined {
@@ -900,6 +951,18 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     },
     [hold, showLeft],
   );
+  const [openWays, setOpenWays] = useState<ReadonlySet<string>>(() => new Set());
+  const onWay = useCallback(
+    (key: string, from: HTMLElement): void => {
+      hold(key, from, undefined, true);
+      setOpenWays((s) => {
+        const n = new Set(s);
+        if (!n.delete(key)) n.add(key);
+        return n;
+      });
+    },
+    [hold],
+  );
   const onToggle = useCallback((key: string, next: boolean, from?: HTMLElement | null): void => {
     hold(key, from);
     setOverrides((m) => {
@@ -932,9 +995,10 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const breakAt = line === null ? null : line.id;
   // No run of work goes from what was left into what goes on, or back.
   const left = props.left ?? null;
+  const ways = props.ways ?? null;
   const breaks = useMemo(() => {
-    if (left === null) return undefined;
-    const at = new Set(left.before.keys());
+    if (left === null) return ways === null ? undefined : new Set(ways.before.keys());
+    const at = new Set([...left.before.keys(), ...(ways?.before.keys() ?? [])]);
     let was = false;
     for (const b of blocks) {
       for (const t of blockTurns(b)) {
@@ -944,7 +1008,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }
     }
     return at;
-  }, [left, blocks]);
+  }, [left, ways, blocks]);
   const laidOut = useRef<readonly BlockLayout[]>([]);
   const layouts = useMemo(() => {
     laidOut.current = layoutBlocks(laidOut.current, blocks, { on: workOn, states, overrides, openRuns, activeKey, breakAt, breaks });
@@ -1050,6 +1114,14 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const aim = useRef<ReadingPlace | "end" | null>(null);
   /** The turn whose active find mark goes before that, once it is drawn; null = none. */
   const markTurn = useRef<string | null>(null);
+  /**
+   * WAYS-BUTTON: what the room under the list is for: that the list can stand `off` px from where this turn begins, the
+   * last one that is left. `held`: it stands there until the reader goes elsewhere. null = no room.
+   */
+  const roomFor = useRef<{ turn: string; off: number; held: boolean } | null>(null);
+  const leaveRoom = useCallback((): void => {
+    if (roomFor.current !== null) roomFor.current = { ...roomFor.current, held: false };
+  }, []);
   const endHold = useCallback((): void => {
     holdFrames.current = 0;
     markTurn.current = null;
@@ -1180,6 +1252,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     (turnId: string, toMark = false, gap = 0): boolean => {
       endHold();
       if (drawnTurn(drawn.current, turnId) === null) return false;
+      leaveRoom();
       const to: ReadingPlace = { key: turnId, path: [], above: 0, gap };
       if (toMark) markTurn.current = turnId;
       if (windowed) {
@@ -1194,7 +1267,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }
       return true;
     },
-    [windowed, holdAt, putBack, endHold],
+    [windowed, holdAt, putBack, endHold, leaveRoom],
   );
 
   useImperativeHandle(
@@ -1300,10 +1373,76 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastKey, holding]);
 
+  // WAYS-BUTTON: the terminal went back. Where the first turn that went stood on the screen, the end of what is left
+  // stands now: room under it holds it there, and what is written next takes that room. Read before the commit, while
+  // the DOM still has that turn.
+  const went = props.went ?? null;
+  const wentKey = went?.key ?? null;
+  const prevWent = useRef(wentKey);
+  const room = useRef<HTMLDivElement | null>(null);
+  /** `over`: the turn above it, and how far under its beginning the one that went began. */
+  let stood: { top: number | null; over: { id: string; by: number } | null; place: ReadingPlace | null } | null = null;
+  if (went !== null && wentKey !== prevWent.current && placedRef.current && scrollerRef.current) {
+    const el = scrollerRef.current;
+    const turns = drawnTurns(el);
+    const at = turns.findIndex((t) => t.dataset.turn === went.turnId);
+    const above = turns[at - 1];
+    stood = {
+      top: at === -1 ? null : startOf(el, turns[at]) - el.scrollTop,
+      over: above?.dataset.turn === undefined ? null : { id: above.dataset.turn, by: startOf(el, turns[at]) - startOf(el, above) },
+      place: readPlace(el),
+    };
+  }
+
   useLayoutEffect(() => {
     if (props.followKey !== undefined && placedRef.current && wasAtEnd.current && !holding) scrollToEnd();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.followKey, holding]);
+
+  // After the other effects of the same commit: this is where the list stands then.
+  useLayoutEffect(() => {
+    prevWent.current = wentKey;
+    if (wentKey === null) roomFor.current = null;
+    const el = scrollerRef.current;
+    if (stood === null || el === null || went === null) return;
+    const { top, over, place: was } = stood;
+    const full = room.current === null ? el.scrollHeight : heightWithout(el, room.current);
+    // Counted from the turn above: the end of the rows has no gap after it, and may have a line about the other way.
+    const above = over === null ? undefined : drawnTurns(el).find((t) => t.dataset.turn === went.renamed(over.id));
+    const end = over === null || above === undefined ? turnsEnd(el) : startOf(el, above) + over.by;
+    const to = roomUnder(top, { end, full, height: el.clientHeight });
+    if (to === null) {
+      // The turn that went was not on the screen: above it, the text that is read stays; below it, the end shows.
+      const kept = was === null ? null : drawnTurn(drawn.current, went.renamed(was.key));
+      if (kept === null || was === null) scrollToEnd();
+      else holdAt({ ...was, key: went.renamed(was.key) });
+      return;
+    }
+    endHold();
+    aim.current = null;
+    const last = drawnTurns(el).at(-1);
+    roomFor.current = to.room > 0 && last?.dataset.turn !== undefined ? { turn: last.dataset.turn, off: to.top - startOf(el, last), held: true } : null;
+    if (room.current) room.current.style.height = `${to.room}px`;
+    goTo(el, to.top);
+    wasAtEnd.current = atEndNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wentKey]);
+  // What is written after that takes the room, so the list does not grow until it is used up. Older turns that come
+  // above take none of it: they are not under the text. The place is written again each time: a line that comes or goes
+  // under the text changes the height before the room does, and the browser takes the offset back in between.
+  useLayoutEffect(() => {
+    const box = room.current;
+    const el = scrollerRef.current;
+    const kept = roomFor.current;
+    if (box === null || el === null || kept === null) return;
+    const from = drawnTurns(el).find((t) => t.dataset.turn === kept.turn);
+    if (from === undefined) return;
+    const at = startOf(el, from) + kept.off;
+    const rest = roomStill(at, { full: heightWithout(el, box), height: el.clientHeight });
+    if (Math.abs(rest - box.offsetHeight) >= 1) box.style.height = `${rest}px`;
+    if (rest > 0 && kept.held && Math.abs(el.scrollTop - at) >= 1) goTo(el, at);
+    if (rest === 0) roomFor.current = null;
+  });
 
   // Every commit while the place is held: the rows it mounted may have moved it, or it is only drawn now.
   useLayoutEffect(() => {
@@ -1333,6 +1472,15 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     lastTextKey.current = textKey;
     if (placedRef.current) holdLayout();
   }, [textKey, holdLayout]);
+  // A line about another session comes later than the turns around it: what is being read stays where it is.
+  const lastWays = useRef(ways);
+  useLayoutEffect(() => {
+    if (lastWays.current === ways) return;
+    lastWays.current = ways;
+    // With the commit that took turns away the place is set already.
+    if (stood === null && placedRef.current && pendingFold.current === null && roomFor.current?.held !== true) holdLayout();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ways, holdLayout]);
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -1348,6 +1496,23 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       was = now;
       box.current = now;
       if (!placedRef.current) return;
+      // After going back the room under the text gives way, not the text: the line above the prompt comes then.
+      const under = room.current;
+      const kept = roomFor.current;
+      const last = kept === null ? undefined : drawnTurns(el).find((t) => t.dataset.turn === kept.turn);
+      if (kept !== null && under !== null && last !== undefined && !rewrapped) {
+        const off = kept.off + moved;
+        const at = startOf(el, last) + off;
+        const rest = roomStill(at, { full: heightWithout(el, under), height: now.h });
+        roomFor.current = rest > 0 ? { ...kept, off } : null;
+        under.style.height = `${rest}px`;
+        if (rest > 0 && kept.held) {
+          setTop(el, at);
+          wasAtEnd.current = atEndNow();
+          scheduleReport();
+          return;
+        }
+      }
       if (rewrapped || (wasAtEnd.current && !holdingRef.current)) {
         holdLayout();
         return;
@@ -1386,8 +1551,9 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const noteIntent = useCallback((): void => {
     lastIntent.current = Date.now();
     endHold();
+    leaveRoom();
     liveProps.current.onOwnScroll?.();
-  }, [endHold]);
+  }, [endHold, leaveRoom]);
   const onScroll = useCallback((): void => {
     const el = scrollerRef.current;
     // While a button is armed only the reader leaves the end or comes back to it. A line of chrome that goes,
@@ -1501,7 +1667,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     // The text at the top edge may be another one now without a scroll event to say so.
     scheduleReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overrides, openRuns, left]);
+  }, [overrides, openRuns, left, openWays]);
 
   const renderRow = (row: ListRow): ReactElement => (
     <RowView
@@ -1515,6 +1681,9 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       harness={harness}
       left={left}
       onLeft={onLeft}
+      ways={ways}
+      openWays={openWays}
+      onWay={onWay}
     />
   );
 
@@ -1585,10 +1754,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
             rows.map((r) => <div key={r.key}>{renderRow(r)}</div>)
           )}
           {left !== null && left.end !== null ? <ConvLeftBehind line={left.end} onShow={onLeft} /> : null}
+          {ways === null ? null : ways.end.map((l) => <ConvWayLine key={l.key} line={l} open={openWays.has(l.key)} onShow={onWay} />)}
           {props.writing}
         </div>
         </ConvOpenedContext.Provider>
       </ConvBlockHostContext.Provider>
+      {went === null ? null : <div ref={room} data-testid="convview-room" aria-hidden="true" />}
     </div>
   );
 });

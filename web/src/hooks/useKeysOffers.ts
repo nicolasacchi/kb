@@ -18,6 +18,8 @@ export interface KeysEntry {
   offer: KeysOffer;
   name?: string;
   summary?: string;
+  /** The row that asks. */
+  row?: LiveStatusRow;
 }
 
 /** The live rows that may have a keys offer: blocked on a permission, bound to a terminal, with a block instant. */
@@ -55,7 +57,7 @@ export function useKeysOffers(
       const r = cands[i];
       const data = q.data;
       if (r !== undefined && data !== undefined && data.kind === "ok" && data.data.keys_offer !== null) {
-        out.push({ offer: data.data.keys_offer, name: r.name, summary: r.request?.summary });
+        out.push({ offer: data.data.keys_offer, name: r.name, summary: r.request?.summary, row: r });
       }
     });
     return out;

@@ -54,6 +54,7 @@ pub mod memory;
 pub mod mentions;
 pub mod meta_edit;
 pub mod metrics;
+pub mod near_words;
 pub mod notes;
 pub mod parser;
 pub mod paths;

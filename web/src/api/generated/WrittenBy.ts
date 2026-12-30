@@ -7,7 +7,8 @@ import type { WrittenHow } from "./WrittenHow";
  */
 export type WrittenBy = { session_id: string, kb: string, display_name: string, harness: string, 
 /**
- * Start of the session that wrote or edited it (unix seconds).
+ * Start of the session that wrote or edited it, or when the copy was kept
+ * (unix seconds).
  */
 at: number, how: WrittenHow, 
 /**

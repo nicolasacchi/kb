@@ -671,7 +671,7 @@ describe("the card of a terminal that asks", () => {
     expect(el.getAttribute("role")).toBe("group");
     expect(el.getAttribute("aria-label")).toBe("Preview of Terminal a");
     await wait(SETTLE_MS);
-    const one = within(el).getByRole("button", { name: "1. Yes, Terminal a" });
+    const one = within(el).getByRole("button", { name: "Allow once, Terminal a" });
     expect(one.getAttribute("aria-disabled")).toBe("false");
     // The screen is there once: the prompt, whole.
     expect(within(el).getByTestId("answer-screen").textContent).toBe(" Proceed?\n \u276f 1. Yes");

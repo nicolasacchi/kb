@@ -1146,6 +1146,22 @@ impl LiveRegistry {
         (winner.as_deref() == Some(sid)).then_some(row_term)
     }
 
+    /// The session `term` is bound to with SILENCE IGNORED, by the winner rule of
+    /// [`Self::bound_term_ignoring_silence`]. Of several that ran in one
+    /// terminal, only the one that has it now.
+    pub fn session_ignoring_silence(&self, term: &str) -> Option<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.values()
+            .filter(|r| r.holder != Holder::Ended && r.term_bound_unix.is_some())
+            .filter(|r| r.term.as_deref() == Some(term))
+            .max_by(|a, b| {
+                a.term_bound_unix
+                    .cmp(&b.term_bound_unix)
+                    .then_with(|| b.session_id.cmp(&a.session_id))
+            })
+            .map(|r| r.session_id.clone())
+    }
+
     /// Every `(terminal, bound at)` a row that has not ended is bound to.
     pub fn bound_terms(&self) -> Vec<(String, i64)> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -2189,6 +2205,9 @@ pub(crate) mod tests {
             Some("abc123")
         );
         assert_eq!(reg.bound_term_ignoring_silence("other"), None);
+        let of = |term: &str| reg.session_ignoring_silence(term);
+        assert_eq!(of("abc123").as_deref(), Some("quiet-1"));
+        assert_eq!(of("zzz999"), None);
         // An explicit end releases the terminal.
         reg.record_beat_term(
             with_term(row("quiet-1", Holder::Ended, later, later), "abc123"),
@@ -2197,6 +2216,25 @@ pub(crate) mod tests {
             false,
         );
         assert_eq!(reg.bound_term_ignoring_silence("quiet-1"), None);
+        assert_eq!(reg.session_ignoring_silence("abc123"), None);
+    }
+
+    /// Of the sessions that ran in one terminal, the one that has it now.
+    #[test]
+    fn a_terminal_has_the_session_that_came_last() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        for (i, sid) in ["first", "second"].into_iter().enumerate() {
+            let at = now + i as i64 * 60;
+            reg.record_beat_term(
+                with_term(row(sid, Holder::Agent, at, at), "abc123"),
+                at,
+                BlockEffect::Clear,
+                true,
+            );
+        }
+        let has = reg.session_ignoring_silence("abc123");
+        assert_eq!(has.as_deref(), Some("second"));
     }
 
     #[test]

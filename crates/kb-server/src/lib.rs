@@ -25,6 +25,8 @@ pub mod replay_cache;
 pub mod router;
 pub mod routes;
 pub mod scrub;
+pub mod session_links;
+pub mod session_names;
 pub mod slate_registry;
 pub mod state;
 pub mod terminal;
@@ -233,6 +235,14 @@ impl ConfigFile {
     }
 }
 
+/// Say at start what is wrong with the corpus of the desk: it is not there, or
+/// a reader or guest link opens it.
+fn warn_desk_corpus(config: &KbConfig) {
+    for why in config.desk_warnings() {
+        tracing::warn!("[server.capture] desk_kb: {why}");
+    }
+}
+
 /// Put the file of the last good config back after `rejected` failed to
 /// boot. A file that no longer holds what was rejected was edited since by
 /// someone else, and is left alone.
@@ -408,6 +418,7 @@ pub async fn serve_with_paths(
              cannot auto-admit it, so a proxied deploy must list its name in `hostnames`"
         );
     }
+    warn_desk_corpus(&config);
 
     let started_at = chrono::Utc::now();
     let spa_dist = routes::spa::resolve_spa_dist();
@@ -595,6 +606,10 @@ pub async fn serve_with_paths(
     tasks.push(terminal::usage_by_session::spawn_count_missing(
         handles.clone(),
     ));
+    // Reads each new capture for the session it was copied from, and tells the
+    // pages when a link changed. Watches the shutdown signal and is joined in
+    // `teardown_tasks` (#13).
+    tasks.push(session_links::spawn_reader(handles.clone()));
     // GHOST1 — the guest surface's token-store diff (5 s) and access-log
     // fsync (1 s). Starts nothing when `[guest]` is not mounted; both exit
     // on the shutdown watch and are joined in `teardown_tasks` (#13).
@@ -2127,6 +2142,8 @@ async fn serve_fixture(
             sweep_tries,
         ));
     }
+    // The links the captures say (WAYS-LINK), read here as in production.
+    drop(session_links::spawn_reader(handles.clone()));
     // GHOST1 — the guest surface's two tickers, detached like the tasks above.
     drop(routes::guest::spawn_tasks(handles.clone()));
     drop(terminal::pause_tick::spawn_tasks(handles.clone()));
@@ -2271,6 +2288,8 @@ fn install_project_registry(config: &kb_core::config::KbConfig) {
             kb: sec.kb.clone(),
             code_url: sec.code_url.clone(),
             code_repo: sec.code_repo.clone(),
+            corpora: sec.corpora.clone(),
+            public: sec.public,
         })
         .collect();
     kb_core::sessions::set_project_registry(defs);
@@ -3210,6 +3229,30 @@ async fn bring_up_kb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_warns_about_a_desk_corpus_that_outsiders_read() {
+        let log_of = |corpora: &str| {
+            let cfg = KbConfig::from_toml_str(&format!(
+                "[server.capture]\ndesk_kb = \"notes\"\n[kb.alpha]\npath = \"/tmp/a\"\n\
+                 [kb.notes]\npath = \"/tmp/n\"\n[guest]\nenabled = true\n\
+                 hostname = \"guest.example.com\"\ncorpora = {corpora}\n"
+            ))
+            .unwrap();
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let sub = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::sync::Arc::new(file.reopen().unwrap()))
+                .finish();
+            let _all = crate::test_log::ask_every_subscriber();
+            tracing::subscriber::with_default(sub, || warn_desk_corpus(&cfg));
+            std::fs::read_to_string(file.path()).unwrap()
+        };
+        let log = log_of("[\"notes\"]");
+        assert!(log.contains("WARN") && log.contains("desk_kb"), "{log}");
+        assert!(log.contains("guest link"), "{log}");
+        assert_eq!(log_of("[\"alpha\"]"), "");
+    }
 
     /// Both listeners go through `nodelay`: an accepted connection sends at once.
     #[tokio::test]

@@ -369,6 +369,13 @@ impl EnrichmentHook for SessionCaptureHook {
             ))
             .ok();
 
+            // A helper's own record names its parent and its root. A run that an
+            // agent started by itself has only what its environment said, on the
+            // envelope: a parent and no root, so it stays a conversation.
+            let parent_session_id = act.parent_session_id.clone().or_else(|| {
+                crate::sessions::meta_started_by(ctx.html).filter(|by| *by != facts.session_id)
+            });
+
             let row = crate::storage::sqlite::SessionRow {
                 artifact_id: artifact_id.clone(),
                 session_id: facts.session_id.clone(),
@@ -404,7 +411,7 @@ impl EnrichmentHook for SessionCaptureHook {
                 segment_of: act.segment_of.clone(),
                 segment_idx: act.segment_idx,
                 evidence_json,
-                parent_session_id: act.parent_session_id.clone(),
+                parent_session_id: parent_session_id.clone(),
                 root_session_id: act.root_session_id.clone(),
                 project_slug: crate::sessions::meta_project_slug(ctx.html),
                 continued_from_harness: act.continued_from_harness.clone(),
@@ -421,6 +428,22 @@ impl EnrichmentHook for SessionCaptureHook {
                 return Err(format!("sessions_upsert: {e}"));
             }
             let mut failed: Vec<String> = Vec::new();
+
+            // V0054 — which session it was copied from, as the tool wrote it.
+            if act.origin != crate::sessions::links::OriginFacts::default() {
+                let stored = ctx
+                    .storage
+                    .sessions_set_origin(artifact_id.clone(), act.origin.clone());
+                if let Err(e) = stored.await {
+                    tracing::warn!(
+                        kb = %ctx.kb_name,
+                        session_id = %facts.session_id,
+                        error = %e,
+                        "sessions_set_origin failed",
+                    );
+                    failed.push(format!("sessions_set_origin: {e}"));
+                }
+            }
 
             // V0053 — the same tokens by the time of the messages, subagents
             // included, for "who used the plan in the last hours".
@@ -644,7 +667,7 @@ impl EnrichmentHook for SessionCaptureHook {
                     "message_count": facts.message_count,
                     // The sessions whose own card lists this one (`null` when
                     // there is none): a consumer refreshes those and no others.
-                    "parent_session_id": &act.parent_session_id,
+                    "parent_session_id": &parent_session_id,
                     "root_session_id": &act.root_session_id,
                     "continued_from_session_id": &act.continued_from_session_id,
                 }),
@@ -1880,6 +1903,68 @@ mod tests {
             usage[0].usage_json.as_deref(),
             Some(r#"[1,{"models":[],"unplaced":1}]"#)
         );
+    }
+
+    /// What the environment of a run said about who started it is its parent, and
+    /// never its root: it stays a conversation of its own. The record itself wins.
+    #[tokio::test]
+    async fn session_capture_hook_takes_the_parent_of_a_run_from_the_envelope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = crate::storage::StorageActor::spawn(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+        )
+        .await
+        .unwrap();
+        let bus = EventBus::default();
+        let kb_name = KbName::new("smoke").unwrap();
+        let source_slug = SourceSlug::from_path(tmp.path());
+        let by = crate::sessions::render_started_by_meta(Some("boss"));
+        for (sid, record_says, want) in [
+            ("run-1", "", Some("boss")),
+            ("run-2", r#","parentSessionId":"closer""#, Some("closer")),
+            ("boss", "", None),
+        ] {
+            let name = format!("{sid}.html");
+            let path = tmp.path().join(&name);
+            let artifact_id = ArtifactId::from_path(&name);
+            let html = format!(
+                "<html><head><meta name=\"kb-category\" content=\"memory-session\">{by}</head>\
+                 <body><pre>{{\"sessionId\":\"{sid}\",\"type\":\"adapter-meta\"{record_says}}}\n\
+                 {{\"sessionId\":\"{sid}\",\"type\":\"user\",\"message\":\
+                 {{\"role\":\"user\",\"content\":\"go\"}}}}\n</pre></body></html>"
+            );
+            let ctx = EnrichCtx {
+                kb_name: &kb_name,
+                source_slug: &source_slug,
+                storage: &storage,
+                bus: &bus,
+                quarantine_dir: tmp.path(),
+                source_root: tmp.path(),
+                path: &path,
+                artifact_id: &artifact_id,
+                rel_path: &name,
+                html: &html,
+                artifact_host_suffix: crate::iframe::DEFAULT_HOST_SUFFIX,
+                kb_category: Some("memory-session"),
+                mtime_unix: 1_700_000_000,
+                now_unix: 1_700_000_500,
+                seed_global: false,
+                seed_linked_kbs: &[],
+                content_hash: sid,
+                raw_source: &html,
+                versions_mode: crate::vcs::VersionsMode::Off,
+                session_parse: None,
+                session_view: None,
+                link_names: None,
+            };
+            SessionCaptureHook.enrich(&ctx).await.unwrap();
+            let row = storage.sessions_get(sid.to_string()).await.unwrap();
+            let row = row.expect("session row persisted");
+            assert_eq!(row.parent_session_id.as_deref(), want, "{sid}");
+            assert_eq!(row.root_session_id, None, "{sid}");
+        }
     }
 
     /// V0053 — a capture stores its subagents' tokens beside its own, by the

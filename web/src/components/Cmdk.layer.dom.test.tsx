@@ -221,7 +221,9 @@ describe("the command palette as a layer", () => {
     };
     render(<App />);
     openIt();
-    expect(find("slates")).toContain("Boards: what the sessions of a project wrote");
+    for (const word of ["board", "slate", "slates"]) {
+      expect(find(word)).toContain("Boards: what the sessions of a project wrote");
+    }
     expect(find("dispatch")).not.toContain("Dispatch: who told which session what");
     expect(find("guests")).not.toContain("Guests: who holds a key");
     cleanup();

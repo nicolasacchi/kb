@@ -133,10 +133,11 @@ pub async fn list(
             format!(" ({harness})")
         };
         println!(
-            "  {ts}  {where_}  {name}{harness_suffix}{chip}",
+            "  {ts}  {where_}  {name}{harness_suffix}{chip}{run}",
             ts = format_started(started),
             name = truncate(name, 72),
             chip = segment_chip(r),
+            run = run_chip(r),
         );
         println!(
             "      {mc:>4} msg  {mem:>2} mem  {fr:>3} read  {fe:>3} edited  {prompt}{ev}",
@@ -282,6 +283,25 @@ pub(crate) fn segment_chip(row: &serde_json::Value) -> String {
     match (row["segment_idx"].as_i64(), row["segment_count"].as_u64()) {
         (Some(k), Some(n)) => format!("  [part {k}/{n}]"),
         (Some(k), None) => format!("  [part {k}]"),
+        _ => String::new(),
+    }
+}
+
+/// The mark of a row that is often no conversation of the person: a run whose
+/// starter is recorded, or, by the Worklog's own rule, one that is short. A
+/// helper has a root; a part of a long conversation is not short.
+pub(crate) fn run_chip(row: &serde_json::Value) -> String {
+    if row["root_session_id"].is_string() {
+        return String::new();
+    }
+    if row["parent_session_id"].is_string() {
+        return "  [started by an agent]".to_string();
+    }
+    let part = !row["segment_of"].is_null() || !row["segment_idx"].is_null();
+    match row["user_turns"].as_u64() {
+        Some(n) if !part && kb_core::sessions::is_short_run(n) => {
+            format!("  [short, {n} request{}]", if n == 1 { "" } else { "s" })
+        }
         _ => String::new(),
     }
 }
@@ -1164,6 +1184,10 @@ pub async fn show(
     if let Some(project) = project_of(&detail) {
         println!("project   {project}");
     }
+    let links = super::session_link::lines_of(&detail);
+    for (i, line) in links.iter().enumerate() {
+        println!("{:<10}{line}", if i == 0 { "linked" } else { "" });
+    }
     println!(
         "messages  {}",
         detail["message_count"].as_i64().unwrap_or(0)
@@ -1791,6 +1815,9 @@ pub async fn resume(
     if !where_.is_empty() {
         println!("{}", where_.join(" · "));
     }
+    for line in super::session_link::lines_of(&detail) {
+        println!("{line}");
+    }
     if let Some(arr) = files["files"].as_array() {
         let edited: Vec<&serde_json::Value> = arr
             .iter()
@@ -2090,6 +2117,17 @@ pub async fn recollect(
                 "      matched in helper  {helper8}  {}",
                 truncate(helper_name, 50)
             );
+        }
+        // The other ways of the same conversation have no row of their own.
+        for way in r["ways"].as_array().into_iter().flatten() {
+            let way8: String = way["session_id"]
+                .as_str()
+                .unwrap_or("-")
+                .chars()
+                .take(8)
+                .collect();
+            let way_name = way["display_name"].as_str().unwrap_or("-");
+            println!("      also in  {way8}  {}", truncate(way_name, 50));
         }
         if let Some(p) = r["first_user_prompt"].as_str().filter(|p| !p.is_empty()) {
             println!("      asked  {}", truncate(p, 70));
@@ -3785,6 +3823,32 @@ mod f10_tests {
             "",
             "an ordinary session prints no chip"
         );
+    }
+
+    #[test]
+    fn a_run_is_marked_by_what_is_recorded_and_a_part_or_a_helper_is_not() {
+        for (row, chip) in [
+            (
+                json!({"user_turns": 9, "parent_session_id": "boss"}),
+                "  [started by an agent]",
+            ),
+            (json!({"user_turns": 1}), "  [short, 1 request]"),
+            (json!({"user_turns": 0}), "  [short, 0 requests]"),
+            (json!({"user_turns": 2}), ""),
+            (
+                json!({"user_turns": 1, "segment_idx": 1, "segment_count": 2}),
+                "",
+            ),
+            (json!({"user_turns": 1, "segment_of": "long"}), ""),
+            (
+                json!({"user_turns": 1, "parent_session_id": "main", "root_session_id": "main"}),
+                "",
+            ),
+            // An older daemon.
+            (json!({}), ""),
+        ] {
+            assert_eq!(run_chip(&row), chip, "{row}");
+        }
     }
 
     /// `recover --chain` joins part bodies in order: part 1 verbatim, every

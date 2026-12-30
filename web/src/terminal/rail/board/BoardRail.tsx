@@ -14,6 +14,7 @@ import type { SlateBoardCard } from "../../../api/slateTypes";
 import SlateCard from "../../../components/slate/SlateCard";
 import { SPA_PROV, useSlateBoard, useSlatePost } from "../../../hooks/useSlates";
 import { toast } from "../../../lib/toast";
+import { boardError, isNoBoard } from "../../../lib/boardWords";
 import { foldedText } from "../../../lib/slateFolded";
 import { orderCards } from "../../../lib/slateLanes";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
@@ -21,7 +22,7 @@ import { PresumedCaption } from "../../BindingChip";
 import { useDraft, useSending } from "../../drafts";
 import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
-import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPostsDetailed, splitAsks } from "./boardRows";
+import { boardAsOf, flattenAsks, freshness, isOpenAsk, ownPostsDetailed, splitAsks } from "./boardRows";
 import "./boardRail.css";
 
 const MAX_ANSWER = 200;
@@ -162,13 +163,13 @@ export function BoardRail(): ReactElement {
   }
   if (!slug) {
     return sid
-      ? empty("No slate for this project")
+      ? empty("No board for this project")
       : empty("No session linked yet", "This terminal has no session or project folder to show a board for yet.");
   }
   if (loading) return wrap(<StateCard kind="loading" size="inline" title="Loading the board" />);
   if (!board) {
-    if (isNoSlate(error)) return empty("No slate for this project", "Nothing has been posted to it yet.");
-    return wrap(<StateCard kind="degraded" size="inline" title="Could not load the board" reason={error ?? undefined} />);
+    if (isNoBoard(error)) return empty("No board for this project", "Nothing has been posted to it yet.");
+    return wrap(<StateCard kind="degraded" size="inline" title="Could not load the board" reason={error === null ? undefined : boardError(error)} />);
   }
 
   const sec = board.sections;

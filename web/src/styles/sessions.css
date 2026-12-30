@@ -611,6 +611,35 @@
   padding: 4px 12px;
   cursor: pointer;
 }
+/* KEEPPLANS: what a session left in its folder; the button keeps its place at the end of the row. */
+.kb-sp__left-title {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.kb-sp__left {
+  gap: var(--pad-2);
+  margin-top: var(--pad-1);
+  padding-left: 0;
+  list-style: none;
+}
+.kb-sp__left-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-3);
+}
+.kb-sp__left-what {
+  flex: 0 1 60ch;
+  min-width: 0;
+}
+.kb-sp__left-note {
+  display: block;
+  font-size: var(--fs-sm);
+}
+.kb-sp__left-keep {
+  flex: none;
+}
 .kb-sp__outcome-text {
   max-width: 76ch;
   font-size: var(--fs-md);

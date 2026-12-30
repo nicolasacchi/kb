@@ -17,6 +17,7 @@ export interface SearchAsks {
     requests: AskedRequest[];
     left_out?: string[];
   }[];
+  words: { searched: { text: string; kinds: string[] }; body: Record<string, unknown> }[];
   pasted: { text: string; kind: string | null; ref: string | null }[];
 }
 

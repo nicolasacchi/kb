@@ -157,7 +157,7 @@ pub(crate) const FILE_BODY_LIMIT: usize = FILE_MAX_BYTES as usize + 4096;
 pub(crate) const ERR_TERMINAL_UPLOAD_QUOTA: &str = "urn:kb:errors:terminal-upload-quota";
 
 /// Concurrent keep-into-kb steps (each transiently holds one whole file).
-static KEEP_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+pub(crate) static KEEP_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 // `[terminal.files]` kb-side outcome of one upload (plain comment: a doc
 // comment would be copied into the generated TS binding).
@@ -225,7 +225,7 @@ pub struct FilesQuery {
 /// The upload-area refusal. `message` is the runner's own sentence: it says
 /// which limit was met (the bytes, the number of files, or the uploads open
 /// at once), so it is the detail unless it is empty or names a path.
-fn quota_full(message: &str) -> Response<Body> {
+pub(crate) fn quota_full(message: &str) -> Response<Body> {
     let message = message.trim();
     let detail = if message.is_empty() || names_a_path(message) {
         "the terminal's upload area is full"
@@ -791,7 +791,7 @@ pub struct KeepAnswer {
     pub kb: KbKeep,
 }
 
-fn keep_problem(urn: &'static str, status: StatusCode, detail: &str) -> Response<Body> {
+pub(crate) fn keep_problem(urn: &'static str, status: StatusCode, detail: &str) -> Response<Body> {
     no_store(Problem::response(
         urn,
         status,

@@ -13,9 +13,10 @@
 //!    directory.
 //! 3. The fork runs HERE, as an argv vector (never a shell string), in that
 //!    directory: `claude -p <prompt> --resume <id> --fork-session
-//!    --output-format json --permission-mode dontAsk --max-turns N`, or for
-//!    omp `omp -p --fork <id> <prompt>`. These are the flags the spikes
-//!    observed working; nothing else is added (no budget flag: the operator
+//!    --session-id <new> --output-format json --permission-mode dontAsk
+//!    --max-turns N`, or for omp `omp -p --fork <id> --session-id <new>
+//!    <prompt>`. The id of the copy is chosen here, so that kb knows both ends
+//!    of the pair ([`super::session_link`]). No budget flag: the operator
 //!    ruled no spend cap, the bounds are `--max-turns`, `--timeout` and the
 //!    daemon's rate cap). The original session is only read.
 //! 4. `POST /api/dispatch/{id}/fork-report` records the fork's session id and
@@ -35,8 +36,12 @@ use super::dispatch::{
     base_is_local, die, normalise_prompt, print_json, sender_session, text_arg, Conn, EXIT_ERROR,
     EXIT_GONE, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_UNKNOWN,
 };
+use super::session_link::OpensSession;
 use crate::http;
 use anyhow::{anyhow, Result};
+use kb_core::sessions::handoff::transplant::new_session_id;
+use kb_core::sessions::handoff::Harness;
+use kb_core::sessions::links::{LinkKind, LinkState};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::time::Duration;
@@ -136,11 +141,12 @@ pub(crate) fn prompt_of(question: &str) -> String {
 }
 
 /// The argument vector (WITHOUT the program) of a fork, or why none exists.
-/// Exactly the flags the spikes observed; the question is always inside the
-/// prefixed prompt, never a bare argument.
+/// `new_id` is the id the copy gets. The question is always inside the prefixed
+/// prompt, never a bare argument.
 pub(crate) fn fork_argv(
     harness: &str,
     resume_id: &str,
+    new_id: &str,
     question: &str,
     max_turns: u32,
 ) -> Result<Vec<OsString>, String> {
@@ -155,6 +161,8 @@ pub(crate) fn fork_argv(
             "--resume".into(),
             resume_id.into(),
             "--fork-session".into(),
+            "--session-id".into(),
+            new_id.into(),
             "--output-format".into(),
             "json".into(),
             "--permission-mode".into(),
@@ -162,7 +170,14 @@ pub(crate) fn fork_argv(
             "--max-turns".into(),
             clamp_turns(max_turns).to_string(),
         ],
-        "omp" => vec!["-p".into(), "--fork".into(), resume_id.into(), prompt],
+        "omp" => vec![
+            "-p".into(),
+            "--fork".into(),
+            resume_id.into(),
+            "--session-id".into(),
+            new_id.into(),
+            prompt,
+        ],
         other => return Err(format!("no fork is known for the {other} harness")),
     };
     Ok(v.into_iter().map(OsString::from).collect())
@@ -261,8 +276,8 @@ pub(crate) fn parse_claude(stdout: &str, resume_id: &str) -> ForkResult {
     }
 }
 
-/// omp prints the answer as plain text and names no fork session.
-pub(crate) fn parse_omp(stdout: &str) -> ForkResult {
+/// omp prints the answer as plain text; its copy has the id it was given.
+pub(crate) fn parse_omp(stdout: &str, new_id: &str) -> ForkResult {
     let answer = stdout.trim();
     if answer.is_empty() {
         ForkResult::Failed {
@@ -272,7 +287,7 @@ pub(crate) fn parse_omp(stdout: &str) -> ForkResult {
     } else {
         ForkResult::Answered {
             answer: answer.to_string(),
-            fork_session: None,
+            fork_session: Some(new_id.to_string()),
         }
     }
 }
@@ -396,6 +411,7 @@ pub(crate) async fn run_child(
 pub(crate) async fn run_fork(
     harness: &str,
     resume_id: &str,
+    new_id: &str,
     cwd: &str,
     question: &str,
     max_turns: u32,
@@ -405,7 +421,7 @@ pub(crate) async fn run_fork(
         reason,
         fork_session: None,
     };
-    let args = match fork_argv(harness, resume_id, question, max_turns) {
+    let args = match fork_argv(harness, resume_id, new_id, question, max_turns) {
         Ok(a) => a,
         Err(why) => {
             eprintln!("{why}");
@@ -425,7 +441,7 @@ pub(crate) async fn run_fork(
         }
         Ran::Finished { stdout, success } => {
             let parsed = if harness == "omp" {
-                parse_omp(&stdout)
+                parse_omp(&stdout, new_id)
             } else {
                 parse_claude(&stdout, resume_id)
             };
@@ -559,10 +575,25 @@ pub async fn ask(
         field(&begun, "cwd").to_string(),
     );
 
-    // 3. The fork, here.
+    // 3. The fork, here. kb learns the pair before the copy exists.
+    let target = if harness == "omp" {
+        Harness::Omp
+    } else {
+        Harness::Claude
+    };
+    let new_id = new_session_id(target);
+    let link = OpensSession {
+        request: format!("ask-{id}"),
+        kind: LinkKind::Question,
+        from: (&harness, &resume_id),
+        child: (&harness, &new_id),
+    };
+    link.tell(&c.base, c.bearer.as_deref(), LinkState::Planned)
+        .await;
     let result = run_fork(
         &harness,
         &resume_id,
+        &new_id,
         &cwd,
         &question,
         a.max_turns,
@@ -571,6 +602,11 @@ pub async fn ask(
     .await;
 
     // 4. Report it, then print the answer.
+    let ended = match &result {
+        ForkResult::Answered { .. } => LinkState::Opened,
+        ForkResult::Failed { .. } => LinkState::Failed,
+    };
+    link.tell(&c.base, c.bearer.as_deref(), ended).await;
     let reported = post(
         &c,
         &format!("/api/dispatch/{enc}/fork-report"),
@@ -634,8 +670,8 @@ mod tests {
     }
 
     #[test]
-    fn the_claude_argv_is_exactly_the_observed_flags_in_order() {
-        let a = strs(&fork_argv("claude", "sess-1", "what did I say?", 3).unwrap());
+    fn the_claude_argv_is_exactly_these_flags_in_order() {
+        let a = strs(&fork_argv("claude", "sess-1", "new-1", "what did I say?", 3).unwrap());
         assert_eq!(
             a,
             vec![
@@ -644,6 +680,8 @@ mod tests {
                 "--resume",
                 "sess-1",
                 "--fork-session",
+                "--session-id",
+                "new-1",
                 "--output-format",
                 "json",
                 "--permission-mode",
@@ -658,9 +696,19 @@ mod tests {
     }
 
     #[test]
-    fn the_omp_argv_is_the_observed_fork() {
-        let a = strs(&fork_argv("omp", "sess-1", "q", 3).unwrap());
-        assert_eq!(a, vec!["-p", "--fork", "sess-1", &prompt_of("q")]);
+    fn the_omp_argv_is_a_fork_with_an_id_of_its_own() {
+        let a = strs(&fork_argv("omp", "sess-1", "new-1", "q", 3).unwrap());
+        assert_eq!(
+            a,
+            vec![
+                "-p",
+                "--fork",
+                "sess-1",
+                "--session-id",
+                "new-1",
+                &prompt_of("q")
+            ]
+        );
     }
 
     #[test]
@@ -679,7 +727,7 @@ mod tests {
         ];
         for q in qs {
             for h in ["claude", "omp"] {
-                let args = fork_argv(h, "sess-1", q, 3).unwrap();
+                let args = fork_argv(h, "sess-1", "new-1", q, 3).unwrap();
                 let prompts: Vec<&OsString> = args
                     .iter()
                     .filter(|a| a.to_string_lossy().contains("Side question about"))
@@ -690,7 +738,7 @@ mod tests {
                 assert!(p.ends_with(q), "{h} {q:?}");
                 assert!(!p.starts_with('-'));
                 // Every other argument is exactly what a plain question gives.
-                let base = fork_argv(h, "sess-1", "x", 3).unwrap();
+                let base = fork_argv(h, "sess-1", "new-1", "x", 3).unwrap();
                 assert_eq!(args.len(), base.len(), "{h} {q:?}");
                 let at = base
                     .iter()
@@ -708,10 +756,13 @@ mod tests {
     #[test]
     fn a_resume_id_that_could_be_a_flag_is_refused() {
         for bad in ["", "-x", "--resume", "a b", "a;b", "a\nb", "$(x)"] {
-            assert!(fork_argv("claude", bad, "q", 3).is_err(), "{bad:?}");
+            assert!(
+                fork_argv("claude", bad, "new-1", "q", 3).is_err(),
+                "{bad:?}"
+            );
         }
-        assert!(fork_argv("claude", "0b1f-22aa_x.y:z", "q", 3).is_ok());
-        assert!(fork_argv("codex", "sess", "q", 3).is_err());
+        assert!(fork_argv("claude", "0b1f-22aa_x.y:z", "new-1", "q", 3).is_ok());
+        assert!(fork_argv("codex", "sess", "new-1", "q", 3).is_err());
     }
 
     #[test]
@@ -724,7 +775,7 @@ mod tests {
             (clamp_timeout(0), clamp_timeout(300), clamp_timeout(99_999)),
             (10, 300, 1800)
         );
-        let a = strs(&fork_argv("claude", "s", "q", 99).unwrap());
+        let a = strs(&fork_argv("claude", "s", "new-1", "q", 99).unwrap());
         assert_eq!(a.last().map(String::as_str), Some("10"));
     }
 
@@ -795,14 +846,14 @@ mod tests {
     #[test]
     fn omp_text_is_the_answer() {
         assert_eq!(
-            parse_omp("  FORKED\n"),
+            parse_omp("  FORKED\n", "new-1"),
             ForkResult::Answered {
                 answer: "FORKED".into(),
-                fork_session: None
+                fork_session: Some("new-1".into())
             }
         );
         assert!(matches!(
-            parse_omp(" \n"),
+            parse_omp(" \n", "new-1"),
             ForkResult::Failed {
                 reason: "fork-no-answer",
                 ..

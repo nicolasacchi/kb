@@ -155,7 +155,8 @@
   outline-offset: 1px;
 }
 
-#kb-group-sheet.kb-sheet {
+#kb-group-sheet.kb-sheet,
+#kb-rename-sheet.kb-sheet {
   height: auto;
   max-height: min(70vh, 70dvh);
 }

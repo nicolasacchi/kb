@@ -500,6 +500,29 @@ export function boardAsk(acts: readonly DispatchAct[], sid: string, kind?: Reque
   return own?.id ?? null;
 }
 
+/**
+ * PERMCARD: the request on the board that is the question the live row `row` reports: its session's own, waiting, not
+ * over, of the same tool. Of more than one (two helpers at once) the one that begins with the reported line, else the
+ * oldest. Null when the board has none.
+ */
+export function boardPermission(
+  acts: readonly DispatchAct[],
+  row: { session_id: string; tool?: string; line?: string },
+  nowMs: number = Date.now(),
+): DispatchAct | null {
+  const tool = row.tool?.toLowerCase();
+  const own = needsYou(acts).filter(
+    (a) =>
+      isOwnPerm(a) &&
+      a.state === "pending-operator" &&
+      !isExpiredLocally(a, nowMs) &&
+      (a.to?.session_id ?? a.actor.id) === row.session_id &&
+      (tool === undefined || a.answers?.tool.toLowerCase() === tool),
+  );
+  const line = row.line;
+  return (line !== undefined ? own.find((a) => a.answers?.args_scrubbed.startsWith(line)) : undefined) ?? own[0] ?? null;
+}
+
 /** The acts the control banner lists for `sid`: addressed to it, in flight, newest first. */
 export function bannerActs(acts: readonly DispatchAct[], sid: string): DispatchAct[] {
   return acts

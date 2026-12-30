@@ -71,20 +71,9 @@ pub fn empty(harness: &str, screen: &[&str], x: usize, y: usize) -> Option<bool>
 /// ───────────────────────────────────────────
 /// ```
 fn claude(rows: &[Row], x: usize, y: usize) -> Option<bool> {
-    let bottom = (y + 1..rows.len()).find(|&i| {
-        let row = text(&rows[i]);
-        !row.is_empty() && row.chars().all(|c| c == '─')
-    })?;
-    // A name takes the place of the line, all but its end.
-    let top = (0..y).rev().find(|&i| {
-        let row = text(&rows[i]);
-        row.ends_with('─') && row.starts_with(['─', ' '])
-    })?;
+    let (top, bottom) = claudes_box(rows, y)?;
     let first = &rows[top + 1];
     let mark = first.first()?.ch;
-    if !matches!(mark, '❯' | '!') || first.get(1).is_some_and(|c| !c.ch.is_whitespace()) {
-        return None;
-    }
     // Ctrl+S puts a draft away and leaves the box empty. It is lost all the same.
     // Claude Code says so above the box in full screen, below it otherwise.
     let put_away = rows[top.saturating_sub(1)..top]
@@ -100,6 +89,62 @@ fn claude(rows: &[Row], x: usize, y: usize) -> Option<bool> {
             && !put_away
             && (is_blank(right) || is_claudes_suggestion(right)),
     )
+}
+
+/// The two lines around the box in which the cursor stands.
+fn claudes_box(rows: &[Row], y: usize) -> Option<(usize, usize)> {
+    let bottom = (y + 1..rows.len()).find(|&i| {
+        let row = text(&rows[i]);
+        !row.is_empty() && row.chars().all(|c| c == '─')
+    })?;
+    // A name takes the place of the line, all but its end.
+    let top = (0..y).rev().find(|&i| {
+        let row = text(&rows[i]);
+        row.ends_with('─') && row.starts_with(['─', ' '])
+    })?;
+    let first = &rows[top + 1];
+    let mark = first.first()?.ch;
+    if !matches!(mark, '❯' | '!') || first.get(1).is_some_and(|c| !c.ch.is_whitespace()) {
+        return None;
+    }
+    Some((top, bottom))
+}
+
+/// The text in the input box of Claude Code or omp, up to the cursor at its end
+/// and without its spaces: a box breaks a long line where it likes, and what it
+/// broke at does not show. `None` when the screen is not known or something
+/// stands behind the cursor.
+pub fn typed(harness: &str, screen: &[&str], x: usize, y: usize) -> Option<String> {
+    let rows = rows(screen);
+    let last = rows.get(y)?;
+    // The rows of the text, and the columns before each.
+    let (lines, indent) = match harness {
+        "claude" => {
+            let (top, bottom) = claudes_box(&rows, y)?;
+            if bottom != y + 1 || rows[top + 1].first()?.ch != '❯' {
+                return None;
+            }
+            (top + 1..bottom, 2)
+        }
+        "omp" => {
+            let first = omps_first_row(&rows, y)?;
+            if !rows[y + 1..].iter().all(|row| is_blank(row)) {
+                return None;
+            }
+            (first..y + 1, 3)
+        }
+        _ => return None,
+    };
+    if x < indent || !is_blank(last.get(x..).unwrap_or_default()) {
+        return None;
+    }
+    let text = rows[lines].iter().flat_map(|r| r.iter().skip(indent));
+    Some(text.map(|c| c.ch).filter(|c| !c.is_whitespace()).collect())
+}
+
+/// `text` as [`typed`] gives it.
+pub fn squeezed(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// A suggestion of Claude Code is dim. The cursor is drawn over its first
@@ -131,15 +176,8 @@ fn is_claudes_suggestion(right: &[Cell]) -> bool {
 /// Its suggestion differs from typed text by a colour of the theme only, see
 /// [`is_omps_suggestion`].
 fn omp(rows: &[Row], x: usize, y: usize) -> Option<bool> {
-    let first = (0..=y.min(rows.len().checked_sub(1)?)).rev().find(|&i| {
-        let row = text(&rows[i]);
-        row == "╰─" || row.starts_with("╰─ ")
-    })?;
-    let status = rows.get(first.checked_sub(1)?)?;
-    let band = text(status);
-    if !band.ends_with('─') || band.starts_with(['│', '╭']) {
-        return None;
-    }
+    let first = omps_first_row(rows, y)?;
+    let status = &rows[first - 1];
     // An empty row between two others looks like the end of the text, so
     // everything below is looked at.
     let right = rows[first].get(3..).unwrap_or_default();
@@ -149,6 +187,17 @@ fn omp(rows: &[Row], x: usize, y: usize) -> Option<bool> {
             && (is_blank(right) || is_omps_suggestion(status, right))
             && rows[y + 1..].iter().all(|row| is_blank(row)),
     )
+}
+
+/// The first row of the box in which the cursor stands; the band is above it.
+fn omps_first_row(rows: &[Row], y: usize) -> Option<usize> {
+    let first = (0..=y.min(rows.len().checked_sub(1)?)).rev().find(|&i| {
+        let row = text(&rows[i]);
+        row == "╰─" || row.starts_with("╰─ ")
+    })?;
+    let band = text(rows.get(first.checked_sub(1)?)?);
+    let known = band.ends_with('─') && !band.starts_with(['│', '╭']);
+    known.then_some(first)
 }
 
 /// The two themes kb starts omp with (`theme.dark` and `theme.light` of its
@@ -329,6 +378,10 @@ pub(crate) mod tests {
     const OMP_PREDICTION: &str = screen!("omp-prediction");
     pub(crate) const OMP_EMPTY: &str = screen!("omp-empty");
     pub(crate) const OMP_TWO_LINES: &str = screen!("omp-two-lines-empty-last");
+    pub(crate) const CLAUDE_RESUME: &str = screen!("claude-resume-typed");
+    pub(crate) const CLAUDE_QUESTION: &str = screen!("claude-question");
+    pub(crate) const OMP_QUESTION: &str = screen!("omp-question");
+    pub(crate) const OMP_RESUME: &str = screen!("omp-resume-typed");
 
     fn read(harness: &str, facts: &str) -> Option<bool> {
         parse_tmux_facts(facts, Some(harness)).composer_empty
@@ -461,6 +514,46 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read("omp", facts), want, "{name}");
         }
+    }
+
+    /// What was typed is read back whole, also where the box broke it, and with
+    /// what a person had there before.
+    #[test]
+    fn the_typed_text_is_read_back() {
+        let typed = |harness: &str, facts: &str| crate::runner::memory::parse_typed(facts, harness);
+        let claude = squeezed("/resume aaaaaaa3-0000-4000-8000-000000000003");
+        let omp = squeezed("/resume 00000003-0000-7000-8000-000000000003");
+        for (name, harness, facts, want) in [
+            ("claude", "claude", CLAUDE_RESUME, &claude),
+            (
+                "claude, narrow",
+                "claude",
+                screen!("claude-resume-typed-narrow"),
+                &claude,
+            ),
+            ("omp", "omp", OMP_RESUME, &omp),
+            (
+                "omp, narrow",
+                "omp",
+                screen!("omp-resume-typed-narrow"),
+                &claude,
+            ),
+        ] {
+            assert_eq!(typed(harness, facts).as_ref(), Some(want), "{name}");
+        }
+        let more = CLAUDE_RESUME
+            .replace("\t46\t", "\t48\t")
+            .replace("/resume", "hi/resume");
+        assert_eq!(typed("claude", &more), Some(format!("hi{claude}")));
+        // Text behind the cursor, another program, and a question.
+        assert_eq!(typed("claude", CLAUDE_AT_START), None);
+        assert_eq!(typed("omp", screen!("omp-cursor-at-start")), None);
+        assert_eq!(typed("codex", CLAUDE_RESUME), None);
+        // A cursor below the rows that came.
+        let short = OMP_RESUME.trim_end().lines().collect::<Vec<_>>();
+        let rows = &short[1..];
+        assert_eq!(super::typed("omp", rows, 3, rows.len()), None);
+        assert_eq!(typed("claude", screen!("claude-question")), None);
     }
 
     /// In a theme nobody knows, typed text may have the colour a suggestion has

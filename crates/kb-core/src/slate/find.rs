@@ -74,6 +74,14 @@ impl Board {
     fn posts(&self) -> &[Post] {
         self.every.as_deref().unwrap_or(&self.live)
     }
+
+    /// The text of every post that a search looks at, without secrets.
+    pub fn each_text(&self, mut each: impl FnMut(&str)) {
+        for post in self.posts().iter().filter(|p| has_words(p)) {
+            let parts: Vec<String> = parts(post).into_iter().map(|(_, text)| text).collect();
+            each(&parts.join("\n"));
+        }
+    }
 }
 
 /// Which posts are looked at. The newest version of a post decides.
@@ -541,7 +549,7 @@ fn parts(p: &Post) -> Vec<(FoundIn, String)> {
 /// a body of 2,000 characters, goes too. Signs that cannot be seen go FIRST:
 /// inside a secret they hide it from the scrub, and both the comparison and
 /// [`flat`] take them out, which would put it together again.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let seen: String = text
         .chars()
         .filter_map(|c| match c {

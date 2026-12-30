@@ -14,6 +14,7 @@ const NAME = "Synthetic release build";
 
 const FIRST = { kind: "permission", tool: "Bash", summary: "cargo test --workspace" };
 const SECOND = { kind: "permission", tool: "Bash", summary: "rm -rf build" };
+const QUESTION = { kind: "question", question: "Which one?" };
 /** What the daemon's read finds on the screen. */
 interface Prompt {
   lines: string[];
@@ -30,7 +31,7 @@ const FIVE: Prompt = {
 const SETTLED = 1_000;
 
 interface Ask {
-  request: typeof FIRST;
+  request: typeof FIRST | typeof QUESTION;
   since: number;
 }
 interface Fake {
@@ -135,6 +136,8 @@ async function ready(key: Locator, opts: { timeout?: number } = {}): Promise<voi
   await expect(key).toHaveAttribute("aria-disabled", "false", opts);
   await key.page().waitForTimeout(SETTLED);
 }
+/** An answer of a permission question: the same words for every program. */
+const answer = (page: Page, words: "Allow once" | "Deny") => page.getByRole("button", { name: `${words}, ${NAME}`, exact: true });
 const choose = (page: Page, n: number) => page.getByRole("button", { name: new RegExp(`^${n}\\. .*, ${NAME}$`) });
 
 test.describe("answer from the list", () => {
@@ -145,13 +148,13 @@ test.describe("answer from the list", () => {
     await page.goto(`${BASE}/terminals`);
     const asks = item(page, ASKS);
     await expect(asks.getByRole("group", { name: `Answer ${NAME}` })).toBeVisible({ timeout: 20_000 });
-    await expect(asks.locator('[data-testid="answer-question"]')).toContainText(FIRST.summary);
+    await expect(asks.locator('[data-testid="answer-question"]')).toContainText("Claude wants to run a command");
     await expect(asks.locator('[data-testid="answer-screen"]')).toContainText("2. No, tell the agent what to do");
     // The other terminal asks nothing.
     await expect(item(page, TERM_ID).locator('[data-testid="term-answer"]')).toHaveCount(0);
 
-    await ready(choose(page, 1));
-    await choose(page, 1).click();
+    await ready(answer(page, "Allow once"));
+    await answer(page, "Allow once").click();
     // The harness has not reported it yet, and the question is off the page: nothing is left to press.
     await expect(asks.locator('[data-testid="term-answer"]')).toHaveCount(0, { timeout: 2_000 });
     fake.ask = null;
@@ -169,7 +172,7 @@ test.describe("answer from the list", () => {
   test("a question that changed meanwhile gets no answer: the page says so and shows the new one", async ({ page }) => {
     const fake = await install(page);
     await page.goto(`${BASE}/terminals`);
-    await ready(choose(page, 1), { timeout: 20_000 });
+    await ready(answer(page, "Allow once"), { timeout: 20_000 });
     fake.refuse = {
       type: "urn:kb:errors:term-prompt-changed",
       detail: "the question changed",
@@ -178,38 +181,40 @@ test.describe("answer from the list", () => {
         fake.prompt = NEXT;
       },
     };
-    await choose(page, 1).click();
-    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
-    await expect(page.locator('[data-testid="answer-question"]')).toContainText(SECOND.summary);
+    await answer(page, "Allow once").click();
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The question changed. Nothing was sent. Check it and answer again.");
+    await expect(page.locator('[data-testid="answer-screen"]')).toContainText(NEXT.lines[0].trim());
+    // The mark of what is hard to undo is that of the new one.
+    await expect(page.locator('[data-testid="perm-act"]')).toHaveAttribute("data-act", "delete");
     expect(fake.keys).toEqual([sent(["1"], PROMPT)]);
     // The new question takes its own answer.
-    await ready(choose(page, 2));
-    await choose(page, 2).click();
-    await expect.poll(() => fake.keys).toEqual([sent(["1"], PROMPT), sent(["2"], NEXT)]);
+    await ready(answer(page, "Deny"));
+    await answer(page, "Deny").click();
+    await expect.poll(() => fake.keys).toEqual([sent(["1"], PROMPT), sent(["Esc"], NEXT)]);
   });
 
   test("Enter says which option it takes; with another one marked meanwhile it sends nothing and says so", async ({ page }) => {
     const fake = await install(page, "omp");
     const marking = (label: string): Prompt => ({
-      lines: [" Bash: cargo test", ...["Approve", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
+      lines: [" Bash: cargo test", ...["Approve", "Approve bash for this session", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
       token: `e2e ${label}`,
     });
     fake.prompt = marking("Approve");
     await page.goto(`${BASE}/terminals`);
     const enter = page.locator('[data-testid="answer-Enter"]');
-    await expect(enter).toHaveText("Approve", { timeout: 20_000 });
+    await expect(enter).toHaveText("Allow once", { timeout: 20_000 });
     await ready(enter);
     // Another device moves the selection; the daemon sees it before it writes the key.
     fake.refuse = {
       type: "urn:kb:errors:term-prompt-changed",
       detail: "the question changed",
       meanwhile: () => {
-        fake.prompt = marking("Deny");
+        fake.prompt = marking("Approve bash for this session");
       },
     };
     await enter.click();
-    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
-    await expect(enter).toHaveText("Deny");
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The question changed. Nothing was sent. Check it and answer again.");
+    await expect(enter).toHaveText("Approve bash for this session");
     expect(fake.keys).toEqual([sent(["Enter"], marking("Approve"))]);
   });
 
@@ -231,7 +236,7 @@ test.describe("answer from the list", () => {
     const card = page.locator('[data-testid="term-peek"]');
     await expect(card).toHaveAttribute("data-term", ASKS);
     await expect(card.locator('[data-testid="answer-screen"]')).toContainText("1. Yes");
-    const one = card.getByRole("button", { name: `1. Yes, ${NAME}` });
+    const one = card.getByRole("button", { name: `Allow once, ${NAME}` });
     await ready(one);
     // The way a hand goes: from the mark onto the card, then to the key.
     const box = (await one.boundingBox())!;
@@ -249,6 +254,8 @@ test.describe("answer from the list at a phone's width", () => {
 
   test("44 px keys under the row, every one in sight; a tap answers and does not open the terminal", async ({ page }) => {
     const fake = await install(page);
+    // Not a permission: that one has the card. A question keeps its row of keys.
+    fake.ask = { request: QUESTION, since: fake.ask!.since };
     fake.prompt = FIVE;
     await page.goto(`${BASE}/terminals`);
     const asks = item(page, ASKS);

@@ -375,9 +375,16 @@ if [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   tell_block='When he asked to be told, or what he waits for is ready (a deploy is live, a long build is done): `kb tell "<one line>"` sends it to his phone. Once for each thing, never for progress.'
 fi
 
-# And how to put a page in front of the operator: the same two conditions.
+# And how to put a page in front of the operator: the same two conditions. When
+# the daemon names a corpus for the desk (`kb desk where`), `--kb` is left out:
+# the agent has nothing to guess. A `kb` or a daemon without that answers
+# nothing, and the text is the longer one. Asked without --daemon: so is the
+# command in the text.
 desk_block=""
 if [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
+  && desk_home="$(run_to 1 kb desk where </dev/null 2>/dev/null)" && [ -n "$desk_home" ]; then
+  desk_block='To show him a page or a note: `kb desk offer FILE --as NAME` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
+elif [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   && run_to 1 kb desk --help </dev/null >/dev/null 2>&1; then
   desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
 fi
@@ -392,6 +399,35 @@ if [ -n "${KB_TERM_ID:-}" ] && [ "$wake_source" != "compact" ] \
   group_block="$(run_to 1 kb group list --hint </dev/null 2>/dev/null)" || group_block=""
   # One line: the names in it are data.
   group_block="$(printf '%s\n' "$group_block" | head -n 1)"
+fi
+
+# The start of another way of a conversation (docs/kb-term.md): a copy of its file
+# up to one message, opened for the first time. The files of the project were not
+# taken back with it. Told while nothing was said in the copy, so not when it is
+# resumed later, and only when the conversation it was copied from goes on after
+# that point: a copy of all of it was not taken back. omp has the same sentence in
+# kb-omp.ts (`tookBack`).
+way_block=""
+if [ "$is_claude" = "1" ] && [ "$wake_source" = "resume" ]; then
+  transcript="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
+  way_from="" way_at=""
+  # The last thing said: `<session it is from> <its own id>` in a copied row.
+  [ ! -f "$transcript" ] || read -r way_from way_at < <(
+    tail -n 400 "$transcript" 2>/dev/null | jq -rR 'fromjson? // empty
+      | select((.type == "user" or .type == "assistant") and .isMeta != true)
+      # What a typed command leaves behind is not said by anybody.
+      | select([.message.content?] | map(strings) | any(test("^<(command-|local-command)")) | not)
+      | "\(.forkedFrom.sessionId? // "-") \(.uuid // "-")"' 2>/dev/null | tail -n 1
+  )
+  case "$way_from$way_at" in '' | *[!A-Za-z0-9-]*) way_from="" ;; esac
+  earlier="$(dirname "$transcript")/$way_from.jsonl"
+  if [ -n "$way_from" ] && [ "$way_from" != "-" ] && [ -f "$earlier" ] \
+    && awk -v at="\"uuid\":\"$way_at\"" '
+        seen && /"type":"(user|assistant)"/ { found = 1; exit }
+        index($0, at) { seen = 1 }
+        END { exit !found }' "$earlier" 2>/dev/null; then
+    way_block="This conversation was taken back to an earlier point. Files are as they are now, not as they were then: read a file again before you change it. Another session may work in this folder too."
+  fi
 fi
 
 # WAKEBUDGET: Claude Code replaces an additionalContext of more than 10,000
@@ -409,11 +445,11 @@ ctx_max=0
 [ "$is_claude" = "1" ] && [ -n "${HOOK_FIT_JQ:-}" ] && ctx_max=9500
 
 jq -n --argjson max "$ctx_max" --arg protocol "$protocol" --arg turn "$turn_block" \
-  --arg tell "$tell_block" --arg desk "$desk_block" --arg group "$group_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
+  --arg way "$way_block" --arg tell "$tell_block" --arg desk "$desk_block" --arg group "$group_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
   --arg slate "${slate_text:-}" --arg skew "${skew_block:-}" --arg chores "${chores_block:-}" \
   "${HOOK_FIT_JQ:-def units: 0; def lines_within(\$n): .; def fit_posts(\$room; \$intro): .;}"'
   def text($index; $slate):
-    $protocol + ([$turn, $tell, $desk, $group, $index, $pending, $slate, $skew, $chores]
+    $protocol + ([$way, $turn, $tell, $desk, $group, $index, $pending, $slate, $skew, $chores]
       | map(select(. != "") | "\n\n" + .) | add // "");
   text($index; $slate) as $all
   | (if $max == 0 or ($all | units) <= $max then $all

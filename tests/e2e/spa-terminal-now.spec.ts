@@ -78,7 +78,11 @@ test.describe("RAILNOW Now tab", () => {
     await tab.click();
 
     await expect(page.locator('[data-testid="now-sec-needs"]')).toBeVisible();
-    await expect(page.locator('[data-testid="now-needs-text"]')).toHaveText("synthetic permission prompt");
+    const asked = page.locator('[data-testid="now-sec-needs"]');
+    await expect(asked.locator('[data-testid="perm-says"]')).toContainText("Claude wants to run a command");
+    await expect(asked).toContainText("Claude says: synthetic permission prompt");
+    // It is answered in the terminal beside it: the card has no answers here.
+    await expect(asked.locator(".kb-perm__answer")).toHaveCount(0);
     await expect(page.locator('[data-testid="now-last-tool"]')).toContainText("Edit");
     await expect(page.locator('[data-testid="now-answer"]')).toHaveText("synthetic final answer");
     await expect(page.locator('[data-stat="context"]')).toContainText("41%");

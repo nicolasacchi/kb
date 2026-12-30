@@ -144,6 +144,7 @@ export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_CODE_HOOKS_DIR="$TMPROOT/code-hooks"
 export KB_CODE_HOOKS_DIR_TEST=1
 export KB_TEST_CWD="$TMPROOT/repo"
+export KB_TEST_LINK_CASES="$HOOKS_DIR/../../../crates/kb-core/tests/fixtures/session_link_cases.json"
 export KB_CODE_OMP_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-omp.ts"
 export KB_CODE_ANN_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-annotations-omp.ts"
 
@@ -1369,6 +1370,23 @@ test("tool approval carries a permission request with a one-line summary capped 
   await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", toolCallId: "g4" }, mainCtx);
 });
 
+test("PERMCARD: an approval's summary is the first line of what it wants to do, as Claude's; else the reason", async () => {
+  expect(M.approvalLine("bash", { command: "\n  cargo test\nrm -rf x" })).toBe("cargo test");
+  expect(M.approvalLine("write", { path: "/w/a.rs", content: "SECRET" })).toBe("/w/a.rs");
+  expect(M.approvalLine("fetch", { url: "https://example.com/a" })).toBe("https://example.com/a");
+  for (const input of [undefined, null, "x", {}, { command: 3 }]) expect(M.approvalLine("bash", input)).toBe("");
+  expect(M.approvalLine("mcp__s__go", { q: "SECRET" })).toBe("");
+  const h = makePi();
+  for (const [input, summary] of [[{ command: "ls -la\necho two" }, "ls -la"], [{}, "needs approval"]] as const) {
+    await resetLog();
+    await h.get("tool_approval_requested")({ type: "tool_approval_requested", toolName: "bash", reason: "needs approval", input, toolCallId: "pc1" }, mainCtx);
+    const p = payload(blockedOf(await calls())[0]);
+    expect(p.kb_request).toEqual({ kind: "permission", tool: "bash", summary });
+    expect(p.message).toBe("bash: needs approval");
+    await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", toolCallId: "pc1" }, mainCtx);
+  }
+});
+
 test("plan review carries the plan title as the question and never the plan text", async () => {
   await resetLog();
   const h = makePi();
@@ -2162,6 +2180,43 @@ for (const event of ["session_switch", "session_branch"]) {
   });
 }
 
+test("cameFrom: the shared cases of where omp made a session out of another one", async () => {
+  const cases = (await Bun.file(process.env.KB_TEST_LINK_CASES!).json()).omp;
+  expect(cases.length).toBeGreaterThan(5);
+  for (const c of cases) {
+    const want = c.expect && { session_id: c.expect.session_id, kind: c.expect.kind };
+    expect([c.name, M.cameFrom(c.header)]).toEqual([c.name, want]);
+  }
+  for (const header of [undefined, null, "x", { forkTrigger: "toString", parentSession: "a" }]) {
+    expect(M.cameFrom(header)).toBe(null);
+  }
+});
+
+test("the start of a copy says which session it came from, and of no other session", async () => {
+  await resetLog();
+  const h = makePi();
+  const old = "0a000000-0000-4000-8000-000000000001";
+  const made = (sid: string, header: () => any) => {
+    const c = swCtx(sid);
+    return { ...c, sessionManager: { ...c.sessionManager, getHeader: header } };
+  };
+  const starts = async () =>
+    (await calls()).filter((x) => x.includes("kb-beat.sh omp start")).map((x) => payload(x).came_from ?? null);
+  const fork = { id: "omp-way-b", parentSession: `/x/2026-09-01T10-00-00-000Z_${old}.jsonl`, forkTrigger: "fork" };
+  // omp starts with --fork.
+  await h.get("session_start")({}, made("omp-way-b", () => fork));
+  expect(await starts()).toEqual([{ session_id: old, kind: "way" }]);
+  writeFileSync(CALLS, "");
+  // Back to a session that was there, and one whose header cannot be read.
+  await h.get("session_switch")({ type: "session_switch", reason: "resume" }, made("omp-way-a", () => ({ id: "omp-way-a" })));
+  await h.get("session_switch")({ type: "session_switch", reason: "new" }, made("omp-way-n", () => { throw new Error("no"); }));
+  expect(await starts()).toEqual([null, null]);
+  writeFileSync(CALLS, "");
+  // `/fork` in it.
+  await h.get("session_branch")({ type: "session_branch" }, made("omp-way-b", () => fork));
+  expect(await starts()).toEqual([{ session_id: old, kind: "way" }]);
+});
+
 test("a prompt and a tool call that come while the switch is running are told after the start", async () => {
   await resetLog();
   const h = makePi();
@@ -2408,7 +2463,8 @@ test("a prompt that waited for a switch is dropped when omp has left its session
     await h.get("before_agent_start")({ prompt: "go" }, b);
     await h.get("session_switch")({ type: "session_switch", reason: "new" }, swCtx("omp-two-c"));
     await Bun.sleep(1_300);
-    expect(beatsOf(await calls())).toEqual([
+    // A resend for the session of an earlier test can still come here.
+    expect(beatsOf(await calls()).filter((b) => b.includes("omp-two-"))).toEqual([
       "end omp-two-a", "start omp-two-b", "end omp-two-b", "start omp-two-c", "status omp-two-c",
     ]);
   } finally {

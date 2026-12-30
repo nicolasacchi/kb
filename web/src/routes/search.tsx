@@ -11,6 +11,7 @@ import { fetchTalkProjects } from "../api/found";
 import type { FoundAbout } from "../api/generated/FoundAbout";
 import type { FoundConversation } from "../api/generated/FoundConversation";
 import type { FoundPost } from "../api/generated/FoundPost";
+import type { SearchedKind } from "../api/generated/SearchedKind";
 import { recordSearch } from "../api/history";
 import { OpenTermsProvider } from "../components/ContinueInTerminal";
 import Panel from "../components/library/Panel";
@@ -24,7 +25,7 @@ import SearchFilter from "../components/search/SearchFilter";
 import SearchInput from "../components/search/SearchInput";
 import SearchResultCard from "../components/search/SearchResultCard";
 import SearchStart from "../components/search/SearchStart";
-import ZeroHitRecovery from "../components/search/ZeroHitRecovery";
+import ZeroHitRecovery, { WordNowhere } from "../components/search/ZeroHitRecovery";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -33,16 +34,19 @@ import { useNowTick } from "../hooks/useNowTick";
 import { useRovingCursor } from "../hooks/useRovingCursor";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { useSearchResults } from "../hooks/useSearchResults";
+import { useSearchWords } from "../hooks/useSearchWords";
 import { useSlates } from "../hooks/useSlates";
 import { useUrl } from "../hooks/useUrl";
 import { FEW_LIMIT, useWideSearch, WIDE_LIMIT, type Part, type Thing } from "../hooks/useWideSearch";
 import { defaultKb, kindOf } from "../lib/corpora";
 import { followCursor } from "../lib/cursorFocus";
 import { pastedKind } from "../lib/foundRef";
+import { runsText } from "../lib/foundRuns";
 import { docKey, setLastSearchUrl } from "../lib/lastGalleryUrl";
 import { isNoEmbeddingModelError, kbHasNoEmbeddingModel, searchMode, wayLabel } from "../lib/searchControls";
 import { activeSearchFilters, NO_SEARCH_FILTERS, ofOneCorpus, searchFilters } from "../lib/searchFilters";
 import {
+  aboutWords,
   byWords,
   documentsElsewhere,
   hitKb,
@@ -51,7 +55,6 @@ import {
   LOOKS,
   looksOf,
   memoryHits,
-  nearWords,
   SHOWN,
   tooLong,
   whenOf,
@@ -67,6 +70,8 @@ const NO_HITS: SearchHit[] = [];
 const NO_ROWS: Row[] = [];
 const NOT_LATE: { page: string; ids: readonly string[] } = { page: "", ids: [] };
 const MAX_LIMIT = 200;
+/** With more rows than this the words are not asked about. */
+const LITTLE = 2;
 
 function clampLimit(raw: string | null): number {
   const n = Number(raw);
@@ -82,7 +87,7 @@ function clampLimit(raw: string | null): number {
 // asks for them.
 //
 // The whole question is in the address: `q`, `kb`, `kind`, `limit`; under Documents the filters, `mode` and `sort`;
-// under Conversations `when` and `project`; under Boards `board`.
+// under Conversations and Memories `when` and `project`; under Boards `when` and `board`.
 export default function SearchRoute() {
   return (
     <OpenTermsProvider>
@@ -136,7 +141,10 @@ const MORE_THINGS: Readonly<Record<string, string>> = {
   terminal: "More conversations ran in it.",
 };
 
-/** No choice under Conversations or Boards. */
+/** One name of a project can be that of two, and the list and the address show the name. */
+const called = (n: number | undefined) => (n !== undefined && n > 1 ? `${n} projects have this name. All of them are here.` : undefined);
+
+/** No choice under Conversations, Memories or Boards. */
 const NO_CHOICES: Record<string, null> = { when: null, project: null, board: null };
 
 const rowKey = (r: Row): string => {
@@ -153,6 +161,9 @@ const rowKey = (r: Row): string => {
       return r.thing.thing.ref;
   }
 };
+
+/** Those of `lines` that there is a reason for, as one note. */
+const notes = (...lines: (string | false | undefined)[]) => lines.filter(Boolean).join(" ") || undefined;
 
 const docRows = (hits: readonly SearchHit[], kb?: string): Row[] => hits.map((hit) => ({ k: "doc", hit, kb: kb ?? hitKb(hit) }));
 
@@ -224,7 +235,9 @@ function SearchPage() {
   const when = whenOf(params.get("when"));
   const project = params.get("project") || null;
   const board = params.get("board") || null;
-  const chosen = look === "conversations" ? when !== null || project !== null : look === "boards" && board !== null;
+  const ofProject = look === "conversations" || look === "memories";
+  const chosen = ((ofProject || look === "boards") && when !== null) || (ofProject ? project !== null : look === "boards" && board !== null);
+  const range = whenRange(when, nowMs);
 
   const askedMode = params.get("mode");
   const mode: SearchMode = searchMode(askedMode, kbHasNoEmbeddingModel(kbs, here ? "one" : "all", here));
@@ -243,12 +256,13 @@ function SearchPage() {
     except: here,
     mode: wideMode,
     filters: { ...filters, ...order, limit },
-    talks: look === "conversations" ? { project: project ?? undefined, ...whenRange(when, nowMs) } : undefined,
-    posts: look === "boards" ? { board: board ?? undefined } : undefined,
+    talks: look === "conversations" ? { project: project ?? undefined, ...range } : undefined,
+    kept: look === "memories" ? { project: project ?? undefined, ...range } : undefined,
+    posts: look === "boards" ? { board: board ?? undefined, ...range } : undefined,
   });
   const projects = useQuery({
     queryKey: ["search-wide", "projects"] as const,
-    enabled: look === "conversations",
+    enabled: ofProject,
     staleTime: 5 * 60_000,
     queryFn: ({ signal }) => fetchTalkProjects(signal),
   });
@@ -367,7 +381,12 @@ function SearchPage() {
         near: wide.conversations.near.map((about): Row => ({ k: "about", about })),
         failed: "The search in conversations did not answer.",
         refused: long ? LONG : undefined,
-        note: !wide.conversations.more ? undefined : talks.length === 0 ? UNREAD : few ? undefined : MORE,
+        note:
+          wide.conversations.more && talks.length === 0
+            ? UNREAD
+            : few
+              ? undefined
+              : notes(talks.length > 0 && called(wide.conversations.called), wide.conversations.more && MORE),
         foot: more("More conversations", "conversations", talks),
       })
     : null;
@@ -403,7 +422,7 @@ function SearchPage() {
         rows,
         near: docRows(near),
         failed: "The memories did not answer.",
-        note: !few && wide.memories.rows.length >= FEW_LIMIT ? MORE : undefined,
+        note: few ? undefined : notes(rows.length > 0 && called(wide.memories.called), wide.memories.rows.length >= FEW_LIMIT && MORE),
         foot:
           more("More memories", "memories", rows) ??
           (look === "memories" ? <Onward to="/memory" words={words} label="Look on the page Memory" /> : undefined),
@@ -456,7 +475,12 @@ function SearchPage() {
   const rowsIn = (g: Group) => (isLate(g) ? NO_ROWS : few && g.id !== "open" ? g.rows.slice(0, SHOWN) : g.rows);
   const found = seen.flatMap(rowsIn);
   // "Nothing" is said when it is true: a late answer that holds something is no nothing.
-  const nothing = ready && !waiting && !hereFailed && found.length === 0 && !groups.some((g) => isLate(g) && g.rows.length > 0);
+  // Nor are runs that hold the words: they are one closed line after the groups, so that they bury no conversation.
+  const runs =
+    waiting || conversations === null || (isLate(conversations) && talks.length > 0)
+      ? NO_ROWS
+      : (wide.conversations.runs ?? []).map((talk): Row => ({ k: "talk", talk }));
+  const nothing = ready && !waiting && !hereFailed && found.length === 0 && runs.length === 0 && !groups.some((g) => isLate(g) && g.rows.length > 0);
   const emptyHere = (g: Group) => g.id === "here" && g.settled && g.failed === undefined && g.rows.length === 0 && !isLate(g) && !nothing;
   const drawn = seen.filter(
     (g) =>
@@ -470,8 +494,12 @@ function SearchPage() {
   // kind and nothing better was found.
   const near = waiting ? NO_ROWS : groups.filter((g) => !isLate(g) || g.rows.length === 0).flatMap((g) => (few ? g.near.slice(0, SHOWN) : g.near));
   const [fold, setFold] = useState<{ page: string; open: boolean }>({ page: "", open: false });
-  const nearOpen = fold.page === page ? fold.open : found.length === 0 && (look === "conversations" || look === "boards");
-  const rows = nearOpen ? [...found, ...near] : found;
+  const nearOpen =
+    fold.page === page ? fold.open : found.length === 0 && runs.length === 0 && (look === "conversations" || look === "boards");
+  const [runsFold, setRunsFold] = useState<{ page: string; open: boolean }>({ page: "", open: false });
+  const runsOpen = runs.length > 0 && (runsFold.page === page ? runsFold.open : found.length === 0);
+  const before = runsOpen ? [...found, ...runs] : found;
+  const rows = nearOpen ? [...before, ...near] : before;
 
   // The back arrow of a document leads to these results (lib/lastGalleryUrl.ts). Rows of the question before are not
   // of this address, and are left out.
@@ -629,40 +657,76 @@ function SearchPage() {
     </Panel>
   );
 
-  const choices =
-    look === "conversations" ? (
-      <div className="kb-search__choices">
-        <FoundChoice name="When" any="Any time" value={when} options={WHENS} onPick={(v) => set("when", v)} phone={phone} />
-        <FoundChoice
-          name="Project"
-          any="Any project"
-          value={project}
-          options={(projects.data ?? []).map((p) => ({ value: p.project, label: p.label }))}
-          onPick={(v) => set("project", v)}
-          phone={phone}
-          note={projects.isError ? "The list of projects could not be read." : undefined}
-        />
-      </div>
-    ) : look === "boards" ? (
-      <div className="kb-search__choices">
-        <FoundChoice
-          name="Board"
-          any="All boards"
-          value={board}
-          options={[...slates.slates].sort((a, b) => b.updated_unix - a.updated_unix).map((s) => ({ value: s.slug, label: s.slug }))}
-          onPick={(v) => set("board", v)}
-          phone={phone}
-          note={slates.error !== null ? "The list of boards could not be read." : undefined}
-        />
-      </div>
-    ) : null;
+  const whenChoice = <FoundChoice name="When" any="Any time" value={when} options={WHENS} onPick={(v) => set("when", v)} phone={phone} />;
+  // Two projects with one name are told apart by their ids.
+  const labels = (projects.data ?? []).map((p) => p.label);
+  const twice = new Set(labels.filter((label, i) => labels.indexOf(label) !== i));
+  const choices = ofProject ? (
+    <div className="kb-search__choices">
+      {whenChoice}
+      <FoundChoice
+        name="Project"
+        any="Any project"
+        value={project}
+        options={(projects.data ?? []).map((p) => ({
+          value: p.project,
+          label: twice.has(p.label) && p.project !== p.label ? `${p.label} (${p.project})` : p.label,
+        }))}
+        onPick={(v) => set("project", v)}
+        phone={phone}
+        note={projects.isError ? "The list of projects could not be read." : undefined}
+      />
+    </div>
+  ) : look === "boards" ? (
+    <div className="kb-search__choices">
+      {whenChoice}
+      <FoundChoice
+        name="Board"
+        any="All boards"
+        value={board}
+        options={[...slates.slates].sort((a, b) => b.updated_unix - a.updated_unix).map((s) => ({ value: s.slug, label: s.slug }))}
+        onPick={(v) => set("board", v)}
+        phone={phone}
+        note={slates.error !== null ? "The list of boards could not be read." : undefined}
+      />
+    </div>
+  ) : null;
   const undo =
     look === "documents" && chips.length > 0
       ? { label: "Clear filter", onClear: clearAll }
       : chosen
-        ? { label: look === "boards" ? "Search all boards" : "Take off the choices", onClear: () => setMany(NO_CHOICES) }
+        ? { label: look === "boards" && when === null ? "Search all boards" : "Take off the choices", onClear: () => setMany(NO_CHOICES) }
         : undefined;
-  const nearTexts = nothing ? near.flatMap((r) => (r.k === "doc" ? [r.hit.title, r.hit.summary ?? "", r.hit.snippet ?? ""] : [])) : [];
+
+  // Nothing or almost nothing: which word is nowhere, and what could be meant. It is asked of the kinds that were
+  // searched, and only when no more rows can come between; the other words are searched when the person presses them.
+  const searched: SearchedKind[] = [];
+  if (askHere || askElsewhere) searched.push("documents");
+  if (askConversations) searched.push("conversations");
+  if (askMemories) searched.push("memories");
+  if (askBoards) searched.push("boards");
+  const meaning = look === "documents" && mode === "semantic";
+  // A filter can be about a corpus that is not one of documents; what is in it is asked for by no kind.
+  const known = here === undefined || holdsDocuments;
+  // A conversation or a post is found only with every word, also with one that is the beginning of a longer one. The
+  // index does not know such a beginning and would call it a word that finds nothing.
+  const everyWord = runs.length > 0 || groups.some((g) => (g.id === "conversations" || g.id === "boards") && g.rows.length > 0);
+  const little = !waiting && !hereFailed && !everyWord && groups.reduce((n, g) => n + g.rows.length, 0) <= LITTLE;
+  const aboutThem = useSearchWords({
+    q: words,
+    entered,
+    on: ready && words !== "" && pasted === null && !long && !meaning && known && little,
+    kinds: searched,
+    // Where only this corpus can answer, a word of another one is no way out.
+    kb: askHere && !askElsewhere && searched.length === 1 ? here : undefined,
+  });
+  const told = aboutWords(words, aboutThem.answer, nothing);
+  // Documents need only one of the words, so without the choices the other words would find something.
+  const undoFirst = undo !== undefined && (look === "documents" || !aboutThem.answer?.missing.length);
+  const searchNear = (next: string) => {
+    setEntered(next.trim());
+    set("q", next);
+  };
 
   const further = others || offered.length > 1;
   const meta =
@@ -735,11 +799,10 @@ function SearchPage() {
               partial={groups.some((g) => !g.settled || g.failed !== undefined || g.missing.length > 0)}
               browse={browse}
               choices={undo}
-              near={nearWords(words, nearTexts)}
-              onNear={(next) => {
-                setEntered(next);
-                set("q", next);
-              }}
+              waiting={aboutThem.waiting}
+              near={told.near}
+              say={undoFirst ? null : told.say}
+              onNear={searchNear}
             />
           )}
 
@@ -752,7 +815,7 @@ function SearchPage() {
                   title={g.name}
                   settled={g.settled}
                   found={g.rows.length}
-                  none={g.note === undefined ? "nothing with these words" : "nothing in what was read"}
+                  none={g === conversations && runs.length > 0 ? "only runs that worked by themselves" : g.note === undefined ? "nothing with these words" : "nothing in what was read"}
                   trouble={g.failed !== undefined ? "no answer" : g.missing.length > 0 ? `no answer from ${g.missing.join(", ")}` : ""}
                   busy={g.busy}
                   onShow={() => showLate(g.id)}
@@ -788,6 +851,27 @@ function SearchPage() {
             );
           })}
 
+          {runs.length > 0 && (
+            <section className="kb-search-group" data-part="runs">
+              <h2 className="kb-search-group__name">
+                <button
+                  type="button"
+                  className="kb-search__fold"
+                  aria-expanded={runsOpen}
+                  onClick={() => setRunsFold({ page, open: !runsOpen })}
+                >
+                  <Icon.Chevron aria-hidden />
+                  {runsText(runs.length)}
+                </button>
+              </h2>
+              {runsOpen && (
+                <div className="kb-search__cards" role="list" aria-label={runsText(runs.length)}>
+                  {runs.map((r, i) => item(r, found.length + i, false))}
+                </div>
+              )}
+            </section>
+          )}
+
           {near.length > 0 && (
             <section className="kb-search-group" data-part="near">
               <h2 className="kb-search-group__name">
@@ -803,7 +887,7 @@ function SearchPage() {
               </h2>
               {nearOpen && (
                 <div className="kb-search__cards" role="list" aria-label={NEAR[look]}>
-                  {near.map((r, i) => item(r, found.length + i, false))}
+                  {near.map((r, i) => item(r, before.length + i, false))}
                 </div>
               )}
             </section>
@@ -817,6 +901,9 @@ function SearchPage() {
                 Looking in the other places
               </p>
             ) : null)}
+
+          {/* Under everything else, so it pushes nothing away. */}
+          {!waiting && !nothing && <WordNowhere say={told.say} near={told.near} onNear={searchNear} />}
 
           {!waiting && rows.length > 0 && (
             <p className="gallery-sr" role="status">

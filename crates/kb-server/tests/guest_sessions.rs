@@ -489,6 +489,39 @@ async fn no_group_name_reaches_the_guest_host() {
     }
 }
 
+// invariant:4 the name a person gave a session is for that person's own pages
+#[tokio::test]
+async fn no_given_name_reaches_the_guest_host() {
+    let fx = boot(&ROOTS, 100_000).await;
+    let body = user(1, "- plain text") + &answer(2, "ok");
+    session(&fx, "s-in", "/home/op/alpha/src", &body).await;
+    let before = g(&fx, "/g/v1/sessions", &fx.with).await;
+    let name = |r: &Resp| {
+        let list: Value = serde_json::from_str(&r.body).unwrap();
+        list["sessions"][0]["name"].clone()
+    };
+
+    let named = reqwest::Client::new()
+        .put(format!("http://{}/api/sessions/s-in/name", fx.addr))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&json!({"name": "Quagmire canary"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(named.status().as_u16(), 200);
+    let own = reqwest::get(format!("http://{}/api/sessions/live-status", fx.addr));
+    let own: Value = own.await.unwrap().json().await.unwrap();
+    assert_eq!(own["sessions"][0]["name"], "Quagmire canary", "{own}");
+
+    let after = g(&fx, "/g/v1/sessions", &fx.with).await;
+    assert_eq!(name(&after), name(&before));
+    let read = g(&fx, "/g/v1/sessions/s-in", &fx.with).await;
+    assert_eq!(read.status, 200, "{}", read.body);
+    for r in [&after, &read] {
+        assert!(!r.body.contains("Quagmire"), "{}", r.body);
+    }
+}
+
 // invariant:4 a session is listed only while live AND by whole path components under a root
 #[tokio::test]
 async fn a_session_outside_the_roots_is_not_listed_and_every_refusal_is_the_one_not_found() {

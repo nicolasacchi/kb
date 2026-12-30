@@ -1171,3 +1171,60 @@ async fn a_token_writes_and_closes_ideas_and_starts_none() {
     let (status, _) = ideas(addr, Method::DELETE, &format!("/{id}"), Value::Null, true).await;
     assert_eq!(status, 404);
 }
+
+// ------------------------------------------- which session it is from
+
+/// The acts in the ledger, as `kind state`, the last line of each.
+fn acts(tmp: &std::path::Path) -> Vec<String> {
+    let name = format!("test-{}", tmp.file_name().unwrap().to_string_lossy());
+    let file = KbPaths::rooted_at(tmp, name).session_links_file();
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let mut acts: BTreeMap<String, String> = BTreeMap::new();
+    let mut order = Vec::new();
+    for line in text.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let field = |key: &str| row[key].as_str().unwrap().to_string();
+        let said = format!("{} {}", field("kind"), field("state"));
+        if acts.insert(field("request"), said).is_none() {
+            order.push(field("request"));
+        }
+    }
+    order.iter().map(|id| acts[id].clone()).collect()
+}
+
+#[tokio::test]
+async fn a_launch_says_which_session_it_is_from_and_a_refused_one_is_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(dir.path(), Vec::new(), ListMode::Rows);
+    let (tmp, addr) = boot(fake.socket.clone(), Some(2), false).await;
+    for (key, kind) in [("handoff_from", "handover"), ("started_from", "started")] {
+        let body = format!("{{\"harness\":\"omp\",\"cwd\":\"/work/proj\",\"{key}\":\"sid-1\"}}");
+        let (status, answer) = launch(addr, &body).await;
+        assert_eq!(status, 201, "{answer}");
+        let list = list_terms(addr).await;
+        let row = list["terms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == answer["id"])
+            .expect("the new terminal");
+        assert_eq!(row["origin"]["kind"], kind, "{row}");
+        assert_eq!(row["origin"]["session_id"], "sid-1", "{row}");
+        assert_eq!(row["origin"]["by"], "you", "{row}");
+        assert_eq!(row["origin"]["captured"], false, "{row}");
+    }
+    // The runner is never told: an older one would refuse the launch.
+    let reqs = fake.launch_reqs.lock().unwrap().clone();
+    assert!(reqs[1].get("started_from").is_none(), "{}", reqs[1]);
+
+    let third = "{\"harness\":\"omp\",\"cwd\":\"/work/proj\",\"started_from\":\"sid-1\"}";
+    assert_eq!(launch(addr, third).await.0, 429);
+    for bad in ["\"-rf\"", "\"a b\"", "\"sid-1\",\"resume_sid\":\"sid-2\""] {
+        let body = format!("{{\"harness\":\"omp\",\"cwd\":\"/work\",\"started_from\":{bad}}}");
+        assert_eq!(launch(addr, &body).await.0, 400, "{bad}");
+    }
+    assert_eq!(
+        acts(tmp.path()),
+        ["handover planned", "started planned", "started failed"]
+    );
+}

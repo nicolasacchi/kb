@@ -95,9 +95,24 @@ export function menuHandlesKey(
 
 const isEntry = (i: MenuItem): i is MenuEntry => "id" in i;
 
+/** What stays free under a surface that is as tall as the window allows, in px. */
+const EDGE_PX = 8;
+/** A surface is never made lower than this to fit. */
+const LEAST_PX = 160;
+
+/**
+ * The height a surface may have so that its last row can be reached, or undefined when it fits as it is. `top`: where
+ * it begins in the window. Pure.
+ */
+export function menuMaxHeight(top: number, height: number, windowHeight: number): number | undefined {
+  const free = windowHeight - top - EDGE_PX;
+  return height > free ? Math.max(LEAST_PX, free) : undefined;
+}
+
 export function Menu({ trigger, items, variant = "menu", className, fixed, align = "start", typeahead, onOpenChange, returnFocus, surfaceLabel }: MenuProps) {
   const [open, setOpenState] = useState(false);
   const [pos, setPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
+  const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
   const wrap = useRef<HTMLSpanElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const trig = useRef<HTMLButtonElement>(null);
@@ -127,11 +142,17 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
   const enabled = () =>
     Array.from(surface.current?.querySelectorAll<HTMLElement>("[data-kb-menu-item]:not(:disabled)") ?? []);
 
-  // On open: place a fixed surface, then focus the first enabled item.
+  // On open: place a fixed surface, let one that is taller than the window scroll, then focus the first enabled item.
   useLayoutEffect(() => {
     if (!open) {
       setPos(null);
+      setMaxHeight(undefined);
       return;
+    }
+    const box = surface.current;
+    if (box) {
+      const top = fixed && trig.current ? trig.current.getBoundingClientRect().bottom + 4 : box.getBoundingClientRect().top;
+      setMaxHeight(menuMaxHeight(top, box.offsetHeight, window.innerHeight));
     }
     if (fixed && trig.current) {
       const r = trig.current.getBoundingClientRect();
@@ -245,7 +266,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
           role={variant === "listbox" ? "listbox" : "menu"}
           {...(surfaceLabel ? { "aria-label": surfaceLabel } : { "aria-labelledby": triggerId })}
           className={`kb-menu__surface${fixed ? " kb-menu__surface--fixed" : ""}${align === "end" ? " kb-menu__surface--end" : ""}${className ? ` ${className}` : ""}`}
-          style={fixed && pos ? pos : undefined}
+          style={{ ...(fixed && pos ? pos : {}), ...(maxHeight === undefined ? {} : { maxHeight, overflowY: "auto" as const }) }}
         >
           {items.map((it, i) => {
             if ("rule" in it) return <div key={`r${i}`} role="separator" className="kb-menu__rule" />;
