@@ -28,6 +28,7 @@ use lancedb::{
     Connection,
 };
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -352,6 +353,65 @@ impl RowFilter {
             Self::Transcripts => Some(filter_eq("kb_category", transcripts)),
         }
     }
+}
+
+/// The rows one memory recall may return from a corpus. Applied before the
+/// limit, like [`RowFilter`], so a memory that cannot be served takes no place
+/// among the candidates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecallFilter {
+    pub rows: RowFilter,
+    /// Ids to leave out: superseded memories, and those whose links hide them
+    /// from the request.
+    pub exclude: Vec<String>,
+}
+
+impl RecallFilter {
+    fn predicate(&self) -> String {
+        // `!=` and `NOT IN` are NULL, not true, for a NULL value; `id` has none.
+        let live = format!(
+            "(kb_status IS NULL OR kb_status != '{}')",
+            escape_literal(crate::memory::STATUS_FORGOTTEN)
+        );
+        let excluded =
+            (!self.exclude.is_empty()).then(|| format!("NOT ({})", filter_in("id", &self.exclude)));
+        [self.rows.predicate(), Some(live), excluded]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    }
+}
+
+/// What a memory recall asks of one corpus.
+#[derive(Debug, Clone)]
+pub enum RecallQuery {
+    /// Text and vector search, fused.
+    Hybrid { q: String, query_vec: Vec<f32> },
+    /// Text search alone: no embedder, or no vector for this query.
+    Keyword { q: String },
+    /// No query: the rows indexed last.
+    Newest,
+}
+
+/// A recalled row, with why it was found. Both signals are raw and neither is
+/// part of `doc.score`.
+#[derive(Debug, Clone)]
+pub struct RecallRow {
+    pub doc: DocSummary,
+    /// Distance to the query vector (see [`cosine_similarity`]). `None` when
+    /// the row was not among the vector search's results.
+    pub vector_distance: Option<f32>,
+    /// Whether the text search returned the row. `None` without a query.
+    pub text_match: Option<bool>,
+}
+
+/// The cosine similarity of two unit vectors at `distance`, the value lance
+/// reports as `_distance`. No index or query here names a metric, so it
+/// is lance's default, the SQUARED Euclidean distance, and
+/// `|a - b|^2 = 2 - 2cos`. Every embedding kb stores has unit length.
+pub fn cosine_similarity(distance: f32) -> f32 {
+    1.0 - distance / 2.0
 }
 
 /// Which of the two row kinds a corpus holds. `false` is a promise that a read
@@ -1882,19 +1942,23 @@ impl Storage {
         rows: RowFilter,
     ) -> Result<Vec<DocSummary>> {
         let exact = self
-            .run_fts_query(FullTextSearchQuery::new(q.into()), limit, rows)
+            .run_fts_query(FullTextSearchQuery::new(q.into()), limit, rows.predicate())
             .await?;
         if typo_tolerance && exact.is_empty() {
             let fuzzy = self.fuzzy_query(q).await?;
-            return self.run_fts_query(fuzzy, limit, rows).await;
+            return self.run_fts_query(fuzzy, limit, rows.predicate()).await;
         }
         Ok(exact)
     }
 
     /// A query over the rows `rows` admits.
     fn rows_query(&self, rows: RowFilter) -> Query {
+        self.filtered_query(rows.predicate())
+    }
+
+    fn filtered_query(&self, predicate: Option<String>) -> Query {
         let query = self.table.query();
-        match rows.predicate() {
+        match predicate {
             Some(predicate) => query.only_if(predicate),
             None => query,
         }
@@ -1931,9 +1995,9 @@ impl Storage {
         &self,
         query: FullTextSearchQuery,
         limit: u32,
-        rows: RowFilter,
+        predicate: Option<String>,
     ) -> Result<Vec<DocSummary>> {
-        let query = self.rows_query(rows).full_text_search(query);
+        let query = self.filtered_query(predicate).full_text_search(query);
         let stream = select_ranked(query, Self::SEARCH_PROJECTION, BM25_SCORE)
             .limit(limit as usize)
             .execute()
@@ -2524,7 +2588,7 @@ impl Storage {
     }
 
     /// Vector-only semantic query — top-`limit` rows nearest to the query
-    /// vector by cosine distance (lance default for FixedSizeList<Float32>).
+    /// vector by lance's default distance (see [`cosine_similarity`]).
     /// Skips rows whose embedding column is null (v0.0.1 leftovers).
     pub async fn vector_query(&self, query_vec: &[f32], limit: u32) -> Result<Vec<DocSummary>> {
         self.vector_query_in(query_vec, limit, RowFilter::All).await
@@ -2591,23 +2655,69 @@ impl Storage {
         limit: u32,
         rows: RowFilter,
     ) -> Result<Vec<DocSummary>> {
+        let found = self.hybrid_search(q, query_vec, limit, rows.predicate());
+        Ok(found.await?.hits)
+    }
+
+    /// The rows a memory recall may use, best first. Same searches and scores
+    /// as [`Self::hybrid_query_in`], [`Self::bm25_query_in`] and
+    /// [`Self::list_docs_in`]; only the filter and the two signals are added.
+    pub async fn recall_rows(
+        &self,
+        query: &RecallQuery,
+        limit: u32,
+        filter: &RecallFilter,
+    ) -> Result<Vec<RecallRow>> {
+        let predicate = Some(filter.predicate());
+        let (hits, text_match) = match query {
+            RecallQuery::Hybrid { q, query_vec } => {
+                let found = self.hybrid_search(q, query_vec, limit, predicate).await?;
+                let rows = found.hits.into_iter().map(|doc| RecallRow {
+                    vector_distance: found.distances.get(&doc.id).copied(),
+                    text_match: Some(found.text_ids.contains(&doc.id)),
+                    doc,
+                });
+                return Ok(rows.collect());
+            }
+            RecallQuery::Keyword { q } => {
+                let query = FullTextSearchQuery::new(q.clone());
+                let hits = self.run_fts_query(query, limit, predicate).await?;
+                (hits, Some(true))
+            }
+            RecallQuery::Newest => (self.list_docs_inner(limit, false, predicate).await?, None),
+        };
+        let rows = hits.into_iter().map(|doc| RecallRow {
+            doc,
+            vector_distance: None,
+            text_match,
+        });
+        Ok(rows.collect())
+    }
+
+    async fn hybrid_search(
+        &self,
+        q: &str,
+        query_vec: &[f32],
+        limit: u32,
+        predicate: Option<String>,
+    ) -> Result<HybridHits> {
         // Same empty-corpus guard as `vector_query` — the hybrid path also
         // calls `nearest_to`, which has panicked on a zero-row table.
         if self.count_rows().await? == 0 {
-            return Ok(Vec::new());
+            return Ok(HybridHits::default());
         }
         // The two searches run here and not as one lancedb hybrid query. That
         // one shares a projection between them, so neither can name its own
         // score column; it fails when only the text search matched; and when
         // neither matched it answers with a batch that lacks every column.
         let text = self
-            .rows_query(rows)
+            .filtered_query(predicate.clone())
             .full_text_search(FullTextSearchQuery::new(q.into()));
         let text = select_ranked(text, Self::SEARCH_PROJECTION, BM25_SCORE)
             .limit(limit as usize)
             .with_row_id();
         let vector = self
-            .rows_query(rows)
+            .filtered_query(predicate)
             .nearest_to(query_vec.to_vec())
             .map_err(|e| crate::Error::Storage(format!("lance hybrid nearest_to: {e}")))?;
         let vector = select_ranked(vector, Self::SEARCH_PROJECTION, VECTOR_DISTANCE)
@@ -2619,6 +2729,11 @@ impl Storage {
             Box::pin(collect_hybrid_arm(vector)),
         )
         .await?;
+        // The reranker keeps neither which search found a row nor its distance.
+        let distances = distances_by_id(&vector);
+        let text_ids = string_column(&text, "id")
+            .map(|ids| ids.iter().flatten().map(str::to_string).collect())
+            .unwrap_or_default();
         let fused = RRFReranker::default()
             .rerank_hybrid(q, vector, text)
             .await
@@ -2630,7 +2745,11 @@ impl Storage {
         // arm order, so this arm must itself be canonical on ties.
         let mut hits = batches_to_summaries(&[fused], &self.decode_skips);
         rank_sort(&mut hits);
-        Ok(hits)
+        Ok(HybridHits {
+            hits,
+            distances,
+            text_ids,
+        })
     }
 
     // ---- SQ5 — passage/chunk table -------------------------------------
@@ -3554,20 +3673,20 @@ impl Storage {
 
     /// [`Self::list_docs`] over the rows `rows` admits.
     pub async fn list_docs_in(&self, limit: u32, rows: RowFilter) -> Result<Vec<DocSummary>> {
-        self.list_docs_inner(limit, false, rows).await
+        self.list_docs_inner(limit, false, rows.predicate()).await
     }
 
     /// v0.3: same as `list_docs` but also reads the atlas_x/atlas_y/
     /// atlas_cluster columns. Used by `?include=atlas` on the docs route.
     pub async fn list_docs_with_atlas(&self, limit: u32) -> Result<Vec<DocSummary>> {
-        self.list_docs_inner(limit, true, RowFilter::All).await
+        self.list_docs_inner(limit, true, None).await
     }
 
     async fn list_docs_inner(
         &self,
         limit: u32,
         include_atlas: bool,
-        rows: RowFilter,
+        predicate: Option<String>,
     ) -> Result<Vec<DocSummary>> {
         // v0.6 B1: every list_docs query carries the card-feeding fields
         // so the SPA gallery doesn't need a second round-trip per doc.
@@ -3638,7 +3757,7 @@ impl Storage {
         // body/embedding columns), so the full scan stays cheap up to
         // tens of thousands of rows.
         let stream = self
-            .rows_query(rows)
+            .filtered_query(predicate)
             .select(Select::columns(&cols))
             .execute()
             .await
@@ -4694,6 +4813,28 @@ async fn collect_hybrid_arm(
         .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
     arrow::compute::concat_batches(&schema, &batches)
         .map_err(|e| crate::Error::Storage(format!("lance hybrid concat: {e}")))
+}
+
+/// The fused hits of a hybrid search and what each of its two searches found,
+/// by document id.
+#[derive(Default)]
+struct HybridHits {
+    hits: Vec<DocSummary>,
+    distances: HashMap<String, f32>,
+    text_ids: HashSet<String>,
+}
+
+fn distances_by_id(vector: &arrow::record_batch::RecordBatch) -> HashMap<String, f32> {
+    let distances = vector
+        .column_by_name(VECTOR_DISTANCE)
+        .and_then(|c| c.as_any().downcast_ref::<arrow::array::Float32Array>());
+    let (Some(ids), Some(distances)) = (string_column(vector, "id"), distances) else {
+        return HashMap::new();
+    };
+    let pairs = ids.iter().zip(distances.iter());
+    pairs
+        .filter_map(|(id, distance)| Some((id?.to_string(), distance?)))
+        .collect()
 }
 
 fn batches_to_summaries(
@@ -7067,6 +7208,134 @@ mod tests {
         let q = toy_embed("anything");
         let hits = s.vector_query(&q, 10).await.unwrap();
         assert_eq!(hits.len(), 3, "limit=10 against 3 docs returns all 3");
+    }
+
+    /// 30 memories that match better than the 5 usable ones, more than the 20
+    /// rows asked for: forgotten, or named in `exclude`.
+    async fn recall_over_unusable_rows(forgotten: bool) -> (Storage, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut docs = Vec::new();
+        for i in 0..30 {
+            let mut d = doc_with_embedding(&format!("it's-{i}"), "zorilla", "zorilla zorilla");
+            d.kb_category = Some("memory-user".into());
+            d.kb_status = forgotten.then(|| "forgotten".to_string());
+            d.indexed_at_unix = 1_000 + i;
+            docs.push(d);
+        }
+        for i in 0..5 {
+            let body = format!("one zorilla was seen near the old mill on day {i}");
+            let mut d = doc_with_embedding(&format!("live{i}"), "Field notes", &body);
+            // Rows without a category and without a status stay, and so does
+            // any status but the one of a forgotten memory.
+            d.kb_category = (i % 2 == 0).then(|| "memory-user".to_string());
+            d.kb_status = (i == 1).then(|| "shipped".to_string());
+            docs.push(d);
+        }
+        s.upsert_docs(&docs).await.unwrap();
+        s.ensure_fts_index().await.unwrap();
+        (s, tmp)
+    }
+
+    fn recall_queries() -> [RecallQuery; 3] {
+        [
+            RecallQuery::Hybrid {
+                q: "zorilla".into(),
+                query_vec: toy_embed("zorilla zorilla zorilla"),
+            },
+            RecallQuery::Keyword {
+                q: "zorilla".into(),
+            },
+            RecallQuery::Newest,
+        ]
+    }
+
+    async fn recalled_ids(s: &Storage, q: &RecallQuery, exclude: Vec<String>) -> Vec<String> {
+        let filter = RecallFilter {
+            rows: RowFilter::Documents,
+            exclude,
+        };
+        let rows = s.recall_rows(q, 20, &filter).await.unwrap();
+        let mut ids: Vec<String> = rows.into_iter().map(|r| r.doc.id).collect();
+        ids.sort();
+        ids
+    }
+
+    const LIVE: [&str; 5] = ["live0", "live1", "live2", "live3", "live4"];
+
+    #[tokio::test]
+    async fn forgotten_memories_take_no_place_among_the_candidates() {
+        let (s, _tmp) = recall_over_unusable_rows(true).await;
+        for q in recall_queries() {
+            assert_eq!(recalled_ids(&s, &q, Vec::new()).await, LIVE, "{q:?}");
+        }
+    }
+
+    /// Superseded memories and those a link filter hides both arrive as ids.
+    #[tokio::test]
+    async fn excluded_memories_take_no_place_among_the_candidates() {
+        let (s, _tmp) = recall_over_unusable_rows(false).await;
+        let exclude: Vec<String> = (0..30).map(|i| format!("it's-{i}")).collect();
+        for q in recall_queries() {
+            assert_eq!(recalled_ids(&s, &q, exclude.clone()).await, LIVE, "{q:?}");
+            let open = recalled_ids(&s, &q, Vec::new()).await;
+            assert_eq!(open.len(), 20, "without the ids they crowd the page");
+        }
+    }
+
+    /// The signals say which search found a row, and the similarity made from
+    /// the distance is the cosine of the two vectors. The scores are those of
+    /// the plain queries.
+    #[tokio::test]
+    async fn recall_rows_carry_the_raw_signals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut far = fixture_doc("text-only", "Mill log", "a zorilla left before dawn");
+        far.embedding = None;
+        s.upsert_docs(&[
+            doc_with_embedding("both", "zorilla", "seen twice"),
+            doc_with_embedding("vector-only", "Harbour", "boats at night"),
+            far,
+        ])
+        .await
+        .unwrap();
+        s.ensure_fts_index().await.unwrap();
+        let query_vec = toy_embed("zorilla seen twice");
+        let filter = RecallFilter {
+            rows: RowFilter::All,
+            exclude: Vec::new(),
+        };
+        let q = RecallQuery::Hybrid {
+            q: "zorilla".into(),
+            query_vec: query_vec.clone(),
+        };
+        let rows = s.recall_rows(&q, 10, &filter).await.unwrap();
+        let of = |id: &str| rows.iter().find(|r| r.doc.id == id).unwrap();
+        assert_eq!(of("both").text_match, Some(true));
+        assert_eq!(of("vector-only").text_match, Some(false));
+        assert_eq!(of("text-only").text_match, Some(true));
+        assert!(of("both").vector_distance.unwrap().abs() < 1e-4);
+        let other = toy_embed("Harbour boats at night");
+        let cos: f32 = query_vec.iter().zip(&other).map(|(a, b)| a * b).sum();
+        let got = cosine_similarity(of("vector-only").vector_distance.unwrap());
+        assert!((got - cos).abs() < 1e-4, "{got} is not the cosine {cos}");
+
+        let docs: Vec<DocSummary> = rows.into_iter().map(|r| r.doc).collect();
+        let plain = s.hybrid_query("zorilla", &query_vec, 10).await.unwrap();
+        assert_eq!(docs, plain);
+
+        let q = RecallQuery::Keyword {
+            q: "zorilla".into(),
+        };
+        let rows = s.recall_rows(&q, 10, &filter).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!((row.text_match, row.vector_distance), (Some(true), None));
+        }
+        let rows = s.recall_rows(&RecallQuery::Newest, 10, &filter).await;
+        for row in rows.unwrap() {
+            assert_eq!((row.text_match, row.vector_distance), (None, None));
+        }
     }
 
     /// The category prefilter runs before `limit` in every ranked query and in

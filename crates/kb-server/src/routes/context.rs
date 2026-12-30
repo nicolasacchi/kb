@@ -1045,9 +1045,11 @@ async fn warm_query_vectors(
         .corpora_holding(state.kbs.iter().collect(), RowFilter::Transcripts, deadline)
         .await;
     let mut documents = artifact_corpora(state, excluded.as_deref());
-    documents.extend(state.kbs.iter().filter(|(name, ctx)| {
-        super::memory::in_scope("all", params.memory_project.as_deref(), name, ctx)
-    }));
+    documents.extend(super::memory::recall_corpora(
+        state,
+        "all",
+        params.memory_project.as_deref(),
+    ));
     corpora.extend(
         state
             .corpora_holding(documents, RowFilter::Documents, deadline)

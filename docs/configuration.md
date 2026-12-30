@@ -39,7 +39,7 @@ Every caller may change these **open** keys:
 | key | why it is open |
 |---|---|
 | `[ui]`, `[kb.<name>.ui]` | looks only |
-| `[memory]`, `[kb.<name>] decay_policy` | recall ranking weights |
+| `[memory] scoring_v2_relevance`, `scoring_v2_stability`, `scoring_v2`, `[kb.<name>] decay_policy` | recall ranking weights |
 | `[kb.<name>] graph_boost`, `[kb.<name>.search]`, `[kb.<name>.resurface]` | search and resurfacing weights |
 | `[retention]` | how long visit history is kept; the API can already purge it |
 | `[server.rate_limit]` | request budgets for callers that are already admitted |
@@ -1394,6 +1394,12 @@ the unmeasured one.
 | `scoring_v2_relevance` | bool | `true` | Gates invariant #10's v2 **relevance** factor: a per-corpus min-max normalized search-engine relevance term folded into `score` alongside `rel`. **Measured** on the live corpus (W5.1 bench) — ships ON. `false` reverts this factor to the pre-W2 formula exactly (skipped, not multiplied by a neutral `1.0`). |
 | `scoring_v2_stability` | bool | `false` | Gates invariant #10's v2 **stability** factor: an FSRS-inspired multiplier derived from the memory's own `memory_recalls` ledger (W1) — a memory that keeps getting actually recalled decays more slowly, bounded so it can never become immortal. **Unmeasured** on the live corpus (the W5.1 bench never loaded the sessions corpus this ledger lives in) — stays OFF pending a bench that does. |
 | `scoring_v2` | bool | *(absent)* | **Deprecated** back-compat alias for both flags above. If present, overrides BOTH `scoring_v2_relevance` and `scoring_v2_stability` to its own value (reproducing the pre-split "one flag gates both" behavior) and logs a one-line deprecation warning at boot. Migrate to the two flags above instead of relying on this. |
+| `min_similarity` | float, 0 to 1 | *(absent: off)* | The match floor of recall. A memory that shares no word with the query is dropped when its cosine similarity to it is lower, pinned ones too; nothing takes its place, so a query about nothing kept gets no memory. A memory the text search found always stays, and so does everything in a corpus without an embedder. `no_floor=true` skips it. The right value depends on the embedding model and on what is stored: measure it with `kb bench recall` (arm `cosine-floor`) before setting it. A value outside the range is refused by `PUT /api/config`; in a hand-edited file it is ignored with a warning in the log. Locked over HTTP: a wrong value can hide every memory. |
+
+`min_similarity` compares with `1 - vector_distance / 2`. `vector_distance`,
+on each hit of `/api/memory/recall`, is the squared Euclidean distance of the
+two vectors, which have unit length. In a corpus of 20,000 documents or more
+the vector index makes it an approximation.
 
 Each factor is always surfaced independently when its own flag is on
 (`relevance_factor`/`stability` on the wire hit, never silently absorbed
@@ -1505,7 +1511,7 @@ link below it is not followed out of the folder: a file it leads to outside
 | `reranker_model` | string | none | SQ4 — opt-in cross-encoder reranker name (from the reranker registry, ~1 GB model). A load failure is non-fatal (falls back to unranked hybrid/keyword results). |
 | `chunked_embeddings` | bool | `false` | SQ5 — opt-in passage/chunk embeddings into a separate `artifact_chunks` table for finer-grained semantic hits. Flipping it on needs a `kb reindex` to backfill existing artifacts. |
 | `graph_boost` | float | none | GS-track — additive post-fusion hybrid-search boost from the edge graph: `weight/60 × sqrt(in_degree)/sqrt(max_in_degree)`. Sane range `(0, 4]`; an out-of-range value warns at validate time and still applies verbatim. |
-| `memory_scope` | string | none | v0.9 (M2) — marks this corpus as agent-memory: `"global"` or `"project"`. Unknown value warns and is treated as unset. |
+| `memory_scope` | string | none | v0.9 (M2) — marks this corpus as agent-memory: `"global"` or `"project"`. Unknown value warns and is treated as unset. A sessions corpus takes no part in recall even with `"global"`; the value still keeps it out of e-books, reader and guest grants. |
 | `project_slugs` | array of strings | empty | ux-01 — git main-checkout basenames that resolve to THIS corpus instead of a derived `memory-<basename>`, on both the recall read ladder and the memory write ladder (`kb remember`, `kb recall`, `kb turn`, `kb context`; `kb doctor --hooks` checks it). The daemon does not interpret it; the CLI does. Exposed on `GET /api/kbs` (always an array, empty when unset), so a machine with no local `kb.toml` resolves the same aliases the daemon was started with; the local config remains the fallback for an older or unreachable daemon. |
 | `decay_policy` | string | none | v0.13 — recall decay curve for a memory corpus: `"strict"`, `"balanced"`, or `"loose"`. Only meaningful when `memory_scope` is set; unknown value warns and falls back to the daemon-wide policy cell. |
 | `default_search_category` | string | none | R0 — per-kb default for the `?category` filter on a `scope=one` search when the request omits it (e.g. `"memory-session"` on a sessions corpus). Never applies to `scope=all` (federated search builds its filters from the request alone). A kb named `sessions` needs no setting for a search that names it to include transcripts, next to its other documents. |

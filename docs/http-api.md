@@ -5196,8 +5196,12 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             memory-<slug>), checked against the
                                             daemon's own [kb.*] config (no
                                             storage): the first configured one
-                                            wins, none fails OPEN to unscoped
-                                            recall. The confirmed pair scopes
+                                            wins. When none is, the first name
+                                            stays, so the global memories
+                                            answer alone, without those linked
+                                            to other projects only; where no
+                                            corpus is global, recall is
+                                            unscoped. The resulting pair scopes
                                             the scent too, as memory_project /
                                             memory_visible_to on /api/context:
                                             it counts this project's memories
@@ -5527,7 +5531,27 @@ GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to
                                             cross-corpus recall ranked on
                                             rank-position × salience × decay
                                             (supersede/forget drops applied at
-                                            recall time). HTML by default;
+                                            recall time). The sessions corpora
+                                            (`default_search_category =
+                                            "memory-session"`, or the one named
+                                            `sessions` when none has it) are
+                                            never read, whatever their
+                                            memory_scope. A `project` that is
+                                            no corpus leaves the global ones.
+                                            With `[memory] min_similarity` set
+                                            and a query, a hit that is no text
+                                            match and less similar than that is
+                                            dropped (`no_floor=true` skips it):
+                                            zero hits is a valid answer. Each
+                                            hit of a query says why it was
+                                            found: `text_match` (bool, the text
+                                            search returned it) and
+                                            `vector_distance` (squared
+                                            Euclidean; cosine similarity =
+                                            1 - distance/2; omitted when the
+                                            vector search did not return it).
+                                            SURFACED, NEVER SCORED.
+                                            HTML by default;
                                             {hits:[…]} when Accept=json. RP: each
                                             json hit also carries read_pct /
                                             last_read_at / stopped_at (the

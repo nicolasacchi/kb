@@ -23,6 +23,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::storage::actor::StorageMsg;
+use crate::storage::lance::RecallQuery;
 
 /// Latency histogram bucket boundaries in ms. A sample observed at `obs_ms`
 /// lands in bucket `i` where `obs_ms <= LATENCY_BUCKETS_MS[i]`. The overflow
@@ -182,7 +183,11 @@ impl StorageKind {
             StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
-            | StorageMsg::HybridQuery { .. } => StorageKind::Query,
+            | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RecallRows {
+                query: RecallQuery::Hybrid { .. } | RecallQuery::Keyword { .. },
+                ..
+            } => StorageKind::Query,
 
             StorageMsg::UpsertSource { .. }
             | StorageMsg::UpsertDoc { .. }

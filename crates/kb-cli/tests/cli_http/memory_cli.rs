@@ -407,6 +407,94 @@ async fn remember_resolves_an_alias_served_by_the_daemon_without_a_local_config(
     assert!(!tmp.path().join("gmem").join(rel).exists(), "{created}");
 }
 
+/// In a repo that no corpus belongs to, recall, the context pack and the turn
+/// read the global memories only, without those linked to another kb.
+/// `--scope all` still reads everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_without_a_corpus_reads_the_global_memories_only() {
+    let (tmp, addr) = boot_memory().await;
+    let url = format!("http://{addr}");
+    let home = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("storefront");
+    std::fs::create_dir_all(&repo).unwrap();
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .status();
+    for (file, title, linked) in [
+        ("gmem/shared.html", "Shared", ""),
+        ("gmem/mine.html", "Mine", "storefront"),
+        ("gmem/other.html", "Other", "elsewhere"),
+        ("pmem/project.html", "Of another project", ""),
+    ] {
+        let links = match linked {
+            "" => String::new(),
+            kb => format!("<meta name=\"kb-linked-kbs\" content=\"{kb}\">"),
+        };
+        let html = format!(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
+             <meta name=\"kb-category\" content=\"memory-user\">{links}</head>\
+             <body><h1>{title}</h1><p>a quokka eats leaves</p></body></html>"
+        );
+        std::fs::write(tmp.path().join(file), html).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let path = format!("{url}/api/memory/recall?q=quokka&scope=all&limit=20");
+        let v: serde_json::Value = reqwest::get(path).await.unwrap().json().await.unwrap();
+        let hits = v["hits"].as_array().unwrap();
+        let linked = |h: &&serde_json::Value| !h["linked_kbs"].as_array().unwrap().is_empty();
+        if hits.len() == 4 && hits.iter().filter(linked).count() == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never indexed: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let run = |args: &[&str]| -> (serde_json::Value, String) {
+        let assert = Command::cargo_bin("kb")
+            .unwrap()
+            .current_dir(&repo)
+            .env("KB_HOME", home.path())
+            .args(args)
+            .args(["--daemon", &url, "--json"])
+            .assert()
+            .success();
+        let out = assert.get_output();
+        (
+            serde_json::from_slice(&out.stdout).unwrap(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let titles = |v: &serde_json::Value, rows: &str| -> Vec<String> {
+        let rows = v[rows].as_array().unwrap().iter();
+        let mut t: Vec<String> = rows
+            .map(|h| h["title"].as_str().unwrap().to_string())
+            .collect();
+        t.sort();
+        t
+    };
+    for (verb, rows) in [("recall", "hits"), ("context", "memories")] {
+        let (got, stderr) = run(&[verb, "quokka"]);
+        assert_eq!(titles(&got, rows), ["Mine", "Shared"], "{verb}: {got}");
+        assert!(
+            stderr.contains("memory-storefront has no matching corpus; global memories only"),
+            "{verb}: {stderr}"
+        );
+    }
+    let (got, _) = run(&["turn", "quokka", "--lanes", "recall"]);
+    assert_eq!(titles(&got, "recalled"), ["Mine", "Shared"], "{got}");
+
+    let (got, stderr) = run(&["recall", "quokka", "--scope", "all"]);
+    assert_eq!(
+        titles(&got, "hits"),
+        ["Mine", "Of another project", "Other", "Shared"],
+        "{got}"
+    );
+    assert!(!stderr.contains("global memories only"), "{stderr}");
+}
+
 /// One request a [`turn_daemon`] saw.
 struct Asked {
     /// The request line.

@@ -21,7 +21,8 @@
 
 use crate::commands::memory::{
     aliased_corpus_name, confirm_derived_project, corpus_names, current_repo_slug,
-    current_repo_slug_in, derived_project_miss_line, fetch_kbs, local_project_slug_aliases,
+    current_repo_slug_in, derived_project_miss_line, fetch_kbs, has_global_memory,
+    local_project_slug_aliases,
 };
 use crate::commands::turn::degraded_note;
 use crate::http;
@@ -164,8 +165,9 @@ fn mark_partial(pack: &mut serde_json::Value) {
 }
 
 /// ux-01 — keep a derived project filter only when `GET /api/kbs` confirms
-/// it (or a `project_slugs` alias). On a miss, or if the check itself
-/// fails, send no project filter. The stderr lines are recall's.
+/// it (or a `project_slugs` alias). On a miss the pack reads the global
+/// memories only ([`confirm_derived_project`]); if the check itself fails, no
+/// project filter is sent. The stderr lines are recall's.
 async fn confirmed_memory_scope(
     url: &str,
     cwd: Option<&str>,
@@ -183,9 +185,10 @@ async fn confirmed_memory_scope(
             let local = local_project_slug_aliases();
             let alias = aliased_corpus_name(&slug, &kbs, &local);
             let known = corpus_names(&kbs);
-            let (project, visible, miss) = confirm_derived_project(&slug, &known, alias);
+            let global = has_global_memory(&kbs);
+            let (project, visible, miss) = confirm_derived_project(&slug, &known, alias, global);
             if let Some(derived) = miss {
-                eprintln!("{}", derived_project_miss_line(&derived));
+                eprintln!("{}", derived_project_miss_line(&derived, global));
             }
             (project, visible)
         }

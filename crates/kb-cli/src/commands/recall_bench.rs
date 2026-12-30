@@ -35,10 +35,18 @@
 //!   (invariant #26: kb-cli links no ONNX); when the binary is missing the arm
 //!   is reported as skipped, not failed.
 //!
-//! The two no-reranker floor arms from the plan (vector-cosine floor,
-//! BM25-and-vector agreement) are NOT implemented: the recall route returns
-//! no per-arm raw scores (no cosine, no BM25 rank), and this phase must not
-//! change the route.
+//! - `cosine-floor`: the pool in the route's order, without the memories that
+//!   the text search did not find and whose cosine similarity to the query is
+//!   below `--similarity-floor`: what `[memory] min_similarity` does. The
+//!   route's scores are kept, so a corpus's relevance is not normalised again
+//!   over the memories that stay, as the daemon does. [`similarity_sweep`]
+//!   repeats it for each of [`SIMILARITY_FLOORS`] on the dev rows.
+//! - `arm-agreement`: the pool in the route's order, only the memories that
+//!   the text search and the vector search both found. Nothing of a corpus
+//!   without an embedder is left.
+//!
+//! These two read `vector_distance` and `text_match` of each hit. A daemon that
+//! predates them sends neither: the arms are then reported as skipped.
 //!
 //! Report hygiene: the report types are aggregates by construction. They
 //! hold no free-text field sourced from fixture rows or the pool: strata are
@@ -252,6 +260,8 @@ pub struct PoolHit {
     pub decay: f32,
     pub decay_k: Option<f32>,
     pub age_days: Option<f32>,
+    pub vector_distance: Option<f32>,
+    pub text_match: Option<bool>,
     /// Unix seconds the pool was fetched at (age_days is relative to it).
     pub fetched_unix: i64,
 }
@@ -329,6 +339,8 @@ fn parse_hits(v: &serde_json::Value, fetched_unix: i64) -> Vec<PoolHit> {
                 decay: f("decay").unwrap_or(1.0),
                 decay_k: f("decay_k"),
                 age_days: f("age_days"),
+                vector_distance: f("vector_distance"),
+                text_match: h.get("text_match").and_then(|x| x.as_bool()),
                 fetched_unix,
             })
         })
@@ -410,12 +422,15 @@ async fn fetch_hits(
 
 // ---- arms -----------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Arm {
     Shipped,
     ShippedPool,
     Content,
     Ce,
+    /// With its least similarity.
+    CosineFloor(f32),
+    ArmAgreement,
 }
 
 impl Arm {
@@ -425,6 +440,8 @@ impl Arm {
             Arm::ShippedPool => "shipped-pool",
             Arm::Content => "content",
             Arm::Ce => "ce",
+            Arm::CosineFloor(_) => "cosine-floor",
+            Arm::ArmAgreement => "arm-agreement",
         }
     }
 }
@@ -450,6 +467,29 @@ fn decay_at(h: &PoolHit, clock_unix: i64) -> f32 {
         }
         _ => h.decay.clamp(0.0, 1.0),
     }
+}
+
+/// The floors [`similarity_sweep`] reports.
+const SIMILARITY_FLOORS: [f32; 8] = [0.3, 0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 0.8];
+
+/// What the daemon's own floor keeps at `min`: a text match, or a memory near
+/// enough. One without a distance was found by its words.
+fn above_floor(h: &PoolHit, min: f32) -> bool {
+    h.text_match != Some(false)
+        || h.vector_distance
+            .is_none_or(|d| kb_core::storage::lance::cosine_similarity(d) >= min)
+}
+
+fn found_by_both(h: &PoolHit) -> bool {
+    h.text_match == Some(true) && h.vector_distance.is_some()
+}
+
+/// Whether the daemon sent the signals the two arms above need.
+fn has_signals(pools: &[RowPool]) -> bool {
+    pools
+        .iter()
+        .flat_map(|p| p.plain.iter().chain(p.ctx.iter().flatten()))
+        .any(|h| h.text_match.is_some())
 }
 
 /// Order of pool indices an arm would inject, best first. `logits` is
@@ -489,6 +529,12 @@ pub fn arm_order(
             scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             scored.into_iter().map(|(i, _)| i).collect()
         }
+        Arm::CosineFloor(min) => (0..pool.len())
+            .filter(|&i| above_floor(&pool[i], min))
+            .collect(),
+        Arm::ArmAgreement => (0..pool.len())
+            .filter(|&i| found_by_both(&pool[i]))
+            .collect(),
     }
 }
 
@@ -696,6 +742,11 @@ pub struct Report {
     /// form -> arm -> stratum -> aggregates.
     pub forms: BTreeMap<String, BTreeMap<String, BTreeMap<String, Stratum>>>,
     pub sweep: Option<Vec<SweepPoint>>,
+    /// The floor of the `cosine-floor` arm in `forms`.
+    pub similarity_floor: f32,
+    /// Whether `cosine-floor` and `arm-agreement` ran.
+    pub similarity_status: String,
+    pub similarity_sweep: Option<Vec<SweepPoint>>,
 }
 
 pub struct Inputs<'a> {
@@ -704,6 +755,7 @@ pub struct Inputs<'a> {
     /// Per row, cross-encoder logits aligned with the plain / context pool.
     pub logits: Option<&'a [RowLogits]>,
     pub ce: CeParams,
+    pub similarity_floor: f32,
     pub clock_unix: i64,
     pub inject_k: usize,
 }
@@ -752,7 +804,7 @@ fn outcomes_for(inp: &Inputs, arm: Arm, form: Form, ce: &CeParams) -> Vec<RowOut
 }
 
 /// Pure: every arm x form x stratum aggregate. `ce` is skipped when no
-/// logits are supplied.
+/// logits are supplied, the two signal arms when no hit carries a signal.
 pub fn compute_forms(
     inp: &Inputs,
 ) -> BTreeMap<String, BTreeMap<String, BTreeMap<String, Stratum>>> {
@@ -764,6 +816,10 @@ pub fn compute_forms(
         let mut arm_list = vec![Arm::Shipped, Arm::ShippedPool, Arm::Content];
         if inp.logits.is_some() {
             arm_list.push(Arm::Ce);
+        }
+        if has_signals(inp.pools) {
+            arm_list.push(Arm::CosineFloor(inp.similarity_floor));
+            arm_list.push(Arm::ArmAgreement);
         }
         for arm in arm_list {
             let out = if arm == Arm::Shipped {
@@ -785,24 +841,57 @@ pub fn compute_forms(
     forms
 }
 
+fn sweep_point(inp: &Inputs, form: Form, arm: Arm, ce: &CeParams, floor: f32) -> SweepPoint {
+    let all: Vec<usize> = (0..inp.rows.len()).collect();
+    let out = outcomes_for(inp, arm, form, ce);
+    let s = stratum(inp.rows, &out, None, &all);
+    SweepPoint {
+        floor,
+        false_injection: s.false_injection,
+        recall_at_5: s.recall_at_5,
+        offtopic_per_prompt: s.offtopic_per_prompt,
+    }
+}
+
 /// Operating curve of the ce arm over `floors`, on the rows given (the dev
 /// split), for one query form.
 pub fn sweep(inp: &Inputs, form: Form, floors: &[f32]) -> Vec<SweepPoint> {
-    let all: Vec<usize> = (0..inp.rows.len()).collect();
     floors
         .iter()
         .map(|&f| {
             let p = CeParams { floor: f, ..inp.ce };
-            let out = outcomes_for(inp, Arm::Ce, form, &p);
-            let s = stratum(inp.rows, &out, None, &all);
-            SweepPoint {
-                floor: f,
-                false_injection: s.false_injection,
-                recall_at_5: s.recall_at_5,
-                offtopic_per_prompt: s.offtopic_per_prompt,
-            }
+            sweep_point(inp, form, Arm::Ce, &p, f)
         })
         .collect()
+}
+
+/// The same curve of the `cosine-floor` arm. `None` when no hit carries a
+/// signal.
+pub fn similarity_sweep(inp: &Inputs, form: Form, floors: &[f32]) -> Option<Vec<SweepPoint>> {
+    has_signals(inp.pools).then(|| {
+        floors
+            .iter()
+            .map(|&f| sweep_point(inp, form, Arm::CosineFloor(f), &inp.ce, f))
+            .collect()
+    })
+}
+
+fn push_sweep(s: &mut String, title: &str, points: &[SweepPoint]) {
+    s.push_str(&format!("\n## {title}\n\n| floor | false-inj rate | Wilson95 upper | recall@5 | off-topic/prompt |\n|---|---|---|---|---|\n"));
+    for p in points {
+        let (rate, up) = p
+            .false_injection
+            .as_ref()
+            .map_or(("-".into(), "-".into()), |f| {
+                (format!("{:.3}", f.rate), format!("{:.3}", f.wilson95_upper))
+            });
+        s.push_str(&format!(
+            "| {} | {rate} | {up} | {} | {} |\n",
+            p.floor,
+            f3(p.recall_at_5),
+            f3(p.offtopic_per_prompt)
+        ));
+    }
 }
 
 fn f3(x: Option<f64>) -> String {
@@ -833,7 +922,7 @@ pub fn render_markdown(r: &Report) -> String {
     }
     for q in &r.pool_requests {
         s.push_str(&format!(
-            "- pool request (arms `content`, `ce`, `shipped-pool`, pool recall): {q}\n"
+            "- pool request (arms `content`, `ce`, `cosine-floor`, `arm-agreement`, `shipped-pool`, pool recall): {q}\n"
         ));
     }
     s.push_str(
@@ -845,6 +934,10 @@ pub fn render_markdown(r: &Report) -> String {
         r.ce_params.salience_coef, r.ce_params.decay_coef, r.ce_params.floor
     ));
     s.push_str(&format!("- ce arm: {}\n", r.ce_status));
+    s.push_str(&format!(
+        "- cosine-floor and arm-agreement arms: {} (similarity floor {})\n",
+        r.similarity_status, r.similarity_floor
+    ));
     if let Some(l) = &r.latency {
         s.push_str(&format!(
             "- rerank latency ms: cold start {:.0}, warm p50 {}, warm p95 {} ({} calls)\n",
@@ -903,21 +996,14 @@ pub fn render_markdown(r: &Report) -> String {
         }
     }
     if let Some(sw) = &r.sweep {
-        s.push_str("\n## Floor sweep (ce arm, dev split)\n\n| floor | false-inj rate | Wilson95 upper | recall@5 | off-topic/prompt |\n|---|---|---|---|---|\n");
-        for p in sw {
-            let (rate, up) = p
-                .false_injection
-                .as_ref()
-                .map_or(("-".into(), "-".into()), |f| {
-                    (format!("{:.3}", f.rate), format!("{:.3}", f.wilson95_upper))
-                });
-            s.push_str(&format!(
-                "| {} | {rate} | {up} | {} | {} |\n",
-                p.floor,
-                f3(p.recall_at_5),
-                f3(p.offtopic_per_prompt)
-            ));
-        }
+        push_sweep(&mut s, "Floor sweep (ce arm, dev split)", sw);
+    }
+    if let Some(sw) = &r.similarity_sweep {
+        push_sweep(
+            &mut s,
+            "Similarity floor sweep (cosine-floor arm, dev split)",
+            sw,
+        );
     }
     s
 }
@@ -1186,6 +1272,10 @@ pub struct RecallArgs {
     /// (0 = no cap).
     #[arg(long, default_value_t = 0)]
     pub body_chars: usize,
+    /// cosine-floor: the least cosine similarity, in [0,1], of a memory that
+    /// shares no word with the query. The report's sweep covers more values.
+    #[arg(long, default_value_t = 0.5)]
+    pub similarity_floor: f32,
     /// Print the ce floor operating curve on the dev split.
     #[arg(long)]
     pub sweep: bool,
@@ -1195,7 +1285,7 @@ pub struct RecallArgs {
     pub sweep_to: f32,
     #[arg(long, default_value_t = 1.0)]
     pub sweep_step: f32,
-    /// Query form the sweep uses: `plain` or `context`.
+    /// Query form the sweeps use: `plain` or `context`.
     #[arg(long, default_value = "plain")]
     pub sweep_form: String,
     /// Markdown report path (empty = stdout).
@@ -1227,6 +1317,7 @@ pub async fn run(args: RecallArgs, bearer: Option<&str>) -> Result<()> {
     for (n, v) in [
         ("--ce-salience-coef", args.ce_salience_coef),
         ("--ce-decay-coef", args.ce_decay_coef),
+        ("--similarity-floor", args.similarity_floor),
     ] {
         if !(0.0..=1.0).contains(&v) {
             bail!("{n} must be within [0, 1], got {v}");
@@ -1426,43 +1517,47 @@ pub async fn run(args: RecallArgs, bearer: Option<&str>) -> Result<()> {
         pools: &pools,
         logits: logits.as_deref(),
         ce,
+        similarity_floor: args.similarity_floor,
         clock_unix: clock,
         inject_k: args.inject_k,
     };
     let forms = compute_forms(&inp);
+    // Both sweeps fit a floor, so they read the dev rows only.
+    let dev: Vec<usize> = (0..rows.len())
+        .filter(|&i| rows[i].split == Split::Dev)
+        .collect();
+    let dev_rows: Vec<FixtureRow> = dev.iter().map(|&i| rows[i].clone()).collect();
+    let dev_pools: Vec<RowPool> = dev.iter().map(|&i| pools[i].clone()).collect();
+    let dev_logits: Option<Vec<RowLogits>> = logits
+        .as_ref()
+        .map(|l| dev.iter().map(|&i| l[i].clone()).collect());
+    let dev_inp = Inputs {
+        rows: &dev_rows,
+        pools: &dev_pools,
+        logits: dev_logits.as_deref(),
+        ..inp
+    };
     let sweep_pts = if args.sweep {
         if logits.is_none() {
             bail!("--sweep needs the ce arm, which was skipped: {ce_status}");
         }
-        let dev: Vec<usize> = (0..rows.len())
-            .filter(|&i| rows[i].split == Split::Dev)
-            .collect();
-        let dev_rows: Vec<FixtureRow> = dev.iter().map(|&i| rows[i].clone()).collect();
-        let dev_pools: Vec<RowPool> = dev.iter().map(|&i| pools[i].clone()).collect();
-        let dev_logits: Vec<RowLogits> = dev
-            .iter()
-            .map(|&i| logits.as_ref().unwrap()[i].clone())
-            .collect();
         if dev_rows.is_empty() {
             bail!("--sweep: the fixture has no dev rows");
         }
-        let d = Inputs {
-            rows: &dev_rows,
-            pools: &dev_pools,
-            logits: Some(&dev_logits),
-            ce,
-            clock_unix: clock,
-            inject_k: args.inject_k,
-        };
         let mut floors = Vec::new();
         let mut f = args.sweep_from;
         while f <= args.sweep_to + 1e-6 {
             floors.push((f * 1000.0).round() / 1000.0);
             f += args.sweep_step;
         }
-        Some(sweep(&d, sweep_form, &floors))
+        Some(sweep(&dev_inp, sweep_form, &floors))
     } else {
         None
+    };
+    let similarity_status = if has_signals(&pools) {
+        "ran"
+    } else {
+        "skipped (no hit carries vector_distance or text_match)"
     };
 
     let report = Report {
@@ -1483,6 +1578,9 @@ pub async fn run(args: RecallArgs, bearer: Option<&str>) -> Result<()> {
         latency,
         forms,
         sweep: sweep_pts,
+        similarity_floor: args.similarity_floor,
+        similarity_status: similarity_status.to_string(),
+        similarity_sweep: similarity_sweep(&dev_inp, sweep_form, &SIMILARITY_FLOORS),
     };
     let forbidden = forbidden_texts(&all_rows, &pools, &bodies);
     let md = write_report(
@@ -1513,7 +1611,18 @@ mod tests {
             decay,
             decay_k: None,
             age_days: None,
+            vector_distance: None,
+            text_match: None,
             fetched_unix: 0,
+        }
+    }
+
+    /// [`hit`] with the two signals of a hybrid search.
+    fn found(id: &str, rank: u32, similarity: Option<f32>, text: bool) -> PoolHit {
+        PoolHit {
+            vector_distance: similarity.map(|s| 2.0 * (1.0 - s)),
+            text_match: Some(text),
+            ..hit(id, rank, 1.0, 1.0)
         }
     }
 
@@ -1777,6 +1886,7 @@ mod tests {
             pools: &pools,
             logits: None,
             ce,
+            similarity_floor: 0.5,
             clock_unix: 0,
             inject_k: 5,
         };
@@ -1894,6 +2004,7 @@ mod tests {
             pools: &pools,
             logits: Some(&logits),
             ce,
+            similarity_floor: 0.5,
             clock_unix: 0,
             inject_k: 5,
         };
@@ -1915,6 +2026,9 @@ mod tests {
             latency: None,
             forms: compute_forms(&inp),
             sweep: Some(sweep(&inp, Form::Plain, &[-3.0, 0.0, 5.0])),
+            similarity_floor: inp.similarity_floor,
+            similarity_status: "ran".into(),
+            similarity_sweep: similarity_sweep(&inp, Form::Plain, &SIMILARITY_FLOORS),
         }
     }
 
@@ -1943,6 +2057,97 @@ mod tests {
         let md = render_markdown(&r);
         assert!(md.contains("Wilson95") && md.contains("Paired recall@5 vs shipped"));
         assert!(md.contains("pool cap: top 50"));
+    }
+
+    #[test]
+    fn parse_hits_reads_the_signals_and_misses_none_on_an_older_daemon() {
+        let v = serde_json::json!({"hits": [
+            {"id": "a", "kb": "mem", "title": "t", "vector_distance": 0.5, "text_match": false},
+            {"id": "b", "kb": "mem", "title": "t"},
+        ]});
+        let hits = parse_hits(&v, 0);
+        assert_eq!(
+            (hits[0].vector_distance, hits[0].text_match),
+            (Some(0.5), Some(false))
+        );
+        assert_eq!((hits[1].vector_distance, hits[1].text_match), (None, None));
+    }
+
+    /// The relevant memory is similar, one is far and shares a word, one is
+    /// far and shares none, one was found by its words only.
+    #[test]
+    fn the_two_signal_arms_and_their_sweep_are_reported() {
+        let rows = load_fixture(
+            &[
+                row("r1", "real", "dev", r#"{"near":2}"#),
+                row("n1", "null", "dev", "{}"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let pool = |plain: Vec<PoolHit>| RowPool {
+            shipped_plain: plain.clone(),
+            plain,
+            ..Default::default()
+        };
+        let pools = vec![
+            pool(vec![
+                found("far", 1, Some(0.2), false),
+                found("word", 2, Some(0.2), true),
+                found("near", 3, Some(0.9), true),
+                found("text-only", 4, None, true),
+            ]),
+            pool(vec![found("far", 1, Some(0.45), false)]),
+        ];
+        let inp = Inputs {
+            rows: &rows,
+            pools: &pools,
+            logits: None,
+            ce: CeParams {
+                salience_coef: 0.0,
+                decay_coef: 0.0,
+                floor: 0.0,
+            },
+            similarity_floor: 0.5,
+            clock_unix: 0,
+            inject_k: 5,
+        };
+        let order = |arm| arm_order(arm, &pools[0].plain, None, &inp.ce, 0);
+        assert_eq!(order(Arm::CosineFloor(0.5)), [1, 2, 3]);
+        assert_eq!(order(Arm::CosineFloor(0.1)), [0, 1, 2, 3]);
+        assert_eq!(order(Arm::ArmAgreement), [1, 2]);
+
+        let plain = &compute_forms(&inp)["plain"];
+        for (arm, mrr) in [
+            ("shipped-pool", 1.0 / 3.0),
+            ("cosine-floor", 0.5),
+            ("arm-agreement", 0.5),
+        ] {
+            assert_eq!(plain[arm]["all"].mrr, Some(mrr), "{arm}");
+        }
+        let injecting = |s: &Stratum| s.false_injection.as_ref().unwrap().injecting;
+        assert_eq!(injecting(&plain["shipped-pool"]["all"]), 1);
+        assert_eq!(injecting(&plain["cosine-floor"]["all"]), 0);
+
+        let curve = similarity_sweep(&inp, Form::Plain, &[0.4, 0.5]).unwrap();
+        let rates: Vec<f64> = curve
+            .iter()
+            .map(|p| p.false_injection.as_ref().unwrap().rate)
+            .collect();
+        assert_eq!(rates, [1.0, 0.0]);
+        let report = Report {
+            similarity_sweep: Some(curve),
+            ..sample_report(&rows)
+        };
+        let md = render_markdown(&report);
+        assert!(md.contains("Similarity floor sweep"), "{md}");
+
+        // A daemon without the signals: no arm, no sweep.
+        let old = vec![pool(vec![hit("near", 1, 1.0, 1.0)]); 2];
+        let inp = Inputs { pools: &old, ..inp };
+        let plain = &compute_forms(&inp)["plain"];
+        assert!(!plain.contains_key("cosine-floor") && !plain.contains_key("arm-agreement"));
+        assert!(similarity_sweep(&inp, Form::Plain, &[0.5]).is_none());
     }
 
     #[test]

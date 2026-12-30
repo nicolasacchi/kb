@@ -749,15 +749,37 @@ pub(crate) fn corpus_names(kbs: &serde_json::Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// ux-01 — keep a derived project filter only when that name, or a
-/// `project_slugs` alias for this basename, is a real corpus. On a miss:
-/// no project, no `visible_to` (fail open to unfiltered recall), and the
-/// derived name for the one stderr line. Never returns a project that is
-/// not in `known`.
+/// Whether a recall that no project corpus answers still reads something: some
+/// corpus is `global` and is not the sessions corpus, which takes no part in
+/// recall (`recall_corpora` in kb-server has the same rule).
+pub(crate) fn has_global_memory(kbs: &serde_json::Value) -> bool {
+    let kbs = kbs.as_array().map(Vec::as_slice).unwrap_or_default();
+    let declares = |k: &serde_json::Value| {
+        k["default_search_category"].as_str() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
+    };
+    let declared = kbs.iter().any(declares);
+    kbs.iter().any(|k| {
+        let sessions = if declared {
+            declares(k)
+        } else {
+            k["name"].as_str() == Some("sessions")
+        };
+        k["memory_scope"].as_str() == Some("global") && !sessions
+    })
+}
+
+/// ux-01 — the scope of a derived project. When that name, or a
+/// `project_slugs` alias for this basename, is a real corpus: that corpus.
+/// Otherwise the third value names the missing corpus for the one stderr line,
+/// and with a `global` corpus ([`has_global_memory`]) the derived name is sent
+/// all the same. No corpus answers to it, so recall reads the global ones
+/// alone, and `visible_to` hides the memories linked to other projects only.
+/// Without a global corpus that would read nothing: no filter is sent.
 pub(crate) fn confirm_derived_project(
     slug: &str,
     known: &[&str],
     alias: Option<&str>,
+    global: bool,
 ) -> (Option<String>, Option<String>, Option<String>) {
     if let Some(name) = alias {
         if known.contains(&name) {
@@ -765,20 +787,23 @@ pub(crate) fn confirm_derived_project(
         }
     }
     let derived = format!("memory-{slug}");
-    if known.iter().any(|n| *n == derived) {
-        return (
-            Some(derived.clone()),
-            Some(format!("{slug},{derived}")),
-            None,
-        );
+    let missing = !known.iter().any(|n| *n == derived);
+    let miss = missing.then(|| derived.clone());
+    if missing && !global {
+        return (None, None, miss);
     }
-    (None, None, Some(derived))
+    let visible_to = format!("{slug},{derived}");
+    (Some(derived), Some(visible_to), miss)
 }
 
-pub(crate) fn derived_project_miss_line(derived: &str) -> String {
-    format!(
-        "note: derived project corpus {derived} has no matching corpus; sending no project filter"
-    )
+/// `global` as in [`confirm_derived_project`].
+pub(crate) fn derived_project_miss_line(derived: &str, global: bool) -> String {
+    let now = if global {
+        "global memories only"
+    } else {
+        "sending no project filter"
+    };
+    format!("note: derived project corpus {derived} has no matching corpus; {now}")
 }
 
 /// Pre-flight timeout for the config-only kb listing, seconds.
@@ -859,9 +884,9 @@ pub(crate) async fn confirmed_recall_wire(
     let (wire_scope, mut wire_project, mut wire_visible_to) =
         resolve_recall_wire(scope, project.map(str::to_string), slug.map(str::to_string));
     // ux-01 — a derived project filter is sent only after GET /api/kbs
-    // confirms the name (or a project_slugs alias) exists. A miss drops
-    // both project and visible_to: fail open to unfiltered recall, one
-    // stderr line, never a filter that matches nothing. An explicit
+    // confirms the name (or a project_slugs alias) exists, or that a global
+    // corpus answers without it (see `confirm_derived_project`): one stderr
+    // line, never a filter that matches nothing. An explicit
     // --project is the caller's name and is not checked here.
     if scope == "auto" && project.is_none() {
         if let Some(s) = slug {
@@ -871,11 +896,13 @@ pub(crate) async fn confirmed_recall_wire(
                         let local = local_project_slug_aliases();
                         let alias = aliased_corpus_name(s, &kbs, &local);
                         let known = corpus_names(&kbs);
-                        let (confirmed, visible, miss) = confirm_derived_project(s, &known, alias);
+                        let global = has_global_memory(&kbs);
+                        let (confirmed, visible, miss) =
+                            confirm_derived_project(s, &known, alias, global);
                         wire_project = confirmed;
                         wire_visible_to = visible;
                         if let Some(derived) = miss {
-                            eprintln!("{}", derived_project_miss_line(&derived));
+                            eprintln!("{}", derived_project_miss_line(&derived, global));
                         }
                     }
                     Err(e) => {
@@ -2796,8 +2823,7 @@ mod tests {
     }
 
     /// ux-01 — a foreign repo basename listed in `project_slugs` maps onto
-    /// that corpus for both ladders. A basename with no corpus and no alias
-    /// sends no project filter.
+    /// that corpus for both ladders.
     #[test]
     fn project_slugs_maps_a_foreign_basename_onto_the_corpus() {
         let kbs = serde_json::json!([
@@ -2812,19 +2838,57 @@ mod tests {
 
         let known = corpus_names(&kbs);
         let (project, visible, miss) =
-            confirm_derived_project("storefront", &known, Some("memory-acme"));
+            confirm_derived_project("storefront", &known, Some("memory-acme"), true);
         assert_eq!(project.as_deref(), Some("memory-acme"));
         assert_eq!(visible.as_deref(), Some("storefront,memory-acme"));
         assert!(miss.is_none());
+    }
 
-        let (project, visible, miss) = confirm_derived_project("storefront", &["memory"], None);
-        assert!(project.is_none(), "a miss must not send a project filter");
-        assert!(visible.is_none(), "a miss must not send visible_to");
-        assert_eq!(miss.as_deref(), Some("memory-storefront"));
-        assert!(
-            derived_project_miss_line("memory-storefront").contains("memory-storefront")
-                && derived_project_miss_line("memory-storefront").contains("no matching corpus")
-        );
+    /// A project without a corpus reads the global memories only; where no
+    /// corpus is global it reads everything, as it always did. A stale alias
+    /// is no corpus either.
+    #[test]
+    fn a_project_without_a_corpus_narrows_to_the_global_ones() {
+        let known = ["memory", "memory-acme"];
+        for alias in [None, Some("memory-gone")] {
+            assert_eq!(
+                confirm_derived_project("storefront", &known, alias, true),
+                (
+                    Some("memory-storefront".to_string()),
+                    Some("storefront,memory-storefront".to_string()),
+                    Some("memory-storefront".to_string()),
+                )
+            );
+            assert_eq!(
+                confirm_derived_project("storefront", &known, alias, false),
+                (None, None, Some("memory-storefront".to_string()))
+            );
+        }
+        let line = |global| derived_project_miss_line("memory-storefront", global);
+        for note in [line(true), line(false)] {
+            assert!(note.contains("memory-storefront has no matching corpus"));
+        }
+        assert!(line(true).ends_with("; global memories only"));
+        assert!(line(false).ends_with("; sending no project filter"));
+    }
+
+    #[test]
+    fn the_sessions_corpus_is_no_global_memory() {
+        let of = |rows: serde_json::Value| has_global_memory(&rows);
+        let sessions = serde_json::json!({"name": "sessions", "memory_scope": "global"});
+        let project = serde_json::json!({"name": "memory-acme", "memory_scope": "project"});
+        assert!(!of(serde_json::json!([sessions, project])));
+        assert!(!of(serde_json::json!({"error": "no list"})));
+        let memory = serde_json::json!({"name": "memory", "memory_scope": "global"});
+        assert!(of(serde_json::json!([memory, sessions])));
+        // A corpus that says so is the one, whatever it is called.
+        let declared = serde_json::json!({
+            "name": "history",
+            "memory_scope": "global",
+            "default_search_category": "memory-session",
+        });
+        assert!(!of(serde_json::json!([declared, project])));
+        assert!(of(serde_json::json!([declared, sessions])));
     }
 
     // ---- CT-C3 — apply_failed_outcome (--failed wiring) ----------------

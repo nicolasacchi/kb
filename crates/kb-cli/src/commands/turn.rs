@@ -43,9 +43,9 @@ const CURSOR_REPORT_SECS: u64 = 1;
 /// `memory-<slug>` — because the daemon is the one that knows which corpora
 /// exist and takes the first it has, exactly as `kb recall`'s
 /// `confirm_derived_project` does. Sending only the alias made an alias
-/// absent from the daemon fail open to unfiltered recall even though
-/// `memory-<slug>` existed. `visible_to` carries the slug and every
-/// candidate. The daemon fails open when none exists.
+/// absent from the daemon miss `memory-<slug>` even though it existed.
+/// `visible_to` carries the slug and every candidate. When none exists the
+/// daemon reads its global memories only, or everything where none is global.
 pub(crate) fn turn_scope(
     slug: &str,
     aliases: &HashMap<String, String>,

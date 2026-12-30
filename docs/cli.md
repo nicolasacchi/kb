@@ -1351,7 +1351,18 @@ kb bench recall --fixture F --daemon URL --clock T [--project SLUG]
                                     body, x bounded salience/decay multipliers,
                                     logit floor; --ce-salience-coef,
                                     --ce-decay-coef, --ce-floor,
-                                    --reranker-model, --body-chars). --clock
+                                    --reranker-model, --body-chars),
+                                    `cosine-floor` (route order without the
+                                    memories that are no text match and whose
+                                    cosine similarity is below
+                                    --similarity-floor, default 0.5: what
+                                    `[memory] min_similarity` would drop) and
+                                    `arm-agreement` (route order, only what the
+                                    text and the vector search both found). The
+                                    last two need `vector_distance` and
+                                    `text_match` on the hits; an older daemon
+                                    sends neither and they are reported as
+                                    skipped. --clock
                                     (unix or RFC 3339) pins the decay clock. ce
                                     spawns the kb-embedder sidecar (kb links no
                                     ONNX); a missing binary reports ce as
@@ -1367,7 +1378,10 @@ kb bench recall --fixture F --daemon URL --clock T [--project SLUG]
                                     dev|heldout restricts scoring; --sweep
                                     prints the ce floor operating curve on the
                                     dev split (--sweep-from/-to/-step,
-                                    --sweep-form). Output: Markdown (--output,
+                                    --sweep-form); the curve of `cosine-floor`
+                                    over eight values from 0.3 to 0.8, on the
+                                    dev rows too, is always in the report.
+                                    Output: Markdown (--output,
                                     else stdout) and JSON (--json), AGGREGATES
                                     BY CONSTRUCTION: the report types hold no
                                     per-row data (no row id, query, memory id
@@ -1378,10 +1392,7 @@ kb bench recall --fixture F --daemon URL --clock T [--project SLUG]
                                     and refuses (writing nothing) on a hit; it
                                     is not a semantic scrubber. The report records the daemon
                                     build sha, fixture hash, clock, pool cap and
-                                    reranker model. Not implemented (the route
-                                    returns no raw per-arm scores): the
-                                    vector-cosine floor and BM25-and-vector
-                                    agreement arms.
+                                    reranker model.
 kb bench run --federated            also score a federated cell per mode (report kb
                                     label `*`): `scope=all`, no `kb=`. `relevant`
                                     entries may be `kb:id` (exact (kb,id) match;
@@ -1821,10 +1832,13 @@ kb recall <query> [--scope auto|all|global|project] [--project NAME]
                                     UNCHANGED and always wins over auto's
                                     derivation. A `project_slugs` alias for
                                     the repo wins over `memory-<slug>`. If
-                                    neither corpus is served, no project
-                                    filter is sent and one stderr line says
-                                    so; `kb context` resolves its memory lane
-                                    the same way.
+                                    neither corpus is served, recall reads the
+                                    global memories only, without those linked
+                                    to other projects only, and one stderr line
+                                    says so; where no corpus is global, no
+                                    project filter is sent. `kb context` and
+                                    `kb turn` resolve their memories the same
+                                    way.
 kb context <query> [--cwd PATH] [--budget N] [--session SID] [--no-floor]
    [--timeout SECS] [--daemon URL] [--json]
                                     --timeout is the client timeout (default

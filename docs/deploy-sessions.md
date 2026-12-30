@@ -30,6 +30,8 @@ At the end of the file, after `[kb.memory-kb]`:
 # daemon's indexer treats `kb-category=memory-session` as a session
 # enrichment trigger (V0008 sessions sqlite + /api/sessions/* +
 # session.captured SSE).
+# `memory_scope` keeps the corpus out of e-books and of the reader and guest
+# grants; recall itself never reads the sessions corpus.
 [kb.sessions]
 path = "/srv/sessions"
 memory_scope = "global"

@@ -339,7 +339,9 @@ async fn boot(opts: Opts) -> Fx {
     let mut lib_sec = kb_section(lib_dir);
     lib_sec.reading_progress = Some(false);
     kb_map.insert(KbName::new("lib").unwrap(), lib_sec);
-    kb_map.insert(KbName::new("sessions").unwrap(), kb_section(sess_dir));
+    let mut sess_sec = kb_section(sess_dir);
+    sess_sec.memory_scope = Some("global".to_string());
+    kb_map.insert(KbName::new("sessions").unwrap(), sess_sec);
 
     let tokens_dir = root.join("reader-tokens");
     let reader = if opts.reader_enabled {

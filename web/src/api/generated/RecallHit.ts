@@ -231,4 +231,17 @@ code_hints_total?: number,
  * UserPromptSubmit as a reliability hazard; sweep-then-flag is the
  * sanctioned path). SURFACED, NEVER SCORED; omitted when 0.
  */
-drift_open?: number, };
+drift_open?: number, 
+/**
+ * Distance between the query and this memory as the vector search gave
+ * it; the cosine similarity is `1 - vector_distance / 2`. Absent when the
+ * memory was not among the vector search's results: found by its words
+ * only, a corpus answered from keywords, or no query. SURFACED, NEVER
+ * SCORED; `[memory] min_similarity` reads it.
+ */
+vector_distance?: number, 
+/**
+ * Whether the text search returned this memory too. Absent without a
+ * query. SURFACED, NEVER SCORED.
+ */
+text_match?: boolean, };

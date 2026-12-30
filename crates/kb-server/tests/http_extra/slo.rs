@@ -47,7 +47,8 @@ async fn boot_named(
 }
 
 /// [`boot_named`] with an explicit `[memory]` section (SG-Q3's dedup tests
-/// pin `scoring_v2_relevance` both ways).
+/// pin `scoring_v2_relevance` both ways). A `sessions` corpus takes no part in
+/// recall, so its `mem-*` files go into a `global` corpus `memory` beside it.
 pub(crate) async fn boot_with_memory(
     kb: &str,
     memory_scope: Option<&str>,
@@ -58,8 +59,15 @@ pub(crate) async fn boot_with_memory(
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
+    let memories = tmp.path().join("memory");
     for (name, html) in files {
-        std::fs::write(source.join(name), html).unwrap();
+        let dir = if kb == "sessions" && name.starts_with("mem-") {
+            std::fs::create_dir_all(&memories).unwrap();
+            &memories
+        } else {
+            &source
+        };
+        std::fs::write(dir.join(name), html).unwrap();
     }
 
     let daemon_name = format!(
@@ -99,6 +107,13 @@ pub(crate) async fn boot_with_memory(
             id_patterns: Vec::new(),
         },
     );
+    if memories.is_dir() {
+        let mut section = kb_map.values().next().unwrap().clone();
+        section.path = memories;
+        section.memory_scope = Some("global".to_string());
+        section.slo = None;
+        kb_map.insert(KbName::new("memory").unwrap(), section);
+    }
     let cfg = KbConfig {
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),

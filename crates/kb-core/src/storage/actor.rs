@@ -43,7 +43,8 @@ use crate::queue_wait::QueueWait;
 use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
 use crate::sessions::CorpusProjects;
 use crate::storage::lance::{
-    CompactStats, DatasetStats, DocSummary, EmbeddingPair, RowFilter, RowKinds, Storage,
+    CompactStats, DatasetStats, DocSummary, EmbeddingPair, RecallFilter, RecallQuery, RecallRow,
+    RowFilter, RowKinds, Storage,
 };
 use crate::storage::schema::{ChunkDoc, Doc};
 use crate::storage::sqlite::{
@@ -397,6 +398,13 @@ pub enum StorageMsg {
         limit: u32,
         rows: RowFilter,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
+    },
+    /// The candidates of a memory recall. See `Storage::recall_rows`.
+    RecallRows {
+        query: RecallQuery,
+        limit: u32,
+        filter: RecallFilter,
+        reply: oneshot::Sender<Result<Vec<RecallRow>>>,
     },
     /// Request-path check that a vector query can answer. Always `Ok`: lance
     /// compares unindexed rows exactly, so no index has to exist.
@@ -1832,6 +1840,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. }
             // Search-support checks: no build, no generation bump, and awaited
             // on the search path — read-class so a real `ensure_*_index →
@@ -2021,6 +2030,7 @@ fn is_lance_read(msg: &StorageMsg) -> bool {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. }
             | StorageMsg::CountRows { .. }
             | StorageMsg::ListDocs { .. }
@@ -2126,6 +2136,14 @@ async fn serve_lance_read(storage: &Storage, msg: StorageMsg) {
             reply,
         } => {
             let _ = reply.send(storage.hybrid_query_in(&q, &query_vec, limit, rows).await);
+        }
+        StorageMsg::RecallRows {
+            query,
+            limit,
+            filter,
+            reply,
+        } => {
+            let _ = reply.send(storage.recall_rows(&query, limit, &filter).await);
         }
         StorageMsg::ChunkVectorQuery {
             query_vec,
@@ -2481,10 +2499,15 @@ pub enum MessageClass {
 impl MessageClass {
     fn of(msg: &StorageMsg) -> Self {
         match msg {
+            StorageMsg::RecallRows {
+                query: RecallQuery::Newest,
+                ..
+            } => Self::Listing,
             StorageMsg::Bm25Query { .. }
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. } => Self::Ranked,
             StorageMsg::EnsureFtsIndex { .. }
             | StorageMsg::EnsureVectorIndex { .. }
@@ -3759,6 +3782,7 @@ impl StorageActor {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. }
             | StorageMsg::CountRows { .. }
             | StorageMsg::ListDocs { .. }
@@ -5744,6 +5768,22 @@ impl StorageHandle {
             query_vec,
             limit,
             rows,
+            reply,
+        })
+        .await
+    }
+
+    /// The rows a memory recall may use. See `Storage::recall_rows`.
+    pub async fn recall_rows(
+        &self,
+        query: RecallQuery,
+        limit: u32,
+        filter: RecallFilter,
+    ) -> Result<Vec<RecallRow>> {
+        self.send_and_await(|reply| StorageMsg::RecallRows {
+            query,
+            limit,
+            filter,
             reply,
         })
         .await
@@ -9892,6 +9932,15 @@ mod tests {
         assert!(lane(|reply| StorageMsg::BoundaryCandidates {
             q: "x".into(),
             limit: 5,
+            reply
+        }));
+        assert!(lane(|reply| StorageMsg::RecallRows {
+            query: RecallQuery::Newest,
+            limit: 5,
+            filter: RecallFilter {
+                rows: RowFilter::All,
+                exclude: Vec::new(),
+            },
             reply
         }));
         assert!(lane(|reply| StorageMsg::EnsureFtsIndex { reply }));

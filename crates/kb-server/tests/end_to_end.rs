@@ -25222,6 +25222,7 @@ async fn boot_memory_corpus_scoring_v2(
             scoring_v2_relevance: true,
             scoring_v2_stability: false,
             scoring_v2: None,
+            min_similarity: None,
         },
         kb: kb_map,
         projects: Default::default(),

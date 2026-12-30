@@ -57,7 +57,9 @@ const OPEN_KEYS: &[&[&str]] = &[
     &["ui"],
     &["kb", "*", "ui"],
     // Recall and search ranking weights.
-    &["memory"],
+    &["memory", "scoring_v2_relevance"],
+    &["memory", "scoring_v2_stability"],
+    &["memory", "scoring_v2"],
     &["kb", "*", "decay_policy"],
     &["kb", "*", "graph_boost"],
     &["kb", "*", "search"],
@@ -650,12 +652,12 @@ mod tests {
         (
             "KbConfig",
             &[],
-            &["ui", "memory", "retention"],
-            // `server`, `indexer` and `kb` hold open keys too: rows below.
+            &["ui", "retention"],
+            // `server`, `indexer`, `memory` and `kb` hold open keys too: rows below.
             &[
                 "daemon", "server", "indexer", "storage", "share", "webhooks", "defaults",
-                "identity", "backup", "kb", "projects", "sessions", "terminal", "dispatch",
-                "reader", "guest", "ebook",
+                "identity", "backup", "memory", "kb", "projects", "sessions", "terminal",
+                "dispatch", "reader", "guest", "ebook",
             ],
         ),
         (
@@ -728,7 +730,8 @@ mod tests {
             "MemorySection",
             &["memory"],
             &["scoring_v2_relevance", "scoring_v2_stability", "scoring_v2"],
-            &[],
+            // It can hide every memory, so it does not go with the weights.
+            &["min_similarity"],
         ),
         (
             "RetentionSection",

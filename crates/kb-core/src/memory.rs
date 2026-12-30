@@ -30,6 +30,9 @@ const DECAY_SLOW: f32 = 0.01;
 const DECAY_FAST: f32 = 0.1;
 const SECONDS_PER_DAY: f32 = 86_400.0;
 
+/// The `kb-status` of a soft-forgotten memory, which recall never returns.
+pub const STATUS_FORGOTTEN: &str = "forgotten";
+
 /// MI-W4.0 — the ONE predicate for "does this doc count as a memory
 /// artifact", shared by `recall`, `census`, and `dupes`. A memory-scoped
 /// corpus's docs ALL participate in recall regardless of their specific
@@ -699,7 +702,7 @@ pub fn rerank_with_policy_scored(
     // `compute_relevance_factors` is computed over the SURVIVING set only.
     // Originally this was computed over the raw `hits` slice before the
     // tombstone/forgotten/salience-floor filter chain below — but the
-    // underlying search queries never exclude forgotten or tombstoned
+    // underlying search queries may still return forgotten or tombstoned
     // docs, so a memory that was ABOUT TO BE DROPPED still contributed its
     // raw engine score to its corpus's min/max, skewing every survivor's
     // normalized `relevance_factor`. With soft-forget (MI-W2.3) now
@@ -714,7 +717,7 @@ pub fn rerank_with_policy_scored(
     let filtered: Vec<RecallHit> = hits
         .into_iter()
         .filter(|h| !tombstones.contains(&h.id))
-        .filter(|h| h.status.as_deref() != Some("forgotten"))
+        .filter(|h| h.status.as_deref() != Some(STATUS_FORGOTTEN))
         // M1 — auto-decay drop. Pinned memories always survive.
         .filter(|h| {
             if h.pinned {
@@ -824,8 +827,8 @@ pub fn rerank_with_policy_scored(
 /// engine score; letting it into this function would skew the min/max
 /// every survivor is normalized against, even though that hit will never
 /// appear in the result. This matters in practice, not just in theory:
-/// with soft-forget (MI-W2.3) the underlying search queries don't exclude
-/// forgotten/tombstoned docs, so they show up in `hits` routinely.
+/// a memory superseded from another corpus, or forgotten a moment ago, is
+/// still in `hits` (recall's own query leaves out the others).
 ///
 /// Degrades to a neutral `1.0` (never a divide-by-zero, never an arbitrary
 /// tie-break) for any hit whose corpus can't support a meaningful spread:
@@ -1270,10 +1273,11 @@ pub fn mark_forgotten(src: &str, is_md: bool, now_unix: i64) -> String {
     let stamp = now_unix.to_string();
     if is_md {
         let with_status =
-            crate::markdown::set_frontmatter_field(src, "kb-status", Some("forgotten"));
+            crate::markdown::set_frontmatter_field(src, "kb-status", Some(STATUS_FORGOTTEN));
         crate::markdown::set_frontmatter_field(&with_status, "kb-forgotten-at", Some(&stamp))
     } else {
-        let with_status = crate::meta_edit::set_meta_content(src, "kb-status", Some("forgotten"));
+        let with_status =
+            crate::meta_edit::set_meta_content(src, "kb-status", Some(STATUS_FORGOTTEN));
         crate::meta_edit::set_meta_content(&with_status, "kb-forgotten-at", Some(&stamp))
     }
 }

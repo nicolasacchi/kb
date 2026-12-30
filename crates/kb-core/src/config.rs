@@ -1887,6 +1887,14 @@ pub struct MemorySection {
     /// normal case for any config written after this split) is a no-op.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoring_v2: Option<bool>,
+
+    /// The least cosine similarity (0 to 1) between a query and a memory that
+    /// shares no word with it. Recall drops a memory below it that the text
+    /// search did not find either, pinned ones included. Absent = off. The
+    /// right value depends on the embedding model and the corpus: calibrate it
+    /// with `kb bench recall` before setting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_similarity: Option<f32>,
 }
 
 fn default_scoring_v2_relevance() -> bool {
@@ -1899,6 +1907,7 @@ impl Default for MemorySection {
             scoring_v2_relevance: true,
             scoring_v2_stability: false,
             scoring_v2: None,
+            min_similarity: None,
         }
     }
 }
@@ -1918,6 +1927,15 @@ impl MemorySection {
             self.scoring_v2_relevance = v;
             self.scoring_v2_stability = v;
         }
+    }
+
+    /// The floor recall applies: `min_similarity`, or none when it is out of
+    /// range. Validation is only advisory at a first boot, and a value above 1
+    /// (a percentage, say) would hide every memory that shares no word with
+    /// the query.
+    pub fn match_floor(&self) -> Option<f32> {
+        // NaN is in no range.
+        self.min_similarity.filter(|v| (0.0..=1.0).contains(v))
     }
 }
 
@@ -2966,6 +2984,12 @@ impl KbConfig {
         // parse time so every caller (boot, `save_preserving`'s reload, the
         // web config editor) sees it without re-checking.
         cfg.memory.apply_deprecated_alias();
+        if let (Some(v), None) = (cfg.memory.min_similarity, cfg.memory.match_floor()) {
+            tracing::warn!(
+                value = v,
+                "config: [memory] min_similarity is not between 0 and 1; recall runs without a match floor"
+            );
+        }
         Ok(cfg)
     }
 
@@ -3132,6 +3156,15 @@ impl KbConfig {
                     self.server.addr
                 ),
             ));
+        }
+
+        if let Some(v) = self.memory.min_similarity {
+            if self.memory.match_floor().is_none() {
+                issues.push(ValidationIssue::hard(
+                    "/memory/min_similarity",
+                    format!("`{v}` is not a similarity between 0 and 1"),
+                ));
+            }
         }
 
         // [server] trusted_proxies must each be an IP literal or a DNS name
@@ -6846,6 +6879,31 @@ mod tests {
             "relevance keeps its own default"
         );
         assert!(c.memory.scoring_v2_stability);
+    }
+
+    #[test]
+    fn memory_min_similarity_is_off_by_default_and_stays_in_range() {
+        let of = |toml: &str| KbConfig::from_toml_str(toml).unwrap();
+        assert_eq!(of("[memory]\n").memory.min_similarity, None);
+        let refused = |value: &str| {
+            let c = of(&format!("[memory]\nmin_similarity = {value}\n"));
+            let issues = c.validate();
+            issues
+                .iter()
+                .any(|i| i.is_hard() && i.pointer == "/memory/min_similarity")
+        };
+        let floor = |value: &str| {
+            let c = of(&format!("[memory]\nmin_similarity = {value}\n"));
+            c.memory.match_floor()
+        };
+        for value in ["0.0", "0.35", "1.0"] {
+            assert!(!refused(value), "{value}");
+            assert!(floor(value).is_some(), "{value}");
+        }
+        for value in ["-0.1", "1.01", "35.0", "nan", "inf"] {
+            assert!(refused(value), "{value}");
+            assert_eq!(floor(value), None, "{value}");
+        }
     }
 
     /// MI-W5.R — the deprecated `scoring_v2` alias sets BOTH new flags to

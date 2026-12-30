@@ -15,7 +15,8 @@
 //! auto scope does (`scope=all` + both fields on `RecallParams`); the CLI
 //! derives them from its cwd with no network call and this route checks the
 //! project against its own `[kb.*]` config (a sync map lookup, no storage
-//! fan-out). An unknown project fails open to unscoped recall. The same pair
+//! fan-out). An unknown project reads the global memories only, or everything
+//! where no corpus is global (see `scope_of`). The same pair
 //! goes to the context pack as `memory_project` / `memory_visible_to`, as
 //! `kb context` sends it: without it the scent would count the memories of
 //! every project and never name the caller's own slate. `lanes=`
@@ -75,10 +76,11 @@ pub struct TurnParams {
     /// named `error_class: timeout`; absent means no cap.
     pub deadline_ms: Option<u64>,
     /// Memory corpus name to narrow recall to (`memory-<slug>`). Checked
-    /// against the daemon's configured kbs; unknown ⇒ ignored.
+    /// against the daemon's configured kbs; an unknown one leaves the global
+    /// memories, or is ignored where no corpus is global.
     pub project: Option<String>,
     /// csv of slugs/corpus names always visible to this project's recall.
-    /// Only honoured together with a confirmed `project`.
+    /// Only honoured together with a `project` that narrows.
     pub visible_to: Option<String>,
     /// csv subset of `recall,context,slate`. Absent/blank ⇒ recall + context,
     /// plus slate when `slate=` is given.
@@ -129,9 +131,8 @@ fn parse_lanes(raw: Option<&str>) -> Result<Lanes, String> {
     })
 }
 
-/// Project/visible_to as they go onto `RecallParams`: the project only when
-/// it names a configured kb (config lookup, no storage), and `visible_to`
-/// only alongside it.
+/// Project/visible_to as they go onto `RecallParams` (config lookup, no
+/// storage), and `visible_to` only alongside a project.
 fn confirmed_scope(
     state: &KbHandles,
     project: Option<&str>,
@@ -142,26 +143,32 @@ fn confirmed_scope(
             .ok()
             .is_some_and(|n| state.kbs.contains_key(&n))
     };
-    scope_of(known, project, visible_to)
+    let global = !memory::recall_corpora(state, "global", None).is_empty();
+    scope_of(known, global, project, visible_to)
 }
 
 /// Pure core of [`confirmed_scope`]: `known` answers "is this a configured kb".
 /// `project` is a csv of CANDIDATES, first match wins: `kb turn` sends both
 /// the `project_slugs` alias and `memory-<slug>`, mirroring `kb recall`'s
 /// `confirm_derived_project`, so an alias that is not a corpus on THIS daemon
-/// still narrows to the derived one instead of failing open to everything.
+/// still narrows to the derived one. When none is known the first one stays:
+/// no corpus answers to it, so recall reads the `global` ones alone and
+/// `visible_to` hides what is linked to other projects only. Without a global
+/// corpus that would read nothing, so the scope is dropped instead.
 fn scope_of(
     known: impl Fn(&str) -> bool,
+    global: bool,
     project: Option<&str>,
     visible_to: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let Some(project) = project
+    let candidates: Vec<&str> = project
         .into_iter()
         .flat_map(|p| p.split(','))
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .find(|p| known(p))
-    else {
+        .collect();
+    let first = candidates.first().filter(|_| global);
+    let Some(project) = candidates.iter().find(|p| known(p)).or(first) else {
         return (None, None);
     };
     (
@@ -748,43 +755,55 @@ mod scope_tests {
     #[test]
     fn known_project_passes_project_and_visible_to() {
         assert_eq!(
-            scope_of(known, Some(" memory-a "), Some("a, memory-a")),
+            scope_of(known, true, Some(" memory-a "), Some("a, memory-a")),
             (Some("memory-a".into()), Some("a, memory-a".into()))
         );
         assert_eq!(
-            scope_of(known, Some("memory-a"), Some("  ")),
+            scope_of(known, false, Some("memory-a"), Some("  ")),
             (Some("memory-a".into()), None)
         );
     }
 
     /// `kb turn` sends the alias AND `memory-<slug>`; the first KNOWN
     /// candidate wins, so an alias missing on this daemon still narrows to
-    /// the derived corpus (fails open only when NEITHER exists).
+    /// the derived corpus.
     #[test]
     fn first_known_project_candidate_wins() {
         assert_eq!(
-            scope_of(known, Some("memory-alias,memory-a"), Some("a,memory-a")),
+            scope_of(
+                known,
+                true,
+                Some("memory-alias,memory-a"),
+                Some("a,memory-a")
+            ),
             (Some("memory-a".into()), Some("a,memory-a".into()))
         );
         assert_eq!(
-            scope_of(known, Some("memory-a,memory-b"), None),
+            scope_of(known, true, Some("memory-a,memory-b"), None),
             (Some("memory-a".into()), None)
         );
+    }
+
+    #[test]
+    fn an_unknown_project_keeps_its_first_name_when_a_corpus_is_global() {
         assert_eq!(
-            scope_of(known, Some("memory-x, memory-y"), Some("a")),
+            scope_of(known, true, Some("memory-x, memory-y"), Some("a,memory-y")),
+            (Some("memory-x".into()), Some("a,memory-y".into()))
+        );
+    }
+
+    #[test]
+    fn an_unknown_project_yields_no_scope_without_a_global_corpus() {
+        assert_eq!(
+            scope_of(known, false, Some("memory-x, memory-y"), Some("a")),
             (None, None)
         );
     }
 
     #[test]
-    fn unknown_project_yields_no_scope_at_all() {
-        assert_eq!(scope_of(known, Some("memory-z"), Some("a")), (None, None));
-    }
-
-    #[test]
     fn visible_to_is_dropped_without_a_project() {
-        assert_eq!(scope_of(known, None, Some("a")), (None, None));
-        assert_eq!(scope_of(known, Some(""), Some("a")), (None, None));
+        assert_eq!(scope_of(known, true, None, Some("a")), (None, None));
+        assert_eq!(scope_of(known, true, Some(""), Some("a")), (None, None));
     }
 }
 
@@ -904,6 +923,8 @@ mod hook_parity_tests {
             code_hints: Vec::new(),
             code_hints_total: 0,
             drift_open,
+            vector_distance: None,
+            text_match: None,
         }
     }
 

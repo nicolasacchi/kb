@@ -1515,8 +1515,8 @@ survivor's normalization. This is an MI-W2.R review fix — the first ship
 computed the min/max over the raw, unfiltered hit list, so a memory about to
 be dropped by the tombstone/`forgotten`/salience-floor chain still
 contributed its raw engine score to its corpus's spread, skewing every
-survivor's factor. The underlying search queries never excluded
-forgotten/tombstoned docs to begin with, and since soft-forget (MI-W2.3) now
+survivor's factor. The underlying search queries did not exclude
+forgotten/tombstoned docs then (recall's do since RECALLFIT, below), and since soft-forget (MI-W2.3) now
 KEEPS those rows in the index rather than hard-deleting them, a forgotten
 sibling sitting in the hit list is the NORMAL case, not a rare edge — so the
 bug was live on every recall against a corpus with any forgotten/tombstoned
@@ -1704,6 +1704,45 @@ corpus (a new project's `memory-<slug>`) is config-only: a `kb.toml` stanza
 + bind mount + daemon restart, discovered at boot per the `10` body above —
 `auto`'s slug derivation never creates a corpus, it only ever narrows or
 misses one that a human already declared.
+
+**RECALLFIT amendment (2026-12-30): recall returns usable, matching memories
+only.** Four rules decide what may be a candidate; the arithmetic of the score
+is as it was.
+
+1. *Filter before the cut.* A corpus gives at most `per_corpus` candidates.
+   Transcripts, forgotten memories, the corpus's own superseded ones and those
+   the request's link filter hides are left out by the query itself
+   (`Storage::recall_rows`, a lance prefilter on both searches and on the
+   timeline), so they take no place among them. The later drops stay: they
+   cover a memory superseded from another corpus and a row that changed in the
+   meantime. A failed read of the links or of the supersede targets excludes
+   nothing. `rank` counts the admitted rows.
+2. *The sessions corpora are no memory corpora* (`recall_corpora`): every
+   corpus with `default_search_category = "memory-session"`, or the one named
+   `sessions` when none has it, takes no part in recall, `/api/turn` or the
+   pack's memories lane, whatever it holds. Its `memory_scope` stays set: the
+   books, the reader and guest grants and the pack's artifact search read it.
+3. *A project without a corpus reads the global memories only.* The derived
+   scope is sent (or, by `/api/turn`, kept) although no corpus has the name, so
+   only `global` corpora answer, and `visible_to` hides memories linked to other
+   projects only. This replaces the fail-open of `--scope auto`, except where
+   no corpus is `global` (a sessions corpus does not count): recall is
+   unscoped there, as before. `--scope all` and an explicit `--project` are
+   unchanged.
+4. *A match floor, off by default.* `[memory] min_similarity` drops a memory
+   that the text search did not find and whose cosine similarity to the query
+   is lower. It runs before the relevance factor is normalised, nothing takes
+   the place of what it drops, and zero hits is a valid answer. Pinned memories
+   obey it: a pin protects against decay, not against being off topic.
+   `no_floor` skips it, and a corpus answered from keywords or a request
+   without a query never meets it.
+
+The two signals the floor reads are on the wire as `vector_distance` and
+`text_match`. They are SURFACED, NEVER SCORED: they join the page after ranking
+and `kb_core::memory`'s types have no field for them. The distance is lance's
+default, squared Euclidean; kb's vectors have unit length, so the cosine is
+`1 - distance / 2` (`cosine_similarity`). An index built with product
+quantisation (20,000 rows and more) makes it an approximation.
 
 ### 11. Sessions: `<meta name="kb-session">` is the canonical session id
 

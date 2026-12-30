@@ -551,13 +551,16 @@ async fn a_mixed_corpus_answers_both_kinds_of_read() {
 
 #[tokio::test]
 async fn the_first_document_of_a_transcript_only_corpus_is_recalled() {
-    let d = boot(vec![sessions_corpus()]).await;
+    // Not called `sessions`: that corpus takes no part in recall at all.
+    let mut corpus = sessions_corpus();
+    corpus.name = "log";
+    let d = boot(vec![corpus]).await;
     d.settle().await;
     let before = d.get("/api/memory/recall?q=quokka").await;
     assert_eq!(before["hits"], serde_json::json!([]));
 
     let (name, html) = memory("late.html", "Late quokka", "0.9", "a quokka came late");
-    std::fs::write(d.tmp.path().join("sessions").join(name), html).unwrap();
+    std::fs::write(d.tmp.path().join("log").join(name), html).unwrap();
     let hits = common::poll_until("the new memory to be recalled", || async {
         let got = d.get("/api/memory/recall?q=quokka").await;
         let hits = ids(&got["hits"], "title");

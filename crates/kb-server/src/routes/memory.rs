@@ -19,7 +19,9 @@ use kb_core::docs_query::DocRow;
 use kb_core::memory::{
     rerank_with_policy_scored, DecayPolicy, RecallHit, Scored, DEFAULT_SALIENCE,
 };
-use kb_core::storage::lance::{DocSummary, RowFilter};
+use kb_core::storage::lance::{
+    cosine_similarity, DocSummary, RecallFilter, RecallQuery, RecallRow, RowFilter,
+};
 use kb_core::storage::sqlite::{CodeRefRow, ServedRecallRow};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
@@ -80,7 +82,8 @@ pub struct Params {
     /// call only (the `rerank` math is unchanged, so #10 holds). The
     /// `/kb-reflect` dream-loop uses it as a dedup ORACLE: the floor
     /// otherwise hides exactly the low-salience / decayed memories a
-    /// distiller must see to avoid re-creating a near-duplicate.
+    /// distiller must see to avoid re-creating a near-duplicate. It
+    /// bypasses `[memory] min_similarity` too.
     #[serde(default)]
     pub no_floor: bool,
     /// MI-W4.2a — opt-in per-week injection histogram
@@ -393,6 +396,19 @@ pub struct RecallResult {
     #[serde(skip_serializing_if = "is_zero_u32", default)]
     #[cfg_attr(feature = "ts-export", ts(as = "Option<u32>", optional))]
     pub drift_open: u32,
+    /// Distance between the query and this memory as the vector search gave
+    /// it; the cosine similarity is `1 - vector_distance / 2`. Absent when the
+    /// memory was not among the vector search's results: found by its words
+    /// only, a corpus answered from keywords, or no query. SURFACED, NEVER
+    /// SCORED; `[memory] min_similarity` reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub vector_distance: Option<f32>,
+    /// Whether the text search returned this memory too. Absent without a
+    /// query. SURFACED, NEVER SCORED.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub text_match: Option<bool>,
 }
 
 /// serde helper for the CT-C4 absent-when-zero counters (the u32 twin of
@@ -989,20 +1005,48 @@ fn clip_chars(s: &str, cap: usize) -> String {
     }
 }
 
-/// Sessions corpus: `default_search_category = "memory-session"`, else a
-/// kb named `sessions`. The ledger lives there, not on the memory corpus.
-fn sessions_storage(state: &KbHandles) -> Option<kb_core::storage::StorageHandle> {
-    let by_category = state
+/// The corpora that hold captured sessions: every one with
+/// `default_search_category = "memory-session"`, or the kb named `sessions`
+/// when no corpus says so.
+fn sessions_corpora(state: &KbHandles) -> Vec<(&KbName, &KbContext)> {
+    let transcripts = Some(kb_core::sessions::MEMORY_SESSION_CATEGORY);
+    let declared: Vec<_> = state
         .kbs
         .iter()
-        .find(|(_, ctx)| ctx.default_search_category.as_deref() == Some("memory-session"));
-    let (_, ctx) = by_category.or_else(|| {
-        state
-            .kbs
-            .iter()
-            .find(|(name, _)| name.as_str() == "sessions")
-    })?;
+        .filter(|(_, ctx)| ctx.default_search_category.as_deref() == transcripts)
+        .collect();
+    if !declared.is_empty() {
+        return declared;
+    }
+    state
+        .kbs
+        .iter()
+        .filter(|(name, _)| name.as_str() == "sessions")
+        .collect()
+}
+
+/// The recall ledger lives in the (first) sessions corpus, not on the memory
+/// corpus.
+fn sessions_storage(state: &KbHandles) -> Option<kb_core::storage::StorageHandle> {
+    let (_, ctx) = sessions_corpora(state).into_iter().next()?;
     Some(ctx.storage.clone())
+}
+
+/// The corpora a recall reads: those [`in_scope`], without the sessions
+/// corpora. Those carry a `memory_scope` to stay out of other surfaces, but
+/// what they hold (transcripts, job reports) is no memory.
+pub(crate) fn recall_corpora<'a>(
+    state: &'a KbHandles,
+    scope: &str,
+    project: Option<&str>,
+) -> Vec<(&'a KbName, &'a KbContext)> {
+    let sessions = sessions_corpora(state);
+    state
+        .kbs
+        .iter()
+        .filter(|(name, ctx)| in_scope(scope, project, name, ctx))
+        .filter(|(name, _)| sessions.iter().all(|(s, _)| s != name))
+        .collect()
 }
 
 /// Map serve-time hits onto the sessions ledger and append them.
@@ -1057,11 +1101,7 @@ pub(crate) async fn recall_compose(
 
     // In-scope corpora in deterministic BTreeMap order. Cache each one's
     // source_path for the source_relative on the response.
-    let corpora: Vec<(&KbName, &KbContext)> = state
-        .kbs
-        .iter()
-        .filter(|(name, ctx)| in_scope(&params.scope, params.project.as_deref(), name, ctx))
-        .collect();
+    let corpora = recall_corpora(&state, &params.scope, params.project.as_deref());
     let source_paths: HashMap<String, PathBuf> = corpora
         .iter()
         .map(|(name, ctx)| (name.to_string(), ctx.source_path.clone()))
@@ -1179,7 +1219,7 @@ pub(crate) async fn recall_compose(
     struct RecallArm {
         pinned: Option<HashSet<String>>,
         links: HashMap<String, HashSet<String>>,
-        rows: Vec<kb_core::storage::lance::DocSummary>,
+        rows: Vec<RecallRow>,
         tombstones: Vec<String>,
         policy: DecayPolicy,
         degraded: Option<crate::routes::context::DegradedLane>,
@@ -1189,6 +1229,7 @@ pub(crate) async fn recall_compose(
     let vec_by_model = &vec_by_model;
     let embed_failures = &embed_failures;
     let params = &params;
+    let link_filter = &link_filter;
     let mut futs: Vec<RecallArmFut<'_>> = Vec::new();
     for &(name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
@@ -1210,6 +1251,10 @@ pub(crate) async fn recall_compose(
                         None
                     }
                 };
+                // A failed read excludes nothing: the filter pass below still
+                // drops what it knows of.
+                let links = links.unwrap_or_default();
+                let tombstones = supersede.unwrap_or_default();
                 // ensure_fts_index is Ok when the index already exists; a real
                 // Err would make BM25 fail with a less-specific message, so
                 // surface it here and fall back to empty rows for this corpus
@@ -1225,9 +1270,9 @@ pub(crate) async fn recall_compose(
                             name,
                             RecallArm {
                                 pinned,
-                                links: links.unwrap_or_default(),
+                                links,
                                 rows: Vec::new(),
-                                tombstones: supersede.unwrap_or_default(),
+                                tombstones,
                                 policy: ctx.memory_decay_policy.unwrap_or(daemon_policy),
                                 degraded: Some(crate::routes::context::degraded_of(
                                     name.as_str(),
@@ -1247,7 +1292,10 @@ pub(crate) async fn recall_compose(
                 // A3-5 — set when this corpus HAS an embedder but the vector
                 // lane did not run (index ensure failed / query embed failed).
                 let mut vec_miss: Option<crate::routes::context::QueryErrorClass> = None;
-                let rows_result = if has_query {
+                let keyword = || RecallQuery::Keyword {
+                    q: params.q.clone(),
+                };
+                let query = if has_query {
                     match &ctx.embedder {
                         Some(emb) => {
                             let model = crate::embed_cache::embedder_model_name(emb);
@@ -1260,21 +1308,13 @@ pub(crate) async fn recall_compose(
                                 vec_miss = Some(crate::routes::context::classify_query_error(
                                     &e.to_string(),
                                 ));
-                                ctx.storage
-                                    .bm25_query_in(params.q.clone(), per_corpus, false, filter)
-                                    .await
+                                keyword()
                             } else {
                                 match vec_by_model.get(model) {
-                                    Some(qv) => {
-                                        ctx.storage
-                                            .hybrid_query_in(
-                                                params.q.clone(),
-                                                qv.clone(),
-                                                per_corpus,
-                                                filter,
-                                            )
-                                            .await
-                                    }
+                                    Some(qv) => RecallQuery::Hybrid {
+                                        q: params.q.clone(),
+                                        query_vec: qv.clone(),
+                                    },
                                     // Embed failed for this model → keyword fallback.
                                     None => {
                                         vec_miss = Some(
@@ -1282,20 +1322,34 @@ pub(crate) async fn recall_compose(
                                                 crate::routes::context::QueryErrorClass::Embed,
                                             ),
                                         );
-                                        ctx.storage
-                                            .bm25_query_in(params.q.clone(), per_corpus, false, filter)
-                                            .await
+                                        keyword()
                                     }
                                 }
                             }
                         }
                         // No embedder configured → keyword fallback.
-                        None => ctx.storage.bm25_query_in(params.q.clone(), per_corpus, false, filter).await,
+                        None => keyword(),
                     }
                 } else {
                     // Loose/empty query → recency timeline.
-                    ctx.storage.list_docs_in(per_corpus, filter).await
+                    RecallQuery::Newest
                 };
+                // Superseded and hidden memories are left out by the query
+                // itself, or they would fill the `per_corpus` places.
+                let mut exclude = tombstones.clone();
+                exclude.extend(
+                    links
+                        .iter()
+                        .filter(|(_, set)| !link_filter.admits(Some(*set)))
+                        .map(|(id, _)| id.clone()),
+                );
+                exclude.sort_unstable();
+                exclude.dedup();
+                let wanted = RecallFilter {
+                    rows: filter,
+                    exclude,
+                };
+                let rows_result = ctx.storage.recall_rows(query, per_corpus, wanted).await;
                 let (rows, query_degraded) = match rows_result {
                     Ok(rows) => (
                         rows,
@@ -1317,9 +1371,9 @@ pub(crate) async fn recall_compose(
                     name,
                     RecallArm {
                         pinned,
-                        links: links.unwrap_or_default(),
+                        links,
                         rows,
-                        tombstones: supersede.unwrap_or_default(),
+                        tombstones,
                         policy: ctx.memory_decay_policy.unwrap_or(daemon_policy),
                         degraded: query_degraded,
                     },
@@ -1351,11 +1405,7 @@ pub(crate) async fn recall_compose(
 
     // Fold in submission (BTreeMap) order: build the authoritative globals and
     // stash each corpus's rows + policy for the filter pass.
-    let mut per_corpus_rows: Vec<(
-        String,
-        Vec<kb_core::storage::lance::DocSummary>,
-        DecayPolicy,
-    )> = Vec::new();
+    let mut per_corpus_rows: Vec<(String, Vec<RecallRow>, DecayPolicy)> = Vec::new();
     let mut degraded = Vec::new();
     for (name, arm) in arms {
         let kb_str = name.as_str().to_string();
@@ -1383,6 +1433,15 @@ pub(crate) async fn recall_compose(
     // to ranking: `RecallHit` has no tags/warns field, and the set's only
     // consumer is the post-rank `apply_warns` pass further down.
     let mut failed_outcome_ids: HashSet<(String, String)> = HashSet::new();
+    let memory_cfg = state.config.read().await.memory.clone();
+    // The match floor. Applied before scoring, so the relevance factor is
+    // normalised over the memories that stay.
+    let min_similarity = memory_cfg
+        .match_floor()
+        .filter(|_| has_query && !params.no_floor);
+    // Why each candidate was found, by `(kb, id)`. Like `failed_outcome_ids` it
+    // never reaches the scorer; the page shows it.
+    let mut signals: HashMap<(String, String), (Option<f32>, Option<bool>)> = HashMap::new();
     // Filter pass — per-corpus decay floor + for_kb visibility, in submission
     // order, with the globals now complete. Byte-identical to the serial inline
     // version (rank is per-corpus; pinned/for_kb read only this corpus's data).
@@ -1395,11 +1454,25 @@ pub(crate) async fn recall_compose(
         } else {
             effective_policy.drop_threshold()
         };
-        for (rank, ds) in rows.into_iter().enumerate() {
+        for (rank, row) in rows.into_iter().enumerate() {
+            let RecallRow {
+                doc: ds,
+                vector_distance,
+                text_match,
+            } = row;
+            // A memory that shares no word with the query and is too far from
+            // it. A pin protects against decay, not against being off topic.
+            if let (Some(min), Some(distance), Some(false)) =
+                (min_similarity, vector_distance, text_match)
+            {
+                if cosine_similarity(distance) < min {
+                    continue;
+                }
+            }
             // R0 — never push a raw session transcript into the every-turn
-            // recall. The [kb.sessions] corpus participates in recall
-            // (memory_scope=global) but its rows are episodic logs, not curated
-            // facts; surface them via /api/sessions or `kb recollect` instead.
+            // recall. A corpus of memories may hold some too, and they are
+            // episodic logs, not curated facts; surface them via
+            // /api/sessions or `kb recollect` instead.
             // kb_category is projected by both the query path (SEARCH_PROJECTION)
             // and the empty-query timeline path (list_docs). The storage filter
             // already leaves them out; this catches one indexed between reading
@@ -1433,6 +1506,10 @@ pub(crate) async fn recall_compose(
             if kb_core::memory::has_failed_outcome_tag(&ds.tags) {
                 failed_outcome_ids.insert((kb_str.clone(), ds.id.clone()));
             }
+            signals.insert(
+                (kb_str.clone(), ds.id.clone()),
+                (vector_distance, text_match),
+            );
             all_hits.push(recall_hit(&kb_str, ds, rank, pinned));
         }
     }
@@ -1442,7 +1519,6 @@ pub(crate) async fn recall_compose(
     // the stability term needs recall_count/last_recalled_at as SCORING
     // inputs (unlike MI-W1.3's post-rerank enrichment below, which is
     // display-only and always runs). Only paid for when the flag is on.
-    let memory_cfg = state.config.read().await.memory.clone();
     let scoring_v2_relevance = memory_cfg.scoring_v2_relevance;
     let scoring_v2_stability = memory_cfg.scoring_v2_stability;
     if scoring_v2_stability {
@@ -1543,6 +1619,12 @@ pub(crate) async fn recall_compose(
     let ms = started.elapsed().as_millis() as u64;
 
     let mut hits = project_hits(scored, &source_paths, &pinned_by_kb, &links_by_id);
+    for h in &mut hits {
+        if let Some((distance, text)) = signals.get(&(h.kb.clone(), h.id.clone())) {
+            h.vector_distance = *distance;
+            h.text_match = *text;
+        }
+    }
     enrich_page(
         &state,
         &mut hits,
@@ -1636,6 +1718,9 @@ fn project_hits(
                 code_hints: Vec::new(),
                 code_hints_total: 0,
                 drift_open: 0,
+                // From the query, set by the caller.
+                vector_distance: None,
+                text_match: None,
             }
         })
         .collect()
@@ -3950,6 +4035,8 @@ mod tests {
             code_hints: Vec::new(),
             code_hints_total: 0,
             drift_open: 0,
+            vector_distance: None,
+            text_match: None,
         }
     }
 
