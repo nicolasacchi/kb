@@ -6707,6 +6707,106 @@ fn work_post(
     }
 }
 
+/// `?group=` lists the sessions of one named group of terminals, open or
+/// closed: each logical session once, in the order of the full list. An id that
+/// names no group is a 404 of its own.
+#[tokio::test]
+async fn sessions_of_a_group_are_listed_once_in_the_order_of_the_full_list() {
+    let (_tmp, cfg, paths) = fixture_corpus();
+    let now = chrono::Utc::now().timestamp();
+    let _ = work_seed_row(&paths, "art-work-root", "work-root", now - 3600);
+    let _ = work_seed_row(&paths, "art-work-child-1", "work-child-1", now - 3500);
+    let mut part = work_seed_row(&paths, "art-long", "long", now - 3000);
+    let lone = work_seed_row(&paths, "art-work-lone", "work-lone", now - 2000);
+    {
+        let sm = KbName::new("smoke").unwrap();
+        let mut db = kb_core::storage::sqlite::Db::open(&paths.kb_sqlite(&sm)).unwrap();
+        part.artifact_id = "art-long-p02".into();
+        part.session_id = "long-p02".into();
+        part.source_relative = "sessions/session-long-p02.html".into();
+        part.started_at = now - 1000;
+        part.segment_of = Some("long".into());
+        part.segment_idx = Some(2);
+        db.sessions_upsert(&part).unwrap();
+    }
+    // A closed group: it is found all the same. `lone` is in no group.
+    let groups = serde_json::json!({
+        "schema": "kb-groups/1",
+        "rev": 3,
+        "groups": [{
+            "id": "g_0123456789ab", "name": "Reader fonts",
+            "created_unix": now - 9000, "closed_unix": now - 100,
+        }],
+        "sessions": {
+            "long": {"group": "g_0123456789ab", "by": "you", "at_unix": now - 900},
+            "work-root": {"group": "g_0123456789ab", "by": "command", "at_unix": now - 800},
+        },
+    });
+    std::fs::create_dir_all(&paths.state).unwrap();
+    std::fs::write(paths.groups_file(), groups.to_string()).unwrap();
+    std::fs::create_dir_all(&paths.config).unwrap();
+    std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
+        .await
+        .expect("serve");
+    common::wait_docs_listed(addr, "smoke", 4).await;
+    let client = reqwest::Client::new();
+    let get = |path: String| {
+        client
+            .get(url(addr, &path))
+            .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+            .send()
+    };
+    let ids = |body: &serde_json::Value| -> Vec<String> {
+        body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["session_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let list = |query: &'static str| {
+        let req = get(format!("/api/sessions{query}"));
+        async move {
+            let resp = req.await.unwrap();
+            assert_eq!(resp.status(), 200);
+            resp.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+
+    // The long session once, by its last part; the subagent under its root.
+    let of_group = list("?group=g_0123456789ab").await;
+    assert_eq!(ids(&of_group), ["long-p02", "work-root"]);
+    let flat = list("?group=g_0123456789ab&tree=flat").await;
+    assert_eq!(ids(&flat), ["long-p02", "work-child-1", "work-root"]);
+    // The order of the full list.
+    let all = list("?collapse=logical").await;
+    let mut full = ids(&all);
+    full.retain(|s| s != &lone.session_id);
+    assert_eq!(full, ids(&of_group));
+    // Pages add up to the whole, and another filter composes.
+    let first = list("?group=g_0123456789ab&limit=1").await;
+    assert_eq!(ids(&first), ["long-p02"]);
+    assert!(first["next_cursor"].is_i64(), "{first}");
+    let other = list("?group=g_0123456789ab&project=no-such-project").await;
+    assert!(ids(&other).is_empty(), "{other}");
+
+    for unknown in ["g_ffffffffffff", "Reader%20fonts", ""] {
+        let resp = get(format!("/api/sessions?group={unknown}")).await.unwrap();
+        assert_eq!(resp.status(), 404, "{unknown:?}");
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["type"], "urn:kb:errors:group-not-found", "{body}");
+    }
+
+    // Where one session stands, for its page.
+    let one = get("/api/groups?session=long-p02".into()).await.unwrap();
+    let one: serde_json::Value = one.json().await.unwrap();
+    assert_eq!(one["of_session"]["name"], "Reader fonts", "{one}");
+    let none = get("/api/groups?session=work-lone".into()).await.unwrap();
+    let none: serde_json::Value = none.json().await.unwrap();
+    assert!(none.get("of_session").is_none(), "{none}");
+}
+
 /// A6 — `GET /api/sessions/work` groups a root with its two stamped
 /// children and leaves an unrelated session alone; the response carries
 /// no scoring vocabulary, repeat reads are byte-identical, a project

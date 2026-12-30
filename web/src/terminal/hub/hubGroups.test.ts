@@ -95,6 +95,57 @@ describe("groupHub", () => {
     expect(ids(alpha.ended)).toEqual(inInputOrder(ids(alpha.ended)));
   });
 
+  it("a named group and a project of the same name stay two headings, the named one first", () => {
+    const g = { group: "g1", group_name: "beta" };
+    const groups = groupHub(
+      rowsOf([
+        term("p", { cwd: "/w/beta", blocked: true }),
+        term("n1", { cwd: "/w/beta", ...g }),
+        term("n2", { cwd: "/w/alpha", ...g }),
+      ]),
+    );
+    expect(groups.map((x) => [x.project, x.named, ids(x.live)])).toEqual([
+      ["beta", "g1", ["n1", "n2"]],
+      ["beta", null, ["p"]],
+    ]);
+    expect(new Set(groups.map((x) => x.key)).size).toBe(2);
+  });
+
+  it("named groups stand by name and their running rows by age: a change of state moves neither", () => {
+    const zeta = { group: "g1", group_name: "zeta" };
+    const eta = { group: "g2", group_name: "Eta" };
+    const read = (o: Partial<TermRow>): unknown =>
+      groupHub(
+        rowsOf([
+          term("z-new", { started_unix: 30, ...zeta, ...o }),
+          term("z-old", { started_unix: 10, ...zeta }),
+          term("e", { started_unix: 20, ...eta }),
+          term("p", { started_unix: 40, cwd: "/w/alpha" }),
+        ]),
+      ).map((x) => [x.project, ids(x.live)]);
+    const still = [
+      ["Eta", ["e"]],
+      ["zeta", ["z-old", "z-new"]],
+      ["alpha", ["p"]],
+    ];
+    expect(read({})).toEqual(still);
+    expect(read({ blocked: true })).toEqual(still);
+    expect(read({ state: "working" })).toEqual(still);
+  });
+
+  it("loses no row and draws none twice, whatever its group is", () => {
+    const terms = [
+      term("none"),
+      term("in", { group: "g1", group_name: "One" }),
+      term("over", { group: "g1", group_name: "One", pane_dead: true }),
+      term("alone", { group: "g2", group_name: "Two", group_alone: true }),
+      term("half", { group: "g3" }),
+      term("stale", { group: "g4", group_name: "Four", stale: true }),
+    ];
+    const seen = groupHub(rowsOf(terms)).flatMap((x) => [...ids(x.live), ...ids(x.ended)]);
+    expect(seen.sort()).toEqual(terms.map((t) => t.id).sort());
+  });
+
   it("counts every state, and a terminal whose holder is gone as completed", () => {
     const [g] = groupHub(
       rowsOf([

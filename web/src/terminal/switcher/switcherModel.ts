@@ -4,13 +4,14 @@
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { hereLabel } from "../groups/groupPlace";
 import { joinHub, orderHub, termHarness, type HubPrefs, type HubRow } from "../hub/termHub";
 import { groupSwitcher, heldRows } from "../hub/switchModel";
 import type { RunState } from "../hub/runState";
 import type { TermMarks } from "../notify/attention";
 
 /** `asks`: the terminal needs the operator. `finished`: a turn ended unseen. */
-export type SwitcherGroupKey = "project" | "everywhere";
+export type SwitcherGroupKey = "project" | "group" | "everywhere";
 
 export interface SwitcherRow {
   id: string;
@@ -52,7 +53,8 @@ export interface SwitcherModel {
 }
 
 export const GROUP_LABEL: Readonly<Record<SwitcherGroupKey, string>> = {
-  project: "This project",
+  project: hereLabel(null),
+  group: hereLabel(""),
   everywhere: "Everywhere",
 };
 
@@ -63,13 +65,15 @@ export function buildSwitcher(
   marks: TermMarks,
   currentId: string | null,
   held: readonly string[] = [],
+  /** Which heading each row is drawn under for now (`holdPlaces`); the rows' own without it. */
+  places: (rows: HubRow[]) => HubRow[] = (rows) => rows,
 ): SwitcherModel {
-  const joined = joinHub(terms, live, prefs);
-  const ordered = orderHub(joined);
-  const project = joined.find((r) => r.term.id === currentId)?.project ?? null;
-  // ONE ordering rule: the hub's `groupSwitcher` (this project, then everywhere; ended dropped;
+  const ordered = places(orderHub(joinHub(terms, live, prefs)).rows);
+  const here = ordered.find((r) => r.term.id === currentId);
+  const group = here?.placeId ?? null;
+  // ONE ordering rule: the hub's `groupSwitcher` (this group or project, then everywhere; ended dropped;
   // needs-you leads each group). `flat` is exactly `flattenSwitcher`'s walk.
-  const g = groupSwitcher(ordered.rows, project);
+  const g = groupSwitcher(ordered, here?.project ?? null, [], group);
   const toRow = (hub: HubRow): SwitcherRow => {
     const current = hub.term.id === currentId;
     const m = Object.prototype.hasOwnProperty.call(marks, hub.term.id) ? marks[hub.term.id] : undefined;
@@ -93,12 +97,13 @@ export function buildSwitcher(
   const rest = g.everywhere.map(toRow);
   const rows = [...mine, ...rest];
   const groups: SwitcherGroup[] = [];
-  if (mine.length > 0) groups.push({ key: "project", label: GROUP_LABEL.project, rows: mine });
+  const own = group === null ? "project" : "group";
+  if (mine.length > 0) groups.push({ key: own, label: GROUP_LABEL[own], rows: mine });
   if (rest.length > 0) groups.push({ key: "everywhere", label: GROUP_LABEL.everywhere, rows: rest });
   return {
     groups,
     flat: groups.flatMap((grp) => grp.rows),
-    held: heldRows(ordered.rows, held).map(toRow),
+    held: heldRows(ordered, held).map(toRow),
     count: rows.length,
     needs: rows.filter((r) => r.tier === "needs").length,
   };

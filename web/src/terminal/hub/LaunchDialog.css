@@ -72,6 +72,28 @@
   font-family: var(--font-mono);
   font-size: var(--fs-md);
 }
+/* The named group it starts in: one line. */
+.kb-launch__group {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-launch__group > select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-md);
+}
 .kb-launch__chips {
   display: flex;
   flex-wrap: wrap;
@@ -207,6 +229,7 @@
   .kb-launch__btn,
   .kb-launch__row,
   .kb-launch__field input,
+  .kb-launch__group > select,
   .kb-launch__search {
     min-height: var(--touch-min);
   }
@@ -290,6 +313,7 @@
 /* iOS zooms the page when a smaller field takes the focus, and a zoomed page hides its keyboard from
  * useKeyboardInset. The unseen copy keeps the prompt field's font. */
 #kb-launch-sheet .kb-launch__field input,
+#kb-launch-sheet .kb-launch__group > select,
 #kb-launch-sheet .kb-launch__search,
 #kb-launch-sheet .kb-launch__grow > textarea,
 #kb-launch-sheet .kb-launch__grow::after {

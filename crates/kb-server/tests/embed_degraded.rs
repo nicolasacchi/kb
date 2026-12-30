@@ -63,6 +63,27 @@ async fn get_json(addr: std::net::SocketAddr, path: &str) -> serde_json::Value {
         .unwrap()
 }
 
+/// The search in conversations for `text`: its words are in the list that needs
+/// no model, and `class` says what became of the model.
+async fn find_in_conversations(addr: std::net::SocketAddr, text: &str, class: &str) {
+    let started = std::time::Instant::now();
+    let answer = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/find"))
+        .json(&serde_json::json!({ "text": text }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 200);
+    let found: serde_json::Value = answer.json().await.unwrap();
+    assert_eq!(found["sessions"][0]["session_id"], "s-otter", "{found}");
+    assert_eq!(found["partial"], true, "{found}");
+    assert!(has_lane(&found, "recollect.vector", class), "{found}");
+    assert!(!has_lane(&found, "words", class), "{found}");
+    assert_eq!(degraded_kbs(&found), ["sess"], "{found}");
+    // One slow embed takes longer than this.
+    assert!(started.elapsed().as_millis() < 4_000, "too late: {found}");
+}
+
 /// kbs named by any degraded entry.
 fn degraded_kbs(body: &serde_json::Value) -> Vec<String> {
     body["degraded"]
@@ -354,6 +375,8 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
         "a corpus without transcripts has nothing to degrade: {rec}"
     );
 
+    find_in_conversations(addr, "otter ledgers", "embed").await;
+
     // A slate to read in the turn below.
     let posted = reqwest::Client::new()
         .post(format!("http://{addr}/api/slates/otters/posts"))
@@ -389,6 +412,7 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
     assert_eq!(degraded_kbs(&recall), ["mem"], "{recall}");
     let rec = within_budget("/api/sessions/recollect?q=count%20otter").await;
     assert_answered(&rec, "sessions", &["recollect.vector"]);
+    find_in_conversations(addr, "count the otter", "timeout").await;
     let vector_lanes = ["recall.vector", "recollect.vector", "artifacts.vector"];
     let ctx = within_budget("/api/context?q=marmot%20otter%20river").await;
     assert_answered(&ctx, "memories", &vector_lanes);

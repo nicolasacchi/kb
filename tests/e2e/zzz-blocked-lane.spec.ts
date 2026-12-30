@@ -58,8 +58,10 @@ async function withTerminals(page: Page): Promise<void> {
   );
   await page.route("**/api/sessions/live-status", async (route) => {
     const res = await route.fetch();
-    const j = (await res.json()) as { sessions: object[] };
-    await route.fulfill({ response: res, json: { ...j, sessions: j.sessions.map((s) => ({ ...s, place: "outside" })) } });
+    const j = (await res.json()) as { sessions: { state: string }[] };
+    const runs = (s: { state: string }) => ["working", "stalled", "waiting"].includes(s.state);
+    const sessions = j.sessions.map((s) => (runs(s) ? { ...s, place: "outside" } : s));
+    await route.fulfill({ response: res, json: { ...j, sessions } });
   });
 }
 

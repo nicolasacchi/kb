@@ -1,6 +1,6 @@
 // HUBSWITCH — the collapsed switcher column: a 44 px rail with one tile per
-// terminal, in the list's order (the ones this tab holds, this project,
-// everywhere). A tile IS the switch: a link to its terminal, so nothing needs
+// terminal, in the list's order (the ones this tab holds, this project or
+// named group, everywhere). A tile IS the switch: a link to its terminal, so nothing needs
 // the list expanded first. It says WHICH terminal it is by two letters of the
 // title over a quiet colour of the project (`railTiles.ts`), and what it does by
 // the state mark in its corner. The whole name is the hover preview's (the peek

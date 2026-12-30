@@ -9,9 +9,9 @@ use kb_term::wire::{
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
     ExecData, ExecShell, ExecState, ExistsData, FileData, FsAgentsData, FsChangesData, FsDiffData,
     FsGetData, FsLsData, FsRecentData, FsSide, FsTailData, Harness, MetaData, Profile, Request,
-    Response, ResumeInfo, SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta,
-    TermSessionEntry, TextFrame, TurnsData, UploadData, UsageLimitsData, WireError,
-    MAX_ENVELOPE_LEN,
+    Response, ResumeInfo, SearchData, SearchHit, SearchTerm, ServerFrame, SessionHoldersData,
+    SessionInfo, TermMeta, TermSessionEntry, TextFrame, TurnsData, UploadData, UsageLimitsData,
+    WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -102,6 +102,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_changes.json",
         "req_fs_recent.json",
         "req_term_sessions.json",
+        "req_session_holders.json",
         "req_usage_limits.json",
         "req_turns.json",
         "req_turn_act.json",
@@ -481,6 +482,7 @@ fn golden_files_are_complete() {
             "fs_changes_data.json",
             "fs_recent_data.json",
             "term_sessions_data.json",
+            "session_holders_data.json",
             "usage_limits_data.json",
             "turns_data.json",
             "fs_tail_data.json",
@@ -965,6 +967,26 @@ fn term_sessions_request_rejects_unknown_fields() {
     for bad in [
         r#"{"op":"term_sessions","id":"abcd1234"}"#,
         r#"{"op":"term_sessions","extra":1}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
+fn session_holders_data_matches_golden() {
+    let bytes = read_golden("session_holders_data.json");
+    let data: SessionHoldersData =
+        serde_json::from_slice(&bytes).expect("deserialize session_holders_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize session_holders_data.json");
+    assert_eq!(out, bytes, "session_holders_data golden");
+}
+
+#[test]
+fn session_holders_request_rejects_unknown_fields() {
+    for bad in [
+        r#"{"op":"session_holders","pid":4242}"#,
+        r#"{"op":"session_holders","session_id":"s1"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");

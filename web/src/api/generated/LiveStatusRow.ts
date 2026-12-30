@@ -79,10 +79,13 @@ term?: string,
 /**
  * Where the session runs, seen from kb's own terminals: `terminal` is the
  * bound row, `inside` says it runs in one of them but is not its program
- * (a helper), `outside` says it runs in none. Absent = not known: a
- * capture row, an ended one, `[terminal]` off, a claim younger than 20 s,
- * or a harness whose beats never name a terminal. Display only. It names
- * no terminal and no path, so it passes the non-loopback scrub.
+ * (a helper), `outside` says it runs in none. For Claude and omp the
+ * runner says which program holds the session now, so it is there for as
+ * long as the session runs, however silent, and on a capture row too.
+ * Without that answer it is what the beats said, while they are not hours
+ * old. Absent = it does not run, or nobody knows where. Display only. It
+ * names no program, no terminal and no path, so it passes the non-loopback
+ * scrub.
  */
 place?: RunPlace, 
 /**

@@ -46,17 +46,23 @@ kb reading <id|path>   # how far / read vs skimmed per section / where they stop
 
 Preserve sections the user has **read**; freely revise **unseen** ones; expand
 **high-dwell** sections (their interest); the **stop-point** is where momentum
-was lost — improve it. Recall hits also carry this inline (e.g. `read 78% —
-stopped at Risks` / `unread`). A heavily-read artifact is a salience candidate
-— use judgement, not automation.
+was lost — improve it. Recall hits carry this inline (`read 78% — stopped at
+Risks`).
 
-Recall what's stored anytime with `kb recall "<query>"` — bare recall
-returns global memories plus this project's own corpus; pass `--scope all`
-for the fleet-wide view across every project (dedup/audit). The human can
-review and correct everything in the SPA `/memory` view. A finished session
-that committed code but kept no memory can be distilled after the fact with
-`/kb-distill <session-id>` (what was decided / shipped / failed, deduped and
-provenance-stamped; `--dry-run` to preview).
+**Look something up**: documents, past conversations, memories, boards.
+
+```
+kb search "<words>"   # --kind for one; --also for the same words in the other language
+```
+
+Each hit prints the `kb show` command that opens it. Before a risky attempt,
+`--kind boards` shows what already failed.
+
+`kb recall "<query>"` asks the memories alone: global ones and this
+project's; `--scope all` for every project (dedup/audit). The human can review
+and correct them in the SPA `/memory` view. A finished session that kept no
+memory can be distilled with `/kb-distill <session-id>` (`--dry-run` to
+preview).
 
 ## Shared working state (kb slate)
 

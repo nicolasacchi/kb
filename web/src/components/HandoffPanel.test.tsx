@@ -6,6 +6,8 @@
 // outside the omp ⇄ Claude pair renders nothing.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { mkTerm } from "../terminal/hub/switchTestKit";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { HandoffDialog, HandoffPanel, handoffTargets } from "./HandoffPanel";
 import { setFullscreenHarnesses } from "../api/terms";
@@ -146,6 +148,20 @@ describe("HandoffPanel", () => {
     expect(screen.queryByTestId("session-handoff-brief")).toBeNull();
     expect(screen.queryByTestId("session-handoff-cmd")).toBeNull();
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("says that the new terminal stays in the session's group", () => {
+    const client = new QueryClient();
+    client.setQueryData(["terms"], [mkTerm("t1", { session_id: "abc", group: "g1", group_name: "Corpora" })]);
+    const panel = (sid: string) => (
+      <QueryClientProvider client={client}>
+        <HandoffPanel sessionId={sid} harness="omp" terminalAdmitted cwd="/w/a" />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel("abc"));
+    expect(screen.getByTestId("session-handoff-group").textContent).toBe("The new session goes in the group Corpora.");
+    rerender(panel("other"));
+    expect(screen.queryByTestId("session-handoff-group")).toBeNull();
   });
 
   it("renders nothing for a harness outside the omp ⇄ Claude pair", () => {

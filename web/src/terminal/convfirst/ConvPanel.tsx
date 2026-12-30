@@ -45,8 +45,9 @@ import { withLimitChip } from "../limits/limitsModel";
 import { useLimitChip } from "../limits/useUsageLimits";
 import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
+import { MoveGroupContext } from "../groups/context";
 import { ModelSwitchContext } from "../model/context";
-import { ATTACH_VERB, CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
+import { ATTACH_VERB, CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { UNSURE_WORDS, askFacts, rowAsks, surelyAsks } from "../needs/askFacts";
 import { asksNow, foundAnswered, liveRowOf } from "../needs/stillAsking";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
@@ -372,6 +373,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const openAs = useOpenAs();
   const look = useTerminalLook(termId);
   const changeModel = useContext(ModelSwitchContext);
+  const moveGroup = useContext(MoveGroupContext);
 
   const conversation = (
     <div className={`${phone ? "kb-term-phone__watch" : "kb-term__pane"}${look.className}`} {...look.attrs} ref={setBox}>
@@ -543,6 +545,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
           }),
         ]
       : []),
+    ...(moveGroup ? [item(MOVE_GROUP_VERB, "kb-term-more-move-group", { onSelect: moveGroup })] : []),
     ...(props.onOpenBeside && !fs.on ? [item(verb(SPLIT_GROUP, "beside"), "kb-term-more-beside", { onSelect: props.onOpenBeside })] : []),
     ...(props.onSwapSides && !fs.on ? [item(verb(SPLIT_GROUP, "swapSides"), "kb-term-more-swap", { onSelect: props.onSwapSides })] : []),
     { rule: true },

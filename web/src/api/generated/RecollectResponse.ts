@@ -7,4 +7,10 @@ export type RecollectResponse = { sessions: Array<RecollectSessionOut>, ms: numb
  * Swallowed per-corpus failures. Absent when empty so a healthy
  * recollect stays byte-identical.
  */
-degraded?: Array<DegradedLane>, };
+degraded?: Array<DegradedLane>, 
+/**
+ * `true`: there are fewer conversations here than the largest page
+ * holds, and the search stopped before it had looked at every capture
+ * the filters keep. Others may match. Absent otherwise.
+ */
+more_not_read?: boolean, };

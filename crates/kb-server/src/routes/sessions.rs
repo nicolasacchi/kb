@@ -26,7 +26,7 @@ use axum::{
     Json,
 };
 use kb_core::sessions::{resume_command, CorpusProjects, ProjectFacts, ProjectFilter, ProjectRule};
-use kb_core::storage::sqlite::ProjectStatsRow;
+use kb_core::storage::sqlite::{ProjectStatsRow, SessionScope};
 // LSC-2 — the two-axis live-session vocabulary (LSC-1, reused verbatim: the
 // beat route/registry never re-derive state logic).
 use kb_core::sessions::live::{
@@ -36,7 +36,7 @@ use kb_core::sessions::live::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -262,6 +262,24 @@ pub struct SessionOut {
     #[serde(skip)]
     #[cfg_attr(feature = "ts-export", ts(skip))]
     pub repo_root: Option<String>,
+    /// The folder the session was started in, where `cwd` is the one it was in
+    /// most. Never serialised.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub started_in: Option<String>,
+}
+
+/// The first folder of a capture. `all_cwds` holds them in the order they were
+/// entered, and is empty when `cwd` is the only one. One that cannot be read
+/// says nothing: `cwd` may then be a later folder.
+fn started_in(cwd: Option<&str>, all_cwds: Option<&str>) -> Option<String> {
+    match all_cwds {
+        None => cwd.map(str::to_string),
+        Some(json) => serde_json::from_str::<Vec<String>>(json)
+            .ok()?
+            .into_iter()
+            .next(),
+    }
 }
 
 /// OL IDEA3 -- one check run, as the wire and every presenter show it. The
@@ -671,6 +689,7 @@ impl SessionOut {
             row.files_edited_count,
             row.commit_count,
         );
+        let started_in = started_in(row.cwd.as_deref(), row.all_cwds.as_deref());
         SessionOut {
             id: row.session_id.clone(),
             kb: kb.to_string(),
@@ -705,6 +724,7 @@ impl SessionOut {
             project_key: row.project_key,
             project: None,
             repo_root: row.repo_root,
+            started_in,
             substance: row.substance,
             active_secs: row.active_secs,
             user_turns: row.user_turns,
@@ -735,7 +755,15 @@ impl SessionOut {
         self.segment_of.as_deref().unwrap_or(&self.session_id)
     }
 
-    fn project_facts(&self) -> ProjectFacts<'_> {
+    /// The conversation this one is a part of: that of its root when it is a
+    /// helper, else of its chain, else itself.
+    pub(super) fn conversation_key(&self) -> &str {
+        self.root_session_id
+            .as_deref()
+            .unwrap_or_else(|| self.logical_key())
+    }
+
+    pub(super) fn project_facts(&self) -> ProjectFacts<'_> {
         ProjectFacts {
             key: self.project_key.as_deref(),
             repo_root: self.repo_root.as_deref(),
@@ -744,7 +772,7 @@ impl SessionOut {
         }
     }
 
-    fn name_project(&mut self, rule: &ProjectRule) {
+    pub(crate) fn name_project(&mut self, rule: &ProjectRule) {
         self.project = rule.project_of(self.project_facts()).map(|p| p.id);
     }
 }
@@ -963,6 +991,12 @@ pub struct ListParams {
     /// (`root_session_id IS NULL` in SQL); `tree=flat` shows every row;
     /// any other value 400s.
     pub tree: Option<String>,
+    /// Only the sessions of one named group of terminals (`GET /api/groups`),
+    /// open or closed: their parts through `segment_of`, their subagents through
+    /// their root (seen with `tree=flat`), and one row per logical session
+    /// (`collapse=logical` is implied). It selects rows and never orders or
+    /// scores them (#11). An unknown id is 404 `group-not-found`.
+    pub group: Option<String>,
 }
 
 /// `?undistilled=` truthiness: `1|true|yes` (case-insensitive) is on;
@@ -1019,6 +1053,111 @@ fn parse_substance_csv(raw: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod read_deeper_tests {
+    use super::{read_deeper, Admitted, Reading};
+    use super::{RECOLLECT_DEEPER_CAP, RECOLLECT_LIST_MAX, RECOLLECT_WANTED};
+    use crate::routes::context::QueryErrorClass;
+    use std::cell::RefCell;
+
+    /// Read a corpus where every `one_in`th capture is a conversation of its
+    /// own and `size` captures match. `(depths asked, captures read, more)`.
+    async fn read(size: usize, one_in: usize) -> (Vec<u32>, usize, bool) {
+        let asked = RefCell::new(Vec::new());
+        let got = read_deeper(None, |depth| {
+            asked.borrow_mut().push(depth);
+            let found = size.min(depth as usize);
+            async move {
+                Ok(Reading {
+                    hits: vec![depth; found],
+                    conversations: found / one_in,
+                    exhausted: found < depth as usize,
+                })
+            }
+        });
+        let (hits, more) = got.await.unwrap();
+        (asked.into_inner(), hits.len(), more)
+    }
+
+    #[tokio::test]
+    async fn it_reads_deeper_only_while_conversations_are_missing() {
+        // A small corpus, and one where the first reading fills a page.
+        assert_eq!(read(20, 1).await, (vec![60], 20, false));
+        assert_eq!(read(5_000, 2).await, (vec![60], 60, false));
+        // Nine of ten are helpers.
+        assert_eq!(read(5_000, 8).await, (vec![60, 240], 240, false));
+        assert_eq!(read(100, 10).await, (vec![60, 240], 100, false));
+        // Stopped with fewer than a page: this is said.
+        let few = 960 / (RECOLLECT_WANTED - 1);
+        assert_eq!(read(5_000, few + 1).await, (vec![60, 240, 960], 960, true));
+    }
+
+    #[tokio::test]
+    async fn a_deeper_reading_that_fails_keeps_what_was_read() {
+        let one = |depth: u32, last_good: u32| async move {
+            if depth > last_good {
+                return Err(QueryErrorClass::Timeout);
+            }
+            Ok(Reading {
+                hits: vec![depth],
+                conversations: 1,
+                exhausted: false,
+            })
+        };
+        assert_eq!(
+            read_deeper(None, |depth| one(depth, 240)).await,
+            Ok((vec![240], true))
+        );
+        assert_eq!(
+            read_deeper(None, |depth| one(depth, 0)).await,
+            Err(QueryErrorClass::Timeout)
+        );
+    }
+
+    /// The first reading answered. A deeper one that hangs holds it, and every
+    /// other corpus, for a bounded time only, with a deadline and without one.
+    #[tokio::test(start_paused = true)]
+    async fn a_deeper_reading_that_hangs_does_not_hold_the_answer() {
+        let half_minute = std::time::Duration::from_secs(30);
+        for (left, at_most) in [
+            (None, RECOLLECT_DEEPER_CAP),
+            (Some(half_minute), RECOLLECT_DEEPER_CAP),
+            (Some(RECOLLECT_DEEPER_CAP), RECOLLECT_DEEPER_CAP / 2),
+        ] {
+            let deadline = left.map(|l| std::time::Instant::now() + l);
+            let began = tokio::time::Instant::now();
+            let reading = read_deeper(deadline, |depth| async move {
+                if depth > 60 {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Reading {
+                    hits: vec![depth],
+                    conversations: 1,
+                    exhausted: false,
+                })
+            });
+            let got = tokio::time::timeout(2 * half_minute, reading).await;
+            assert_eq!(got, Ok(Ok((vec![60], true))), "{left:?}");
+            let tick = std::time::Duration::from_millis(10);
+            assert!(began.elapsed() <= at_most + tick, "{left:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_list_of_captures_is_checked_instead_of_asked_for() {
+        let ids = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        assert!(matches!(
+            Admitted::of(ids(RECOLLECT_LIST_MAX)),
+            Admitted::Listed(_)
+        ));
+        let long = Admitted::of(ids(RECOLLECT_LIST_MAX + 1));
+        assert!(matches!(long, Admitted::Checked(_)));
+        assert_eq!(long.count(), Some(RECOLLECT_LIST_MAX + 1));
+        assert!(long.has("c1000") && !long.has("other"));
+        assert_eq!(Admitted::All.count(), None);
+    }
 }
 
 #[cfg(test)]
@@ -1334,10 +1473,19 @@ pub async fn list(
     if let Err(resp) = parse_tree(params.tree.as_deref()) {
         return resp;
     }
+    // Read once per request, so every page of a filtered walk sees one group.
+    let only = match params.group.as_deref() {
+        Some(id) => match crate::terminal::groups::sessions_of(&state, id).await {
+            Ok(sids) => Some(sids),
+            Err(resp) => return resp,
+        },
+        None => None,
+    };
     if !undistilled && params.since.is_none() {
         let (out, had_more) = list_page(
             &state,
             &params,
+            only.as_deref(),
             &rule,
             &project_filter,
             &substance,
@@ -1372,6 +1520,7 @@ pub async fn list(
         let (page, had_more) = list_page(
             &state,
             &params,
+            only.as_deref(),
             &rule,
             &project_filter,
             &substance,
@@ -1470,6 +1619,7 @@ fn note_memory_count_probe(ids: &[String]) {
 async fn list_page(
     state: &Arc<KbHandles>,
     params: &ListParams,
+    only: Option<&[String]>,
     rule: &ProjectRule,
     project_filter: &ProjectFilter,
     substance: &[String],
@@ -1489,7 +1639,9 @@ async fn list_page(
     let tree_collapsed = parse_tree(params.tree.as_deref()).unwrap_or(true);
     // V0045/seg1 — validated by `list` before this point; a malformed value
     // can only reach here through a future caller, where it reads as "off".
-    let collapse_logical = parse_collapse(params.collapse.as_deref()).unwrap_or(false);
+    // A group lists each logical session once.
+    let collapse_logical =
+        only.is_some() || parse_collapse(params.collapse.as_deref()).unwrap_or(false);
     // FF-D — fan out each kb's sessions_list concurrently (bounded,
     // submission-ordered), then flatten in BTreeMap order. Pure reads; the
     // deferred title/memory_count enrichment + final sort below are unchanged.
@@ -1502,7 +1654,8 @@ async fn list_page(
         futs.push(Box::pin(async move {
             let rows = match ctx
                 .storage
-                .sessions_list_with(
+                .sessions_list_of(
+                    only.map(<[String]>::to_vec),
                     per_kb,
                     cursor,
                     cursor_id.clone(),
@@ -5628,9 +5781,21 @@ pub async fn why(
 
 const RECOLLECT_DEFAULT_LIMIT: u32 = 8;
 const RECOLLECT_MAX_LIMIT: u32 = 30;
-/// Per-corpus candidate pool — over-fetch so a session ranked just past the
-/// page still reaches the cross-kb rerank.
-const RECOLLECT_POOL: u32 = 60;
+/// How many captures a corpus is asked for, one reading after the other. More
+/// than a page, so a session ranked just past it still reaches the cross-kb
+/// rerank. The next reading is made only while the one before gave fewer than
+/// [`RECOLLECT_WANTED`] conversations, which happens when most of the captures
+/// are helpers of a few, or belong to sessions a filter leaves out.
+const RECOLLECT_DEPTHS: [u32; 3] = [60, 240, 960];
+/// The longest the deeper readings of a corpus may take together, and never
+/// more than half of what is left of the request's deadline. The answer of the
+/// first reading waits for them, and so do the other corpora.
+const RECOLLECT_DEEPER_CAP: std::time::Duration = std::time::Duration::from_secs(3);
+/// The conversations of the largest page.
+const RECOLLECT_WANTED: usize = RECOLLECT_MAX_LIMIT as usize;
+/// Most ids a query is given as a list. A filter that keeps more captures is
+/// checked on what each reading found.
+const RECOLLECT_LIST_MAX: usize = 1_000;
 
 #[derive(Debug, Deserialize)]
 pub struct RecollectParams {
@@ -5643,13 +5808,14 @@ pub struct RecollectParams {
     /// Restrict to one project (the `folder` basename or full cwd).
     pub folder: Option<String>,
     /// Restrict to one project, as in the sessions list.
-    /// Composes (AND) with `folder=` when both are given; applied Rust-side
-    /// alongside the existing `folder`/`since` post-fetch filters (step 4
-    /// below — recollect already does a full metadata fetch before
-    /// filtering, so there's no cursor to desync).
+    /// Every filter composes (AND) with the others, and all of them are
+    /// applied before the captures are counted.
     pub project: Option<String>,
-    /// Relative recency window over `started_at`: `day|week|month|year`.
+    /// `day|week|month|year`, back from now. A session is in it when its last
+    /// activity is, whenever it began.
     pub since: Option<String>,
+    /// Csv of tools, as in the sessions list; an unknown one is a 400.
+    pub harness: Option<String>,
     pub limit: Option<u32>,
     /// Optional recollect budget in milliseconds. An arm that misses it is
     /// dropped and named in `degraded` (`error_class: timeout`); absent
@@ -5663,6 +5829,21 @@ pub struct RecollectParams {
     /// lanes it composes.
     #[serde(skip)]
     pub(crate) embed_misses: crate::routes::context::EmbedMisses,
+    /// Never a query parameter: what `POST /api/sessions/find` adds.
+    #[serde(skip)]
+    pub(crate) find: RecollectForFind,
+}
+
+/// What only `POST /api/sessions/find` asks of [`recollect_compose`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RecollectForFind {
+    /// A period in unix seconds, as [`SessionScope`] has it.
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    /// An error can repeat the words it was asked with: say in the log that
+    /// something failed, and not how. The words are not kept with their
+    /// vector either, because that list goes to the disk.
+    pub quiet: bool,
 }
 
 /// R3 — one recollected session: the match + the SURFACED signals the agent
@@ -5718,6 +5899,299 @@ pub struct RecollectSessionOut {
     pub helper_name: Option<String>,
 }
 
+/// One capture a search found, best first from 0 among those its filters keep.
+pub(super) struct RecollectHit {
+    /// #11 — always the CANONICAL (JSONL-recovered) sqlite id, never the raw
+    /// lance `kb_session` meta.
+    pub(super) session_id: String,
+    kb: String,
+    summary: Option<String>,
+    pub(super) rank: usize,
+}
+
+/// The captures of one corpus a search may answer with.
+enum Admitted {
+    All,
+    /// Few enough to be named in the query itself.
+    Listed(Vec<String>),
+    /// Checked on what the query found.
+    Checked(HashSet<String>),
+}
+
+impl Admitted {
+    fn of(ids: Vec<String>) -> Self {
+        if ids.len() > RECOLLECT_LIST_MAX {
+            Self::Checked(ids.into_iter().collect())
+        } else {
+            Self::Listed(ids)
+        }
+    }
+
+    fn has(&self, id: &str) -> bool {
+        match self {
+            Self::All | Self::Listed(_) => true,
+            Self::Checked(ids) => ids.contains(id),
+        }
+    }
+
+    /// How many there are; `None` when nobody counted.
+    fn count(&self) -> Option<usize> {
+        match self {
+            Self::All => None,
+            Self::Listed(ids) => Some(ids.len()),
+            Self::Checked(ids) => Some(ids.len()),
+        }
+    }
+}
+
+/// What one reading of a corpus gave.
+struct Reading<T> {
+    hits: Vec<T>,
+    /// The distinct conversations among `hits`, helpers counted as their root.
+    conversations: usize,
+    /// No capture that could match is left.
+    exhausted: bool,
+}
+
+/// Read a corpus deeper until there are enough conversations. `true`: it
+/// stopped with fewer, and captures are left that nobody looked at. A deeper
+/// reading that fails or is too late takes nothing from the one before it, and
+/// all of them together get [`RECOLLECT_DEEPER_CAP`] at most.
+async fn read_deeper<T, F>(
+    deadline: Option<std::time::Instant>,
+    mut read: impl FnMut(u32) -> F,
+) -> Result<(Vec<T>, bool), crate::routes::context::QueryErrorClass>
+where
+    F: std::future::Future<Output = Result<Reading<T>, crate::routes::context::QueryErrorClass>>,
+{
+    use crate::routes::context::{within_deadline, QueryErrorClass};
+    let mut found: Option<Vec<T>> = None;
+    // The first reading has the whole deadline.
+    let mut until = deadline;
+    for depth in RECOLLECT_DEPTHS {
+        let got = within_deadline(until, read(depth)).await;
+        match got.unwrap_or(Err(QueryErrorClass::Timeout)) {
+            Ok(r) if r.exhausted || r.conversations >= RECOLLECT_WANTED => {
+                return Ok((r.hits, false));
+            }
+            Ok(r) => {
+                if found.is_none() {
+                    let now = std::time::Instant::now();
+                    let share = deadline.map(|d| d.saturating_duration_since(now) / 2);
+                    let share = share.map_or(RECOLLECT_DEEPER_CAP, |s| s.min(RECOLLECT_DEEPER_CAP));
+                    until = Some(now + share);
+                }
+                found = Some(r.hits);
+            }
+            Err(class) => return found.map(|hits| (hits, true)).ok_or(class),
+        }
+    }
+    Ok((found.unwrap_or_default(), true))
+}
+
+/// One corpus and what is searched for in it.
+struct RecollectCorpus<'a> {
+    kb: &'a kb_core::types::KbName,
+    storage: &'a kb_core::storage::actor::StorageHandle,
+    rows: kb_core::storage::lance::RowFilter,
+    q: &'a str,
+    /// `None`: words only.
+    vector: Option<Vec<f32>>,
+    admitted: Admitted,
+    /// Count a helper as its root.
+    fold: bool,
+    /// Count the parts of a chain as one conversation.
+    chains: bool,
+    /// A session that is never in the answer.
+    exclude: Option<&'a str>,
+    /// See [`RecollectForFind::quiet`].
+    quiet: bool,
+}
+
+impl RecollectCorpus<'_> {
+    async fn read(
+        &self,
+        depth: u32,
+    ) -> Result<Reading<RecollectHit>, crate::routes::context::QueryErrorClass> {
+        let q = self.q.to_string();
+        let vector = self.vector.clone();
+        let rows = match (&self.admitted, vector) {
+            (Admitted::Listed(ids), vector) => {
+                self.storage
+                    .ranked_among(q, vector, depth, self.rows, ids.clone())
+                    .await
+            }
+            (_, Some(vector)) => {
+                self.storage
+                    .hybrid_query_in(q, vector, depth, self.rows)
+                    .await
+            }
+            (_, None) => self.storage.bm25_query_in(q, depth, false, self.rows).await,
+        };
+        let rows = rows.map_err(|e| {
+            if self.quiet {
+                tracing::warn!(kb = %self.kb, "a search in conversations failed");
+            } else {
+                tracing::warn!(kb = %self.kb, error = %e, "recollect query failed");
+            }
+            crate::routes::context::classify_query_error(&e.to_string())
+        })?;
+        let ran_out = rows.len() < depth as usize;
+        // Keep only session digests, and dense-rank them. Identity is carried
+        // as the lance artifact id — NOT `d.kb_session`, which is the raw
+        // `<meta name="kb-session">` value and can be a capture-hook-dirty
+        // hint (trailing dash / truncation, #11); the canonical session id
+        // is resolved below via the sqlite `artifact_id` join.
+        let found: Vec<(String, Option<String>)> = rows
+            .into_iter()
+            .filter(|d| {
+                d.kb_category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
+                    && self.admitted.has(&d.id)
+            })
+            .map(|d| (d.id, d.summary))
+            .collect();
+        let exhausted = ran_out || self.admitted.count().is_some_and(|n| found.len() >= n);
+        if found.is_empty() {
+            return Ok(Reading {
+                hits: Vec::new(),
+                conversations: 0,
+                exhausted,
+            });
+        }
+        let artifact_ids = found.iter().map(|(id, _)| id.clone()).collect();
+        let captures = self.storage.sessions_get_by_artifact_ids(artifact_ids);
+        let captures = captures.await.map_err(|e| {
+            tracing::warn!(kb = %self.kb, error = %e, "sessions_get_by_artifact_ids failed");
+            crate::routes::context::classify_query_error(&e.to_string())
+        })?;
+        let mut conversations: HashSet<String> = HashSet::new();
+        let mut by_artifact: HashMap<String, String> = HashMap::new();
+        for c in captures {
+            if self.exclude != Some(c.session_id.as_str()) {
+                let root = c.root_session_id.filter(|root| {
+                    self.fold && *root != c.session_id && self.exclude != Some(root.as_str())
+                });
+                let whole = root.or(c.segment_of.filter(|_| self.chains));
+                conversations.insert(whole.unwrap_or_else(|| c.session_id.clone()));
+            }
+            by_artifact.insert(c.artifact_id, c.session_id);
+        }
+        let hits = found
+            .into_iter()
+            .enumerate()
+            .filter_map(|(rank, (artifact_id, summary))| {
+                Some(RecollectHit {
+                    session_id: by_artifact.get(&artifact_id)?.clone(),
+                    kb: self.kb.as_str().to_string(),
+                    summary,
+                    rank,
+                })
+            })
+            .collect();
+        Ok(Reading {
+            hits,
+            conversations: conversations.len(),
+            exhausted,
+        })
+    }
+}
+
+/// The captures of a corpus that `scope` keeps, once its search index is ready.
+async fn admitted_captures(
+    kb: &kb_core::types::KbName,
+    storage: &kb_core::storage::actor::StorageHandle,
+    scope: &SessionScope,
+) -> Result<Admitted, crate::routes::context::QueryErrorClass> {
+    // ensure_* returns Ok when the index already exists; a real Err
+    // would make the query fail with a less-specific message. Skip
+    // this corpus (invariant #28) rather than swallow-and-continue.
+    storage.ensure_fts_index().await.map_err(|e| {
+        tracing::warn!(kb = %kb, error = %e, "recollect: ensure_fts_index failed; skipping corpus");
+        crate::routes::context::classify_query_error(&e.to_string())
+    })?;
+    if scope.keeps_all() {
+        return Ok(Admitted::All);
+    }
+    let ids = storage.sessions_in_scope(scope.clone()).await;
+    ids.map(Admitted::of).map_err(|e| {
+        tracing::warn!(kb = %kb, error = %e, "recollect: sessions_in_scope failed; skipping corpus");
+        crate::routes::context::classify_query_error(&e.to_string())
+    })
+}
+
+/// What [`word_hits`] found.
+#[derive(Default)]
+pub(super) struct WordHits {
+    /// Best first in each corpus, one corpus after the other.
+    pub hits: Vec<RecollectHit>,
+    /// The corpora that did not answer, as lane `words`.
+    pub degraded: Vec<crate::routes::context::DegradedLane>,
+    /// Captures are left that nobody looked at.
+    pub more: bool,
+    /// Every corpus asked was silent.
+    pub silent: bool,
+}
+
+/// The word half of recollect by itself: the captures `scope` keeps that have
+/// words of `q`, in every corpus, helpers counted as their root. No model has a
+/// part in it. Nothing of `q` reaches the log.
+pub(super) async fn word_hits(
+    state: &KbHandles,
+    q: &str,
+    scope: &SessionScope,
+    deadline: Option<std::time::Instant>,
+) -> WordHits {
+    use crate::routes::context::{degraded_of, within_deadline, QueryErrorClass};
+    let transcripts = kb_core::storage::lance::RowFilter::Transcripts;
+    let corpora = state
+        .corpora_holding(state.kbs.iter().collect(), transcripts, deadline)
+        .await;
+    type Answer = Result<(Vec<RecollectHit>, bool), QueryErrorClass>;
+    let mut futs: Vec<super::CorpusFut<'_, Answer>> = Vec::new();
+    for &(kb, ctx, rows) in &corpora {
+        futs.push(Box::pin(async move {
+            let ready = admitted_captures(kb, &ctx.storage, scope);
+            let admitted = within_deadline(deadline, ready)
+                .await
+                .unwrap_or(Err(QueryErrorClass::Timeout))?;
+            if admitted.count() == Some(0) {
+                return Ok((Vec::new(), false));
+            }
+            let corpus = RecollectCorpus {
+                kb,
+                storage: &ctx.storage,
+                rows,
+                q,
+                vector: None,
+                admitted,
+                fold: true,
+                chains: true,
+                exclude: None,
+                quiet: true,
+            };
+            read_deeper(deadline, |depth| corpus.read(depth)).await
+        }));
+    }
+    let mut found = WordHits::default();
+    for (answer, (kb, ..)) in super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .zip(&corpora)
+    {
+        match answer {
+            Ok((hits, more)) => {
+                found.hits.extend(hits);
+                found.more |= more;
+            }
+            Err(class) => found
+                .degraded
+                .push(degraded_of(kb.as_str(), "words", class)),
+        }
+    }
+    found.silent = !corpora.is_empty() && found.degraded.len() == corpora.len();
+    found
+}
+
 /// One result row after folding: whose row it is, and which of the ranked
 /// hits (by index) give its position and name its helper.
 #[derive(Debug, PartialEq, Eq)]
@@ -5760,34 +6234,61 @@ async fn session_rows_by_id(
     state: &KbHandles,
     ids: &[String],
 ) -> std::collections::BTreeMap<String, SessionOut> {
-    let mut futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
+    session_rows_until(state, ids, None, "").await.0
+}
+
+/// [`session_rows_by_id`], by `deadline`. When a row is missing, also the
+/// corpora that did not answer, as lane `lane`: it may be theirs.
+pub(super) async fn session_rows_until(
+    state: &KbHandles,
+    ids: &[String],
+    deadline: Option<std::time::Instant>,
+    lane: &str,
+) -> (
+    std::collections::BTreeMap<String, SessionOut>,
+    Vec<crate::routes::context::DegradedLane>,
+) {
+    use crate::routes::context::{classify_query_error, degraded_of, within_deadline};
+    use crate::routes::context::{DegradedLane, QueryErrorClass};
+    type Answer = Result<Vec<(String, SessionOut)>, DegradedLane>;
+    let mut futs: Vec<super::CorpusFut<'_, Answer>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
-            ctx.storage
-                .sessions_get_many(ids.to_vec())
-                .await
-                .map(|rows| {
-                    rows.into_iter()
-                        .map(|row| {
-                            let so = SessionOut::from_row(kb_name.as_str(), row);
-                            (so.session_id.clone(), so)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+            let read = ctx.storage.sessions_get_many(ids.to_vec());
+            let class = match within_deadline(deadline, read).await {
+                Ok(Ok(rows)) => {
+                    let named = rows.into_iter().map(|row| {
+                        let so = SessionOut::from_row(kb_name.as_str(), row);
+                        (so.session_id.clone(), so)
+                    });
+                    let named: Vec<(String, SessionOut)> = named.collect();
+                    return Ok(named);
+                }
+                Ok(Err(e)) => classify_query_error(&e.to_string()),
+                Err(()) => QueryErrorClass::Timeout,
+            };
+            tracing::warn!(kb = %kb_name, ?class, "session rows by id: no answer");
+            Err(degraded_of(kb_name.as_str(), lane, class))
         }));
     }
     let mut out = std::collections::BTreeMap::new();
+    let mut silent = Vec::new();
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    for (sid, so) in super::buffered_join(futs, state.fanout_cap)
-        .await
-        .into_iter()
-        .flatten()
-    {
-        out.entry(sid).or_insert(so);
+    for answer in super::buffered_join(futs, state.fanout_cap).await {
+        match answer {
+            Ok(rows) => {
+                for (sid, so) in rows {
+                    out.entry(sid).or_insert(so);
+                }
+            }
+            Err(lane) => silent.push(lane),
+        }
     }
-    out
+    if ids.iter().all(|id| out.contains_key(id)) {
+        silent.clear();
+    }
+    (out, silent)
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -5803,6 +6304,12 @@ pub struct RecollectResponse {
         ts(as = "Option<Vec<crate::routes::context::DegradedLane>>", optional)
     )]
     pub degraded: Vec<crate::routes::context::DegradedLane>,
+    /// `true`: there are fewer conversations here than the largest page
+    /// holds, and the search stopped before it had looked at every capture
+    /// the filters keep. Others may match. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub more_not_read: bool,
 }
 
 fn since_window_secs(s: &str) -> Option<i64> {
@@ -6081,8 +6588,8 @@ pub async fn backfill_project_key(
     Json(resp)
 }
 
-/// `GET /api/sessions/recollect?q=&folder=&since=&limit=` (R3) — semantic
-/// "has something like this been done?" over the R1 insight digests. Federated
+/// `GET /api/sessions/recollect?q=&folder=&project=&since=&harness=&limit=`
+/// (R3) — semantic "has something like this been done?" over the R1 insight digests. Federated
 /// hybrid (or BM25) search restricted to session digests, re-ranked
 /// deterministically by relevance × recency with the success / error / recency
 /// signals SURFACED (never buried) and a query-time staleness flag. Pull-only:
@@ -6148,6 +6655,7 @@ pub(crate) async fn recollect_compose(
         .unwrap_or(RECOLLECT_DEFAULT_LIMIT)
         .clamp(1, RECOLLECT_MAX_LIMIT) as usize;
     let tree_collapsed = parse_tree(params.tree.as_deref())?;
+    let harness = parse_harness_csv(params.harness.as_deref().unwrap_or_default())?;
 
     let deadline = crate::routes::context::deadline_at(params.deadline_ms);
     if deadline.is_some_and(|d| {
@@ -6169,6 +6677,7 @@ pub(crate) async fn recollect_compose(
             sessions: Vec::new(),
             ms: started.elapsed().as_millis() as u64,
             degraded,
+            more_not_read: false,
         });
     }
 
@@ -6198,11 +6707,12 @@ pub(crate) async fn recollect_compose(
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = vec_by_model.entry(model) {
+                let keep = !params.find.quiet;
                 match crate::routes::context::embed_within_share(
                     deadline,
                     &params.embed_misses,
                     model,
-                    crate::embed_cache::embed_query(&state.embed_cache, emb, &q),
+                    crate::embed_cache::embed_query_keeping(&state.embed_cache, emb, &q, keep),
                 )
                 .await
                 {
@@ -6210,7 +6720,14 @@ pub(crate) async fn recollect_compose(
                         slot.insert(out.vec);
                     }
                     Ok(Err(e)) => {
-                        tracing::warn!(model, error = %e, "recollect: query embed failed; falling back to keyword");
+                        if params.find.quiet {
+                            tracing::warn!(
+                                model,
+                                "a search in conversations: no embedding; words only"
+                            );
+                        } else {
+                            tracing::warn!(model, error = %e, "recollect: query embed failed; falling back to keyword");
+                        }
                         embed_failures
                             .insert(model, crate::routes::context::QueryErrorClass::Embed);
                     }
@@ -6227,176 +6744,128 @@ pub(crate) async fn recollect_compose(
         }
     }
 
-    // 1. Per-corpus search → keep ONLY session digests, dense-rank them.
-    struct Hit {
-        /// #11 — always the CANONICAL (JSONL-recovered) sqlite id, resolved
-        /// per-corpus below via `sessions_get_by_artifact_ids`; never the raw
-        /// lance `kb_session` meta.
-        session_id: String,
-        kb: String,
-        summary: Option<String>,
-        rank: usize,
-    }
-    let q_ref = &q;
+    // 1. Which sessions may answer, decided before any capture is counted.
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let asked_project = params.project.as_deref().map(str::trim).unwrap_or_default();
+    // Without a project to look for, the rule is only read for the rows found.
+    let rule = if asked_project.is_empty() {
+        None
+    } else {
+        Some(project_rule(&state).await)
+    };
+    let scope = SessionScope {
+        project: rule
+            .as_ref()
+            .map(|r| r.filter(asked_project))
+            .unwrap_or_default(),
+        folder: params
+            .folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        from: params
+            .since
+            .as_deref()
+            .and_then(since_window_secs)
+            .map(|w| now_unix - w)
+            .or(params.find.from),
+        until: params.find.until,
+        harness,
+    };
+
+    // 2. Per-corpus search over the session digests.
+    // R7 — the source session is never "similar to itself".
+    let exclude = exclude_session.as_deref();
+    let q_ref = q.as_str();
+    let scope_ref = &scope;
     let vbm = &vec_by_model;
     let efm = &embed_failures;
-    let mut futs: Vec<
-        super::CorpusFut<'_, (Vec<Hit>, Option<crate::routes::context::DegradedLane>)>,
-    > = Vec::new();
+    let quiet = params.find.quiet;
+    type Answer = (
+        Vec<RecollectHit>,
+        Option<crate::routes::context::DegradedLane>,
+        bool,
+    );
+    let mut futs: Vec<super::CorpusFut<'_, Answer>> = Vec::new();
     for &(kb_name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
-            let work = async move {
-                // ensure_* returns Ok when the index already exists; a real Err
-                // would make the query fail with a less-specific message. Skip
-                // this corpus (invariant #28) rather than swallow-and-continue.
-                if let Err(e) = ctx.storage.ensure_fts_index().await {
-                    tracing::warn!(
-                        kb = %kb_name,
-                        error = %e,
-                        "recollect: ensure_fts_index failed; skipping corpus"
-                    );
-                    return (
-                        Vec::new(),
-                        Some(crate::routes::context::degraded_of(
-                            kb_name.as_str(),
-                            "recollect",
-                            crate::routes::context::classify_query_error(&e.to_string()),
-                        )),
-                    );
-                }
-                // Model name is cached beside the mutex, so no embedder guard
-                // is taken here (and none can cross the await below, #15).
-                let model_vec = ctx.embedder.as_ref().and_then(|emb| {
-                    let m = crate::embed_cache::embedder_model_name(emb);
-                    vbm.get(m).cloned()
-                });
-                let embed_miss: Option<crate::routes::context::DegradedLane> =
-                    match (&ctx.embedder, &model_vec) {
-                        (Some(emb), None) => {
-                            let m = crate::embed_cache::embedder_model_name(emb);
-                            Some(crate::routes::context::degraded_of(
-                                kb_name.as_str(),
-                                "recollect.vector",
-                                efm.get(m)
-                                    .copied()
-                                    .unwrap_or(crate::routes::context::QueryErrorClass::Embed),
-                            ))
-                        }
-                        _ => None,
-                    };
-                let rows = match model_vec {
-                    Some(v) => {
-                        ctx.storage
-                            .hybrid_query_in(q_ref.clone(), v, RECOLLECT_POOL, filter)
-                            .await
-                    }
-                    None => {
-                        ctx.storage
-                            .bm25_query_in(q_ref.clone(), RECOLLECT_POOL, false, filter)
-                            .await
-                    }
-                };
-                let rows = match rows {
-                    Ok(rows) => rows,
-                    Err(e) => {
-                        tracing::warn!(kb = %kb_name, error = %e, "recollect query failed");
-                        return (
-                            Vec::new(),
-                            Some(crate::routes::context::degraded_of(
-                                kb_name.as_str(),
-                                "recollect",
-                                crate::routes::context::classify_query_error(&e.to_string()),
-                            )),
-                        );
-                    }
-                };
-                // Keep only session digests; dense-rank them (rank 0 = best match
-                // among this corpus's sessions). Identity is carried as the lance
-                // artifact id — NOT `d.kb_session`, which is the raw
-                // `<meta name="kb-session">` value and can be a capture-hook-dirty
-                // hint (trailing dash / truncation, #11); the canonical session id
-                // is resolved below via the sqlite `artifact_id` join.
-                let cands: Vec<(usize, String, Option<String>)> = rows
-                    .into_iter()
-                    .filter(|d| {
-                        d.kb_category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
-                    })
-                    .enumerate()
-                    .map(|(rank, d)| (rank, d.id, d.summary))
-                    .collect();
-                if cands.is_empty() {
-                    return (Vec::new(), embed_miss);
-                }
-                let artifact_ids: Vec<String> = cands.iter().map(|(_, id, _)| id.clone()).collect();
-                let session_rows = match ctx.storage.sessions_get_by_artifact_ids(artifact_ids).await
-                {
-                    Ok(rows) => rows,
-                    Err(e) => {
-                        tracing::warn!(kb = %kb_name, error = %e, "sessions_get_by_artifact_ids failed");
-                        return (
-                            Vec::new(),
-                            Some(crate::routes::context::degraded_of(
-                                kb_name.as_str(),
-                                "recollect",
-                                crate::routes::context::classify_query_error(&e.to_string()),
-                            )),
-                        );
-                    }
-                };
-                let by_artifact: std::collections::HashMap<String, String> = session_rows
-                    .into_iter()
-                    .map(|r| (r.artifact_id, r.session_id))
-                    .collect();
-                let hits = cands
-                    .into_iter()
-                    .filter_map(|(rank, artifact_id, summary)| {
-                        let session_id = by_artifact.get(&artifact_id)?.clone();
-                        Some(Hit {
-                            session_id,
-                            kb: kb_name.as_str().to_string(),
-                            summary,
-                            rank,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                (hits, embed_miss)
+            let miss = |lane: &str, class: crate::routes::context::QueryErrorClass| {
+                Some(crate::routes::context::degraded_of(
+                    kb_name.as_str(),
+                    lane,
+                    class,
+                ))
             };
-            match crate::routes::context::within_deadline(deadline, work).await {
-                Ok(v) => v,
-                Err(()) => (
-                    Vec::new(),
-                    Some(crate::routes::context::degraded_of(
-                        kb_name.as_str(),
-                        "recollect",
-                        crate::routes::context::QueryErrorClass::Timeout,
-                    )),
+            let ready = admitted_captures(kb_name, &ctx.storage, scope_ref);
+            let admitted = crate::routes::context::within_deadline(deadline, ready)
+                .await
+                .unwrap_or(Err(crate::routes::context::QueryErrorClass::Timeout));
+            let admitted = match admitted {
+                Ok(a) if a.count() == Some(0) => return (Vec::new(), None, false),
+                Ok(a) => a,
+                Err(class) => return (Vec::new(), miss("recollect", class), false),
+            };
+            // Model name is cached beside the mutex, so no embedder guard
+            // is taken here (and none can cross an await, #15).
+            let model = ctx
+                .embedder
+                .as_ref()
+                .map(crate::embed_cache::embedder_model_name);
+            let vector = model.and_then(|m| vbm.get(m).cloned());
+            let embed_miss = match (model, &vector) {
+                (Some(m), None) => miss(
+                    "recollect.vector",
+                    efm.get(m)
+                        .copied()
+                        .unwrap_or(crate::routes::context::QueryErrorClass::Embed),
                 ),
+                _ => None,
+            };
+            let corpus = RecollectCorpus {
+                kb: kb_name,
+                storage: &ctx.storage,
+                rows: filter,
+                q: q_ref,
+                vector,
+                admitted,
+                fold: tree_collapsed,
+                chains: quiet,
+                exclude,
+                quiet,
+            };
+            match read_deeper(deadline, |depth| corpus.read(depth)).await {
+                Ok((hits, more)) => (hits, embed_miss, more),
+                Err(class) => (Vec::new(), miss("recollect", class), false),
             }
         }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
     let mut degraded = Vec::new();
-    let mut raw_hits: Vec<Hit> = Vec::new();
-    for (hits, lane) in super::buffered_join(futs, state.fanout_cap).await {
+    let mut raw_hits: Vec<RecollectHit> = Vec::new();
+    let mut more_not_read = false;
+    for (hits, lane, more) in super::buffered_join(futs, state.fanout_cap).await {
         raw_hits.extend(hits);
-        if let Some(d) = lane {
-            degraded.push(d);
-        }
+        degraded.extend(lane);
+        more_not_read |= more;
     }
     if raw_hits.is_empty() {
         return Ok(RecollectResponse {
             sessions: Vec::new(),
             ms: started.elapsed().as_millis() as u64,
             degraded,
+            more_not_read,
         });
     }
 
-    // 2. Dedup by session id (best/lowest rank; first-wins on ties).
-    // R7 — never return the source session as "similar to itself"; excluded at
-    // dedup (before rerank/truncate) so it can't consume a result slot.
-    let exclude = exclude_session.as_deref();
-    let mut best: std::collections::BTreeMap<String, Hit> = std::collections::BTreeMap::new();
+    // 3. Dedup by session id (best/lowest rank; first-wins on ties). The
+    // source of `similar_to` is left out here, so it takes no result slot.
+    let mut best: std::collections::BTreeMap<String, RecollectHit> =
+        std::collections::BTreeMap::new();
     for h in raw_hits {
         if Some(h.session_id.as_str()) == exclude {
             continue;
@@ -6409,47 +6878,21 @@ pub(crate) async fn recollect_compose(
         }
     }
 
-    // 3. Batch session metadata (one IN-query per corpus; first-wins).
+    // 4. Batch session metadata (one IN-query per corpus; first-wins) and
+    // build the rerank candidates.
     let ids: Vec<String> = best.keys().cloned().collect();
     let mut meta = session_rows_by_id(&state, &ids).await;
-
-    // 4. since/folder filters; build rerank candidates.
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let since_floor = params
-        .since
-        .as_deref()
-        .and_then(since_window_secs)
-        .map(|w| now_unix - w);
-    let folder_filter = params
-        .folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let rule = project_rule(&state).await;
-    let project_filter = rule.filter(params.project.as_deref().unwrap_or_default());
+    let rule = match rule {
+        Some(rule) => rule,
+        None => project_rule(&state).await,
+    };
     let mut cands: Vec<kb_core::sessions::RecollectCandidate> = Vec::new();
-    let mut joined: std::collections::BTreeMap<String, (Hit, SessionOut)> =
+    let mut joined: std::collections::BTreeMap<String, (RecollectHit, SessionOut)> =
         std::collections::BTreeMap::new();
     for (sid, hit) in best {
         let Some(so) = meta.remove(&sid) else {
             continue;
         };
-        if let Some(floor) = since_floor {
-            if so.started_at < floor {
-                continue;
-            }
-        }
-        if let Some(f) = folder_filter {
-            if so.folder.as_deref() != Some(f) && so.cwd.as_deref() != Some(f) {
-                continue;
-            }
-        }
-        if !project_filter.matches(so.project_facts()) {
-            continue;
-        }
         cands.push(kb_core::sessions::RecollectCandidate {
             session_id: sid.clone(),
             rank: hit.rank,
@@ -6495,6 +6938,8 @@ pub(crate) async fn recollect_compose(
         })
         .collect();
     let mut rows = fold_helpers(&ranked);
+    // Another corpus may have filled the page.
+    more_not_read &= rows.len() < RECOLLECT_WANTED;
     rows.truncate(limit);
 
     // 6. Capped set: commit count + staleness + assemble. Every session's
@@ -6552,6 +6997,7 @@ pub(crate) async fn recollect_compose(
         sessions,
         ms: started.elapsed().as_millis() as u64,
         degraded,
+        more_not_read,
     })
 }
 
@@ -10575,6 +11021,13 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
             .live_registry
             .record_resent(row, now_unix, effect, term_str);
         let applied = outcome.is_some();
+        let holds = state
+            .live_registry
+            .term_for_session(&session_id, now_unix)
+            .filter(|_| applied);
+        if let Some(term) = holds {
+            crate::terminal::groups::follow(&state, &session_id, &term);
+        }
         if let Some(mut payload) = outcome.and_then(|o| session_state_event(&state, &o)) {
             payload["resent"] = true.into();
             state.bus.emit("session.state", payload);
@@ -10605,6 +11058,11 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         body.event == "start",
         term_str,
     );
+    if outcome.late_end {
+        // An older program of a session that another one goes on with: nothing
+        // that belongs to the session ends with it.
+        return beat_answer(&outcome);
+    }
     if had_term_claim && outcome.row.term.is_none() && terminal_enabled {
         tracing::debug!(
             session = %outcome.row.session_id,
@@ -10623,6 +11081,8 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         .term_for_session(&outcome.row.session_id, now_unix)
         .filter(|term| term_before.as_ref() != Some(term))
     {
+        // It stands where its terminal does, or brings its own place.
+        crate::terminal::groups::follow(&state, &outcome.row.session_id, &term);
         crate::terminal::events::emit_row_changed(&state, &term);
         // Its screen can be read from now on.
         state.terminals.asks.wake();
@@ -10729,6 +11189,11 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         _ => {}
     }
 
+    beat_answer(&outcome)
+}
+
+/// How the session stands after a beat.
+fn beat_answer(outcome: &crate::live_registry::RecordOutcome) -> Response {
     Json(serde_json::json!({
         "ok": true,
         "session_id": outcome.row.session_id,
@@ -10845,10 +11310,13 @@ pub struct LiveStatusRow {
     pub term: Option<String>,
     /// Where the session runs, seen from kb's own terminals: `terminal` is the
     /// bound row, `inside` says it runs in one of them but is not its program
-    /// (a helper), `outside` says it runs in none. Absent = not known: a
-    /// capture row, an ended one, `[terminal]` off, a claim younger than 20 s,
-    /// or a harness whose beats never name a terminal. Display only. It names
-    /// no terminal and no path, so it passes the non-loopback scrub.
+    /// (a helper), `outside` says it runs in none. For Claude and omp the
+    /// runner says which program holds the session now, so it is there for as
+    /// long as the session runs, however silent, and on a capture row too.
+    /// Without that answer it is what the beats said, while they are not hours
+    /// old. Absent = it does not run, or nobody knows where. Display only. It
+    /// names no program, no terminal and no path, so it passes the non-loopback
+    /// scrub.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub place: Option<RunPlace>,
@@ -11241,6 +11709,36 @@ fn tier0_rows(
     group_tier0_rows(rows)
 }
 
+/// `list` with the captures of the sessions in `held` that it does not have.
+/// Whole sessions: of a long one all its parts, so that [`tier0_rows`] keeps the
+/// one saved last.
+async fn with_held(
+    ctx: &crate::state::KbContext,
+    mut list: Vec<kb_core::storage::sqlite::SessionRow>,
+    held: &[String],
+) -> Vec<kb_core::storage::sqlite::SessionRow> {
+    let mut ids: Vec<String> = Vec::new();
+    for sid in held {
+        let have = |r: &kb_core::storage::sqlite::SessionRow| {
+            r.segment_of.as_ref().unwrap_or(&r.session_id) == sid
+        };
+        if list.iter().any(have) {
+            continue;
+        }
+        match ctx.storage.sessions_chain(sid.clone()).await {
+            Ok(parts) => ids.extend(parts.into_iter().map(|p| p.session_id)),
+            Err(e) => tracing::warn!(error = %e, "sessions_chain failed in live_status"),
+        }
+    }
+    if !ids.is_empty() {
+        match ctx.storage.sessions_get_many(ids).await {
+            Ok(rows) => list.extend(rows),
+            Err(e) => tracing::warn!(error = %e, "sessions_get_many failed in live_status"),
+        }
+    }
+    list
+}
+
 /// `GET /api/sessions/live-status?state=&harness=&project=&limit=` —
 /// LSC-2's merged cockpit read (design §6 "Routes"): every registry entry
 /// (`source: "hook"`, `confidence: "observed"`) PLUS a Tier-0 degraded
@@ -11290,6 +11788,7 @@ pub async fn live_status(
             project: q.project.clone(),
             blocked: wants_raw_flag(&q.blocked),
             tier0: tier0_wanted(&q),
+            holders: true,
         },
     )
     .await;
@@ -11322,6 +11821,9 @@ pub(crate) struct LiveRowsOpts {
     pub blocked: bool,
     /// Build the Tier-0 layer (landed captures with no registry entry).
     pub tier0: bool,
+    /// Ask the runner where the sessions run. Without it the place is what
+    /// their beats said last.
+    pub holders: bool,
 }
 
 impl Default for LiveRowsOpts {
@@ -11332,6 +11834,7 @@ impl Default for LiveRowsOpts {
             project: None,
             blocked: false,
             tier0: true,
+            holders: false,
         }
     }
 }
@@ -11343,7 +11846,15 @@ impl Default for LiveRowsOpts {
 /// (the full `cwd` included): a caller that is not loopback MUST run
 /// [`redact_for_non_loopback`] on every row it keeps.
 pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Vec<LiveStatusRow> {
+    // Asked before the snapshot, so that no beat is older than the rows say.
+    let look = if opts.holders {
+        crate::terminal::holders::recent(state).await
+    } else {
+        None
+    };
+    let look = look.as_deref();
     let now_unix = chrono::Utc::now().timestamp();
+    let runner_hosts = state.live_registry.terminal_hosts();
 
     // T13 — the terminal winners map, built ONCE from the snapshot.
     let terminal_enabled = state.config.read().await.terminal.enabled();
@@ -11429,10 +11940,17 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
             let bound = r
                 .term
                 .as_ref()
-                .is_some_and(|t| term_winners.get(t) == Some(&r.session_id));
-            let place = r
-                .place(bound, live_state, now_unix)
-                .filter(|_| terminal_enabled);
+                .is_some_and(|t| term_winners.get(t) == Some(&r.session_id))
+                || crate::terminal::holders::keeps_terminal(state, &r, look);
+            let place = crate::terminal::holders::place_of(
+                &r,
+                bound,
+                live_state,
+                now_unix,
+                look,
+                &runner_hosts,
+            )
+            .filter(|_| terminal_enabled);
             let term = r.term.take().filter(|_| bound && terminal_enabled);
             Some(LiveStatusRow {
                 resume: resume_command(&r.harness, &r.session_id, r.cwd.as_deref()),
@@ -11487,6 +12005,14 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
     // capture-scoped (invariant #11) and reads only sessions inside the
     // window, however many the corpus holds.
     let known_ids = &known_ids;
+    // A session that a program holds has a row however long ago it was saved.
+    let held: Vec<String> = look
+        .map(|l| l.held_ids())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|sid| !known_ids.contains(sid))
+        .collect();
+    let held = &held;
     let mut tier0_futs: Vec<super::CorpusFut<'_, Vec<LiveStatusRow>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs().into_iter().filter(|_| opts.tier0) {
         tier0_futs.push(Box::pin(async move {
@@ -11501,6 +12027,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                     return Vec::new();
                 }
             };
+            let list = with_held(ctx, list, held).await;
             tier0_rows(list)
                 .into_iter()
                 .filter(|row| !known_ids.contains(&row.session_id))
@@ -11554,6 +12081,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         project.as_deref(),
                         &row.session_id,
                     );
+                    let place = look.and_then(|l| l.place(&row.harness, &row.session_id));
                     Some(LiveStatusRow {
                         resume,
                         resume_id,
@@ -11584,7 +12112,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         last_tool_at: None,
                         background: None,
                         term: None,
-                        place: None,
+                        place,
                         status: None,
                         request: None,
                         told: None,
@@ -14316,20 +14844,49 @@ pub async fn by_terminal(
         return error_to_problem_json(&kb_core::Error::BadRequest("not a terminal id".into()))
             .into_response();
     }
+    let (sessions, degraded) = sessions_of_terminal(&state, &term, None).await;
+    Json(ByTerminalResponse {
+        term,
+        sessions,
+        degraded,
+    })
+    .into_response()
+}
+
+/// The answer of [`by_terminal`] for a valid `term`, and the corpora that did
+/// not give theirs by `deadline`.
+pub(crate) async fn sessions_of_terminal(
+    state: &KbHandles,
+    term: &str,
+    deadline: Option<std::time::Instant>,
+) -> (
+    Vec<TerminalSession>,
+    Vec<crate::routes::context::DegradedLane>,
+) {
+    use crate::routes::context::{classify_query_error, within_deadline, QueryErrorClass};
     let corpora = state
         .corpora_holding(
             state.kbs.iter().collect(),
             kb_core::storage::lance::RowFilter::Transcripts,
-            None,
+            deadline,
         )
         .await;
     // Named so the fan-out future type stays under `clippy::type_complexity`.
-    type Found = kb_core::Result<Vec<(Option<String>, TerminalSession)>>;
-    let term_ref = &term;
+    type Found = Result<Vec<(Option<String>, TerminalSession)>, QueryErrorClass>;
     let mut futs: Vec<super::CorpusFut<'_, (String, Found)>> = Vec::new();
     for &(kb_name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
-            let found = terminal_sessions_of(kb_name.as_str(), ctx, filter, term_ref).await;
+            let read = terminal_sessions_of(kb_name.as_str(), ctx, filter, term);
+            let found = match within_deadline(deadline, read).await {
+                Ok(Ok(rows)) => Ok(rows),
+                Ok(Err(e)) => {
+                    // Without the error's own text: it can quote what was asked.
+                    let class = classify_query_error(&e.to_string());
+                    tracing::warn!(kb = %kb_name, ?class, "by_terminal failed");
+                    Err(class)
+                }
+                Err(()) => Err(QueryErrorClass::Timeout),
+            };
             (kb_name.as_str().to_string(), found)
         }));
     }
@@ -14337,22 +14894,14 @@ pub async fn by_terminal(
     for (kb, answer) in super::buffered_join(futs, state.fanout_cap).await {
         match answer {
             Ok(rows) => found.extend(rows),
-            Err(e) => {
-                tracing::warn!(kb = %kb, error = %e, "by_terminal failed");
-                degraded.push(crate::routes::context::degraded_of(
-                    &kb,
-                    "by_terminal",
-                    crate::routes::context::classify_query_error(&e.to_string()),
-                ));
-            }
+            Err(class) => degraded.push(crate::routes::context::degraded_of(
+                &kb,
+                "by_terminal",
+                class,
+            )),
         }
     }
-    Json(ByTerminalResponse {
-        sessions: rank_terminal_sessions(found),
-        term,
-        degraded,
-    })
-    .into_response()
+    (rank_terminal_sessions(found), degraded)
 }
 
 /// The part of [`by_terminal`] for one corpus, each session with the id of the

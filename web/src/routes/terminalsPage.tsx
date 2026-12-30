@@ -7,8 +7,9 @@
 // open /terminals/:id. While live-status loads or fails the list still renders
 // from the term rows.
 // TERMUI: the page leads with a tally of every terminal by run state, and the
-// list is ALWAYS grouped by project (hubGroups): a project's running terminals,
-// then its completed ones folded underneath. A row says what its terminal is
+// list is ALWAYS grouped: the named groups first (terminal/groups/), then by
+// project (hubGroups). A group's running terminals come first, its completed
+// ones folded underneath. A row says what its terminal is
 // doing (HubItem), previews it on hover and warms the terminal panel.
 // HUBHOST: launching is a first-class action of this page. "New session" opens
 // the LaunchDialog; `?launch=1&resume=<sid>` OPENS it prefilled (a GET never
@@ -56,8 +57,10 @@ import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { clearCompletedPlan, isEndedRow, type ClearCompletedPlan } from "../terminal/hub/hubActions";
 import { HubItem } from "../terminal/hub/HubItem";
 import { groupHub } from "../terminal/hub/hubGroups";
+import { useFreshPlaces } from "../terminal/groups/heldPlaces";
+import { useGroups } from "../terminal/groups/useGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
-import { HubSearch, SEARCH_LABEL } from "../terminal/hub/HubSearch";
+import { HubSearch, SEARCH_LABEL, searchClosed, searchedOn, searchEntry } from "../terminal/hub/HubSearch";
 import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
@@ -96,6 +99,9 @@ import "../styles/terminalsHub.css";
 import "../styles/terminalsHubPhone.css";
 
 function HubList(): ReactElement {
+  // The page is opened: every row is under the heading it belongs to now, and stays there while it is looked at.
+  useFreshPlaces(null);
+  useGroups();
   const { terms, isLoading, isError } = useTerms();
   const confirm = useConfirm();
   const qc = useQueryClient();
@@ -106,7 +112,8 @@ function HubList(): ReactElement {
   // one the row actions use (and the CSS breakpoint), so row, header and styling agree.
   const phone = useIsMobile();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
+  // On a phone: closed, opened by its icon, or open again on the way back to what it found (without the keyboard).
+  const [searchOpen, setSearchOpen] = useState<false | "icon" | "back">(() => (searchedOn(searchEntry(loc)) ? "back" : false));
   // Terminals whose rename input or row sheet is open: the New session button steps aside.
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const markBusy = useCallback((id: string, busy: boolean) => {
@@ -142,14 +149,16 @@ function HubList(): ReactElement {
   // reopen the dialog. Only a press in the dialog ever POSTs.
   const [deep] = useState(() => {
     const u = parseHubUrl(loc.pathname, loc.search);
-    return u.launch ? { resume: u.resume, past: u.past, from: u.from } : null;
+    return u.launch ? { resume: u.resume, anyway: u.anyway, past: u.past, from: u.from } : null;
   });
   const [launchOpen, setLaunchOpen] = useState(deep !== null);
-  const [prefill, setPrefill] = useState<{ resumeSid: string } | undefined>(
-    deep?.resume ? { resumeSid: deep.resume } : undefined,
+  const [prefill, setPrefill] = useState<{ resumeSid: string; anyway?: boolean } | undefined>(
+    deep?.resume ? { resumeSid: deep.resume, anyway: deep.anyway } : undefined,
   );
   const [launchPast, setLaunchPast] = useState(deep?.past === true);
   const [launchFrom, setLaunchFrom] = useState<string | null>(deep?.from ?? null);
+  // New session in a named group, from its heading.
+  const [launchGroup, setLaunchGroup] = useState<string | undefined>(undefined);
   const newBtn = useRef<HTMLButtonElement | null>(null);
   // The choice of several terminals for one message. Its way in keeps the focus when the choice is left.
   const choosing = useMany((s) => s.on);
@@ -163,9 +172,10 @@ function HubList(): ReactElement {
     const u = parseHubUrl(loc.pathname, loc.search);
     if (!u.launch) return;
     consumedKey.current = loc.key;
-    setPrefill(u.resume ? { resumeSid: u.resume } : undefined);
+    setPrefill(u.resume ? { resumeSid: u.resume, anyway: u.anyway } : undefined);
     setLaunchPast(u.past);
     setLaunchFrom(u.from);
+    setLaunchGroup(undefined);
     setLaunchOpen(true);
     navigate(buildHubUrl({ filter }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -175,13 +185,15 @@ function HubList(): ReactElement {
   useTermLaunches();
   useTermStarts();
   const launching = useLaunchUnderWay();
-  const openLaunch = useCallback(() => {
+  const launchIn = useCallback((group?: string) => {
     if (launchUnderWay()) return;
     setPrefill(undefined);
     setLaunchPast(false);
     setLaunchFrom(null);
+    setLaunchGroup(group);
     setLaunchOpen(true);
   }, []);
+  const openLaunch = useCallback(() => launchIn(), [launchIn]);
   const closeLaunch = useCallback(() => {
     setLaunchOpen(false);
     setPrefill(undefined);
@@ -409,8 +421,11 @@ function HubList(): ReactElement {
                 data-testid="hub-search-toggle"
                 aria-label={SEARCH_LABEL}
                 title={SEARCH_LABEL}
-                aria-expanded={searchOpen}
-                onClick={() => setSearchOpen((o) => !o)}
+                aria-expanded={searchOpen !== false}
+                onClick={() => {
+                  if (searchOpen !== false) searchClosed();
+                  setSearchOpen(searchOpen === false ? "icon" : false);
+                }}
               >
                 <Icon.Search aria-hidden="true" />
               </button>
@@ -453,7 +468,7 @@ function HubList(): ReactElement {
       </header>
       <HubAsks />
       <TimerNews now={now} />
-      {searchable && (!phone || searchOpen) ? <HubSearch rows={all} busy={busyElsewhere} autoFocus={phone} /> : null}
+      {searchable && (!phone || searchOpen !== false) ? <HubSearch rows={all} busy={busyElsewhere} autoFocus={phone && searchOpen === "icon"} /> : null}
       {state}
       {/* Without a terminal there is no filter to clear, so none applies. */}
       {searchable && terms.length === 0 ? <ElsewhereGroup now={now} phone={phone} /> : null}
@@ -517,12 +532,13 @@ function HubList(): ReactElement {
           <div className="kb-hub__groups" data-testid="hub-groups">
             {groups.map((g) => (
               <HubGroupSection
-                key={g.project}
+                key={g.key}
                 group={g}
-                board={boardOf(g, slates)}
+                board={g.named === null ? boardOf(g, slates) : null}
                 now={now}
                 phone={phone}
                 onBusy={markBusy}
+                onNew={launchIn}
               />
             ))}
           </div>
@@ -625,6 +641,7 @@ function HubList(): ReactElement {
         admitted
         prefill={prefill}
         past={launchPast}
+        group={launchGroup}
         first={launchFrom !== null ? { term: launchFrom } : filter.project !== null ? { project: filter.project } : undefined}
         onClose={closeLaunch}
         onLaunched={onLaunched}

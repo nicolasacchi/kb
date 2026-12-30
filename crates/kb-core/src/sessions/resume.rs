@@ -71,6 +71,29 @@ pub fn resume_command(harness: &str, session_id: &str, cwd: Option<&str>) -> Str
     }
 }
 
+/// The resume line that works from any folder: `cd '<folder>' && claude -r <id>`.
+/// `claude -r` finds a session only from the folder it was started in, so
+/// `folder` must be that one, of the session `session_id` names. `None` when
+/// [`resume_command`] alone is the line to show: every other harness (omp finds
+/// its folder by itself, grok's line carries it), an unsafe id, a folder that is
+/// unknown or not absolute, and one with a control character or a backslash (a
+/// backslash inside single quotes is an escape in fish).
+///
+/// A sibling of [`resume_command`], never a part of it: that one is held equal
+/// to what kb-term starts.
+pub fn resume_in_folder(harness: &str, session_id: &str, folder: Option<&str>) -> Option<String> {
+    let folder = folder
+        .filter(|f| f.starts_with('/') && !f.contains('\\') && !f.chars().any(char::is_control))?;
+    match harness {
+        "claude" if is_plain_token(session_id) => Some(format!(
+            "cd '{}' && {}",
+            folder.replace('\'', r"'\''"),
+            resume_command(harness, session_id, None)
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +144,70 @@ mod tests {
             resume_command("grok", "sid1", Some("/w/$(id)")),
             "grok -r sid1 --cwd '/w/$(id)'"
         );
+    }
+
+    #[test]
+    fn the_line_with_its_folder_is_claudes_and_always_quoted() {
+        for (folder, want) in [
+            ("/w/x", "cd '/w/x' && claude -r sid1"),
+            ("/w/my dir", "cd '/w/my dir' && claude -r sid1"),
+            ("/w/it's", r"cd '/w/it'\''s' && claude -r sid1"),
+            ("/w/$(id)`id`", "cd '/w/$(id)`id`' && claude -r sid1"),
+            ("/w/a;b&c", "cd '/w/a;b&c' && claude -r sid1"),
+        ] {
+            assert_eq!(
+                resume_in_folder("claude", "sid1", Some(folder)).as_deref(),
+                Some(want)
+            );
+            for h in HARNESSES.iter().filter(|h| **h != "claude") {
+                assert_eq!(resume_in_folder(h, "sid1", Some(folder)), None, "{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_or_id_that_cannot_be_written_safely_gives_no_line_with_a_folder() {
+        for h in ["claude", "omp"] {
+            for folder in [
+                None,
+                Some(""),
+                Some("rel/dir"),
+                Some("~/x"),
+                Some("/w/x\ny"),
+                Some("/w/\u{1b}[2J"),
+                Some("/w/\0x"),
+                Some("/w/x\\"),
+            ] {
+                assert_eq!(resume_in_folder(h, "sid1", folder), None, "{h} {folder:?}");
+            }
+            for id in ["", "a b", "$(id)", "-rf"] {
+                assert_eq!(resume_in_folder(h, id, Some("/w/x")), None, "{h} {id:?}");
+            }
+        }
+    }
+
+    /// The line does what it says in a real shell, for every folder it is given for.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_enters_exactly_the_folder_the_line_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for name in ["plain", "my dir", "it's", "$(touch pwned)", "a;b && c"] {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let line = resume_in_folder("claude", "sid1", dir.to_str()).unwrap();
+            let line = line.replace("claude -r sid1", "pwd");
+            let out = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .current_dir("/")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{line}");
+            assert_eq!(
+                String::from_utf8(out.stdout).unwrap().trim_end(),
+                dir.to_str().unwrap()
+            );
+        }
     }
 
     #[test]

@@ -6,8 +6,10 @@
 //            &days=1         one day
 //            &project=<id>   one project, by its id or its name
 //            &q=             the search field filled in, and asked
+//            &group=<id>     the sessions of one named group of terminals, of any day, in the place of the days
 //
 //   /sessions/:sid[#t-<id>]  one session, or one turn of it
+//            ?agent=<id>     the turn is of this helper, whose text is only in the capture of the session
 //
 // and, on the artifact route, `?turn=<N|end>` (see `artifactTurnHref`).
 //
@@ -24,6 +26,7 @@ export type SessionsPlace = {
   d?: string | null;
   project?: string | null;
   q?: string | null;
+  group?: string | null;
 };
 
 export function sessionsUrl(at: SessionsPlace = {}): string {
@@ -32,6 +35,7 @@ export function sessionsUrl(at: SessionsPlace = {}): string {
   if (at.d) p.set("d", at.d);
   if (at.project) p.set("project", at.project);
   if (at.q) p.set("q", at.q);
+  if (at.group) p.set("group", at.group);
   const qs = p.toString();
   return qs ? `/sessions?${qs}` : "/sessions";
 }
@@ -75,6 +79,34 @@ export function replayUrl(kb: string, sessionId: string): string {
 export function sessionTurnUrl(sessionId: string, turnId: string | null): string {
   const page = `/sessions/${encodeURIComponent(sessionId)}`;
   return turnId === null ? page : `${page}#${turnId}`;
+}
+
+/// `/sessions/:sid?agent=<id>#t-<id>` — a turn of a helper that has no page of its own (Claude Code): the page of its
+/// conversation shows the message on top.
+export function helperTurnUrl(sessionId: string, agent: string, turnId: string | null): string {
+  return `/sessions/${encodeURIComponent(sessionId)}?agent=${encodeURIComponent(agent)}${turnId === null ? "" : `#${turnId}`}`;
+}
+
+/// The helper a `/sessions/:sid` address names; null for none.
+export function helperOf(search: string): string | null {
+  return new URLSearchParams(search).get("agent") || null;
+}
+
+/** Where a line stands, as either search in past conversations says it (`FoundLine`, `TermSearchPastLine`). */
+export interface LinePlace {
+  turn: string | null;
+  /** The session whose page has the turn. */
+  session_id?: string;
+  /** The same in two: a later part (with `helper_agent`: the helper whose capture has it), or a helper with a session of its own. */
+  part?: string;
+  helper_session?: string;
+  helper_agent?: string;
+}
+
+/// The one address of a line that was found in the conversation `sessionId`.
+export function foundLineUrl(sessionId: string, line: LinePlace): string {
+  if (line.helper_agent) return helperTurnUrl(line.session_id ?? line.part ?? sessionId, line.helper_agent, line.turn);
+  return sessionTurnUrl(line.session_id ?? line.part ?? line.helper_session ?? sessionId, line.turn);
 }
 
 /// The turn id a `/sessions/:sid` hash names; null for any other hash (`#sec-…`).

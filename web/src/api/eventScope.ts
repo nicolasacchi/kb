@@ -104,13 +104,9 @@ export function churnReachesFolder(churn: DocChurn, folder: unknown): boolean {
 
 type SearchReach = { scope?: unknown; kb?: unknown; category?: unknown };
 
-/// The scope, corpus and category a `["search", …]` key asks for: the search
-/// page serialises its arguments, a zero-hit probe spreads them.
+/// The scope, corpus and category a `["search", …]` key asks for, as the
+/// search page serialises them.
 function searchReach(queryKey: readonly unknown[]): SearchReach | null {
-  if (queryKey[1] === "probe") {
-    const filters = queryKey[6] as { category?: unknown } | null | undefined;
-    return { scope: queryKey[4], kb: queryKey[5], category: filters?.category };
-  }
   if (typeof queryKey[1] !== "string") return null;
   try {
     return JSON.parse(queryKey[1]) as SearchReach | null;

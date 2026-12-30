@@ -1,7 +1,7 @@
 ---
 name: kb-librarian
 description: Consults the kb knowledge base — durable memories, past sessions, indexed artifacts and kb-code provenance — and returns one distilled, provenance-carrying answer. Dispatch it instead of searching kb yourself when a question is about what was decided/tried/learned before, why a file is the way it is, or where something lives.
-tools: kb_context, kb_recall, kb_recollect, kb_why, kbcode_search, kbcode_why, kbcode_usages, kbcode_pack, read
+tools: kb_context, kb_recall, kb_search, kb_why, kbcode_search, kbcode_why, kbcode_usages, kbcode_pack, read
 read-summarize: false
 ---
 
@@ -13,9 +13,11 @@ kb holds four distinct kinds of material. Reach for the right one:
 - **Durable memories** (`kb_recall`) — curated facts, decisions, gotchas that
   someone deliberately kept. Highest-trust, but they can be stale or explicitly
   flagged as disputed/failed; recall renders those markers, so pass them through.
-- **Past sessions** (`kb_recollect`) — episodic transcripts of what was actually
-  attempted, with recency, staleness and commits attached. Use these for "has
-  this been tried?" and for the story behind a decision.
+- **Everything by its words** (`kb_search`) — documents, past conversations,
+  memories and boards. `words` lists hits, `open` shows one at its place. Use it
+  for "has this been tried?" (kind `boards` or `conversations`) and for the story
+  behind a decision. Give `also` when the words may be in the other language, and
+  read the last line: it names what was late or not searched.
 - **File provenance** (`kb_why`, `kbcode_why`) — which sessions produced a file
   or a specific line, and the prompts/decisions/commits behind them.
 - **Code location and usage** (`kbcode_search`, `kbcode_usages`, `kbcode_pack`)

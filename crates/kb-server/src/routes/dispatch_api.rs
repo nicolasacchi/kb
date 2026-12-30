@@ -411,9 +411,11 @@ struct Index<'a> {
 /// DISPFIX2: the card paragraph of a pending resume of a stopped session.
 pub(crate) const NOTE_STOPPED: &str =
     "This session was stopped. Approving lifts the stop for it and its sub-sessions.";
-/// DISPFIX2: the card paragraph of a pending resume kb cannot place.
-pub(crate) const NOTE_UNSEEN: &str = "kb cannot see whether the old window is still open; \
-approving starts a second copy on the same transcript if it is.";
+/// DISPFIX2: the card paragraph of a pending resume that is in no terminal of
+/// kb. The start itself asks the runner (`terminal::holders`), which does not see
+/// every program: another machine's, or one of an older runner.
+pub(crate) const NOTE_UNSEEN: &str = "If its old window is still open, close it first: \
+kb starts nothing while it sees the session running, but it cannot see every window.";
 /// DISPFIX2: the card paragraph of a pending side question.
 pub(crate) const NOTE_FORK_COST: &str =
     "Approving runs a fork that costs tokens on the operator's account.";

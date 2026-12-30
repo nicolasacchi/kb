@@ -1448,6 +1448,10 @@ mod tests {
             b"{\"schema\":\"kb-ideas/2\",\"rev\":1,\"ideas\":[]}",
         );
         write(
+            paths.groups_file(),
+            b"{\"schema\":\"kb-groups/1\",\"rev\":1}",
+        );
+        write(
             paths.ebooks_file(),
             b"{\"schema\":\"kb-ebooks/1\",\"books\":[]}",
         );
@@ -1508,6 +1512,7 @@ mod tests {
             "term-looked.json",
             "term-rules.json",
             "ideas.json",
+            "groups.json",
             "ebooks.json",
             "dispatch/ledger.jsonl",
             "term-pauses/ledger.jsonl",

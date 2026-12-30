@@ -1,0 +1,15 @@
+{"id": "P01", "kind": "document", "words": "typo tolerance keyword search regression", "answer": "typo-tolerance-spike-2026-07.html", "lang": "en"}
+{"id": "P02", "kind": "document", "words": "the order of results changed from one run to the next", "answer": "search-determinism-settling-window-2026-07.html", "lang": "en"}
+{"id": "P03", "kind": "document", "words": "lettura su schermo e-ink", "answer": "kb-on-e-ink-readers.html", "lang": "it"}
+{"id": "P04", "kind": "document", "words": "comments compared with redline", "answer": "kb-vs-redline-comparison.html", "lang": "en"}
+{"id": "P05", "kind": "document", "words": "kb-live-sessions-cockpit-2026-08", "answer": "kb-live-sessions-cockpit-2026-08.html", "lang": "en"}
+{"id": "P06", "kind": "document", "words": "scale test with twenty thousand documents", "answer": "kb-scale-test-20k-2026-07-11.html", "lang": "en"}
+{"id": "P07", "kind": "conversation", "words": "why the nightly backup stopped on a full disk", "answer": "00000000-0000-7000-8000-000000000001", "lang": "en"}
+{"id": "P08", "kind": "conversation", "words": "la pagina restava bianca dopo l'aggiornamento", "answer": "00000000-0000-7000-8000-000000000002", "lang": "it"}
+{"id": "P09", "kind": "conversation", "words": "assertion failed: queue is empty", "answer": "00000000-0000-7000-8000-000000000003", "lang": "en"}
+{"id": "P10", "kind": "memory", "words": "which port the test server may use", "answer": "a1b2c3d4e5f1", "lang": "en"}
+{"id": "P11", "kind": "memory", "words": "le date si scrivono con il giorno prima del mese", "answer": "a1b2c3d4e5f2", "lang": "it"}
+{"id": "P12", "kind": "memory", "words": "ask before deleting the old archive", "answer": "a1b2c3d4e5f3", "lang": "en"}
+{"id": "P13", "kind": "board", "words": "flaky test on the small runner", "answer": "demo#12", "lang": "en"}
+{"id": "P14", "kind": "board", "words": "tried caching the list, it went stale", "answer": "demo#27", "lang": "en"}
+{"id": "P15", "kind": "board", "words": "chi ha il numero della prossima migrazione", "answer": "demo#31", "lang": "it"}

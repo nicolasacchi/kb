@@ -1,114 +1,25 @@
 //! `POST /api/terms/search/past` over the REAL router and a real index: one
 //! text in the captured conversations. The rows of the shared gate tables are in
-//! `terms_gate.rs`; how a capture is read is unit-tested beside the route
-//! (`terminal/search_past.rs`). Every transcript is synthetic.
+//! `terms_gate.rs`; how a capture is read is unit-tested in
+//! `routes/past_text.rs`; that the other door names the same conversations, in
+//! `sessions_find.rs`. Every transcript is synthetic.
 
 mod common;
 
-use common::fake_runner::{spawn_fake, Fake, DEFAULT_CWD, PANE_PID, TERM_ID};
-use kb_core::config::{
-    DaemonSection, DefaultsSection, KbConfig, KbSection, TerminalSection, UiSection,
+use common::conversations::{
+    boot, capture, get, prompt, turn_id, uuid, Daemon, FIXTURE_TOKEN, KB, KEY,
 };
-use kb_core::paths::KbPaths;
-use kb_core::types::KbName;
+use common::fake_runner::{DEFAULT_CWD, PANE_PID, TERM_ID};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
 
-const FIXTURE_TOKEN: &str = "test-token-fixture-deadbeef";
-const KB: &str = "conversations";
-const KEY: &str = concat!("AKIA", "ABCDEFGHIJKLMNOP");
-
-fn section(path: std::path::PathBuf) -> KbSection {
-    KbSection {
-        path,
-        skip_patterns: Vec::new(),
-        ui: UiSection::default(),
-        embedding_model: None,
-        reranker_model: None,
-        chunked_embeddings: false,
-        graph_boost: None,
-        outbound: None,
-        atlas: None,
-        templates: BTreeMap::new(),
-        memory_scope: Some("global".into()),
-        project_slugs: Vec::new(),
-        default_search_category: None,
-        code_url: None,
-        code_repos: Default::default(),
-        decay_policy: None,
-        versions: None,
-        git_dir: None,
-        git_prefix: None,
-        reading_progress: None,
-        search: Default::default(),
-        indexable_extensions: None,
-        reconcile_secs: None,
-        capture_dir: None,
-        resurface: None,
-        slo: None,
-        id_patterns: Vec::new(),
-    }
+/// What this door asks of the daemon.
+trait Terminals {
+    fn request(&self, body: String) -> reqwest::RequestBuilder;
+    async fn find(&self, text: &str) -> Value;
+    async fn bind(&self, sid: &str);
 }
 
-struct Daemon {
-    fake: Fake,
-    _tmp: tempfile::TempDir,
-    addr: SocketAddr,
-}
-
-/// A daemon over one corpus of `files`, with every one of `sessions` known.
-async fn boot(files: &[(String, String)], sessions: &[&str]) -> Daemon {
-    let fake = spawn_fake();
-    let tmp = tempfile::tempdir().unwrap();
-    let source = tmp.path().join(KB);
-    std::fs::create_dir_all(&source).unwrap();
-    for (name, html) in files {
-        std::fs::write(source.join(name), html).unwrap();
-    }
-    let daemon_name = format!("past-{}", tmp.path().file_name().unwrap().to_string_lossy());
-    let mut kb: BTreeMap<KbName, KbSection> = BTreeMap::new();
-    kb.insert(KbName::new(KB).unwrap(), section(source));
-    let cfg = KbConfig {
-        daemon: DaemonSection {
-            name: Some(daemon_name.clone()),
-        },
-        kb,
-        defaults: DefaultsSection {
-            embedding_model: None,
-            disable_embedder_fallback: true,
-        },
-        terminal: TerminalSection {
-            enabled: Some(true),
-            runner_socket: Some(fake.socket.clone()),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
-    std::fs::create_dir_all(&paths.config).unwrap();
-    std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
-    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
-        .await
-        .expect("serve");
-    common::wait_http_up(addr).await;
-    common::wait_docs_listed(addr, KB, files.len()).await;
-    for sid in sessions {
-        common::poll_until("the session rows to land", || async move {
-            let url = format!("http://{addr}/api/sessions/{sid}");
-            let resp = reqwest::get(url).await.ok()?;
-            resp.status().is_success().then_some(())
-        })
-        .await;
-    }
-    Daemon {
-        fake,
-        _tmp: tmp,
-        addr,
-    }
-}
-
-impl Daemon {
+impl Terminals for Daemon {
     /// POST as the web app sends it.
     fn request(&self, body: String) -> reqwest::RequestBuilder {
         reqwest::Client::new()
@@ -125,11 +36,6 @@ impl Daemon {
         assert_eq!(resp.status().as_u16(), 200);
         assert_eq!(resp.headers()["cache-control"], "no-store");
         resp.json().await.unwrap()
-    }
-
-    async fn get(&self, path: &str) -> Value {
-        let url = format!("http://{}{path}", self.addr);
-        reqwest::get(url).await.unwrap().json().await.unwrap()
     }
 
     /// Bind `sid` to the runner's terminal, as its own program would.
@@ -155,40 +61,6 @@ impl Daemon {
             .unwrap();
         assert_eq!(resp.status().as_u16(), 200);
     }
-}
-
-fn uuid(n: u32) -> String {
-    format!("{n:08x}-0000-4000-8000-000000000000")
-}
-
-fn turn_id(n: u32) -> String {
-    kb_core::sessions::view::turn_id_from_uuid(&uuid(n))
-}
-
-/// A prompt of `sid` that somebody typed at `hour`:00.
-fn prompt(sid: &str, n: u32, hour: u32, text: &str) -> Value {
-    json!({
-        "type": "user", "sessionId": sid, "promptSource": "typed", "uuid": uuid(n),
-        "cwd": "/work/proj", "timestamp": format!("2026-06-01T{hour:02}:00:00Z"),
-        "message": {"role": "user", "content": text},
-    })
-}
-
-/// A capture taken at `hour`:00, as `(file name, html)`.
-fn capture(sid: &str, hour: u32, records: &[Value]) -> (String, String) {
-    let jsonl: String = records.iter().map(|r| format!("{r}\n")).collect();
-    let escaped = jsonl
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let html = format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <title>Session transcript {sid}</title>\
-         <meta name=\"kb-category\" content=\"memory-session\">\
-         <meta name=\"kb-session\" content=\"{sid}\"></head><body>\
-         <h1>Session transcript {sid}</h1><pre>{escaped}</pre></body></html>"
-    );
-    (format!("session-20260601T{hour:02}0000Z-{sid}.html"), html)
 }
 
 /// `(session, its lines' texts)` in the answer's order.
@@ -224,7 +96,7 @@ async fn a_text_is_found_once_per_conversation_in_its_newest_capture_and_its_who
                 13,
                 &[header, prompt("chain-p02", 4, 13, "Quokka Den, two")],
             ),
-            // It has the words, not the text.
+            // It has the words, not the text: found too, but last.
             capture("words", 14, &[prompt("words", 5, 14, "den of a quokka")]),
             (
                 "page.html".to_string(),
@@ -240,17 +112,18 @@ async fn a_text_is_found_once_per_conversation_in_its_newest_capture_and_its_who
     let reply = common::poll_until("every capture to be enriched", || async {
         let reply = d.find("quokka den").await;
         let lines: usize = found(&reply).iter().map(|(_, lines)| lines.len()).sum();
-        (lines == 4).then_some(reply)
+        (lines == 5).then_some(reply)
     })
     .await;
     assert_eq!(
         found(&reply),
         [
-            ("chain", vec!["a quokka den, one", "Quokka Den, two"]),
+            ("chain", vec!["Quokka Den, two", "a quokka den, one"]),
             (
                 "twice",
-                vec!["where is the quokka den", "the quokka den moved"]
+                vec!["the quokka den moved", "where is the quokka den"]
             ),
+            ("words", vec!["den of a quokka"]),
         ],
         "{reply}"
     );
@@ -264,7 +137,7 @@ async fn a_text_is_found_once_per_conversation_in_its_newest_capture_and_its_who
     assert_eq!(twice["harness"], "claude");
     assert_eq!(twice["open_term"], Value::Null);
     assert_eq!(
-        twice["lines"][1],
+        twice["lines"][0],
         json!({"turn": turn_id(2), "role": "user", "text": "the quokka den moved",
                "left_behind": false})
     );
@@ -316,8 +189,8 @@ async fn what_was_left_behind_is_found_and_labeled() {
     let hits = |q: &str| {
         let url =
             format!("/api/search?q={q}&mode=keyword&kb={KB}&category=memory-session&limit=10");
-        let d = &d;
-        async move { d.get(&url).await["hits"].as_array().unwrap().len() }
+        let addr = d.addr;
+        async move { get(addr, &url).await["hits"].as_array().unwrap().len() }
     };
     assert_eq!((hits("glider").await, hits("bilby").await), (1, 0));
 }
@@ -359,10 +232,10 @@ async fn the_text_is_noted_nowhere() {
     assert_eq!(found(&d.find("numbat").await).len(), 1);
     assert!(found(&d.find("nosuchnumbat").await).is_empty());
     // An ordinary search is noted, so what stands before it would be too.
-    d.get(&format!("/api/search?q=ordinary&mode=keyword&kb={KB}"))
-        .await;
+    let ordinary = format!("/api/search?q=ordinary&mode=keyword&kb={KB}");
+    get(d.addr, &ordinary).await;
     let noted = common::poll_until("the ordinary search to be noted", || async {
-        let rows = d.get(&format!("/api/kb/{KB}/queries?limit=50")).await;
+        let rows = get(d.addr, &format!("/api/kb/{KB}/queries?limit=50")).await;
         (!rows.as_array()?.is_empty()).then_some(rows)
     })
     .await;
@@ -373,7 +246,7 @@ async fn the_text_is_noted_nowhere() {
         .map(|r| r["q"].as_str().unwrap())
         .collect();
     assert_eq!(asked, ["ordinary"]);
-    let zero = d.get("/api/queries/zero-hit").await;
+    let zero = get(d.addr, "/api/queries/zero-hit").await;
     assert!(!zero.to_string().contains("numbat"), "{zero}");
 }
 

@@ -38,7 +38,7 @@ export default function SearchStart({ kb }: { kb: string | undefined }) {
       <EmptyState
         icon={<Icon.Search />}
         title="What are you looking for?"
-        hint="A few words are enough. They are looked for in this corpus first, then everywhere else."
+        hint="A few words are enough: documents, conversations, memories and boards are all searched. Or paste a link."
       />
     );
   }

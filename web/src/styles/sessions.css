@@ -452,6 +452,61 @@
   font: 400 var(--fs-xs)/1.5 var(--font-mono, ui-monospace);
   overflow-wrap: anywhere;
 }
+/* TALKPLACE: the message of a helper that a search found, on top of its conversation's page. The room is kept while it
+   is read, so nothing below it moves far. */
+.kb-said {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  min-height: 8em;
+  max-width: 76ch;
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+.kb-said__title {
+  margin: 0;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+.kb-said__text {
+  margin: 0;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kb-said__mark {
+  border-radius: var(--radius-sm);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+.kb-said__beside {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-said__who {
+  font-weight: 600;
+}
+.kb-said__note {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-said__more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  margin: 0;
+}
 .kb-sp__sec {
   border-top: 1px solid var(--rule);
   padding: 8px 0;

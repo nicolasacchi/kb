@@ -24,6 +24,10 @@ describe("fetchSessionsPage", () => {
     stub(404);
     expect(await fetchSessionsPage()).toEqual({ sessions: [] });
   });
+  it("a group that is gone is a failure, not a group with nothing in it", async () => {
+    stub(404);
+    await expect(fetchSessionsPage({ group: "g_0123456789ab" })).rejects.toThrow("404");
+  });
 });
 
 describe("fetchSessionStrict", () => {

@@ -83,6 +83,25 @@ const CASES: Case[] = [
     cur: "a",
     pins: ["b", "c"],
   },
+  {
+    name: "a named group across two projects",
+    terms: [
+      mkTerm("a", { cwd: "/w/p1", started_unix: 1, group: "g1", group_name: "p2" }),
+      mkTerm("b", { cwd: "/w/p1", started_unix: 2, state: "working" }),
+      mkTerm("c", { cwd: "/w/p2", started_unix: 3, group: "g1", group_name: "p2", blocked: true }),
+      mkTerm("d", { cwd: "/w/p2", started_unix: 4 }),
+    ],
+    cur: "a",
+  },
+  {
+    name: "a group an agent made with one terminal in it: still under its project",
+    terms: [
+      mkTerm("a", { cwd: "/w/p1", started_unix: 1, group: "g1", group_name: "Fonts", group_alone: true }),
+      mkTerm("b", { cwd: "/w/p1", started_unix: 2 }),
+      mkTerm("c", { cwd: "/w/p2", started_unix: 3 }),
+    ],
+    cur: "a",
+  },
 ];
 
 describe("switcher order parity (header switcher == hub model)", () => {
@@ -96,9 +115,9 @@ describe("switcher order parity (header switcher == hub model)", () => {
       expect(model.flat.map((r) => r.id)).toEqual(expected);
       expect(model.groups.flatMap((g) => g.rows.map((r) => r.id))).toEqual(expected);
       // Group membership comes from the hub's grouping, not a second derivation.
-      const proj = hubRows.find((r) => r.term.id === c.cur)?.project ?? null;
-      const g = groupSwitcher(hubRows, proj);
-      expect(model.groups.find((x) => x.key === "project")?.rows.map((r) => r.id) ?? []).toEqual(g.thisProject.map((r) => r.term.id));
+      const cur = hubRows.find((r) => r.term.id === c.cur);
+      const g = groupSwitcher(hubRows, cur?.project ?? null, [], cur?.placeId ?? null);
+      expect(model.groups.find((x) => x.key !== "everywhere")?.rows.map((r) => r.id) ?? []).toEqual(g.thisProject.map((r) => r.term.id));
       expect(model.groups.find((x) => x.key === "everywhere")?.rows.map((r) => r.id) ?? []).toEqual(g.everywhere.map((r) => r.term.id));
       expect(model.flat.some((r) => g.ended.some((e) => e.term.id === r.id))).toBe(false);
     });

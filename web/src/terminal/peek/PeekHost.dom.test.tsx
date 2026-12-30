@@ -2,6 +2,7 @@
 //
 // TERMUI — the peek card through the real host, card, control and store; only
 // the joined rows and the screen read are mocked.
+import { NO_GROUP } from "../groups/groupPlace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render as rtlRender, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -82,6 +83,7 @@ function mkRow(
     titleSource: "native",
     project: "kb",
     needsSince: null,
+    ...NO_GROUP,
     run,
     activity: {
       run,

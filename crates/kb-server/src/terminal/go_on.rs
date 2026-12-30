@@ -45,7 +45,7 @@ use crate::middleware::Identity;
 use crate::state::KbHandles;
 
 /// What the daemon writes.
-const TEXT: &str = "Continue where you stopped.";
+pub(crate) const TEXT: &str = "Continue where you stopped.";
 const SCHEMA: &str = "kb-term-go-on/1";
 /// So long after the end of a limit: the clocks differ a little.
 const AFTER_LIMIT_SECS: i64 = 60;

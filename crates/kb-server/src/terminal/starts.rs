@@ -106,6 +106,10 @@ pub async fn list(
     let now = pause::now_unix();
     let mut running = state.live_registry.known_session_ids();
     running.retain(|sid| !state.live_registry.has_ended(sid));
+    // One that has been silent since kb started runs all the same.
+    if let Some(look) = super::holders::recent(&state).await {
+        running.extend(look.held_ids());
+    }
     // Some thousand rows to group and two hundred names to scrub.
     let made = tokio::task::spawn_blocking(move || {
         let tools = Harness::ALL.map(Harness::as_str);

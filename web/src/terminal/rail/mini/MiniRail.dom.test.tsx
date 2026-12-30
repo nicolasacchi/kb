@@ -4,6 +4,7 @@
 // word and time, context, cost, background work, every tab's badge) and what
 // its controls call back with. The rows come from a mocked `useSwitchRows`; the
 // join itself has its own tests.
+import { NO_GROUP } from "../../groups/groupPlace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -46,6 +47,7 @@ function mkRow(id: string, run: RunState, a: Partial<TermActivity> = {}): HubRow
     titleSource: "native",
     project: "kb",
     needsSince: null,
+    ...NO_GROUP,
     run,
     activity: {
       run,

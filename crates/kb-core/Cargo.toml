@@ -88,6 +88,7 @@ comrak = { workspace = true }
 # Outbound-scrub redaction rules. Hoisted from kb-server in the kb share
 # milestone so the static-export engine + the daemon serve-path share one scrub.
 regex = { workspace = true }
+unicode-normalization = { workspace = true }
 
 # Text diffing for the Track V artifact version timeline.
 similar = { workspace = true }

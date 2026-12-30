@@ -6595,7 +6595,42 @@ impl Db {
         // hidden row changes their byte output.
         tree_collapsed: bool,
     ) -> Result<Vec<SessionRow>> {
+        self.sessions_list_of(
+            None,
+            limit,
+            before,
+            before_id,
+            folder,
+            q,
+            project,
+            substance,
+            harness,
+            collapse_logical,
+            tree_collapsed,
+        )
+    }
+
+    /// [`Self::sessions_list_with`] over only the sessions `only` names, by raw
+    /// session id: a row stays when the conversation it is a part of, or its tree
+    /// root, is one of them. It filters; the order is that of the whole list. An
+    /// empty slice lists nothing, `None` is no such filter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sessions_list_of(
+        &self,
+        only: Option<&[String]>,
+        limit: u32,
+        before: Option<i64>,
+        before_id: Option<String>,
+        folder: Option<&str>,
+        q: Option<&str>,
+        project: &crate::sessions::ProjectFilter,
+        substance: &[String],
+        harness: &[String],
+        collapse_logical: bool,
+        tree_collapsed: bool,
+    ) -> Result<Vec<SessionRow>> {
         let (sql, binds) = Self::sessions_list_sql(
+            only,
             limit,
             before,
             before_id,
@@ -6622,6 +6657,7 @@ impl Db {
     /// both with a cursor) walk `idx_sessions_newest_started` in order.
     #[allow(clippy::too_many_arguments)]
     fn sessions_list_sql(
+        only: Option<&[String]>,
         limit: u32,
         before: Option<i64>,
         before_id: Option<String>,
@@ -6749,6 +6785,15 @@ impl Db {
                 .collect();
             conds.push(format!("harness IN ({})", placeholders.join(",")));
         }
+        // One bind for the whole set, however many it names.
+        if let Some(only) = only {
+            binds.push(Box::new(serde_json::Value::from(only.to_vec()).to_string()));
+            let p = binds.len();
+            conds.push(format!(
+                "(COALESCE(segment_of, session_id) IN (SELECT value FROM json_each(?{p})) \
+                  OR root_session_id IN (SELECT value FROM json_each(?{p})))"
+            ));
+        }
         binds.push(Box::new(limit as i64));
         let lim = binds.len();
         let where_clause = if conds.is_empty() {
@@ -6805,6 +6850,63 @@ impl Db {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// The captures `scope` keeps, by artifact id: what a search may answer
+    /// with. The newest capture of each session only.
+    pub fn sessions_in_scope(&self, scope: &SessionScope) -> Result<Vec<String>> {
+        let (sql, binds) = Self::sessions_in_scope_sql(scope);
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut ids = stmt
+            .query_map(
+                rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
+                |r| r.get(0),
+            )?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        // Sorted here: asked for in SQL, the order can cost the index on the activity.
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    fn sessions_in_scope_sql(scope: &SessionScope) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+        let mut conds: Vec<String> = vec!["is_newest = 1".to_string()];
+        let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        // The activity expression is the one of `idx_sessions_newest_activity`.
+        if let Some(from) = scope.from {
+            binds.push(Box::new(from));
+            conds.push(format!("MAX(ended_at, started_at) >= ?{}", binds.len()));
+        }
+        if let Some(until) = scope.until {
+            binds.push(Box::new(until));
+            conds.push(format!("started_at < ?{}", binds.len()));
+        }
+        if let Some(folder) = &scope.folder {
+            binds.push(Box::new(folder.clone()));
+            let f = binds.len();
+            // A name is the last part of the path; a path is the whole of it.
+            conds.push(format!(
+                "(cwd = ?{f} OR (instr(?{f}, '/') = 0 AND (rtrim(cwd, '/') = ?{f} \
+                  OR substr(rtrim(cwd, '/'), -(length(?{f}) + 1)) = '/' || ?{f})))"
+            ));
+        }
+        let mut bind = |v: &str| {
+            binds.push(Box::new(v.to_string()));
+            binds.len()
+        };
+        conds.extend(scope.project.sql("", &mut bind));
+        if !scope.harness.is_empty() {
+            let places: Vec<String> = scope
+                .harness
+                .iter()
+                .map(|h| format!("?{}", bind(h)))
+                .collect();
+            conds.push(format!("harness IN ({})", places.join(",")));
+        }
+        let sql = format!(
+            "SELECT artifact_id FROM sessions WHERE {}",
+            conds.join(" AND ")
+        );
+        (sql, binds)
     }
 
     /// `MAX(ended_at, started_at)` must match the expression
@@ -9467,6 +9569,30 @@ pub struct FolderStats {
     pub earliest: i64,
     pub edited_total: i64,
     pub token_total: i64,
+}
+
+/// Which sessions a search may answer with. The default keeps every one.
+#[derive(Debug, Clone, Default)]
+pub struct SessionScope {
+    pub project: crate::sessions::ProjectFilter,
+    /// The directory a session ran in: its whole path, or its last part.
+    pub folder: Option<String>,
+    /// A period, in unix seconds: `from` included, `until` not. A session is
+    /// in it when its span, first to last activity, touches it.
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    /// `sessions::HARNESSES` values; empty keeps every tool.
+    pub harness: Vec<String>,
+}
+
+impl SessionScope {
+    pub fn keeps_all(&self) -> bool {
+        self.project.keeps_all()
+            && self.folder.is_none()
+            && self.from.is_none()
+            && self.until.is_none()
+            && self.harness.is_empty()
+    }
 }
 
 /// V0053 — one capture as "who used the plan" reads it. SURFACED, never scored
@@ -12779,6 +12905,101 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_in_a_period_its_span_touches() {
+        let mut db = db();
+        for (sid, start, end) in [
+            ("before", 100, 999),
+            ("into", 100, 1_000),
+            ("inside", 1_100, 1_200),
+            ("around", 100, 9_000),
+            ("out-of", 1_999, 3_000),
+            ("after", 2_000, 2_100),
+            // An end before the start: the start counts.
+            ("no-end", 1_500, 0),
+        ] {
+            let mut r = session_row(sid, sid, start);
+            r.ended_at = end;
+            db.sessions_upsert(&r).unwrap();
+        }
+        let kept = |from: Option<i64>, until: Option<i64>| {
+            let scope = SessionScope {
+                from,
+                until,
+                ..Default::default()
+            };
+            db.sessions_in_scope(&scope).unwrap()
+        };
+        assert_eq!(
+            kept(Some(1_000), Some(2_000)),
+            ["around", "inside", "into", "no-end", "out-of"]
+        );
+        assert_eq!(kept(Some(2_001), None), ["after", "around", "out-of"]);
+        assert_eq!(kept(None, Some(101)), ["around", "before", "into"]);
+        assert_eq!(kept(None, None).len(), 7);
+
+        let recent = SessionScope {
+            from: Some(1_000),
+            ..Default::default()
+        };
+        let plan = query_plan(&db, &Db::sessions_in_scope_sql(&recent).0);
+        assert_seeks(&plan, "idx_sessions_newest_activity");
+    }
+
+    #[test]
+    fn a_scope_joins_project_folder_and_tool_over_the_newest_captures() {
+        let mut db = db();
+        let mut put = |aid: &str, sid: &str, at: i64, cwd: Option<&str>, harness: &str| {
+            let mut r = session_row(aid, sid, at);
+            r.cwd = cwd.map(str::to_string);
+            r.repo_root = None;
+            r.project_key = cwd.map(crate::session_bundle::claude_project_slug);
+            r.harness = harness.into();
+            db.sessions_upsert(&r).unwrap();
+        };
+        put("a", "a", 10, Some("/w/garden"), "omp");
+        put("b", "b", 10, Some("/w/garden/"), "claude");
+        put("c", "c", 10, Some("/x/garden"), "claude");
+        put("d", "d", 10, Some("/w/my-garden"), "claude");
+        put("e", "e", 10, Some("/w/garden/tools"), "codex");
+        put("f", "f", 10, None, "omp");
+        // Moved to another folder since: only where it is now counts.
+        put("g-1", "g", 10, Some("/w/garden"), "omp");
+        put("g-2", "g", 20, Some("/w/kitchen"), "omp");
+
+        let folder = |f: &str| SessionScope {
+            folder: Some(f.to_string()),
+            ..Default::default()
+        };
+        let kept = |scope: &SessionScope| db.sessions_in_scope(scope).unwrap();
+        assert_eq!(kept(&folder("garden")), ["a", "b", "c"]);
+        assert_eq!(kept(&folder("/w/garden")), ["a"]);
+        assert_eq!(kept(&folder("w/garden")), [""; 0]);
+        assert_eq!(kept(&folder("%")), [""; 0]);
+
+        let tool = |tools: &[&str]| SessionScope {
+            harness: tools.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(kept(&tool(&["omp"])), ["a", "f", "g-2"]);
+        assert_eq!(kept(&tool(&["codex", "omp"])), ["a", "e", "f", "g-2"]);
+
+        let rule = crate::sessions::ProjectRule::default();
+        let mut all = SessionScope {
+            project: rule.filter("-w-garden"),
+            ..Default::default()
+        };
+        assert!(kept(&all).contains(&"a".to_string()));
+        assert!(!kept(&all).contains(&"c".to_string()));
+        all.folder = Some("garden".into());
+        all.harness = vec!["omp".into()];
+        all.from = Some(0);
+        all.until = Some(11);
+        assert_eq!(kept(&all), ["a"]);
+        assert!(!all.keeps_all());
+        assert!(SessionScope::default().keeps_all());
+    }
+
+    #[test]
     fn usage_by_time_reads_the_newest_captures_of_the_window_only() {
         let mut db = db();
         let mut rows = Vec::new();
@@ -13594,6 +13815,7 @@ mod tests {
             ] {
                 let cursor = before.is_some();
                 let (sql, _) = Db::sessions_list_sql(
+                    None,
                     50,
                     before,
                     before_id,
@@ -20935,6 +21157,46 @@ mod tests {
             db.sessions_get("chain-x-p03").unwrap().unwrap().segment_idx,
             Some(4)
         );
+    }
+
+    #[test]
+    fn a_set_of_sessions_filters_the_list_and_keeps_its_order() {
+        let mut db = seg_fixture();
+        let mut child = session_row("art-kid", "solo-kid", 1_700_009_000);
+        child.root_session_id = Some("solo".into());
+        db.sessions_upsert(&child).unwrap();
+        let list = |only: Option<&[&str]>, logical: bool, roots: bool| -> Vec<String> {
+            let only: Option<Vec<String>> = only.map(|o| o.iter().map(|s| s.to_string()).collect());
+            db.sessions_list_of(
+                only.as_deref(),
+                100,
+                None,
+                None,
+                None,
+                None,
+                &Default::default(),
+                &[],
+                &[],
+                logical,
+                roots,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect()
+        };
+        let both: &[&str] = &["chain-x", "solo"];
+        // A segmented conversation is found by its raw id, once, by its last part.
+        assert_eq!(list(Some(&["chain-x"]), true, true), ["chain-x-p03"]);
+        // A subagent comes with its root, and only where subagents are listed.
+        assert_eq!(list(Some(&["solo"]), true, true), ["solo"]);
+        assert_eq!(list(Some(&["solo"]), true, false), ["solo-kid", "solo"]);
+        // The order is that of the whole list, not of the set.
+        assert_eq!(list(Some(both), false, false), list(None, false, false));
+        let back: &[&str] = &["solo", "chain-x"];
+        assert_eq!(list(Some(back), true, true), list(Some(both), true, true));
+        // An empty set is no rows, not every row.
+        assert!(list(Some(&[]), false, false).is_empty());
     }
 
     #[test]

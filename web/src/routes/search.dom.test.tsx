@@ -6,9 +6,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import type { SearchHit } from "../api/client";
-import type { RecollectSessionOut } from "../api/generated/RecollectSessionOut";
+import type { FoundAbout } from "../api/generated/FoundAbout";
+import type { FoundConversation } from "../api/generated/FoundConversation";
+import type { FoundPost } from "../api/generated/FoundPost";
 import type { UseSearchArgs } from "../hooks/useSearchResults";
-import type { Part, WideArgs } from "../hooks/useWideSearch";
+import type { Part, Thing, WideArgs } from "../hooks/useWideSearch";
 import type { CorpusRow } from "../lib/corpora";
 
 type Here = { hits: SearchHit[]; pending: boolean; error: string | null };
@@ -17,6 +19,7 @@ const h = vi.hoisted(() => ({
   wide: {} as Record<string, unknown>,
   kbs: undefined as unknown,
   phone: false,
+  slates: [] as { slug: string; updated_unix: number }[],
   askedHere: [] as unknown[],
   askedWide: [] as unknown[],
   recordSearch: vi.fn(),
@@ -30,23 +33,27 @@ vi.mock("../hooks/useSearchResults", () => ({
 }));
 vi.mock("../hooks/useWideSearch", () => ({
   WIDE_LIMIT: 50,
+  FEW_LIMIT: 20,
   useWideSearch: (a: WideArgs) => {
     h.askedWide.push(a);
-    const off = { state: "off", rows: [], missing: [], retry: () => {} };
+    const off = { state: "off", rows: [], near: [], more: false, missing: [], retry: () => {} };
     return {
+      reference: a.reference ? h.wide.reference : off,
       documents: a.documents ? h.wide.documents : off,
       conversations: a.conversations ? h.wide.conversations : off,
       memories: a.memories ? h.wide.memories : off,
+      boards: a.boards ? h.wide.boards : off,
     };
   },
 }));
 vi.mock("../hooks/useKbs", () => ({ useKbs: () => ({ data: h.kbs, isPending: h.kbs === undefined }) }));
+vi.mock("../hooks/useSlates", () => ({ useSlates: () => ({ slates: h.slates, loading: false, error: null }) }));
+vi.mock("../api/found", () => ({ fetchTalkProjects: async () => [{ project: "kb", label: "kb" }] }));
 vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => h.phone }));
 vi.mock("../hooks/useScrollRestoration", () => ({ useScrollRestoration: () => {} }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
 vi.mock("../api/history", () => ({ recordSearch: h.recordSearch }));
 vi.mock("../components/search/SearchStart", () => ({ default: () => null }));
-vi.mock("../components/search/ZeroHitRecovery", () => ({ default: () => <p>ideas</p> }));
 vi.mock("../components/search/SearchFilter", () => ({ default: () => <p>the filters</p> }));
 
 import { forgetLastViews, returnTarget } from "../lib/lastGalleryUrl";
@@ -56,9 +63,45 @@ const hit = (kb: string, id: string, more: object = {}) =>
   ({ kb, id, title: id, source_relative: `${id}.html`, score: 1, tags: [], ...more }) as unknown as SearchHit;
 const many = (kb: string, n: number) => Array.from({ length: n }, (_, i) => hit(kb, `${kb}-${i + 1}`));
 const talk = (id: string) =>
-  ({ session_id: id, kb: "sessions", display_name: `Talk ${id}`, started_at: 1, harness: "omp", project: "kb" }) as unknown as RecollectSessionOut;
-const done = <T,>(rows: T[], missing: string[] = []): Part<T> => ({ state: "done", rows, missing, retry: h.retry });
-const part = (state: "waiting" | "failed"): Part<never> => ({ state, rows: [], missing: [], retry: h.retry });
+  ({
+    session_id: id,
+    kb: "sessions",
+    title: `Talk ${id}`,
+    project: "kb",
+    harness: "omp",
+    at_unix: 1,
+    ended_unix: 1,
+    how: "phrase",
+    lines: [
+      { who: "you", turn: "t-000000000001", at_unix: 1, text: "how many tabs" },
+      { who: "tool", turn: "t-000000000002", at_unix: 1, text: "nine tabs" },
+    ],
+  }) as unknown as FoundConversation;
+const about = (id: string) =>
+  ({ session_id: id, kb: "sessions", title: `About ${id}`, project: "kb", harness: "omp", at_unix: 1, text: "windows" }) as FoundAbout;
+const post = (seq: number, more: object = {}) =>
+  ({
+    board: "garden",
+    seq,
+    kind: "found",
+    state: "open",
+    archived: false,
+    open_at: seq,
+    line: `Post ${seq}`,
+    words: ["tabs"],
+    who: { origin: "agent", harness: "omp" },
+    at: 1,
+    ...more,
+  }) as unknown as FoundPost;
+const done = <T, N = never>(rows: T[], missing: string[] = [], near: N[] = []): Part<T, N> => ({
+  state: "done",
+  rows,
+  near,
+  more: false,
+  missing,
+  retry: h.retry,
+});
+const part = (state: "waiting" | "failed"): Part<never> => ({ state, rows: [], near: [], more: false, missing: [], retry: h.retry });
 
 const KBS: CorpusRow[] = [
   { name: "books", kind: "documents" },
@@ -71,7 +114,12 @@ let go: NavigateFunction;
 function Where() {
   go = useNavigate();
   const loc = useLocation();
-  return <output data-testid="where">{loc.pathname + loc.search}</output>;
+  return (
+    <>
+      <output data-testid="where">{loc.pathname + loc.search}</output>
+      <output data-testid="said">{JSON.stringify(loc.state)}</output>
+    </>
+  );
 }
 let client: QueryClient;
 const tree = (url: string) => (
@@ -89,6 +137,8 @@ const group = (id: string) => document.querySelector<HTMLElement>(`[data-part="$
 const key = (k: string) => fireEvent.keyDown(document.body, { key: k });
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const where = () => screen.getByTestId("where").textContent ?? "";
+/** The groups, the late lines among them, as they stand on the page. */
+const parts = () => Array.from(document.querySelectorAll<HTMLElement>("[data-part]")).map((e) => e.dataset.part);
 const lastWide = () => h.askedWide.at(-1) as WideArgs;
 const lastHere = () => h.askedHere.at(-1) as UseSearchArgs;
 
@@ -96,11 +146,14 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   h.kbs = KBS;
   h.phone = false;
+  h.slates = [];
   h.here = { hits: [hit("notes", "n1"), hit("notes", "n2")], pending: false, error: null } satisfies Here;
   h.wide = {
     documents: done([hit("books", "b1")]),
     conversations: done([talk("s1")]),
     memories: done([hit("memory-alpha", "m1")]),
+    boards: done([post(7)]),
+    reference: done([]),
   };
   h.askedHere = [];
   h.askedWide = [];
@@ -114,10 +167,17 @@ afterEach(() => {
 });
 
 describe("the groups", () => {
-  it("are the corpus you are in, the others, conversations and memories, in this order", () => {
+  it("are the corpus you are in, conversations, the other corpora, memories and boards, in this order", () => {
+    h.slates = [{ slug: "garden", updated_unix: 1 }];
     render(tree(NOTES));
-    expect(titles()).toEqual(["In notes", "In other corpora", "Conversations", "Memories"]);
-    expect(rows()).toEqual(["n1", "n2", "b1", "Talk s1", "m1"]);
+    expect(titles()).toEqual(["In notes", "Conversations", "In other corpora", "Memories", "Boards"]);
+    expect(rows()).toEqual(["n1", "n2", "Talk s1", "b1", "m1", "Post 7"]);
+  });
+
+  it("without a board there is no chip for boards, and none is asked", () => {
+    render(tree(NOTES));
+    expect(screen.queryByRole("button", { name: "Boards" })).toBeNull();
+    expect(lastWide().boards).toBe(false);
   });
 
   it("the corpus you are in is asked by itself, and not again in the wide search", () => {
@@ -154,14 +214,14 @@ describe("while the rest is on its way", () => {
   it("what is shown is only what nothing can still be put above", () => {
     h.wide.documents = part("waiting");
     const view = render(tree(NOTES));
-    // The conversations are here already, and wait for the group above them.
-    expect(titles()).toEqual(["In notes"]);
+    // The memories are here already, and wait for the group above them.
+    expect(titles()).toEqual(["In notes", "Conversations"]);
     expect(screen.getByText("Looking in the other places")).toBeTruthy();
     const before = rows();
     h.wide.documents = done([hit("books", "b1")]);
     view.rerender(tree(NOTES));
     expect(rows().slice(0, before.length)).toEqual(before);
-    expect(titles()).toEqual(["In notes", "In other corpora", "Conversations", "Memories"]);
+    expect(titles()).toEqual(["In notes", "Conversations", "In other corpora", "Memories"]);
     expect(screen.queryByText("Looking in the other places")).toBeNull();
   });
 
@@ -201,12 +261,151 @@ describe("while the rest is on its way", () => {
     expect(lastWide().filters.limit).toBe(100);
   });
 
-  it("nothing found here is said, and is not 'No matches' while others are asked", () => {
+  it("nothing found here is said, and is not said of everything while others are asked", () => {
     h.here = { hits: [], pending: false, error: null };
     h.wide.documents = part("waiting");
     render(tree(NOTES));
     expect(screen.getByText("Nothing in notes with these words.")).toBeTruthy();
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText("Nothing with these words.")).toBeNull();
+  });
+});
+
+describe("a group that is late", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+
+  it("hides the groups under it for three seconds, not longer", () => {
+    h.wide.documents = part("waiting");
+    render(tree(NOTES));
+    wait(2_900);
+    expect(parts()).toEqual(["here", "conversations"]);
+    wait(200);
+    expect(parts()).toEqual(["here", "conversations", "elsewhere", "memories"]);
+    expect(group("elsewhere").textContent).toContain("Other corpora: late.");
+    expect(rows()).toEqual(["n1", "n2", "Talk s1", "m1"]);
+    expect((screen.getByRole("button", { name: "Show Other corpora" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([0, 3])("moves no row when it comes with %i rows", (n) => {
+    h.wide.documents = part("waiting");
+    const view = render(tree(NOTES));
+    wait(3_100);
+    const line = group("elsewhere");
+    const drawn = rows();
+    h.wide.documents = done(many("books", n));
+    act(() => view.rerender(tree(NOTES)));
+    // The same line in the same place, of a fixed height (styles/search.css), and the same rows around it.
+    expect(group("elsewhere")).toBe(line);
+    expect(line.className).toBe("kb-search__late");
+    expect(parts()).toEqual(["here", "conversations", "elsewhere", "memories"]);
+    expect(rows()).toEqual(drawn);
+    if (n === 0) {
+      expect(line.textContent).toBe("Other corpora: nothing with these words.");
+      return;
+    }
+    press("Show Other corpora");
+    expect(rows()).toEqual(["n1", "n2", "Talk s1", "books-1", "books-2", "books-3", "m1"]);
+  });
+
+  it("that fails is said on its line, with the way to ask again", () => {
+    h.wide.documents = part("waiting");
+    const view = render(tree(NOTES));
+    wait(3_100);
+    h.wide.documents = part("failed");
+    act(() => view.rerender(tree(NOTES)));
+    expect(within(group("elsewhere")).getByRole("status").textContent).toBe("Other corpora: no answer.");
+    press("Try again");
+    expect(h.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("the corpus you are in, too: its failure does not push the others down", () => {
+    h.here = { hits: [], pending: true, error: null };
+    const view = render(tree(NOTES));
+    wait(3_100);
+    expect(parts()).toEqual(["here", "conversations", "elsewhere", "memories"]);
+    h.here = { hits: [], pending: false, error: "Internal Server Error" };
+    act(() => view.rerender(tree(NOTES)));
+    expect(parts()).toEqual(["here", "conversations", "elsewhere", "memories"]);
+    expect(screen.queryByText("notes did not answer")).toBeNull();
+    expect(group("here").textContent).toContain("notes: no answer.");
+  });
+
+  it("with rows nobody has seen is not called nothing", () => {
+    h.here = { hits: [], pending: false, error: null };
+    h.wide = { ...h.wide, conversations: done([]), documents: part("waiting"), memories: done([]) };
+    const view = render(tree(NOTES));
+    wait(3_100);
+    h.wide.documents = done([hit("books", "b1")]);
+    act(() => view.rerender(tree(NOTES)));
+    expect(screen.queryByText(/^Nothing with these words/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Show Other corpora" })).toBeTruthy();
+  });
+
+  it("the last group is only waited for, as nothing stands under it", () => {
+    h.wide.memories = part("waiting");
+    render(tree(NOTES));
+    wait(3_100);
+    expect(parts()).toEqual(["here", "conversations", "elsewhere"]);
+    expect(screen.getByText("Looking in the other places")).toBeTruthy();
+  });
+
+  it("is a line under one kind too, and another choice starts anew", () => {
+    h.wide.documents = done(many("books", 1));
+    h.here = { hits: [], pending: true, error: null };
+    render(tree(`${NOTES}&kind=documents`));
+    expect(rows()).toEqual([]);
+    wait(3_100);
+    expect(group("here").textContent).toContain("notes: late.");
+    expect(rows()).toEqual(["books-1"]);
+    act(() => void go(`${NOTES}&kind=documents&tags=pm`));
+    expect(document.querySelector(".kb-search__late")).toBeNull();
+    wait(3_100);
+    expect(group("here").textContent).toContain("notes: late.");
+  });
+
+  it("the keyboard goes on at the first row that Show puts there", () => {
+    h.wide.documents = part("waiting");
+    const view = render(tree(NOTES));
+    wait(3_100);
+    h.wide.documents = done(many("books", 2));
+    act(() => view.rerender(tree(NOTES)));
+    press("Show Other corpora");
+    expect(document.activeElement?.textContent).toBe("books-1");
+  });
+
+  it("asked again after its failure, the corpus you are in does not take the others away", () => {
+    h.here = { hits: [], pending: false, error: "Internal Server Error" };
+    h.retry.mockImplementationOnce(() => {
+      h.here = { hits: [], pending: true, error: null };
+    });
+    render(tree(NOTES));
+    const others = rows();
+    expect(others).toEqual(["Talk s1", "b1", "m1"]);
+    press("Try again");
+    expect(h.retry).toHaveBeenCalledTimes(1);
+    expect(group("here").textContent).toContain("notes: late.");
+    expect(rows()).toEqual(others);
+    wait(3_100);
+    expect(rows()).toEqual(others);
+  });
+
+  it("without rows it says nothing only of what was read", () => {
+    h.wide.conversations = part("waiting");
+    const view = render(tree(NOTES));
+    wait(3_100);
+    h.wide.conversations = { ...done([]), more: true };
+    act(() => view.rerender(tree(NOTES)));
+    expect(group("conversations").textContent).toBe("Conversations: nothing in what was read.");
+  });
+
+  it("other words start anew", () => {
+    h.wide.documents = part("waiting");
+    render(tree(NOTES));
+    wait(3_100);
+    expect(document.querySelector(".kb-search__late")).not.toBeNull();
+    act(() => void go("/search?q=other&kb=notes"));
+    expect(document.querySelector(".kb-search__late")).toBeNull();
   });
 });
 
@@ -224,14 +423,14 @@ describe("what did not answer", () => {
     h.wide.conversations = part("failed");
     render(tree(NOTES));
     expect(within(group("conversations")).getByRole("status").textContent).toContain("The search in conversations did not answer.");
-    expect(titles()).toEqual(["In notes", "In other corpora", "Conversations", "Memories"]);
+    expect(titles()).toEqual(["In notes", "Conversations", "In other corpora", "Memories"]);
   });
 
   it("without the corpus you are in, the rest still answers", () => {
     h.here = { hits: [], pending: false, error: "Internal Server Error" };
     render(tree(NOTES));
     expect(screen.getByText("notes did not answer")).toBeTruthy();
-    expect(titles()).toEqual(["In other corpora", "Conversations", "Memories"]);
+    expect(titles()).toEqual(["Conversations", "In other corpora", "Memories"]);
   });
 
   it("a corpus without a model offers the exact words", () => {
@@ -241,15 +440,62 @@ describe("what did not answer", () => {
     expect(where()).toContain("mode=keyword");
   });
 
-  it("no matches, with ideas, only when everything answered and holds nothing", () => {
+  it("nothing is said of everything only when all is here, and what did not answer is part of the sentence", () => {
     h.here = { hits: [], pending: false, error: null };
-    h.wide = { documents: done([]), conversations: done([]), memories: part("failed") };
+    h.wide = { documents: done([]), conversations: done([]), memories: part("waiting") };
     const view = render(tree(NOTES));
-    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText(/^Nothing with these words/)).toBeNull();
+    h.wide.memories = part("failed");
+    act(() => view.rerender(tree(NOTES)));
+    expect(screen.getByText("Nothing with these words in what answered.")).toBeTruthy();
+    expect(screen.getByText(/The memories did not answer/)).toBeTruthy();
     h.wide.memories = done([]);
-    view.rerender(tree(NOTES));
-    expect(screen.getByText("No matches")).toBeTruthy();
-    expect(screen.getByText("ideas")).toBeTruthy();
+    act(() => view.rerender(tree(NOTES)));
+    expect(screen.getByText("Nothing with these words.")).toBeTruthy();
+  });
+
+  it("conversations that were not read are said where nothing was found, and only there", () => {
+    h.wide.conversations = { ...done([]), more: true };
+    render(tree(NOTES));
+    expect(screen.queryByText(/Not every conversation was read/)).toBeNull();
+    cleanup();
+    h.here = { hits: [], pending: false, error: null };
+    h.wide = { ...h.wide, documents: done([]), memories: done([]) };
+    render(tree(NOTES));
+    expect(screen.getByText(/Not every conversation was read/)).toBeTruthy();
+    cleanup();
+    render(tree(`${NOTES}&kind=conversations`));
+    expect(screen.getByText(/Not every conversation was read/)).toBeTruthy();
+  });
+
+  it("a list of memories that is cut says that there may be more", () => {
+    h.wide.memories = done(many("memory-alpha", 20));
+    render(tree(`${NOTES}&kind=memories`));
+    expect(within(group("memories")).getByText(/There may be more/)).toBeTruthy();
+    cleanup();
+    h.wide.memories = done(many("memory-alpha", 19));
+    render(tree(`${NOTES}&kind=memories`));
+    expect(screen.queryByText(/There may be more/)).toBeNull();
+  });
+
+  it("a text that is too long for conversations is not asked there, and it is said without a way to try again", () => {
+    render(tree(`/search?q=${"x".repeat(501)}&kb=notes`));
+    expect(lastWide()).toMatchObject({ conversations: false, documents: true });
+    const box = within(group("conversations"));
+    expect(box.getByRole("status").textContent).toBe("This text is too long to be looked for here. Try a part of it.");
+    expect(box.queryByRole("button")).toBeNull();
+  });
+
+  it("what is only near is behind one line, and one word of it is proposed, never searched by itself", () => {
+    h.here = { hits: [hit("notes", "n9", { title: "The raspberry", by_meaning: true })], pending: false, error: null };
+    h.wide = { documents: done([]), conversations: done([]), memories: done([]) };
+    render(tree("/search?q=rasberry&kb=notes"));
+    expect(rows()).toEqual([]);
+    expect(where()).toContain("q=rasberry");
+    press("Close matches");
+    expect(rows()).toEqual(["The raspberry"]);
+    press("Search “raspberry”?");
+    expect(where()).toContain("q=raspberry");
   });
 });
 
@@ -262,13 +508,12 @@ describe("the kinds", () => {
       memories: done(many("memory-alpha", 4)),
     };
     render(tree(NOTES));
-    expect(["here", "elsewhere", "conversations", "memories"].map((id) => group(id).querySelectorAll('[role="listitem"]').length)).toEqual([8, 5, 3, 3]);
+    expect(["here", "elsewhere", "conversations", "memories"].map((id) => group(id).querySelectorAll('[role="listitem"]').length)).toEqual([3, 3, 3, 3]);
     press("More conversations");
     expect(where()).toContain("kind=conversations");
     expect(titles()).toEqual(["Conversations"]);
     expect(rows()).toHaveLength(4);
     expect(screen.getByRole("button", { name: "Conversations" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("link", { name: "Look on the page Sessions" }).getAttribute("href")).toBe("/sessions?q=tabs");
   });
 
   it("one kind asks for that kind alone", () => {
@@ -302,13 +547,21 @@ describe("the kinds", () => {
 });
 
 describe("filters", () => {
-  it("are for documents: the others are not asked, and the page says it", () => {
+  it("are for documents: an old address with one opens these, and nothing else is asked", () => {
     render(tree(`${NOTES}&tags=pm`));
+    expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-pressed")).toBe("true");
     expect(lastWide()).toMatchObject({ documents: true, conversations: false, memories: false, filters: { tags: ["pm"] } });
-    expect(screen.getByText("With a filter, only documents are shown.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Filter, 1 in force" })).toBeTruthy();
     press("Remove filter: Tag: pm");
     expect(where()).not.toContain("tags");
+    // The page stays on the documents: without a filter it would be All, and the rows would be others.
+    expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("are left behind on the way to another kind", () => {
+    render(tree(`${NOTES}&tags=pm&sort=title`));
+    press("Memories");
+    expect(where()).toBe(`${NOTES}&kind=memories`);
   });
 
   it("a folder is of one corpus: no other is asked", () => {
@@ -317,8 +570,13 @@ describe("filters", () => {
     expect(titles()).toEqual(["In notes"]);
   });
 
-  it("stay behind one button", () => {
-    render(tree(NOTES));
+  it("stay behind one button, under Documents alone", () => {
+    for (const kind of ["", "&kind=conversations", "&kind=memories"]) {
+      render(tree(NOTES + kind));
+      expect(screen.queryByRole("button", { name: /^Filter/ })).toBeNull();
+      cleanup();
+    }
+    render(tree(`${NOTES}&kind=documents`));
     expect(screen.queryByText("the filters")).toBeNull();
     press("Filter");
     expect(within(screen.getByRole("dialog", { name: "Filter" })).getByText("the filters")).toBeTruthy();
@@ -331,6 +589,136 @@ describe("filters", () => {
     cleanup();
     render(tree(`${NOTES}&sort=title&dir=desc`));
     expect(screen.getByRole("button", { name: "Remove filter: Order: Title, the other way round" })).toBeTruthy();
+  });
+});
+
+describe("under Conversations", () => {
+  const TALKS = `${NOTES}&kind=conversations`;
+
+  it("each line opens its own message", () => {
+    render(tree(TALKS));
+    expect(screen.getByRole("link", { name: "Open the conversation Talk s1" }).getAttribute("href")).toBe("/sessions/s1#t-000000000001");
+    expect(screen.getByRole("link", { name: /nine tabs/ }).getAttribute("href")).toBe("/sessions/s1#t-000000000002");
+  });
+
+  it("a time and a project can be chosen, and one button takes both off when they leave nothing", async () => {
+    h.wide.conversations = done([]);
+    render(tree(TALKS));
+    press("When: Any time");
+    press("Last 7 days");
+    expect(where()).toContain("when=week");
+    press("Project: Any project");
+    fireEvent.click(await screen.findByRole("button", { name: "kb" }));
+    expect(where()).toContain("project=kb");
+    expect(lastWide().talks).toMatchObject({ project: "kb", since_unix: expect.any(Number) });
+    expect(screen.getByText("Nothing with these words and these choices.")).toBeTruthy();
+    press("Take off the choices");
+    expect(where()).toBe(TALKS);
+  });
+
+  it("the choices are not carried to another kind", () => {
+    render(tree(`${TALKS}&when=today&project=kb`));
+    press("All");
+    expect(where()).toBe(NOTES);
+    expect(lastWide().talks).toBeUndefined();
+  });
+
+  it("what is about the same thing is one closed line, and opens by itself only when nothing holds the words", () => {
+    h.wide.conversations = done([talk("s1")], [], [about("s2")]);
+    render(tree(TALKS));
+    const line = () => screen.getByRole("button", { name: "About the same thing" });
+    expect(line().getAttribute("aria-expanded")).toBe("false");
+    expect(rows()).toEqual(["Talk s1"]);
+    press("About the same thing");
+    expect(rows()).toEqual(["Talk s1", "About s2"]);
+    cleanup();
+    h.wide.conversations = done([], [], [about("s2")]);
+    render(tree(TALKS));
+    expect(line().getAttribute("aria-expanded")).toBe("true");
+    expect(rows()).toEqual(["About s2"]);
+  });
+
+  it("the words are not kept among the last searches", () => {
+    render(tree(TALKS));
+    fireEvent.click(screen.getByRole("link", { name: "Open the conversation Talk s1" }));
+    expect(where()).toMatch(/^\/sessions\/s1/);
+    expect(h.recordSearch).not.toHaveBeenCalled();
+  });
+});
+
+describe("under Boards", () => {
+  const BOARDS = `${NOTES}&kind=boards`;
+  beforeEach(() => {
+    h.slates = [
+      { slug: "attic", updated_unix: 1 },
+      { slug: "garden", updated_unix: 2 },
+    ];
+  });
+
+  it("one board can be chosen, the last used first", () => {
+    render(tree(BOARDS));
+    press("Board: All boards");
+    const list = within(screen.getByRole("group", { name: "Board" }));
+    expect(list.getAllByRole("button").map((b) => b.textContent)).toEqual(["All boards", "garden", "attic"]);
+    press("attic");
+    expect(where()).toContain("board=attic");
+    expect(lastWide().posts).toEqual({ board: "attic" });
+  });
+
+  it("a board that could not be read is named", () => {
+    h.wide.boards = done([post(7)], ["attic"]);
+    render(tree(BOARDS));
+    expect(within(group("boards")).getByRole("status").textContent).toContain("No answer from: attic.");
+  });
+
+  it("the keyboard unfolds a post that no board draws any more", () => {
+    h.wide.boards = done([post(7, { open_at: undefined, state: "closed", body: "The whole text." })]);
+    render(tree(BOARDS));
+    (document.activeElement as HTMLElement).blur();
+    key("j");
+    key("Enter");
+    expect(where()).toBe(BOARDS);
+    expect(screen.getByText("The whole text.")).toBeTruthy();
+  });
+});
+
+describe("a pasted link or id", () => {
+  const thing: Thing = {
+    thing: { kind: "conversation", ref: "0b1b1b1b-2222-3333-4444-555555555555", id: "0b1b1b1b-2222-3333-4444-555555555555", title: "The shed", tool: "omp" },
+  };
+
+  it("is a row on top, and the search is done all the same", () => {
+    h.wide.reference = done([thing]);
+    render(tree(`/search?q=${thing.thing.id}&kb=notes`));
+    expect(parts()[0]).toBe("open");
+    expect(rows()[0]).toBe("Open: conversation “The shed”");
+    expect(lastWide()).toMatchObject({ reference: true, conversations: true });
+  });
+
+  it("Enter in the field searches and opens nothing", () => {
+    h.wide.reference = done([thing]);
+    render(tree(`/search?q=${thing.thing.id}&kb=notes`));
+    fireEvent.submit(screen.getByRole("searchbox").closest("form") ?? screen.getByRole("searchbox"));
+    fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" });
+    expect(where()).toMatch(/^\/search/);
+  });
+
+  it("the beginning of an id that fits more than one asks for more signs", () => {
+    h.wide.reference = { ...done([thing]), more: true };
+    render(tree("/search?q=019a3f2c&kb=notes"));
+    expect(screen.getByText("More begin like this. Add more signs of the id.")).toBeTruthy();
+  });
+
+  it("every document of a name is shown under All: no other page lists them", () => {
+    const named = (kb: string): Thing => ({ thing: { kind: "document", ref: `${kb}/3f2a9c01b7de`, id: "3f2a9c01b7de", kb, title: kb }, path: "plan.html" });
+    h.wide.reference = done(["a1", "a2", "a3", "a4", "a5"].map(named));
+    render(tree("/search?q=plan.html&kb=notes"));
+    expect(group("open").querySelectorAll('[role="listitem"]')).toHaveLength(5);
+  });
+
+  it("plain words are not looked up", () => {
+    render(tree(NOTES));
+    expect(lastWide().reference).toBe(false);
   });
 });
 
@@ -358,10 +746,12 @@ describe("the keyboard", () => {
   it("goes on a conversation's page for a conversation", () => {
     render(tree(NOTES));
     (document.activeElement as HTMLElement).blur();
-    for (let i = 0; i < 4; i++) key("j");
+    for (let i = 0; i < 3; i++) key("j");
     key("Enter");
     expect(h.recordSearch).toHaveBeenCalledWith("notes", "tabs");
     expect(where()).toMatch(/^\/sessions\/s1/);
+    // Its arrow back leads to these results.
+    expect(JSON.parse(screen.getByTestId("said").textContent ?? "")).toEqual({ from: NOTES });
   });
 
   it("stays on its row when a group arrives", () => {
@@ -370,6 +760,7 @@ describe("the keyboard", () => {
     (document.activeElement as HTMLElement).blur();
     key("j");
     key("j");
+    expect(document.querySelector('[data-kb-cursor="true"] .kb-search-card__link')?.textContent).toBe("n2");
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     h.wide.documents = done([hit("books", "b1")]);

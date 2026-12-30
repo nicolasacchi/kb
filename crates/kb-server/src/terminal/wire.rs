@@ -568,6 +568,10 @@ pub enum RunnerRequest {
     /// answers a [`TermSessionEntry`] array. An older runner answers
     /// `bad-request` (unknown variant `term_sessions`).
     TermSessions {},
+    /// Which running program holds which session of Claude and omp, on the
+    /// whole host; the runner answers [`SessionHolders`]. It stops nothing. An
+    /// older runner answers `bad-request` (unknown variant `session_holders`).
+    SessionHolders {},
     /// How much of each plan signed in on the host is used; the runner
     /// answers what `terminal::usage_limits` reads as `HostReading`. It asks
     /// omp at most once in five minutes. An older runner answers
@@ -847,6 +851,52 @@ pub struct TermSessionEntry {
     pub cwd: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+}
+
+/// The answer of `session_holders`: mirrors `kb-term`'s `SessionHoldersData`.
+/// Internal to the daemon: a pid or a list of sessions never goes to a page.
+/// The pids it also carries are not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub(crate) struct SessionHolders {
+    /// One row per program: two on one session are two rows.
+    pub(crate) holders: Vec<SessionHolder>,
+    /// Programs that run and whose session is not certain.
+    #[serde(default)]
+    pub(crate) unclear: Vec<UnclearHolder>,
+    /// Harnesses of which nothing could be looked at.
+    #[serde(default)]
+    pub(crate) unread: Vec<String>,
+}
+
+/// One program that holds a session.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct SessionHolder {
+    pub(crate) harness: String,
+    pub(crate) session_id: String,
+    #[serde(default)]
+    pub(crate) place: HolderPlace,
+}
+
+/// A program that may hold one of `may_hold`; an empty list is any session of
+/// its harness.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct UnclearHolder {
+    pub(crate) harness: String,
+    #[serde(default)]
+    pub(crate) place: HolderPlace,
+    #[serde(default)]
+    pub(crate) may_hold: Vec<String>,
+}
+
+/// Where a program runs, seen from the runner's own terminals.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HolderPlace {
+    Inside,
+    Outside,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 // One extra browse root as the browser sees it (BROWSEROOT): its index and
@@ -1547,6 +1597,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_typed.json"),
             ),
             (
+                "req_session_holders",
+                include_str!("../../../kb-term/tests/golden/req_session_holders.json"),
+            ),
+            (
                 "resp_ok",
                 include_str!("../../../kb-term/tests/golden/resp_ok.json"),
             ),
@@ -1604,6 +1658,26 @@ mod tests {
                 "harness {i} must line up with kb_core::sessions::HARNESSES"
             );
         }
+    }
+
+    #[test]
+    fn session_holders_reads_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/session_holders_data.json");
+        let data: SessionHolders = serde_json::from_str(golden).expect("session_holders golden");
+        let places: Vec<_> = data.holders.iter().map(|h| h.place).collect();
+        assert_eq!(places, [HolderPlace::Outside, HolderPlace::Inside]);
+        assert_eq!(data.holders[0].harness, "claude");
+        assert_eq!(data.unclear[0].place, HolderPlace::Unknown);
+        assert_eq!(
+            data.unclear[0].may_hold,
+            ["11112222333344445555666677778888"]
+        );
+        assert!(data.unclear[1].may_hold.is_empty());
+        assert_eq!(data.unread, ["omp"]);
+        // A place a newer runner may say is "not known", not a bad answer.
+        let newer = r#"{"harness":"omp","session_id":"s","pid":1,"place":"elsewhere"}"#;
+        let newer: SessionHolder = serde_json::from_str(newer).unwrap();
+        assert_eq!(newer.place, HolderPlace::Unknown);
     }
 
     #[test]

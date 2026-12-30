@@ -57,6 +57,7 @@ const EXPECTED_NAMES = [
   "Frame",
   "Graph",
   "Grid",
+  "Group",
   "History",
   "Home",
   "ImageFrame",

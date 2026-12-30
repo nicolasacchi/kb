@@ -6,7 +6,7 @@
 // `<details>` — open on desktop (viewport wider than useIsMobile's 860px
 // MOBILE_MAX_WIDTH), collapsed on mobile.
 
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
@@ -20,6 +20,7 @@ import { useIsMobile } from "../hooks/useIsMobile";
 import { useNowTick } from "../hooks/useNowTick";
 import { useSessionCard } from "../hooks/useSessionCard";
 import { useSessionDetail } from "../hooks/useSessions";
+import { useSessionHead } from "../hooks/useSessionHead";
 import {
   fetchSessionChildren,
   type SessionCard,
@@ -37,12 +38,18 @@ import { HandoffDialog, handoffTargets } from "../components/HandoffPanel";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
 import CommentBody from "../components/CommentBody";
 import { SessionSnooze, useSnoozeMoreRows } from "../components/SnoozeControl";
+import { useSessionGroup, useSessionPlace } from "../components/SessionGroup";
+import { useIdentity } from "../hooks/useArtifactHost";
+import { useGroups } from "../terminal/groups/useGroups";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
 import { formatActiveDuration, harnessGlyph } from "../lib/sessionChips";
+import { HelperSaid } from "../components/sessions/HelperSaid";
 import { SessionProse } from "../components/sessions/SessionProse";
 import { apartHints } from "../lib/sessionApart";
-import { replayUrl, sessionsUrl, turnOfHash } from "../lib/sessionsUrl";
+import { helperOf, helperTurnUrl, replayUrl, sessionsUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
+import { saidAt, wayBack, type WayBack } from "../lib/foundPlace";
+import { docKey, setLastResult } from "../lib/lastGalleryUrl";
 import { sessionExportUrl, triggerDownload } from "../lib/download";
 import { launchHarnessLabel } from "../lib/termLaunch";
 import { relativeAge } from "../lib/time";
@@ -92,16 +99,18 @@ function Section({
 
 /// WAYS - the session's state, in the words of the Terminals page (`runState.ts`): waiting and cold are "idle". A
 /// session that finished, or that the daemon presumes ended, keeps its own word; one that is not live has ended.
-export function pageState(live: LiveLane): { mark: StateMarkState; word: string } {
+/// `runs`: a program holds it all the same (the page says where), so a long silence is no end.
+export function pageState(live: LiveLane, runs = false): { mark: StateMarkState; word: string } {
   const own = live.available ? live.state : undefined;
+  if (runs && (own === undefined || own === "finished" || own === "presumed_ended")) return { mark: "idle", word: RUN_LABEL.idle };
   if (own === undefined) return { mark: "ended", word: "ended" };
   if (own === "finished" || own === "presumed_ended") return { mark: "ended", word: own.replace("_", " ") };
   const run = runOfLive({ state: own, blocked: live.blocked === true });
   return { mark: run, word: RUN_LABEL[run] };
 }
 
-function StateWord({ live }: { live: LiveLane }) {
-  const { mark, word } = pageState(live);
+function StateWord({ live, runs }: { live: LiveLane; runs: boolean }) {
+  const { mark, word } = pageState(live, runs);
   return (
     <span data-testid="session-live-state">
       <StateMark state={mark} decorative /> {word}
@@ -110,18 +119,19 @@ function StateWord({ live }: { live: LiveLane }) {
   );
 }
 
-/// WAYS - the one quiet line under the title: the state while the session lives, its project, its tool, when it
+/// WAYS - the one quiet line under the title: the state while the session lives, its project, its group, its tool, when it
 /// started and ended. The terminal of a subagent is its parent's: that link stands here too.
-function QuietLine({ card, now }: { card: SessionCard; now: number }) {
+function QuietLine({ card, now, runs, group }: { card: SessionCard; now: number; runs: boolean; group: ReactNode }) {
   const sum = card.summary;
   const { terminal, live } = card;
-  const ended = pageState(live).mark === "ended";
+  const ended = pageState(live, runs).mark === "ended";
   const at = (secs: number) => ({ title: `${relativeAge(secs, now)} ago`, children: fmtDate(secs) });
   const inParent = terminal.available && terminal.admitted && terminal.via === "root";
   const facts: ReactNode[] = [
     // An ended session says so once, with its date.
-    (!ended || (card.capture_pending && live.available)) && <StateWord live={live} />,
+    (!ended || (card.capture_pending && live.available)) && <StateWord live={live} runs={runs} />,
     sum.project_slug,
+    group,
     <>
       <span aria-hidden="true">{harnessGlyph(sum.harness)} </span>
       {launchHarnessLabel(sum.harness)}
@@ -165,7 +175,9 @@ function copyText(text: string, what: string): void {
 }
 
 /// WAYS - what every session offers behind "...": its resume command and its id. Neither is drawn on the page.
-function copyRows(sid: string, resume: string): MoreRow[] {
+/// The command names its folder where the server could say it (`claude -r` works only from there).
+function copyRows(sid: string, sum: SessionCard["summary"]): MoreRow[] {
+  const resume = sum.resume_in_folder ?? sum.resume;
   const id: MoreRow = {
     icon: <Icon.Copy aria-hidden="true" />,
     label: "Copy session ID",
@@ -203,7 +215,8 @@ function PageHead({
   /// The session this one is a later part of, when its own capture says so.
   partOf?: string;
   title: string;
-  from: string | undefined;
+  /// The page this one was opened from: the arrow leads there, else to the Worklog.
+  from: WayBack | null;
   phone: boolean;
   now: number;
   /// The rows of "...".
@@ -213,16 +226,23 @@ function PageHead({
 }) {
   const navigate = useNavigate();
   const [moreOpen, setMoreOpen] = useState(false);
-  const backTo = from ?? sessionsUrl();
+  const backTo: WayBack = from ?? { to: sessionsUrl() };
   // A part of a long session runs where the session does. The chain says so at once, but only while the first part has a
   // capture. A subagent runs in its parent's terminal, which the card names as well.
   const session: DoorSession = { session_id: sid, segment_of: partOf ?? card.summary.segment_chain[0] };
   const { terminal } = card;
   const known = terminal.available && terminal.admitted ? terminal.term_id : undefined;
   const door = useContinueDoor(session, known);
+  // A subagent stands where its main session does, and is moved there, not here.
+  const root = card.summary.root_session_id;
+  const admitted = useIdentity()?.terminal_admitted === true;
+  const group = useSessionGroup(root ?? sid, { title, project: card.summary.project_slug ?? "", movable: admitted && !root });
+  const base = group.row === null ? given : [group.row, ...given];
   // ELSEWHERE - a session that runs now is not gone on with here: a line says where it runs, and the second copy is
   // behind "...", with what it would mean.
   const busy = door?.kind === "busy" ? door : null;
+  // `known` can be the terminal of its parent, which says nothing of a subagent.
+  const runs = busy !== null || (door?.kind === "open" && known === undefined);
   const go = busy ? (
     <p className="kb-sp__busy" data-testid="running-elsewhere">
       {busy.where === "outside" ? "Running outside kb. Go on with it where it runs." : "Running inside one of your terminals."}
@@ -239,12 +259,12 @@ function PageHead({
           testId: "session-go-anyway",
           href: busy.to,
         },
-        ...given,
+        ...base,
       ]
-    : given;
+    : base;
   const facts = (
     <>
-      <QuietLine card={card} now={now} />
+      <QuietLine card={card} now={now} runs={runs} group={group.fact} />
       <UnsavedLine live={card.live} />
     </>
   );
@@ -252,7 +272,7 @@ function PageHead({
     return (
       <header className="kb-sp__head">
         <p className="kb-sp__back">
-          <Link to={backTo} data-testid="session-back">
+          <Link to={backTo.to} state={backTo.state} data-testid="session-back">
             <Icon.ArrowLeft aria-hidden="true" /> back
           </Link>
           {back}
@@ -267,6 +287,7 @@ function PageHead({
           />
         </div>
         {facts}
+        {group.dialog}
       </header>
     );
   }
@@ -281,11 +302,11 @@ function PageHead({
   return (
     <header className="kb-sp__head">
       <div className="kb-sp__bar" data-testid="session-titlebar">
-        <Link to={backTo} className="kb-sp__bar-btn" data-testid="session-back" aria-label="back" title="back">
+        <Link to={backTo.to} state={backTo.state} className="kb-sp__bar-btn" data-testid="session-back" aria-label="back" title="back">
           <Icon.ArrowLeft aria-hidden="true" />
         </Link>
         <h1 className="kb-sp__title kb-sp__bar-title" title={title}>{title}</h1>
-        <StateMark state={pageState(card.live).mark} />
+        <StateMark state={pageState(card.live, runs).mark} />
         <IconBtn
           label="More"
           icon={<Icon.More aria-hidden="true" />}
@@ -304,6 +325,7 @@ function PageHead({
         renderLink={renderLink}
         rows={rows}
       />
+      {group.dialog}
     </header>
   );
 }
@@ -470,7 +492,7 @@ function LiveOnlyPage({
 }: {
   sid: string;
   card: SessionCard;
-  from: string | undefined;
+  from: WayBack | null;
   phone: boolean;
   now: number;
 }) {
@@ -483,7 +505,7 @@ function LiveOnlyPage({
         from={from}
         phone={phone}
         now={now}
-        rows={copyRows(sid, card.summary.resume)}
+        rows={copyRows(sid, card.summary)}
       />
       <p className="kb-sp__caption" data-testid="session-capture-pending">
         No transcript yet. This session was heard from live; its transcript,
@@ -513,6 +535,13 @@ function SpCols({ desktop, side, children }: { desktop: boolean; side: ReactNode
   );
 }
 
+/// The transcript at one turn, in the place of this page. It keeps the way back to the results the turn was found in.
+function ToTurn({ href, doc, state }: { href: string; doc: string; state: unknown }) {
+  // Before the navigation, which is an effect of the child: the reader asks for it as soon as it is drawn.
+  useLayoutEffect(() => setLastResult(doc, wayBack(state)), [doc, state]);
+  return <Navigate to={href} replace state={state} />;
+}
+
 export default function SessionPage() {
   return (
     <OpenTermsProvider>
@@ -529,6 +558,9 @@ function Page() {
   // The session whose "Continue in ..." window is open: going to another session closes it.
   const [handoffFor, setHandoffFor] = useState<string | null>(null);
   const { card, loading, error, retry } = useSessionCard(sid ?? "");
+  // Asked for together with the card: the head draws the group, and it must not come after the rest of the line.
+  useGroups();
+  useSessionPlace(sid ?? "");
   // SNOOZE: the phone page offers it from the More sheet only (the header is a capped title bar).
   const snoozeRows = useSnoozeMoreRows(sid ?? "");
   // The outcome section shows ChecksSection, which needs
@@ -553,6 +585,15 @@ function Page() {
   const wanted = /^#sec-[a-z]+$/.test(location.hash) ? location.hash.slice(1) : null;
   // An old link to `#sec-terminal` finds no such section and opens the page at its head, where the terminal's link is.
   const here = !!card;
+  // An address that names a turn (a line that was found, a note saved from an answer) is for the transcript, where the
+  // turns are. A helper's turn is in no transcript: this page shows it.
+  const turn = turnOfHash(location.hash);
+  const agent = helperOf(location.search);
+  const from = wayBack(location.state);
+  // Where the transcript is: one read, and not the nine others of the detail.
+  const toTurn = turn !== null && agent === null && !card?.capture_pending;
+  const head = useSessionHead(toTurn ? (sid ?? null) : null);
+  const transcript = detail ?? head.detail;
   useEffect(() => {
     if (wanted === null || !here) return;
     document.getElementById(wanted)?.scrollIntoView?.({ block: "start" });
@@ -567,7 +608,8 @@ function Page() {
       />
     );
   }
-  if (loading) {
+  // On the way to a turn this page is not drawn: it would be gone again a moment later.
+  if (loading || (card && toTurn && transcript === null && (head.loading || detailLoading))) {
     return (
       <div className="kb-sp" data-testid="session-page-loading">
         <LoadingRows rows={8} rowHeight="var(--row-h, 44px)" label="Loading session" />
@@ -595,7 +637,7 @@ function Page() {
       <LiveOnlyPage
         sid={sid}
         card={card}
-        from={(location.state as { from?: string } | null)?.from}
+        from={from}
         phone={isMobile}
         now={now}
       />
@@ -610,7 +652,6 @@ function Page() {
   const titleStart = title.replace(/\s+/g, " ").replace(/…$/, "").trim();
   const showAsked = asked !== "" && !asked.startsWith(titleStart);
   const treeTarget = sum.root_session_id ?? sum.parent_session_id;
-  const from = (location.state as { from?: string } | null)?.from;
   const open = !isMobile;
   const notCommitted = card.outcome.not_committed;
   const notCommittedFiles = new Set(notCommitted?.files ?? []);
@@ -653,10 +694,14 @@ function Page() {
       ? artifactHref(card.kb, detail.source_relative)
       : null;
 
-  // An address that names a turn (a note saved from an answer has one) is for the transcript, where the turns are.
-  const turn = turnOfHash(location.hash);
-  if (turn !== null && detail?.source_relative != null) {
-    return <Navigate to={artifactHref(card.kb, detail.source_relative, { turn })} replace />;
+  if (toTurn && transcript?.source_relative != null) {
+    return (
+      <ToTurn
+        href={artifactHref(card.kb, transcript.source_relative, { turn })}
+        doc={docKey(card.kb, transcript.artifact_id)}
+        state={location.state}
+      />
+    );
   }
 
   const leaf = (n: string) => "/sessions/" + encodeURIComponent(n);
@@ -673,7 +718,7 @@ function Page() {
       onSelect: () => setHandoffFor(sid),
     });
   }
-  moreRows.push(...copyRows(sid, sum.resume));
+  moreRows.push(...copyRows(sid, sum));
   moreRows.push({
     icon: <Icon.Download aria-hidden="true" />,
     label: "Download to resume elsewhere",
@@ -783,6 +828,21 @@ function Page() {
         back={lineage}
         partOf={detail?.segment_of}
       />
+
+      {agent !== null ? (
+        <HelperSaid
+          key={`${sid} ${agent} ${turn}`}
+          sid={sid}
+          agent={agent}
+          turn={turn}
+          said={saidAt(helperTurnUrl(sid, agent, turn))}
+          phone={isMobile}
+        />
+      ) : turn !== null ? (
+        <p className="kb-sp__caption" role="status" data-testid="session-turn-missing">
+          The message could not be opened: the transcript of this conversation could not be read.
+        </p>
+      ) : null}
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={isMobile} />

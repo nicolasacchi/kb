@@ -12,6 +12,7 @@
 // below are the same three lines with the slate-shaped thrower.
 
 import { currentDaemonBase } from "./base";
+import type { PostDetail } from "./generated/PostDetail";
 import type {
   SlateAppendResponse,
   SlateBoardResponse,
@@ -220,6 +221,14 @@ export const fetchSlatePosts = (
     signal,
   );
 };
+
+/// `GET /api/slates/{slug}/posts/{seq}` — one post with the thread that acts
+/// on it, also when the board no longer draws it.
+export const fetchSlatePostDetail = (
+  slug: string,
+  seq: number,
+  signal?: AbortSignal,
+): Promise<PostDetail> => slateGet<PostDetail>(`${slugPath(slug)}/posts/${seq}`, signal);
 
 // ── the one mutation ─────────────────────────────────────────────────────
 

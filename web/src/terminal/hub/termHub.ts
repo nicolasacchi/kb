@@ -17,11 +17,13 @@ import { isLaunchHarness } from "../../lib/termLaunch";
 import { termAsks, termState } from "../asks";
 import { describeActivity, isUnplaced } from "./activity";
 import { resolveTitle, type AutoNameEntry } from "./autoName";
-import { runningNow, runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
+import { rowGroup, type RowGroup } from "../groups/groupPlace";
+import { runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
 
 export type HubTier = "needs" | "pinned" | "working" | "idle" | "ended";
 
-export interface HubRow {
+/** The named group of a row, and the heading it is drawn under, are in `RowGroup`; `project` never says a group. */
+export interface HubRow extends RowGroup {
   term: WholeTermRow;
   /** The live-status row whose `session_id` equals the term's; null when unbound or absent. */
   live: LiveStatusRow | null;
@@ -44,7 +46,7 @@ export interface HubRow {
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
   needsSince: number | null;
-  /** True when the row ended and its session runs outside kb now. */
+  /** True when the row ended and its session runs outside kb now, however silent it is. */
   outside?: boolean | undefined;
 }
 
@@ -62,6 +64,8 @@ export interface HubUrl {
   launch: boolean;
   /** `?resume=<sid>`; only ever set together with `launch`. */
   resume: string | null;
+  /** `?anyway=1`: a second copy of that session was asked for, knowing that it runs. Only with `resume`. */
+  anyway: boolean;
   /** `?past=1`: the launcher opens at the past sessions. Only with `launch`, and not with `resume`. */
   past: boolean;
   /** `?from=<terminal id>`: the launcher offers that terminal's project first. Only with `launch`, and with neither of the two above. */
@@ -73,6 +77,7 @@ export interface HubUrlInput {
   filter?: Partial<HubFilter>;
   launch?: boolean;
   resume?: string | null;
+  anyway?: boolean;
   past?: boolean;
   from?: string | null;
 }
@@ -241,8 +246,8 @@ export function joinHub(
         : null;
     const activity = describeActivity(term, lv, run, needsSince);
     const goesOn = ended ? bySid.get(sid ?? last ?? term.resume_sid ?? "") : undefined;
-    const outside = goesOn?.place === "outside" && runningNow(goesOn) ? true : undefined;
-    return { term, live: lv, tier, run, activity, label, pinned, title, titleSource, project, needsSince, outside };
+    const outside = goesOn?.place === "outside" ? true : undefined;
+    return { term, live: lv, tier, run, activity, label, pinned, title, titleSource, project, needsSince, outside, ...rowGroup(term) };
   });
 }
 
@@ -345,12 +350,13 @@ function normalise(u: HubUrlInput): HubUrl {
     },
     launch,
     resume,
+    anyway: resume !== null && u.anyway === true,
     past,
     from: launch && resume === null && !past ? validId(u.from) : null,
   };
 }
 
-/** `/terminals`, `/terminals/<id>`, plus `?project=&harness=&needs=1&launch=1&resume=&past=1&from=` in that order. */
+/** `/terminals`, `/terminals/<id>`, plus `?project=&harness=&needs=1&launch=1&resume=&anyway=1&past=1&from=` in that order. */
 export function buildHubUrl(input: HubUrlInput = {}): string {
   const u = normalise(input);
   const q = new URLSearchParams();
@@ -359,6 +365,7 @@ export function buildHubUrl(input: HubUrlInput = {}): string {
   if (u.filter.needs) q.set("needs", "1");
   if (u.launch) q.set("launch", "1");
   if (u.resume !== null) q.set("resume", u.resume);
+  if (u.anyway) q.set("anyway", "1");
   if (u.past) q.set("past", "1");
   if (u.from !== null) q.set("from", u.from);
   const qs = q.toString();
@@ -370,6 +377,7 @@ const empty = (id: string | null = null): HubUrl => ({
   filter: { project: null, harness: null, needs: false },
   launch: false,
   resume: null,
+  anyway: false,
   past: false,
   from: null,
 });
@@ -399,6 +407,7 @@ export function parseHubUrl(pathname: string, search: string | URLSearchParams):
       filter: { project: g("project"), harness: g("harness"), needs: g("needs") === "1" },
       launch: g("launch") === "1",
       resume: g("resume"),
+      anyway: g("anyway") === "1",
       past: g("past") === "1",
       from: g("from"),
     });

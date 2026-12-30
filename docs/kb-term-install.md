@@ -284,6 +284,7 @@ it always went.
 | `kb dispatch` in every form | an agent, `kb-omp.ts` outside a kb terminal | terminals |
 | `kb tell` | an agent | terminals |
 | `kb idea` | an agent | terminals |
+| `kb group` | an agent, `kb-wake.sh` | terminals |
 | recall, turn and context calls | `kb-recall.sh`, `kb-wake.sh`, `kb-omp.ts` | shared |
 | `kb slate`, the slate harvest | `kb-wake.sh`, `kb-recall.sh`, `kb-slate-harvest.sh`, an agent | shared |
 | `kb remember`, `kb forget`, `kb why`, `kb recollect`, `kb sessions handoff` | an agent, `kb-omp.ts` | shared |
@@ -303,7 +304,7 @@ daemon reachable there and give the private one another port.
 
 | Feature | Beats | The sessions corpus |
 |---|---|---|
-| binding a terminal to its session, `kb tell`, words in progress, agents of a session, asks and permission requests, dispatch into a terminal | yes | no |
+| binding a terminal to its session, `kb tell`, `kb group`, words in progress, agents of a session, asks and permission requests, dispatch into a terminal | yes | no |
 | the live end of the Conversation view | yes (read through the runner) | no |
 | the Conversation view before that, Past conversations, usage of a session, the session page behind a terminal | no | yes |
 | "not saved" and the automatic pause | yes | yes |
@@ -407,8 +408,8 @@ harness's own environment.
 - A daemon that runs on this host needs no token. For one in a container, put its
   token in a file of its own (mode 0600) and name it with
   `KB_TERM_TOKEN_FILE=/absolute/path`; the first line is used.
-- No hook and none of `kb tell`, `kb idea`, `kb dispatch` gives the token of one
-  daemon to the other: the private one never gets `~/.config/kb/token` from them,
+- No hook and none of `kb tell`, `kb idea`, `kb group`, `kb dispatch` gives the
+  token of one daemon to the other: the private one never gets `~/.config/kb/token` from them,
   and a `KB_TERM_TOKEN_FILE` with the same value in it is not used. Any other verb
   pointed at the private daemon by hand (`kb status --daemon ...`) sends
   `~/.config/kb/token`, as it does to every address you name.

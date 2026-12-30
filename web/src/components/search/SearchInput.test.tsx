@@ -16,7 +16,7 @@ const clear = () => screen.queryByRole("button", { name: "Clear the search" });
 describe("SearchInput", () => {
   it("says what it searches", () => {
     render(<SearchInput value="" onChange={() => {}} />);
-    expect(field().placeholder).toBe("Search documents, conversations and memories");
+    expect(field().placeholder).toBe("Search, or paste a link");
   });
 
   it("the X is there only with text, and empties the field and the address at once", () => {

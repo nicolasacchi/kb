@@ -263,6 +263,6 @@ link_one "$AGENT_SRC" "$AGENTS_DIR" "$AGENT_TARGET" "task agent"
 install_entries
 
 echo "omp: loads on the NEXT session start (extensions load at startup)."
-echo "omp: kb tools = kb_context, kb_recall, kb_remember, kb_why, kb_recollect, kb_slate_open, kb_slate_delta, kb_slate_post, kb_slate_show, kb_slate_history, kb_slate_stats, kb_slate_ls, kbcode_search, kbcode_usages, kbcode_why, kbcode_pack; commands = /kb-context, /kb-desk, /kb-slate, /kb-distill and the plugins' own, linked above; kill switch = --kb-off."
+echo "omp: kb tools = kb_context, kb_recall, kb_remember, kb_why, kb_search, kb_slate_open, kb_slate_delta, kb_slate_post, kb_slate_show, kb_slate_history, kb_slate_stats, kb_slate_ls, kbcode_search, kbcode_usages, kbcode_why, kbcode_pack; commands = /kb-context, /kb-desk, /kb-slate, /kb-distill and the plugins' own, linked above; kill switch = --kb-off."
 echo "$BACKEND_NOTE"
 echo "omp: sessions corpus gate: KB_SESSIONS_DIR=${KB_SESSIONS_DIR:-$HOME/kb/sessions} (export it in your shell profile if you use another dir)."

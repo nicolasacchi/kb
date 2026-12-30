@@ -327,6 +327,12 @@ impl KbPaths {
         self.state.join("ideas.json")
     }
 
+    /// `<state>/groups.json` — the named groups of terminals, and which session or
+    /// terminal stands in which (`kb-groups/1`).
+    pub fn groups_file(&self) -> PathBuf {
+        self.state.join("groups.json")
+    }
+
     /// `<state>/ebooks.json` — the books sent to Folio, which of them are kept
     /// up to date, and which comment came from which note (`kb-ebooks/1`).
     pub fn ebooks_file(&self) -> PathBuf {
@@ -516,7 +522,8 @@ impl KbPaths {
 
     /// `<state>/slates/<slug>/ledger.<gen>.jsonl` — what `rotate` moves
     /// the current ledger to before starting a fresh one at
-    /// `generation + 1`. Archives are for distill; `history` and `--all`
+    /// `generation + 1`. Archives are for distill and for the search on
+    /// boards (`slate::find`, which skips carried copies); `history` and `--all`
     /// read the CURRENT generation only.
     pub fn slate_archive_file(&self, slug: &SlateSlug, generation: u32) -> PathBuf {
         self.slate_dir(slug)
@@ -625,6 +632,7 @@ impl KbPaths {
                 Persistent(Copy),
             ),
             member("ideas.json", self.ideas_file(), Daemon, Persistent(Copy)),
+            member("groups.json", self.groups_file(), Daemon, Persistent(Copy)),
             member("ebooks.json", self.ebooks_file(), Daemon, Persistent(Copy)),
             // Not packed: whoever has it can send notifications to the
             // operator's devices. After a restore a device registers again.

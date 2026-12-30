@@ -84,6 +84,8 @@ const wire = {
   screen: "",
   /** Holds the answer to the conversation read. */
   gate: Promise.resolve() as Promise<void>,
+  /** Null: a daemon from before the named groups. */
+  groups: null as null | unknown[],
 };
 
 const media = (phone: boolean): void =>
@@ -117,6 +119,7 @@ beforeEach(() => {
     prompt: null,
     screen: "",
     gate: Promise.resolve(),
+    groups: null,
   });
   const view = stubView(wire.srv);
   vi.stubGlobal(
@@ -132,6 +135,7 @@ beforeEach(() => {
         return json(pathname.endsWith("/ticket") ? { ticket: `ticket-${wire.posts.length}`, expires_in: 30, term: "t1" } : {});
       }
       if (pathname === "/api/terms") return json({ terms: [wire.term] });
+      if (pathname === "/api/groups" && wire.groups !== null) return json({ rev: 1, groups: wire.groups });
       if (pathname === "/api/sessions/live-status") return json({ sessions: wire.live });
       if (pathname.endsWith("/conversation/tail")) return json(wire.tail);
       if (pathname.endsWith("/read")) {
@@ -363,6 +367,21 @@ describe("agents open as conversations", () => {
     expect(cover()).toBeUndefined();
     expect(screen.getByTestId("kb-term-bar").hasAttribute("data-hide")).toBe(false);
     expect(screen.getByTestId("kb-term-fullscreen").getAttribute("aria-label")).toBe("Full screen");
+  });
+
+  it("More moves the open terminal to a group, where the daemon has groups", async () => {
+    await open();
+    fireEvent.click(screen.getByTestId("kb-term-more"));
+    expect(screen.queryByTestId("kb-term-more-move-group")).toBeNull();
+    cleanup();
+    wire.groups = [{ id: "g1", name: "Corpora", created_unix: 1, used_unix: 1, kept: false, heading: true }];
+    await open();
+    fireEvent.click(screen.getByTestId("kb-term-more"));
+    fireEvent.click(screen.getByTestId("kb-term-more-move-group"));
+    await settle();
+    fireEvent.click(screen.getByTestId("group-choice"));
+    await settle();
+    expect(wire.posts.filter((p) => p.op === "place").map((p) => p.body)).toEqual([{ term: "t1", group: "g1" }]);
   });
 
   it("an open Change model dialog is the same one when full screen begins and ends under it", async () => {

@@ -222,6 +222,18 @@ describe("Resume", () => {
   });
 });
 
+describe("a terminal in a named group", () => {
+  it("says the group, and a new session is started in it", async () => {
+    const e = ended({ reason: "exited", exit_status: 0, resume: resumeOf({ available: false, unavailable: "no_sid", cwd: "/w/alpha", resume_sid: null }) });
+    mount({ ...term(e), group: "g1", group_name: "Corpora" });
+    expect(screen.getByTestId("pause-card-group").textContent).toBe("Group: Corpora");
+    fireEvent.click(screen.getByTestId("pause-card-fresh"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/terms")).toBe(true));
+    const sent = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url) === "/api/terms" && init?.method === "POST");
+    expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({ cwd: "/w/alpha", group: "g1" });
+  });
+});
+
 describe("when Resume is not offered", () => {
   const gone = resumeOf({ available: false, unavailable: "no_sid", harness: "", cwd: null, resume_sid: null });
   const goesOn = () => screen.queryByTestId("pause-card-goes-on");
@@ -250,6 +262,19 @@ describe("when Resume is not offered", () => {
     mount(term(ended({ resume: resumeOf({ available: false, unavailable: "already_open", cwd: "/w/alpha" }) })));
     await waitFor(() => expect(goesOn()!.getAttribute("href")).toBe("/terminals/t2"));
     expect(goesOn()!.textContent).toBe("Open its terminal");
+  });
+
+  it("starts no second copy of a session that runs outside kb, before and after a refused Resume", async () => {
+    mount(term(ended({ resume: resumeOf({ available: false, unavailable: "already_open", cwd: "/w/alpha" }) })));
+    expect(goesOn()).toBeNull();
+    expect(screen.getByTestId("pause-card-hint").textContent).toContain("its session runs somewhere else already");
+    cleanup();
+    const detail = "It still runs outside kb. End it there first.";
+    resumeReply = () => json(409, { type: "urn:kb:errors:resume-unavailable", reason: "already_open", detail });
+    mount(term(ended()));
+    fireEvent.click(screen.getByTestId("pause-card-resume"));
+    expect((await screen.findByTestId("pause-card-failure")).textContent).toContain(detail);
+    expect(goesOn()).toBeNull();
   });
 });
 

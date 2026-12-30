@@ -1,5 +1,5 @@
 // TERMSWITCH — the header's terminal switcher: a "Terminals" button (live
-// count + needs-you badge) opening an in-place listbox grouped "This project" /
+// count + needs-you badge) opening an in-place listbox grouped "This project" (or "This group") /
 // "Everywhere". Data is the existing `["terms"]` + live-status queries and the
 // TERMNOTIFY marks store: no fetch, stream or query key of its own, and no
 // terminal bytes. The popover is NOT portalled (a phone panel is a full-bleed
@@ -61,6 +61,7 @@ import { askFocus, byTouch, dropFocusIntent, typesInTerminal } from "../focusInt
 import { focusTerminalPane } from "../commands/palette/sendEntry";
 import { focusBack, inDialog } from "../barFocus";
 import { useTermAttention } from "../notify/attention";
+import { holdPlaces, useHeldPlaces } from "../groups/heldPlaces";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
 import { offSheetEntry } from "../phone/useSheetHistory";
 import { buildSwitcher, type SwitcherGroup, type SwitcherModel, type SwitcherRow } from "./switcherModel";
@@ -316,9 +317,11 @@ function Switcher({
   // Live prefs: a rename, a pin or a newly remembered program title shows without a list change.
   const prefs = useTermPrefs();
   const held = useHeldIds();
+  const places = useHeldPlaces();
   const model = useMemo(
-    () => buildSwitcher(terms, live, prefs, marks, currentId, held),
-    [terms, live, prefs, marks, currentId, held],
+    () => buildSwitcher(terms, live, prefs, marks, currentId, held, holdPlaces),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `places` says that `holdPlaces` may answer differently
+    [terms, live, prefs, marks, currentId, held, places],
   );
   const page = useSplitPage();
   /** The other terminal of the page. */

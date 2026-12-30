@@ -1,13 +1,21 @@
 import { useEffect, useState } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { search, type SearchHit, type SearchOptions, type SearchResponse } from "../api/client";
-import { fetchConversations } from "../api/sessions";
+import { findConversations, findPosts, lookUp } from "../api/found";
 import type { DegradedLane } from "../api/generated/DegradedLane";
-import type { RecollectSessionOut } from "../api/generated/RecollectSessionOut";
+import type { FoundAbout } from "../api/generated/FoundAbout";
+import type { FoundConversation } from "../api/generated/FoundConversation";
+import type { FoundPost } from "../api/generated/FoundPost";
+import type { FoundThing } from "../api/generated/FoundThing";
+import type { SessionsFindReply } from "../api/generated/SessionsFindReply";
+import type { SessionsFindRequest } from "../api/generated/SessionsFindRequest";
+import type { SlatesSearchRequest } from "../api/generated/SlatesSearchRequest";
+import type { SlatesSearchResponse } from "../api/generated/SlatesSearchResponse";
 
-// The wide half of the page Search: what the other corpora, the conversations and the memories hold. It makes the
-// daemon read every corpus and takes a second or more, so it is asked when the person has stopped typing or presses
-// Enter, never at every letter.
+// The wide half of the page Search: what the other corpora, the conversations, the memories and the boards hold, and
+// what a pasted text is. What it asks is pinned with the command `kb search` (`tests/fixtures/search-asks.json`). It
+// makes the daemon read every corpus and takes a second or more, so it is asked when the person has stopped typing or
+// presses Enter, never at every letter.
 //
 // A document that is written somewhere else does not ask it again: an answer that moves while it is read is worse than
 // one that is a few minutes old. Its keys are outside the ["search"] prefix for that reason (api/queryClient.ts), it
@@ -35,29 +43,47 @@ export function useRestedWords(q: string, entered: string | null): string {
   return q === entered ? q : words;
 }
 
-export type Part<T> = {
+export type Part<T, N = never> = {
   /** `off`: not asked. `waiting`: no answer to these words yet. */
   state: "off" | "waiting" | "failed" | "done";
+  /** They hold the words. */
   rows: readonly T[];
-  /** The corpora that gave no answer, or not in time. */
+  /** They do not, or not all of them, and are near. */
+  near: readonly N[];
+  /** There are more than these, and a longer question would find them. */
+  more: boolean;
+  /** What gave no answer, or not in time, by its name. */
   missing: readonly string[];
+  /** The search for what is near gave no answer. The rows are all there. */
+  nearLate?: boolean;
   /** It is being asked again. The state and the rows stay until the answer. */
   busy?: boolean;
   retry: () => void;
 };
 
+/** What a pasted text is, with the page address each thing has. */
+export type Thing = { thing: FoundThing; path?: string };
+
 export type WideArgs = {
   q: string;
   /** What was in the field when Enter was pressed last. */
   entered: string | null;
+  /** The words are a link, an id, a file name or the number of a post. */
+  reference: boolean;
   documents: boolean;
   conversations: boolean;
   memories: boolean;
+  boards: boolean;
+  /** The caller may use terminals. */
+  terminals: boolean;
   /** The corpus that is asked by itself, and not again here. */
   except?: string;
   /** The way of searching, the order and the filters. The filters are for documents. */
   mode: SearchOptions["mode"];
   filters: SearchOptions;
+  /** The choices under Conversations and under Boards. */
+  talks?: Pick<SessionsFindRequest, "project" | "since_unix" | "until_unix">;
+  posts?: Pick<SlatesSearchRequest, "board" | "since_unix">;
 };
 
 /** A lane like "search.vector" is a corpus that did answer, from its words alone. */
@@ -72,26 +98,54 @@ function sameButLonger(asked: readonly unknown[] | undefined, words: string, doc
 
 const NONE: readonly never[] = [];
 
-function partOf<A, T>(
-  on: boolean,
-  rested: boolean,
-  r: UseQueryResult<A>,
-  rows: (a: A) => readonly T[],
-  missing: (a: A) => readonly string[],
-): Part<T> {
-  const retry = () => void r.refetch();
-  if (!on) return { state: "off", rows: NONE, missing: NONE, retry };
-  if (!rested) return { state: "waiting", rows: NONE, missing: NONE, retry };
-  if (r.data !== undefined) return { state: "done", rows: rows(r.data), missing: missing(r.data), busy: r.isFetching, retry };
+type Answer<T, N> = { rows: readonly T[]; near?: readonly N[]; more?: boolean; missing: readonly string[]; nearLate?: boolean };
+
+function partOf<A, T, N = never>(on: boolean, rested: boolean, r: UseQueryResult<A>, read: (a: A) => Answer<T, N>): Part<T, N> {
+  const none = { rows: NONE, near: NONE, more: false, missing: NONE, retry: () => void r.refetch() };
+  if (!on) return { ...none, state: "off" };
+  if (!rested) return { ...none, state: "waiting" };
+  if (r.data !== undefined) return { ...none, ...read(r.data), state: "done", busy: r.isFetching };
   // A second try after a failure stays "failed" while it runs: "waiting" would take away the groups under it.
-  if (r.errorUpdateCount > 0) return { state: "failed", rows: NONE, missing: NONE, busy: r.isFetching, retry };
-  return { state: "waiting", rows: NONE, missing: NONE, retry };
+  if (r.errorUpdateCount > 0) return { ...none, state: "failed", busy: r.isFetching };
+  return { ...none, state: "waiting" };
+}
+
+const hitsOf = (d: SearchResponse): Answer<SearchHit, never> => ({ rows: d.hits, missing: missingOf(d.degraded, "search") });
+
+/** The conversations that may hold the words and were not read in time are rows too: they say so themselves. */
+const talksOf = (d: SessionsFindReply): Answer<FoundConversation, FoundAbout> => ({
+  rows: [...d.sessions, ...d.unread],
+  near: d.about,
+  more: d.more,
+  missing: missingOf(d.degraded, "words"),
+  nearLate: missingOf(d.degraded, "recollect").length > 0,
+});
+
+function postsOf(d: SlatesSearchResponse): Answer<FoundPost, FoundPost> {
+  const unread = d.unreadable.map((u) => (u.archive === undefined ? u.board : `an old part of ${u.board}`));
+  return { rows: d.posts, near: d.some, more: d.more, missing: [...new Set([...unread, ...d.late])] };
+}
+
+function thingsOf({ answer, paths }: Awaited<ReturnType<typeof lookUp>>): Answer<Thing, never> {
+  const rows: Thing[] = [];
+  const missing = answer.degraded.map((d) => d.kb);
+  for (const thing of answer.hits) {
+    const path = paths[`${thing.kb}/${thing.id}`];
+    // Without its path a document has no page address, so it cannot be a row.
+    if ((thing.kind === "document" || thing.kind === "memory") && path === undefined) missing.push(thing.kb ?? "a corpus");
+    else rows.push({ thing, path });
+  }
+  // The caller cannot be told whether a terminal is open. It matters only when nothing else was found.
+  if (rows.length === 0 && answer.not_asked.length > 0) missing.push("open terminals");
+  return { rows, more: answer.more, missing: [...new Set(missing)] };
 }
 
 export function useWideSearch(a: WideArgs): {
+  reference: Part<Thing>;
   documents: Part<SearchHit>;
-  conversations: Part<RecollectSessionOut>;
+  conversations: Part<FoundConversation, FoundAbout>;
   memories: Part<SearchHit>;
+  boards: Part<FoundPost, FoundPost>;
 } {
   const words = useRestedWords(a.q, a.entered);
   const rested = words === a.q;
@@ -113,6 +167,15 @@ export function useWideSearch(a: WideArgs): {
     deadlineMs: WIDE_DEADLINE_MS,
     rich: true,
   };
+  const talk: SessionsFindRequest = { text: words, ...a.talks, limit: FEW_LIMIT };
+  const post: SlatesSearchRequest = { text: words, ...a.posts, limit: FEW_LIMIT };
+  const reference = useQuery({
+    queryKey: ["search-wide", "reference", words, a.terminals] as const,
+    enabled: a.reference && rested,
+    // A terminal that was open a moment ago can be closed now.
+    staleTime: 0,
+    queryFn: ({ signal }) => lookUp(words, a.terminals, signal),
+  });
   const documents = useQuery({
     queryKey: ["search-wide", "documents", words, docs] as const,
     enabled: a.documents && rested,
@@ -122,10 +185,10 @@ export function useWideSearch(a: WideArgs): {
     placeholderData: (before: SearchResponse | undefined, asked) => (sameButLonger(asked?.queryKey, words, docs) ? before : undefined),
   });
   const conversations = useQuery({
-    queryKey: ["sessions", "recollect", "", words, FEW_LIMIT] as const,
+    queryKey: ["search-wide", "conversations", words, talk] as const,
     enabled: a.conversations && rested,
     staleTime: FRESH_MS,
-    queryFn: ({ signal }) => fetchConversations(words, FEW_LIMIT, WIDE_DEADLINE_MS, signal),
+    queryFn: ({ signal }) => findConversations(talk, signal),
   });
   const memories = useQuery({
     queryKey: ["search-wide", "memories", words, memo] as const,
@@ -133,9 +196,17 @@ export function useWideSearch(a: WideArgs): {
     staleTime: FRESH_MS,
     queryFn: ({ signal }) => search(words, { ...memo, signal }),
   });
+  const boards = useQuery({
+    queryKey: ["search-wide", "boards", words, post] as const,
+    enabled: a.boards && rested,
+    staleTime: FRESH_MS,
+    queryFn: ({ signal }) => findPosts(post, signal),
+  });
   return {
-    documents: partOf(a.documents, rested, documents, (d) => d.hits, (d) => missingOf(d.degraded, "search")),
-    conversations: partOf(a.conversations, rested, conversations, (d) => d.sessions, (d) => missingOf(d.degraded, "recollect")),
-    memories: partOf(a.memories, rested, memories, (d) => d.hits, (d) => missingOf(d.degraded, "search")),
+    reference: partOf(a.reference, rested, reference, thingsOf),
+    documents: partOf(a.documents, rested, documents, hitsOf),
+    conversations: partOf(a.conversations, rested, conversations, talksOf),
+    memories: partOf(a.memories, rested, memories, hitsOf),
+    boards: partOf(a.boards, rested, boards, postsOf),
   };
 }

@@ -13,6 +13,11 @@
 // The saves of one terminal go out one after another, so the last act is the
 // value that stays.
 //
+// PLACES. Putting a terminal in a named group, or back under its project, is a
+// save of the same kind (`POST /api/groups/place`): the row says it at once, a
+// read begun before the answer cannot take it back, and a refusal puts back
+// what the server last said.
+//
 // THE MOVE. A runner that keeps labels and pins makes the browser's own copy
 // obsolete. When a row that answers carries the fields and this browser still
 // holds a copy, a value the server lacks is sent, and any other copy is simply
@@ -65,11 +70,26 @@ export interface TitleStamp {
   saved: boolean;
 }
 
+/** What a row says of the named group it is in; none of it is set when it is under its project. */
+export type PlaceFacts = Pick<
+  TermRow,
+  "group" | "group_name" | "group_by" | "group_harness" | "group_at_unix" | "group_alone"
+>;
+
+interface Place {
+  to: PlaceFacts;
+  /** As in `Write`: what the server last said, the act that set `to`, and the reads started when it was taken. */
+  base: PlaceFacts;
+  act: number;
+  done: number | null;
+}
+
 export interface TermEdits {
   /** List reads started. */
   reads: number;
   acts: number;
   writes: Map<string, Writes>;
+  places: Map<string, Place>;
   /** The last save of a terminal still under way. */
   tail: Map<string, Promise<unknown>>;
   /** Terminals whose local copy was sent in this page load: how often, and when it may go again (epoch ms). */
@@ -93,7 +113,7 @@ const stores = new WeakMap<QueryClient, TermEdits>();
 export function editsOf(client: QueryClient): TermEdits {
   let e = stores.get(client);
   if (e === undefined) {
-    e = { reads: 0, acts: 0, writes: new Map(), tail: new Map(), moves: new Map(), titles: new Map() };
+    e = { reads: 0, acts: 0, writes: new Map(), places: new Map(), tail: new Map(), moves: new Map(), titles: new Map() };
     stores.set(client, e);
   }
   return e;
@@ -197,6 +217,68 @@ function writtenElsewhere(w: Write, said: Value | undefined): boolean {
   return said !== w.value && !w.old.includes(said);
 }
 
+export function placeOf(row: TermRow): PlaceFacts {
+  const { group, group_name, group_by, group_harness, group_at_unix, group_alone } = row;
+  return { group, group_name, group_by, group_harness, group_at_unix, group_alone };
+}
+
+const PLACE_FIELDS = ["group", "group_name", "group_by", "group_harness", "group_at_unix", "group_alone"] as const;
+
+function withPlace(row: TermRow, to: PlaceFacts): TermRow {
+  if (PLACE_FIELDS.every((f) => row[f] === to[f])) return row;
+  const next: TermRow = { ...row };
+  for (const f of PLACE_FIELDS) delete next[f];
+  return Object.assign(next, Object.fromEntries(Object.entries(to).filter(([, v]) => v !== undefined)));
+}
+
+/** The operator puts one terminal somewhere else: `send` asks the daemon (see PLACES). Rejects as `send` does. */
+export async function placeTermRow<T>(client: QueryClient, id: string, to: PlaceFacts, send: () => Promise<T>): Promise<T> {
+  const e = editsOf(client);
+  const act = ++e.acts;
+  const prev = e.places.get(id);
+  const row = cachedRow(client, id);
+  const base = prev === undefined ? (row === undefined ? {} : placeOf(row)) : prev.done === null ? prev.base : prev.to;
+  const mine: Place = { to, base, act, done: null };
+  e.places.set(id, mine);
+  patchRow(client, id, (r) => withPlace(r, to));
+
+  const sent = (e.tail.get(id) ?? Promise.resolve()).then(send);
+  const settled = sent.catch(() => undefined);
+  e.tail.set(id, settled);
+  try {
+    const answer = await sent;
+    const now = e.places.get(id);
+    if (now === mine) mine.done = e.reads;
+    // A later move is on its way: should it fail, this is where the terminal is.
+    else if (now !== undefined && now.done === null) now.base = to;
+    return answer;
+  } catch (err) {
+    if (e.places.get(id) === mine) {
+      e.places.delete(id);
+      patchRow(client, id, (r) => withPlace(r, mine.base));
+    }
+    throw err;
+  } finally {
+    if (e.tail.get(id) === settled) e.tail.delete(id);
+  }
+}
+
+/** The row of list read number `read` where this tab has just put it. */
+function overlayPlace(e: TermEdits, row: TermRow, held: ReadonlySet<string>, read: number): TermRow {
+  const p = e.places.get(row.id);
+  if (p === undefined) return row;
+  // The daemon keeps the places itself, so it says them for a terminal that does not answer too. Not for a held
+  // row, which is the one of the read before.
+  if (!held.has(row.id)) {
+    if (p.done !== null && read > p.done) {
+      e.places.delete(row.id);
+      return row;
+    }
+    if (p.done === null) p.base = placeOf(row);
+  }
+  return withPlace(row, p.to);
+}
+
 /** The rows of list read number `read` with this tab's own saves on them (see WRITES). */
 export function overlayWrites(
   e: TermEdits,
@@ -204,7 +286,8 @@ export function overlayWrites(
   held: ReadonlySet<string>,
   read: number,
 ): TermRow[] {
-  return rows.map((given) => {
+  return rows.map((said) => {
+    const given = overlayPlace(e, said, held, read);
     const mine = e.writes.get(given.id);
     if (mine === undefined) return given;
     const answered = !given.stale && !held.has(given.id);

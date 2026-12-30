@@ -14,28 +14,19 @@ use clap::CommandFactory;
 pub const START_HERE: &str = "Start here:\n  \
 kb daemon       start the daemon (kb add <dir> first registers a folder)\n  \
 kb add          register a source folder as a kb\n  \
-kb search       find artifacts (all kbs by default when the daemon serves several)\n  \
+kb search       find documents, conversations, memories and boards\n  \
+kb show         open what was found, at that place\n  \
 kb read         open an artifact in the browser\n  \
 kb remember     store a memory\n  \
 kb recall       recall memories relevant to a query\n  \
 kb why          why is this file the way it is (past sessions)\n  \
-kb recollect    has something like this been done before\n  \
 kb comments     read and answer review comments\n  \
 kb slate        this project's shared working state\n\n  \
 `kb tools --core` prints a short manifest of these for an agent instruction file.";
 
 /// The verbs `kb tools --core` documents, in display order.
 pub const CORE_VERBS: [&str; 10] = [
-    "daemon",
-    "add",
-    "search",
-    "read",
-    "remember",
-    "recall",
-    "why",
-    "recollect",
-    "comments",
-    "slate",
+    "daemon", "add", "search", "show", "read", "remember", "recall", "why", "comments", "slate",
 ];
 
 /// Hard size budget for the core manifest (bytes) — it is meant to be
@@ -120,7 +111,9 @@ fn emit(out: &mut String, cmd: &clap::Command, parent: &str) {
     }
     let synopsis = synopsis(cmd, &qualified);
     out.push_str(&format!("```\n{synopsis}\n```\n\n"));
-    if let Some(example) = example_for(name) {
+    // `kb slate show` and `kb idea show` open something else.
+    let example = example_for(name).filter(|_| name != "show" || parent == "kb");
+    if let Some(example) = example {
         out.push_str(&format!("Example:\n```\n{example}\n```\n\n"));
     }
     for sub in cmd.get_subcommands() {
@@ -172,7 +165,15 @@ fn synopsis(cmd: &clap::Command, qualified: &str) -> String {
 /// context window is finite.
 fn example_for(name: &str) -> Option<&'static str> {
     match name {
-        "search" => Some("kb search 'borrow checker' --kb canon --json"),
+        "search" => Some(
+            "kb search 'paint for the shed' --also 'vernice per il capanno'\n\
+             kb search 'migration lock' --kind boards      # what already failed, before a risky attempt\n\
+             kb search 'borrow checker' --kb canon --json  # documents of one kb",
+        ),
+        "show" => Some(
+            "kb show 'notes/3f2a9c01b7de#restore'   # a document or memory, at a section\n\
+             kb show 'slate:notes#968'              # a post on a board",
+        ),
         "lint" => Some(
             "kb lint --kb canon                     # summary by class, exit 1 on findings\n\
              kb lint --kb canon --class dead-link --json\n\
@@ -228,6 +229,11 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb idea list                      # this project's; --all for every project\n\
              kb idea show i_0123456789ab       # the whole text\n\
              kb idea done i_0123456789ab       # built, or not needed any more",
+        ),
+        "group" => Some(
+            "kb group                          # the open groups, and where this terminal stands\n\
+             kb group join 'Corpora'           # this terminal, once; the operator can undo it\n\
+             kb group new 'Reader fonts'       # none fits and the work takes several sessions",
         ),
         "tell" => Some(
             "kb tell 'The new version is live'   # to the operator's phone, once for each thing",

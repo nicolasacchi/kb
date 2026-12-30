@@ -97,6 +97,8 @@ export async function runResume(qc: QueryClient, id: string, look?: Look): Promi
 export function resumeFailureText(err: ResumeError): string {
   if (err.kind === "cwd_missing") return pauseCopy.couldNotResume(pauseCopy.cwdMissing);
   if (err.kind === "runner_too_old") return pauseCopy.runnerTooOld;
+  // It says where the session runs, and what to do there.
+  if (err.reason === "already_open" && err.message !== "") return err.message;
   if (err.kind === "unavailable") return pauseCopy.couldNotResume(pauseCopy.unavailable(err.reason));
   return pauseCopy.couldNotResume(err.message === "" ? pauseCopy.unavailable(null) : err.message);
 }

@@ -77,3 +77,8 @@ test-group = 'lance-heavy'
 # instead of 66 s.
 filter = 'test(hook_shell::)'
 threads-required = 3
+
+[[profile.ci.overrides]]
+# A measurement, not a check: its lines are of use only when they are shown.
+filter = 'test(how_long_a_search_in_four_thousand_posts_takes)'
+success-output = "immediate"

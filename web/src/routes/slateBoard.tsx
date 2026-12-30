@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   useSlateBoard,
   useSlateHistory,
   useSlatePost,
+  slateKey,
   SPA_PROV,
 } from "../hooks/useSlates";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useActiveKb } from "../hooks/useActiveKb";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
-import { useScrollRestoration } from "../hooks/useScrollRestoration";
+import { forgetScroll, useScrollRestoration } from "../hooks/useScrollRestoration";
 import { useNowTick } from "../hooks/useNowTick";
 import { isOverlayOpen } from "../hooks/useRovingCursor";
 import { useConfirm } from "../components/ConfirmProvider";
 import { toast } from "../lib/toast";
 import { fetchIdentity } from "../api/client";
+import { fetchSlatePostDetail, SlateApiError } from "../api/slates";
 import { isEditableTarget } from "../lib/keymap";
 import { clearSlateDraft } from "../lib/slateDraft";
 import { foldedText } from "../lib/slateFolded";
@@ -35,6 +37,7 @@ import SlateComposer, { type ComposerSeed } from "../components/slate/SlateCompo
 import HistoryDrawer from "../components/slate/HistoryDrawer";
 import { liveCoordinationHolder, type SlateCardActions } from "../components/slate/SlateCard";
 import { LoadingRows } from "@kb/ui/LoadingRows";
+import PostCard from "../components/slate/PostCard";
 import type { SlateBoardCard } from "../api/slateTypes";
 
 // SL4 — the board. A SECOND PRESENTER over the same pure projection the CLI
@@ -47,10 +50,18 @@ import type { SlateBoardCard } from "../api/slateTypes";
 //   /slates/:slug            the board
 //   ?topic=<t>               the topic filter
 //   ?history=1               the history drawer
-// `useScrollRestoration` declares ["post", "history"] ephemeral so a
-// card-flash or a drawer toggle doesn't fragment the board's one scroll
-// slot (the #31 W3.D/S2 carve-out, same reason /sessions declares
-// ["focus"]).
+//   ?post=<n>                open at post n (from a search result)
+// `useScrollRestoration` declares ["history"] ephemeral so a drawer toggle
+// doesn't fragment the board's scroll slot (#31). `post` is part of the key:
+// a board opened at a post keeps its own place.
+//
+// `?post=` is revealed ONCE per history entry (`location.state.postShown`):
+// coming back to the same entry restores the reader's own place instead of
+// pulling it to the post again. A post the board does not draw gets one card
+// on top; one that was seen here and leaves later (dropped, closed, another
+// topic picked) gets none, so nothing pushes the board down while it is read.
+// `location.state.from` (a path of this app) is where the back arrow leads, so
+// every rewrite of the URL here has to carry the state along.
 //
 // The keyboard grammar (j/k/Enter/m/x/e/p/c/t/h) is DOC-SCOPED in
 // `lib/keymap.ts` under `scope: "slates"` and dispatched by this route's own
@@ -60,6 +71,22 @@ import type { SlateBoardCard } from "../api/slateTypes";
 // are also listening, and `preventDefault()` on one listener does not stop a
 // sibling on the same target.
 
+const SCROLL_EPHEMERAL: readonly string[] = ["history"];
+
+type BoardState = { from?: unknown; postShown?: number } | null;
+
+/** `?post=968` (or `%23968`); anything else asks for no post. */
+function postNumber(raw: string | null): number | null {
+  const m = /^#?([1-9]\d{0,15})$/.exec(raw ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+/** The back arrow's way, when the page that sent the reader here named itself. */
+function backTo(from: unknown): { to: string; label: string } | undefined {
+  if (typeof from !== "string" || !from.startsWith("/") || from.startsWith("//")) return undefined;
+  return { to: from, label: /^\/search(\?|$)/.test(from) ? "Back to search results" : "Back" };
+}
+
 export default function SlateBoardRoute() {
   const { slug = "" } = useParams();
   const [params, setParams] = useSearchParams();
@@ -67,6 +94,10 @@ export default function SlateBoardRoute() {
   const historyOpen = params.get("history") === "1";
   // SLATE2: `?older=1` lists the aged posts the board folds.
   const older = params.get("older") === "1";
+  const location = useLocation();
+  const target = postNumber(params.get("post"));
+  const state = location.state as BoardState;
+  const arriving = target !== null && state?.postShown !== target;
   const isMobile = useIsMobile();
   const confirm = useConfirm();
   // D29 — a slate is per-PROJECT, not per-kb, so "the current kb" is the
@@ -78,10 +109,13 @@ export default function SlateBoardRoute() {
   const codeUrl = useCodeUrlForKb(activeKb ?? undefined);
 
   useDocumentTitle(slug ? `${slug} · slate` : "Slate");
-  useScrollRestoration(`/slates/${slug}${params.toString() ? `?${params}` : ""}`, [
-    "post",
-    "history",
-  ]);
+  const scrollKey = `/slates/${slug}${params.toString() ? `?${params}` : ""}`;
+  // Declared BEFORE the restore, so a fresh arrival at a post is not pulled
+  // back to a place kept from an earlier visit.
+  useEffect(() => {
+    if (arriving) forgetScroll(scrollKey, SCROLL_EPHEMERAL);
+  }, [arriving, scrollKey]);
+  useScrollRestoration(scrollKey, SCROLL_EPHEMERAL);
   // Ages are `age_secs` from the daemon (D5 — no client clock invents one);
   // the tick is what re-renders them as the wall clock moves past a bucket
   // boundary, matching every other age surface in the SPA.
@@ -110,6 +144,8 @@ export default function SlateBoardRoute() {
   const [swimlanes, setSwimlanes] = useState(false);
   const [cursor, setCursor] = useState<number | null>(null);
   const [flashSeq, setFlashSeq] = useState<number | null>(null);
+  /// The `?post=` that has been on the board since the page opened.
+  const [seenHere, setSeenHere] = useState<number | null>(null);
   const [openCols, setOpenCols] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(COLUMN_IDS.map((id) => [id, true])),
   );
@@ -120,9 +156,9 @@ export default function SlateBoardRoute() {
       const next = new URLSearchParams(params);
       if (v === null) next.delete(k);
       else next.set(k, v);
-      setParams(next, { replace: true });
+      setParams(next, { replace: true, state: location.state });
     },
-    [params, setParams],
+    [params, setParams, location.state],
   );
 
   const openHistory = useCallback(() => setParam("history", "1"), [setParam]);
@@ -151,12 +187,12 @@ export default function SlateBoardRoute() {
   );
 
   /// Scroll a seq into view and flash it — the `post:#n` chip, the
-  /// `(was #n)` link and the j/k cursor all land here, so "go to a card"
+  /// `(was #n)` link and `?post=` all land here, so "go to a card"
   /// has exactly one implementation. `prefers-reduced-motion` disables the
   /// flash (it is decoration; the scroll is the actual affordance).
-  const jumpToSeq = useCallback((seq: number) => {
+  const jumpToSeq = useCallback((seq: number, behavior: ScrollBehavior = "smooth") => {
     const el = document.getElementById(`slate-post-${seq}`);
-    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    el?.scrollIntoView({ block: "center", behavior });
     const reduce =
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -177,6 +213,84 @@ export default function SlateBoardRoute() {
     setSeed(s);
     setComposerOpen(true);
   }, []);
+
+  // ── ?post= ─────────────────────────────────────────────────────────────
+  // Where is post `target`: on the board, among the aged posts the board
+  // folds (read them, then unfold), or nowhere (read the one post).
+  const onBoard = (seq: number) => order.some((c) => c.seq === seq);
+  const drawn = target !== null && !!board && onBoard(target);
+  const mayBeFolded = target !== null && !!board && !drawn && !older && folded !== "";
+  const peek = useSlateBoard(mayBeFolded ? slug : "", topic ?? undefined, true);
+  const inPeek = (seq: number | null) =>
+    seq !== null &&
+    mayBeFolded &&
+    !!peek.board &&
+    readingOrder(peek.board.sections, peek.board.topics).some((c) => c.seq === seq);
+  const missed = target !== null && !!board && !drawn && (arriving || seenHere !== target);
+  const askOne =
+    missed && !inPeek(target) && (!mayBeFolded || !!peek.board || !!peek.error);
+  const one = useQuery({
+    // Under the slate's own prefix, so `slate.updated` reads it again.
+    queryKey: [...slateKey(slug), "post", target],
+    queryFn: ({ signal }) => fetchSlatePostDetail(slug, target!, signal),
+    staleTime: Infinity,
+    enabled: askOne,
+  });
+  // After a rotation an old number names the carried copy.
+  const carried = askOne && one.data && one.data.post.seq !== target ? one.data.post.seq : null;
+  const shownSeq = drawn ? target : carried !== null && onBoard(carried) ? carried : null;
+  // The carried copy ages and folds like any other post.
+  const foldedAway = shownSeq === null && (inPeek(target) || inPeek(carried));
+  const cardReady =
+    askOne && shownSeq === null && !foldedAway && (!!one.data || !!one.error);
+  const looking = missed && shownSeq === null && !foldedAway && !cardReady;
+
+  useEffect(() => {
+    if (shownSeq !== null) setSeenHere(target);
+  }, [shownSeq, target]);
+
+  useEffect(() => {
+    if (!arriving) return;
+    if (foldedAway) {
+      setParam("older", "1");
+      return;
+    }
+    const markShown = () =>
+      setParams(params, {
+        replace: true,
+        state: { ...(location.state as BoardState), postShown: target },
+      });
+    if (shownSeq !== null) {
+      // On a phone the part that holds the post may be shut.
+      const part = cols.find((c) => c.cards.some((x) => x.seq === shownSeq));
+      if (part && openCols[part.id] === false) {
+        setOpenCols((o) => ({ ...o, [part.id]: true }));
+        return;
+      }
+      setCursor(shownSeq);
+      jumpToSeq(shownSeq, "auto");
+      document.getElementById(`slate-post-${shownSeq}`)?.focus({ preventScroll: true });
+      markShown();
+    } else if (cardReady) {
+      // Asked for again after it left the board: now the card has to stay.
+      setSeenHere(null);
+      document.getElementById("slate-asked")?.scrollIntoView({ block: "center" });
+      markShown();
+    }
+  }, [
+    arriving,
+    foldedAway,
+    shownSeq,
+    cardReady,
+    cols,
+    openCols,
+    params,
+    target,
+    location.state,
+    setParam,
+    setParams,
+    jumpToSeq,
+  ]);
 
   // ── card actions ───────────────────────────────────────────────────────
   // Every one of them is an APPEND of one of the twelve kinds. There is no
@@ -252,7 +366,7 @@ export default function SlateBoardRoute() {
           topic: c.topic,
           re: c.seq,
         }),
-      onJumpToSeq: jumpToSeq,
+      onJumpToSeq: (seq) => jumpToSeq(seq),
       onOpenHistoryAt: (seq) => {
         openHistory();
         setFlashSeq(seq);
@@ -388,7 +502,22 @@ export default function SlateBoardRoute() {
         swimlanes={isMobile ? undefined : swimlanes}
         onToggleSwimlanes={isMobile ? undefined : () => setSwimlanes((v) => !v)}
         mobile={isMobile}
+        back={backTo(state?.from)}
       />
+
+      {looking && <LoadingRows rows={1} rowHeight="96px" label={`Looking for post ${target}`} />}
+      {cardReady && (
+        <PostCard
+          seq={target!}
+          detail={one.data}
+          topic={topic}
+          olderUnread={mayBeFolded && !peek.board}
+          missing={one.error instanceof SlateApiError && one.error.status === 404}
+          error={one.error ? String(one.error) : null}
+          onRetry={() => void one.refetch()}
+          onOpen={(seq) => setParam("post", String(seq))}
+        />
+      )}
 
       {error && (
         <div className="slate-board__error" role="alert">

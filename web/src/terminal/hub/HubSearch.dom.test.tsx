@@ -340,6 +340,31 @@ describe("the past conversations under the terminals", () => {
     expect(one.querySelector("b")).toBeNull();
   });
 
+  it("a line of a helper says so and leads to the page that has it", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answerPast(
+      200,
+      past([
+        session("s1", {
+          lines: [
+            { turn: "t-0a1b2c3d4e5f", session_id: "kid", role: "helper", text: "find a needle", left_behind: false },
+            { turn: "t-222222222222", helper_agent: "a1", helper: "look around", role: "helper", text: "a needle beside it", left_behind: false },
+            { turn: "t-111111111111", role: "kb", text: "Goal: the needle", left_behind: false },
+          ],
+        }),
+      ]),
+    );
+    const lines = screen.getAllByTestId("hub-past-line");
+    expect(lines.map((l) => l.getAttribute("href"))).toEqual([
+      "/sessions/kid#t-0a1b2c3d4e5f",
+      "/sessions/s1?agent=a1#t-222222222222",
+      "/sessions/s1#t-111111111111",
+    ]);
+    expect(lines.map((l) => l.textContent)).toEqual(["find a needle helper", "a needle beside it helper", "Goal: the needle kb"]);
+  });
+
   it("Go on opens the launcher with the session and keeps the filter; an open one leads to its terminal instead", async () => {
     const rows = joinHub(
       [

@@ -240,8 +240,8 @@ const KB_DEVELOPER_INSTRUCTIONS = [
   "  what every recall hit shows first.",
   "- Recall (`kb recall <query>`) is ranked and DETERMINISTIC — no LLM in the",
   "  ranking loop — combining relevance, salience, and time-decay.",
-  "- Episodic history is separate from curated facts: `kb why <file>` explains",
-  "  why a file is the way it is; `kb recollect <query>` searches past sessions.",
+  "- Look up: `kb search \"<words>\"` (documents, conversations, memories, boards;",
+  "  --also: other language); open: `kb show <ref>`; why: `kb why <file>`.",
   "- Recall before you remember: check for an existing memory before writing",
   "  a near-duplicate.",
 ].join("\n");

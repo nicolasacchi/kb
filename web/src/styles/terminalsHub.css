@@ -123,6 +123,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.kb-hub__group-field {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.kb-hub__group-field > input {
+  flex: 1 1 10em;
+}
 .kb-hub__group-run {
   display: inline-flex;
   align-items: center;
@@ -269,6 +276,8 @@
 }
 /* The folder, the model and the branch give way when the row is narrow. Each grows from nothing up to its own width,
  * so a short one stays whole and long ones share the room. */
+.kb-hub__fact[data-fact="group"],
+.kb-hub__fact[data-fact="project"],
 .kb-hub__fact[data-fact="folder"],
 .kb-hub__fact[data-fact="model"],
 .kb-hub__fact[data-fact="branch"] {

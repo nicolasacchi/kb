@@ -2,12 +2,19 @@
 // project is doing (its most urgent state as mark and word, then the count of
 // terminals per state), its running terminals, and its completed terminals
 // folded underneath. A project with nothing running shows its completed
-// terminals at once.
+// terminals at once. A named group (`groups/`) is drawn the same, with its own
+// icon and a menu; its rows say their project.
 
-import type { ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { InlineNameField } from "@kb/ui/InlineNameField";
 import { StateMark } from "@kb/ui/StateMark";
+import { toast } from "../../lib/toast";
+import { GroupMenu } from "../groups/GroupMenu";
+import { changeGroup, groupRefusal } from "../groups/groupMoves";
+import { groupNameIssue } from "../groups/groupPlace";
 import { ManyAll } from "../many/ManyRow";
 import type { SlateSummary } from "../../api/slateTypes";
 import { questionsForYouOn } from "../../lib/slateLanes";
@@ -16,11 +23,49 @@ import { HubItem } from "./HubItem";
 import { groupSummary, type HubGroup } from "./hubGroups";
 import { RUN_LABEL } from "./runState";
 
+/** The name of a named group as a field; a refused name stays in it. */
+function RenameGroup({
+  id,
+  name,
+  onBusy,
+  onDone,
+}: {
+  id: string;
+  name: string;
+  onBusy: (id: string, busy: boolean) => void;
+  onDone: () => void;
+}): ReactElement {
+  const qc = useQueryClient();
+  // A phone's New session button steps aside while the field is open.
+  useEffect(() => {
+    onBusy(`group:${id}`, true);
+    return () => onBusy(`group:${id}`, false);
+  }, [id, onBusy]);
+  const save = (next: string): void => {
+    if (next === name) {
+      onDone();
+      return;
+    }
+    changeGroup(qc, id, { name: next }).then(onDone, (e: unknown) => toast.err(`Not renamed: ${groupRefusal(e)}`));
+  };
+  return (
+    <InlineNameField
+      label={`New name of the group ${name}`}
+      defaultValue={name}
+      className="kb-hub__group-field"
+      validate={groupNameIssue}
+      onConfirm={save}
+      onCancel={onDone}
+    />
+  );
+}
+
 export function HubGroupSection({
   group,
   now,
   phone,
   onBusy,
+  onNew,
   board = null,
 }: {
   group: HubGroup;
@@ -30,17 +75,31 @@ export function HubGroupSection({
   now: number;
   phone: boolean;
   onBusy: (id: string, busy: boolean) => void;
+  /** New session in this named group. */
+  onNew: (group: string) => void;
 }): ReactElement {
-  const { project, live, ended, run } = group;
+  const { project, live, ended, run, named } = group;
+  const [renaming, setRenaming] = useState(false);
+  const head = useRef<HTMLElement | null>(null);
+  const setField = (on: boolean): void => {
+    setRenaming(on);
+    if (!on) queueMicrotask(() => head.current?.querySelector<HTMLElement>('[data-testid="group-menu"]')?.focus());
+  };
+  const Mark = named === null ? Icon.Folder : Icon.Group;
+  const item = { now, phone, onBusy, inGroup: named !== null };
   return (
-    <section className="kb-hub__group" data-testid="hub-group" data-project={project} data-run={run} aria-label={project}>
-      <header className="kb-hub__group-head">
-        <div className="kb-hub__group-title">
-          <Icon.Folder className="kb-hub__group-icon" aria-hidden="true" width={16} height={16} />
-          <h2 className="kb-hub__group-name" dir="auto">
-            {project}
-          </h2>
-        </div>
+    <section className="kb-hub__group" data-testid="hub-group" {...(named === null ? { "data-project": project } : { "data-group": named })} data-run={run} aria-label={named === null ? project : `Group ${project}`}>
+      <header ref={head} className="kb-hub__group-head">
+        {renaming && named !== null ? (
+          <RenameGroup id={named} name={project} onBusy={onBusy} onDone={() => setField(false)} />
+        ) : (
+          <div className="kb-hub__group-title">
+            <Mark className="kb-hub__group-icon" aria-hidden="true" width={16} height={16} />
+            <h2 className="kb-hub__group-name" dir="auto">
+              {project}
+            </h2>
+          </div>
+        )}
         <span className="kb-hub__group-run" data-run={run} data-testid="hub-group-run">
           {/* The word beside the mark is the name: one announcement, not two. The mark is still:
               it repeats a state its rows already show in motion, one moving mark per terminal. */}
@@ -53,17 +112,18 @@ export function HubGroupSection({
           {groupSummary(group.counts)}
         </span>
         {board === null ? null : <BoardLink board={board} />}
-        <ManyAll project={project} rows={live} />
+        <ManyAll project={project} rows={live} noun={named === null ? "project" : "group"} />
+        {named === null ? null : <GroupMenu id={named} now={now} onNew={onNew} onRename={() => setField(true)} />}
       </header>
       {live.length > 0 ? (
         <ul className="kb-hub__list" data-testid="hub-group-live">
           {live.map((r) => (
-            <HubItem key={r.term.id} row={r} now={now} phone={phone} onBusy={onBusy} />
+            <HubItem key={r.term.id} row={r} {...item} />
           ))}
         </ul>
       ) : null}
       {ended.length > 0 ? (
-        // `open` only moves when the project gains or loses its last running terminal; in between
+        // `open` only moves when the group gains or loses its last running terminal; in between
         // the operator's own toggle stands.
         <details className="kb-hub__ended" data-testid="hub-group-ended" open={live.length === 0}>
           <summary>
@@ -72,7 +132,7 @@ export function HubGroupSection({
           </summary>
           <ul className="kb-hub__list">
             {ended.map((r) => (
-              <HubItem key={r.term.id} row={r} now={now} phone={phone} onBusy={onBusy} />
+              <HubItem key={r.term.id} row={r} {...item} />
             ))}
           </ul>
         </details>

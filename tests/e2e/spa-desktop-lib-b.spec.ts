@@ -37,7 +37,7 @@ test.describe("desktop", () => {
     await expect(page.getByRole("link", { name: "Look on the page Memory" })).toHaveAttribute("href", "/memory?q=quetzal");
   });
 
-  test("the first group is there before the rest answers, and does not move when it does", async ({ page }) => {
+  test("the first group is there before the rest answers; a late one is a line, and nothing moves when its answer comes", async ({ page }) => {
     let answer = () => {};
     const held = new Promise<void>((r) => (answer = r));
     await page.route((u) => u.pathname === "/api/search" && isWide(u.href, "documents"), async (route) => {
@@ -50,9 +50,17 @@ test.describe("desktop", () => {
     await expect(page.getByText("Looking in the other places")).toBeVisible();
     await expect(groups(page)).toHaveText(["In canon"]);
     const before = await first.boundingBox();
+    const late = page.getByRole("region", { name: "Other corpora" });
+    await expect(late).toContainText("Other corpora: late.", { timeout: 10_000 });
+    const show = late.getByRole("button", { name: "Show Other corpora" });
+    await expect(show).toBeDisabled();
+    const line = await late.boundingBox();
     answer();
+    await expect(show).toBeEnabled();
+    expect(await first.boundingBox()).toEqual(before);
+    expect(await late.boundingBox()).toEqual(line);
+    await show.click();
     await expect(page.getByRole("heading", { name: "In other corpora" })).toBeVisible();
-    await expect(page.getByText("Looking in the other places")).toHaveCount(0);
     expect(await first.boundingBox()).toEqual(before);
   });
 

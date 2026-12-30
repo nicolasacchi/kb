@@ -2,8 +2,8 @@
 //!
 //! With `[terminal.files] kb = "files"`, a `scope=all` search and the
 //! context pack skip that corpus unless `federated = true` or the request
-//! names the kb; `scope=one` is unchanged and the skip is never a
-//! `degraded[]` entry.
+//! asks for it, by the name of the kb or by its kind (`holds=files`);
+//! `scope=one` is unchanged and the skip is never a `degraded[]` entry.
 //! Keyword mode, no embedder: every corpus is plain synthetic text.
 
 mod common;
@@ -222,4 +222,34 @@ async fn holds_and_except_narrow_the_corpora_that_are_asked() {
     .await
     .unwrap();
     assert_eq!(refused.status(), 400);
+}
+
+/// KEPTREPL: with the setting off, as it is by default, a search that asks for
+/// kept files by their kind gets them, and each says what it is. Every other
+/// question still leaves them out.
+#[tokio::test]
+async fn kept_files_answer_to_their_kind_with_the_setting_off() {
+    let s = boot(false).await;
+    for (more, want) in [
+        ("&holds=documents,files", vec!["alpha", "docs", "files"]),
+        ("&holds=files", vec!["files"]),
+        ("&holds=documents,files&except=files", vec!["alpha", "docs"]),
+        ("&holds=documents", vec!["alpha", "docs"]),
+        ("&except=alpha", vec!["docs"]),
+        ("", vec!["alpha", "docs"]),
+    ] {
+        for q in ["zebrafish", ""] {
+            let path = format!("/api/search?q={q}&scope=all&mode=keyword{more}");
+            let body = get_json(s.addr, &path).await;
+            assert_eq!(sorted(hit_kbs(&body)), want, "q={q} {more}: {body}");
+            for hit in body["hits"].as_array().unwrap() {
+                let kind = if hit["kb"] == "files" {
+                    "files"
+                } else {
+                    "documents"
+                };
+                assert_eq!(hit["kind"], kind, "q={q} {more}: {hit}");
+            }
+        }
+    }
 }

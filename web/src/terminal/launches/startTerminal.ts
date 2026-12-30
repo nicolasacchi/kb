@@ -6,9 +6,10 @@
 
 import { useSyncExternalStore } from "react";
 import { forgetGoneTermCwd, saveLastTermHarness, saveRecentTermCwd, saveTermFullscreen } from "../../api/prefs";
-import { getFullscreenHarnesses, launchTerm } from "../../api/terms";
+import { getFullscreenHarnesses, launchTerm, TermsApiError } from "../../api/terms";
 import { continueBody, isLaunchHarness, launchBody, validateCwd } from "../../lib/termLaunch";
 import { askFocus, type Press } from "../focusIntent";
+import { afterStart } from "../groups/groupMoves";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
 import { stashFirstPrompt } from "../hub/firstPromptStash";
 import { withLook } from "../liveLook";
@@ -23,6 +24,8 @@ export interface LaunchTarget {
   name?: string;
   /** The tool that session is from, when it goes on in another. */
   from?: string;
+  /** Set: it runs already, and a second copy was asked for ("Go on here anyway"). */
+  secondCopy?: true;
   renderer?: "fullscreen";
   /** Set: without the operator's rules for new sessions. */
   rules?: false;
@@ -30,6 +33,8 @@ export interface LaunchTarget {
   model?: string;
   /** Its folder is new: the tool may ask about it first, so the first prompt waits until the tool is ready. */
   fresh?: true;
+  /** The id of the named group it starts in, as chosen. Absent: where its session stands, else by its project. */
+  group?: string;
 }
 
 /** The launch that waits for its answer, by the signal that ends the wait. */
@@ -76,9 +81,13 @@ export async function startTerminal(
       ? launchBody(target.harness, target.cwd, undefined, target.renderer)
       : continueBody(target.harness, target.cwd, target.sid);
   if (target.rules === false) body.rules = false;
+  if (target.sid !== undefined && target.secondCopy === true) body.second_copy = true;
   if (target.sid === undefined && target.model !== undefined) body.model = target.model;
-  const { id } = await whileUnderWay(signal, launchTerm(withLook(body), signal));
+  if (target.group !== undefined) body.group = target.group;
+  const answer = await whileUnderWay(signal, launchTerm(withLook(body), signal));
+  const { id } = answer;
   if (signal.aborted) return null;
+  afterStart(id, target.group, answer);
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);
   forgetGoneTermCwd(target.cwd);
@@ -92,8 +101,20 @@ export async function startTerminal(
   return id;
 }
 
-/** Any problem+json refusal reads "<title>: <detail>" (TermsApiError); shown verbatim, never keyed on its type or status. */
+/** The session of the start runs already (`terminal/holders.rs`). */
+const SESSION_RUNNING_TYPE = "urn:kb:errors:session-running";
+
+/** The sentence of the refusal of a session that runs already, or null for any other. */
+export function stillRunning(e: unknown): string | null {
+  if (!(e instanceof TermsApiError) || e.type !== SESSION_RUNNING_TYPE) return null;
+  // Its detail is written to be read as it is; the title before it says nothing more.
+  return e.message.replace(/^[^:]*:\s*/, "");
+}
+
+/** Any other problem+json refusal reads "<title>: <detail>" (TermsApiError); shown verbatim. */
 export function launchRefusal(e: unknown): string {
+  const running = stillRunning(e);
+  if (running !== null) return running;
   return (e instanceof Error ? e.message : String(e)).replace(/:\s*$/, "");
 }
 

@@ -192,16 +192,43 @@ describe("a session that runs elsewhere", () => {
     expect(busy()).toBeNull();
   });
 
+  it.each(["claude", "omp"])("a %s session that was silent for the night in its own terminal leads to that terminal", async (harness) => {
+    live = [row({ harness, state: "presumed_ended", place: "terminal", term: "t1" })];
+    // The row of the terminal has forgotten which session it is.
+    terms = [{ id: "t1", session_id: null }];
+    doorBeside({ session_id: "sid-1" });
+    await waitFor(() => expect(link()?.textContent).toBe("Open terminal"));
+    expect(link()!.getAttribute("href")).toBe("/terminals/t1");
+    cleanup();
+    terms = [{ id: "t1", session_id: null, pane_dead: true }];
+    doorBeside({ session_id: "sid-1" });
+    await settled();
+    await waitFor(() => expect(link()?.textContent).toBe("Go on"));
+  });
+
+  it.each(
+    ["claude", "omp"].flatMap((harness) => [
+      [harness, "was silent for the night", { state: "presumed_ended", since_secs: 9 * 3600 }],
+      [harness, "was silent for two days", { state: "presumed_ended", since_secs: 48 * 3600 }],
+      [harness, "is known from its saved copy alone", { state: "presumed_ended", source: "capture" }],
+      [harness, "went quiet", { state: "cold" }],
+    ] as const),
+  )("a %s session that %s and still runs outside has no Go on", async (harness, _name, o) => {
+    live = [row({ harness, place: "outside", ...o })];
+    doorBeside({ session_id: "sid-1" });
+    await waitFor(() => expect(busy()?.textContent).toBe("running outside kb"));
+    expect(link()).toBeNull();
+  });
+
   it.each([
     ["nobody knows where it runs", {}],
-    ["it went quiet", { place: "outside", state: "cold" }],
-    ["it is a saved one", { place: "outside", source: "capture" }],
-    ["it is presumed ended", { place: "outside", state: "presumed_ended" }],
-  ])("Go on is there when %s", async (_name, o) => {
+    ["it does not run any more", { state: "presumed_ended" }],
+  ])("Go on is there when %s, and asks for no second copy", async (_name, o) => {
     live = [row(o)];
     doorBeside({ session_id: "sid-1" });
     await settled();
     expect(link()!.textContent).toBe("Go on");
+    expect(link()!.getAttribute("href")).toBe("/terminals?launch=1&resume=sid-1");
     expect(busy()).toBeNull();
   });
 });

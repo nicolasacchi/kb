@@ -13,10 +13,10 @@ For the component/hook reference, see
 |---|---|
 | `/` | Library — what you were reading, then your documents by folder; other views (Cards, Map, Timeline, Front page, Table, Canvas) are chosen with **View**; see below. |
 | `/a/<kb>/<path>` | Detail — one artifact, rendered in a sandboxed iframe. The path is the source-relative path, so these are stable, shareable permalinks. |
-| `/search` | Search: one field over documents, conversations and memories. The corpus you are in answers first, the rest comes under it. Cmd+K is the quick version. |
+| `/search` | Search: one field over documents, conversations, memories and boards. The corpus you are in answers first, the rest comes under it. A pasted link or id is offered to open. Cmd+K is the quick version. |
 | `/memory` | Agent memory: first the one question that needs a person ("To check"), then the memories agents can recall, newest first and by project: "Every project" leads, each group shows three and "Show all", and `?group=<project>` (`*` = every project) is all of one. Everything one can do with a memory is behind the row's "…"; the order of the list and "How memory works" (the policy, and a preview of what an agent would get) are behind the page's own. |
 | `/sessions` | Worklog — what was done in the last 7 days, or on one day, project by project (see [Worklog](#worklog)). |
-| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. Under the title stands one filled button: **Open terminal** when the session runs in a terminal of kb, else **Go on**, which opens the launcher with the session (nothing starts until you confirm); a caller without terminals has no button, and a session that runs now outside kb, or as a helper inside a terminal, says so in words instead (**Go on here anyway** is then behind "..."). All the rest is behind the "..." menu, on a phone the More sheet: Continue in omp or in Claude Code, Copy resume command, Copy session ID, Download to resume elsewhere, the related sessions and the transcript. **Documents** lists the corpus documents it wrote or edited, each a link; Files is the plain list of every path. |
+| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. A line that a search found leads here. What a helper of Claude Code said is in no transcript of its own: the page of its conversation shows it on top, **Said by helper X**, with the words marked and a little around it (`?agent=<id>#t-<id>`; on a phone the message alone, with a button for the rest). A helper of omp has a page of its own, and the strip above its transcript names the conversation it worked for. The arrow back leads to the results the line was found in, at the same place; without such results, to the Worklog. Under the title stands one filled button: **Open terminal** when the session runs in a terminal of kb, else **Go on**, which opens the launcher with the session (nothing starts until you confirm); a caller without terminals has no button, and a session that runs now outside kb, or as a helper inside a terminal, says so in words instead (**Go on here anyway** is then behind "..."). All the rest is behind the "..." menu, on a phone the More sheet: Continue in omp or in Claude Code, Copy resume command (for Claude Code with the session's folder, so it works from anywhere), Copy session ID, Download to resume elsewhere, the related sessions and the transcript. **Documents** lists the corpus documents it wrote or edited, each a link; Files is the plain list of every path. |
 | `/day` | Leads to the Worklog with one day shown (`/sessions?days=1`). |
 | `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from "..." on the Terminals page, from the Worklog for a caller without terminals, and from Ctrl+K): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the header of the Terminals page says "N to decide", and so does the Worklog for a caller without terminals; it links to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/guests` | The Guests board (only when `[guest]` is on; linked from Settings, under the daemon's numbers, from Ctrl+K and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, those doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
@@ -27,7 +27,7 @@ For the component/hook reference, see
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
-| `/slates/<slug>` | One slate's board. `?topic=` filters, `?history=1` opens the history drawer. |
+| `/slates/<slug>` | One slate's board. `?topic=` filters, `?history=1` opens the history drawer, `?post=<n>` opens at one post: it is brought into view and marked once (folded posts are unfolded first); a post the board does not draw (dropped, edited, closed, unknown) gets one card on top. The back arrow returns to the page that sent you, when it said so. |
 | `/lists` | Reading lists. |
 | `/lists/<kb>/<id>` | One reading list. |
 | `/board/<kb>/<listId>` | A reading list laid out as a board. |
@@ -157,21 +157,43 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   On a phone **Add** floats over the tab bar, **Filter** is an icon beside the
   title, and the views and the order are in the page's `...`.
 - **Search.** One field, then the answers in groups with a fixed order: **In** the
-  corpus you are in (the one the top bar names), **In other corpora**,
-  **Conversations** (Claude Code and omp alike) and **Memories**. The first group is there at
+  corpus you are in (the one the top bar names), **Conversations** (Claude Code and
+  omp alike), **In other corpora**, **Memories** and **Boards**. The first group is there at
   once. The others are asked when you stop typing for a moment or press Enter, and
   come under it; a group is shown only when every group above it is complete, so
   what you read does not move. Meanwhile one line says "Looking in the other
-  places". The chips **All**, **Documents**, **Conversations** and **Memories** choose the
-  kind (`kind=` in the address); All shows a few of each, with one press to the
-  rest. A chip is there only when this kb has a corpus of that kind. A corpus that gives no answer, or not within 8 seconds, is named
-  ("No answer from: ...") with **Try again**. A conversation's row leads to its page
-  and, where terminals are allowed, has **Go on** (or **Open terminal**).
-  **Filter** holds Folder, Tags, Read and Date, then More filters: the order (and its reverse), the
-  way of searching (words and meaning, exact words only, meaning only), what a
-  document contains, when you read it, a reading list, a session, exact values.
-  Filters are about documents: with one in force All shows documents only, and says
-  so. With a folder, a list or a session in force only this corpus is asked.
+  places". A group that is not here after 3 seconds becomes one line of a fixed
+  height ("Other corpora: late.") and the groups under it are shown; when its answer
+  comes the line stays, and **Show** puts its rows there. It is the same under All and under one kind.
+  The chips **All**, **Documents**, **Conversations**, **Memories** and **Boards** choose the
+  kind (`kind=` in the address); All shows three of each, with one press to the
+  rest. A chip is there only when this kb has something of that kind. A corpus or a board that gives no answer, or not within 8 seconds, is named
+  ("No answer from: ...") with **Try again**. What holds none of the words and is only near
+  them stands at the end behind one closed line.
+  - **To open something**, paste its link, its id, a file name or `board#7`. What it is
+    stands on top ("Open: conversation ..."); arrow down and Enter open it. Enter in
+    the field always searches. The beginning of a conversation's id is enough when it
+    fits one; when it fits more the page asks for more signs.
+  - **Documents.** A row opens at the heading its passage stands under ("in: ...").
+    **Filter** is here only, and holds Folder, Tags, Read and Date, then More filters: the order (and its reverse), the
+    way of searching (words and meaning, exact words only, meaning only), what a
+    document contains, when you read it, a reading list, a session, exact values.
+    With a folder, a list or a session in force only this corpus is asked. An address
+    with a filter and no kind opens Documents.
+  - **Conversations.** Each line says who said it (you, the agent, a tool, or a helper by its name)
+    and opens the conversation at that message. **When** (`when=`) and **Project** (`project=`)
+    narrow them. Where terminals are allowed a row has **Go on** (or **Open terminal**).
+    Words looked for only here are not kept among your last searches. When no conversation has the
+    words and not all that may have them were read, the page says so. A text of more than 500 characters is looked
+    for in documents and memories only, and that is said too.
+  - **Memories.** A row names its project; one that was replaced leads to the memory
+    that stands in its place.
+  - **Boards.** Every post, the archives too. One that is on its board opens it there; one that was
+    closed, dropped or archived unfolds in the list and says what became of it. **Board** (`board=`)
+    keeps one.
+  - **Nothing found** is one sentence, which leaves out what gave no answer, with at most
+    one button: take off the choices or the filter, or search a word as your documents write it. kb never
+    searches other words by itself.
   Without words the page offers your last five searches and the saved ones.
   `scope=all` in the address asks every corpus at once, with no first one. An old
   address with `category=memory-session` and words opens Conversations.
@@ -591,9 +613,19 @@ itself here, with the links to the boards and to Dispatch.
 **Copy as text** in "..." puts what is shown on the clipboard as Markdown, with the
 checks and the hours. `kb changes --day` prints one day in a terminal.
 
+**A group found again.** While there is a [named group](kb-term.md#named-groups),
+one control, **Group: all**, stands before the projects: the open groups, then the
+closed ones (on a phone they are a sheet). Choosing one shows all its saved
+conversations, of any day, the last started first, in the place of the days (`?group=<id>`); **Show older** brings more. A
+closed group has **Open again**, for a caller with terminals. A session's page
+names its group beside the project, as the way to that list, and has **Move to
+group…** in "..." (not on a subagent's page: it stands where its main session
+does). Groups live on the daemon that has the terminals: with
+`KB_TERM_DAEMON_URL` naming another one, only that daemon's Worklog shows them.
+
 Addresses: `?d=YYYY-MM-DD` is the last day shown, a day of the browser's own time
 zone (without it, today), `&days=1` one day, `&project=` one project, by its id or
-its name. The pages that were here before lead to where their content is:
+its name, `&group=` one named group, by its id. The pages that were here before lead to where their content is:
 `/day` to one day, `?focus=<sid>` to the session's page, `?folder=` to the project
 called like the folder, `?term=<id>` to the terminal. The views of the old list
 (threads, projects, work) and its funnel have no page now; the daemon still

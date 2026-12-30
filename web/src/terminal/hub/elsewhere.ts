@@ -2,12 +2,14 @@
 // clock, no fetching, and nothing of the terminal engine. The one predicate of the Terminals page, the "Go on" door
 // and the menu's count.
 //
-// Where a session runs is the daemon's word (`place`). It is absent when the daemon does not know, and then the
-// session is in neither list: a row without a terminal does not say where it runs.
+// Where a session runs is the daemon's word (`place`), and the only one read here: it asks which program holds the
+// session, so one that has been silent for days is in the list for as long as it runs. It is absent when the session
+// does not run or the daemon does not know, and then it is in neither list: a row without a terminal does not say
+// where it runs.
 
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermRow } from "../../api/terms";
-import { runningNow, runOfLive } from "./runState";
+import { runOfLive } from "./runState";
 import { cwdProject, UNKNOWN_FACT, type HubFilter } from "./termHub";
 
 /** What is read of a terminal: the session it is, or was, bound to. */
@@ -28,7 +30,7 @@ export function orderLive(rows: readonly LiveStatusRow[]): LiveStatusRow[] {
 function placed(live: readonly LiveStatusRow[], terms: readonly TermSession[], place: "outside" | "inside"): LiveStatusRow[] {
   // An ended terminal's session too: its row says how it goes on.
   const own = new Set(terms.map((t) => t.session_id));
-  return orderLive(live.filter((r) => r.place === place && runningNow(r) && !own.has(r.session_id)));
+  return orderLive(live.filter((r) => r.place === place && !own.has(r.session_id)));
 }
 
 /** The sessions that run outside kb and are on no terminal's row. */
@@ -44,6 +46,10 @@ export type BusyPlace = "outside" | "inside";
 
 /** What to know before a second copy of a session is started. */
 export const SECOND_COPY = "Two copies of one session could then work at the same time.";
+
+/** Why a start is refused while the session runs: the daemon says the same (`terminal/holders.rs`). */
+export const stillRuns = (where: BusyPlace): string =>
+  where === "outside" ? "It still runs outside kb. End it there first." : "It still runs in one of your terminals. End it there first.";
 
 /** The short words in the place of "Go on". */
 export const busyLabel = (where: BusyPlace): string => (where === "outside" ? "running outside kb" : "running inside a terminal");

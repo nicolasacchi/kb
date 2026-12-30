@@ -57,7 +57,7 @@ import { mkTerm } from "./hub/switchTestKit";
 import { joinHub, type WholeTermRow } from "./hub/termHub";
 import { __resetOscMemo, loadPrefs, setLabel, togglePin } from "./hub/termPrefs";
 import { useSwitchRows } from "./hub/useSwitchRows";
-import { MOVE_RETRY_MS, REBIND_LAG_MS, noteTermTitle, writeTermPrefs } from "./termEdits";
+import { MOVE_RETRY_MS, REBIND_LAG_MS, noteTermTitle, placeTermRow, writeTermPrefs } from "./termEdits";
 import { termsQueryOptions } from "./useTerms";
 
 /** A row of a runner that keeps labels, pins and titles. */
@@ -573,6 +573,62 @@ describe("the program title", () => {
     await waitFor(() => expect(t.row()).toBeDefined());
     noteTermTitle(t.client, "a", "Task B", "s-a");
     expect(t.row()?.title).toBeUndefined();
+  });
+});
+
+describe("putting a terminal in a named group", () => {
+  const corpora = { group: "g1", group_name: "Corpora", group_by: "you" as const };
+
+  it("shows at once, and a read that began before the answer cannot take it back; the next one is the truth", async () => {
+    d.rows = [kept("a")];
+    const t = tab();
+    await waitFor(() => expect(t.row()).toBeDefined());
+    const slow = gate();
+    d.gate = slow.wait;
+    const reading = t.read();
+    const taken = gate();
+    const move = placeTermRow(t.client, "a", corpora, () => taken.wait);
+    expect(t.row()).toMatchObject(corpora);
+    taken.open();
+    await move;
+    slow.open();
+    await reading;
+    expect(t.row()).toMatchObject(corpora);
+    d.gate = null;
+    d.rows = [kept("a", { group: "g2", group_name: "Elsewhere" })];
+    await t.read();
+    expect(t.row()?.group_name).toBe("Elsewhere");
+  });
+
+  it("a refusal puts back where it was; back under its project no field is left", async () => {
+    d.rows = [kept("a", corpora)];
+    const t = tab();
+    await waitFor(() => expect(t.row()).toBeDefined());
+    const answered = gate();
+    const move = placeTermRow(t.client, "a", {}, async () => {
+      await answered.wait;
+      throw new Error("no");
+    });
+    expect(Object.keys(t.row()!).filter((k) => k.startsWith("group"))).toEqual([]);
+    answered.open();
+    await expect(move).rejects.toThrow("no");
+    expect(t.row()).toMatchObject(corpora);
+  });
+
+  it("two moves go out one after the other, and the second one refused leaves it where the first put it", async () => {
+    d.rows = [kept("a")];
+    const t = tab();
+    await waitFor(() => expect(t.row()).toBeDefined());
+    const sent: string[] = [];
+    const first = placeTermRow(t.client, "a", corpora, async () => void sent.push("first"));
+    const second = placeTermRow(t.client, "a", { group: "g2", group_name: "Fonts" }, async () => {
+      sent.push("second");
+      throw new Error("no");
+    });
+    await first;
+    await expect(second).rejects.toThrow("no");
+    expect(sent).toEqual(["first", "second"]);
+    expect(t.row()?.group).toBe("g1");
   });
 });
 

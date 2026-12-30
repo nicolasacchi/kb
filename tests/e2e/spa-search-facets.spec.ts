@@ -43,7 +43,7 @@ test.describe("faceted search", () => {
   });
 
   test("a choice in the panel writes the address, asks again and leaves the panel open", async ({ page }) => {
-    await page.goto(url("kb=canon"));
+    await page.goto(url("kb=canon&kind=documents"));
     await openFilter(page);
     await openSection(page, "More filters");
     await openSection(page, "Contains");
@@ -77,7 +77,8 @@ test.describe("faceted search", () => {
   test("'Clear filter' takes every filter away and keeps the words", async ({ page }) => {
     await page.goto(url("q=incident&mode=keyword&kb=canon&caps=code&read=unread"));
     await expect(page.getByRole("button", { name: "Remove filter: Contains code" })).toBeVisible();
-    await page.getByRole("button", { name: "Clear filter" }).click();
+    // Without a result the page offers the same words once more under "nothing".
+    await page.getByRole("group", { name: "Filters in force" }).getByRole("button", { name: "Clear filter" }).click();
     await expect(page).not.toHaveURL(/caps=/);
     await expect(page).not.toHaveURL(/read=/);
     await expect(page).toHaveURL(/q=incident/);

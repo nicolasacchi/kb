@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { excludeArtifact } from "../../api/client";
 import { galleryUrl } from "../../lib/galleryUrl";
 import { toast } from "../../lib/toast";
@@ -13,6 +13,7 @@ import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useAnchors } from "../../hooks/useAnchors";
 import { artifactHref } from "../../lib/artifactHref";
+import { wayBack } from "../../lib/foundPlace";
 import { returnTarget } from "../../lib/lastGalleryUrl";
 import { flowLabel, truncateLabel, type FlowEntry } from "../../lib/flowStack";
 import AddToListButton from "../lists/AddToListButton";
@@ -145,7 +146,7 @@ export default function ContextBar({
   const navigate = useNavigate();
   // X1 — the exact results or filtered Library this document was opened from
   // (filters and scroll slot included), else the Library of its corpus.
-  const back = returnTarget(kb, id);
+  const back = returnTarget(kb, id, wayBack(useLocation().state));
   // OL R2 — "Exclude from index" moved here from the inspector rail. The
   // confirm modal is the one destructive-prompt host (invariant #32); on
   // success we leave the reader for the kb gallery, since the KeepUserData
@@ -370,7 +371,7 @@ export default function ContextBar({
           label={back.label}
           onHint={showIconHint}
           icon={<Icon.ArrowLeft aria-hidden="true" />}
-          onClick={() => navigate(back.to)}
+          onClick={() => navigate(back.to, { state: back.state })}
         />
         <span className="kb-ctxbar__title" title={title || filename}>
           {title || filename}
@@ -603,7 +604,7 @@ export default function ContextBar({
         className="kb-ibtn kb-ctxbar__back"
         label={back.label}
         icon={<Icon.ArrowLeft aria-hidden="true" />}
-        onClick={() => navigate(back.to)}
+        onClick={() => navigate(back.to, { state: back.state })}
       />
       {flow && flow.entries.length > 0 && (
         <FlowChip

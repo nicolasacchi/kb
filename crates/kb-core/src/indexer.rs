@@ -2439,7 +2439,7 @@ fn parse_source(
             // about what the session was about.
             // WAYS-LEFT: what the conversation left behind is not evidence of
             // what the session did. One word says that there was some, so the
-            // text search of the Terminals page can still look into the capture.
+            // text search over captures can still look into this one.
             if parse.live.is_some() {
                 fields.code = format!(
                     "{}\n{}",

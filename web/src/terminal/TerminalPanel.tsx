@@ -74,8 +74,9 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
+import { MoveGroupContext } from "./groups/context";
 import { ModelSwitchContext } from "./model/context";
-import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
+import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -943,6 +944,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   });
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const changeModel = useContext(ModelSwitchContext);
+  const moveGroup = useContext(MoveGroupContext);
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
       onSelect: toggleConversation,
@@ -1020,6 +1022,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }),
         ]
       : []),
+    ...(moveGroup ? [row(MOVE_GROUP_VERB, { onSelect: moveGroup, attrs: { "data-testid": "kb-term-more-move-group" } })] : []),
     // A page beside this one cannot be seen in full screen.
     ...(props.onOpenBeside && !fs.on
       ? [row(byId(SPLIT_GROUP, "beside"), { onSelect: props.onOpenBeside, attrs: { "data-testid": "kb-term-more-beside" } })]

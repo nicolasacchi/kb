@@ -48,7 +48,7 @@ pub(crate) struct PauseInputs<'a> {
     pub(crate) planned: &'a HashMap<String, (i64, TermEndedBy)>,
     /// Terminals with a pause or resume running now.
     pub(crate) busy: &'a HashSet<String>,
-    /// Sessions that run now outside kb.
+    /// Sessions that run now in none of kb's terminals.
     pub(crate) outside: &'a HashSet<String>,
     pub(crate) now: i64,
 }
@@ -213,6 +213,12 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         when_done: None,
         go_on: None,
         project: None,
+        group: None,
+        group_name: None,
+        group_by: None,
+        group_harness: None,
+        group_at_unix: None,
+        group_alone: None,
         extra,
     }
 }
@@ -294,11 +300,19 @@ fn close_reopened(items: &mut [TermItem], outside: &HashSet<String>) {
     }
 }
 
-/// The list handler's call: gather the live inputs and merge.
+/// Whether the list will have a terminal that ended, from the runner or from the
+/// ledger.
+pub(crate) fn has_ended(state: &KbHandles, items: &[TermItem]) -> bool {
+    items.iter().any(|i| i.stale) || pause::view(state).records().any(|r| r.is_ended())
+}
+
+/// The list handler's call: gather the live inputs and merge. `outside`: the
+/// sessions that run in none of kb's terminals.
 pub(crate) fn merge_for_list(
     state: &KbHandles,
     items: Vec<TermItem>,
     facts: &HashMap<String, RunnerRowFacts>,
+    outside: &HashSet<String>,
     now: i64,
 ) -> Vec<TermItem> {
     let fold = pause::view(state);
@@ -312,7 +326,6 @@ pub(crate) fn merge_for_list(
         .map(|(k, v)| (k.clone(), (v.deadline_unix, TermEndedBy::Policy)))
         .collect();
     let busy = pause::busy_ids(state);
-    let outside = state.live_registry.running_outside(now);
     merge_pause_facts(
         items,
         &PauseInputs {
@@ -320,7 +333,7 @@ pub(crate) fn merge_for_list(
             fold: &fold,
             planned: &planned,
             busy: &busy,
-            outside: &outside,
+            outside,
             now,
         },
     )

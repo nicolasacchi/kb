@@ -184,6 +184,7 @@ impl StorageKind {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RankedAmong { .. }
             | StorageMsg::RecallRows {
                 query: RecallQuery::Hybrid { .. } | RecallQuery::Keyword { .. },
                 ..

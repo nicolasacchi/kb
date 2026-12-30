@@ -48,8 +48,8 @@ export function ManyNote({ row }: { row: HubRow }): ReactElement | null {
   );
 }
 
-/** In a project's header: all of its terminals that can take the message and do not have it yet. */
-export function ManyAll({ project, rows }: { project: string; rows: readonly HubRow[] }): ReactElement | null {
+/** In the header of a project, or of a named group (`noun`): all of its terminals that can take the message and do not have it yet. */
+export function ManyAll({ project, rows, noun = "project" }: { project: string; rows: readonly HubRow[]; noun?: "project" | "group" }): ReactElement | null {
   const on = useMany((s) => s.on);
   const chosen = useMany((s) => s.chosen);
   const results = useMany((s) => s.results);
@@ -69,10 +69,10 @@ export function ManyAll({ project, rows }: { project: string; rows: readonly Hub
           if (el !== null) el.indeterminate = count > 0 && count < ids.length;
         }}
         aria-disabled={sending || undefined}
-        aria-label={`All of this project, ${project}`}
+        aria-label={`All of this ${noun}, ${project}`}
         onChange={(e) => chooseMany(ids, e.target.checked)}
       />
-      <span>All of this project</span>
+      <span>All of this {noun}</span>
     </label>
   );
 }

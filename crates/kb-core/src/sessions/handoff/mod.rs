@@ -98,6 +98,15 @@ pub fn parse_marker(text: &str) -> Option<(SourceHarness, String)> {
     complete.lines().find_map(parse_marker_line)
 }
 
+/// Whether kb put this prompt into the session: the brief of a session it goes
+/// on from, or what was dispatched to it. Nobody typed it there.
+pub fn is_from_kb(prompt: &str) -> bool {
+    prompt
+        .trim_start()
+        .starts_with(crate::sessions::starts::DISPATCHED)
+        || parse_marker(prompt).is_some()
+}
+
 /// `text` without its first handoff marker line (the preview a session list
 /// shows should be the prompt, not the provenance line).
 pub fn strip_marker_line(text: &str) -> String {
@@ -119,6 +128,17 @@ pub fn strip_marker_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_and_a_dispatch_are_from_kb_and_a_mention_is_not() {
+        let brief = format!("{}\n\nGoal: go on", marker_line(SourceHarness::Omp, "s-1"));
+        assert!(is_from_kb(&brief));
+        assert!(is_from_kb(" [kb-dispatch d-9 from operator]\nlook at it"));
+        assert!(!is_from_kb("what is [kb-dispatch d-9 from operator]?"));
+        assert!(!is_from_kb(
+            "what does [kb-handoff from omp session s-1] do"
+        ));
+    }
 
     #[test]
     fn marker_round_trips_and_rejects_forgeries() {

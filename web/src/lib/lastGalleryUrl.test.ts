@@ -1,7 +1,7 @@
 // Where the reader's back arrow leads (#31): the exact URL of the results or of the Library, and only when the open
 // document came from there.
 import { beforeEach, describe, expect, it } from "vitest";
-import { docKey, forgetLastViews, getLastGalleryUrl, returnTarget, setLastGalleryUrl, setLastSearchUrl } from "./lastGalleryUrl";
+import { docKey, forgetLastViews, getLastGalleryUrl, returnTarget, setLastGalleryUrl, setLastResult, setLastSearchUrl } from "./lastGalleryUrl";
 
 const shows = (...ids: [string, string][]) => new Set(ids.map(([kb, id]) => docKey(kb, id)));
 
@@ -39,5 +39,20 @@ describe("returnTarget", () => {
     expect(getLastGalleryUrl()?.url).toBe("/?kb=notes&view=list");
     setLastGalleryUrl("/?kb=notes", "notes");
     expect(returnTarget("notes", "a1")).toEqual({ to: "/?kb=notes", label: "Back to Library" });
+  });
+
+  it("a conversation found by a search: the page it was found on, for that one document, until it is opened from elsewhere", () => {
+    setLastGalleryUrl("/?kb=notes", "notes");
+    setLastResult(docKey("notes", "a1"), { to: "/sessions", state: { entry: "k1" } });
+    expect(returnTarget("notes", "a1")).toEqual({ to: "/sessions", state: { entry: "k1" }, label: "Back to search results" });
+    expect(returnTarget("notes", "a2").to).toBe("/?kb=notes");
+    setLastResult(docKey("notes", "a2"), null);
+    expect(returnTarget("notes", "a1").to).toBe("/sessions");
+    setLastResult(docKey("notes", "a1"), null);
+    expect(returnTarget("notes", "a1")).toEqual({ to: "/?kb=notes", label: "Back to Library" });
+  });
+
+  it("what the entry of the history says itself comes first: it is all there is after a reload", () => {
+    expect(returnTarget("notes", "a1", { to: "/search?q=tide" })).toEqual({ to: "/search?q=tide", label: "Back to search results" });
   });
 });

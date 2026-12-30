@@ -1,7 +1,13 @@
-//! `kb search <q>` — auto-detect: try the daemon first, fall back to a
-//! lance read-only open if the daemon isn't reachable. `--offline` forces
+//! `kb search <q>`: which of the two searches it is, and the older one.
+//!
+//! Plain words are looked for in the four kinds ([`super::search_groups`]).
+//! `--kb`, `--scope`, `--mode`, `--category`, `--offline`, `--read-from` and
+//! `--read-to` name the search over documents that was here before; with one of
+//! them everything is as it was. That one tries the daemon first and falls back
+//! to a lance read-only open if the daemon isn't reachable. `--offline` forces
 //! lance, `--daemon URL` forces HTTP.
 
+use super::search_groups::{self, Kind, Question, Since};
 use super::{load_config_or_default, resolve_config_path};
 use crate::http;
 use anyhow::{anyhow, Result};
@@ -18,6 +24,55 @@ use std::path::PathBuf;
 /// it substitutes for (a narrow category's hits may rank far down the
 /// raw BM25 pool).
 const OFFLINE_FILTER_POOL: u32 = 400;
+
+/// What the search over documents uses when nothing is said.
+const MODE: &str = "hybrid";
+const LIMIT: u32 = 20;
+
+/// The choices of the search over the four kinds.
+#[derive(Default)]
+pub struct Choices {
+    pub also: Vec<String>,
+    pub kind: Option<Kind>,
+    pub project: Option<String>,
+    pub since: Option<String>,
+    pub tool: Option<String>,
+}
+
+impl Choices {
+    /// The flags that were given and cannot go with the search over documents.
+    /// `--kind documents` says what that search is.
+    fn apart(&self) -> Vec<&'static str> {
+        let kind = self.kind.is_some_and(|k| k != Kind::Documents);
+        given(&[
+            ("--kind", kind),
+            ("--also", !self.also.is_empty()),
+            ("--project", self.project.is_some()),
+            ("--since", self.since.is_some()),
+            ("--tool", self.tool.is_some()),
+        ])
+    }
+}
+
+fn given(flags: &[(&'static str, bool)]) -> Vec<&'static str> {
+    let given = flags.iter().filter(|(_, given)| *given);
+    given.map(|(flag, _)| *flag).collect()
+}
+
+/// Whether this is the search over documents alone. `old`: its flags that were
+/// given.
+fn documents_only(old: &[&str], q: &str, choices: &Choices) -> Result<bool> {
+    let apart = choices.apart();
+    match (old.first(), apart.first()) {
+        (Some(old), Some(new)) => Err(anyhow!(
+            "{old} searches documents only and cannot go with {new}; leave one of them out"
+        )),
+        (Some(_), None) => Ok(true),
+        // An empty search lists the documents of a corpus.
+        (None, None) => Ok(q.trim().is_empty() && choices.kind.is_none()),
+        (None, Some(_)) => Ok(false),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct SearchResp {
@@ -101,8 +156,8 @@ pub async fn run(
     q: &str,
     kb: Option<&str>,
     scope: Option<&str>,
-    mode: &str,
-    limit: u32,
+    mode: Option<&str>,
+    limit: Option<u32>,
     category: Option<&str>,
     offline: bool,
     daemon: Option<&str>,
@@ -110,6 +165,7 @@ pub async fn run(
     json: bool,
     read_from: Option<&str>,
     read_to: Option<&str>,
+    choices: Choices,
 ) -> Result<()> {
     let result = run_inner(
         config_path,
@@ -125,6 +181,7 @@ pub async fn run(
         json,
         read_from,
         read_to,
+        choices,
     )
     .await;
     // When --json is set, ANY error path must emit a JSON envelope on
@@ -154,8 +211,8 @@ async fn run_inner(
     q: &str,
     kb: Option<&str>,
     scope: Option<&str>,
-    mode: &str,
-    limit: u32,
+    mode: Option<&str>,
+    limit: Option<u32>,
     category: Option<&str>,
     offline: bool,
     daemon: Option<&str>,
@@ -163,7 +220,22 @@ async fn run_inner(
     json: bool,
     read_from: Option<&str>,
     read_to: Option<&str>,
+    choices: Choices,
 ) -> Result<()> {
+    let old = given(&[
+        ("--kb", kb.is_some()),
+        ("--scope", scope.is_some()),
+        ("--mode", mode.is_some()),
+        ("--category", category.is_some()),
+        ("--offline", offline),
+        ("--read-from", read_from.is_some()),
+        ("--read-to", read_to.is_some()),
+    ]);
+    if !documents_only(&old, q, &choices)? {
+        return search_kinds(config_path, q, limit, choices, daemon, bearer, json).await;
+    }
+    let mode = mode.unwrap_or(MODE);
+    let limit = limit.unwrap_or(LIMIT);
     if offline && mode != "keyword" {
         return Err(anyhow!(
             "--offline implies --mode=keyword (got {mode}); offline read has no embedder. \
@@ -211,6 +283,60 @@ async fn run_inner(
     }
 
     search_offline(config_path, q, kb, limit, category, json).await
+}
+
+/// The search over the four kinds. Without a daemon only plain words can be
+/// looked for, and only in documents, as before.
+async fn search_kinds(
+    config_path: Option<&PathBuf>,
+    q: &str,
+    limit: Option<u32>,
+    choices: Choices,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let now = chrono::Utc::now().timestamp();
+    let since = choices.since.as_deref().map(|s| Since::parse(s, now));
+    let question = Question {
+        text: q.to_string(),
+        also: choices.also,
+        kind: choices.kind,
+        project: choices.project,
+        since: since.transpose()?,
+        until_unix: None,
+        tool: choices.tool,
+        limit,
+    };
+    let plain = question.is_plain();
+    let Some(url) = http::detect_daemon(daemon, bearer).await else {
+        if let Some(forced) = daemon {
+            return Err(anyhow!("daemon at {forced} not reachable"));
+        }
+        if !plain {
+            return Err(anyhow!("daemon not reachable; start it with `kb daemon`"));
+        }
+        eprintln!("daemon not reachable — falling back to offline lance read");
+        return search_offline(config_path, q, None, limit.unwrap_or(LIMIT), None, json).await;
+    };
+    let hits = (json && plain).then(|| hits_as_before(&url, q, limit, bearer));
+    search_groups::run(question, &url, daemon, bearer, hits, json).await
+}
+
+/// `hits`, `ms` and `source` as `--json` had them before there were kinds.
+async fn hits_as_before(
+    url: &str,
+    q: &str,
+    limit: Option<u32>,
+    bearer: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let limit = limit.unwrap_or(LIMIT);
+    let found = fetch_hits(url, q, None, None, MODE, limit, None, None, None, bearer).await?;
+    let mut out = serde_json::Map::new();
+    out.insert("hits".into(), serde_json::to_value(&found.hits)?);
+    out.insert("ms".into(), found.ms.into());
+    out.insert("source".into(), url.into());
+    Ok(out)
 }
 
 /// Parse a `--read-from`/`--read-to` bound: either a bare unix-seconds
@@ -318,6 +444,31 @@ async fn search_via_http(
     bearer: Option<&str>,
     json: bool,
 ) -> Result<()> {
+    let body = fetch_hits(
+        daemon, q, kb, scope, mode, limit, category, read_from, read_to, bearer,
+    )
+    .await?;
+    if json {
+        print_hits_json(&body.hits, body.ms, daemon)?;
+    } else {
+        print_hits(&body.hits, body.ms, daemon);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_hits(
+    daemon: &str,
+    q: &str,
+    kb: Option<&str>,
+    scope: Option<&str>,
+    mode: &str,
+    limit: u32,
+    category: Option<&str>,
+    read_from: Option<i64>,
+    read_to: Option<i64>,
+    bearer: Option<&str>,
+) -> Result<SearchResp> {
     // Only probe the kb count when the answer can change the request.
     let kb_count = if scope.is_none() && kb.is_none() {
         daemon_kb_count(daemon, bearer).await
@@ -340,19 +491,15 @@ async fn search_via_http(
         read_to,
     );
     let client = http::client_with_timeout_and_bearer(10, bearer)?;
-    let resp = client.get(&url).send().await?;
+    // The address has the words in it; an error does not repeat them.
+    let sent = client.get(&url).send().await;
+    let resp = sent.map_err(reqwest::Error::without_url)?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         return Err(anyhow!("daemon returned {status}: {body}"));
     }
-    let body: SearchResp = resp.json().await?;
-    if json {
-        print_hits_json(&body.hits, body.ms, daemon)?;
-    } else {
-        print_hits(&body.hits, body.ms, daemon);
-    }
-    Ok(())
+    resp.json().await.map_err(|e| anyhow!(e.without_url()))
 }
 
 async fn search_offline(
@@ -473,6 +620,37 @@ mod tests {
         assert!(n.contains("--scope one"), "{n}");
     }
     use super::*;
+
+    #[test]
+    fn an_older_flag_keeps_the_search_over_documents() {
+        let plain = Choices::default();
+        assert!(!documents_only(&[], "words", &plain).unwrap());
+        // An empty search lists documents, as before.
+        assert!(documents_only(&[], " ", &plain).unwrap());
+        for old in ["--kb", "--scope", "--mode", "--category", "--offline"] {
+            assert!(documents_only(&[old], "words", &plain).unwrap(), "{old}");
+        }
+        let documents = Choices {
+            kind: Some(Kind::Documents),
+            ..Choices::default()
+        };
+        assert!(documents_only(&["--kb"], "words", &documents).unwrap());
+        assert!(!documents_only(&[], "words", &documents).unwrap());
+    }
+
+    #[test]
+    fn an_older_flag_with_a_newer_one_is_refused_and_both_are_named() {
+        let choices = Choices {
+            project: Some("notes".into()),
+            ..Choices::default()
+        };
+        let said = documents_only(&["--kb"], "words", &choices).unwrap_err();
+        let said = said.to_string();
+        assert!(
+            said.contains("--kb") && said.contains("--project"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn build_search_url_omits_category_when_unset() {

@@ -420,6 +420,21 @@ describe("New project", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("starts in the named group whose heading asked for it, and the check says so", async () => {
+    const rest = globalThis.fetch;
+    const groups = [{ id: "g1", name: "Corpora", created_unix: 1, used_unix: 1, kept: true, heading: true }];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) =>
+      String(input) === "/api/groups" ? new Response(JSON.stringify({ rev: 1, groups }), { status: 200, headers: { "Content-Type": "application/json" } }) : rest(input, init),
+    );
+    const { onLaunched } = await opened({ group: "g1" });
+    await screen.findByTestId("launch-group");
+    named("Shed");
+    expect(text("launch-confirm-group")).toBe("Group: Corpora");
+    click("launch-confirm");
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("t9", "omp"));
+    expect(bodies()[1]).toMatchObject({ cwd: "/w/my-garden", group: "g1" });
+  });
+
   it("falls back to this browser's last tool", async () => {
     saveLastTermHarness("codex");
     startsReply = answer(mkStarts([garden()]));

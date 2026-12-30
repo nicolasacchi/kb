@@ -1091,7 +1091,26 @@ fn summary_from(
         continued_in: Vec::new(),
         child_total: total,
         resume: session.resume.clone(),
+        resume_in_folder: None,
     }
+}
+
+/// The resume line with its folder. Id and folder are those of ONE session, the
+/// one `resume` names: a subagent, or a later part of a long session, may have
+/// worked somewhere else. When kb holds no capture of that session, no folder.
+async fn resume_in_folder(state: &Arc<KbHandles>, session: &SessionOut) -> Option<String> {
+    let id = session.conversation_key();
+    let other = if id == session.session_id {
+        None
+    } else {
+        Some(lookup_session(state, id).await?)
+    };
+    let named = other.as_ref().unwrap_or(session);
+    kb_core::sessions::resume::resume_in_folder(
+        &named.harness,
+        &named.session_id,
+        named.started_in.as_deref(),
+    )
 }
 
 /// `chain_parts` is the session's chain as `session_chain_parts` returned it.
@@ -1628,7 +1647,7 @@ const LIVE_ONLY_TITLE_MAX_CHARS: usize = kb_core::sessions::OUTCOME_WIRE_MAX_CHA
 /// (invariant #11, LSC amendment). It exposes no more than `live-status`
 /// does and under the same forced scrub floor: the cwd is reduced to the
 /// name of its project (`project_slug`; the full path never appears), `resume` is the
-/// cwd-less form, and `last_line`, `model`, `host`, `pid`, `last_tool` are
+/// cwd-less form with no `resume_in_folder` beside it, and `last_line`, `model`, `host`, `pid`, `last_tool` are
 /// not carried at all. The `terminal` lane is the ONE [`terminal_lane`]
 /// path. Every capture-backed lane is `available: false` with
 /// [`CAPTURE_PENDING_REASON`].
@@ -1682,6 +1701,7 @@ pub(super) fn live_only_card(
         continued_in: Vec::new(),
         child_total: 0,
         resume: kb_core::sessions::resume_command(&row.harness, &row.session_id, None),
+        resume_in_folder: None,
     };
     let live = LiveLane {
         available: true,
@@ -1763,7 +1783,7 @@ pub async fn card(
     let peer_ip = peer.ip();
 
     let (
-        summary,
+        mut summary,
         (files, files_rows, files_ok),
         decisions,
         (commits, commit_rows, commits_ok),
@@ -1821,6 +1841,10 @@ pub async fn card(
         &session_id,
         root_sid.as_deref(),
     );
+    // Only for a caller that could open a terminal in that folder.
+    if summary.available && terminal.admitted {
+        summary.resume_in_folder = resume_in_folder(&state, &session).await;
+    }
 
     let mut card = SessionCard {
         schema: SESSION_CARD_SCHEMA.to_string(),

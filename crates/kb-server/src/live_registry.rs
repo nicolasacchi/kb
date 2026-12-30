@@ -278,6 +278,15 @@ impl LiveRow {
     }
 }
 
+/// Whether `beat` is the end of a program that the session has left: it was
+/// started again since, by a program with another pid.
+fn late_end(old: &LiveRow, beat: &LiveRow) -> bool {
+    beat.holder == Holder::Ended
+        && old.holder != Holder::Ended
+        && old.harness == beat.harness
+        && matches!((old.pid, beat.pid), (Some(a), Some(b)) if a != b)
+}
+
 /// What [`LiveRegistry::record_status`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusOutcome {
@@ -312,6 +321,9 @@ pub struct RecordOutcome {
     /// Which question was shown, how many more were open, whether kb was sure
     /// and whether the person had stopped the turn, BEFORE this.
     pub previous_asks: Option<AsksMark>,
+    /// The beat was the end of a program the session has left: nothing changed,
+    /// and `row` is the one that goes on.
+    pub late_end: bool,
 }
 
 /// The row as it was, for the comparison of a [`RecordOutcome`].
@@ -347,6 +359,7 @@ impl Before {
             previous_request_fp: self.request_fp,
             previous_reports_agents: self.reports_agents,
             previous_asks: self.asks,
+            late_end: false,
         }
     }
 }
@@ -609,6 +622,14 @@ impl LiveRegistry {
         // TTL sweep — cheap at this cap (<=4096 entries), and only runs on
         // the write path, never on a read.
         g.retain(|_, r| now_unix - r.touched_unix < REGISTRY_TTL_SECS);
+
+        // Another program goes on with this session: the one that ends is not
+        // the one the row is about.
+        if let Some(old) = g.get(&row.session_id).filter(|old| late_end(old, &row)) {
+            let mut out = Before::of(Some(old), now_unix).outcome(old, now_unix);
+            out.late_end = true;
+            return out;
+        }
 
         let before = Before::of(g.get(&row.session_id), now_unix);
 
@@ -980,9 +1001,9 @@ impl LiveRegistry {
             .collect()
     }
 
-    /// The sessions that run now and say that they are in none of kb's
-    /// terminals. One of them is not started a second time from the row of the
-    /// terminal it was in before.
+    /// The sessions whose beats say that they run now, in none of kb's
+    /// terminals. A silent one is not among them: `terminal::holders` asks the
+    /// runner about it, and falls back on this when there is no answer.
     pub fn running_outside(&self, now_unix: i64) -> HashSet<String> {
         self.snapshot(now_unix)
             .into_iter()
@@ -993,6 +1014,16 @@ impl LiveRegistry {
                 ) && r.place(false, *state, now_unix) == Some(RunPlace::Outside)
             })
             .map(|(r, ..)| r.session_id)
+            .collect()
+    }
+
+    /// The machines the programs of kb's terminals say they are on: the runner's
+    /// own. Empty until one of them has been heard of.
+    pub fn terminal_hosts(&self) -> HashSet<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.values()
+            .filter(|r| r.term_bound_unix.is_some())
+            .filter_map(|r| r.host.clone())
             .collect()
     }
 
@@ -1468,11 +1499,16 @@ impl LiveRegistry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use kb_core::sessions::live::RequestKind;
 
-    fn row(sid: &str, holder: Holder, last_activity_unix: i64, touched_unix: i64) -> LiveRow {
+    pub(crate) fn row(
+        sid: &str,
+        holder: Holder,
+        last_activity_unix: i64,
+        touched_unix: i64,
+    ) -> LiveRow {
         LiveRow {
             session_id: sid.to_string(),
             harness: "claude".to_string(),
@@ -3605,6 +3641,35 @@ mod tests {
         // A long silence: nobody knows that it still runs.
         let long = 1_000 + LivePolicy::default().abandon_after_secs;
         assert!(reg.running_outside(long).is_empty());
+    }
+
+    #[test]
+    fn the_end_of_an_old_program_does_not_end_the_one_that_goes_on() {
+        for harness in ["claude", "omp"] {
+            let reg = LiveRegistry::new();
+            let beat = |event: &str, holder: Holder, pid: i64, at: i64| {
+                let mut r = with_pid(row("s", holder, at, at), pid);
+                r.harness = harness.to_string();
+                reg.record_beat_claimed(r, at, BlockEffect::Clear, event == "start", None)
+            };
+            beat("start", Holder::Agent, 10, 1_000);
+            // Started again by another program, and only then the first one ends.
+            beat("start", Holder::Agent, 20, 1_100);
+            let late = beat("end", Holder::Ended, 10, 1_101);
+            assert!(late.late_end);
+            assert_eq!(late.row.pid, Some(20));
+            assert_eq!(late.previous_state, Some(late.state), "nothing to tell");
+            assert!(!reg.has_ended("s"));
+            assert_eq!(place_of(&reg, "s", 1_101), Some(RunPlace::Outside));
+            // Its own end is one.
+            assert!(!beat("end", Holder::Ended, 20, 1_200).late_end);
+            assert!(reg.has_ended("s"));
+        }
+        // Without a pid on both sides nobody can tell: an end is an end.
+        let reg = LiveRegistry::new();
+        reg.record_beat(with_pid(row("s", Holder::Agent, 1_000, 1_000), 20), 1_000);
+        reg.record_beat(row("s", Holder::Ended, 1_010, 1_010), 1_010);
+        assert!(reg.has_ended("s"));
     }
 
     #[test]

@@ -188,6 +188,9 @@ toml = "1"
 # we enable it directly.
 toml_edit = { version = "0.25", features = ["serde"] }
 regex = "1"
+# Accents off for the searches that read text themselves (`kb_core::find_words`).
+# Already in the graph through lancedb.
+unicode-normalization = "0.1"
 getrandom = "0.4"
 mdns-sd = "0.21"
 

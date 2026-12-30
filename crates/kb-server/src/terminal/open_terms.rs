@@ -31,6 +31,7 @@ use kb_core::terminal_pause::wire::{TermEndReason, TermEndedBy};
 use crate::routes::terms::{parse_term_items, TermItem};
 use crate::state::KbHandles;
 use crate::terminal::events;
+use crate::terminal::groups::{self, Listed};
 use crate::terminal::pause::{self, RunnerRowFacts};
 use crate::terminal::wire::RunnerRequest;
 
@@ -423,6 +424,20 @@ pub(crate) async fn tick(state: &Arc<KbHandles>, now: i64) {
             .map(|(row, _, _)| row.session_id)
     };
     let fold = pause::view(state);
+    let over = |(id, holder_gone): (&String, &bool)| {
+        let is = if *holder_gone {
+            Listed::HolderGone
+        } else {
+            Listed::Over
+        };
+        (id.clone(), is)
+    };
+    let runs = seen
+        .running
+        .iter()
+        .map(|h| (h.term.id.clone(), Listed::Runs));
+    let listed = runs.chain(seen.over.iter().map(over)).collect();
+    groups::tidy(state, seen.at, listed, &fold).await;
     let note = open.note();
     let before = note.as_deref();
     let mut terms = running(seen.running, session, before);

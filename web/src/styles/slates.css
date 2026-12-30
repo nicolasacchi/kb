@@ -168,6 +168,35 @@
 .slate-board {
   padding: 0 16px 64px;
 }
+/* The one post a link asked for that the board does not draw. */
+.slate-asked {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  overflow-wrap: anywhere;
+}
+.slate-asked__meta,
+.slate-asked__state {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.slate-asked__line {
+  margin: 6px 0;
+}
+.slate-asked__act {
+  min-height: var(--touch-min);
+  margin-top: 8px;
+  padding: 0 14px;
+  border: 1px solid var(--rule-hi);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
 .slate-board__error {
   margin: 12px 0;
   padding: 10px 12px;

@@ -3941,7 +3941,8 @@ async fn term_starts_names_each_project_once_and_what_runs_there() {
         ]
     );
     assert_eq!(got["last_harness"], "omp");
-    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    // The one question that all pages share: who holds a session.
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -4478,6 +4479,334 @@ async fn tell_takes_the_token_and_refuses_another_page_and_a_terminal_without_a_
     let (status, text) = body_text(resp).await;
     assert_eq!(status, 404);
     assert_problem(&text, "tell-no-session");
+}
+
+// ---------------------------------------------------------------------------
+// `/api/groups` — the named groups of terminals. Two callers: an agent fills the
+// empty place of its own terminal, once (the CLI's posture, like `tell`); making,
+// moving and closing for the operator has the gate of the tier. The rules themselves
+// are unit-tested beside the store.
+// ---------------------------------------------------------------------------
+
+/// `(method, path below /api/groups, body)` of each route of the operator.
+fn groups_operator_routes() -> [(reqwest::Method, &'static str, &'static str); 3] {
+    [
+        (reqwest::Method::POST, "", r#"{"name":"Search"}"#),
+        (
+            reqwest::Method::POST,
+            "/place",
+            r#"{"term":"abcd1234","group":null}"#,
+        ),
+        (
+            reqwest::Method::PATCH,
+            "/g_0123456789ab",
+            r#"{"keep":true}"#,
+        ),
+    ]
+}
+
+fn groups_url(addr: std::net::SocketAddr, path: &str) -> String {
+    format!("{}/api/groups{path}", base_url(addr))
+}
+
+/// A press on the page: `(status, answer)`.
+async fn groups_page(
+    c: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    (method, path, body): (reqwest::Method, &str, &str),
+) -> (u16, serde_json::Value) {
+    let req = c
+        .request(method, groups_url(addr, path))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    let (status, text) = body_text(req.send().await.unwrap()).await;
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// The command of an agent: `(status, answer)`.
+async fn groups_agent(
+    c: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let req = c.post(groups_url(addr, path)).json(&body);
+    let (status, text) = body_text(req.send().await.unwrap()).await;
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+async fn groups_of(c: &reqwest::Client, addr: std::net::SocketAddr) -> serde_json::Value {
+    let url = groups_url(addr, &format!("?term={TERM_ID}"));
+    c.get(url).send().await.unwrap().json().await.unwrap()
+}
+
+// invariant:4 the operator's routes of the groups are of the terminal tier
+#[tokio::test]
+async fn the_operators_group_routes_have_the_gate_of_the_tier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let c = client();
+
+    let (off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    for route in groups_operator_routes() {
+        let (status, _) = groups_page(&c, addr, route.clone()).await;
+        assert_eq!(status, 404, "{route:?}");
+    }
+    assert!(find_file(off.path(), "groups.json").is_none());
+
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let evil = "https://evil.example".to_string();
+    for (with_token, origin, intent, urn) in [
+        (false, None, true, "terminal-origin-refused"),
+        (false, Some(evil), true, ""),
+        (
+            false,
+            Some(String::new()),
+            false,
+            "terminal-intent-required",
+        ),
+        (true, Some(String::new()), true, "terminal-token-refused"),
+    ] {
+        let (on, addr) = boot(enabled_terminal(), &fake, with_token).await;
+        for (method, path, body) in groups_operator_routes() {
+            let mut req = c
+                .request(method.clone(), groups_url(addr, path))
+                .header("Content-Type", "application/json")
+                .body(body);
+            if let Some(origin) = &origin {
+                let own = origin_header(addr);
+                let origin = if origin.is_empty() { &own } else { origin };
+                req = req.header("Origin", origin);
+            }
+            if intent {
+                req = req.header("x-kb-intent", "terminal");
+            }
+            if with_token {
+                req = req.header("Authorization", &token);
+            }
+            let (status, text) = body_text(req.send().await.unwrap()).await;
+            assert_eq!(status, 403, "{method} {path} {urn}: {text}");
+            assert_problem(&text, urn);
+        }
+        assert!(find_file(on.path(), "groups.json").is_none());
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+// invariant:4 an agent's token reaches `join` and `new`, and never as the operator
+#[tokio::test]
+async fn an_agent_with_the_token_places_itself_and_the_list_asks_no_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [("term_sessions".to_string(), tell_attests())].into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let c = client();
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+
+    let get = |origin: Option<&str>| {
+        let mut req = c
+            .get(groups_url(addr, "?term=abcd1234"))
+            .header("Authorization", &token);
+        if let Some(origin) = origin {
+            req = req.header("Origin", origin);
+        }
+        req.send()
+    };
+    let (status, text) = body_text(get(None).await.unwrap()).await;
+    assert_eq!(status, 200);
+    assert_eq!(text, r#"{"rev":0,"groups":[],"here":{"term":"abcd1234"}}"#);
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+
+    let post = |path: &str, body: serde_json::Value| {
+        c.post(groups_url(addr, path))
+            .header("Authorization", &token)
+            .json(&body)
+    };
+    // What the body says of who did it is no field of it.
+    let forged = serde_json::json!({"term": TERM_ID, "name": "Search", "by": "you"});
+    for path in ["/join", "/new"] {
+        let resp = post(path, forged.clone()).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{path}");
+        let evil = post(path, serde_json::json!({"term": TERM_ID, "name": "Search"}))
+            .header("Origin", "https://evil.example");
+        assert_eq!(evil.send().await.unwrap().status().as_u16(), 403, "{path}");
+    }
+
+    let make = serde_json::json!({
+        "term": TERM_ID, "session": "synthetic-told", "name": "Reader fonts",
+    });
+    let (status, text) = body_text(post("/new", make).send().await.unwrap()).await;
+    assert_eq!(status, 201, "{text}");
+    let made: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((&made["rev"], &made["result"]), (&1.into(), &"made".into()));
+    assert_eq!(made["group"]["heading"], false);
+    let by = serde_json::json!({
+        "by": "command", "harness": "claude", "session": "synthetic-told",
+    });
+    assert_eq!(made["group"]["made_by"], by);
+    let list: serde_json::Value = get(None).await.unwrap().json().await.unwrap();
+    let here = &list["here"]["place"];
+    assert_eq!(
+        (&here["by"], &here["name"]),
+        (&"command".into(), &"Reader fonts".into())
+    );
+}
+
+#[tokio::test]
+async fn a_group_from_an_agent_to_the_page_and_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut row: serde_json::Value = serde_json::from_str(&list_reply(&[TERM_ID])).unwrap();
+    // The names of the daemon's own fields, from a runner that has some too.
+    row["data"][0]["group"] = "g_ffffffffffff".into();
+    row["data"][0]["group_name"] = "not ours".into();
+    let replies = [
+        ("term_sessions".to_string(), tell_attests()),
+        ("list".to_string(), row.to_string()),
+    ];
+    let fake = spawn_fake(tmp.path(), replies.into());
+    let (on, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let row = || async {
+        let req = c.get(format!("{}/api/terms", base_url(addr)));
+        let resp = req.header("x-kb-intent", "terminal").send().await.unwrap();
+        let v: serde_json::Value = resp.json().await.unwrap();
+        v["terms"][0].clone()
+    };
+    let before = row().await;
+    assert!(before.get("group").is_none() && before.get("group_name").is_none());
+
+    // The page makes one, and a near name is asked about.
+    let route = (reqwest::Method::POST, "", r#"{"name":"Corpora"}"#);
+    let (status, added) = groups_page(&c, addr, route.clone()).await;
+    assert_eq!((status, &added["group"]["heading"]), (201, &true.into()));
+    assert_eq!(groups_page(&c, addr, route).await.0, 200);
+    let near = serde_json::json!({"term": TERM_ID, "name": "Corpus"});
+    let (status, near) = groups_agent(&c, addr, "/new", near).await;
+    assert_eq!(
+        (status, &near["near"]),
+        (409, &serde_json::json!(["Corpora"]))
+    );
+    let wrong = serde_json::json!({"term": TERM_ID, "session": "other", "name": "Corpora"});
+    let (status, wrong) = groups_agent(&c, addr, "/join", wrong).await;
+    assert_eq!(status, 409);
+    assert_eq!(wrong["type"], "urn:kb:errors:group-not-confirmed");
+
+    let make = serde_json::json!({"term": TERM_ID, "name": "Reader fonts"});
+    let (status, made) = groups_agent(&c, addr, "/new", make).await;
+    assert_eq!(status, 201, "{made}");
+    let shown = row().await;
+    assert_eq!(shown["group"], made["group"]["id"]);
+    assert_eq!(shown["group_name"], "Reader fonts");
+    assert_eq!(shown["group_by"], "command");
+    assert_eq!(shown["group_harness"], "claude");
+    assert_eq!(shown["group_alone"], true);
+    assert_eq!(shown["project"], before["project"]);
+
+    // It runs, so it is not closed; Undo takes the terminal out and the group away.
+    let id = made["group"]["id"].as_str().unwrap();
+    let path = format!("/{id}");
+    let close = (reqwest::Method::PATCH, path.as_str(), r#"{"open":false}"#);
+    let (status, busy) = groups_page(&c, addr, close).await;
+    assert_eq!((status, &busy["busy"]), (409, &1.into()));
+    let undo = r#"{"term":"abcd1234","group":null}"#;
+    let (status, _) = groups_page(&c, addr, (reqwest::Method::POST, "/place", undo)).await;
+    assert_eq!(status, 200);
+    let list = groups_of(&c, addr).await;
+    let names: Vec<&str> = list["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Corpora"]);
+    let place = &list["here"]["place"];
+    assert_eq!(
+        (&place["group"], &place["by"]),
+        (&serde_json::Value::Null, &"you".into())
+    );
+    let again = serde_json::json!({"term": TERM_ID, "name": "Corpora"});
+    let (status, again) = groups_agent(&c, addr, "/join", again).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        (&again["type"], &again["place"]["by"]),
+        (&"urn:kb:errors:group-placed".into(), &"you".into())
+    );
+
+    // A body without `group` is no "by project".
+    let half = (reqwest::Method::POST, "/place", r#"{"term":"abcd1234"}"#);
+    assert_eq!(groups_page(&c, addr, half).await.0, 400);
+    assert!(find_file(on.path(), "groups.json").is_some());
+}
+
+#[tokio::test]
+async fn a_terminal_that_goes_on_from_a_session_starts_where_that_one_stands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let new_term = r#"{"id":"efgh5678","harness":"claude"}"#;
+    let replies = [
+        ("term_sessions".to_string(), tell_attests()),
+        ("list".to_string(), list_reply(&["efgh5678"])),
+        ("launch".to_string(), ok_reply(new_term)),
+    ];
+    let fake = spawn_fake(tmp.path(), replies.into());
+    let (on, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let make = serde_json::json!({"term": TERM_ID, "name": "Reader fonts"});
+    let (_, made) = groups_agent(&c, addr, "/new", make).await;
+    let row = || async {
+        let req = c.get(format!("{}/api/terms", base_url(addr)));
+        let resp = req.header("x-kb-intent", "terminal").send().await.unwrap();
+        let v: serde_json::Value = resp.json().await.unwrap();
+        v["terms"][0].clone()
+    };
+    let launch = |more: serde_json::Value| {
+        let mut body = serde_json::json!({"harness": "claude", "cwd": "/work/proj"});
+        let fields = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        let c = c.clone();
+        async move { body_text(post_launch(&c, addr, &body.to_string()).await).await }
+    };
+
+    // A new one goes on from nobody, and its answer is the runner's own.
+    let plain = launch(serde_json::json!({})).await;
+    let answer = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!((plain.0, answer(&plain.1)), (201, answer(new_term)));
+    assert!(row().await.get("group").is_none());
+
+    let from = serde_json::json!({"handoff_from": "synthetic-told"});
+    assert_eq!(launch(from.clone()).await, plain);
+    let shown = row().await;
+    assert_eq!(
+        (&shown["group"], &shown["group_by"]),
+        (&made["group"]["id"], &"inherited".into())
+    );
+
+    // The operator's choice in the launcher wins. The session was started a
+    // moment ago, so another copy of it has to be asked for.
+    let route = (reqwest::Method::POST, "", r#"{"name":"Search"}"#);
+    let (_, search) = groups_page(&c, addr, route).await;
+    let chosen = serde_json::json!({
+        "group": search["group"]["id"],
+        "handoff_from": "synthetic-told",
+        "second_copy": true,
+    });
+    assert_eq!(launch(chosen.clone()).await.0, 201);
+    assert_eq!(row().await["group_name"], "Search");
+    let (status, _) = launch(serde_json::json!({"group": "Search"})).await;
+    assert_eq!(status, 400, "a name is no id");
+
+    // A file that cannot be written keeps no terminal from starting.
+    let file = find_file(on.path(), "groups.json").unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let (status, text) = launch(chosen).await;
+    assert_eq!(status, 201);
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (&answer["id"], &answer["group_not_saved"]),
+        (&"efgh5678".into(), &true.into())
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
 }
 
 // ---------------------------------------------------------------------------

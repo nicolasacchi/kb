@@ -98,7 +98,11 @@ links to the session's page (`/sessions/<id>`), and the page works before the se
 knows only from beats answers a live-only card (`capture_pending`), shown as
 the title, one button (**Open terminal** or **Go on**), the live state and a note
 that the transcript lands at the end of the first turn; the resume command is
-behind "...". The page turns into the full card by itself once the first capture lands. See
+behind "...". Of a captured Claude Code session it reads
+`cd '<folder>' && claude -r <id>`, so it works from any folder: `claude -r` finds a session only from the folder
+it was started in. Only a caller that may use the terminals gets the folder. omp finds the folder by itself, so
+its line stays `omp -r <id>`. Where kb does not know the folder, or cannot write it safely, and before the
+first capture, the line is `claude -r <id>`: run it in the session's own folder. The page turns into the full card by itself once the first capture lands. See
 [kb-term.md](kb-term.md#open-it-on-the-web).
 
 ### `last:` — what the session last started
@@ -200,8 +204,9 @@ came after that message is left behind. kb keeps it, in both tools:
 - In the Conversation view it is one folded line at its place: "Here the conversation
   went back. 3 messages were left behind." **Show** opens them there, **Hide** folds
   them again. The newer line of the conversation goes on below.
-- Find, and the search over past conversations, still find text in these messages. The
-  result says `left behind`.
+- Find, and the search over past conversations (the page Terminals, the page Search and
+  `kb search`), still find text in these messages. The result says `left behind`, and so
+  does `kb show`.
 - Recall and search by meaning do not return them: they are not what the conversation
   came to.
 - The tokens were spent, so usage counts them.

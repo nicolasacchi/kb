@@ -1000,7 +1000,7 @@ fn render_turn(t: &serde_json::Value, harness: &str) -> String {
 /// One [`kb_core::sessions::view::Item`] variant → one compact terminal
 /// line, or `None` for a variant that renders as nothing by default (empty
 /// thinking — counted in the header only, per the work order).
-fn render_item(it: &serde_json::Value) -> Option<String> {
+pub(super) fn render_item(it: &serde_json::Value) -> Option<String> {
     let kind = it["item"].as_str()?;
     match kind {
         "Prose" => Some(truncate(it["text"].as_str().unwrap_or(""), 90)),

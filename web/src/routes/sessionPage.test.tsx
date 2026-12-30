@@ -275,6 +275,7 @@ function renderPage(hash = "") {
         <Routes>
           <Route path="/sessions/:sid" element={<SessionPage />} />
           <Route path="/a/:kb/*" element={<Reader />} />
+          <Route path="/terminals" element={<Reader />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -525,6 +526,26 @@ describe("SessionPage", () => {
     fireEvent.click(more);
     fireEvent.click(await screen.findByTestId("session-copy-id"));
     expect(writeText).toHaveBeenLastCalledWith(SID);
+  });
+
+  it("copies the command with its folder when the server names one, and draws the folder nowhere", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const card = fullCard();
+    const line = "cd '/work/my dir' && claude -r ROOT-SID";
+    vi.stubGlobal(
+      "fetch",
+      mockFetch({
+        card: { ...card, summary: { ...card.summary, resume: "claude -r ROOT-SID", resume_in_folder: line } },
+      }),
+    );
+    renderPage();
+    fireEvent.click(await screen.findByTestId("session-more"));
+    const row = await screen.findByTestId("session-copy-resume");
+    expect(document.body.textContent).not.toContain("/work/my dir");
+    expect(row.textContent).toContain("Copy resume command");
+    fireEvent.click(row);
+    expect(writeText).toHaveBeenLastCalledWith(line);
   });
 
   it("a 404 card renders a StateCard with the server's reason", async () => {
@@ -1210,6 +1231,29 @@ describe("SessionPage: go on with the session", () => {
     expect(document.getElementById(anyway.getAttribute("aria-describedby")!)!.textContent).toBe(
       "Two copies of one session could then work at the same time.",
     );
+    // The one door that says it is meant: every other start of it is refused.
+    fireEvent.click(anyway);
+    expect((await screen.findByTestId("reader")).textContent).toBe(`/terminals?launch=1&resume=${SID}&anyway=1`);
+  });
+
+  it.each(["claude", "omp"])("a %s session that was silent for two days and still runs does not read as ended", async (harness) => {
+    const base = fullCard({ terminal: admitted() });
+    const page = mockFetch({
+      card: { ...base, summary: { ...base.summary, harness }, live: { available: true, state: "presumed_ended", since_secs: 172800 } },
+      detail: withCwd,
+    });
+    const live = { session_id: SID, harness, state: "presumed_ended", source: "capture", place: "outside", since_unix: 1, blocked: false };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) =>
+        String(url).includes("live-status") ? new Response(JSON.stringify({ sessions: [live] }), { status: 200 }) : page(url),
+      ),
+    );
+    renderPage();
+    await screen.findByTestId("running-elsewhere");
+    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+    expect(screen.getByTestId("session-live-state").textContent).toContain("idle");
+    expect(screen.getByTestId("session-facts").textContent).not.toContain("ended");
   });
 
   it("Go on here anyway is offered only then", async () => {
@@ -1355,6 +1399,12 @@ describe("pageState", () => {
     expect(word({ state: "presumed_ended", blocked: true })).toBe("presumed ended");
     expect(pageState({ available: false } as LiveLane)).toEqual({ mark: "ended", word: "ended" });
   });
+  it("one that a program holds has not ended, however long it says nothing", () => {
+    for (const live of [{ available: false }, { available: true, state: "finished" }, { available: true, state: "presumed_ended" }]) {
+      expect(pageState(live as LiveLane, true)).toEqual({ mark: "idle", word: "idle" });
+    }
+    expect(pageState({ available: true, state: "working" } as LiveLane, true).word).toBe("working");
+  });
 });
 
 describe("SessionPage - desktop", () => {
@@ -1365,5 +1415,64 @@ describe("SessionPage - desktop", () => {
     expect(container.querySelector(".kb-sp__back")).not.toBeNull();
     expect(screen.queryByTestId("session-titlebar")).toBeNull();
     expect((screen.getByTestId("session-sec-outcome") as HTMLDetailsElement).open).toBe(true);
+  });
+});
+
+describe("the group of a session", () => {
+  const groups = [
+    { id: "g1", name: "Corpora", created_unix: 1, used_unix: 1, kept: true, heading: true },
+    { id: "g2", name: "Reader fonts", created_unix: 1, used_unix: 1, kept: true, heading: true },
+  ];
+  function withGroups(base: ReturnType<typeof mockFetch>, moved: string[]) {
+    let at = "g1";
+    return vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === "POST" && u.endsWith("/api/groups/place")) {
+        moved.push(String(init.body));
+        at = "g2";
+        return new Response(JSON.stringify({ rev: 2 }), { status: 200 });
+      }
+      if (u.includes("/api/groups")) {
+        const of_session = { group: at, name: groups.find((g) => g.id === at)!.name, by: "you", at_unix: 1 };
+        return new Response(JSON.stringify({ rev: 1, groups, of_session: u.includes("?session=") ? of_session : undefined }), { status: 200 });
+      }
+      return base(url as never);
+    });
+  }
+
+  it.each([
+    ["a captured", {}],
+    ["a live", { capture_pending: true }],
+  ])("is said beside the project of %s session, leads to the group, and can be changed", async (_what, over) => {
+    idm.admitted = true;
+    const moved: string[] = [];
+    vi.stubGlobal("fetch", withGroups(mockFetch({ card: fullCard(over) }), moved));
+    renderPage();
+    const fact = await screen.findByTestId("session-group");
+    expect(fact.textContent).toBe("group Corpora");
+    expect(within(fact).getByRole("link").getAttribute("href")).toBe("/sessions?group=g1");
+    fireEvent.click(screen.getByTestId("session-more"));
+    fireEvent.click(await screen.findByTestId("session-move-group"));
+    const choices = await screen.findAllByTestId("group-choice");
+    fireEvent.click(choices.find((c) => c.dataset.group === "g2")!);
+    await waitFor(() => expect(moved).toEqual([JSON.stringify({ session: SID, group: "g2" })]));
+    await waitFor(() => expect(screen.getByTestId("session-group").textContent).toBe("group Reader fonts"));
+  });
+
+  it("is asked for before the card is there, so it does not push the line later", async () => {
+    const all = withGroups(mockFetch({ card: fullCard() }), []);
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => (String(url).endsWith("/card") ? new Promise<Response>(() => {}) : all(url, init))));
+    renderPage();
+    await waitFor(() => expect(all.mock.calls.map(([u]) => String(u))).toEqual(expect.arrayContaining([expect.stringMatching(/\/api\/groups$/), expect.stringMatching(/\/api\/groups\?session=/)])));
+    expect(screen.queryByTestId("session-facts")).toBeNull();
+  });
+
+  it("is not drawn for a daemon without groups", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    await screen.findByTestId("session-facts");
+    expect(screen.queryByTestId("session-group")).toBeNull();
+    fireEvent.click(screen.getByTestId("session-more"));
+    expect(screen.queryByTestId("session-move-group")).toBeNull();
   });
 });

@@ -508,9 +508,9 @@ async fn ready(state: &Arc<KbHandles>, term: &str, harness: &str) -> Option<()> 
                 if let Some(pid) = state.terminals.term_dir.pane_pid(term) {
                     let bound = state
                         .live_registry
-                        .bind_by_pane_pid(term, pid, harness, now)
-                        .is_some();
-                    if bound {
+                        .bind_by_pane_pid(term, pid, harness, now);
+                    if let Some(sid) = bound {
+                        super::groups::follow(state, &sid, term);
                         super::events::emit_row_changed(state, term);
                     }
                 }

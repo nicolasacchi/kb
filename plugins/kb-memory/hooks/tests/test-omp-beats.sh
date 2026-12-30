@@ -73,7 +73,7 @@ for h in kb-recall.sh kb-wake.sh; do
   cat >"$TMPROOT/hooks/$h" <<'STUB'
 #!/usr/bin/env bash
 body="$(cat | tr -d '\n')"
-printf 'CALL %s %s %s\n' "$(basename "$0")" "$*" "$body" >>"$KB_INJECT_CALLS"
+printf 'CALL %s %s %s\n' "$(basename "$0")" "$*${KB_GROUP_HINT:+ hint=$KB_GROUP_HINT}" "$body" >>"$KB_INJECT_CALLS"
 exit 0
 STUB
   chmod +x "$TMPROOT/hooks/$h"
@@ -2279,6 +2279,45 @@ test("after a compaction the next prompt wakes again, once, and its recall alrea
   await h.get("session_compact")({ type: "session_compact" }, swCtx("omp-compact-1", {}, "sub"));
   await h.get("before_agent_start")({ prompt: "five" }, c);
   expect(await names()).toEqual(["kb-recall.sh"]);
+});
+
+// The text on the groups of terminals comes with a wake. A session gets it once:
+// not again after a compaction, and a new session in the same process gets its own.
+test("only the wake after a compaction leaves the groups of terminals out", async () => {
+  await resetLog();
+  const h = makePi();
+  const c = swCtx("omp-group-1");
+  const wakes = async () =>
+    logLines(await stableRead(INJECT_CALLS))
+      .filter((l) => l.startsWith("CALL kb-wake.sh"))
+      .map((l) => (l.includes("--epoch-only") ? "epoch" : l.includes(" hint=0 ") ? "without" : "with"));
+  const prompt = async (ctx: any) => {
+    writeFileSync(INJECT_CALLS, "");
+    await h.get("before_agent_start")({ prompt: "x" }, ctx);
+    return wakes();
+  };
+  const compact = async (ctx: any) => {
+    writeFileSync(INJECT_CALLS, "");
+    await h.get("session_compact")({ type: "session_compact" }, ctx);
+    return wakes();
+  };
+  // Before its first prompt a session has not seen the text yet.
+  expect(await compact(c)).toEqual(["epoch"]);
+  expect(await prompt(c)).toEqual(["with"]);
+  expect(await prompt(c)).toEqual([]);
+  // The epoch is still written once for each compaction.
+  expect(await compact(c)).toEqual(["epoch"]);
+  expect(await compact(c)).toEqual(["epoch"]);
+  expect(await prompt(c)).toEqual(["without"]);
+  expect(await prompt(c)).toEqual([]);
+  // One that ended right after a compaction and comes back starts anew.
+  expect(await compact(c)).toEqual(["epoch"]);
+  await h.get("session_shutdown")({}, c);
+  expect(await prompt(c)).toEqual(["with"]);
+  const other = swCtx("omp-group-2");
+  await h.get("session_switch")({ type: "session_switch", reason: "new" }, other);
+  expect(await prompt(other)).toEqual(["with"]);
+  await h.get("session_shutdown")({}, other);
 });
 
 // ---- the main agent waits for its subagents -----------------------------------

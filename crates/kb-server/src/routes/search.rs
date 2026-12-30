@@ -5,6 +5,8 @@
 //! missing `embedding_model`), semantic/hybrid return 400.
 
 use crate::middleware::error_to_problem_json;
+use crate::routes::context::{DegradedLane, QueryErrorClass};
+use crate::routes::search_place::mark_places;
 use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
@@ -14,9 +16,11 @@ use axum::{
     Json,
 };
 use kb_core::config::CorpusKind;
-use kb_core::storage::lance::RowFilter;
+use kb_core::docs_query::DocRow;
+use kb_core::storage::lance::{DocSummary, RowFilter};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -59,19 +63,6 @@ const SEARCH_MAX_LIMIT: u32 = 200;
 /// `READ_WINDOW_LIMIT` (the query is `ORDER BY started_at DESC`), biasing
 /// toward recency — the same direction the feature already leans.
 const READ_WINDOW_LIMIT: u32 = 5000;
-
-/// Q-track (board B1) — match-context snippet extraction scans at most
-/// this many chars of a body. Bodies can run to several MB; a match past
-/// this point buys nothing (a snippet from deep in the doc is useless
-/// context) and keeps the per-hit cost bounded regardless of corpus
-/// content. Chars, not bytes — this module's contract is entirely
-/// char-index based (see `extract_snippet`).
-const SNIPPET_SCAN_CAP_CHARS: usize = 512 * 1024;
-
-/// Q-track (board B1) — target snippet window width in chars, before
-/// ellipses. Centered on the match; the actual returned window can be
-/// narrower near either edge of the (possibly capped) body.
-const SNIPPET_WINDOW_CHARS: usize = 240;
 
 /// FF-B — one boxed per-corpus future for [`super::buffered_join`], carrying the
 /// owning kb name alongside that corpus's arm result `A`. Boxed so the helper
@@ -313,7 +304,9 @@ impl Filters {
         // (`rerank_with_policy_scored`'s `status == "forgotten"` filter,
         // invariant #10) because recall's whole contract is "current,
         // curated facts"; plain search's contract is "everything indexed
-        // in this corpus", and a tombstoned memory is still indexed.
+        // in this corpus", and a tombstoned memory is still indexed. The one
+        // exception is a search that asks for memories by kind
+        // (`holds=memory`): see `leave_forgotten` in `federated_search`.
         if !self.status.is_empty() {
             match d.kb_status.as_deref() {
                 Some(s) if self.status.iter().any(|q| q == s) => {}
@@ -539,18 +532,26 @@ pub struct Hit {
     /// lance arm's score/distance column. Additive: lets clients debug
     /// ranking; `null` when the backend surfaced no score.
     pub score: Option<f32>,
-    /// Q-track (board B1) — match-context snippet: a window of the
-    /// artifact's own body text centered on the query's first
-    /// (case-insensitive) term match, whitespace-collapsed, ellipsis-
-    /// marked when cut. `None` for a pure-semantic hit with no literal
-    /// term match (a vector-only hit, or browse mode with no query at
-    /// all) — the SPA falls back to `summary`. Populated on BOTH the slim
-    /// popup and the rich (`detail=full`) payload, bounded to the
-    /// returned page (`SEARCH_MAX_LIMIT`) via one extra body round-trip
-    /// (`get_bodies_by_ids`); never widens the candidate pool.
+    /// The passage of the document's own text that holds the most different
+    /// words of the search, rare ones first; whitespace-collapsed, with an
+    /// ellipsis where the text goes on. Absent when the words stand only in
+    /// the title or in a list of contents, when no word stands anywhere (a
+    /// hit by meaning), and without a query: `summary` is what to show then.
+    /// On the slim and on the rich (`detail=full`) answer, for the returned
+    /// page only.
     #[cfg_attr(feature = "ts-export", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// The heading `snippet` stands under. Only of an HTML document, and not
+    /// for the text under its title: there the document opens at the top.
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<HitSection>,
+    /// No word of the search stands in the title or the text; the document is
+    /// only near it in meaning. Words such as "the" or "della" do not count.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub by_meaning: bool,
     /// Q-track (board B1) — honest arm decomposition: this hit's 0-based
     /// rank within the BM25 arm's OWN result order, captured before RRF
     /// fusion overwrites `score` with the fused value. `None` when the
@@ -652,6 +653,42 @@ pub struct Hit {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kb: Option<String>,
+    /// What that corpus holds, in the words of `holds=`: `files` is a file
+    /// kept from a terminal. Set where `kb` is set.
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CorpusKind>,
+    /// A memory that a newer one replaces, and which one. Only in the answer
+    /// to a `scope=all` search whose `holds=` names `memory`. Such a hit stands
+    /// after all others, unless the request names an order.
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<ReplacedBy>,
+}
+
+/// A heading of a served document. `id` is its address there: the reader opens
+/// the document at it with `?sec=`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HitSection {
+    pub id: String,
+    pub heading: String,
+}
+
+/// The memory that stands in the place of a replaced one: the newest of the
+/// chain that was not forgotten. It may be in another corpus.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplacedBy {
+    pub kb: String,
+    pub id: String,
+    pub title: String,
+    /// For the permalink, as on [`Hit`].
+    pub source_relative: String,
+    /// Every memory of the chain was forgotten since; this is its last one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub forgotten: bool,
 }
 
 /// Copy the rich gallery-card metadata off a `DocSummary` onto a `Hit`
@@ -726,121 +763,13 @@ fn rank_map(
 /// globally unique — two kbs sharing a rel path (a shared root
 /// `index.html` template is the common case) hash to the SAME id. Every
 /// per-hit map `federated_search` builds ACROSS corpora (the merged read
-/// rollup, `bm25_rank`/`vec_rank`, the snippet body map) keys on
+/// rollup, `bm25_rank`/`vec_rank`) keys on
 /// `hit_key(kb, id)` rather than `id` alone, so a later corpus's same-id
 /// row never silently overwrites an earlier corpus's entry. `':'` is a
 /// safe separator: kb names are `[a-z0-9_-]+` (`KbName::new`) and never
 /// contain it.
 fn hit_key(kb: &str, id: &str) -> String {
     format!("{kb}:{id}")
-}
-
-/// Q-track (board B1) — tokenize a search query into snippet-matchable
-/// terms: lowercased, >=2 chars, with DSL atoms (`tag:foo`,
-/// `category:bar`, ... — any token containing `:`) dropped entirely,
-/// since they're structured filters the body wouldn't literally contain.
-fn snippet_terms(query: &str) -> Vec<String> {
-    query
-        .split_whitespace()
-        .filter(|t| !t.contains(':'))
-        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|t| t.chars().count() >= 2)
-        .map(str::to_lowercase)
-        .collect()
-}
-
-/// What finds the terms of `query` in a body, whatever their case. `None` when
-/// the query has no term to look for.
-fn snippet_matcher(query: &str) -> Option<regex::Regex> {
-    let terms: Vec<String> = snippet_terms(query)
-        .iter()
-        .map(|term| regex::escape(term))
-        .collect();
-    if terms.is_empty() {
-        return None;
-    }
-    regex::RegexBuilder::new(&terms.join("|"))
-        .case_insensitive(true)
-        .build()
-        .ok()
-}
-
-/// Truncate `body` to at most `cap_chars` chars. Returns the slice and whether
-/// it was actually shortened — the caller uses that to know a trailing
-/// ellipsis is owed even when the snippet window itself reaches the (capped)
-/// slice's own edge.
-fn cap_to_chars(body: &str, cap_chars: usize) -> (&str, bool) {
-    // A char is at least a byte, so a short body need not be counted.
-    if body.len() <= cap_chars {
-        return (body, false);
-    }
-    match body.char_indices().nth(cap_chars) {
-        Some((i, _)) => (&body[..i], true),
-        None => (body, false),
-    }
-}
-
-/// Collapse any run of whitespace (incl. newlines) to a single space and
-/// trim the ends.
-fn collapse_whitespace(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut last_was_space = false;
-    for c in s.trim().chars() {
-        if c.is_whitespace() {
-            if !last_was_space {
-                out.push(' ');
-            }
-            last_was_space = true;
-        } else {
-            out.push(c);
-            last_was_space = false;
-        }
-    }
-    out
-}
-
-/// Q-track (board B1) — extract a match-context snippet from `body` around the
-/// earliest match of `terms` ([`snippet_matcher`]), or `None` for a
-/// pure-semantic hit with no literal term match (the SPA falls back to the doc
-/// summary). `body` is scanned only up to `SNIPPET_SCAN_CAP_CHARS`; the
-/// returned window is ~`SNIPPET_WINDOW_CHARS` wide, snapped to char boundaries
-/// (`char_indices` — never a byte slice, so this is safe on multibyte text),
-/// whitespace-collapsed, with a leading/trailing ellipsis whenever the window
-/// doesn't reach the (possibly capped) body's edge.
-fn extract_snippet(body: &str, terms: &regex::Regex) -> Option<String> {
-    let (scan, capped) = cap_to_chars(body, SNIPPET_SCAN_CAP_CHARS);
-    let found = terms.find(scan)?.start();
-    let half = SNIPPET_WINDOW_CHARS / 2;
-    let start_b = scan[..found]
-        .char_indices()
-        .rev()
-        .nth(half - 1)
-        .map_or(0, |(i, _)| i);
-    let end_byte = scan[found..]
-        .char_indices()
-        .nth(half)
-        .map(|(i, _)| found + i);
-    let end_b = end_byte.unwrap_or(scan.len());
-    let collapsed = collapse_whitespace(&scan[start_b..end_b]);
-    if collapsed.is_empty() {
-        return None;
-    }
-    // Trailing ellipsis whenever the window ended before the (possibly
-    // capped) scan slice's own end, OR the scan slice itself was capped
-    // (so there's unconditionally more text, even if the window reached
-    // the cap's edge).
-    let trailing_cut = end_byte.is_some() || capped;
-    let mut out = String::with_capacity(collapsed.len() + 8);
-    if start_b > 0 {
-        out.push('…');
-        out.push(' ');
-    }
-    out.push_str(&collapsed);
-    if trailing_cut {
-        out.push(' ');
-        out.push('…');
-    }
-    Some(out)
 }
 
 pub async fn get(
@@ -1313,25 +1242,8 @@ pub async fn get(
         })
         .collect();
 
-    // Q-track (board B1) — match-context snippets, bounded to exactly the
-    // returned page (already ≤ SEARCH_MAX_LIMIT via `limit`). One extra
-    // body round-trip for just these ids — never widens the candidate
-    // pool the way `detail=full`'s other fields do.
-    if let Some(terms) = snippet_matcher(&params.q) {
-        let ids: Vec<String> = hits.iter().map(|h| h.id.clone()).collect();
-        let body_by_id: std::collections::HashMap<String, String> = ctx
-            .storage
-            .get_bodies_by_ids(ids)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        for hit in &mut hits {
-            hit.snippet = body_by_id
-                .get(&hit.id)
-                .and_then(|b| extract_snippet(b, &terms));
-        }
-    }
+    // PLACE — for exactly the returned page: never widens the candidate pool.
+    let unplaced = mark_places(&state, &params.q, Some(&kb_name), None, &mut hits).await;
 
     // Emit query event on the kb's bus.
     ctx.bus.emit(
@@ -1354,13 +1266,11 @@ pub async fn get(
         cache_hit,
         degraded: embed_miss
             .map(|class| {
-                vec![crate::routes::context::degraded_of(
-                    kb_name.as_str(),
-                    "search.vector",
-                    class,
-                )]
+                crate::routes::context::degraded_of(kb_name.as_str(), "search.vector", class)
             })
-            .unwrap_or_default(),
+            .into_iter()
+            .chain(unplaced)
+            .collect(),
     })
     .into_response()
 }
@@ -1398,7 +1308,8 @@ fn fed_scores_comparable(
 /// FILESIDX — the files-corpus federation guard. Returns the name of the
 /// `[terminal.files] kb` corpus when a `scope=all` read must skip it:
 /// `federated` is off (the default) and the request does not name that kb
-/// (`kb=`). Mirrors R0's transcript exclusion; the corpus is dropped BEFORE
+/// (`kb=`). A search that asks for its kind (`holds=files`) does not ask here.
+/// Mirrors R0's transcript exclusion; the corpus is dropped BEFORE
 /// the fan-out, so ranking and the `(kb, id)` merge are untouched (#28) and
 /// the skip is not a failure (no `degraded[]` entry).
 pub(crate) fn federation_excluded<'a>(
@@ -1410,6 +1321,156 @@ pub(crate) fn federation_excluded<'a>(
         return None;
     }
     Some(name)
+}
+
+fn is_forgotten(d: &DocSummary) -> bool {
+    d.kb_status.as_deref() == Some(kb_core::memory::STATUS_FORGOTTEN)
+}
+
+/// The rows of one memory corpus, or why they could not be read.
+struct MemoryRows<'a> {
+    kb: &'a str,
+    source_path: &'a std::path::Path,
+    rows: Result<Arc<Vec<DocRow>>, QueryErrorClass>,
+}
+
+/// The rows of every memory corpus, from the shared gallery memos (#15), or
+/// nothing when `wanted` is false. All of them, also one that the request
+/// leaves out: a memory is often replaced from another corpus.
+async fn memory_rows(
+    state: &KbHandles,
+    wanted: bool,
+    deadline: Option<Instant>,
+) -> Vec<MemoryRows<'_>> {
+    let mut futs: Vec<super::CorpusFut<'_, MemoryRows<'_>>> = Vec::new();
+    for (name, ctx) in &state.kbs {
+        if !wanted || ctx.kind != CorpusKind::Memory {
+            continue;
+        }
+        futs.push(Box::pin(async move {
+            let read = crate::routes::docs::gallery_snapshot(ctx);
+            let rows = match crate::routes::context::within_deadline(deadline, read).await {
+                Ok(Ok((rows, _edge_counts))) => Ok(rows),
+                Ok(Err(e)) => {
+                    tracing::warn!(kb = %name, error = %e, "federated search: memory rows unreadable; what replaces what is not known here");
+                    Err(crate::routes::context::classify_query_error(&e.to_string()))
+                }
+                Err(()) => Err(QueryErrorClass::Timeout),
+            };
+            MemoryRows {
+                kb: name.as_str(),
+                source_path: &ctx.source_path,
+                rows,
+            }
+        }));
+    }
+    super::buffered_join(futs, state.fanout_cap).await
+}
+
+/// Which memory says it replaces which (`kb-supersedes`), over the corpora in
+/// hand.
+struct Replacements<'a> {
+    /// Replaced id → the memories that name it, with their corpora.
+    claims: HashMap<&'a str, Vec<(&'a str, &'a DocSummary)>>,
+    /// Every (corpus, id) there is.
+    known: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Replacements<'a> {
+    fn of(corpora: &'a [MemoryRows<'a>]) -> Self {
+        let mut claims: HashMap<&str, Vec<(&str, &DocSummary)>> = HashMap::new();
+        let mut known = HashSet::new();
+        for c in corpora {
+            let Ok(rows) = &c.rows else { continue };
+            for row in rows.iter() {
+                known.insert((c.kb, row.doc.id.as_str()));
+                let old = row.doc.kb_supersedes.as_deref().unwrap_or("").trim();
+                if !old.is_empty() {
+                    claims.entry(old).or_default().push((c.kb, &row.doc));
+                }
+            }
+        }
+        Self { claims, known }
+    }
+
+    /// The memory that replaces `id` of `kb` directly. The claim is a bare id,
+    /// and ids are not unique across corpora: it means the claimant's own
+    /// corpus when that has the id, any other otherwise. Of several, one that
+    /// was not forgotten, then one of the same corpus, then the oldest (the
+    /// rule of `Storage::find_superseded_by`).
+    fn successor(&self, kb: &str, id: &str) -> Option<(&'a str, &'a DocSummary)> {
+        self.claims
+            .get(id)?
+            .iter()
+            .copied()
+            .filter(|&(by, d)| {
+                (by, d.id.as_str()) != (kb, id) && (by == kb || !self.known.contains(&(by, id)))
+            })
+            .min_by_key(|&(by, d)| (is_forgotten(d), by != kb, d.created_unix, d.id.as_str(), by))
+    }
+
+    /// The end of the chain that starts at `id`: the last memory that was not
+    /// forgotten, or the last one when all were. A ring ends where it closes.
+    fn newest(&self, kb: &'a str, id: &'a str) -> Option<(&'a str, &'a DocSummary)> {
+        let mut seen = HashSet::from([(kb, id)]);
+        let (mut at, mut last, mut standing) = ((kb, id), None, None);
+        while let Some((by, d)) = self.successor(at.0, at.1) {
+            at = (by, d.id.as_str());
+            if !seen.insert(at) {
+                break;
+            }
+            last = Some((by, d));
+            if !is_forgotten(d) {
+                standing = last;
+            }
+        }
+        standing.or(last)
+    }
+}
+
+/// Names the successor on every memory that was replaced. A corpus whose rows
+/// could not be read is named as `search.replaced`: its hits are there, but
+/// what it replaces is not known. `last` moves the replaced ones behind the
+/// others, which keep their order.
+fn mark_replaced(
+    hits: &mut [Hit],
+    corpora: &[MemoryRows<'_>],
+    last: bool,
+    degraded: &mut Vec<DegradedLane>,
+) {
+    for c in corpora {
+        if let Err(class) = &c.rows {
+            degraded.push(crate::routes::context::degraded_of(
+                c.kb,
+                "search.replaced",
+                *class,
+            ));
+        }
+    }
+    let replacements = Replacements::of(corpora);
+    for hit in hits.iter_mut() {
+        if hit.kind != Some(CorpusKind::Memory) {
+            continue;
+        }
+        let Some(kb) = hit.kb.as_deref() else {
+            continue;
+        };
+        let by = replacements.newest(kb, &hit.id).map(|(by, d)| ReplacedBy {
+            kb: by.to_string(),
+            id: d.id.clone(),
+            title: d.title.clone(),
+            source_relative: corpora
+                .iter()
+                .find(|c| c.kb == by)
+                .map(|c| kb_core::paths::doc_rel_path(&d.path, c.source_path))
+                .unwrap_or_else(|| d.path.clone()),
+            forgotten: is_forgotten(d),
+        });
+        hit.replaced_by = by;
+    }
+    if last {
+        hits.sort_by_key(|h| h.replaced_by.is_some());
+    }
 }
 
 /// `holds=` as the kinds it names, or the first word that names none.
@@ -1433,20 +1494,13 @@ fn parse_holds(s: Option<&str>) -> Result<Vec<CorpusKind>, String> {
 /// hash of the source-relative path (`ArtifactId::from_path`), NOT
 /// globally unique — two kbs sharing a rel path (e.g. a shared root
 /// `index.html` template) hash to the SAME id, so every cross-corpus
-/// merge below (`rrf_fuse_keyed`, and the rollup/`bm25_rank`/`vec_rank`/
-/// snippet-body maps via `hit_key`) is keyed on `(kb, id)`, never `id`
+/// merge below (`rrf_fuse_keyed`, and the rollup/`bm25_rank`/`vec_rank`
+/// maps via `hit_key`) is keyed on `(kb, id)`, never `id`
 /// alone — otherwise a later corpus's same-id hit silently overwrites an
 /// earlier corpus's entry instead of surfacing as its own row.
 /// `scope=one` never reaches here.
 async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String) -> Response<Body> {
     let started = Instant::now();
-    // FILESIDX — the terminal files corpus is left out of a federated read
-    // unless the request names it (or `[terminal.files] federated`). Read
-    // once, clone, drop the guard before any fan-out await (#15).
-    let files_kb: Option<String> = {
-        let cfg = state.config.read().await;
-        federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
-    };
     let holds = match parse_holds(params.holds.as_deref()) {
         Ok(kinds) => kinds,
         Err(word) => {
@@ -1454,6 +1508,16 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                 "unsupported holds {word:?}; expected any of: documents, files, memory, sessions"
             )));
         }
+    };
+    // FILESIDX — the terminal files corpus is left out of a federated read
+    // unless the request asks for it, by its name (`kb=`) or by its kind
+    // (`holds=files`), or `[terminal.files] federated` is on. Read once,
+    // clone, drop the guard before any fan-out await (#15).
+    let files_kb: Option<String> = if holds.contains(&CorpusKind::Files) {
+        None
+    } else {
+        let cfg = state.config.read().await;
+        federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
     };
     let except = split_csv(params.except.as_deref());
     // Every corpus the request does not want, by its own words or by default.
@@ -1472,6 +1536,20 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // the SPA on scope=all, but the backend still honours any that arrive.
     let filters = Filters::from_params(params);
     let has_filter = filters.any();
+    // KEPTREPL — who asks for memories by kind wants what holds now: forgotten
+    // ones are gone (unless `status=` asks for them) and replaced ones name
+    // their successor. Every other search still finds the tombstones, as
+    // `Filters::keep` explains.
+    let asks_memory = holds.contains(&CorpusKind::Memory);
+    let leave_forgotten = asks_memory && filters.status.is_empty();
+    let gone = move |ctx: &KbContext, d: &DocSummary| {
+        leave_forgotten && ctx.kind == CorpusKind::Memory && is_forgotten(d)
+    };
+    let kinds: HashMap<&str, CorpusKind> = state
+        .kbs
+        .iter()
+        .map(|(name, ctx)| (name.as_str(), ctx.kind))
+        .collect();
     // Q-track — read-state facet + sort menu (whole-library, cross-corpus).
     let read_filter = parse_read(params.read.as_deref());
     let sort = SearchSort::parse(params.sort.as_deref());
@@ -1503,8 +1581,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // Over-fetch per corpus so a strong hit ranked low in a busy corpus
     // survives the global merge (mirrors recall's per_corpus); deepen it
     // when a filter/sort will thin or reorder each arm before the merge.
+    let filtered = limit.saturating_mul(8).clamp(100, FILTERED_POOL);
     let per_corpus = if deepen {
-        limit.saturating_mul(8).clamp(100, FILTERED_POOL)
+        filtered
     } else {
         limit.saturating_mul(4).clamp(20, 50)
     };
@@ -1627,7 +1706,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         let mut kept = Vec::new();
                         for (i, row) in rows.iter().enumerate() {
                             let r = &row.doc;
-                            if !filters.keep(r, &ctx.source_path) {
+                            if !filters.keep(r, &ctx.source_path) || gone(ctx, r) {
                                 continue;
                             }
                             if list_ids.as_ref().is_some_and(|s| !s.contains(&r.id)) {
@@ -1685,7 +1764,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         }
         // PF-R1 — the operator-configurable `[server] fanout_cap` (default
         // 8, byte-identical to the old hardcoded `super::FANOUT_CAP`).
-        let mut arms = super::buffered_join(futs, state.fanout_cap).await;
+        let (mut arms, memories) = tokio::join!(
+            super::buffered_join(futs, state.fanout_cap),
+            memory_rows(state, asks_memory, deadline)
+        );
         let mut degraded = Vec::new();
         for (name, arm) in &mut arms {
             let kb = name.as_str();
@@ -1733,7 +1815,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             )
         });
         merged.truncate(limit as usize);
-        let hits: Vec<Hit> = merged
+        let mut hits: Vec<Hit> = merged
             .into_iter()
             .map(|(kb, r)| {
                 let source_relative = src_paths
@@ -1751,6 +1833,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     kb_severity: r.kb_severity.clone(),
                     score: None,
                     kb: Some(kb.to_string()),
+                    kind: kinds.get(kb).copied(),
                     ..Default::default()
                 };
                 apply_rich(&mut hit, r, rich);
@@ -1758,6 +1841,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                 hit
             })
             .collect();
+        let last = sort == SearchSort::Relevance;
+        mark_replaced(&mut hits, &memories, last, &mut degraded);
         let ms = started.elapsed().as_millis() as u64;
         return Json(SearchResponse {
             hits,
@@ -1857,6 +1942,13 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     let mut futs: Vec<ArmFut<'_, HybridArm>> = Vec::new();
     for &(name, ctx, row_filter) in &corpora {
         let user = user.clone();
+        // Leaving out the forgotten is a filter like any other: the best rows
+        // may all be forgotten, so this corpus is read as deep as for one.
+        let per_corpus = if leave_forgotten && ctx.kind == CorpusKind::Memory {
+            filtered
+        } else {
+            per_corpus
+        };
         futs.push(Box::pin(async move {
             let work = async move {
             // Fan-out: ensure Err skips this corpus (invariant #28 — one
@@ -2054,7 +2146,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             // DEEPENED when has_filter/list/read/sort is set; `keep` itself is
             // O(1) per row when no explicit metadata filter is present, so
             // running it unconditionally costs nothing on the common path.
-            hits.retain(|r| filters.keep(r, &ctx.source_path));
+            hits.retain(|r| filters.keep(r, &ctx.source_path) && !gone(ctx, r));
             // Per-corpus reading-list membership filter (list ids unique per kb).
             if let Some(lid) = params
                 .list
@@ -2140,7 +2232,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         std::collections::HashMap::new();
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let arms_out = super::buffered_join(futs, state.fanout_cap).await;
+    let (arms_out, memories) = tokio::join!(
+        super::buffered_join(futs, state.fanout_cap),
+        memory_rows(state, asks_memory, deadline)
+    );
     let mut degraded = Vec::new();
     // RANK1 — which arms contributed hits, and which of those ran a vector lane.
     let mut contributing = 0usize;
@@ -2241,46 +2336,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     }
     fused.truncate(limit as usize);
 
-    // Q-track (board B1) — match-context snippets, computed AFTER the
-    // cross-kb merge + truncate so the body fetch is bounded to exactly
-    // the ≤`limit` hits returned (never the deeper per-corpus candidate
-    // pool). Grouped by originating corpus since each corpus's body lives
-    // in its own lance table; fanned out per invariant #28 (never a
-    // serial await loop over corpora). Keyed on `hit_key(kb, id)` so a
-    // same-id body from a different corpus can never overwrite this one's.
-    let mut body_by_id: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let terms = snippet_matcher(&params.q);
-    if terms.is_some() && !fused.is_empty() {
-        let kb_by_name: std::collections::HashMap<&str, &crate::state::KbContext> =
-            state.kbs.iter().map(|(k, v)| (k.as_str(), v)).collect();
-        let mut ids_by_kb: std::collections::BTreeMap<&str, Vec<String>> =
-            std::collections::BTreeMap::new();
-        for (kb, r) in &fused {
-            ids_by_kb.entry(kb.as_str()).or_default().push(r.id.clone());
-        }
-        let mut body_futs: Vec<super::CorpusFut<'_, Vec<(String, String)>>> = Vec::new();
-        for (kb_name, ids) in ids_by_kb {
-            if let Some(ctx) = kb_by_name.get(kb_name) {
-                body_futs.push(Box::pin(async move {
-                    ctx.storage
-                        .get_bodies_by_ids(ids)
-                        .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(id, body)| (hit_key(kb_name, &id), body))
-                        .collect()
-                }));
-            }
-        }
-        // PF-R1 — the operator-configurable `[server] fanout_cap` (default
-        // 8, byte-identical to the old hardcoded `super::FANOUT_CAP`).
-        for pairs in super::buffered_join(body_futs, state.fanout_cap).await {
-            body_by_id.extend(pairs);
-        }
-    }
-
-    let hits: Vec<Hit> = fused
+    let mut hits: Vec<Hit> = fused
         .into_iter()
         .map(|(kb, r)| {
             let source_relative = src_paths
@@ -2299,10 +2355,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                 score: r.score,
                 bm25_rank: bm25_rank_by_id.get(&key).copied(),
                 vec_rank: vec_rank_by_id.get(&key).copied(),
-                snippet: body_by_id
-                    .get(&key)
-                    .zip(terms.as_ref())
-                    .and_then(|(body, terms)| extract_snippet(body, terms)),
+                kind: kinds.get(kb.as_str()).copied(),
                 kb: Some(kb),
                 ..Default::default()
             };
@@ -2311,6 +2364,13 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             hit
         })
         .collect();
+    // PLACE — after the merge and the cut, so only the documents of this page
+    // are looked at. It reads the hits and changes neither them nor their order.
+    degraded.extend(mark_places(state, &params.q, None, deadline, &mut hits).await);
+    // After the page is cut: a replaced memory that belongs on it stays on it,
+    // at its end. An order the person chose is kept.
+    let last = sort == SearchSort::Relevance;
+    mark_replaced(&mut hits, &memories, last, &mut degraded);
 
     let ms = started.elapsed().as_millis() as u64;
     Json(SearchResponse {
@@ -2497,6 +2557,130 @@ mod tests {
         assert_eq!(federation_excluded(&mk(Some("files"), true), None), None);
     }
 
+    /// `(id, what it replaces, forgotten)` as the rows of one memory corpus.
+    /// Each row is one second younger than the one before it.
+    fn memories(kb: &'static str, rows: &[(&str, &str, bool)]) -> MemoryRows<'static> {
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(at, &(id, old, forgotten))| DocRow {
+                doc: DocSummary {
+                    kb_supersedes: (!old.is_empty()).then(|| old.to_string()),
+                    kb_status: forgotten.then(|| "forgotten".to_string()),
+                    created_unix: Some(at as i64),
+                    ..doc(id, &format!("/src/{id}.html"))
+                },
+                folder: String::new(),
+            })
+            .collect();
+        MemoryRows {
+            kb,
+            source_path: Path::new("/src"),
+            rows: Ok(Arc::new(rows)),
+        }
+    }
+
+    #[test]
+    fn a_replaced_memory_leads_to_the_newest_one_that_stands() {
+        let corpora = [
+            memories(
+                "g",
+                &[
+                    ("c", "b", false),
+                    ("withdrawn", "c", true),
+                    ("late", "lone", true),
+                    ("ring-2", "ring-1", false),
+                    ("self", "self", false),
+                ],
+            ),
+            memories(
+                "p",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("lone", "", false),
+                    ("ring-1", "ring-2", false),
+                ],
+            ),
+        ];
+        let known = Replacements::of(&corpora);
+        let end = |kb, id| known.newest(kb, id).map(|(by, d)| (by, d.id.as_str()));
+        // Over the corpora, past the one in the middle, not to a forgotten one.
+        assert_eq!(end("p", "a"), Some(("g", "c")));
+        assert_eq!(end("p", "b"), Some(("g", "c")));
+        // Its only successor was forgotten: it is still a replaced memory.
+        assert_eq!(end("p", "lone"), Some(("g", "late")));
+        // A ring and a memory that names itself come to an end.
+        assert_eq!(end("p", "ring-1"), Some(("g", "ring-2")));
+        assert_eq!(end("g", "self"), None);
+        assert_eq!(end("g", "late"), None);
+    }
+
+    #[test]
+    fn a_claim_means_the_id_of_its_own_corpus_first() {
+        let corpora = [
+            memories("g", &[("same", "", false), ("new", "same", false)]),
+            memories("p", &[("same", "", false)]),
+        ];
+        let known = Replacements::of(&corpora);
+        assert!(known.newest("g", "same").is_some());
+        assert!(
+            known.newest("p", "same").is_none(),
+            "the id of another corpus is another memory"
+        );
+    }
+
+    #[test]
+    fn of_two_successors_the_one_that_stands_is_named_then_the_older() {
+        let corpora = [memories(
+            "g",
+            &[
+                ("old", "", false),
+                ("first", "old", true),
+                ("second", "old", false),
+                ("third", "old", false),
+            ],
+        )];
+        let known = Replacements::of(&corpora);
+        let (_, by) = known.newest("g", "old").unwrap();
+        assert_eq!(by.id, "second");
+    }
+
+    #[test]
+    fn a_memory_corpus_that_cannot_be_read_is_named() {
+        let corpora = [
+            memories("g", &[("new", "old", false)]),
+            MemoryRows {
+                kb: "p",
+                source_path: Path::new("/src"),
+                rows: Err(QueryErrorClass::Timeout),
+            },
+        ];
+        let hit = |id: &str, kind| Hit {
+            id: id.to_string(),
+            kb: Some("p".to_string()),
+            kind: Some(kind),
+            ..Default::default()
+        };
+        let mut hits = [
+            hit("old", CorpusKind::Memory),
+            hit("old", CorpusKind::Documents),
+            hit("other", CorpusKind::Memory),
+        ];
+        let mut degraded = Vec::new();
+        mark_replaced(&mut hits, &corpora, true, &mut degraded);
+        let lanes: Vec<_> = degraded.iter().map(|d| (&*d.kb, &*d.lane)).collect();
+        assert_eq!(lanes, [("p", "search.replaced")]);
+        // Only the memory was replaced; it goes behind the other two.
+        assert_eq!(hits[0].kind, Some(CorpusKind::Documents));
+        assert_eq!(hits[1].id, "other");
+        assert!(hits[..2].iter().all(|h| h.replaced_by.is_none()));
+        let by = hits[2].replaced_by.as_ref().unwrap();
+        assert_eq!((&*by.kb, &*by.id), ("g", "new"));
+        assert_eq!(by.source_relative, "new.html");
+        assert!(!by.forgotten);
+    }
+
     /// `row_filter` decides which corpora are skipped, so it must never leave
     /// out a kind of row `keep` would let through.
     #[test]
@@ -2531,8 +2715,6 @@ mod tests {
     use super::*;
     use kb_core::lists::ReadState;
     use kb_core::reading::ReadRollup;
-    use kb_core::storage::lance::DocSummary;
-    use std::collections::HashMap;
     use std::path::Path;
 
     #[test]
@@ -2831,141 +3013,6 @@ mod tests {
             ),
             "alpha:0eb547304658".cmp("beta:0eb547304658")
         );
-    }
-
-    // ---- Q-track (board B1) — match-context snippet extraction ----
-
-    #[test]
-    fn snippet_terms_drops_dsl_atoms_and_short_tokens() {
-        assert_eq!(
-            snippet_terms("borrow checker tag:rust a category:incident"),
-            vec!["borrow".to_string(), "checker".to_string()]
-        );
-        // Punctuation-only edges are trimmed before the length check.
-        assert_eq!(
-            snippet_terms("\"borrow\", (checker)!"),
-            vec!["borrow".to_string(), "checker".to_string()]
-        );
-        assert!(snippet_terms("tag:rust category:incident").is_empty());
-        assert!(snippet_terms("").is_empty());
-    }
-
-    fn snippet(body: &str, query: &str) -> Option<String> {
-        extract_snippet(body, &snippet_matcher(query)?)
-    }
-
-    #[test]
-    fn extract_snippet_returns_none_for_a_pure_semantic_hit() {
-        // No term of the query literally appears in the body.
-        assert!(snippet("completely unrelated text here", "borrow checker").is_none());
-        // A DSL-only query has no snippet-matchable terms at all.
-        assert!(snippet("the borrow checker runs at compile time", "tag:rust").is_none());
-    }
-
-    #[test]
-    fn extract_snippet_finds_earliest_term_case_insensitively() {
-        // Long filler on BOTH sides of the match (each well over the
-        // ±120-char half-window) so the extracted window is cut on both
-        // ends and owes both ellipses.
-        let body = format!(
-            "{}The BORROW checker runs at compile time.{}",
-            "intro ".repeat(40),
-            " outro".repeat(40)
-        );
-        let snip = snippet(&body, "borrow").unwrap();
-        assert!(
-            snip.to_lowercase().contains("borrow"),
-            "snippet must contain the match: {snip:?}"
-        );
-        assert!(snip.starts_with('…'), "expected leading ellipsis: {snip:?}");
-        assert!(snip.ends_with('…'), "expected trailing ellipsis: {snip:?}");
-    }
-
-    #[test]
-    fn extract_snippet_picks_the_earliest_of_several_terms() {
-        // "checker" occurs early; "borrow" occurs 400+ chars later — well
-        // outside the ~240-char window. The earliest OCCURRENCE across
-        // every term wins (not the first-listed query word), so the
-        // returned window covers "checker" and excludes "borrow" entirely.
-        let filler = "y ".repeat(200);
-        let body = format!("{}checker {filler}borrow end", "x".repeat(300));
-        let snip = snippet(&body, "borrow checker").unwrap();
-        assert!(snip.to_lowercase().contains("checker"), "got: {snip:?}");
-        assert!(
-            !snip.to_lowercase().contains("borrow"),
-            "borrow is far outside the window and must not appear: {snip:?}"
-        );
-    }
-
-    #[test]
-    fn extract_snippet_no_cut_omits_ellipsis() {
-        // A short body entirely inside the window needs no ellipsis at all.
-        let body = "short borrow checker body";
-        let snip = snippet(body, "borrow").unwrap();
-        assert_eq!(snip, "short borrow checker body");
-    }
-
-    #[test]
-    fn extract_snippet_collapses_whitespace() {
-        let body = "before\n\n  borrow    checker\t\tafter";
-        let snip = snippet(body, "borrow").unwrap();
-        assert!(!snip.contains('\n'), "got: {snip:?}");
-        assert!(!snip.contains("  "), "double space survived: {snip:?}");
-    }
-
-    // Board B1 — multibyte Italian + emoji must never panic or split a
-    // char, since the window cut is byte-index based internally but
-    // snapped via `char_indices`.
-    #[test]
-    fn extract_snippet_multibyte_italian_and_emoji_stays_on_char_boundaries() {
-        let body = "Perché l'articolo è così complesso? 🎉🎉🎉 il borrow checker è severissimo ma è giusto così, però à volte è frustrante 😅 e richiede pazienza".to_string();
-        let snip = snippet(&body, "borrow").unwrap();
-        // Must be valid UTF-8 (a `String` guarantees this if constructed
-        // without unsafe — the real assertion is that building it didn't
-        // panic on a byte-boundary slice) and must contain the match.
-        assert!(snip.to_lowercase().contains("borrow"), "got: {snip:?}");
-
-        // A query term that only matches inside the emoji-adjacent text.
-        let snip2 = snippet(&body, "severissimo").unwrap();
-        assert!(
-            snip2.to_lowercase().contains("severissimo"),
-            "got: {snip2:?}"
-        );
-
-        // Accented terms round-trip too (case-insensitive on Latin-1
-        // supplement chars, no length-changing lowercasing involved).
-        let snip3 = snippet(&body, "PERCHÉ").unwrap();
-        assert!(snip3.to_lowercase().contains("perché"), "got: {snip3:?}");
-    }
-
-    #[test]
-    fn cap_to_chars_snaps_to_a_char_boundary_never_a_byte_slice() {
-        // Each "🎉" is 4 bytes / 1 char — a byte-cap at an odd offset would
-        // panic; the char-cap must not.
-        let body = "🎉".repeat(10);
-        let (capped, was_capped) = cap_to_chars(&body, 3);
-        assert_eq!(capped.chars().count(), 3);
-        assert!(was_capped);
-        let (uncapped, was_capped2) = cap_to_chars(&body, 100);
-        assert_eq!(uncapped, body);
-        assert!(!was_capped2);
-    }
-
-    #[test]
-    fn snippet_matcher_takes_a_term_literally_in_any_case() {
-        let at = |body: &str, query: &str| Some(snippet_matcher(query)?.find(body)?.start());
-        assert_eq!(at("Hello World", "WORLD"), Some(6));
-        assert_eq!(at("Hello World", "xyz"), None);
-        assert_eq!(at("", "hello"), None);
-        assert_eq!(at("axb a.b", "a.b"), Some(4));
-        assert_eq!(at("CITTÀ", "città"), Some(0));
-        assert!(snippet_matcher("a tag:rust").is_none());
-    }
-
-    #[test]
-    fn collapse_whitespace_trims_and_merges_runs() {
-        assert_eq!(collapse_whitespace("  a   b\n\nc\t d  "), "a b c d");
-        assert_eq!(collapse_whitespace(""), "");
     }
 
     // ---- Q-track (board B1) — arm-decomposition rank map ----

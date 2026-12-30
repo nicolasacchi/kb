@@ -2050,6 +2050,9 @@ pub async fn recollect(
             .map(|q| format!("“{q}”"))
             .unwrap_or_else(|| format!("session {}", similar_to.unwrap_or("?")));
         println!("no past session matches {label} — try a broader query");
+        for note in recollect_notes(&body) {
+            println!("{note}");
+        }
         return Ok(());
     }
     println!("{} session(s) in {ms} ms", rows.len());
@@ -2105,7 +2108,36 @@ pub async fn recollect(
             }
         }
     }
+    let notes = recollect_notes(&body);
+    if !notes.is_empty() {
+        println!("\n{}", notes.join("\n"));
+    }
     Ok(())
+}
+
+/// What `recollect` did not look at: a corpus that was late or failed, and a
+/// search that stopped before it had read everything.
+fn recollect_notes(body: &serde_json::Value) -> Vec<String> {
+    let lanes = body["degraded"].as_array().into_iter().flatten();
+    lanes
+        .map(|d| {
+            let kb = d["kb"].as_str().unwrap_or("?");
+            let class = d["error_class"].as_str().unwrap_or("other");
+            if d["lane"] == "recollect.vector" {
+                format!("{kb} was searched by words only, not by meaning ({class}).")
+            } else {
+                format!("{kb} did not answer ({class}), so its sessions are missing here.")
+            }
+        })
+        .chain(unread_note(body).map(str::to_string))
+        .collect()
+}
+
+fn unread_note(body: &serde_json::Value) -> Option<&'static str> {
+    (body["more_not_read"] == true).then_some(
+        "Not every captured session was looked at, so others may match. \
+         Use more exact words, or --project or --since.",
+    )
 }
 
 // ---- W0.6 — kb-code Wave 0 probes: by-commit, provenance-report, why-line ---
@@ -3943,5 +3975,38 @@ mod empty_list_tests {
             empty_list_message(true, true),
             "no undistilled session matches these filters"
         );
+    }
+}
+
+#[cfg(test)]
+mod unread_note_tests {
+    use super::{recollect_notes, unread_note};
+    use serde_json::json;
+
+    #[test]
+    fn only_a_search_that_stopped_short_is_noted() {
+        let note = unread_note(&json!({"sessions": [], "more_not_read": true}));
+        assert!(note.unwrap().starts_with("Not every captured session"));
+        for whole in [json!({"sessions": []}), json!({"more_not_read": false})] {
+            assert_eq!(unread_note(&whole), None);
+        }
+    }
+
+    #[test]
+    fn a_corpus_that_did_not_answer_is_named() {
+        assert!(recollect_notes(&json!({"sessions": []})).is_empty());
+        let late = json!({
+            "sessions": [],
+            "more_not_read": true,
+            "degraded": [
+                {"kb": "talks", "lane": "recollect", "error_class": "timeout"},
+                {"kb": "notes", "lane": "recollect.vector", "error_class": "embed"},
+            ],
+        });
+        let notes = recollect_notes(&late);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes[0].starts_with("talks did not answer (timeout)"));
+        assert!(notes[1].starts_with("notes was searched by words only"));
+        assert!(notes[2].starts_with("Not every captured session"));
     }
 }

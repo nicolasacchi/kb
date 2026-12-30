@@ -3,7 +3,7 @@
 //
 // It asks on Enter, and once by itself for a `?q=` in the address. The typed text and what was found stay in this
 // page's memory, by the entry of the browser's history they belong to: Back from a found conversation has them again,
-// and no address, storage or cache ever does.
+// the browser's and the arrow of that page (it names the entry), and no address, storage or cache ever does.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RecollectSessionOut } from "../../api/generated/RecollectSessionOut";
@@ -24,7 +24,7 @@ const SAVED_LIMIT = 20;
 const SAVED_FAILED = "The search in past conversations did not work. Try again.";
 
 interface Held {
-  /** `location.key`. */
+  /** `location.key`, or the one that the way back named. */
   entry: string;
   value: string;
   text: string;

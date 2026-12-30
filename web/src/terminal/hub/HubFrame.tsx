@@ -17,6 +17,7 @@ import { useCallback, useId, useRef, useState, type MouseEvent, type ReactElemen
 import { useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { usePhonePanel } from "../../hooks/useIsMobile";
+import { useFreshPlaces } from "../groups/heldPlaces";
 import { HubRail } from "./HubRail";
 import { HubSwitcher } from "./HubSwitcher";
 import { announceLayout } from "../layoutSignal";
@@ -44,6 +45,8 @@ function SwitchKeys({ termId }: { termId: string | null }): null {
  * how many terminals stand side by side in `children`: each needs its own room.
  */
 export function HubFrame({ termId, panes = 1, children }: { termId: string | null; panes?: number; children: ReactNode }): ReactElement {
+  // Another terminal is opened: the lists beside it are looked at anew, and rows that changed group go there.
+  useFreshPlaces(termId);
   const phone = usePhonePanel();
   const [chosen, setChosen] = useState<boolean>(readList);
   const panelId = useId();

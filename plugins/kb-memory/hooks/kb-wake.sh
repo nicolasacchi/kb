@@ -45,8 +45,8 @@ fi
 # A fork is a new session that holds everything said before it: no epoch, and
 # the rest of this hook runs as for any other start.
 case "$sid" in '' | '.' | '..' | *[!A-Za-z0-9._-]*) epoch_sid_ok=0 ;; *) epoch_sid_ok=1 ;; esac
+wake_source="$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)"
 if [ "$epoch_sid_ok" = "1" ]; then
-  wake_source="$(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null)"
   case "$wake_source" in
     compact | clear)
       epoch_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
@@ -382,6 +382,18 @@ if [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
 fi
 
+# The named groups of terminals (`kb group`, docs/kb-term.md): the CLI writes the
+# text, and only while this terminal has no place. One chance per start: nothing
+# after a compaction. Claude says so in `source`; kb-omp.ts sets KB_GROUP_HINT=0,
+# because a `source` of its own would write the recall epoch a second time.
+group_block=""
+if [ -n "${KB_TERM_ID:-}" ] && [ "$wake_source" != "compact" ] \
+  && [ "${KB_GROUP_HINT:-1}" != "0" ] && command -v kb >/dev/null 2>&1; then
+  group_block="$(run_to 1 kb group list --hint </dev/null 2>/dev/null)" || group_block=""
+  # One line: the names in it are data.
+  group_block="$(printf '%s\n' "$group_block" | head -n 1)"
+fi
+
 # WAKEBUDGET: Claude Code replaces an additionalContext of more than 10,000
 # characters with a file path and a preview of 2,000 (the "JSON output" section
 # of https://code.claude.com/docs/en/hooks), and the memories are not in the
@@ -397,11 +409,11 @@ ctx_max=0
 [ "$is_claude" = "1" ] && [ -n "${HOOK_FIT_JQ:-}" ] && ctx_max=9500
 
 jq -n --argjson max "$ctx_max" --arg protocol "$protocol" --arg turn "$turn_block" \
-  --arg tell "$tell_block" --arg desk "$desk_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
+  --arg tell "$tell_block" --arg desk "$desk_block" --arg group "$group_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
   --arg slate "${slate_text:-}" --arg skew "${skew_block:-}" --arg chores "${chores_block:-}" \
   "${HOOK_FIT_JQ:-def units: 0; def lines_within(\$n): .; def fit_posts(\$room; \$intro): .;}"'
   def text($index; $slate):
-    $protocol + ([$turn, $tell, $desk, $index, $pending, $slate, $skew, $chores]
+    $protocol + ([$turn, $tell, $desk, $group, $index, $pending, $slate, $skew, $chores]
       | map(select(. != "") | "\n\n" + .) | add // "");
   text($index; $slate) as $all
   | (if $max == 0 or ($all | units) <= $max then $all

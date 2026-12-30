@@ -70,6 +70,7 @@ export const DEFAULT_ICON_SIZES = {
   ThumbUp: 14,
   ThumbDown: 14,
   Folder: 14,
+  Group: 14,
   Pin: 12,
   Slate: 14,
   Star: 14,
@@ -508,6 +509,13 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
     Folder: (p: P) => (
       <svg {...base(sz("Folder"))} {...p}>
         <path d="M2 4.5a1 1 0 0 1 1-1h3l1.4 1.6H13a1 1 0 0 1 1 1V11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+      </svg>
+    ),
+    // A named group of terminals: lines held together by a bracket at each side.
+    Group: (p: P) => (
+      <svg {...base(sz("Group"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4.5 2.5h-2v11h2M11.5 2.5h2v11h-2" />
+        <path d="M5.5 6h5M5.5 10h5" />
       </svg>
     ),
     // Wave E — the working-set strip's pin toggle (`WorkingSetStrip.tsx`) — a

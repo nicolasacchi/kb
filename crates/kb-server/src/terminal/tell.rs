@@ -179,8 +179,8 @@ fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// The live session in `term`.
-async fn session_in(state: &Arc<KbHandles>, term: &str) -> Option<(LiveRow, LiveState)> {
+/// The live session in `term`, as the daemon has verified it.
+pub(super) async fn session_in(state: &Arc<KbHandles>, term: &str) -> Option<(LiveRow, LiveState)> {
     if !state.config.read().await.terminal.enabled() || !super::binding::is_valid_term_id(term) {
         return None;
     }

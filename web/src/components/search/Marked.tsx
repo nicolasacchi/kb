@@ -1,19 +1,20 @@
 import type { ReactNode } from "react";
-import { searchWords } from "../../lib/searchParts";
+import { marksIn } from "../../lib/markWords";
 
-/** `text` with the words of the question marked, upper and lower case alike. Text nodes only. */
+/** `text` with the words of the question marked, by the rules of the search (lib/markWords.ts). Text nodes only. */
 export default function Marked({ text, query }: { text: string; query: string }): ReactNode {
-  const words = searchWords(query);
-  if (words.length === 0) return text;
-  const re = new RegExp(`(${words.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
-  const lower = new Set(words.map((t) => t.toLowerCase()));
-  return text.split(re).map((part, i) =>
-    lower.has(part.toLowerCase()) ? (
-      <mark key={i} className="kb-hl">
-        {part}
-      </mark>
-    ) : (
-      part
-    ),
-  );
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (const [from, to] of marksIn(text, query).marks) {
+    if (from < at) continue;
+    out.push(
+      text.slice(at, from),
+      <mark key={from} className="kb-hl">
+        {text.slice(from, to)}
+      </mark>,
+    );
+    at = to;
+  }
+  out.push(text.slice(at));
+  return out;
 }

@@ -19,6 +19,7 @@ import { SEARCH_TEXT_MIN, searchPast, searchTerms } from "../../api/termSearch";
 import { ERR_RUNNER_TOO_OLD } from "../files/filesApi";
 import { offerFind } from "../findOffer";
 import { dropFocusIntent } from "../focusIntent";
+import { resultsEntry } from "../../lib/foundPlace";
 import { DriveError } from "../phone/driveApi";
 import { MatchedLine, matchIn } from "./MatchedLine";
 import type { BusyPlace } from "./elsewhere";
@@ -43,6 +44,8 @@ interface Last {
   /** What came of each half; null while nothing did. */
   open: Search | null;
   past: PastState | null;
+  /** The entry of the browser's history it was last shown on. */
+  entry: string;
 }
 let last: Last | null = null;
 
@@ -50,8 +53,19 @@ export function forgetSearch(): void {
   last = null;
 }
 
-function keep(run: AbortController, text: string, part: Partial<Pick<Last, "open" | "past">>): void {
-  const held: Last = last !== null && last.run === run ? last : { run, text, open: null, past: null };
+/** The entry a page of terminals stands for: its own, or the one the arrow back of a found conversation names. */
+export const searchEntry = (loc: { key: string; state: unknown }): string => resultsEntry(loc.state) ?? loc.key;
+
+/** Whether the last search was shown on `entry`: whoever comes back to it finds it again. */
+export const searchedOn = (entry: string): boolean => last !== null && last.entry === entry;
+
+/** The field was closed: coming back does not open it again. What was found is there when it is opened. */
+export function searchClosed(): void {
+  if (last !== null) last.entry = "";
+}
+
+function keep(run: AbortController, entry: string, text: string, part: Partial<Pick<Last, "open" | "past">>): void {
+  const held: Last = last !== null && last.run === run ? last : { run, text, open: null, past: null, entry };
   last = { ...held, ...part };
 }
 
@@ -113,6 +127,12 @@ export function HubSearch({
   /** The running search: it ends both of its requests. */
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
+  const loc = useLocation();
+  const entry = searchEntry(loc);
+  // Another filter is another entry of the same page. After each answer too: the search can have begun on the one before.
+  useEffect(() => {
+    if (last !== null) last.entry = entry;
+  }, [entry, search, past]);
 
   const submit = (): void => {
     // The host reads its terminals for one search at a time: a second Enter waits for that answer.
@@ -128,12 +148,12 @@ export function HubSearch({
     request.current = run;
     const openIs = (open: Search): void => {
       if (run.signal.aborted) return;
-      keep(run, asked, { open });
+      keep(run, entry, asked, { open });
       setSearch(open);
     };
     const pastIs = (past: PastState): void => {
       if (run.signal.aborted) return;
-      keep(run, asked, { past });
+      keep(run, entry, asked, { past });
       setPast(past);
     };
     setText(asked);
@@ -150,7 +170,6 @@ export function HubSearch({
   };
 
   // The launcher opens over the page as it is, with its filter.
-  const loc = useLocation();
   const { filter } = parseHubUrl(loc.pathname, loc.search);
 
   const at = new Map(rows.map((r, i) => [r.term.id, i]));
@@ -219,7 +238,7 @@ export function HubSearch({
           </section>
         );
       })}
-      <PastSearch state={past} text={text} rows={rows} busy={busy} filter={filter} />
+      <PastSearch state={past} text={text} rows={rows} busy={busy} filter={filter} entry={entry} />
     </div>
   );
 }

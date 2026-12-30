@@ -25,7 +25,8 @@
 //! Layout of this file: constants → slug + record types → errors →
 //! validation → subject/conflict → liveness → friction → projection types
 //! → `project` → `render` → the incremental delta → `displaced`/`nudge` →
-//! `parse_ledger` → tests. What a rotation keeps is in `slate/carry.rs`.
+//! `parse_ledger` → tests. What a rotation keeps is in `slate/carry.rs`, the
+//! search in `slate/find.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -42,6 +43,7 @@ pub use carry::{
     carried_count, carry_over, current_seq, retarget_carried, Carried, CarryOver, CARRY_MAX_BYTES,
     CARRY_MAX_POSTS,
 };
+pub mod find;
 
 // ---------------------------------------------------------------------------
 // Constants (§5 "Budgets", §7 "Caps", the rules matrix "Displaced and nudge")

@@ -89,6 +89,13 @@ function keepOffset(scroller: Scroller, slot: string, moved: boolean): () => voi
   };
 }
 
+/// Drop the page's kept place for this key: a caller that is about to put the
+/// reader somewhere itself (a board opened at a post). Call it from an effect
+/// declared BEFORE `useScrollRestoration`.
+export function forgetScroll(key: string, ephemeralParams: readonly string[] = EMPTY_EPHEMERAL): void {
+  sessionStorage.removeItem(PREFIX + normalizeScrollKey(key, ephemeralParams));
+}
+
 // Per-tab scroll restoration keyed on the full URL (path + query). A page
 // scrolls as a whole, in the shell's `.view` (lib/pageScroller.ts), so a single
 // offset is the whole story. We:

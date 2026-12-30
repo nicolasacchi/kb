@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Icon } from "@kb/ui/icons";
 
-export const SEARCH_FIELD = "Search documents, conversations and memories";
+export const SEARCH_FIELD = "Search, or paste a link";
 
 const TYPING_MS = 110;
 

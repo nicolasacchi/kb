@@ -81,7 +81,7 @@ fn resume_detail(reason: &str) -> &'static str {
         "harness_unsupported" => "what ran in it is not a tool with sessions",
         "sid_unverified" => "the recorded session id is not one a resume can use",
         "record_lost" => "the exit record that held the session id is gone",
-        "already_open" => "its session is open in another terminal",
+        "already_open" => "its session runs somewhere else already",
         _ => "this terminal cannot be resumed",
     }
 }
@@ -357,6 +357,12 @@ pub async fn resume_term(
             "Resume Unavailable",
             resume_detail(reason).to_string(),
             reason,
+        ),
+        Err(ResumeFail::Runs(held)) => conflict_with_reason(
+            ERR_RESUME_UNAVAILABLE,
+            "Resume Unavailable",
+            held.sentence().to_string(),
+            "already_open",
         ),
         Err(ResumeFail::CwdMissing) => conflict_with_reason(
             ERR_RESUME_CWD_MISSING,

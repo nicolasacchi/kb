@@ -1240,8 +1240,9 @@ pub struct TerminalFilesSection {
 
     /// FILESIDX — when true the files corpus joins `scope=all` search and
     /// the context pack like any other corpus. Default false: it is left
-    /// out (R0-style) unless a request names the kb. `scope=one` on the
-    /// kb is unaffected either way.
+    /// out (R0-style) unless a request asks for it, by the kb's name or, in
+    /// a search, by its kind (`holds=files`). `scope=one` on the kb is
+    /// unaffected either way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub federated: bool,
 }

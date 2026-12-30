@@ -393,13 +393,13 @@ test("a 0 number from a model never reaches the CLI as a value", async () => {
   await run("kb_slate_history", { since: 0, limit: 0 });
   await run("kb_context", { query: "q", budget: 0 });
   await run("kb_recall", { query: "q", limit: 0 });
-  await run("kb_recollect", { query: "q", limit: 0 });
+  await run("kb_search", { words: "q", also: "", kind: "", open: "" });
   await run("kb_remember", { fact: "f", summary: "s", title: "", links: [], salience: 0, tags: [], source: "" });
   const calls = log().slice(from);
-  for (const verb of ["slate delta", "context", "recall", "recollect", "remember"]) {
+  for (const verb of ["slate delta", "context", "recall", "search", "remember"]) {
     expect(calls).toContain(`CALL ${verb}`);
   }
-  for (const flag of ["--budget", "--since", "--limit", "--all", "--topic", "--salience", "--title", "--link", "--tags", "--source"]) {
+  for (const flag of ["--budget", "--since", "--limit", "--all", "--topic", "--salience", "--title", "--link", "--tags", "--source", "--also", "--kind", "--helper"]) {
     expect(calls).not.toContain(flag);
   }
 });
@@ -1110,7 +1110,8 @@ const CASES: [string, any, string[], string[]][] = [
   ["kb_remember", { fact: EVIL, summary: EVIL, title: EVIL, links: [EVIL], tags: [EVIL], salience: 0.5 }, [EVIL],
     [`--summary=${EVIL}`, `--title=${EVIL}`, `--link=${EVIL}`, `--tags=${EVIL}`]],
   ["kb_why", { file: EVIL }, [EVIL], []],
-  ["kb_recollect", { query: EVIL, limit: 3 }, [EVIL], []],
+  ["kb_search", { words: EVIL, also: EVIL }, [EVIL], [`--also=${EVIL}`]],
+  ["kb_search", { open: EVIL }, [EVIL], []],
   ["kb_slate_post", { kind: "take", subject: EVIL, line: EVIL, topic: EVIL, body: EVIL, refs: [EVIL] }, [EVIL, EVIL],
     [`--topic=${EVIL}`, `--body=${EVIL}`, `--ref=${EVIL}`]],
   ["kb_slate_post", { kind: "mark", post: 3, line: EVIL }, ["3", EVIL], []],

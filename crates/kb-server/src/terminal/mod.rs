@@ -34,6 +34,8 @@ pub mod folders;
 pub mod gate;
 pub mod go_on;
 pub(crate) mod grid_browser;
+pub mod groups;
+pub(crate) mod holders;
 mod hours;
 pub(crate) mod idea_queue;
 pub mod ideas;
@@ -91,6 +93,9 @@ pub struct TerminalState {
     /// DISPREBIND — single-flight + short-lived answer reuse for the lazy
     /// rebind of a binding a daemon restart erased. In memory only (LF-7).
     pub(crate) rebind: rebind::RebindState,
+    /// What the runner said last of the programs that hold a session, and the
+    /// sessions started a moment ago. In memory only; see [`holders`].
+    pub(crate) holders: holders::HoldersState,
     /// T12 — live WebSocket socket count (`ws::MAX_TERM_SOCKETS`) and
     /// the `term.ended` id dedup set (`events::EndedSet`). In memory
     /// only (LF-7).
@@ -119,6 +124,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every load-modify-write of the ideas
     /// (`ideas::change`), held like `prompts_lock`.
     pub(crate) ideas_lock: tokio::sync::Mutex<()>,
+    /// The named groups of terminals: the ONE daemon-wide lock around every
+    /// load-modify-write, and the file as it was read last. See [`groups`].
+    pub(crate) groups: groups::GroupsBook,
     /// The look a page named last, for the launches no page asks for. In memory
     /// only; see [`look`].
     pub(crate) last_look: look::LastLook,

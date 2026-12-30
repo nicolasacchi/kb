@@ -28,6 +28,7 @@ pub mod exec;
 pub mod files;
 pub mod folder;
 pub mod grid;
+pub mod holders;
 pub mod ids;
 pub mod keys;
 pub mod kill;

@@ -8,11 +8,13 @@
 // ELSEWHERE — a session that runs now, but in no terminal of kb, is not gone on
 // with: that would start a second copy of it. The door then says where it runs, in
 // words and with no link. Whoever wants the second copy finds it behind "..." on
-// the session's page.
+// the session's page; that link alone carries `anyway`, and without it the daemon
+// refuses the start.
 
 import { createContext, useContext, useMemo, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import type { LiveStatusRow } from "../api/generated/LiveStatusRow";
 import type { SessionRow } from "../api/generated/SessionRow";
 import type { TermRow } from "../api/terms";
 import { useIdentity } from "../hooks/useArtifactHost";
@@ -29,10 +31,16 @@ type OpenTerms = ReadonlyMap<string, string>;
 type DoorFacts = { open: OpenTerms; busy: ReadonlyMap<string, BusyPlace> };
 const DoorContext = createContext<DoorFacts>({ open: new Map(), busy: new Map() });
 
-export function openTerms(rows: readonly TermRow[]): OpenTerms {
+/** `live`: a row of the terminals forgets a session that was silent for hours, and the daemon still says which one it is in. */
+export function openTerms(rows: readonly TermRow[], live: readonly LiveStatusRow[] = []): OpenTerms {
   const out = new Map<string, string>();
+  const over = new Set<string>();
   for (const t of rows) {
-    if (t.session_id && !t.stale && !t.pane_dead) out.set(t.session_id, t.id);
+    if (t.stale || t.pane_dead) over.add(t.id);
+    else if (t.session_id) out.set(t.session_id, t.id);
+  }
+  for (const r of live) {
+    if (r.place === "terminal" && r.term && !out.has(r.session_id) && !over.has(r.term)) out.set(r.session_id, r.term);
   }
   return out;
 }
@@ -42,7 +50,7 @@ export function OpenTermsProvider({ children }: { children: ReactNode }): ReactE
   const admitted = useIdentity()?.terminal_admitted === true;
   const { data } = useQuery({ ...termsQueryOptions, enabled: admitted });
   const { rows: live } = useLiveSessions({ enabled: admitted });
-  const facts = useMemo(() => ({ open: openTerms(data ?? []), busy: busyPlaces(live, data ?? []) }), [data, live]);
+  const facts = useMemo(() => ({ open: openTerms(data ?? [], live), busy: busyPlaces(live, data ?? []) }), [data, live]);
   return <DoorContext.Provider value={facts}>{children}</DoorContext.Provider>;
 }
 
@@ -74,14 +82,17 @@ export function useContinueDoor(session: DoorSession, known?: string): ContinueD
     return { kind: "open", term, to: buildHubUrl({ id: term }), label: "Open terminal", title: "It runs in a terminal now" };
   }
   const where = busy.get(whole);
-  const launcher = resumeRefusal(session) === null ? buildHubUrl({ launch: true, resume: session.session_id }) : null;
+  const launcher =
+    resumeRefusal(session) === null
+      ? buildHubUrl({ launch: true, resume: session.session_id, anyway: where !== undefined })
+      : null;
   if (where !== undefined) {
     return {
       kind: "busy",
       where,
       to: launcher,
       label: busyLabel(where),
-      title: where === "outside" ? "It runs now, but in no terminal of kb" : "An agent in one of your terminals started it",
+      title: where === "outside" ? "It runs now, but in no terminal of kb" : "It runs now in one of your terminals",
     };
   }
   if (launcher === null) return null;

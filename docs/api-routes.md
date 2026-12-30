@@ -55,6 +55,12 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/events` | `routes::events::get` |
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |
+| GET | `/api/groups` | `terminal::groups::list` |
+| POST | `/api/groups` | `terminal::groups::add` |
+| POST | `/api/groups/join` | `terminal::groups::join` |
+| POST | `/api/groups/new` | `terminal::groups::make` |
+| POST | `/api/groups/place` | `terminal::groups::place` |
+| PATCH | `/api/groups/{id}` | `terminal::groups::patch` |
 | GET | `/api/guest` | `routes::guest_api::overview` |
 | GET | `/api/guest/drops` | `routes::guest_api::drops_list` |
 | GET | `/api/guest/drops/{id}` | `routes::guest_api::drop_get` |
@@ -230,6 +236,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/lists` | `routes::lists::index` |
 | GET | `/api/log-level` | `routes::log_level::get` |
 | PUT | `/api/log-level` | `routes::log_level::put` |
+| POST | `/api/lookup` | `routes::lookup_all::lookup` |
 | GET | `/api/memory/census` | `routes::memory::census` |
 | GET | `/api/memory/dupes` | `routes::memory::dupes` |
 | GET | `/api/memory/groups` | `routes::memory::groups` |
@@ -258,6 +265,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/by-job/{ulid}` | `routes::sessions::by_job` |
 | GET | `/api/sessions/by-terminal/{term}` | `routes::sessions::by_terminal` |
 | GET | `/api/sessions/commit-map` | `routes::sessions::commit_map` |
+| POST | `/api/sessions/find` | `routes::sessions_find::find` |
 | GET | `/api/sessions/folders` | `routes::sessions::folders` |
 | GET | `/api/sessions/funnel` | `routes::sessions::funnel` |
 | GET | `/api/sessions/ledger` | `routes::sessions::ledger` |
@@ -298,6 +306,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PATCH | `/api/settings` | `routes::settings::patch` |
 | POST | `/api/shutdown` | `routes::shutdown::post` |
 | GET | `/api/slates` | `routes::slates::list` |
+| POST | `/api/slates-search` | `routes::slates_search::search` |
 | DELETE | `/api/slates/{slug}` | `routes::slates::purge` |
 | GET | `/api/slates/{slug}` | `routes::slates::get` |
 | POST | `/api/slates/{slug}/asks/close` | `routes::slates::close_asks` |

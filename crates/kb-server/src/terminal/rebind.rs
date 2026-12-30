@@ -176,6 +176,9 @@ pub(crate) async fn rebind_for(
     if !cooldown.is_zero() && !matches!(out, Rebind::Bound(_)) {
         mark_tried(state, sid);
     }
+    if let Rebind::Bound(term) = &out {
+        super::groups::follow(state, sid, term);
+    }
     tracing::debug!(session = %sid, outcome = %out.word(), "terminal rebind");
     out
 }
@@ -373,6 +376,7 @@ fn bind_entries(state: &KbHandles, entries: &[TermSessionEntry], now: i64) -> us
             previous_asks: existed.then(|| row.asks.mark()),
             state: live,
             confidence,
+            late_end: false,
             row,
         };
         if let Some(payload) = crate::routes::sessions::session_state_event(state, &outcome) {
@@ -392,11 +396,11 @@ pub(crate) async fn rebind_all(state: &Arc<KbHandles>) -> Option<usize> {
     }
     let _one = state.terminals.rebind.lock.lock().await;
     let entries = attestations(state, REUSE).await?;
-    Some(bind_entries(
-        state,
-        &entries,
-        chrono::Utc::now().timestamp(),
-    ))
+    let now = chrono::Utc::now().timestamp();
+    let bound = bind_entries(state, &entries, now);
+    let sids: Vec<String> = entries.into_iter().filter_map(|e| e.session_id).collect();
+    super::groups::follow_all(state, &sids, now);
+    Some(bound)
 }
 
 /// When, after boot, the sweep tries (until the runner answers once).

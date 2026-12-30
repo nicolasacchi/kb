@@ -499,8 +499,12 @@ fn save_meta(paths: &KbPaths, slug: &SlateSlug, meta: &SlateMeta) -> kb_core::Re
 /// `pub(crate)` (SL3c): `routes::context`'s scent-line lane reuses this
 /// SAME loader for the caller's slate rather than growing a second parser.
 pub(crate) fn load_posts(paths: &KbPaths, slug: &SlateSlug) -> kb_core::Result<Vec<Post>> {
-    let path = paths.slate_ledger_file(slug);
-    let raw = match std::fs::read_to_string(&path) {
+    read_ledger(&paths.slate_ledger_file(slug))
+}
+
+/// [`load_posts`] for any ledger file, an archive too.
+pub(crate) fn read_ledger(path: &std::path::Path) -> kb_core::Result<Vec<Post>> {
+    let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -510,6 +514,40 @@ pub(crate) fn load_posts(paths: &KbPaths, slug: &SlateSlug) -> kb_core::Result<V
         None => "",
     };
     slate::parse_ledger(committed)
+}
+
+/// The post with the number `seq`, also one that only an archive still has: a
+/// board has one row of numbers over all its generations. `None`: no such post,
+/// or no such board. A file that cannot be read is an error only when the post is
+/// in none of the others. Blocking; it takes no lock and writes nothing.
+pub(crate) fn find_post(
+    paths: &KbPaths,
+    slug: &SlateSlug,
+    seq: u64,
+) -> kb_core::Result<Option<Post>> {
+    let Some(meta) = load_meta(paths, slug)? else {
+        return Ok(None);
+    };
+    let archive = |generation: u32| -> kb_core::Result<Vec<Post>> {
+        match std::fs::read_to_string(paths.slate_archive_file(slug, generation)) {
+            Ok(raw) => slate::parse_ledger(&raw),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let mut unread = None;
+    let live = std::iter::once_with(|| load_posts(paths, slug));
+    for posts in live.chain((1..=meta.generation).rev().map(archive)) {
+        match posts {
+            Ok(posts) => {
+                if let Some(post) = posts.into_iter().find(|p| p.seq == seq) {
+                    return Ok(Some(post));
+                }
+            }
+            Err(e) => unread = unread.or(Some(e)),
+        }
+    }
+    unread.map_or(Ok(None), Err)
 }
 
 /// One line, `O_APPEND` + fsync (§7 "Lock"). `O_APPEND` is what makes the

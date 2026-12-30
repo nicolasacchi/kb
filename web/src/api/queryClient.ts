@@ -254,6 +254,16 @@ export const queryClient = new QueryClient({
 //                                   never enter TanStack: the per-panel
 //                                   WebSocket is outside the SharedWorker
 //                                   (#24 carve-out).
+//   ["groups"]                     the named groups of terminals (`GET
+//                                   /api/groups`, `terminal/groups/`): one
+//                                   change event, `groups.changed`. Which
+//                                   group a terminal is in, and who put it
+//                                   there, are fields of the `["terms"]` rows,
+//                                   so the same event re-lists those
+//   ["group-sessions", id, project]  the saved sessions of one group in the
+//                                   Worklog. No SSE tie: rows must not move
+//                                   while they are read. Finite staleTime
+//                                   (30 s), and a move made in this tab
 //   ["term", "memory"]             BPH-S3 — the pause feature's pressure facts and
 //                                   "Next to pause" queue (`GET /api/terms/memory`,
 //                                   `terminal/pause/usePause.ts`). Finite
@@ -453,20 +463,15 @@ export const queryClient = new QueryClient({
 //                                  alone, and a transcript landing leaves a
 //                                  fleet-wide search alone (transcripts are not
 //                                  search results unless asked for)
-//   ["search", "probe", ...]       W1.search — bounded zero-hit-recovery
-//                                  probes in the same corpus (other mode /
-//                                  filters-cleared); nested under the
-//                                  ["search"] prefix so artifact churn
-//                                  invalidates them for free, no bridge
-//                                  change needed
-//   ["search-wide", "documents" | "memories", words, options]
+//   ["search-wide", "reference" | "documents" | "conversations" | "memories" | "boards", words, options]
 //                                  the wide half of the page Search
-//                                  (`hooks/useWideSearch.ts`): every other
-//                                  corpus, asked after a pause or on Enter.
-//                                  Outside the ["search"] prefix on purpose: it
-//                                  is the dear question, and its rows must not
-//                                  move because a document was written somewhere.
-//                                  Finite staleTime (5 min) and a Try again
+//                                  (`hooks/useWideSearch.ts`), asked after a
+//                                  pause or on Enter. Outside the ["search"]
+//                                  prefix on purpose: it is the dear question,
+//                                  and its rows must not move because something
+//                                  was written somewhere. Finite staleTime
+//                                  (5 min; a pasted reference 0) and a Try again
+//   ["search-wide", "projects"]    what the choice Project offers; 5 min
 //   ["search-recent", kb, user]    the person's last searches, for the empty
 //                                  page (`components/search/SearchStart.tsx`);
 //                                  staleTime 0, read when it is shown
@@ -963,6 +968,12 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(["term", "memory"]);
   });
   on("term.memory", () => invalidate(["term", "memory"]));
+  // A named group was made, renamed, kept or closed, or something was moved: which one each terminal is in is in the
+  // list of terminals (payload is the rev only).
+  on("groups.changed", () => {
+    invalidate(["groups"]);
+    invalidate(["terms"]);
+  });
   // CMDSETTINGS — the command catalogue overlay changed (payload is the rev only).
   on("term.commands", () => invalidate(["term", "commands"]));
   // The operator's saved launches changed (payload is the rev only).

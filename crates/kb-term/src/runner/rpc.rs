@@ -24,12 +24,14 @@ use serde_json::{json, Value};
 
 use crate::runner::agents;
 use crate::runner::changes;
+use crate::runner::config::SupervisorKind;
 use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
 use crate::runner::exec;
 use crate::runner::files;
 use crate::runner::folder;
+use crate::runner::holders;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
 use crate::runner::launch;
@@ -705,6 +707,27 @@ async fn dispatch_inner<S: Supervisor>(
             .await?;
             Ok(serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // Who holds which session, from what the two harnesses leave on the
+        // host. Read-only; the look over `/proc` runs off the async workers.
+        Request::SessionHolders {} => {
+            // A systemd host tells by the unit a program runs in. Only a runner
+            // that starts the holders itself has to ask them.
+            let terminals = match runner.cfg.supervisor {
+                SupervisorKind::Systemd => holders::Terminals::Units,
+                SupervisorKind::Direct => {
+                    holders::Terminals::of(&discovery::list_sessions(runner).await)
+                }
+            };
+            let host = holders::Host {
+                proc_root: runner.cfg.proc_root.clone(),
+                uid: runner.server_uid,
+                claude_sessions: term_sessions::sessions_dir(),
+                omp_agent: crate::runner::tail::omp_agent_dir(),
+                terminals,
+            };
+            let out = blocking(move || Ok(holders::session_holders(&host))).await?;
+            Ok(serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // How much of each plan is used. Every outcome is an `ok` reply with
         // a state; the command, its limits and its reuse are the module's.
         Request::UsageLimits {} => {
@@ -998,6 +1021,7 @@ mod parse_tests {
         assert!(parse_request(br#"{"op":"fs_changes","id":"abcd1234","base":"head"}"#).is_ok());
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"session_holders"}"#).is_ok());
         assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());
         assert!(parse_request(br#"{"op":"search","text":"needle"}"#).is_ok());
         assert!(parse_request(br#"{"op":"turns"}"#).is_ok());
@@ -1071,11 +1095,37 @@ mod ping_tests {
                         "exit_records",
                         "launch_rules",
                         "agents",
+                        "holders",
                     ],
                 })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
         }
+    }
+}
+
+/// `session_holders` through `dispatch`, over a `/proc` made of files.
+#[cfg(test)]
+mod holders_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_holders_are_read_from_the_configured_proc_and_no_proc_is_not_nobody() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = crate::runner::config::RunnerConfig::test_config(
+            root.path().join("run"),
+            "/pinned/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        cfg.proc_root = root.path().join("proc");
+        let runner = crate::runner::Runner::direct(cfg);
+        let answer = dispatch(&runner, &Request::SessionHolders {}).await;
+        assert_eq!(
+            answer,
+            Response::Ok {
+                data: json!({"holders": [], "unclear": [], "unread": ["claude", "omp"]})
+            }
+        );
     }
 }
 

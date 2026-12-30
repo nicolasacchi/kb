@@ -2930,6 +2930,29 @@ async fn a_finished_own_child_resumes_with_its_raw_id_and_the_text_is_pasted_aft
     );
 }
 
+/// The program a dispatch started has said nothing yet, and a page goes on with
+/// the same session.
+#[tokio::test]
+async fn a_page_does_not_start_the_session_a_dispatch_has_just_resumed() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "old-1", None, Some("/work/proj"), "claude");
+    let (st, v) = post_start(s.addr, &resume_body("old-1", "carry on", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(launches(&s).len(), 1, "{:?}", s.fake.ops());
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/terms", s.addr))
+        .header("Origin", format!("http://{}", s.addr))
+        .header("x-kb-intent", "terminal")
+        .json(&json!({"harness": "claude", "cwd": "/work/proj", "resume_sid": "old-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let v: Value = resp.json().await.unwrap();
+    assert_eq!(v["type"], "urn:kb:errors:session-running", "{v}");
+    assert_eq!(launches(&s).len(), 1, "{:?}", s.fake.ops());
+}
+
 #[tokio::test]
 async fn any_member_of_a_segmented_chain_resumes_the_raw_id_and_a_slash_text_is_pasted_alone() {
     let s = boot(Opts::on(), |_| {}).await;
@@ -3444,7 +3467,7 @@ async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lift
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
     // A stranger's resume waits for the operator, and the card says plainly
-    // that approving lifts the stop (and that kb cannot see an old window).
+    // that approving lifts the stop (and what to do with an old window).
     let (st, v) = post_start(
         s.addr,
         &resume_body("child-1", "please continue", Some("stranger-1")),
@@ -3464,7 +3487,7 @@ async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lift
         .to_string();
     assert!(note.contains("lifts the stop"), "{shown}");
     assert!(
-        note.contains("cannot see whether the old window"),
+        note.contains("If its old window is still open, close it first"),
         "{shown}"
     );
     let list: Value = reqwest::Client::new()
@@ -3753,7 +3776,7 @@ async fn a_resume_is_accepted_when_the_runner_no_longer_lists_the_bound_terminal
 }
 
 #[tokio::test]
-async fn a_presumed_ended_session_with_no_terminal_is_finished_and_its_cards_say_kb_cannot_see() {
+async fn a_presumed_ended_session_with_no_terminal_is_finished_and_its_cards_name_the_old_window() {
     let s = boot(Opts::on(), |_| {}).await;
     capture_row(&s.paths, "gone-2", None, Some("/work/proj"), "claude");
     let long_ago = chrono::Utc::now().timestamp() - 9 * 3600;
@@ -3770,7 +3793,7 @@ async fn a_presumed_ended_session_with_no_terminal_is_finished_and_its_cards_say
         v["detail"]
             .as_str()
             .unwrap()
-            .contains("kb cannot see whether the old window"),
+            .contains("If its old window is still open, close it first"),
         "{v}"
     );
     assert_eq!(s.fake.count("paste"), 0);
@@ -3793,8 +3816,8 @@ async fn a_presumed_ended_session_with_no_terminal_is_finished_and_its_cards_say
         .unwrap_or_default()
         .to_string();
     assert!(
-        note.contains("kb cannot see whether the old window is still open")
-            && note.contains("second copy"),
+        note.contains("If its old window is still open, close it first")
+            && note.contains("cannot see every window"),
         "{note}"
     );
     assert!(!note.contains("lifts the stop"), "not stopped: {note}");

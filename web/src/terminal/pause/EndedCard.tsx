@@ -19,6 +19,7 @@ import { openTerms } from "../../components/ContinueInTerminal";
 import { useSessionCard } from "../../hooks/useSessionCard";
 import { isLaunchHarness, launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
+import { afterStart } from "../groups/groupMoves";
 import { resumeRefusal } from "../hub/launchResume";
 import { buildHubUrl } from "../hub/termHub";
 import { withLook } from "../liveLook";
@@ -105,9 +106,12 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
 
   // When Resume is not offered or was refused, its session still goes on in a new terminal: the launcher asks
   // for whatever is missing, the session itself included. A shell has none; one not answering may be running.
+  // One that runs somewhere else is not started a second time: the card says so, and its page is the link below.
+  const runs = (failure?.reason ?? (offerResume ? null : e.resume.unavailable)) === "already_open";
   let goesOn: { to: string; label: string } | null = null;
   if (term.unresponsive !== true && (!offerResume || failure !== null)) {
     if (openIn !== undefined && openIn !== term.id) goesOn = { to: buildHubUrl({ id: openIn }), label: pauseCopy.openItsTerminal };
+    else if (runs) goesOn = null;
     else if (sid !== null && resumeRefusal({ session_id: sid }) === null)
       goesOn = { to: buildHubUrl({ launch: true, resume: sid }), label: pauseCopy.continueElsewhere };
     else if (harness === "" || isLaunchHarness(harness)) goesOn = { to: buildHubUrl({ launch: true, past: true }), label: pauseCopy.chooseSession };
@@ -141,7 +145,10 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
     if (busy || harness === "" || freshCwd === "") return;
     setBusy(true);
     try {
-      const r = await launchTerm(withLook(launchBody(harness, freshCwd)));
+      const body = launchBody(harness, freshCwd);
+      if (term.group !== undefined) body.group = term.group;
+      const r = await launchTerm(withLook(body));
+      afterStart(r.id, body.group, r);
       void qc.invalidateQueries({ queryKey: ["terms"] });
       navigate(buildHubUrl({ id: r.id }), { state: { launched: { id: r.id, harness } } });
     } catch (err) {
@@ -171,6 +178,11 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
       <p className="kb-pausecard__name" data-testid="pause-card-name">
         {where}
       </p>
+      {term.group_name !== undefined ? (
+        <p className="kb-pausecard__name" data-testid="pause-card-group">
+          Group: <bdi>{term.group_name}</bdi>
+        </p>
+      ) : null}
       {first !== "" ? (
         <p className="kb-pausecard__quote" data-testid="pause-card-first">
           {pauseCopy.yourLastMessage(first)}

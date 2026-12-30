@@ -297,6 +297,17 @@ pub async fn embed_query(
     embedder: &Arc<Mutex<Embedder>>,
     query: &str,
 ) -> Result<EmbedOutcome> {
+    embed_query_keeping(cache, embedder, query, true).await
+}
+
+/// [`embed_query`]. Without `keep` a vector made here is not put into the
+/// cache, whose queries are written to the disk ([`QueryEmbedCache::save`]).
+pub(crate) async fn embed_query_keeping(
+    cache: &Arc<QueryEmbedCache>,
+    embedder: &Arc<Mutex<Embedder>>,
+    query: &str,
+    keep: bool,
+) -> Result<EmbedOutcome> {
     // Cold name slot may lock briefly; that guard is dropped before this
     // lookup and before any await (invariant 15).
     let model = embedder_model_name(embedder);
@@ -339,7 +350,9 @@ pub async fn embed_query(
     .map_err(|e| Error::Storage(format!("embed task join: {e}")))??;
     let embed_ms = started.elapsed().as_millis() as u64;
 
-    cache.put(key, result.clone());
+    if keep {
+        cache.put(key, result.clone());
+    }
     Ok(EmbedOutcome {
         vec: result,
         embed_ms,
@@ -707,6 +720,16 @@ done
         assert!(!miss.cache_hit);
         assert_eq!(miss.vec, vec![0.1, 0.2, 0.3]);
         assert_eq!(kb_core::embed::pending_query_count(model), before);
+        assert!(cache.get(&key(model, "novel-query")).is_some());
+
+        // A query that is not to be kept is answered, and is in no file.
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let once = rt.block_on(embed_query_keeping(&cache, &embedder, "said-once", false));
+        assert_eq!(once.expect("embed").vec, vec![0.1, 0.2, 0.3]);
+        let file = dir.path().join("ec.json");
+        cache.save(&file).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("novel-query") && !saved.contains("said-once"));
 
         // Warm-start hits: probes already cached must return without the
         // embedder mutex, and must not enter the query lane.

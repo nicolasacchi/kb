@@ -108,7 +108,7 @@ test.describe("close request: reader sheet and nav sheets (390x844)", () => {
 
   test("the Filter sheet of Search answers the close request", async ({ page }) => {
     await installCloseWatcherStub(page);
-    await page.goto(`${BASE}/search?q=kitchen`);
+    await page.goto(`${BASE}/search?q=kitchen&kind=documents`);
     await page.locator(".kb-search .kb-lib__head").getByRole("button", { name: /^Filter/ }).click();
     const drawer = page.getByRole("dialog", { name: "Filter" });
     await expect(drawer).toBeVisible();

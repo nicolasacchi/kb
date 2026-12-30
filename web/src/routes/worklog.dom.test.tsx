@@ -4,13 +4,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import type { ChangesProject, ChangesResponse, ChangesSession } from "../api/changes";
 import type { LiveStatusRow } from "../api/generated/LiveStatusRow";
 import { forgetWorklogSearch } from "../components/worklog/useWorklogSearch";
+import { wayBack } from "../lib/foundPlace";
 import { installMemStorage } from "../lib/memStorage.testutil";
 import { resetSingleKeysForTest, setSingleKeys, useSingleKeyGate } from "../lib/singleKeys";
 import { sessionsUrl } from "../lib/sessionsUrl";
+import { refreshGroups } from "../terminal/groups/groupMoves";
+import { GROUPS_KEY } from "../terminal/groups/groupsApi";
 import WorklogRoute from "./worklog";
 
 const m = vi.hoisted(() => ({
@@ -139,20 +142,27 @@ function Where() {
   );
 }
 
+/** The page of a conversation, as far as its arrow back goes. */
+function Elsewhere() {
+  const back = wayBack(useLocation().state);
+  return back === null ? <p>elsewhere</p> : <Link to={back.to} state={back.state}>arrow back</Link>;
+}
+
 function mount(path = "/sessions") {
   const qc = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
-  return render(
+  const shown = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/sessions" element={<WorklogRoute />} />
           <Route path="/day" element={<WorklogRoute />} />
-          <Route path="*" element={<p>elsewhere</p>} />
+          <Route path="*" element={<Elsewhere />} />
         </Routes>
         <Where />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...shown, client: qc };
 }
 
 const where = (): string | null => screen.getByTestId("where").textContent;
@@ -571,6 +581,31 @@ describe("the search", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it.each([
+    ["with terminals", true, "hub-past-line"],
+    ["without terminals", false, "worklog-saved"],
+  ])("has it again after the arrow back of that page too, %s, and asks nothing a second time", async (_who, admitted, testid) => {
+    m.identity = { terminal_admitted: admitted };
+    mount("/sessions?project=-w-alpha");
+    await screen.findAllByTestId("worklog-group");
+    const days = reply;
+    reply = (url) =>
+      /search|recollect/.test(url) ? json(admitted ? past : { sessions: [{ session_id: "s-old", kb: "sessions", display_name: "an old one", started_at: day(1), score: 1, harness: "omp", summary: "keep the rows" }] }) : days(url);
+    ask("rows");
+    const found = await screen.findByTestId(testid);
+    // Twice: the way back is itself an entry that the next one leads to.
+    for (const el of [found, null]) {
+      const at = el ?? screen.getByTestId(testid);
+      fireEvent.click(at.tagName === "A" ? at : within(at).getByRole("link"));
+      expect(where()).toBe("/sessions/s-old");
+      fireEvent.click(screen.getByRole("link", { name: "arrow back" }));
+      expect(where()).toBe("/sessions?project=-w-alpha");
+      expect((screen.getByTestId("worklog-search-input") as HTMLInputElement).value).toBe("rows");
+      expect(screen.getByTestId(testid)).toBeTruthy();
+    }
+    expect(sent).toHaveLength(1);
+  });
+
   it("says why it found nothing: too short, nothing there, not answered", async () => {
     mount();
     await screen.findAllByTestId("worklog-group");
@@ -755,5 +790,106 @@ describe("the addresses of the pages that were here before", () => {
   ])("%s leads to %s", (from, to) => {
     mount(from);
     expect(where()).toBe(to);
+  });
+});
+
+describe("a named group", () => {
+  const named = (id: string, name: string, closed_unix?: number) => ({ id, name, created_unix: 1, used_unix: 1, closed_unix, kept: true, heading: true });
+  const saved = (session_id: string) => ({ kb: "sessions", session_id, display_name: `work on ${session_id}`, harness: "omp", started_at: day(1), ended_at: day(1, 1), folder: "alpha" });
+  let groups = [named("g1", "Corpora"), named("g2", "Reader fonts", 5)];
+  let listed: string[] = [];
+  let patched: string[] = [];
+  beforeEach(() => {
+    groups = [named("g1", "Corpora"), named("g2", "Reader fonts", 5)];
+    listed = [];
+    patched = [];
+    const days = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        patched.push(`${url} ${String(init.body)}`);
+        groups = [named("g1", "Corpora"), named("g2", "Reader fonts")];
+        return json({ rev: 2 });
+      }
+      if (url.endsWith("/api/groups")) return json({ rev: 1, groups });
+      if (url.includes("/api/sessions?")) {
+        listed.push(url);
+        if (url.includes("group=gone")) return new Response("", { status: 404 });
+        if (url.includes("cursor=")) return json({ sessions: [saved("older")] });
+        return json({ sessions: [saved("newer")], next_cursor: 7, next_cursor_id: "a" });
+      }
+      return days(url, init);
+    });
+  });
+
+  it("is one control, with the open groups before the closed ones, and leads to the group's address", async () => {
+    mount();
+    fireEvent.click(await screen.findByTestId("worklog-group-pick"));
+    expect(screen.getByTestId("worklog-group-pick").textContent).toBe("Group: all");
+    expect(screen.getAllByTestId("worklog-group-choice").map((c) => c.textContent)).toEqual(["Corpora", "Reader fonts"]);
+    fireEvent.click(screen.getAllByTestId("worklog-group-choice")[0]);
+    expect(where()).toBe("/sessions?group=g1");
+    expect((await screen.findByTestId("worklog-named")).dataset.group).toBe("g1");
+  });
+
+  it("has its choices in a sheet outside the scrolling strip on a phone, where a menu would be cut off", async () => {
+    m.phone = true;
+    mount();
+    fireEvent.click(await screen.findByTestId("worklog-group-pick"));
+    const choices = await screen.findAllByTestId("worklog-group-choice");
+    expect(choices.map((c) => c.textContent)).toEqual(["Corpora", "Reader fonts"]);
+    expect(choices.every((c) => c.closest(".kb-hub__filters") === null)).toBe(true);
+    fireEvent.click(choices[1]);
+    expect(where()).toBe("/sessions?group=g2");
+    await screen.findByTestId("worklog-named");
+    expect(screen.queryAllByTestId("worklog-group-choice")).toHaveLength(0);
+  });
+
+  it("does not move its rows when an agent joins the group, and reads them again after a move made here", async () => {
+    const { client } = mount("/sessions?group=g1");
+    await screen.findByTestId("worklog-item");
+    // What `groups.changed` does.
+    await act(() => client.invalidateQueries({ queryKey: GROUPS_KEY }));
+    expect(listed).toHaveLength(1);
+    act(() => refreshGroups(client));
+    await waitFor(() => expect(listed).toHaveLength(2));
+  });
+
+  it("says when each one started, which is the order of the list", async () => {
+    mount("/sessions?group=g1");
+    await screen.findByTestId("worklog-item");
+    expect(row("newer").textContent).toContain("alpha · omp · started 8d ago");
+  });
+
+  it("lists its sessions of any day in the daemon's order, the older ones on one press, and asks for no days", async () => {
+    mount("/sessions?group=g1");
+    await screen.findByTestId("worklog-item");
+    expect(listed).toEqual(["/api/sessions?limit=20&group=g1"]);
+    expect(asked).toEqual([]);
+    expect(screen.queryByTestId("worklog-switch")).toBeNull();
+    expect(screen.queryByTestId("worklog-group-open")).toBeNull();
+    fireEvent.click(screen.getByTestId("worklog-group-more"));
+    await waitFor(() => expect(screen.getAllByTestId("worklog-item").map((i) => i.dataset.sessionId)).toEqual(["newer", "older"]));
+    expect(within(row("newer")).getByTestId("continue-in-terminal")).toBeTruthy();
+  });
+
+  it("opens a closed one again", async () => {
+    mount("/sessions?group=g2");
+    fireEvent.click(await screen.findByTestId("worklog-group-open"));
+    await waitFor(() => expect(screen.queryByTestId("worklog-group-open")).toBeNull());
+    expect(patched).toEqual(['/api/groups/g2 {"open":true}']);
+  });
+
+  it("says so when the group is gone", async () => {
+    mount("/sessions?group=gone");
+    expect(await screen.findByRole("heading", { name: "This group is not there any more." })).toBeTruthy();
+  });
+
+  it("is not there for a daemon without groups: the days are shown", async () => {
+    const all = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => (url.endsWith("/api/groups") ? new Response("", { status: 404 }) : all(url, init)));
+    mount("/sessions?group=g1");
+    expect((await screen.findAllByTestId("worklog-group")).length).toBe(2);
+    expect(screen.queryByTestId("worklog-group-pick")).toBeNull();
+    expect(listed).toEqual([]);
   });
 });

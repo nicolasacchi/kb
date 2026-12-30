@@ -244,6 +244,13 @@
     max-width: none;
     font-size: var(--fs-md);
   }
+  :root:root .kb-sesctx--phone .kb-sesctx__of {
+    display: block;
+    height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    font-size: var(--fs-sm);
+    line-height: var(--touch-min);
+  }
   :root:root .kb-sesctx--phone .kb-sesctx__more {
     display: flex;
     flex-direction: column;

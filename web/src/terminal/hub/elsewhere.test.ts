@@ -12,8 +12,8 @@ import {
   helperRows,
   liveName,
   liveProject,
+  stillRuns,
 } from "./elsewhere";
-import { runningNow } from "./runState";
 
 const live = (sid: string, o: Partial<LiveStatusRow> = {}): LiveStatusRow => ({
   session_id: sid,
@@ -31,34 +31,28 @@ const live = (sid: string, o: Partial<LiveStatusRow> = {}): LiveStatusRow => ({
 });
 const ids = (rows: readonly LiveStatusRow[]) => rows.map((r) => r.session_id);
 
-const STATES: Record<LiveState, boolean> = {
-  working: true,
-  stalled: true,
-  waiting: true,
-  cold: false,
-  finished: false,
-  presumed_ended: false,
-};
+const STATES: readonly LiveState[] = ["working", "stalled", "waiting", "cold", "finished", "presumed_ended"];
 const PLACES: (RunPlace | undefined)[] = ["outside", "inside", "terminal", undefined];
 
 describe("which list a session is in", () => {
-  for (const [state, runs] of Object.entries(STATES) as [LiveState, boolean][]) {
+  // The daemon asks which program holds the session: how long it has been silent, or that kb started since, says nothing.
+  for (const state of STATES) {
     for (const place of PLACES) {
       for (const harness of ["claude", "omp"]) {
         it(`${harness}, ${state}, ${place ?? "no place"}`, () => {
           const row = live("s", { state, place, harness });
-          expect(runningNow(row)).toBe(runs);
-          expect(ids(elsewhereRows([row], []))).toEqual(runs && place === "outside" ? ["s"] : []);
-          expect(ids(helperRows([row], []))).toEqual(runs && place === "inside" ? ["s"] : []);
+          expect(ids(elsewhereRows([row], []))).toEqual(place === "outside" ? ["s"] : []);
+          expect(ids(helperRows([row], []))).toEqual(place === "inside" ? ["s"] : []);
         });
       }
     }
   }
 
-  it("a saved session does not run now, whatever it says", () => {
-    const row = live("s", { source: "capture" });
-    expect(elsewhereRows([row], [])).toEqual([]);
-    expect(helperRows([{ ...row, place: "inside" }], [])).toEqual([]);
+  it("a session kb knows from its saved copy alone runs where the daemon says", () => {
+    const row = live("s", { source: "capture", state: "presumed_ended" });
+    expect(ids(elsewhereRows([row], []))).toEqual(["s"]);
+    expect(ids(helperRows([{ ...row, place: "inside" }], []))).toEqual(["s"]);
+    expect(elsewhereRows([{ ...row, place: undefined }], [])).toEqual([]);
   });
 
   it.each([
@@ -118,14 +112,20 @@ describe("where a session is busy", () => {
       live("in", { place: "inside" }),
       live("mine", { place: "terminal" }),
       live("unknown", { place: undefined }),
-      live("cold", { state: "cold" }),
-      live("gone", { state: "presumed_ended" }),
-      live("saved", { source: "capture" }),
+      live("night", { state: "presumed_ended", since_unix: 50 }),
+      live("saved", { source: "capture", since_unix: 40 }),
     ];
     expect([...busyPlaces(rows, [])]).toEqual([
       ["out", "outside"],
+      ["saved", "outside"],
+      ["night", "outside"],
       ["in", "inside"],
     ]);
+  });
+
+  it("and why it is not started there, in the words of the daemon", () => {
+    expect(stillRuns("outside")).toBe("It still runs outside kb. End it there first.");
+    expect(stillRuns("inside")).toBe("It still runs in one of your terminals. End it there first.");
   });
 });
 

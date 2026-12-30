@@ -102,6 +102,29 @@ describe("HubItem", () => {
     expect(folder(mount(mkTerm("a", { cwd: "/t/tell" })))).toBeUndefined();
   });
 
+  it("names its project under a named group's heading, and its group elsewhere, on a phone too", () => {
+    const where = (o: Parameters<typeof mkTerm>[1], inGroup: boolean, phone: boolean): string | undefined => {
+      cleanup();
+      const [row] = joinHub([mkTerm("a", { cwd: "/w/alpha", ...o })], [], { labels: {}, pins: new Set() });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <ul>
+              <HubItem row={row} now={1_000_000_000_000} phone={phone} onBusy={() => {}} inGroup={inGroup} />
+            </ul>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      return screen.queryByTestId("hub-where")?.textContent ?? undefined;
+    };
+    const g = { group: "g1", group_name: "Corpora", group_by: "you" as const };
+    for (const phone of [false, true]) {
+      expect(where(g, true, phone)).toBe("alpha");
+      expect(where({ ...g, group_alone: true }, false, phone)).toBe("Corpora");
+      expect(where({}, false, phone)).toBeUndefined();
+    }
+  });
+
   it("the phone card leaves the chip out the same way", () => {
     const row = mount(staleWire("nv1"), true);
     expect(within(row).queryByTestId("hub-harness")).toBeNull();

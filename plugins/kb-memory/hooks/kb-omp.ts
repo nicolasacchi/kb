@@ -175,6 +175,23 @@ const RECALL_MARKER_RE = /<!--kb-recall\/1\s+([^>]*?)-->/g;
 /** The closed set `kb remember --source` accepts. */
 const MEMORY_SOURCES = ["fetched-web", "agent-inference", "user-dictated"];
 
+/** What `kb search --kind` takes. */
+const SEARCH_KINDS = ["documents", "conversations", "memories", "boards"];
+
+/**
+ * A hit prints a whole command, `kb show '<ref>' --helper '<id>'`, and a model
+ * may hand back all of it, or only the reference.
+ */
+function shownReference(text: string): { reference: string; helper: string } {
+  const bare = (s: string) =>
+    /^'.*'$/s.test(s) ? s.slice(1, -1).replaceAll("'\\''", "'") : s;
+  const command = /^kb show ('(?:[^']|'\\'')*')(?: --helper '([^']*)')?$/.exec(text);
+  if (command) return { reference: bare(command[1]), helper: command[2] ?? "" };
+  const parts = /^(\S+) --helper ('[^'\s]*'|[^'\s]+)$/.exec(text);
+  if (parts) return { reference: bare(parts[1]), helper: bare(parts[2]) };
+  return { reference: bare(text), helper: "" };
+}
+
 /** Same truthy set as the shell gate in kb-capture-throttle.sh (case-insensitive). */
 export function liveCaptureOn(): boolean {
   const v = (process.env.KB_CAPTURE_LIVE ?? "").toLowerCase();
@@ -1049,11 +1066,12 @@ function fail(text: string): ToolOut {
 }
 
 /** Shell out to a kb CLI. Never throws: a failure becomes a short string. */
-async function cli(bin: string, args: string[], timeoutMs = 30_000): Promise<ToolOut> {
+async function cli(bin: string, args: string[], timeoutMs = 30_000, allOfError = false): Promise<ToolOut> {
   const r = await run(bin, args, { timeoutMs }).catch(() => null);
   if (!r) return fail(`${bin}: could not be started (is it on PATH?).`);
   const out = (r.stdout ?? "").trim();
   if (r.code !== 0) {
+    if (allOfError && !out && r.stderr?.trim()) return fail(clip(r.stderr.trim(), 4000));
     const detail = errorFirst(r.stderr ?? "")
       .slice(0, 4)
       .join(" ")
@@ -2360,6 +2378,8 @@ export default function kbMemoryOmp(pi: {
   // as Claude Code's SessionStart re-injection on resume). Dynamic
   // per-session membership → Set.
   const waked = new Set<string>();
+  // Main sessions whose next wake is the one after a compaction.
+  const compacted = new Set<string>();
   // Prompts per main session, to see whether one came while a turn was ending.
   const prompts = new Map<string, number>();
   // The session the main agent is in, as last seen: on a switch it is the one
@@ -3276,7 +3296,7 @@ export default function kbMemoryOmp(pi: {
       name: "kb_context",
       label: "kb context",
       description:
-        "START HERE on any non-trivial task: one budgeted pack of everything kb knows about it — ranked memories, prior-session pointers, open comments on matching artifacts, and code-path citations. Prefer this over calling kb_recall/kb_recollect separately when you are orienting on new work.",
+        "START HERE on any non-trivial task: one budgeted pack of everything kb knows about it — ranked memories, prior-session pointers, open comments on matching artifacts, and code-path citations. Prefer this over calling kb_recall/kb_search separately when you are orienting on new work.",
       parameters: z.object({
         query: z.string().describe("The task text — what you are about to work on"),
         budget: z
@@ -3419,27 +3439,45 @@ export default function kbMemoryOmp(pi: {
       },
     });
 
+    // One tool for both halves, and few words: every tool is in every session
+    // (tests/test-omp-search.sh holds its size).
     reg({
-      name: "kb_recollect",
-      label: "kb recollect",
+      name: "kb_search",
+      label: "kb search",
       description:
-        "Has something like this been done before? Semantic search over PAST SESSIONS (episodic memory), each hit labelled with recency, staleness and commits. Prefer this over kb_recall when you want the story of an attempt rather than a curated fact.",
+        "Look up documents, conversations, memories, boards by `words`; `open` shows a hit. Before a risky attempt, kind `boards` shows what already failed.",
       parameters: z.object({
-        query: z.string().describe("Free-text description of the work"),
-        limit: z.number().optional().describe("Max hits (default 8)"),
+        words: z.string().optional().describe("What to find"),
+        also: z.string().optional().describe("Same words, other language"),
+        kind: z.string().optional().describe("One of the four"),
+        open: z.string().optional().describe("Ref from a hit, id, link, file name"),
       }),
       loadMode: "essential",
       approval: "read",
       async execute(_id: string, params: any) {
         if (kbOff()) return ok(DISABLED);
-        const q = String(params?.query ?? "").trim();
-        if (!q) return fail("kb_recollect: `query` is required.");
-        const args = ["recollect"];
-        if (givenNumber(params?.limit)) {
-          args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
+        const given = (name: string) => String(params?.[name] ?? "").trim();
+        const words = given("words");
+        const open = given("open");
+        if (!words === !open) return fail("kb_search: give either `words` or `open`.");
+        if (open) {
+          const { reference, helper } = shownReference(open);
+          const args = ["show"];
+          if (helper) args.push(`--helper=${helper}`);
+          args.push("--", reference);
+          // A reference that fits several things: the list of them is the error.
+          return cli(KB, args, 45_000, true);
         }
-        args.push("--", q);
-        return cli(KB, args, 45_000);
+        const kind = given("kind");
+        if (kind && !SEARCH_KINDS.includes(kind)) {
+          return fail(`kb_search: \`kind\` must be one of ${SEARCH_KINDS.join(", ")}.`);
+        }
+        const args = ["search"];
+        const also = given("also");
+        if (also) args.push(`--also=${also}`);
+        if (kind) args.push(`--kind=${kind}`);
+        args.push("--", words);
+        return cli(KB, args, 30_000);
       },
     });
 
@@ -4832,6 +4870,7 @@ export default function kbMemoryOmp(pi: {
     // from the array, not the await order.
     const first = !waked.has(info.sid);
     if (first) waked.add(info.sid);
+    const again = compacted.delete(info.sid);
 
     const [wake, recall] = await Promise.all([
       // Wake — once per session per process: memory protocol +
@@ -4840,6 +4879,8 @@ export default function kbMemoryOmp(pi: {
         ? run(join(HOOKS, "kb-wake.sh"), [], {
             input: { session_id: info.sid, cwd: info.cwd },
             timeoutMs: 24_000,
+            // Its first wake already named the groups of terminals (kb group).
+            ...(again ? { env: { KB_GROUP_HINT: "0" } } : {}),
           }).catch(() => null)
         : Promise.resolve(null),
       // Recall — every prompt. kb-recall.sh speaks Claude UserPromptSubmit
@@ -5576,7 +5617,7 @@ export default function kbMemoryOmp(pi: {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
       if (info.isSub || !info.sid) return;
-      waked.delete(info.sid);
+      if (waked.delete(info.sid)) compacted.add(info.sid);
       const job = run(join(HOOKS, "kb-wake.sh"), ["--epoch-only"], {
         input: { session_id: info.sid, source: "compact" },
         timeoutMs: 2_000,
@@ -5611,6 +5652,7 @@ export default function kbMemoryOmp(pi: {
         lastRecall.delete(info.sid);
         prompts.delete(info.sid);
         waked.delete(info.sid);
+        compacted.delete(info.sid);
         liveCapturedAt.delete(info.sid);
         statusSent.delete(info.sid);
         statusChecked.delete(info.sid);

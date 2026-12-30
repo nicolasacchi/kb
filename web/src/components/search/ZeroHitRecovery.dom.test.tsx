@@ -1,67 +1,48 @@
 // @vitest-environment jsdom
-// Without an embedding model the daemon refuses hybrid and semantic: the way out of an empty search must not try them.
+// Nothing was found: one sentence that is true, and at most one button.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
-import ZeroHitRecovery from "./ZeroHitRecovery";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import ZeroHitRecovery, { type ZeroHitRecoveryProps } from "./ZeroHitRecovery";
 
-const asked = vi.hoisted(() => [] as { mode?: string; scope?: string }[]);
-vi.mock("../../api/client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/client")>()),
-  search: async (_q: string, o: { mode?: string; scope?: string }) => {
-    asked.push(o);
-    return { hits: [], ms: 1, embed_ms: 0, cache_hit: false };
-  },
-}));
+const show = (over: Partial<ZeroHitRecoveryProps> = {}) => {
+  const onNear = vi.fn();
+  render(<ZeroHitRecovery partial={false} near={null} onNear={onNear} {...over} />);
+  return onNear;
+};
+const said = () => screen.getByRole("status").textContent;
 
-function mount(noModel: boolean, kb: string | null = "docs", filtered = false) {
-  asked.length = 0;
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
-        <ZeroHitRecovery q="pears" mode="keyword" kb={kb ?? undefined} filters={{ tags: ["pm"] }} hasFilters={filtered} noModel={noModel} set={vi.fn()} setMany={vi.fn()} />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-}
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
-
-const settle = () => new Promise((r) => setTimeout(r, 20));
+afterEach(cleanup);
 
 describe("ZeroHitRecovery", () => {
-  it("neither tries nor offers the ways a corpus without a model refuses", async () => {
-    mount(true);
-    await settle();
-    expect(asked).toEqual([]);
-    expect(screen.queryByText(/meaning/i)).toBeNull();
+  it("says it plainly, with no button when there is nothing to do", () => {
+    show();
+    expect(said()).toBe("Nothing with these words.");
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("tries the other two ways where there is a model, in that corpus, and names them plainly", async () => {
-    mount(false);
-    await waitFor(() => expect(asked).toHaveLength(2));
-    expect(asked.map((o) => o.mode).sort()).toEqual(["hybrid", "semantic"]);
-    expect(asked.every((o) => o.scope === "one")).toBe(true);
-    expect(screen.getByText("Words and meaning")).toBeTruthy();
-    expect(screen.getByText("Meaning only")).toBeTruthy();
+  it("does not speak for what gave no answer", () => {
+    show({ partial: true });
+    expect(said()).toBe("Nothing with these words in what answered.");
   });
 
-  it("with filters in force it also tries without them", async () => {
-    mount(true, "docs", true);
-    await waitFor(() => expect(asked).toHaveLength(1));
-    expect(asked[0]).toMatchObject({ mode: "keyword", scope: "one" });
-    expect(asked[0]).not.toHaveProperty("tags");
-    expect(screen.getByText("Without the filters")).toBeTruthy();
+  it("proposes a word, and searches it only when it is pressed", () => {
+    const onNear = show({ near: "raspberry" });
+    expect(onNear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Search “raspberry”?" }));
+    expect(onNear).toHaveBeenCalledWith("raspberry");
   });
 
-  it("a search in every corpus is not tried again: it is the slow one", async () => {
-    mount(false, null, true);
-    await settle();
-    expect(asked).toEqual([]);
+  it("with choices in force the one button takes them off, before any other proposal", () => {
+    const onClear = vi.fn();
+    show({ near: "raspberry", choices: { label: "Take off the choices", onClear } });
+    expect(said()).toBe("Nothing with these words and these choices.");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Take off the choices" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("without words it speaks of the filters", () => {
+    show({ browse: true });
+    expect(said()).toBe("Nothing here has all these filters.");
   });
 });

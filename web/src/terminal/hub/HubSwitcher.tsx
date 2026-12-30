@@ -1,6 +1,6 @@
 // HUBSWITCH — the hub's switcher column on /terminals/:id (desktop), open. The
 // same client join the hub list runs (joinHub -> orderHub), grouped "This
-// project" / "Everywhere" with a collapsed Completed group, needs-you first.
+// project" (or "This group") / "Everywhere" with a collapsed Completed group, needs-you first.
 // Above them, once this tab holds two terminals or more, "Open": the held ones
 // in the order they were opened, each with a control that disconnects it.
 // Every row of a terminal that is not on the page also has a control that opens
@@ -217,21 +217,21 @@ export function HubSwitcher({
   onEndedShown?: () => void;
 }): ReactElement {
   const now = useNowTick();
-  const { rows: all, groups } = useSwitchGroups(currentId);
+  const { rows: all, groups, here } = useSwitchGroups(currentId);
   const location = useLocation();
   const navState = useMemo(() => switchNavOptions(location.state).state, [location.state]);
   // Everything the header and the headings count, once per data change (never per clock tick).
   const stats = useMemo(() => {
     const open = groups.open.map((r) => r.run);
-    const here = groups.thisProject.map((r) => r.run);
+    const mine = groups.thisProject.map((r) => r.run);
     const elsewhere = groups.everywhere.map((r) => r.run);
     // An ended terminal stays in Open while it is held; it is still not a live one.
-    const live = [...open, ...here, ...elsewhere].filter((r) => r !== "ended");
+    const live = [...open, ...mine, ...elsewhere].filter((r) => r !== "ended");
     return {
       live: countRuns(live),
       liveCount: live.length,
       open: runSummary(open),
-      thisProject: runSummary(here),
+      thisProject: runSummary(mine),
       everywhere: runSummary(elsewhere),
     };
   }, [groups]);
@@ -371,7 +371,7 @@ export function HubSwitcher({
       ) : (
         <>
           {group("Open", groups.open, stats.open, "switch-open", openRow)}
-          {group("This project", groups.thisProject, stats.thisProject, "switch-this")}
+          {group(here, groups.thisProject, stats.thisProject, "switch-this")}
           {group("Everywhere", groups.everywhere, stats.everywhere, "switch-everywhere")}
           {groups.ended.length > 0 && (
             <details

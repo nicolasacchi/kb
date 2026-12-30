@@ -6,9 +6,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import { setTermsLimit } from "../../api/terms";
+import { wayBack } from "../../lib/foundPlace";
+import { forgetSearch } from "./HubSearch";
 
 const m = vi.hoisted(() => ({
   terms: { terms: [] as unknown[], isLoading: false, isError: false },
@@ -66,6 +68,22 @@ function Where() {
   return <div data-testid="where">{l.pathname + l.search}</div>;
 }
 
+/** The page of a found conversation, as far as its two ways back go. */
+function Conversation() {
+  const navigate = useNavigate();
+  const back = wayBack(useLocation().state);
+  return (
+    <>
+      <button type="button" onClick={() => navigate(back?.to ?? "/none", { state: back?.state })}>
+        the arrow back
+      </button>
+      <button type="button" onClick={() => navigate(-1)}>
+        back of the browser
+      </button>
+    </>
+  );
+}
+
 function mount(url = "/terminals") {
   return render(
     <QueryClientProvider client={new QueryClient()}>
@@ -81,6 +99,7 @@ function mount(url = "/terminals") {
             }
           />
           <Route path="/terminals/:id" element={<Where />} />
+          <Route path="/sessions/:sid" element={<Conversation />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -112,6 +131,7 @@ beforeEach(() => {
   localStorage.clear();
   peekOpts.length = 0;
   calls = [];
+  forgetSearch();
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(false);
   vi.stubGlobal(
@@ -182,6 +202,35 @@ describe("hub header (phone)", () => {
     m.terms = { terms: [], isLoading: true, isError: false };
     mount();
     expect(screen.queryByTestId("hub-search-toggle")).toBeNull();
+  });
+
+  it.each(["the arrow back", "back of the browser"])("has the search open with what it found after %s, without the keyboard, until it is closed", async (way) => {
+    const other = vi.mocked(fetch).getMockImplementation()!;
+    const line = { turn: "t-0a1b2c3d4e5f", role: "user", text: "a needle" };
+    const past = {
+      schema: "kb-term-search-past/1",
+      sessions: [{ session_id: "s1", kb: "mem", title: "Old work", project: null, harness: "omp", ended_unix: 1, open_term: null, lines: [line] }],
+      more: false,
+      partial: false,
+    };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/terms/search") return new Response(JSON.stringify({ terms: [], searched: 3, skipped: 0 }));
+      return url === "/api/terms/search/past" ? new Response(JSON.stringify(past)) : other(input, init);
+    });
+    mount();
+    fireEvent.click(screen.getByTestId("hub-search-toggle"));
+    fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "needle" } });
+    fireEvent.submit(screen.getByRole("search"));
+    fireEvent.click(await screen.findByTestId("hub-past-line"));
+    fireEvent.click(screen.getByRole("button", { name: way }));
+    expect(screen.getByTestId("hub-past-line").textContent).toContain("a needle");
+    expect(document.activeElement).not.toBe(screen.getByTestId("hub-search-input"));
+    // Closed by hand it stays closed.
+    fireEvent.click(screen.getByTestId("hub-search-toggle"));
+    cleanup();
+    mount();
+    expect(screen.queryByTestId("hub-search")).toBeNull();
   });
 
   it("Upload is an icon button wired to the same file input as before", () => {

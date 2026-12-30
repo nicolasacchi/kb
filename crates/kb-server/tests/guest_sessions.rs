@@ -450,6 +450,45 @@ async fn a_key_without_the_flag_has_no_session_calls_even_when_roots_exist() {
     assert!(!id.to_string().contains("/home/op"), "{id}");
 }
 
+// invariant:4 the groups of the operator are no part of what a guest reads
+#[tokio::test]
+async fn no_group_name_reaches_the_guest_host() {
+    let fx = boot(&ROOTS, 100_000).await;
+    // Written before anything read the file.
+    let groups = json!({
+        "schema": "kb-groups/1",
+        "rev": 1,
+        "groups": [{"id": "g_0123456789ab", "name": "Quagmire canary", "created_unix": 1}],
+        "sessions": {"s-in": {"group": "g_0123456789ab", "by": "you", "at_unix": 2}},
+    });
+    std::fs::create_dir_all(&fx.paths.state).unwrap();
+    std::fs::write(fx.paths.groups_file(), groups.to_string()).unwrap();
+    let body = user(1, "- plain text") + &answer(2, "ok");
+    session(&fx, "s-in", "/home/op/alpha/src", &body).await;
+
+    // The daemon does know the group.
+    let url = format!("http://{}/api/groups?session=s-in", fx.addr);
+    let own = reqwest::Client::new()
+        .get(url)
+        .header("Authorization", "Bearer operator-bearer-fixture-0123456789")
+        .send()
+        .await
+        .unwrap();
+    let own: Value = own.json().await.unwrap();
+    assert_eq!(own["of_session"]["name"], "Quagmire canary", "{own}");
+
+    for path in [
+        "/g/v1/sessions",
+        "/g/v1/sessions/s-in",
+        "/g/v1/sessions?group=g_0123456789ab",
+        "/api/groups?session=s-in",
+        "/api/sessions?group=g_0123456789ab",
+    ] {
+        let r = g(&fx, path, &fx.with).await;
+        assert!(!r.body.contains("Quagmire"), "{path}: {}", r.body);
+    }
+}
+
 // invariant:4 a session is listed only while live AND by whole path components under a root
 #[tokio::test]
 async fn a_session_outside_the_roots_is_not_listed_and_every_refusal_is_the_one_not_found() {

@@ -23,16 +23,15 @@ asked.
 Replace an outdated memory:  kb remember "<new>" --supersedes <id>
 Forget one:                  kb forget <id>
 
-Episodic memory — the RAW record of past sessions, pulled on demand (not
-auto-injected, distinct from the curated facts above). Before re-deriving
-or re-doing something, check whether it already happened:
+Before re-deriving or re-doing something, look whether it already happened:
   kb why <file>          why is this file the way it is? (the prompt,
                          decisions, and commits that produced it)
-  kb recollect "<task>"  has something like this been done before? (semantic
-                         search over past sessions; each hit surfaces its
-                         recency/staleness, errors, and commits to weigh)
-These reconstruct what happened — evidence with provenance, never asserted
-as current truth.
+  kb search "<words>"    look something up: documents, past conversations,
+                         memories, boards (--kind for one; --also for the
+                         same words in the other language). Each hit prints
+                         the kb show command that opens it. Before a risky
+                         attempt, --kind boards shows what already failed.
+What they find is evidence, never asserted as current truth.
 
 kb slate — this project's shared working state (NOT memory: who is on what,
 open questions, hypotheses, dead ends).

@@ -48,7 +48,24 @@ describe("SearchResultCard", () => {
     expect(html(hit({ snippet: undefined, summary: "How the server is saved." }))).toContain("How the server is saved.");
   });
 
-  it("where a group shows only a few, the sentence is left out", () => {
-    expect(html(hit(), { brief: true })).not.toContain("second disk");
+  it("opens at the heading the passage stands under, and names it", () => {
+    const s = html(hit({ section: { id: "restore", heading: "How to restore" } }));
+    expect(s).toContain('href="/a/alpha/home/server/plan.html?sec=restore"');
+    expect(s.replace(/<!-- -->/g, "")).toContain("in: How to restore");
+  });
+
+  it("a kept file says that it is one", () => {
+    expect(html(hit())).not.toContain("<span>file</span>");
+    expect(html(hit(), { file: true })).toContain("<span>file</span>");
+  });
+
+  it("a replaced memory leads to the one that stands in its place; a forgotten one is only named", () => {
+    const by = { kb: "mem", id: "b", title: "The new rule", source_relative: "new.html" };
+    const s = html(hit({ replaced_by: by })).replace(/<!-- -->/g, "");
+    expect(s).toContain("Replaced by “The new rule”");
+    expect(s).toContain('href="/a/mem/new.html"');
+    const gone = html(hit({ replaced_by: { ...by, forgotten: true } })).replace(/<!-- -->/g, "");
+    expect(gone).toContain("which was forgotten since");
+    expect(gone).not.toContain("/a/mem/new.html");
   });
 });

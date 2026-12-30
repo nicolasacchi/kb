@@ -409,8 +409,8 @@ fn answer(act_id: &str, reason: &str, status: Option<StatusCode>) -> Response<Bo
             match reason {
                 "target-finished" => format!(
                     "{act_id} refused: target-finished; that session has ended, use kind \"resume\" \
-                     (kb dispatch resume) to continue it. kb cannot see whether the old window is \
-                     still open: resuming starts a second copy on the same transcript if it is"
+                     (kb dispatch resume) to continue it. If its old window is still open, close it \
+                     first: kb cannot see every window"
                 ),
                 "target-live" => format!(
                     "{act_id} refused: target-live; that session is running, use kind \"send\""

@@ -1114,6 +1114,30 @@ async fn post_put_delete_patch_rejected_on_every_reader_path() {
     }
 }
 
+// invariant:4 the groups of the operator are no part of what a reader reads
+#[tokio::test]
+async fn no_group_name_reaches_the_reader_host() {
+    let fx = boot(Opts::default()).await;
+    let groups = r#"{"schema":"kb-groups/1","rev":1,"groups":[{"id":"g_0123456789ab","name":"Quagmire canary","created_unix":1}]}"#;
+    std::fs::write(fx.state_dir.join("groups.json"), groups).unwrap();
+    let bearer = format!("Bearer {OPERATOR_BEARER}");
+    let auth = [("Authorization", bearer.as_str())];
+    // The daemon does know the group.
+    let here = fx.addr.to_string();
+    let own = send(fx.addr, "GET", "/api/groups", &here, &auth).await;
+    assert!(own.body.contains("Quagmire canary"), "{own:?}");
+    for path in [
+        "/api/groups".to_string(),
+        "/api/sessions?group=g_0123456789ab".to_string(),
+        r(&fx.good, "/"),
+        r(&fx.good, "/k/pub/"),
+        r(&fx.good, "/api/groups"),
+    ] {
+        let resp = send(fx.addr, "GET", &path, READER_HOST, &auth).await;
+        assert!(!resp.body.contains("Quagmire"), "{path}: {resp:?}");
+    }
+}
+
 // invariant:4 the reader surface is a separate token-gated boundary: no operator authority
 #[tokio::test]
 async fn api_unreachable_on_reader_host_even_with_valid_bearer() {
@@ -1125,6 +1149,9 @@ async fn api_unreachable_on_reader_host_even_with_valid_bearer() {
         ("GET", "/api/kb/pub/docs"),
         ("GET", "/metrics"),
         ("POST", "/capture"),
+        ("POST", "/api/sessions/find"),
+        ("POST", "/api/slates-search"),
+        ("POST", "/api/lookup"),
     ] {
         let resp = send(
             fx.addr,

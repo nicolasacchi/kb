@@ -55,7 +55,7 @@ const UNAVAILABLE_WORDS: Record<TermResumeUnavailable, string> = {
   cwd_missing: "its folder no longer exists",
   sid_unverified: "its session id could not be verified",
   record_lost: "kb no longer has the record of it",
-  already_open: "its session is open in another terminal",
+  already_open: "its session runs somewhere else already",
   unknown: "the reason is not known",
 };
 

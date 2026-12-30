@@ -35,9 +35,9 @@ fn now_unix() -> i64 {
 
 /// One day of a time zone: its first second, and the first of the next day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Day {
+pub(crate) struct Day {
     date: NaiveDate,
-    since: i64,
+    pub(crate) since: i64,
     until: i64,
 }
 
@@ -54,7 +54,7 @@ fn day_start<Tz: TimeZone>(tz: &Tz, date: NaiveDate) -> Option<i64> {
 }
 
 /// `today`, `yesterday` or `YYYY-MM-DD`, in `tz`.
-fn parse_day<Tz: TimeZone>(word: &str, tz: &Tz, now: i64) -> Result<Day> {
+pub(crate) fn parse_day<Tz: TimeZone>(word: &str, tz: &Tz, now: i64) -> Result<Day> {
     let today = chrono::DateTime::from_timestamp(now, 0)
         .ok_or_else(|| anyhow!("the clock of this host is out of range"))?
         .with_timezone(tz)

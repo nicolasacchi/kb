@@ -24,7 +24,7 @@
 #   --list  print "<lane> <script>" for every script and exit.
 set -u
 
-EXPECTED=15
+EXPECTED=17
 
 LANE_1=(
   # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
@@ -34,6 +34,8 @@ LANE_2=(
   # kb-omp.ts's env/identity/slate surface (v0.44 X6: these used to SKIP
   # wherever bun was absent, i.e. in CI, so they pinned nothing).
   test-omp-slate.sh
+  # KBCMD - kb_search: the commands it runs, the reference it opens, its size.
+  test-omp-search.sh
   # DISP34 - the dispatch extension channel (watch child, gates, delivery seam).
   test-omp-dispatch.sh
   # v0.45 OC - the capture spawn path: owned (own process group),
@@ -54,6 +56,8 @@ LANE_3=(
   test-omp-left.sh
   # The wake sentence on `kb desk`, for a Claude Code and an omp session start.
   test-wake-desk.sh
+  # The start text on the groups of terminals, for both as well.
+  test-wake-group.sh
 )
 # Lane 4: the real-socket users (see the header). Keep them in one lane.
 LANE_4=(

@@ -18,7 +18,7 @@ pub const RECENT_SECS: i64 = 30 * 86_400;
 /// Most projects one answer has.
 pub const MAX_PROJECTS: usize = 200;
 /// How the prompt of a session starts that another agent asked for.
-const DISPATCHED: &str = "[kb-dispatch ";
+pub(super) const DISPATCHED: &str = "[kb-dispatch ";
 
 /// One newest capture as this list reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

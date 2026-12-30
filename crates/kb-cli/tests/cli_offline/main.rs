@@ -19,6 +19,7 @@ mod doctor_term_daemon;
 mod doctor_term_files;
 mod doctor_why_hook;
 mod fleet;
+mod group;
 mod hook_shell;
 mod import_memory;
 mod inbox;

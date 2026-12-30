@@ -24,6 +24,7 @@ import { BROWSER_HEADER, browserId } from "../terminal/browserId";
 import { beginLookRead, publishLooks, type Look } from "../terminal/toldLook";
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
+import type { GroupBy } from "./generated/GroupBy";
 import type { LiveState } from "./generated/LiveState";
 import type { TermItem } from "./generated/TermItem";
 import { decodeGoOn } from "./goOnDecode";
@@ -189,6 +190,8 @@ export interface LaunchResult {
    * runner both refuse anything else.
    */
   renderer?: "fullscreen";
+  /** It started, but its place could not be saved: it stands under its project. */
+  group_not_saved?: true;
 }
 
 /** The `POST /api/terms` body (`terms.rs` `LaunchBody`). */
@@ -210,6 +213,13 @@ export interface LaunchBody {
   rules?: false;
   /** The model a fresh session starts on; absent is the tool's own choice. */
   model?: string;
+  /**
+   * The id of the named group it starts in. Absent: where the session stands that it goes on from, else by its
+   * project. Only for a daemon that has groups: an older one refuses the body.
+   */
+  group?: string;
+  /** Only ever `true`: the session runs already, and the person asked for a second copy of it. */
+  second_copy?: true;
   /** How this page shows terminals; only for a runner that takes it (`terminal/liveLook.ts` adds both). */
   look?: Look;
   /** Only ever `true`: the tool stays on the theme it is set to. */
@@ -260,6 +270,7 @@ function nonNegInt(v: unknown): v is number {
 }
 
 const LOOKS: readonly Look[] = ["light", "dark"];
+const GROUP_BY: readonly GroupBy[] = ["you", "command", "inherited"];
 const LIVE_STATES: readonly LiveState[] = ["working", "stalled", "waiting", "cold", "finished", "presumed_ended"];
 
 /**
@@ -329,6 +340,20 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   // The repository of its folder, when a saved conversation says it: absent, the folder is all there is.
   const project = str(raw.project);
   if (project !== null && project !== "") row.project = project;
+  // The open named group it stands in, who put it there and when (`terminal/groups/`): absent, its project.
+  const group = str(raw.group);
+  const groupName = str(raw.group_name);
+  if (group !== null && group !== "" && groupName !== null && groupName !== "") {
+    row.group = group;
+    row.group_name = groupName;
+    const groupBy = oneOf(raw.group_by, GROUP_BY);
+    if (groupBy !== null) row.group_by = groupBy;
+    const groupHarness = str(raw.group_harness);
+    if (groupHarness !== null) row.group_harness = groupHarness;
+    const groupAt = num(raw.group_at_unix);
+    if (groupAt !== null) row.group_at_unix = groupAt;
+    if (raw.group_alone === true) row.group_alone = true;
+  }
   return row;
 }
 

@@ -92,7 +92,7 @@ describe("the group", () => {
   });
 
   it("for a caller without terminals it is one list of all that run now", () => {
-    m.rows = [live("a", { place: undefined }), live("b", { place: "inside" }), live("c", { state: "cold" })];
+    m.rows = [live("a", { place: undefined }), live("b", { place: "inside" }), live("c", { state: "cold", place: undefined })];
     render(ui({ everywhere: true }));
     expect(outside()!.querySelector("summary")!.textContent).toBe("Running now (2)");
     expect(helpers()).toBeNull();

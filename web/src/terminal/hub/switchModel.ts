@@ -1,6 +1,6 @@
 // HUBSWITCH — the switcher's pure grouping and stepping, shared by the hub's
-// switcher column and any other surface that lists terminals "This project" /
-// "Everywhere". No React, no DOM, no clock: rows in, rows or an id out. The
+// switcher column and any other surface that lists terminals "This project" (or
+// "This group", when the open terminal stands in a named one) / "Everywhere". No React, no DOM, no clock: rows in, rows or an id out. The
 // input is HUBCORE's `orderHub` output; nothing here re-sorts beyond a stable
 // "needs you leads" partition inside each group. The one exception is "Open"
 // (the terminals this browser tab keeps alive): it is in the order they were
@@ -11,6 +11,7 @@
 // Completed. HUBCORE keeps `tier === "ended"` exactly in step with it, so the
 // ended rows are also the tail of `orderHub` and never among `needsYouIds`.
 
+import { standsWith } from "../groups/groupPlace";
 import { needsYouIds, type HubRow } from "./termHub";
 
 export const SWITCH_OPEN_KEY = "kb-term-switch-open";
@@ -24,7 +25,9 @@ export interface SwitcherGroups {
    * `OPEN_GROUP_MIN`. A row here is in no other group.
    */
   open: HubRow[];
-  /** Live rows whose project equals the open terminal's project. */
+  /**
+   * Live rows that stand with the open terminal: in its named group, else those of its project that are in none.
+   */
   thisProject: HubRow[];
   /** Every other live row. */
   everywhere: HubRow[];
@@ -68,12 +71,14 @@ export function disconnectNames(open: readonly HubRow[]): ReadonlyMap<string, st
  * Split ordered hub rows into the switcher's groups. A null `currentProject`
  * (hub page, unknown id) yields no "This project" group. The open terminal
  * stays in its group; the component flags it. `held` is the ids of the
- * terminals this tab keeps alive, in opening order.
+ * terminals this tab keeps alive, in opening order. `currentGroup` is the named
+ * group the open terminal is drawn in: that then takes the place of its project.
  */
 export function groupSwitcher(
   rows: readonly HubRow[],
   currentProject: string | null,
   held: readonly string[] = [],
+  currentGroup: string | null = null,
 ): SwitcherGroups {
   const kept = heldRows(rows, held);
   const open = kept.length >= OPEN_GROUP_MIN ? kept : [];
@@ -83,19 +88,19 @@ export function groupSwitcher(
   for (const r of rows) {
     if (open.includes(r)) continue;
     if (r.run === "ended") ended.push(r);
-    else if (currentProject !== null && r.project === currentProject) thisProject.push(r);
+    else if (standsWith(r, currentProject, currentGroup)) thisProject.push(r);
     else everywhere.push(r);
   }
   return { open, thisProject: needsFirst(thisProject), everywhere: needsFirst(everywhere), ended };
 }
 
 /**
- * The order the keys walk: this project, then everywhere; ended excluded. It does not look at which terminals
+ * The order the keys walk: this group or project, then everywhere; ended excluded. It does not look at which terminals
  * are held, so a step never changes what the next step means (the open ones have keys of their own).
  */
 export function flattenSwitcher(rows: readonly HubRow[], currentId: string | null): HubRow[] {
   const cur = currentId === null ? undefined : rows.find((r) => r.term.id === currentId);
-  const g = groupSwitcher(rows, cur?.project ?? null);
+  const g = groupSwitcher(rows, cur?.project ?? null, [], cur?.placeId ?? null);
   return [...g.thisProject, ...g.everywhere];
 }
 

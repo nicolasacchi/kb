@@ -28,7 +28,7 @@
 
 use serde::Serialize;
 
-use super::{extract_sidecar_text_of, extract_subagents_block};
+use super::{extract_sidecar_text_block, extract_sidecar_text_of, extract_subagents_block};
 
 /// What an `?agent=` read of `GET /api/sessions/{sid}/view` says about the
 /// subagent whose turns it served.
@@ -82,6 +82,22 @@ pub fn subagent_text(html: &str, agent: &str) -> SubagentText {
             SubagentText::Stored { jsonl, truncated }
         }
     }
+}
+
+/// The stored lines of every subagent of one capture, as `(agent_id, lines)` in
+/// the order of the file: for each what [`subagent_text`] answers as `Stored`.
+/// The first one of two with the same id.
+pub fn stored_subagents(html: &str) -> Vec<(String, String)> {
+    let Some(rows) = extract_subagents_block(html) else {
+        return Vec::new();
+    };
+    let mut open: std::collections::HashSet<&str> =
+        rows.agents.iter().map(|a| a.agent_id.as_str()).collect();
+    extract_sidecar_text_block(html)
+        .into_iter()
+        .filter(|(agent, _)| open.remove(agent.as_str()))
+        .map(|(agent, text)| (agent, whole_lines(text).0))
+        .collect()
 }
 
 /// The byte range of the cut marker in one agent's stored text. A real
@@ -245,6 +261,22 @@ mod tests {
             _ => None,
         });
         assert_eq!(call, Some(("Read", true)), "the call carries its result");
+    }
+
+    #[test]
+    fn every_stored_subagent_is_listed_once_and_only_with_a_row() {
+        let raw = claude_sidecar();
+        let html = capture(&[("a1", raw.as_str())], true);
+        assert_eq!(stored_subagents(&html), [("a1".to_string(), raw.clone())]);
+        // Text that no row names cannot be opened, so it is not listed.
+        let others = [
+            ("journal".to_string(), raw.clone()),
+            ("a1".into(), raw.clone()),
+        ];
+        let twice: Vec<_> = others.iter().chain([&others[1]]).cloned().collect();
+        let html = replace_sidecar_text_block(&html, render_sidecar_text_block(&twice));
+        assert_eq!(stored_subagents(&html), [("a1".to_string(), raw)]);
+        assert!(stored_subagents("<pre>no blocks</pre>").is_empty());
     }
 
     #[test]

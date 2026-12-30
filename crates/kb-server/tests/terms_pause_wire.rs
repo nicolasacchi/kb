@@ -657,6 +657,39 @@ async fn a_session_that_runs_outside_kb_is_not_resumed_from_its_old_terminal() {
         .any(|r| r["op"] == "launch"));
 }
 
+/// The same without a beat: kb started after the session was last heard of, and
+/// only the runner knows that it still runs.
+#[tokio::test]
+async fn a_silent_session_that_runs_outside_is_not_resumed_from_its_old_terminal() {
+    let paused = golden("paused_memory_survives_reload");
+    let holders = serde_json::json!({"status": "ok", "data": {"holders": [{
+        "harness": "claude", "session_id": "11111111-2222-4333-8444-555555555555",
+        "pid": 7, "started_unix": 1, "place": "outside",
+    }]}});
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+    replies.insert("session_holders".to_string(), holders.to_string());
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = paused["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+    let row = row_of(&body, "c0ffee01").expect("the paused row");
+    assert_eq!(row["ended"]["resume"]["unavailable"], "already_open");
+    let resp = post(addr, "/api/terms/c0ffee01/resume")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let p: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(p["type"], "urn:kb:errors:resume-unavailable");
+    assert_eq!(p["reason"], "already_open");
+    assert_eq!(p["detail"], "It still runs outside kb. End it there first.");
+    let reqs = fake.reqs.lock().unwrap();
+    assert!(!reqs.iter().any(|r| r["op"] == "launch"));
+}
+
 #[tokio::test]
 async fn a_missing_working_directory_is_its_own_refusal() {
     let paused = golden("paused_memory_survives_reload");

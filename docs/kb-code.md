@@ -176,9 +176,9 @@ such a memory by the path it names, with
 `kb search "<path>" --mode keyword --kb <memory-corpus>` (over HTTP,
 `GET /api/search?kb=<memory-corpus>&mode=keyword&q=<path>` on the kb daemon),
 must check that the memory really contains the path, and must skip a hit whose
-`kb_status` is `forgotten`: search still returns withdrawn memories. The memory
-corpus is the one of the reviewed repo, so the agent runs `kb` from that repo's
-checkout or names the corpus. The by-path lookup
+`kb_status` is `forgotten`: a search in one named corpus still returns
+withdrawn memories. The memory corpus is the one of the reviewed repo, so the
+agent runs `kb` from that repo's checkout or names the corpus. The by-path lookup
 (`kb refs --by-target`, and `GET /api/doc-refs` here) does not see it: kb
 extracts code references from `<code>` elements only, and `kb remember` writes
 its text as plain paragraphs.

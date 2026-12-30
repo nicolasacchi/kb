@@ -14,7 +14,7 @@
 // view, not Enter in a text field, which only moves to the confirm view. What does
 // not count as a press is in launches/rowGuards.ts and pressGuards.ts.
 //
-// `prefill` is exactly `{ resumeSid }`. Harness and cwd are then derived from
+// `prefill` is exactly `{ resumeSid, anyway }`. Harness and cwd are then derived from
 // the FETCHED session row, never from a caller-supplied string. `first` names a
 // terminal or a project, never a folder: its row is looked up here. Every session
 // can be gone on with: the resume form asks for the tool when it can go on in more
@@ -81,6 +81,8 @@ import {
 } from "../launches/startTerminal";
 import { useTermLaunches } from "../launches/useLaunches";
 import { isModelName, modelChoices, startsOnModel, usedModels } from "../model/models";
+import { groupOfSession } from "../groups/groupPlace";
+import { useGroups } from "../groups/useGroups";
 import { ignoreHeldPress } from "../pressGuards";
 import { LaunchRules } from "../rules/LaunchRules";
 import { folderRefusal, makeFolder, placeRefused, type TermFolder } from "../starts/foldersApi";
@@ -104,7 +106,7 @@ import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { fullscreenGivesUp, useCanLaunchFullscreen, useFullscreenHarnesses } from "./useLaunchRenderers";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
-import { SECOND_COPY, type BusyPlace } from "./elsewhere";
+import { SECOND_COPY, stillRuns, type BusyPlace } from "./elsewhere";
 import {
   groupCwdsByProject,
   isPlainResumeToken,
@@ -120,14 +122,17 @@ export type LaunchDialogProps = {
   onLaunched(id: string, harness: string): void;
   /// `terminal_admitted` from `GET /api/identity`; false renders nothing.
   admitted: boolean;
-  /// The ONLY prefill: a session id. Harness and cwd come from its row.
-  prefill?: { resumeSid: string };
+  /// The ONLY prefill: a session id. Harness and cwd come from its row. `anyway`: it runs, and a second copy was
+  /// asked for on its page.
+  prefill?: { resumeSid: string; anyway?: boolean };
   /// Open at the past sessions, to choose one.
   past?: boolean;
   /// Whose New session button was pressed: its project comes first.
   first?: StartsDoor;
   /// Where the sessions run that run in no terminal of their own.
   busy?: ReadonlyMap<string, BusyPlace>;
+  /// The id of the named group whose heading asked for a new session: it starts there.
+  group?: string;
 };
 
 /// `start`: the projects, or the form when there are none. `all`: every project. `change`: the form as a row filled it
@@ -159,7 +164,7 @@ export function LaunchDialog(props: LaunchDialogProps) {
   return <LaunchBody {...props} />;
 }
 
-function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchDialogProps) {
+function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: LaunchDialogProps) {
   const phone = usePhonePanel();
   const [page, setPage] = useState<Page>(past === true ? "past" : "start");
   // The view that Back leads to: a row can be changed from the full list too.
@@ -252,6 +257,14 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
   const { terms, isLoading: termsLoading, isError: termsError } = useTerms();
   // An empty list that comes from a read that failed says nothing.
   const termsKnown = !termsLoading && !(termsError && terms.length === 0);
+  // The named groups, where the daemon has any: one line, filled in for a heading's or a terminal's own New session.
+  const { open: openGroups } = useGroups();
+  const [groupPick, setGroupPick] = useState<string | undefined>(group);
+  const [groupDoor] = useState(first);
+  const doorGroup = groupDoor !== undefined && "term" in groupDoor ? terms.find((t) => t.id === groupDoor.term)?.group : undefined;
+  const openGroup = (id: string | undefined) => openGroups.find((g) => g.id === id);
+  /** Where `t` starts. A session that goes on stays where it is unless a group was chosen here. */
+  const groupFor = (t: LaunchTarget) => openGroup(groupPick ?? (t.sid === undefined ? doorGroup : undefined));
   const { atCap } = useAtCap();
   const groups = useMemo(() => groupCwdsByProject(sessionsQ.data?.sessions ?? []), [sessionsQ.data]);
   const suggestions = useMemo(
@@ -301,7 +314,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
   const listed: StartRow[] = [];
   if (shownRows !== null && page === "all") listed.push(...shownRows.all);
   else if (shownRows !== null) listed.push(...(shownRows.door === null ? [] : [shownRows.door]), ...shownRows.short);
-  const counts = useSettledClick([{ id: fresh.done === null ? page : `${page} ${fresh.done.path}` }, ...listed.map((r) => ({ id: rowKey(r) }))]);
+  // The line of the groups stands above the rows: when it comes, they have moved.
+  const counts = useSettledClick([{ id: fresh.done === null ? page : `${page} ${fresh.done.path}` }, { id: openGroups.length > 0 ? "groups" : "" }, ...listed.map((r) => ({ id: rowKey(r) }))]);
 
   const usually = usualModel(starts.data, harness);
   const models = useMemo(() => modelChoices(harness, usedModels(harness), [], sessionsQ.data?.sessions ?? []), [harness, sessionsQ.data]);
@@ -360,10 +374,18 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
       sid: r.segment_of ?? r.session_id,
       name: r.display_name,
       ...(to === r.harness ? {} : { from: r.harness }),
+      ...(prefill?.anyway === true ? { secondCopy: true as const } : {}),
     };
   };
   const resumeAs = resuming === null ? null : resumeTarget(resuming, resumeIn, resumeCwd, goneCwd);
-  const runsIn = resuming === null ? undefined : busy?.get(resuming.segment_of ?? resuming.session_id);
+  // Another tool starts a session of its own from it: that is no second copy.
+  const runsIn = resuming === null || resumeAs?.from !== undefined ? undefined : busy?.get(resuming.segment_of ?? resuming.session_id);
+  const runsLine =
+    runsIn === undefined
+      ? null
+      : prefill?.anyway !== true
+        ? stillRuns(runsIn)
+        : `${runsIn === "outside" ? "It runs outside kb now." : "It runs in one of your terminals now."} ${SECOND_COPY}`;
   const resumeInvalid = resumeAs === null ? null : validateCwd(resumeAs.cwd);
 
   const cwdTrim = cwd.trim();
@@ -532,7 +554,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
     setGoneStart(null);
     const ctl = new AbortController();
     inflight.current = ctl;
-    startTerminal(t, text, press, ctl.signal).then(
+    const into = groupFor(t);
+    startTerminal(into === undefined ? t : { ...t, group: into.id }, text, press, ctl.signal).then(
       (id) => {
         if (id === null || ctl.signal.aborted) return;
         onLaunched(id, t.harness);
@@ -766,6 +789,21 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
   else if (found) goLabel = "Start there";
   else if (isNew && done !== null) goLabel = error === null ? "Start" : "Start again";
   else if (isNew) goLabel = "Create and start";
+  // It is said before it starts, also where it stays because its session is there.
+  const groupName = target === null ? undefined : (groupFor(target)?.name ?? (target.sid === undefined ? undefined : groupOfSession(terms, target.sid)?.name));
+  const groupLine = openGroups.length > 0 && prefillSid === undefined && page !== "past" && (
+    <label className="kb-launch__group">
+      <span>Group</span>
+      <select data-testid="launch-group" value={openGroup(groupPick ?? doorGroup)?.id ?? ""} onChange={(e) => setGroupPick(e.target.value)}>
+        <option value="">None (by project)</option>
+        {openGroups.map((g) => (
+          <option key={g.id} value={g.id}>
+            {g.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
 
   const confirmView = target && (
     <div className="kb-launch__confirm" data-testid="launch-confirm-view">
@@ -796,6 +834,15 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
             <code>{launchHarnessLabel(target.harness)}</code>
           </dd>
         </div>
+        {groupName !== undefined && (
+          <div>
+            <dt>Group</dt>
+            <dd data-testid="launch-confirm-group">
+              <span className="kb-launch__sr">Group: </span>
+              <bdi>{groupName}</bdi>
+            </dd>
+          </div>
+        )}
         {target.renderer === "fullscreen" && (
           <div>
             <dt>Renderer</dt>
@@ -1056,9 +1103,9 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
               <dd>{resumeAs.name}</dd>
             </div>
           </dl>
-          {runsIn !== undefined && (
+          {runsLine !== null && runsLine !== error && (
             <p role="alert" className="kb-launch__err" data-testid="launch-runs-elsewhere">
-              {runsIn === "outside" ? "It runs outside kb now." : "It runs inside one of your terminals now."} {SECOND_COPY}
+              {runsLine}
             </p>
           )}
           {goneCwd !== null && (
@@ -1196,6 +1243,13 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
         )}
       </div>
     </form>
+  );
+
+  const newProjectForm = (
+    <NewProjectForm of={fresh} touched={touched} onNext={review} onBack={leavePage} onUseFolder={() => existingFolder(harness)}>
+      {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
+      <LaunchPlanLimit harness={harness} />
+    </NewProjectForm>
   );
 
   const pastSessions = (
@@ -1337,15 +1391,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy }: LaunchD
         resumeView
       ) : page === "past" ? (
         pastPage
-      ) : page === "new" ? (
-        <NewProjectForm of={fresh} touched={touched} onNext={review} onBack={leavePage} onUseFolder={() => existingFolder(harness)}>
-          {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
-          <LaunchPlanLimit harness={harness} />
-        </NewProjectForm>
-      ) : page === "path" || page === "change" ? (
-        newForm
       ) : (
-        startPage
+        <>
+          {groupLine}
+          {page === "new" ? newProjectForm : page === "path" || page === "change" ? newForm : startPage}
+        </>
       )}
     </div>
   );

@@ -14,6 +14,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermRow } from "../../api/terms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { noteTerms } from "../openAs";
+import { holdPlaces, useHeldPlaces } from "../groups/heldPlaces";
 import { useTerms } from "../useTerms";
 import type { AutoNameEntry } from "./autoName";
 import { joinHub, orderHub, type HubPrefs, type HubRow } from "./termHub";
@@ -24,6 +25,8 @@ interface Joined {
   terms: readonly TermRow[];
   live: readonly LiveStatusRow[];
   prefs: HubPrefs;
+  /** `useHeldPlaces()`: where the rows are drawn may differ though the rows are the same. */
+  places: number;
   rows: HubRow[];
 }
 
@@ -77,7 +80,7 @@ function samePrefs(a: HubPrefs, b: HubPrefs): boolean {
  * with the same term list, the same live rows and equal prefs, it answers the
  * same array (so the callers' own memos and effects hold too).
  */
-function switchRows(terms: readonly TermRow[], live: readonly LiveStatusRow[], prefs: HubPrefs): HubRow[] {
+function switchRows(terms: readonly TermRow[], live: readonly LiveStatusRow[], prefs: HubPrefs, places: number): HubRow[] {
   const held = last;
   let prefsHeld = false;
   if (held !== null) {
@@ -86,11 +89,11 @@ function switchRows(terms: readonly TermRow[], live: readonly LiveStatusRow[], p
       alike.add(prefs);
       prefsHeld = true;
     }
-    if (prefsHeld && sameList(terms, held.terms) && sameList(live, held.live)) return held.rows;
+    if (prefsHeld && places === held.places && sameList(terms, held.terms) && sameList(live, held.live)) return held.rows;
   }
   if (!prefsHeld) alike = new WeakSet();
-  const rows = orderHub(joinHub(terms, live, prefs)).rows;
-  last = { terms, live, prefs: held !== null && prefsHeld ? held.prefs : prefs, rows };
+  const rows = holdPlaces(orderHub(joinHub(terms, live, prefs)).rows);
+  last = { terms, live, prefs: held !== null && prefsHeld ? held.prefs : prefs, places, rows };
   return rows;
 }
 
@@ -98,8 +101,9 @@ export function useSwitchRows(): HubRow[] {
   const { terms } = useTerms();
   const live = useLiveSessions();
   const prefs = useTermPrefs();
+  const places = useHeldPlaces();
   const liveRows = live.rows;
-  const rows = switchRows(terms, liveRows, prefs);
+  const rows = switchRows(terms, liveRows, prefs, places);
   useEffect(() => {
     // Every caller's effect sees the same answers: the first one writes, the rest return here.
     if (remembered !== null && sameList(terms, remembered.terms) && sameList(liveRows, remembered.live)) return;

@@ -267,6 +267,12 @@
   margin-top: var(--pad-2);
   padding-inline: var(--pad-3);
 }
+/* Closed groups stay in it, so it may be long. */
+.kb-wlog__groupmenu {
+  max-width: min(360px, 90vw);
+  max-height: 60vh;
+  overflow-y: auto;
+}
 .kb-wlog__stale {
   display: flex;
   flex-wrap: wrap;

@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SearchHit } from "../api/client";
-import type { RecollectSessionOut } from "../api/generated/RecollectSessionOut";
 import type { CorpusRow } from "./corpora";
-import { aroundWords, conversationLine, documentsElsewhere, lookOf, looksOf, memoryHits } from "./searchParts";
+import { byWords, documentsElsewhere, lookOf, looksOf, memoryHits, nearWords, postKind, postState, tooLong, whenOf, whenRange } from "./searchParts";
 
 const KBS: CorpusRow[] = [
   { name: "notes", kind: "documents" },
@@ -18,10 +17,15 @@ describe("the kinds", () => {
     expect([null, "all", "x", "memories"].map(lookOf)).toEqual(["all", "all", "all", "memories"]);
   });
   it("only what this install holds is offered", () => {
-    expect(looksOf(KBS)).toEqual(["all", "documents", "conversations", "memories"]);
-    expect(looksOf(KBS.slice(0, 3))).toEqual(["all", "documents", "memories"]);
-    expect(looksOf(KBS.slice(0, 2))).toEqual(["documents"]);
-    expect(looksOf([])).toEqual(["documents"]);
+    expect(looksOf(KBS, true)).toEqual(["all", "documents", "conversations", "memories", "boards"]);
+    expect(looksOf(KBS.slice(0, 3), false)).toEqual(["all", "documents", "memories"]);
+    expect(looksOf(KBS.slice(0, 2), true)).toEqual(["all", "documents", "boards"]);
+    expect(looksOf(KBS.slice(0, 2), false)).toEqual(["documents"]);
+    expect(looksOf([], null)).toEqual(["documents"]);
+  });
+  it("while nobody knows whether there is a board, the chip is there where others are", () => {
+    expect(looksOf(KBS, null)).toContain("boards");
+    expect(looksOf(KBS.slice(0, 2), null)).toEqual(["documents"]);
   });
 });
 
@@ -37,31 +41,61 @@ describe("a wide answer", () => {
   });
 });
 
-describe("the line of a conversation", () => {
-  const s = (more: object) => ({ display_name: "The name", ...more }) as unknown as RecollectSessionOut;
-  it("is the text that holds the words, wherever that is", () => {
-    const both = { summary: "about disks", first_user_prompt: "why is it slow", outcome: "The index was moved." };
-    expect(conversationLine(s(both), "index")).toBe("The index was moved.");
-    expect(conversationLine(s(both), "SLOW")).toBe("why is it slow");
+describe("what is only near", () => {
+  const hits = [hit("notes", { id: "a" }), hit("notes", { id: "b", by_meaning: true }), hit("notes", { id: "c" })];
+  const ids = (h: SearchHit[]) => h.map((x) => x.id);
+  it("is apart from what holds the words, and each keeps its order", () => {
+    const { found, near } = byWords(hits, false);
+    expect([ids(found), ids(near)]).toEqual([["a", "c"], ["b"]]);
   });
-  it("found by its meaning alone, it is what was asked", () => {
-    expect(conversationLine(s({ summary: "about disks", first_user_prompt: "why is it slow" }), "latency")).toBe("why is it slow");
-  });
-  it("does not say the name twice", () => {
-    expect(conversationLine(s({ first_user_prompt: "The name" }), "name")).toBe("");
+  it("is the answer when only the meaning was asked", () => {
+    expect(ids(byWords(hits, true).found)).toEqual(["a", "b", "c"]);
   });
 });
 
-describe("aroundWords", () => {
-  it("brings the first match into a short piece of the text, on a word", () => {
-    const text = `${"before ".repeat(40)}the needle ${"after ".repeat(80)}`;
-    const cut = aroundWords(text, ["needle"]);
-    expect(cut.indexOf("needle")).toBeGreaterThan(0);
-    expect(cut.indexOf("needle")).toBeLessThan(70);
-    expect(cut.startsWith("… before")).toBe(true);
-    expect(cut.endsWith(" …")).toBe(true);
+describe("a time", () => {
+  // Local time, so the test holds in every zone.
+  const at = (day: number, hour = 0) => new Date(2026, 5, day, hour).getTime();
+  const NOW = at(15, 13);
+  it("is whole days of this clock, today among them", () => {
+    expect(whenRange("today", NOW)).toEqual({ since_unix: at(15) / 1000 });
+    expect(whenRange("yesterday", NOW)).toEqual({ since_unix: at(14) / 1000, until_unix: at(15) / 1000 });
+    expect(whenRange("week", NOW)).toEqual({ since_unix: at(9) / 1000 });
+    expect(whenRange("month", NOW)).toEqual({ since_unix: at(15 - 29) / 1000 });
+    expect(whenRange(null, NOW)).toEqual({});
   });
-  it("leaves a short text as it is", () => {
-    expect(aroundWords("a short text", ["text"])).toBe("a short text");
+  it("nonsense in the address is any time", () => {
+    expect([null, "x", "week"].map(whenOf)).toEqual([null, null, "week"]);
+  });
+});
+
+describe("a post", () => {
+  it("says in plain words what it is and what became of it", () => {
+    expect(postKind("tried")).toBe("tried and failed");
+    expect(postState({ state: "open", archived: false })).toBe("");
+    expect(postState({ state: "open", archived: true })).toBe("archived");
+    expect(postState({ state: "answered", archived: true })).toBe("answered");
+  });
+});
+
+describe("a long text", () => {
+  it("is measured in characters, as the daemon does", () => {
+    expect(tooLong("\u{1F600}".repeat(500))).toBe(false);
+    expect(tooLong("x".repeat(501))).toBe(true);
+  });
+});
+
+describe("one wrong letter", () => {
+  it("the word is proposed as the documents write it, and the rest of the question stays", () => {
+    expect(nearWords("the rasberry text", ["About the Raspberry"])).toBe("the raspberry text");
+  });
+  it("nothing is proposed for a word that is there, is short, or is the beginning of theirs", () => {
+    expect(nearWords("backup", ["Backup of the server"])).toBeNull();
+    expect(nearWords("bakc", ["back"])).toBeNull();
+    expect(nearWords("backup", ["backups"])).toBeNull();
+    expect(nearWords("garden", ["window"])).toBeNull();
+  });
+  it("accents make no other word", () => {
+    expect(nearWords("perche", ["Perché"])).toBeNull();
   });
 });

@@ -59,7 +59,7 @@ export function runOfLive(row: { state: LiveState; blocked: boolean }): Exclude<
   return "idle";
 }
 
-/** A session that a program reports as running now: not a saved one, not one that went quiet or ended. */
+/** A session that a program reports as running now: not a saved one, not one that went quiet or ended. A quiet one can still run: `place` says so. */
 export function runningNow(row: Pick<LiveStatusRow, "source" | "state">): boolean {
   return row.source === "hook" && (row.state === "working" || row.state === "stalled" || row.state === "waiting");
 }

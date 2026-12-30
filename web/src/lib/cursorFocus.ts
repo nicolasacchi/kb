@@ -29,5 +29,5 @@ export function followCursor(list: HTMLElement | null): void {
   const held = document.activeElement;
   if (!list || !held || !list.contains(held)) return;
   const item = list.querySelector<HTMLElement>('[data-kb-cursor="true"]');
-  if (item && !item.contains(held)) item.querySelector<HTMLElement>("a[href]")?.focus({ preventScroll: true });
+  if (item && !item.contains(held)) item.querySelector<HTMLElement>(".kb-search-card__link, a[href]")?.focus({ preventScroll: true });
 }

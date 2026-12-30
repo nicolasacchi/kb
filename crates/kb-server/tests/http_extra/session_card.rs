@@ -1911,6 +1911,7 @@ async fn a_beat_only_bound_session_gets_a_live_only_card() {
     assert_eq!(card["summary"]["harness"], "claude");
     assert_eq!(card["summary"]["project_slug"], "projname");
     assert_eq!(card["summary"]["resume"], "claude -r live-only-1");
+    assert!(card["summary"].get("resume_in_folder").is_none(), "{card}");
     // Live lane from the registry.
     assert_eq!(card["live"]["available"], true, "{card}");
     assert_eq!(card["live"]["state"], "working", "{card}");
@@ -2098,6 +2099,103 @@ async fn a_non_admitted_caller_sees_no_terminal_affordance_on_a_live_only_card()
     ];
     for key in card["terminal"].as_object().unwrap().keys() {
         assert!(allowed.contains(&key.as_str()), "unexpected field {key}");
+    }
+}
+
+/// The resume line with its folder: the one the session was started in, for
+/// Claude only, and always the folder of the session the id names (a subagent's
+/// root, a later part's first part). A token caller gets none, and `resume` is
+/// the same for everybody.
+#[tokio::test]
+async fn the_resume_line_names_the_folder_of_the_session_its_id_names() {
+    let fake_dir = tempfile::tempdir().unwrap();
+    let replies =
+        std::collections::HashMap::from([("list".to_string(), runner_list_reply(&["abc123"]))]);
+    let fake = spawn_fake_runner(fake_dir.path(), replies);
+    let (_tmp, addr, paths) = boot_terminal(fake.socket.clone()).await;
+    let client = reqwest::Client::new();
+    {
+        let mut db = open_db(&paths);
+        let mut put = |sid: &str, cwd: Option<&str>, edit: &dyn Fn(&mut SessionRow)| {
+            let mut r = row(&format!("art-{sid}"), sid, 1_000);
+            r.cwd = cwd.map(str::to_string);
+            edit(&mut r);
+            db.sessions_upsert(&r).unwrap();
+        };
+        put("one", Some("/work/my dir"), &|_| {});
+        // Most of its work was in a folder below the one it was started in.
+        put("moved", Some("/work/alpha/web"), &|r| {
+            r.all_cwds = Some(r#"["/work/alpha","/work/alpha/web"]"#.into());
+        });
+        put("child", Some("/work/elsewhere"), &|r| {
+            r.root_session_id = Some("moved".into());
+            r.parent_session_id = Some("moved".into());
+        });
+        put("one-p02", Some("/work/elsewhere"), &|r| {
+            r.segment_of = Some("one".into());
+            r.segment_idx = Some(2);
+        });
+        put("orphan", Some("/work/elsewhere"), &|r| {
+            r.root_session_id = Some("never-captured".into());
+        });
+        put("nowhere", None, &|_| {});
+        put("newline", Some("/work/a\nb"), &|_| {});
+        // The list of its folders cannot be read: `cwd` may be a later one.
+        put("unreadable", Some("/work/alpha"), &|r| {
+            r.all_cwds = Some("not json".into());
+        });
+        put("omp-1", Some("/work/alpha"), &|r| r.harness = "omp".into());
+    }
+    for (sid, resume, with_folder) in [
+        (
+            "one",
+            "claude -r one",
+            Some("cd '/work/my dir' && claude -r one"),
+        ),
+        (
+            "moved",
+            "claude -r moved",
+            Some("cd '/work/alpha' && claude -r moved"),
+        ),
+        (
+            "child",
+            "claude -r moved",
+            Some("cd '/work/alpha' && claude -r moved"),
+        ),
+        (
+            "one-p02",
+            "claude -r one",
+            Some("cd '/work/my dir' && claude -r one"),
+        ),
+        ("orphan", "claude -r never-captured", None),
+        ("nowhere", "claude -r nowhere", None),
+        ("newline", "claude -r newline", None),
+        ("unreadable", "claude -r unreadable", None),
+        ("omp-1", "omp -r omp-1", None),
+    ] {
+        let path = format!("/api/sessions/{sid}/card");
+        let (status, card, _) = get_json(&client, addr, &path).await;
+        assert_eq!(status, 200, "{card}");
+        assert_eq!(card["summary"]["resume"], resume, "{sid}");
+        assert_eq!(
+            card["summary"]
+                .get("resume_in_folder")
+                .and_then(Value::as_str),
+            with_folder,
+            "{sid}"
+        );
+
+        let resp = client
+            .get(url(addr, &path))
+            .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let card: Value = resp.json().await.unwrap();
+        assert_eq!(card["terminal"]["admitted"], false, "{sid}");
+        assert_eq!(card["summary"]["resume"], resume, "{sid}");
+        assert!(card["summary"].get("resume_in_folder").is_none(), "{sid}");
     }
 }
 

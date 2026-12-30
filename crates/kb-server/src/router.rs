@@ -372,6 +372,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // filename/suffix to a single artifact (drives `kb find` and
         // the `--path` flag on `kb comments`).
         .route("/kb/{kb}/lookup", get(routes::lookup::lookup))
+        // The same question over every corpus, session, board and terminal: what
+        // is this link, id or name. A POST for the reason given at
+        // `/sessions/find`.
+        .route("/lookup", post(routes::lookup_all::lookup))
         // Cross-artifact edges (kind = 'link'); backs the SPA atlas view.
         .route("/kb/{kb}/edges", get(routes::atlas::list_edges))
         // W1.B — deterministic c-TF-IDF cluster labels, refreshed on every
@@ -644,6 +648,15 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/ideas/{id}/line", put(terminal::ideas::into_line))
         .route("/ideas/{id}/line", delete(terminal::ideas::out_of_line))
         .route("/ideas/queue", put(terminal::ideas::set_queue))
+        // The named groups of terminals: an agent may only fill the empty place of
+        // its own terminal (`join`, `new`); what makes, moves and closes for the
+        // operator is of the terminal tier and has its gate in the handler.
+        .route("/groups", get(terminal::groups::list))
+        .route("/groups", post(terminal::groups::add))
+        .route("/groups/join", post(terminal::groups::join))
+        .route("/groups/new", post(terminal::groups::make))
+        .route("/groups/place", post(terminal::groups::place))
+        .route("/groups/{id}", patch(terminal::groups::patch))
         // The operator's rules for new sessions (same tier, same gate).
         .route("/term-rules", get(terminal::rules::list))
         .route("/term-rules", put(terminal::rules::write))
@@ -680,6 +693,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/usage-limits", get(terminal::usage_limits::get))
         // Whose tokens the last hours were (terminal tier, as above).
         .route("/usage-by-session", get(terminal::usage_by_session::get))
+        // The one search in conversations. A read: it is a POST because the
+        // words travel in the body, and a proxy logs whole addresses. The same
+        // posture as `/sessions/recollect`; the terminal tier has its own
+        // (`/terms/search/past`). Static, so it wins over `/{session_id}`.
+        .route("/sessions/find", post(routes::sessions_find::find))
         .route("/sessions/beat", post(routes::sessions::beat))
         // LIVEWORDS — kb's omp extension reports the message being written,
         // while somebody looks (the beat's posture; memory only, answered by
@@ -699,6 +717,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/sessions/live-touches",
             get(routes::sessions::live_touches),
         )
+        // The search over the posts of every board. Not under `/slates/`, where
+        // it would be the name of a board. A POST for the reason given at
+        // `/sessions/find`; it writes nothing, not even a cursor.
+        .route("/slates-search", post(routes::slates_search::search))
         // SL2 (`docs/research/kb-slate-design-2026-09.html` §9) — the
         // per-project blackboard. Daemon-wide (NO `{kb}` segment: a slate
         // keys on a PROJECT, and a project maps to several kbs or none —

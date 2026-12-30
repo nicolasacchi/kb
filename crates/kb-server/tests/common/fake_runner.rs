@@ -1,7 +1,7 @@
-//! A FAKE unix runner for the terminal tests: it answers `list` with the
-//! terminals it was given and serves `fs_tail` and `fs_agents` by running the
-//! runner's real readers (`kb_term::runner::{tail, agents}`) against synthetic
-//! transcripts on disk, so the whole path (binding, runner op, scrub,
+//! A FAKE unix runner for the terminal tests: it answers `list` and `exists`
+//! from the terminals it was given and serves `fs_tail` and `fs_agents` by
+//! running the runner's real readers (`kb_term::runner::{tail, agents}`)
+//! against synthetic transcripts on disk, so the whole path (binding, runner op, scrub,
 //! interpretation, cache, wire) is exercised without a mount or a host. Shared
 //! by the terminal tail and agents tests and the guest session tests; every
 //! payload is synthetic.
@@ -35,6 +35,8 @@ pub struct Fake {
     pub mode: Arc<Mutex<Mode>>,
     /// How long `fs_tail` takes to answer (single-flight tests).
     pub delay_ms: Arc<AtomicUsize>,
+    /// The same for `exists`.
+    pub exists_delay_ms: Arc<AtomicUsize>,
     pub socket: std::path::PathBuf,
     pub projects: std::path::PathBuf,
     _dir: tempfile::TempDir,
@@ -90,6 +92,7 @@ pub fn spawn_fake() -> Fake {
 }
 
 pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
+    let ids: Vec<serde_json::Value> = terms.iter().map(|t| t["id"].clone()).collect();
     let list = serde_json::json!({"status":"ok","data": terms}).to_string();
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("runner.sock");
@@ -100,6 +103,8 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
     let reqs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
     let mode = Arc::new(Mutex::new(Mode::Real));
     let delay_ms = Arc::new(AtomicUsize::new(0));
+    let exists_delay_ms = Arc::new(AtomicUsize::new(0));
+    let exists_delay = exists_delay_ms.clone();
     let (c, r, m, d, p) = (
         conns.clone(),
         reqs.clone(),
@@ -115,6 +120,7 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
             };
             c.fetch_add(1, Ordering::SeqCst);
             let (r, m, d, p, list) = (r.clone(), m.clone(), d.clone(), p.clone(), list.clone());
+            let (ids, exists_delay) = (ids.clone(), exists_delay.clone());
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -125,6 +131,12 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
                 r.lock().unwrap().push(v.clone());
                 let reply = match v["op"].as_str().unwrap_or_default() {
                     "list" => list,
+                    "exists" => {
+                        let ms = exists_delay.load(Ordering::SeqCst) as u64;
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        let exists = ids.contains(&v["id"]);
+                        serde_json::json!({"status":"ok","data":{"exists": exists}}).to_string()
+                    }
                     "fs_agents" => {
                         let mode = *m.lock().unwrap();
                         agents_reply(mode, v, &p)
@@ -191,6 +203,7 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
         reqs,
         mode,
         delay_ms,
+        exists_delay_ms,
         socket: sock,
         projects,
         _dir: dir,

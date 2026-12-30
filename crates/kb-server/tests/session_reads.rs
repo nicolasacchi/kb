@@ -11,6 +11,7 @@ mod common;
 use kb_core::config::{DaemonSection, DefaultsSection, KbConfig, KbSection, UiSection};
 use kb_core::paths::KbPaths;
 use kb_core::storage::actor::{MessageClass, MessageTap};
+use kb_core::storage::schema::Doc;
 use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
 use kb_server::KbHandles;
@@ -391,4 +392,236 @@ async fn live_status_leaves_out_corpora_without_sessions() {
     assert_eq!(runs["source"], "hook", "{runs}");
     assert_eq!(runs["resume"], "omp -r s-root", "{runs}");
     assert_eq!(runs["name"], "s-runs in gamma", "{runs}");
+}
+
+/// A capture as the search index holds it, matching "quokka" `times` times.
+fn capture_doc(sid: &str, times: usize) -> Doc {
+    // The quieter a text, the longer: both lower its place.
+    let body = format!("{} {}", "quokka ".repeat(times), "filler ".repeat(40));
+    Doc {
+        id: format!("capture-{sid}"),
+        path: format!("/gone/{sid}.html"),
+        title: format!("Talk {sid}"),
+        body,
+        headings: String::new(),
+        code: String::new(),
+        prompt: None,
+        body_text_excerpt: format!("digest of {sid}"),
+        embedding: None,
+        kb_category: Some("memory-session".to_string()),
+        prompt_size_bytes: 0,
+        size_kb: 1,
+        js_loc: "none".to_string(),
+        css_loc: "none".to_string(),
+        svg_count: 0,
+        has_svg: false,
+        has_form: false,
+        has_canvas: false,
+        has_animation: false,
+        has_details: false,
+        has_script: false,
+        has_drag: false,
+        has_math: false,
+        mtime_unix: 1,
+        indexed_at_unix: 1,
+        created_unix: None,
+        table_count: 0,
+        code_block_count: 0,
+        word_count: 1,
+        longread: false,
+        tags_csv: String::new(),
+        kb_status: None,
+        kb_severity: None,
+        kb_salience: None,
+        kb_decay: None,
+        kb_supersedes: None,
+        kb_session: None,
+        kb_summary: None,
+        content_hash: None,
+        task_done: None,
+        task_total: None,
+        kb_memory_type: None,
+        kb_source: None,
+        kb_author: None,
+        kb_source_kb: None,
+        kb_source_artifact: None,
+        kb_source_anchor: None,
+    }
+}
+
+impl Daemon {
+    /// Captures that a search finds: `(row, how often it says "quokka")`.
+    async fn add_captures(&self, captures: Vec<(SessionRow, usize)>) {
+        let storage = &self.handles.kbs[&KbName::new(KBS[0]).unwrap()].storage;
+        let mut docs = Vec::new();
+        for (row, times) in captures {
+            docs.push(capture_doc(&row.session_id, times));
+            storage.sessions_upsert(row).await.unwrap();
+        }
+        storage.upsert_docs(docs).await.unwrap();
+    }
+
+    /// The sessions `recollect` answers with, best first, and the whole answer.
+    async fn recollect(&self, more: &str) -> (Vec<String>, Value) {
+        let path = format!("/api/sessions/recollect?q=quokka&limit=30{more}");
+        let got = self.get(&path).await;
+        let rows = got["sessions"].as_array().unwrap();
+        let sid = |r: &Value| r["session_id"].as_str().unwrap().to_string();
+        (rows.iter().map(sid).collect(), got)
+    }
+}
+
+fn capture_row(sid: &str, folder: &str, days_ago: (i64, i64), harness: &str) -> SessionRow {
+    let now = chrono::Utc::now().timestamp();
+    SessionRow {
+        artifact_id: format!("capture-{sid}"),
+        session_id: sid.to_string(),
+        started_at: now - days_ago.0 * 86_400,
+        ended_at: now - days_ago.1 * 86_400,
+        source_relative: format!("{sid}.html"),
+        cwd: Some(format!("/w/{folder}")),
+        project_key: Some(format!("-w-{folder}")),
+        project_slug: Some(folder.to_string()),
+        harness: harness.to_string(),
+        ..Default::default()
+    }
+}
+
+/// 200 captures of another project, tool, folder and time match the words
+/// better. None of them takes a place from the one that is asked for.
+#[tokio::test]
+async fn recollect_filters_before_it_counts_captures() {
+    let d = boot().await;
+    let mut captures: Vec<(SessionRow, usize)> = (0..200)
+        .map(|i| {
+            let sid = format!("s-loud-{i:03}");
+            (capture_row(&sid, "kitchen", (90, 80), "claude"), 20)
+        })
+        .collect();
+    captures.push((capture_row("s-right", "garden", (12, 3), "omp"), 1));
+    captures.push((capture_row("s-older", "garden", (30, 20), "codex"), 1));
+    d.add_captures(captures).await;
+
+    // The fixture is what it says: without a filter the right one is not seen.
+    let (all, got) = d.recollect("").await;
+    assert_eq!(all.len(), 30, "{got}");
+    assert!(all.iter().all(|s| s.starts_with("s-loud")), "{got}");
+
+    for (filter, want) in [
+        ("&project=garden", &["s-right", "s-older"][..]),
+        ("&folder=garden", &["s-right", "s-older"][..]),
+        ("&folder=/w/garden", &["s-right", "s-older"][..]),
+        // Begun 12 days ago and used 3 days ago.
+        ("&since=week", &["s-right"][..]),
+        ("&since=month", &["s-right", "s-older"][..]),
+        ("&harness=omp", &["s-right"][..]),
+        ("&harness=omp,codex", &["s-right", "s-older"][..]),
+        ("&project=garden&harness=codex", &["s-older"][..]),
+        ("&project=kitchen&since=week", &[][..]),
+    ] {
+        let (mut sids, got) = d.recollect(filter).await;
+        let mut want = want.to_vec();
+        // Which of the two is first is the ranking's business.
+        sids.sort();
+        want.sort();
+        assert_eq!(sids, want, "{filter}: {got}");
+        // Every capture these keep was looked at.
+        assert!(got.get("more_not_read").is_none(), "{filter}: {got}");
+        assert!(got.get("degraded").is_none(), "{filter}: {got}");
+    }
+    let (sids, got) = d.recollect("&harness=claude").await;
+    assert_eq!(sids.len(), 30, "{got}");
+
+    let bad = format!("http://{}/api/sessions/recollect?q=x&harness=cla", d.addr);
+    assert_eq!(reqwest::get(bad).await.unwrap().status().as_u16(), 400);
+}
+
+/// The helpers of one session match best and are more than one reading of the
+/// corpus holds. They are one conversation, so the search goes on to the others.
+#[tokio::test]
+async fn recollect_counts_conversations_and_not_helpers() {
+    let d = boot().await;
+    let mut captures: Vec<(SessionRow, usize)> = (0..100)
+        .map(|i| {
+            let mut row = capture_row(&format!("s-kid-{i:03}"), "garden", (2, 1), "omp");
+            row.root_session_id = Some("s-boss".to_string());
+            row.parent_session_id = Some("s-boss".to_string());
+            (row, 20)
+        })
+        .collect();
+    captures.push((capture_row("s-boss", "garden", (2, 1), "omp"), 1));
+    captures.push((capture_row("s-right", "garden", (2, 1), "claude"), 1));
+    d.add_captures(captures).await;
+
+    for filter in ["", "&project=garden"] {
+        let (sids, got) = d.recollect(filter).await;
+        assert_eq!(sids, ["s-boss", "s-right"], "{filter}: {got}");
+        assert!(got.get("more_not_read").is_none(), "{filter}: {got}");
+    }
+    let (sids, got) = d.recollect("&tree=flat").await;
+    assert_eq!(sids.len(), 30, "{got}");
+    assert!(sids.iter().all(|s| s.starts_with("s-kid")), "{got}");
+}
+
+/// The parts of one long conversation match best and are more than one reading
+/// of the corpus holds. They are one conversation for the search in the words.
+#[tokio::test]
+async fn sessions_find_counts_conversations_and_not_parts() {
+    let d = boot().await;
+    let mut captures: Vec<(SessionRow, usize)> = (2..102)
+        .map(|i| {
+            let mut row = capture_row(&format!("s-long-p{i:03}"), "garden", (2, 1), "omp");
+            row.segment_of = Some("s-long".to_string());
+            row.segment_idx = Some(i);
+            (row, 20)
+        })
+        .collect();
+    captures.push((capture_row("s-long", "garden", (2, 1), "omp"), 20));
+    captures.push((capture_row("s-right", "garden", (2, 1), "claude"), 1));
+    d.add_captures(captures).await;
+
+    let asked = reqwest::Client::new()
+        .post(format!("http://{}/api/sessions/find", d.addr))
+        .json(&json!({"text": "quokka"}));
+    let got: Value = asked.send().await.unwrap().json().await.unwrap();
+    // The fixture has rows and no files, so both are named as not read.
+    let unread = got["unread"].as_array().unwrap();
+    let mut sids: Vec<&str> = unread
+        .iter()
+        .map(|s| s["session_id"].as_str().unwrap())
+        .collect();
+    sids.sort();
+    assert_eq!(sids, ["s-long", "s-right"], "{got}");
+    assert_eq!(got["partial"], true, "{got}");
+    // Nor is a part of either named a second time.
+    assert!(got["about"].as_array().unwrap().is_empty(), "{got}");
+}
+
+/// More helpers of one session match than are read at most. The answer has
+/// that session and says that not everything was looked at.
+#[tokio::test]
+async fn recollect_says_when_captures_were_left_unread() {
+    let d = boot().await;
+    let mut captures: Vec<(SessionRow, usize)> = (0..1_000)
+        .map(|i| {
+            let mut row = capture_row(&format!("s-kid-{i:04}"), "garden", (2, 1), "omp");
+            row.root_session_id = Some("s-boss".to_string());
+            (row, 20)
+        })
+        .collect();
+    captures.push((capture_row("s-boss", "garden", (2, 1), "omp"), 1));
+    captures.push((capture_row("s-right", "kitchen", (2, 1), "claude"), 1));
+    d.add_captures(captures).await;
+
+    let (sids, got) = d.recollect("").await;
+    assert_eq!(sids, ["s-boss"], "{got}");
+    assert_eq!(got["more_not_read"], true, "{got}");
+    // 1,001 captures are too many for a list, so they are checked as they come.
+    let (sids, got) = d.recollect("&project=garden").await;
+    assert_eq!(sids, ["s-boss"], "{got}");
+    assert_eq!(got["more_not_read"], true, "{got}");
+    // A filter that leaves them out finds the other one, and all of it.
+    let (sids, got) = d.recollect("&harness=claude").await;
+    assert_eq!(sids, ["s-right"], "{got}");
+    assert!(got.get("more_not_read").is_none(), "{got}");
 }

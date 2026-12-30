@@ -16,6 +16,8 @@ import { unsavedLoss } from "../../lib/unsaved";
 import { moveReview } from "../changesview/reviewStore";
 import { moveDrafts } from "../drafts";
 import { askFocus, type Press } from "../focusIntent";
+import { afterStart } from "../groups/groupMoves";
+import { stillRunning } from "../launches/startTerminal";
 import { withLook } from "../liveLook";
 import { openTerminal, splitPage } from "../split/splitPage";
 import { writeTermPrefs } from "../termEdits";
@@ -42,6 +44,11 @@ export interface HubRowController {
 }
 
 function launchFailure(verb: string, e: unknown): void {
+  const running = stillRunning(e);
+  if (running !== null) {
+    toast.err(running);
+    return;
+  }
   if (e instanceof TermsApiError && e.type === TERMINAL_CAP_TYPE) {
     // Honest, never worked around: no retry, no other terminal is touched.
     toast.err(`Terminal limit reached: ${problemDetail(e.message)}`);
@@ -107,7 +114,11 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         // `duplicate` already means a launchable harness and cwd; this narrows the nullable wire facts.
         if (harness === null || cwd === null) return;
         try {
-          const r = await launchTerm(withLook(launchBody(harness, cwd, undefined, row.term.renderer)));
+          const body = launchBody(harness, cwd, undefined, row.term.renderer);
+          // Beside the one it is a copy of. A restart needs no such word: the daemon keeps a session's place.
+          if (row.group !== null) body.group = row.group;
+          const r = await launchTerm(withLook(body));
+          afterStart(r.id, body.group, r);
           land(r.id, harness, press);
         } catch (e) {
           launchFailure("duplicate", e);
@@ -146,8 +157,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         const chosen = isKindChosen(oldId);
         let newId: string;
         try {
-          const r = await launchTerm(withLook(launchBody(harness, cwd, plan.sid, row.term.renderer), kind));
+          const body = launchBody(harness, cwd, plan.sid, row.term.renderer);
+          // The one that does not answer may still have the session, and the person said to go on without it.
+          if (acts.unanswering) body.second_copy = true;
+          const r = await launchTerm(withLook(body, kind));
           newId = r.id;
+          afterStart(newId, row.group ?? undefined, r);
         } catch (e) {
           launchFailure("restart", e);
           return;

@@ -193,3 +193,40 @@ test.describe("Worklog on a phone", () => {
     await expect(page.locator(id("worklog-search-input"))).toBeFocused();
   });
 });
+
+// A named group of terminals, found again. The daemon of the suite has no group, so both reads are faked here.
+for (const vp of [
+  { name: "computer", width: 1280, height: 720 },
+  { name: "phone", width: 390, height: 844 },
+]) {
+  test.describe(`a named group in the Worklog (${vp.name})`, () => {
+    test.use({ viewport: { width: vp.width, height: vp.height } });
+
+    test("is chosen from one control, lists its sessions and opens again when closed", async ({ page }) => {
+      await admitted(page);
+      await stubWorklog(page);
+      const group = { id: "g_0123456789ab", name: "Reader fonts", created_unix: 1, used_unix: 1, kept: true, heading: true, closed_unix: 2 as number | undefined };
+      await page.route(/\/api\/groups(\/[^?]*)?(\?.*)?$/, (route) => {
+        if (route.request().method() === "PATCH") delete group.closed_unix;
+        return route.fulfill({ json: { rev: 1, groups: [group] } });
+      });
+      const asked: string[] = [];
+      await page.route(/\/api\/sessions\?/, (route) => {
+        asked.push(new URL(route.request().url()).search);
+        const saved = { kb: "sessions", session_id: "saved-1", display_name: "work of the group", harness: "omp", started_at: 1_699_990_000, ended_at: 1_700_000_000 };
+        return route.fulfill({ json: { sessions: [saved] } });
+      });
+      await open(page);
+      await page.locator(id("worklog-group-pick")).click();
+      const choice = page.locator(id("worklog-group-choice"), { hasText: "Reader fonts" });
+      await expect(choice).toBeInViewport({ ratio: 1 });
+      await choice.click();
+      await expect(page).toHaveURL(/\/sessions\?group=g_0123456789ab$/);
+      await expect(item(page, "saved-1")).toBeVisible();
+      expect(asked).toContain("?limit=20&group=g_0123456789ab");
+      await page.locator(id("worklog-group-open")).click();
+      await expect(page.locator(id("worklog-group-open"))).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    });
+  });
+}

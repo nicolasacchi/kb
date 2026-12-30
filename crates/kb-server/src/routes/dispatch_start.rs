@@ -1234,6 +1234,19 @@ pub(crate) async fn launch_start(
         refuse_row(state, ledger, act, "terminal-cap", now).await;
         return Launch::Refused(cap_refusal(live, cx.max_terms));
     }
+    // The registry was asked already; a session that has been silent for a night
+    // or since kb restarted may still run, and only the runner sees that.
+    if let Some(sid) = cx.resume_sid.as_deref() {
+        let harness = cx.harness.as_str();
+        if let Some(held) = crate::terminal::holders::second_copy(state, harness, sid, None).await {
+            refuse_row(state, ledger, act, "target-live", now).await;
+            return Launch::Refused(problem(
+                "urn:kb:errors:target-live",
+                StatusCode::CONFLICT,
+                format!("{} refused: target-live; {}", act.id, held.sentence()),
+            ));
+        }
+    }
     Launch::Submitted(
         svc.submit(
             act.seq,

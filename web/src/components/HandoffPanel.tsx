@@ -17,11 +17,14 @@
 // the cwd and the source sid (`launchTerm`); the argv is built by the kb-term
 // runner. Nothing is launched until the click.
 
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useContext, useEffect, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import { fetchSessionHandoff } from "../api/sessions";
-import { launchTerm } from "../api/terms";
+import { launchTerm, type TermRow } from "../api/terms";
+import { afterStart } from "../terminal/groups/groupMoves";
+import { groupOfSession } from "../terminal/groups/groupPlace";
 import { fullscreenGivesUp, useCanLaunchFullscreen } from "../terminal/hub/useLaunchRenderers";
 import { buildHubUrl } from "../terminal/hub/termHub";
 import { withLook } from "../terminal/liveLook";
@@ -111,6 +114,7 @@ export function HandoffPanel({
   // Only a handoff into omp can be full screen; one into Claude stays classic.
   const canFullscreen = useCanLaunchFullscreen("omp") && targets.some((t) => t.to === "omp");
   const [fullscreen, setFullscreen] = useState(false);
+  const client = useContext(QueryClientContext);
   useEffect(() => {
     gone.current = false;
     return () => {
@@ -122,6 +126,8 @@ export function HandoffPanel({
 
   if (targets.length === 0) return null;
   const canLaunch = Boolean(terminalAdmitted && cwd);
+  // The new terminal stands where this session does: said, not asked. From the list a page has read already.
+  const group = groupOfSession(client?.getQueryData<TermRow[]>(["terms"]) ?? [], sessionId);
 
   const openTerm = (to: "claude" | "omp") => {
     if (!cwd) return;
@@ -133,6 +139,7 @@ export function HandoffPanel({
     launchTerm(withLook({ harness: to, cwd, handoff_from: sessionId, ...renderer }), c.signal).then(
       (r) => {
         if (c.signal.aborted) return;
+        afterStart(r.id, group?.id, r);
         if (onLaunched) onLaunched(r.id);
         else setTerm({ kind: "open", to, termId: r.id });
       },
@@ -201,6 +208,11 @@ export function HandoffPanel({
             />{" "}
             Full screen
           </label>
+        )}
+        {canLaunch && group !== null && (
+          <span className="kb-ses__handoff-meta" data-testid="session-handoff-group">
+            The new session goes in the group <bdi>{group.name}</bdi>.
+          </span>
         )}
         {state.kind === "loading" && (
           <span className="kb-ses__handoff-meta" data-testid="session-handoff-loading">

@@ -172,6 +172,82 @@ job summary, not a failed check. To establish a new baseline after an
 intentional ranking change, copy a fresh `report.json` over
 `bench/baseline.json` and commit it.
 
+## Labelled look-ups (`lookups.py`)
+
+A second, smaller check, about finding rather than ranking: for a question
+whose right answer is known, how high does that answer stand? It covers four
+kinds (documents, conversations, memories, board posts), asks one running
+daemon over HTTP, and needs only Python.
+
+```bash
+python3 -I bench/lookups.py --url http://127.0.0.1:4600 \
+  --set bench/lookups/public.jsonl --json /tmp/places.json
+```
+
+The URL is always given; there is no auto-detection, and ports 4000 and 4001
+(production) are refused with no override. A token, if the daemon wants one, is
+read from `KB_TOKEN`. No redirect is followed.
+
+One line of a set is `{"id", "kind", "words", "answer"}`; `kind` is
+`document`, `conversation`, `memory` or `board`. `answer` is one name or a list
+of names, any of which counts: a document or memory id or its path inside the
+corpus, a whole session id, or `board#number`. Write `corpus/id` or
+`corpus/path` when two corpora hold the same path, because the id is then the
+same too. The beginning of a session id is refused: thousands of conversations
+can share it. A line with no answer is listed and not asked.
+
+For each kind it prints how many look-ups have the answer in the first 1, 3, 5
+and 20, then each place, then what was late or did not answer.
+
+- **The place is counted down the list as the page Search shows that kind.**
+  Documents and memories are kept by the kind of their corpus, a forgotten
+  memory is no row, and `--here CORPUS` puts that corpus's documents first. A
+  pasted link, id, file name or post number is also asked of `/api/lookup`,
+  whose rows stand on top.
+- **late**: the daemon named a timeout or a late part, or one request took more
+  than `--late-after` (3 s). **no answer**: a part failed, or gave nothing within
+  `--timeout` (10 s), and the answer is not in the others; it stays in the count
+  as not found. **not searched**: the
+  daemon has no such search; a kind that nothing searches shows `-`, not 0.
+- The same set asked twice of an unchanged daemon gives the same places. A
+  busy daemon that drops a corpus can move them, and says so under `late`.
+- `--engine today` never asks the newer routes, for a before and after.
+  `--memory recall` asks `kb recall`'s route instead of the plain search.
+- The words are never printed. `GET` routes carry them in the address, so a
+  proxy in front of the daemon may log them.
+
+**Limit.** `/api/sessions/find`, `/api/slates-search` and `/api/lookup` are read
+by a shape this script assumes (`{"q", "limit"}` in the body; rows under
+`rows`, `hits`, `sessions`, `posts`, `results`, `about` or `some`). An answer it
+cannot read counts as **no answer**, never as a miss. Where a daemon does not
+have them, conversations are asked of `/api/sessions/recollect` and boards are
+not searched; the last lines of the output name the routes used.
+
+`lookups/public.jsonl` holds 15 made-up look-ups. The six for documents point
+at files under `docs/research`, so they can be asked of a daemon that serves
+that folder. The others name invented things: they show the form and feed the
+tests, and score nothing on a real daemon. Real look-ups are private and are
+kept outside this repository.
+
+```bash
+python3 -I -m unittest discover -s bench -p 'test_*.py'
+```
+
+### Today's numbers
+
+The private set as measured on 30 December 2026, on an installed 0.61 daemon,
+**by hand, before this script existed**. They are the figures to beat, and a
+first run of the script is not expected to repeat them exactly (it counts
+documents without the memory and session rows that were then in the same list).
+
+| kind | asked | first 1 | first 3 | first 5 | first 20 | how it was asked |
+|---|---|---|---|---|---|---|
+| conversations | 15 | 4 | 4 | 4 | 7 | `kb recollect` |
+| documents | 17 | 5 | 8 | 8 | 13 | `kb search`, all corpora, one mixed list |
+| memories, English | 8 | 2 | 2 | 5 | 7 | `kb recall`, all scopes |
+| memories, Italian | 8 | 0 | 1 | 2 | 4 | `kb recall`, all scopes |
+| board posts | 10 | - | - | - | - | nothing searched posts |
+
 ## Caveats
 
 - Hand-curated query sets bias the measurement toward what the

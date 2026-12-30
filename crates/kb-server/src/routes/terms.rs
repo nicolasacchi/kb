@@ -44,6 +44,7 @@ use crate::terminal::gate::{
 };
 use crate::terminal::go_on::TermGoOn;
 use crate::terminal::grid_browser::{browser_of, GridBrowser};
+use crate::terminal::groups::GroupBy;
 use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
@@ -264,6 +265,53 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) project: Option<String>,
+    // The named group it stands in, who put it there and when
+    // (`terminal::groups`); absent when it stands under its project. Never taken
+    // from the runner's reply.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) group: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) group_name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) group_by: Option<GroupBy>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) group_harness: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub(crate) group_at_unix: Option<i64>,
+    // Present (as `true`) while the group gets no heading: an agent made it, the
+    // operator did not keep it, and nothing else stands in it.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) group_alone: Option<bool>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -953,10 +1001,22 @@ pub async fn list(
                     // The ledger opens lazily (the tick usually has); a list
                     // read must not depend on that for the reload requirement.
                     let _ = crate::terminal::pause::ledger(&state).await;
+                    // Only a terminal that ended can be gone on with.
+                    let look = if crate::terminal::pause_rows::has_ended(&state, &items) {
+                        crate::terminal::holders::recent(&state).await
+                    } else {
+                        None
+                    };
+                    let outside = crate::terminal::holders::running_outside(
+                        &state,
+                        look.as_deref(),
+                        now_unix,
+                    );
                     let mut items = crate::terminal::pause_rows::merge_for_list(
-                        &state, items, &row_facts, now_unix,
+                        &state, items, &row_facts, &outside, now_unix,
                     );
                     name_projects(&mut items, &super::sessions::project_rule(&state).await);
+                    crate::terminal::groups::name_rows(&state, &mut items).await;
                     serialize_items(&items, &data)
                 }
                 None => data,
@@ -1000,6 +1060,12 @@ struct LaunchBody {
     /// `true`: leave the program on the theme it is set to, light or dark as
     /// that may be. Absent is `false`.
     own_theme: Option<bool>,
+    /// The id of the named group it starts in. Absent: where the session stands
+    /// that it goes on from, else by project.
+    group: Option<String>,
+    /// `true`: start although the session runs already ("Go on here anyway").
+    /// Absent is `false`: such a start is refused.
+    second_copy: Option<bool>,
 }
 
 pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
@@ -1160,6 +1226,10 @@ async fn launch_admitted(
             return bad(bad_request("a session that goes on keeps its model"));
         }
     }
+    let bad_group = |id: &str| !crate::terminal::groups::is_group_id(id);
+    if parsed.group.as_deref().is_some_and(bad_group) {
+        return bad(bad_request("invalid group id"));
+    }
     // HUBGUARD: `max_terms = 0` refuses every launch before the lock or the
     // runner is touched.
     let cap = state.config.read().await.terminal.max_terms();
@@ -1195,6 +1265,12 @@ async fn launch_admitted(
         look: look.map(|l| l.look),
         own_theme: look.is_some_and(|l| l.own_theme),
     };
+    // The session this start goes on with. A handoff to the tool that wrote the
+    // session goes on with it too; to another tool it is a new one.
+    let goes_on = parsed
+        .resume_sid
+        .as_deref()
+        .or(parsed.handoff_from.as_deref());
     // HUBGUARD: list -> count -> launch under ONE async lock, dropped before
     // the event and the response. A runner problem on the pre-check fails
     // closed: the launch is never attempted.
@@ -1213,11 +1289,28 @@ async fn launch_admitted(
         if at_cap(live, cap) {
             return (cap_refusal(live, cap), Outcome::RefusedCap);
         }
-        call(state, &req).await
+        if let Some(sid) = goes_on.filter(|_| parsed.second_copy != Some(true)) {
+            let held =
+                crate::terminal::holders::second_copy(state, harness.as_str(), sid, None).await;
+            if let Some(held) = held {
+                return (
+                    crate::terminal::holders::refusal(held),
+                    Outcome::RefusedRunning,
+                );
+            }
+        }
+        let launched = call(state, &req).await;
+        // Under the lock: the next start of the same session sees this one.
+        if let (Some(sid), Ok(RunnerReply::Ok { data })) = (goes_on, &launched) {
+            if let Some(id) = data.get("id").and_then(|v| v.as_str()) {
+                crate::terminal::holders::note_start(state, harness.as_str(), sid, id);
+            }
+        }
+        launched
     };
     match launched {
         Err(e) => (e, Outcome::RunnerError),
-        Ok(RunnerReply::Ok { data }) => {
+        Ok(RunnerReply::Ok { mut data }) => {
             // T12: the runner confirmed the launch — the SPA's
             // `term.created`. The id is the runner's; cols/rows prefer
             // the runner's confirm values, then the launch body, then
@@ -1247,13 +1340,22 @@ async fn launch_admitted(
                     .or(fallback)
                     .unwrap_or(default)
             };
-            crate::terminal::events::emit_created(
+            let (cols, rows) = (dim("cols", parsed.cols, 120), dim("rows", parsed.rows, 40));
+            // Its place first, so the row of the new terminal never jumps.
+            let placed = crate::terminal::groups::at_launch(
                 state,
                 &new_id,
-                &parsed.harness,
-                dim("cols", parsed.cols, 120),
-                dim("rows", parsed.rows, 40),
-            );
+                parsed.group.as_deref(),
+                parsed.resume_sid.as_deref(),
+                parsed.handoff_from.as_deref(),
+            )
+            .await;
+            if placed.is_err() {
+                if let Some(answer) = data.as_object_mut() {
+                    answer.insert("group_not_saved".to_string(), true.into());
+                }
+            }
+            crate::terminal::events::emit_created(state, &new_id, &parsed.harness, cols, rows);
             (
                 no_store((StatusCode::CREATED, axum::Json(data)).into_response()),
                 Outcome::Accepted,
@@ -1299,7 +1401,10 @@ const EXISTS_UNKNOWN_OP: &str = "unknown variant `exists`";
 /// answer is the listing's own: a terminal that ended is refused at the
 /// mint, which is where the web client tells "ended" from "reconnect". A
 /// runner that predates the op is asked for its list.
-async fn terminal_exists(state: &Arc<KbHandles>, id: &str) -> Result<bool, Response<Body>> {
+pub(crate) async fn terminal_exists(
+    state: &Arc<KbHandles>,
+    id: &str,
+) -> Result<bool, Response<Body>> {
     match call(state, &RunnerRequest::Exists { id: id.to_string() }).await? {
         RunnerReply::Ok { data } => serde_json::from_value::<ExistsData>(data)
             .map(|answer| answer.exists)

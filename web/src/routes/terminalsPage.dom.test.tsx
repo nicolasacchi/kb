@@ -1136,6 +1136,17 @@ describe("deep link ?launch=1&resume= (HUBHOST, H4)", () => {
     expect(posts()[0].body).toEqual({ harness: "codex", cwd: "/p/x", resume_sid: "sid1" });
   });
 
+  it("the link of Go on here anyway starts the second copy it asks for", async () => {
+    details.sid1 = { status: 200, body: sessionRow() };
+    mount("/terminals?launch=1&resume=sid1&anyway=1");
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+    await waitFor(() => expect((screen.getByTestId("launch-review") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("launch-review"));
+    fireEvent.click(screen.getByTestId("launch-confirm"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "codex", cwd: "/p/x", resume_sid: "sid1", second_copy: true });
+  });
+
   it("?launch=1&past=1 opens at the past sessions, once", async () => {
     mount("/terminals?launch=1&past=1");
     expect(screen.getByTestId("launch-resume-panel")).toBeTruthy();

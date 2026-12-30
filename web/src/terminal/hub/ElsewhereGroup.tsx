@@ -52,7 +52,7 @@ export function ElsewhereGroup({
 }): ReactElement {
   const { rows, snoozed = NO_SNOOZES } = useLiveSessions();
   const keep = (list: LiveStatusRow[]): LiveStatusRow[] => (filter === undefined ? list : filterLive(list, filter));
-  const first = keep(everywhere ? orderLive(rows.filter(runningNow)) : elsewhereRows(rows, terms));
+  const first = keep(everywhere ? orderLive(rows.filter((r) => runningNow(r) || r.place !== undefined)) : elsewhereRows(rows, terms));
   const helpers = everywhere ? [] : keep(helperRows(rows, terms));
   const n = helpers.length;
   const shared = { now, phone, snoozed, startOpen: open };

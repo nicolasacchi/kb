@@ -3,6 +3,9 @@
 // of the browser's own time zone, so their two ends are worked out here and the daemon needs no zone. Everything is
 // counted or quoted by `GET /api/changes?detail=day&fold=short`; nothing is scored and nothing is summed up in words.
 //
+// `?group=<id>` shows one named group of terminals in the place of the days: all its sessions, of any day
+// (`NamedGroupView`). A daemon without groups has no such address and no control for it.
+//
 // It is a page of the past. What runs now is on the Terminals page; here it is one line that leads there. A caller
 // without terminals has no such page, so the list of what runs stands at the top of this one.
 
@@ -15,6 +18,7 @@ import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard, type StateAction } from "@kb/ui/StateCard";
 import { OpenTermsProvider } from "../components/ContinueInTerminal";
+import { GroupPicker, NamedGroupView } from "../components/worklog/NamedGroupView";
 import { BoardsLine, RunningLine } from "../components/worklog/WorklogAside";
 import { WorklogFound } from "../components/worklog/WorklogFound";
 import { ANY_ROW, GROUP_ROW, WorklogGroup, type RowPlace } from "../components/worklog/WorklogGroup";
@@ -42,6 +46,7 @@ import {
   unread,
   whatWasDone,
 } from "../lib/day";
+import { resultsEntry } from "../lib/foundPlace";
 import { isEditableTarget } from "../lib/keymap";
 import { withKb } from "../lib/navItems";
 import { movedAddress, sessionsUrl, type SessionsPlace, type WorklogDays } from "../lib/sessionsUrl";
@@ -50,6 +55,7 @@ import { toast } from "../lib/toast";
 import { tryWriteClipboardText } from "../terminal/clipboard";
 import { ElsewhereGroup } from "../terminal/hub/ElsewhereGroup";
 import { SearchForm } from "../terminal/hub/SearchForm";
+import { useGroups } from "../terminal/groups/useGroups";
 import { splitChips } from "../terminal/hub/splitChips";
 import "../styles/worklog.css";
 
@@ -64,7 +70,7 @@ interface Chip {
 }
 
 /** Every project of the days as a link, the chosen one always in view. */
-function ProjectChips({ projects, active, to, phone }: { projects: readonly Chip[]; active: string | null; to: (project: string | null) => string; phone: boolean }): ReactElement {
+function ProjectChips({ lead, projects, active, to, phone }: { lead: ReactElement | null; projects: readonly Chip[]; active: string | null; to: (project: string | null) => string; phone: boolean }): ReactElement {
   const navigate = useNavigate();
   const labels = new Map(projects.map((p) => [p.id, p.label]));
   const ids = projects.map((p) => p.id);
@@ -85,6 +91,7 @@ function ProjectChips({ projects, active, to, phone }: { projects: readonly Chip
   const items: MenuItem[] = more.map((id) => ({ id: `project-${id}`, label: labels.get(id) ?? id, onSelect: () => navigate(to(id)) }));
   return (
     <nav className="kb-hub__filters kb-wlog__chips" aria-label="Projects" data-testid="worklog-chips">
+      {lead}
       {chip(null, "All projects")}
       {shown.map((id) => chip(id, labels.get(id) ?? id))}
       {items.length === 0 ? null : (
@@ -132,17 +139,22 @@ function Worklog(): ReactElement {
   const kb = params.get("kb");
   const from = loc.pathname + loc.search;
 
+  const groups = useGroups();
+  const groupId = params.get("group") || null;
+  // A daemon without groups ignores the parameter: the days are shown.
+  const inGroup = groupId !== null && (groups.pending || groups.known || groups.failed);
+
   const win = useMemo(() => dayWindow(last, days), [last, days]);
-  const all = useDay(win, live);
+  const all = useDay(win, live, { enabled: !inGroup });
   const inAll = useMemo(() => (project === null || all.resp === undefined ? null : onlyProject(all.resp, project)), [all.resp, project]);
   // The answer for all projects is cut at so many of them: one that is not in it is asked for by its name.
-  const apart = project !== null && all.resp !== undefined && inAll === null;
+  const apart = !inGroup && project !== null && all.resp !== undefined && inAll === null;
   const one = useDay(win, live, { project: project ?? undefined, enabled: apart });
   const read = apart ? one : all;
   const resp = apart ? one.resp : (inAll ?? all.resp);
   const { failed, busy, readAt, refresh } = read;
 
-  const plan = useDayPlan(win, live, admitted && days === 1);
+  const plan = useDayPlan(win, live, admitted && days === 1 && !inGroup);
   const used = useMemo(() => planByProject(plan.reply), [plan.reply]);
 
   // What runs stands above the days for a caller without terminals. Drawn after them it would push them down.
@@ -173,16 +185,18 @@ function Worklog(): ReactElement {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== "[" && e.key !== "]") return;
-      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      if (inGroup || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       if (isEditableTarget(e.target) || document.querySelector(LAYER) !== null) return;
       e.preventDefault();
       step(e.key === "]" ? 1 : -1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step]);
+  }, [step, inGroup]);
 
-  const search = useWorklogSearch(loc.key, params.get("q") ?? "", known ? admitted : null);
+  // The arrow back of a found conversation names the entry it was found in.
+  const entry = resultsEntry(loc.state) ?? loc.key;
+  const search = useWorklogSearch(entry, params.get("q") ?? "", known ? admitted : null);
   const searching = search.found.k !== "idle";
   // On a phone the field is behind an icon, and there from the start when the address has words for it.
   const [fieldOpen, setFieldOpen] = useState(false);
@@ -206,7 +220,18 @@ function Worklog(): ReactElement {
   useRowLetters(ANY_ROW);
   const place = useMemo<RowPlace>(() => ({ today, from, admitted, phone }), [today, from, admitted, phone]);
 
-  const ready = resp !== undefined && !old && projects.length > 0;
+  const ready = !inGroup && resp !== undefined && !old && projects.length > 0;
+  // One control, drawn only where there is a group to choose.
+  const picker =
+    groups.open.length + groups.closed.length === 0 ? null : (
+      <GroupPicker
+        open={groups.open}
+        closed={groups.closed}
+        current={inGroup ? groupId : null}
+        phone={phone}
+        onPick={(id) => navigate(id === null ? to({ project: null }) : withKb(sessionsUrl({ days, group: id }), kb))}
+      />
+    );
   const copy = async (): Promise<void> => {
     if (resp === undefined) return;
     if (await tryWriteClipboardText(dayMarkdown(resp, last, days, used))) toast.ok("Copied as text");
@@ -293,27 +318,33 @@ function Worklog(): ReactElement {
         title="Worklog"
         className="kb-wlog__pagehead"
         meta={
-          <span data-testid="worklog-when" aria-live="polite">
-            {whatWasDone(last, days, today)}
-          </span>
+          inGroup ? undefined : (
+            <span data-testid="worklog-when" aria-live="polite">
+              {whatWasDone(last, days, today)}
+            </span>
+          )
         }
         actions={
           <>
-            <span className="kb-wlog__switch" role="group" aria-label="How many days" data-testid="worklog-switch">
-              {length(1, "Day")}
-              {length(7, "7 days")}
-            </span>
-            <IconBtn label="Earlier" keys="[" icon={<Icon.ArrowLeft aria-hidden="true" />} testId="worklog-earlier" className="kb-wlog__btn" onClick={() => step(-1)} />
-            {/* Not `disabled`: it keeps the focus it may hold. */}
-            <IconBtn
-              label="Later"
-              keys="]"
-              icon={<Icon.Arrow aria-hidden="true" />}
-              testId="worklog-later"
-              className="kb-wlog__btn"
-              aria-disabled={live || undefined}
-              onClick={() => step(1)}
-            />
+            {inGroup ? null : (
+              <>
+                <span className="kb-wlog__switch" role="group" aria-label="How many days" data-testid="worklog-switch">
+                  {length(1, "Day")}
+                  {length(7, "7 days")}
+                </span>
+                <IconBtn label="Earlier" keys="[" icon={<Icon.ArrowLeft aria-hidden="true" />} testId="worklog-earlier" className="kb-wlog__btn" onClick={() => step(-1)} />
+                {/* Not `disabled`: it keeps the focus it may hold. */}
+                <IconBtn
+                  label="Later"
+                  keys="]"
+                  icon={<Icon.Arrow aria-hidden="true" />}
+                  testId="worklog-later"
+                  className="kb-wlog__btn"
+                  aria-disabled={live || undefined}
+                  onClick={() => step(1)}
+                />
+              </>
+            )}
             {phone ? (
               <IconBtn
                 label={SEARCH_LABEL}
@@ -342,12 +373,27 @@ function Worklog(): ReactElement {
           {aside ? <div className="kb-wlog__aside">{!known ? null : admitted ? <RunningLine /> : <BoardsLine />}</div> : null}
         </div>
       ) : null}
-      {known && !admitted && !waiting ? <ElsewhereGroup now={now} phone={phone} open everywhere id="running-elsewhere" /> : null}
+      {known && !admitted && !waiting && !inGroup ? <ElsewhereGroup now={now} phone={phone} open everywhere id="running-elsewhere" /> : null}
       {searching ? (
-        <WorklogFound found={search.found} text={search.text} admitted={admitted} />
+        <WorklogFound found={search.found} text={search.text} admitted={admitted} entry={entry} />
+      ) : inGroup && groupId !== null ? (
+        <>
+          <nav className="kb-hub__filters kb-wlog__chips" aria-label="Group">
+            {picker}
+          </nav>
+          <NamedGroupView
+            id={groupId}
+            groups={groups}
+            project={project}
+            whole={withKb(sessionsUrl({ days, group: groupId }), kb)}
+            back={to({ project: null })}
+            from={from}
+            admitted={admitted}
+          />
+        </>
       ) : (
         <>
-          <ProjectChips projects={chips} active={active} to={(p) => to({ project: p })} phone={phone} />
+          <ProjectChips lead={picker} projects={chips} active={active} to={(p) => to({ project: p })} phone={phone} />
           {resp !== undefined && failed ? (
             <p className="kb-wlog__stale" role="status" data-testid="worklog-stale">
               <Icon.Warn aria-hidden="true" width={14} height={14} />

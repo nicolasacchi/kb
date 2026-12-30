@@ -116,6 +116,14 @@ const INVENTORY: &[(&str, Class)] = &[
              pressure figures every tick; the default Calm acts on nothing",
         ),
     ),
+    (
+        "HolderPlace",
+        Reviewed(
+            "where the runner saw a program that holds a session (inside or outside its \
+             terminals); the default and any unknown word is Unknown, which names no place \
+             and still counts as held, so no second copy starts; it gates no caller's access",
+        ),
+    ),
 ];
 
 fn workspace_crates() -> PathBuf {

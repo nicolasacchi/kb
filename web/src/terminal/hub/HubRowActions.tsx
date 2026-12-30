@@ -1,7 +1,7 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
 // End / Remove button (Remove for a pane reported dead or a stale row, which is
 // removed reap-only so one that answers is never ended; a live row reads End), and an "Actions" menu with
-// Restart (ended rows), Review changes, Open beside, Duplicate, Rename and Copy attach command.
+// Restart (ended rows), Review changes, Open beside, Move to group, Duplicate, Rename and Copy attach command.
 // Open beside puts this terminal on one page with the one this tab looked at
 // last (`split/`), and is disabled while there is none. Labels and pins are
 // saved on the runner and show on every device; for a runner that cannot keep
@@ -30,6 +30,9 @@ import { canPauseNow, canResume, endedKind } from "../pause/pauseModel";
 import { GO_ON_LABEL, GO_ON_OFF_LABEL, GO_ON_TITLE, saysThatItFailed, useGoOnSwitch } from "../goOn/goOn";
 import { RowLoad } from "../pause/RowLoad";
 import { resumeAndReport, usePauseActions } from "../pause/usePause";
+import { focusRowMenu } from "../groups/groupMoves";
+import { MOVE_LABEL, MoveToGroup, moveRowProps } from "../groups/MoveToGroup";
+import { useGroups } from "../groups/useGroups";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
 import { isEndedRow, rowActions } from "./hubActions";
@@ -101,11 +104,14 @@ export function HubRowActions({
   const menuId = useId();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  // The page reads the groups; an older daemon has none, and then nothing here speaks of them.
+  const { known: hasGroups } = useGroups(false);
+  const [moving, setMoving] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
 
-  const busy = phone && (open || renaming);
+  const busy = phone && (open || renaming || moving);
   const busyRef = useRef(onBusyChange);
   busyRef.current = onBusyChange;
   useEffect(() => {
@@ -375,6 +381,17 @@ export function HubRowActions({
                 <Icon.Pin aria-hidden="true" />
                 <span>{row.pinned ? "Unpin" : "Pin to the top"}</span>
               </button>
+              {hasGroups ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-move"
+                  onClick={() => dismiss(() => setMoving(true))}
+                >
+                  <Icon.Group aria-hidden="true" />
+                  <span>{MOVE_LABEL}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="kb-hubsheet__item"
@@ -566,6 +583,17 @@ export function HubRowActions({
             Open beside
             {anchor === null ? <span className="kb-hubact__why"> (open another terminal first)</span> : null}
           </button>
+          {hasGroups ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-move"
+              onClick={pick(() => setMoving(true), false)}
+            >
+              {MOVE_LABEL}
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"
@@ -597,6 +625,15 @@ export function HubRowActions({
             Copy attach command
           </button>
         </div>
+      ) : null}
+      {moving ? (
+        <MoveToGroup
+          {...moveRowProps(row)}
+          onClose={() => {
+            setMoving(false);
+            focusRowMenu(row.term.id);
+          }}
+        />
       ) : null}
     </div>
   );

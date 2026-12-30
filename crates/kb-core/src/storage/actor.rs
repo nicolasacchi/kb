@@ -56,8 +56,8 @@ use crate::storage::sqlite::{
     MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectStatsRow, ReadingResume,
     RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart, ServedRecallRow,
     SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileKey, SessionFileRow,
-    SessionIdPrefixRow, SessionResearchRow, SessionRow, SessionUsageRow, ShareRow, SloSnapshotRow,
-    SnapshotMeta, SourceRow, StoredFileLink, SweepOutcome,
+    SessionIdPrefixRow, SessionResearchRow, SessionRow, SessionScope, SessionUsageRow, ShareRow,
+    SloSnapshotRow, SnapshotMeta, SourceRow, StoredFileLink, SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -411,6 +411,15 @@ pub enum StorageMsg {
         query_vec: Vec<f32>,
         limit: u32,
         rows: RowFilter,
+        reply: oneshot::Sender<Result<Vec<DocSummary>>>,
+    },
+    /// A ranked query over the rows of a list. See `Storage::ranked_among`.
+    RankedAmong {
+        q: String,
+        query_vec: Option<Vec<f32>>,
+        limit: u32,
+        rows: RowFilter,
+        ids: Vec<String>,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
     /// The candidates of a memory recall. See `Storage::recall_rows`.
@@ -1354,6 +1363,8 @@ pub enum StorageMsg {
     /// T5 — `before` (exclusive) restricts to rows older than the
     /// caller's cursor; `None` is the page-1 case.
     SessionsList {
+        /// Raw session ids the rows must be of; `None` is no such filter.
+        only: Option<Vec<String>>,
         limit: u32,
         before: Option<i64>,
         before_id: Option<String>,
@@ -1545,6 +1556,11 @@ pub enum StorageMsg {
     SessionsGetByArtifactIds {
         artifact_ids: Vec<String>,
         reply: oneshot::Sender<Result<Vec<SessionRow>>>,
+    },
+    /// The captures a search may answer with. See `Db::sessions_in_scope`.
+    SessionsInScope {
+        scope: SessionScope,
+        reply: oneshot::Sender<Result<Vec<String>>>,
     },
     /// Session decisions (V0018/S9) — replace one session's decisions log.
     SessionDecisionsReplace {
@@ -1884,6 +1900,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RankedAmong { .. }
             | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. }
             // Search-support checks: no build, no generation bump, and awaited
@@ -2019,6 +2036,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsGet { .. }
             | StorageMsg::SessionsGetMany { .. }
             | StorageMsg::SessionsGetByArtifactIds { .. }
+            | StorageMsg::SessionsInScope { .. }
             | StorageMsg::SessionFilesForSession { .. }
             | StorageMsg::SessionFilesForArtifact { .. }
             | StorageMsg::SessionFilesChangedInKb { .. }
@@ -2080,6 +2098,7 @@ fn is_lance_read(msg: &StorageMsg) -> bool {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RankedAmong { .. }
             | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. }
             | StorageMsg::CountRows { .. }
@@ -2201,6 +2220,17 @@ async fn serve_lance_read(storage: &Storage, msg: StorageMsg) {
             reply,
         } => {
             let _ = reply.send(storage.hybrid_query_in(&q, &query_vec, limit, rows).await);
+        }
+        StorageMsg::RankedAmong {
+            q,
+            query_vec,
+            limit,
+            rows,
+            ids,
+            reply,
+        } => {
+            let found = storage.ranked_among(&q, query_vec.as_deref(), limit, rows, &ids);
+            let _ = reply.send(found.await);
         }
         StorageMsg::RecallRows {
             query,
@@ -2572,6 +2602,7 @@ impl MessageClass {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RankedAmong { .. }
             | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. } => Self::Ranked,
             StorageMsg::EnsureFtsIndex { .. }
@@ -2601,6 +2632,7 @@ impl MessageClass {
             | StorageMsg::SessionsGet { .. }
             | StorageMsg::SessionsGetMany { .. }
             | StorageMsg::SessionsGetByArtifactIds { .. }
+            | StorageMsg::SessionsInScope { .. }
             | StorageMsg::SessionFilesForSession { .. }
             | StorageMsg::SessionFilesForArtifact { .. }
             | StorageMsg::SessionFilesChangedInKb { .. }
@@ -3888,6 +3920,7 @@ impl StorageActor {
             | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
+            | StorageMsg::RankedAmong { .. }
             | StorageMsg::RecallRows { .. }
             | StorageMsg::ChunkVectorQuery { .. }
             | StorageMsg::CountRows { .. }
@@ -4958,6 +4991,7 @@ impl StorageActor {
                 let _ = reply.send(self.db.sessions_delete(&artifact_id));
             }
             StorageMsg::SessionsList {
+                only,
                 limit,
                 before,
                 before_id,
@@ -4970,7 +5004,8 @@ impl StorageActor {
                 tree_collapsed,
                 reply,
             } => {
-                let _ = reply.send(self.db.sessions_list_with(
+                let _ = reply.send(self.db.sessions_list_of(
+                    only.as_deref(),
                     limit,
                     before,
                     before_id,
@@ -5131,6 +5166,9 @@ impl StorageActor {
                 reply,
             } => {
                 let _ = reply.send(self.db.sessions_get_by_artifact_ids(&artifact_ids));
+            }
+            StorageMsg::SessionsInScope { scope, reply } => {
+                let _ = reply.send(self.db.sessions_in_scope(&scope));
             }
             StorageMsg::SessionDecisionsReplace {
                 artifact_id_session,
@@ -5972,6 +6010,26 @@ impl StorageHandle {
             query_vec,
             limit,
             rows,
+            reply,
+        })
+        .await
+    }
+
+    /// A ranked query over the rows of `ids`. See `Storage::ranked_among`.
+    pub async fn ranked_among(
+        &self,
+        q: String,
+        query_vec: Option<Vec<f32>>,
+        limit: u32,
+        rows: RowFilter,
+        ids: Vec<String>,
+    ) -> Result<Vec<DocSummary>> {
+        self.send_and_await(|reply| StorageMsg::RankedAmong {
+            q,
+            query_vec,
+            limit,
+            rows,
+            ids,
             reply,
         })
         .await
@@ -7587,7 +7645,41 @@ impl StorageHandle {
         // A3 — `tree=collapsed` (see `Db::sessions_list_with`).
         tree_collapsed: bool,
     ) -> Result<Vec<SessionRow>> {
+        self.sessions_list_of(
+            None,
+            limit,
+            before,
+            before_id,
+            folder,
+            q,
+            project,
+            substance,
+            harness,
+            collapse_logical,
+            tree_collapsed,
+        )
+        .await
+    }
+
+    /// [`Self::sessions_list_with`] over only the sessions `only` names (see
+    /// `Db::sessions_list_of`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sessions_list_of(
+        &self,
+        only: Option<Vec<String>>,
+        limit: u32,
+        before: Option<i64>,
+        before_id: Option<String>,
+        folder: Option<String>,
+        q: Option<String>,
+        project: crate::sessions::ProjectFilter,
+        substance: Vec<String>,
+        harness: Vec<String>,
+        collapse_logical: bool,
+        tree_collapsed: bool,
+    ) -> Result<Vec<SessionRow>> {
         self.send_and_await(|reply| StorageMsg::SessionsList {
+            only,
             limit,
             before,
             before_id,
@@ -7876,6 +7968,12 @@ impl StorageHandle {
             reply,
         })
         .await
+    }
+
+    /// The captures `scope` keeps. See `Db::sessions_in_scope`.
+    pub async fn sessions_in_scope(&self, scope: SessionScope) -> Result<Vec<String>> {
+        self.send_and_await(|reply| StorageMsg::SessionsInScope { scope, reply })
+            .await
     }
 
     /// Session decisions (V0018/S9) — replace one session's decisions log.
@@ -10270,6 +10368,14 @@ mod tests {
             limit: 5,
             reply
         }));
+        assert!(lane(|reply| StorageMsg::RankedAmong {
+            q: "x".into(),
+            query_vec: None,
+            limit: 5,
+            rows: RowFilter::All,
+            ids: vec!["a".into()],
+            reply
+        }));
         assert!(lane(|reply| StorageMsg::RecallRows {
             query: RecallQuery::Newest,
             limit: 5,
@@ -10374,6 +10480,10 @@ mod tests {
         }));
         assert!(lane(|reply| StorageMsg::SessionsGetByArtifactIds {
             artifact_ids: vec!["a".into()],
+            reply
+        }));
+        assert!(lane(|reply| StorageMsg::SessionsInScope {
+            scope: SessionScope::default(),
             reply
         }));
         assert!(lane(|reply| StorageMsg::SessionsProjectRows { reply }));

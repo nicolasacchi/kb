@@ -389,12 +389,65 @@ kb queries rm <name> [--daemon URL] [--json]
                                     DELETE /api/saved-queries/{name}.
                                     Idempotent: succeeds even if the name
                                     isn't there.
+kb search <words> [--also WORDS]... [--kind documents|conversations|memories|boards]
+   [--project NAME] [--since WHEN] [--tool claude|codex|opencode|grok|omp]
+   [--limit N] [--daemon URL] [--json]
+                                    Looks for the words in documents, past
+                                    conversations, memories and boards, and
+                                    prints each kind under its name: 3 hits
+                                    each, 8 with --kind, 50 at most with
+                                    --limit. Every hit prints the `kb show`
+                                    command that opens it at that place. What
+                                    is only near in meaning stands under a line
+                                    that says so. A pasted id, link or file
+                                    name is looked up first ("THIS REFERENCE").
+                                    The answer has 4,000 characters at most
+                                    (more only when --limit asks for more), and
+                                    its last line always says what was
+                                    searched, what was late, what failed and
+                                    what is not searched.
+                                    --also: the same thought in other words,
+                                    for example in the other language; both are
+                                    searched and joined, and each hit says
+                                    which words found it. --project: the
+                                    project of a conversation, the board of a
+                                    post, the memories kept in or linked to it.
+                                    --since: today, yesterday, week, month or
+                                    YYYY-MM-DD. --tool: conversations and posts
+                                    of one tool. A kind that a choice cannot
+                                    apply to is left out and named (documents
+                                    have no --project; use --kb).
+                                    --json: `groups` ([{kind, hits, more}];
+                                    each hit has `match` words | unread (it may
+                                    have them, not read in time) | some_words |
+                                    meaning, `found_with` and `open`), `opens`
+                                    (what a pasted reference is), `searched`,
+                                    `late`, `failed`, `not_searched`,
+                                    `left_out`, `note`, `ms`, `source`. With
+                                    words alone also `hits`, as before.
+                                    Exit 0 also when nothing is found or one
+                                    part is late; 1 when nothing answered, when
+                                    the choices do not fit together, or when
+                                    --json could not get its `hits`.
+                                    It never narrows to the current project by
+                                    itself, and it reads no open terminal.
 kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
    [--scope one|all] [--limit N] [--category C] [--offline] [--daemon URL]
    [--read-from D] [--read-to D] [--json]
-                                    With neither --kb nor --scope, a daemon
-                                    serving more than one kb is searched
-                                    across all of them (one-line stderr
+                                    One of --kb, --scope, --mode, --category,
+                                    --offline, --read-from and --read-to makes
+                                    it the search over documents alone, as one
+                                    list (20 hits), as it was before the four
+                                    kinds. --kind documents may stand beside
+                                    them; --also, --project, --since, --tool
+                                    and another --kind may not (exit 1, both
+                                    flags are named). An empty <q> is this
+                                    search too. When no daemon runs, words
+                                    alone are looked for in the documents on
+                                    the disk (keyword-only).
+                                    With neither --kb nor --scope, this
+                                    search on a daemon that serves more than
+                                    one kb goes across all of them (one-line stderr
                                     note; hits print [kb/category], --json
                                     hits carry "kb"). The federated path
                                     KEEPS R0's default exclusion of
@@ -424,6 +477,29 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     from search by default; --offline
                                     applies it client-side (over-fetches,
                                     since lance carries no R0 filter)
+kb show <ref> [--helper ID] [--full] [--daemon URL]
+                                    Opens what `kb search` found, at that
+                                    place. <ref> is what it prints, or what you
+                                    would paste: `notes/3f2a9c01b7de#restore`
+                                    (a document or memory at a section), a file
+                                    name, a session id with or without
+                                    `#t-...` (one message, with the one before
+                                    and after it), `slate:notes#968` (a post
+                                    with its thread), or the address of one of
+                                    these in kb. Put it in quotes: some shells
+                                    read a bare # as a pattern. A reference
+                                    that fits several things opens none and
+                                    lists up to five. --helper: one helper
+                                    inside a conversation. About 6,000
+                                    characters at most, then the command for
+                                    more; --full prints all of this section,
+                                    message or post. Secrets are taken out,
+                                    and in a conversation the account name in
+                                    the paths below a home folder.
+                                    Opening a document is recorded like
+                                    `kb get`, and marks nothing as read. An
+                                    open terminal is not shown here. Exit 1:
+                                    not found, several, no daemon.
 kb get <id-or-path> --kb NAME [--format json|md|html|text] [--no-record] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
                                     --format html via the new
@@ -903,9 +979,10 @@ kb history [--user NAME] [--kb KB] [--kind open|search|comment|all]
 kb idea add "TITLE" [--body TEXT] [--project NAME]
 kb idea list [--project NAME|--all] [--done] [--json]
 kb idea show|done|reopen|drop ID
-                                    (`kb idea`, `kb tell` and `kb dispatch` go to
-                                    `KB_TERM_DAEMON_URL` when it is set and
-                                    `--daemon` is not; loopback only.)
+                                    (`kb idea`, `kb tell`, `kb group` and
+                                    `kb dispatch` go to `KB_TERM_DAEMON_URL` when
+                                    it is set and `--daemon` is not; loopback
+                                    only.)
                                     What was proposed for a project and nobody
                                     started yet. `add` writes one down for the
                                     project you are in (its main checkout, also
@@ -937,6 +1014,34 @@ kb tell "ONE LINE" [--term ID] [--json]
                                     more than 6 an hour from one session or 20 in
                                     all. The same line again within 10 minutes is
                                     answered like the first and not sent twice.
+kb group [list] [--json]
+kb group join "NAME" [--session-id ID] [--json]
+kb group new "NAME" [--anyway] [--session-id ID] [--json]
+                                    The named groups of terminals on the Terminals
+                                    page. A group crosses projects and folders; a
+                                    terminal stands in one, or under its project.
+                                    `kb group` prints the open ones and, in a kb
+                                    terminal, where that one stands and who put it
+                                    there. `join` puts the terminal you run in into
+                                    an open group; `new` makes one and puts the
+                                    terminal in it. An agent does one of the two at
+                                    most, only for its own terminal and only while
+                                    that has no place; the operator can undo it on
+                                    the page, and only the operator moves, renames
+                                    and closes. `new` with the name of an open group
+                                    joins that one; with almost the name of one it
+                                    makes nothing and says which, unless `--anyway`.
+                                    One new group for each session, none while 12
+                                    are open. A name is one line of 1 to 40 letters,
+                                    digits, spaces and `- & . , / ' + ( )`. The
+                                    terminal is `KB_TERM_ID`; the session id is sent
+                                    only from the flag or the environment, and the
+                                    daemon refuses one that is not the session it has
+                                    confirmed in that terminal. Exit 0 done, also
+                                    when it stood there already; 1 the daemon was not
+                                    reached, failed or is too old; 2 usage, no
+                                    terminal; 3 refused, with the reason. `--json`
+                                    prints the daemon's answer or refusal as it is.
 kb push [--filter EVENTKIND] [--daemon URL]
                                     v0.4 C2: tail /api/events as Claude-
                                     prompt-formatted blocks. Reconnects
@@ -965,9 +1070,9 @@ kb tools [--core]                   Emit Claude-prompt-friendly markdown
                                     manifest of every CLI verb. Drop into a
                                     system prompt to teach Claude how to
                                     drive kb. --core prints only the ten
-                                    core verbs (daemon, add, search, read,
-                                    remember, recall, why, recollect,
-                                    comments, slate), 8 KB or less, for
+                                    core verbs (daemon, add, search, show,
+                                    read, remember, recall, why, comments,
+                                    slate), 8 KB or less, for
                                     foreign-harness instruction files.
 kb validate <file> [--schema ID]    Check a file against the versioned
    [--json] | --list                protocol registry (schemas/): review
@@ -1296,7 +1401,7 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     `term-commands.json`,
                                     `term-launches.json`, `term-looked.json`,
                                     `term-rules.json`, `ideas.json`,
-                                    `ebooks.json`, `dispatch/`,
+                                    `groups.json`, `ebooks.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
                                     once, in one kb's tarball. Reader links are
@@ -2597,7 +2702,14 @@ kb recollect [<query>] [--similar-to SESSION_ID] [--folder NAME]
                                     never asserted as truth (unlike recall).
                                     A matching sub-agent session is shown as
                                     its parent session, naming the helper;
-                                    --tree flat shows every session.
+                                    --tree flat shows every session. The
+                                    filters come before the search counts, so
+                                    a better match in another project hides
+                                    nothing. --since keeps a session whose
+                                    last activity is in that time, whenever it
+                                    began. The last lines say when the search
+                                    stopped before it had read everything, and
+                                    name a corpus that did not answer.
 kb resurface [--kb NAME] [--limit N]
    [--explain] [--json] [--daemon URL]
                                     pull-only queue: open comments +

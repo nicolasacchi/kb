@@ -191,6 +191,12 @@ pub struct SummaryLane {
     /// chain head, else the row's own id — the same rule `SessionOut`
     /// uses).
     pub resume: String,
+    /// The same resume with the folder it works from
+    /// ([`resume_in_folder`](crate::sessions::resume::resume_in_folder)), for a
+    /// caller admitted to the terminals. Absent = `resume` is the line to show.
+    /// Never in `text`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_in_folder: Option<String>,
 }
 
 impl SummaryLane {
@@ -1321,6 +1327,7 @@ mod tests {
             continued_in: Vec::new(),
             child_total: 3,
             resume: "omp -r root-1".to_string(),
+            resume_in_folder: None,
         }
     }
 

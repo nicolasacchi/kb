@@ -25,6 +25,8 @@ const STICKY_ROWS = 4;
 type Props = {
   /// The slate this board shows: the page's heading, and the way back to all.
   slug: string;
+  /// Where the back arrow leads instead of all slates.
+  back?: { to: string; label: string };
   rows: NowRow[];
   warns: SlateBoardCard[];
   /// The board was read. Until then an empty band says nothing: "no NOW line"
@@ -63,6 +65,7 @@ function SeenChip({ card }: { card: SlateBoardCard }) {
 
 export default function NowBand({
   slug,
+  back,
   rows,
   warns,
   ready = true,
@@ -112,7 +115,12 @@ export default function NowBand({
 
   const heading = (
     <>
-      <Link className="slate-now__all" to="/slates" aria-label="All slates" title="All slates">
+      <Link
+        className="slate-now__all"
+        to={back?.to ?? "/slates"}
+        aria-label={back?.label ?? "All slates"}
+        title={back?.label ?? "All slates"}
+      >
         <Icon.ArrowLeft aria-hidden="true" />
       </Link>
       <h1 className="slate-now__title" title={slug}>

@@ -121,6 +121,7 @@ pub(crate) fn cap_facts(items: &[TermItem], cap: u64) -> (u64, u64) {
 pub(crate) enum Outcome {
     Accepted,
     RefusedCap,
+    RefusedRunning,
     BadRequest,
     RunnerError,
 }
@@ -130,6 +131,7 @@ impl Outcome {
         match self {
             Outcome::Accepted => "accepted",
             Outcome::RefusedCap => "refused-cap",
+            Outcome::RefusedRunning => "refused-running",
             Outcome::BadRequest => "bad-request",
             Outcome::RunnerError => "runner-error",
         }

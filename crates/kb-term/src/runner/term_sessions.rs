@@ -43,8 +43,10 @@
 //!
 //! Anything else is `session_id: null`, never an error: an old file layout,
 //! a missing file or a different harness just means "cannot attest".
-//! READ-ONLY; nothing is cached or written.
+//! READ-ONLY; nothing is cached or written. The readers of the two records are
+//! shared with `session_holders`, which has no terminal to compare with.
 
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -74,7 +76,7 @@ pub fn sessions_dir() -> Option<PathBuf> {
 /// Field 22 (`starttime`, clock ticks since boot) of a `/proc/<pid>/stat`
 /// line. The command name is parenthesised and may hold spaces and
 /// parentheses, so the fields are counted after the LAST `)`.
-fn start_ticks(stat: &str) -> Option<&str> {
+pub(super) fn start_ticks(stat: &str) -> Option<&str> {
     let rest = &stat[stat.rfind(')')? + 1..];
     // After the `)` the first field is field 3 (the state), so field 22 is
     // the 20th (index 19).
@@ -119,7 +121,7 @@ pub fn attest_all_with(
 /// Field 7 (`tty_nr`) of a `/proc/<pid>/stat` line, counted after the last
 /// `)` like [`start_ticks`] (field 3 is the first one there, so field 7 is the
 /// fifth).
-fn tty_nr(stat: &str) -> Option<u64> {
+pub(super) fn tty_nr(stat: &str) -> Option<u64> {
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(4)?.parse().ok()
 }
@@ -127,14 +129,14 @@ fn tty_nr(stat: &str) -> Option<u64> {
 /// The pts number of a `tty_nr`, `None` for no terminal (0) or a device that
 /// is not a pseudo-terminal slave. The kernel packs a device as
 /// `(minor & 0xff) | (major << 8) | ((minor & !0xff) << 12)`.
-fn pts_number(tty_nr: u64) -> Option<u64> {
+pub(super) fn pts_number(tty_nr: u64) -> Option<u64> {
     let major = (tty_nr >> 8) & 0xfff;
     let minor = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
     PTS_MAJORS.contains(&major).then_some(minor)
 }
 
 /// Clock ticks per second as `/proc` counts them.
-fn clock_ticks_per_sec() -> u64 {
+pub(super) fn clock_ticks_per_sec() -> u64 {
     // SAFETY: sysconf takes an integer name and touches no memory of ours.
     let n = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     u64::try_from(n).ok().filter(|n| *n > 0).unwrap_or(100)
@@ -142,7 +144,7 @@ fn clock_ticks_per_sec() -> u64 {
 
 /// When the process of a `stat` line started: the boot time of
 /// `<proc_root>/stat` (`btime`) plus field 22 over the tick rate.
-fn process_start(stat: &str, proc_root: &Path) -> Option<SystemTime> {
+pub(super) fn process_start(stat: &str, proc_root: &Path) -> Option<SystemTime> {
     let ticks: u64 = start_ticks(stat)?.parse().ok()?;
     let machine = std::fs::read_to_string(proc_root.join("stat")).ok()?;
     let btime: u64 = machine
@@ -152,6 +154,62 @@ fn process_start(stat: &str, proc_root: &Path) -> Option<SystemTime> {
         .parse()
         .ok()?;
     Some(UNIX_EPOCH + Duration::from_secs(btime + ticks / clock_ticks_per_sec()))
+}
+
+/// Whether a file last written at `written` was left by a program before the
+/// one that started at `started`. Unknown times say no.
+pub(super) fn older_than(written: Option<SystemTime>, started: Option<SystemTime>) -> bool {
+    match (written, started) {
+        (Some(written), Some(started)) => written + START_SLACK < started,
+        _ => false,
+    }
+}
+
+/// The record omp keeps for one terminal device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OmpRecord {
+    /// It was written before the program at the terminal started.
+    pub older: bool,
+    /// The folder and the session file it names; `None` when the record cannot
+    /// be read (a symlink, too large, another format).
+    pub names: Option<(String, PathBuf)>,
+}
+
+/// Read `<agent>/terminal-sessions/pts-<pts>`. `None` when there is none.
+pub(super) fn read_omp_record(
+    agent: &Path,
+    pts: u64,
+    started: Option<SystemTime>,
+) -> Option<OmpRecord> {
+    let path = agent.join("terminal-sessions").join(format!("pts-{pts}"));
+    let unread = |older| Some(OmpRecord { older, names: None });
+    // A small regular file, never a symlink.
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return unread(false),
+    };
+    let older = older_than(meta.modified().ok(), started);
+    if !meta.file_type().is_file() || meta.len() > RECORD_MAX_BYTES {
+        return unread(older);
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return unread(older);
+    };
+    let mut lines = text.lines();
+    let names = match (lines.next(), lines.next()) {
+        (Some(cwd), Some(file)) if !file.is_empty() => Some((cwd.to_string(), PathBuf::from(file))),
+        _ => None,
+    };
+    Some(OmpRecord { older, names })
+}
+
+/// The session id in the name of an omp session file,
+/// `<file-safe timestamp>_<session id>.jsonl` (the stamp holds no underscore).
+pub(super) fn omp_file_session(file: &Path) -> Option<&str> {
+    let stem = file.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    let (_, sid) = stem.split_once('_')?;
+    valid_session_id(sid).then_some(sid)
 }
 
 /// OMPATTEST: the session an omp terminal hosts, from the record omp keeps
@@ -165,35 +223,121 @@ fn attest_omp(entry: &SessionEntry, agent: &Path, proc_root: &Path) -> Option<St
     // 2. The controlling terminal names the record.
     let stat = std::fs::read_to_string(proc_root.join(pane_pid.to_string()).join("stat")).ok()?;
     let pts = pts_number(tty_nr(&stat)?)?;
-    let record = agent.join("terminal-sessions").join(format!("pts-{pts}"));
-    // 3. A small regular file, never a symlink.
-    let meta = std::fs::symlink_metadata(&record).ok()?;
-    if !meta.file_type().is_file() || meta.len() > RECORD_MAX_BYTES {
-        return None;
-    }
-    // 4. Not older than the process that would own it.
+    // 3. and 4. Readable, and not older than the process that would own it.
     let started = process_start(&stat, proc_root)?;
-    if meta.modified().ok()? + START_SLACK < started {
+    let record = read_omp_record(agent, pts, Some(started)).filter(|r| !r.older)?;
+    let (folder, file) = record.names?;
+    if folder != cwd {
         return None;
     }
-    let text = std::fs::read_to_string(&record).ok()?;
-    let mut lines = text.lines();
-    if lines.next()? != cwd {
-        return None;
-    }
-    let file = Path::new(lines.next()?);
     let rel = file.strip_prefix(agent.join("sessions")).ok()?;
     if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
-    let stem = file.file_name()?.to_str()?.strip_suffix(".jsonl")?;
-    // `<file-safe timestamp>_<session id>`: the stamp holds no underscore.
-    let (_, sid) = stem.split_once('_')?;
-    if !valid_session_id(sid) {
-        return None;
-    }
-    let session_file = std::fs::symlink_metadata(file).ok()?;
+    let sid = omp_file_session(&file)?;
+    let session_file = std::fs::symlink_metadata(&file).ok()?;
     session_file.file_type().is_file().then(|| sid.to_string())
+}
+
+/// What Claude Code's own record of one process says, as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClaudeRecord {
+    pub session_id: String,
+    pub cwd: Option<String>,
+    pub kind: Option<String>,
+    /// The start time (clock ticks) of the process that wrote it.
+    pub start: String,
+}
+
+/// One look at `<sessions>/<pid>.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClaudeLook {
+    /// There is no record for this pid.
+    Absent,
+    /// There is one, and it cannot be read (a symlink, too large, another
+    /// format). `session_id` is what it still names, if anything.
+    Unreadable {
+        session_id: Option<String>,
+        written: Option<SystemTime>,
+    },
+    Read(ClaudeRecord),
+}
+
+/// How often a record that does not parse is read again: the harness writes it
+/// while it works, and a look can meet a half written one.
+const RECORD_READS: u32 = 3;
+const RECORD_READ_GAP: Duration = Duration::from_millis(10);
+
+/// Read the harness's own record for exactly this pid. Whether that process
+/// still is the one that wrote it is the caller's to check (`start`).
+pub(super) fn read_claude_record(sessions: &Path, pid: u32) -> ClaudeLook {
+    let path = sessions.join(format!("{pid}.json"));
+    let mut look = ClaudeLook::Absent;
+    for read in 0..RECORD_READS {
+        if read > 0 {
+            std::thread::sleep(RECORD_READ_GAP);
+        }
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => return ClaudeLook::Absent,
+            Err(_) => {
+                return ClaudeLook::Unreadable {
+                    session_id: None,
+                    written: None,
+                }
+            }
+        };
+        let written = meta.modified().ok();
+        if !meta.file_type().is_file() || meta.len() > RECORD_MAX_BYTES {
+            return ClaudeLook::Unreadable {
+                session_id: None,
+                written,
+            };
+        }
+        let parsed = match std::fs::read(&path) {
+            Ok(bytes) => parse_claude_record(&bytes, pid),
+            Err(e) if e.kind() == ErrorKind::NotFound => return ClaudeLook::Absent,
+            Err(_) => Err(None),
+        };
+        look = match parsed {
+            Ok(record) => return ClaudeLook::Read(record),
+            Err(session_id) => ClaudeLook::Unreadable {
+                session_id,
+                written,
+            },
+        };
+    }
+    look
+}
+
+/// `Err` holds the session id a record in another format still names.
+fn parse_claude_record(bytes: &[u8], pid: u32) -> Result<ClaudeRecord, Option<String>> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| None::<String>)?;
+    if v.get("pid").and_then(serde_json::Value::as_u64) != Some(u64::from(pid)) {
+        return Err(None);
+    }
+    let text = |key: &str| {
+        v.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let session_id = text("sessionId")
+        .filter(|sid| valid_session_id(sid))
+        .ok_or(None::<String>)?;
+    let start = match v.get("procStart") {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    if start.is_empty() {
+        return Err(Some(session_id));
+    }
+    Ok(ClaudeRecord {
+        session_id,
+        cwd: text("cwd"),
+        kind: text("kind"),
+        start,
+    })
 }
 
 fn attest_one(entry: &SessionEntry, sessions: &Path, proc_root: &Path) -> Option<String> {
@@ -204,38 +348,22 @@ fn attest_one(entry: &SessionEntry, sessions: &Path, proc_root: &Path) -> Option
     let pane_pid = entry.pane_pid.filter(|p| *p > 0)?;
     let cwd = entry.cwd.as_deref().filter(|c| !c.is_empty())?;
     // 2. The harness's own record for exactly this pid.
-    let path = sessions.join(format!("{pane_pid}.json"));
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > RECORD_MAX_BYTES {
+    let ClaudeLook::Read(record) = read_claude_record(sessions, pane_pid) else {
         return None;
-    }
-    let bytes = std::fs::read(&path).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    if v.get("pid").and_then(serde_json::Value::as_u64) != Some(u64::from(pane_pid)) {
-        return None;
-    }
-    if v.get("kind").and_then(serde_json::Value::as_str) != Some("interactive") {
-        return None;
-    }
-    let sid = v.get("sessionId").and_then(serde_json::Value::as_str)?;
-    if !valid_session_id(sid) {
+    };
+    if record.kind.as_deref() != Some("interactive") {
         return None;
     }
     // 4. The record's cwd is the terminal's launch cwd.
-    if v.get("cwd").and_then(serde_json::Value::as_str) != Some(cwd) {
+    if record.cwd.as_deref() != Some(cwd) {
         return None;
     }
     // 3. The process is alive and is the one that wrote the record.
-    let proc_start = match v.get("procStart")? {
-        serde_json::Value::String(s) => s.trim().to_string(),
-        serde_json::Value::Number(n) => n.to_string(),
-        _ => return None,
-    };
     let stat = std::fs::read_to_string(proc_root.join(pane_pid.to_string()).join("stat")).ok()?;
-    if proc_start.is_empty() || start_ticks(&stat) != Some(proc_start.as_str()) {
+    if start_ticks(&stat) != Some(record.start.as_str()) {
         return None;
     }
-    Some(sid.to_string())
+    Some(record.session_id)
 }
 
 #[cfg(test)]

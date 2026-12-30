@@ -250,6 +250,12 @@ fn wake_hook_tells_agents_in_a_terminal_how_to_show_the_operator_a_page() {
     run("test-wake-desk.sh");
 }
 
+/// The open groups of terminals, while the terminal has no place, for both.
+#[test]
+fn wake_hook_names_the_open_groups_to_an_agent_without_a_place() {
+    run("test-wake-group.sh");
+}
+
 /// The three distill nudges (which since SLATE2 post nothing to the slate);
 /// these run each end to end.
 #[test]

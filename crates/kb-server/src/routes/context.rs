@@ -814,11 +814,13 @@ pub(crate) async fn compose(
             folder: None,
             project: None,
             since: None,
+            harness: None,
             limit: Some(SESSION_POOL),
             deadline_ms: remaining_ms(deadline),
             // The pack points at the sessions that matched, helpers included.
             tree: Some("flat".to_string()),
             embed_misses: params.embed_misses.clone(),
+            find: Default::default(),
         },
     );
     // The third is the internal artifact-match step that scopes lanes 3 + 4.

@@ -81,6 +81,71 @@
   color: var(--warn);
 }
 
+/* A group that was not here in time. The line keeps its height whatever it says, so what is under it stays put. */
+.kb-search__late {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 var(--pad-2h);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-search__late-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-search__late .kb-lib__clear {
+  flex: none;
+}
+.kb-search__late .kb-lib__clear:disabled {
+  color: var(--ink-mute);
+  cursor: default;
+}
+/* What is only near stands behind its own name. */
+.kb-search__fold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kb-search__fold[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+/* ── The choices under Conversations and Boards ── */
+.kb-search__choices {
+  display: flex;
+  flex: none;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-search__choice {
+  max-width: 18em;
+}
+.kb-search__choice.is-on {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+}
+.kb-search__choice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── A row: the name, the sentence the words are in, one quiet line ── */
 .kb-search-card {
   position: relative;
@@ -110,6 +175,15 @@
 .kb-search-card__link:hover {
   color: inherit;
   text-decoration: none;
+}
+/* A post that no board draws unfolds in its place, so its name is a button. */
+button.kb-search-card__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 .kb-search-card__link:focus-visible {
   outline: none;
@@ -145,6 +219,66 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.kb-search-card__who {
+  color: var(--ink);
+}
+.kb-search-card__state {
+  color: var(--ink);
+  font-weight: 600;
+}
+/* What stands on its own over the row's link: the further lines, the way to unfold, the newer memory. */
+.kb-search-card__lines {
+  margin: var(--pad-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-search-card__line,
+.kb-search-card__unfold {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  padding: 3px 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--ink-mute);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: start;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-search-card__line:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.kb-search-card__unfold {
+  color: var(--accent);
+  cursor: pointer;
+}
+.kb-search-card__when {
+  color: var(--ink-mute);
+}
+.kb-search-card__replaced {
+  margin: 2px 0 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+/* The text of an unfolded post can be marked and copied, so it lies over the button. */
+.kb-search-card__whole {
+  position: relative;
+  margin-top: var(--pad-1);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.kb-search-card__whole p {
+  margin: 0 0 var(--pad-1);
 }
 /* A conversation can go on: its button stands beside the text, over the row's link. */
 .kb-search-card--talk {
@@ -337,92 +471,25 @@
   flex: none;
 }
 
-/* ── Without a match: the same words another way, then a few things to open ── */
+/* ── Nothing was found: one sentence, at most one button ── */
 .kb-zero {
   display: flex;
-  flex-direction: column;
-  gap: var(--pad-3);
-  margin-top: var(--pad-2);
-}
-.kb-zero__probes {
-  display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-}
-.kb-zero__probe {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  color: var(--ink-mute);
-  font: 500 12px/1 var(--font-mono);
-  cursor: pointer;
-  transition:
-    border-color 0.1s var(--ease),
-    color 0.1s var(--ease);
+  gap: var(--pad-2h);
+  padding: var(--pad-2) var(--pad-1);
 }
-.kb-zero__probe:hover:not(:disabled) {
-  border-color: var(--accent-bor);
+.kb-zero__say {
+  margin: 0;
   color: var(--ink);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-.kb-zero__probe:disabled {
-  border-style: dashed;
-  cursor: default;
-}
-.kb-zero__probe-n {
-  color: var(--ink-dim);
-}
-.kb-zero__probe-skel {
-  display: inline-block;
-  width: 14px;
-  height: 9px;
-  border-radius: 3px;
-  background: var(--rule-hi);
-  opacity: 0.6;
-}
-.kb-zero__museum-h {
-  font: 600 var(--fs-sm) / 1.3 var(--font-sans);
-  color: var(--ink-mute);
-  margin: 0 0 8px;
-}
-.kb-zero__examples {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.kb-zero__example {
-  padding: 4px 10px;
-  background: var(--accent-bg);
-  border: 1px solid var(--accent-bor);
-  border-radius: var(--radius-pill);
-  color: var(--accent-soft);
-  font: 500 12px/1 var(--font-mono);
-  cursor: pointer;
-}
-.kb-zero__example:hover {
-  border-color: var(--accent-soft);
-}
-.kb-zero__deck {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.kb-zero__deck-card {
-  padding: 8px 12px;
-  max-width: 340px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  color: var(--ink);
-  font: 500 12px/1.3 var(--font-sans);
+.kb-zero .kb-lib__btn {
+  flex: 0 1 auto;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.kb-zero__deck-card:hover {
-  border-color: var(--rule-hi);
 }

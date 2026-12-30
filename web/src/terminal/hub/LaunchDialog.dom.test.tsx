@@ -14,6 +14,7 @@ import { LiveTerminal } from "../focusTestKit";
 import { toast } from "../../lib/toast";
 import { setFullscreenHarnesses } from "../../api/terms";
 import { resetFirstPromptStash, takeFirstPrompt } from "./firstPromptStash";
+import { mkTerm } from "./switchTestKit";
 import { seedStarts } from "../starts/startsTestKit";
 import {
   loadLastTermHarness,
@@ -28,7 +29,8 @@ let launchReply: { status: number; body: unknown };
 let sessionRows: Record<string, unknown>[];
 let resumeRows: Record<string, unknown>[];
 let details: Record<string, { status: number; body: unknown } | "throw">;
-let termRows: { id: string; cwd: string }[];
+let termRows: ({ id: string; cwd: string } & Record<string, unknown>)[];
+let groupsReply: unknown[] | null;
 let limitFields: Record<string, number>;
 let launchRenderersField: string[] | null;
 let fullscreenHarnessesField: string[] | null;
@@ -60,6 +62,7 @@ beforeEach(() => {
   resumeRows = [];
   details = {};
   termRows = [];
+  groupsReply = null;
   limitFields = {};
   launchRenderersField = null;
   fullscreenHarnessesField = null;
@@ -74,6 +77,7 @@ beforeEach(() => {
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST") return json(launchReply.status, launchReply.body);
+      if (url === "/api/groups" && groupsReply !== null) return json(200, { rev: 1, groups: groupsReply });
       if (url.startsWith("/api/terms")) {
         return json(200, {
           terms: termRows,
@@ -155,6 +159,53 @@ describe("gating and layout", () => {
       </QueryClientProvider>,
     );
     expect(html).toContain("kb-launch");
+  });
+});
+
+describe("the named group it starts in", () => {
+  const g = (id: string, name: string) => ({ id, name, created_unix: 1, used_unix: 1, kept: false, heading: true });
+  const launch = async (): Promise<Record<string, unknown> | null> => {
+    type("/tmp/x");
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    return posts()[0].body;
+  };
+
+  it("a daemon without groups, or with none open: no line, and nothing about it is sent", async () => {
+    mount({ group: "g1" });
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/groups")).toBe(true));
+    expect(screen.queryByTestId("launch-group")).toBeNull();
+    expect(await launch()).not.toHaveProperty("group");
+  });
+
+  it("a heading's New session fills it in; the confirm says it", async () => {
+    groupsReply = [g("g1", "Corpora"), g("g2", "Fonts")];
+    mount({ group: "g1" });
+    expect(((await screen.findByTestId("launch-group")) as HTMLSelectElement).value).toBe("g1");
+    type("/tmp/x");
+    review();
+    expect(screen.getByTestId("launch-confirm-group").textContent).toBe("Group: Corpora");
+    fireEvent.click(screen.getByTestId("launch-back"));
+    expect(await launch()).toMatchObject({ group: "g1" });
+  });
+
+  it("without one nothing is chosen; one that is chosen is sent, and None takes it away", async () => {
+    groupsReply = [g("g1", "Corpora")];
+    mount();
+    const line = (await screen.findByTestId("launch-group")) as HTMLSelectElement;
+    expect(line.value).toBe("");
+    fireEvent.change(line, { target: { value: "g1" } });
+    fireEvent.change(line, { target: { value: "" } });
+    expect(await launch()).not.toHaveProperty("group");
+  });
+
+  it("New session of a terminal starts in that terminal's group", async () => {
+    groupsReply = [g("g1", "Corpora")];
+    termRows = [{ ...mkTerm("t1", { cwd: "/w/a" }), group: "g1", group_name: "Corpora" }];
+    mount({ first: { term: "t1" } });
+    await waitFor(() => expect((screen.getByTestId("launch-group") as HTMLSelectElement).value).toBe("g1"));
+    expect(await launch()).toMatchObject({ group: "g1" });
   });
 });
 
@@ -331,7 +382,7 @@ describe("cwd validation parity with the server rule", () => {
 });
 
 describe("suggestions", () => {
-  it("merges recent, session (grouped by project) and live-term cwds, dropping invalid ones, with only sessions, terms, the saved launches and the plan limits fetched", async () => {
+  it("merges recent, session (grouped by project) and live-term cwds, dropping invalid ones, with only sessions, terms, the saved launches, the named groups and the plan limits fetched", async () => {
     saveRecentTermCwd("bad-relative");
     saveRecentTermCwd("/recent");
     sessionRows = [
@@ -345,7 +396,7 @@ describe("suggestions", () => {
     await waitFor(() => expect(folders().map((o) => o.getAttribute("value"))).toEqual(["/recent", "/new", "/live"]));
     const opt = folders().find((o) => o.getAttribute("value") === "/new");
     expect(opt?.getAttribute("label")).toBe("p");
-    for (const c of calls) expect(c.url).toMatch(/^\/api\/(sessions|terms|term-launches|usage-limits)\b/);
+    for (const c of calls) expect(c.url).toMatch(/^\/api\/(sessions|terms|term-launches|groups|usage-limits)\b/);
     expect(posts()).toHaveLength(0);
   });
 });
@@ -481,17 +532,49 @@ describe("a session that lacks something", () => {
   };
 
   it.each([
-    ["outside", "It runs outside kb now."],
-    ["inside", "It runs inside one of your terminals now."],
-  ] as const)("one that runs %s says so before a second copy starts", async (where, words) => {
+    ["outside", "It runs outside kb now.", "It still runs outside kb."],
+    ["inside", "It runs in one of your terminals now.", "It still runs in one of your terminals."],
+  ] as const)("one that runs %s says so before a second copy starts", async (where, words, still) => {
     details.sid1 = detail();
-    mount({ prefill: { resumeSid: "sid1" }, busy: new Map([["sid1", where]]) });
+    // "Go on here anyway" on its page.
+    mount({ prefill: { resumeSid: "sid1", anyway: true }, busy: new Map([["sid1", where]]) });
     expect((await screen.findByTestId("launch-runs-elsewhere")).textContent).toBe(
       `${words} Two copies of one session could then work at the same time.`,
     );
     cleanup();
+    mount({ prefill: { resumeSid: "sid1" }, busy: new Map([["sid1", where]]) });
+    expect((await screen.findByTestId("launch-runs-elsewhere")).textContent).toBe(`${still} End it there first.`);
+    cleanup();
     mount({ prefill: { resumeSid: "sid1" }, busy: new Map([["other", where]]) });
     await screen.findByTestId("launch-cwd");
+    expect(screen.queryByTestId("launch-runs-elsewhere")).toBeNull();
+  });
+
+  it.each([true, false])("only what was asked for as a second copy is sent as one (%s)", async (anyway) => {
+    details.sid1 = detail();
+    mount({ prefill: { resumeSid: "sid1", anyway }, busy: new Map([["sid1", "outside"]]) });
+    await screen.findByTestId("launch-runs-elsewhere");
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body?.second_copy).toBe(anyway ? true : undefined);
+  });
+
+  it("a page that did not know that it runs shows the sentence of the daemon alone", async () => {
+    details.sid1 = detail();
+    const said = "It still runs outside kb. End it there first.";
+    launchReply = { status: 409, body: { type: "urn:kb:errors:session-running", title: "Session Running", detail: said, reason: "outside" } };
+    await open();
+    review();
+    confirm();
+    expect((await screen.findByTestId("launch-error")).textContent).toBe(said);
+  });
+
+  it("another tool that takes it over starts a session of its own", async () => {
+    details.sid1 = detail();
+    mount({ prefill: { resumeSid: "sid1" }, busy: new Map([["sid1", "outside"]]) });
+    await screen.findByTestId("launch-runs-elsewhere");
+    fireEvent.click(screen.getByTestId("launch-harness-claude"));
     expect(screen.queryByTestId("launch-runs-elsewhere")).toBeNull();
   });
 

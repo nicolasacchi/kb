@@ -4799,6 +4799,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "ts-rs",
+ "unicode-normalization",
  "uuid",
  "walkdir",
 ]
@@ -4897,6 +4898,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
+ "unicode-normalization",
  "walkdir",
  "zip",
 ]

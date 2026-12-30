@@ -40,6 +40,7 @@ ci-all: ci-workspace ci-invariants api-docs-check types-check gen-ts-code-check 
 # missing bun FAILS here (KB_REQUIRE_BUN=1) instead of skipping.
 test-hook-omp:
     KB_REQUIRE_BUN=1 bash plugins/kb-memory/hooks/tests/test-omp-slate.sh
+    KB_REQUIRE_BUN=1 bash plugins/kb-memory/hooks/tests/test-omp-search.sh
     KB_REQUIRE_BUN=1 bash plugins/kb-memory/hooks/tests/test-omp-beats.sh
     bash plugins/kb-memory/hooks/tests/test-git-trailer.sh
 
@@ -73,12 +74,15 @@ ci-invariants:
 # must fail here, not pass silently (FXT22).
 # The sibling scripts/check-claude-md.sh caps the root CLAUDE.md (every agent
 # session loads it): total bytes, longest line, and all 35 index entries present.
+# The sibling scripts/check-agent-search-text.sh holds the start texts of Claude
+# Code and omp: both name `kb search` and `kb show`, neither grows.
 doc-anchors:
     scripts/check-doc-anchors.sh
     scripts/check-pinned-by.sh
     scripts/check-kt-amendments.sh
     scripts/check-claude-md.sh
     scripts/check-harness-parity.sh
+    scripts/check-agent-search-text.sh
 
 # v0.44 F1 (I3) — compile-free proof that CI cannot pass without running, and
 # that the gates' own self-tests still pass. A step of ci.yml's supply-chain
@@ -101,6 +105,7 @@ ci-selfcheck:
     python3 scripts/ci/cache-gc.py --self-test
     python3 scripts/ci/prune-target.py --self-test
     python3 scripts/ci/soak.py --self-test
+    python3 -I -m unittest discover -s bench -p 'test_*.py'
     python3 scripts/ci/witness_selftest.py
     python3 scripts/check-posture-swallow.py --self-test
     python3 scripts/check-posture-swallow.py
@@ -126,6 +131,7 @@ ci-selfcheck:
     scripts/check-kt-amendments.sh --self-test
     scripts/check-claude-md.sh --self-test
     scripts/check-harness-parity.sh --self-test
+    scripts/check-agent-search-text.sh --self-test
     plugins/kb-research/skills/kb-claims/claims.sh --self-test
     bash plugins/kb-memory/hooks/tests/test-omp-install.sh
 

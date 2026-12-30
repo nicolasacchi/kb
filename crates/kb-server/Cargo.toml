@@ -64,6 +64,9 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys",
 # the graph (gix). The zone data is built in: the image has no /usr/share/zoneinfo.
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 base64 = { workspace = true }
+# terminal/groups.rs: names are compared without accents. Already in the graph
+# (idna, tokenizers); only a direct edge.
+unicode-normalization = "0.1"
 # TS bindings for the route wire types — see the workspace dep comment
 # + `just types`.
 ts-rs = { workspace = true, optional = true }

@@ -519,7 +519,7 @@ pub fn code_without_left_behind(html: &str, code: &str) -> String {
 
 /// The one word the `code` lane of a capture carries when a part of its
 /// conversation was left behind. The text of that part is in no lane, so this is
-/// how the text search of the Terminals page finds the captures to look into.
+/// how the text search over captures finds the ones to look into.
 /// One word of letters, like [`term_index_word`].
 pub const LEFT_INDEX_WORD: &str = "kbleftbehindmessages";
 

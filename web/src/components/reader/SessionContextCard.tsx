@@ -24,6 +24,7 @@ import { sessionPresence, type PresenceLiveSet } from "../../lib/sessionPresence
 import { replayUrl, sessionTurnUrl } from "../../lib/sessionsUrl";
 import { sessionDisplayName } from "../../lib/sessionDisplayName";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { useSessionHead } from "../../hooks/useSessionHead";
 
 const EXPANDED_KEY_PREFIX = "kb:sesctx:";
 
@@ -42,6 +43,19 @@ function writeExpanded(artifactId: string, on: boolean): void {
     // sessionStorage unavailable (private mode) — the toggle still works,
     // it just resets to collapsed next visit.
   }
+}
+
+/// A helper with a transcript of its own (omp): the conversation it worked for, by its name.
+function HelperOf({ root }: { root: string }) {
+  const { detail } = useSessionHead(root);
+  return (
+    <span className="kb-sesctx__of" data-testid="session-context-of">
+      helper of{" "}
+      <Link to={sessionTurnUrl(root, null)} dir="auto">
+        {detail ? sessionDisplayName(detail) : "another conversation"}
+      </Link>
+    </span>
+  );
 }
 
 export default function SessionContextCard({
@@ -84,6 +98,9 @@ export default function SessionContextCard({
   // live/active)".
   const showFollowChip =
     onToggleFollow !== undefined && presence.status !== "idle";
+
+  const root = session.root_session_id ?? session.parent_session_id;
+  const ofEl = root && root !== session.session_id ? <HelperOf root={root} /> : null;
 
   const previewEl = preview ? (
     <span className="kb-sesctx__outcome">
@@ -201,6 +218,7 @@ export default function SessionContextCard({
           {toggleEl}
           {identityEl}
         </div>
+        {ofEl}
         {expanded && (
           <div className="kb-sesctx__more">
             {previewEl}
@@ -218,6 +236,7 @@ export default function SessionContextCard({
       <div className="kb-sesctx__row">
         {toggleEl}
         {identityEl}
+        {ofEl}
         {previewEl}
         {chipsEl}
         {actionsEl}

@@ -178,7 +178,7 @@ pub async fn lookup(
 }
 
 /// `q` as a source-relative path is written in the index.
-fn source_rel(q: &str) -> String {
+pub(crate) fn source_rel(q: &str) -> String {
     q.trim_start_matches('/').replace('\\', "/")
 }
 
@@ -229,7 +229,7 @@ pub(crate) async fn exact(ctx: &KbContext, q: &str) -> kb_core::Result<Option<Do
 }
 
 /// The live document that `old`, an id or a source-relative path, moved to.
-async fn moved(ctx: &KbContext, old: &str) -> kb_core::Result<Option<DocSummary>> {
+pub(crate) async fn moved(ctx: &KbContext, old: &str) -> kb_core::Result<Option<DocSummary>> {
     match kb_core::relocate::moves_lookup(&ctx.storage, old).await? {
         Some((new_id, _new_rel)) => ctx.storage.get_by_id(new_id).await,
         None => Ok(None),

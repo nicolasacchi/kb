@@ -2,7 +2,8 @@
 // second group under the search field of the Terminals page, and what the Worklog's field finds. The page
 // asks, this shows what came of it.
 //
-// A line leads to its turn on the session's page. "Go on" is the one way there is to go on with a session
+// A line leads to its turn on the session's page, a helper's line to the helper's own page when it has one, else to the
+// message on the page of its conversation. The arrow back of those pages leads here again. "Go on" is the one way there is to go on with a session
 // (HUBHOST): a link to the launcher of the Terminals page with the session in it, whatever its tool; nothing starts
 // before the operator confirms there. A conversation that runs in a terminal now has a link to that one
 // instead, and one that runs elsewhere says so. Like the terminals' lines, all of it is somebody's content: text nodes, in this page only.
@@ -12,7 +13,9 @@ import { Link } from "react-router-dom";
 import type { TermSearchPastLine } from "../../api/generated/TermSearchPastLine";
 import type { TermSearchPastReply } from "../../api/generated/TermSearchPastReply";
 import type { TermSearchPastSession } from "../../api/generated/TermSearchPastSession";
-import { sessionTurnUrl } from "../../lib/sessionsUrl";
+import { useFoundDoor, type FoundDoor } from "../../hooks/useFoundDoor";
+import type { Said } from "../../lib/foundPlace";
+import { foundLineUrl, sessionTurnUrl } from "../../lib/sessionsUrl";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { timeAgo } from "../../lib/time";
 import { DriveError } from "../phone/driveApi";
@@ -63,7 +66,13 @@ function note(state: PastState): string {
   }
 }
 
-const WHO: Readonly<Record<TermSearchPastLine["role"], string>> = { user: "you", assistant: "agent", tool: "tool" };
+const WHO: Readonly<Record<TermSearchPastLine["role"], string>> = {
+  user: "you",
+  assistant: "agent",
+  helper: "helper",
+  kb: "kb",
+  tool: "tool",
+};
 
 function Conversation({
   session: s,
@@ -71,6 +80,7 @@ function Conversation({
   rows,
   filter,
   where,
+  door,
 }: {
   session: TermSearchPastSession;
   text: string;
@@ -78,6 +88,7 @@ function Conversation({
   filter?: HubFilter;
   /** It runs now, in no terminal of its own. */
   where: BusyPlace | undefined;
+  door: (href: string, said?: Omit<Said, "words">) => FoundDoor;
 }): ReactElement {
   // The list can know better than the answer: a terminal that ended since, or one that opened.
   const row = rows.find((r) => !isEndedRow(r) && (r.term.id === s.open_term || r.term.session_id === s.session_id));
@@ -113,7 +124,7 @@ function Conversation({
     <section className="kb-hubfind__term" data-testid="hub-past-session" data-session={s.session_id}>
       <div className="kb-hubfind__past">
         <h3 className="kb-hubfind__name">
-          <Link className="kb-hubfind__door" data-testid="hub-past-title" dir="auto" to={sessionTurnUrl(s.session_id, null)}>
+          <Link className="kb-hubfind__door" data-testid="hub-past-title" dir="auto" {...door(sessionTurnUrl(s.session_id, null))}>
             {s.title}
           </Link>
         </h3>
@@ -136,7 +147,7 @@ function Conversation({
         <ul className="kb-hubfind__hits">
           {s.lines.map((l, i) => (
             <li key={i}>
-              <Link className="kb-hubfind__hit" data-testid="hub-past-line" to={sessionTurnUrl(s.session_id, l.turn)}>
+              <Link className="kb-hubfind__hit" data-testid="hub-past-line" {...door(foundLineUrl(s.session_id, l), { line: l.text, helper: l.helper })}>
                 <MatchedLine line={l.text} at={matchIn(l.text, text)} />{" "}
                 <span className="kb-hubfind__at">
                   {l.left_behind ? `${WHO[l.role]} · left behind` : WHO[l.role]}
@@ -157,6 +168,7 @@ export function PastSearch({
   busy,
   filter,
   heading = "Past conversations",
+  entry,
 }: {
   state: PastState;
   text: string;
@@ -165,7 +177,10 @@ export function PastSearch({
   /** The filter the launcher keeps when it opens over the page. Absent where there is none. */
   filter?: HubFilter;
   heading?: string;
+  /** The page keeps its answer by this entry of the browser's history. */
+  entry?: string;
 }): ReactElement {
+  const door = useFoundDoor(text, entry);
   return (
     <>
       {state.k === "idle" ? null : <h2 className="kb-hubfind__group">{heading}</h2>}
@@ -175,7 +190,7 @@ export function PastSearch({
       {state.k !== "done"
         ? null
         : state.reply.sessions.map((s) => (
-            <Conversation key={s.session_id} session={s} text={text} rows={rows} filter={filter} where={busy.get(s.session_id)} />
+            <Conversation key={s.session_id} session={s} text={text} rows={rows} filter={filter} where={busy.get(s.session_id)} door={door} />
           ))}
     </>
   );

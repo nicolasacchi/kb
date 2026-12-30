@@ -312,6 +312,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["term", "memory"]]);
   });
 
+  it("groups.changed invalidates [\"groups\"] and the terminals, whose rows say their group", () => {
+    emit("groups.changed", { rev: 4 });
+    expect(keys()).toEqual([["groups"], ["terms"]]);
+  });
+
   // CMDSETTINGS — the overlay event invalidates the catalogue query only.
   it("term.commands invalidates exactly [\"term\", \"commands\"]", () => {
     emit("term.commands", { rev: 3 });
@@ -820,14 +825,6 @@ describe("what a capture leaves alone in memories and search", () => {
     emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
     emit("artifact.indexed", { kb: "transcripts", artifact_id: "other", path: "/data/o.html" });
     expect(stale()).toEqual(json(related));
-  });
-
-  it("the zero-hit probes follow the same rule", () => {
-    const probe = (scope: string, kb: string | null, filters: unknown) => ["search", "probe", "x", "hybrid", scope, kb, filters];
-    seed(at(...probe("all", "transcripts", null)), at(...probe("one", "transcripts", {})), at(...probe("one", "notes", {})));
-    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
-    emit("artifact.indexed", { kb: "transcripts", artifact_id: "x", path: "/data/x.html" });
-    expect(stale()).toEqual(json(probe("one", "transcripts", {})));
   });
 
   it("the recall ledger moves what shows recall counts, and only when it holds a recall", () => {

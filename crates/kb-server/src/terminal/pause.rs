@@ -1036,6 +1036,8 @@ pub(crate) enum ResumeFail {
     NotFound,
     /// A closed `reason` word (`TermResumeUnavailable::as_str`).
     Unavailable(&'static str),
+    /// A program holds its session already.
+    Runs(super::holders::Held),
     CwdMissing,
     Runner(RunnerFail),
     Ledger(String),
@@ -1088,18 +1090,14 @@ pub(crate) async fn do_resume(
                 .map_or("unknown", TermResumeUnavailable::as_str),
         ));
     }
-    // Two programs on one session would write over each other.
-    let runs_elsewhere = r.resume_sid.as_deref().is_some_and(|sid| {
-        let now = now_unix();
-        let term = state.live_registry.term_for_session(sid, now);
-        term.map_or_else(
-            || state.live_registry.running_outside(now).contains(sid),
-            |term| term != id,
-        )
-    });
-    if runs_elsewhere {
-        let why = TermResumeUnavailable::AlreadyOpen;
-        return Err(ResumeFail::Unavailable(why.as_str()));
+    // Two programs on one session would write over each other. The launch lock:
+    // a start of the same session from another page waits, and then sees this one.
+    let launching = state.terminals.launch_lock.lock().await;
+    if let Some(sid) = r.resume_sid.as_deref() {
+        let held = super::holders::second_copy(state, &r.harness, sid, Some(id)).await;
+        if let Some(held) = held {
+            return Err(ResumeFail::Runs(held));
+        }
     }
     let harness: Harness = serde_json::from_value(serde_json::json!(r.harness))
         .map_err(|_| ResumeFail::Unavailable("harness_unsupported"))?;
@@ -1126,13 +1124,19 @@ pub(crate) async fn do_resume(
         look: look.map(|l| l.look),
         own_theme: look.is_some_and(|l| l.own_theme),
     };
-    match run(state, &req).await {
+    let launched = run(state, &req).await;
+    if let (Some(sid), Ok(_)) = (r.resume_sid.as_deref(), &launched) {
+        super::holders::note_start(state, &r.harness, sid, id);
+    }
+    drop(launching);
+    match launched {
         Ok(_) => {
             let mut row = Row::new(Kind::Resume, id, now_unix());
             row.by = Some(TermEndedBy::Operator);
             append(state, row).await.map_err(ResumeFail::Ledger)?;
             restore_meta(state, &rec).await;
             events::ended_forget(state, id);
+            super::groups::runs_again(state, id).await;
             events::emit_created(state, id, &r.harness, 120, 40);
             events::emit_state(state, id, true, None, None, None);
             Ok(ResumeDone {

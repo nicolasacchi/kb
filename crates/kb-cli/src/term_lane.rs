@@ -1,5 +1,5 @@
-//! Which daemon the verbs of a kb terminal talk to: `kb tell`, `kb idea` and
-//! `kb dispatch`.
+//! Which daemon the verbs of a kb terminal talk to: `kb tell`, `kb idea`,
+//! `kb group` and `kb dispatch`.
 //!
 //! An operator can keep the web terminals on a private daemon of their own
 //! while memories, slate and captures live on another one

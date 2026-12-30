@@ -1,0 +1,178 @@
+/* The named groups of terminals: the line under a row an agent put in a group, the name field of a heading, and
+ * "Move to group". Tokens only. */
+
+.kb-groupnote {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+  min-width: 0;
+  padding: 0 var(--pad-3) var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-groupnote__text {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-groupnote__btn {
+  flex: none;
+  min-height: 28px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* The project of a row in a named group, or the group of one that stands elsewhere: at the end of a phone's line. */
+.kb-hub__where {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink-mute);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-groupmove__dialog {
+  box-sizing: border-box;
+  width: min(420px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-card-hover);
+}
+.kb-groupmove__dialog::backdrop {
+  background: var(--backdrop);
+}
+.kb-groupmove__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--pad-3) var(--pad-3) 0;
+}
+.kb-groupmove__head h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.kb-groupmove {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  padding: var(--pad-3);
+}
+.kb-groupmove__text {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-groupmove__text--err {
+  color: var(--err);
+}
+.kb-groupmove__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-groupmove__close,
+.kb-groupmove__choice {
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-groupmove__choice {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  text-align: left;
+}
+.kb-groupmove__line {
+  display: flex;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-groupmove__line > .kb-groupmove__choice {
+  flex: 1 1 auto;
+}
+.kb-groupmove__line > .kb-groupmove__close {
+  flex: none;
+}
+.kb-groupmove__choice svg {
+  flex: none;
+}
+.kb-groupmove__choice[aria-current="true"] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.kb-groupmove__close:disabled,
+.kb-groupmove__choice:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-groupmove__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-groupmove__by {
+  flex: none;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-groupmove__field {
+  display: flex;
+}
+.kb-groupmove__field > input {
+  flex: 1 1 12em;
+}
+.kb-groupnote__btn:focus-visible,
+.kb-groupmove__close:focus-visible,
+.kb-groupmove__choice:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+#kb-group-sheet.kb-sheet {
+  height: auto;
+  max-height: min(70vh, 70dvh);
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-groupnote__btn,
+  .kb-groupmove__close,
+  .kb-groupmove__choice,
+  .kb-groupmove__field > input,
+  .kb-groupmove__field > button,
+  .kb-hub__group-field > input,
+  .kb-hub__group-field > button {
+    min-height: var(--touch-min);
+  }
+  /* iOS zooms the page when a smaller field takes the focus. */
+  .kb-groupmove__field > input,
+  .kb-hub__group-field > input {
+    font-size: var(--fs-input);
+  }
+}

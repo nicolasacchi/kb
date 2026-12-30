@@ -20,6 +20,9 @@ import { useOpenView } from "../convfirst/useOpenView";
 import { pressOf } from "../focusIntent";
 import { rowActions } from "../hub/hubActions";
 import { joinHub } from "../hub/termHub";
+import { MoveGroupContext } from "../groups/context";
+import { MOVE_LABEL, MoveToGroup, moveRowProps } from "../groups/MoveToGroup";
+import { useGroups } from "../groups/useGroups";
 import { ModelSwitchContext } from "../model/context";
 import { ModelDialog } from "../model/ModelDialog";
 import { canSwitch } from "../model/models";
@@ -76,6 +79,13 @@ function ExitFullscreen(): ReactElement | null {
       onClick={fs.exit}
     />
   );
+}
+
+/** "Move to group" of the terminal that is open, called as its title bar calls it. */
+function MoveTerminal({ row, title, onClose }: { row: TermRow; title: string; onClose: () => void }): ReactElement {
+  const prefs = useTermPrefs();
+  const props = useMemo(() => moveRowProps(joinHub([row], [], prefs)[0]!), [row, prefs]);
+  return <MoveToGroup {...props} title={title} onClose={onClose} />;
 }
 
 const NOOP = (): void => {};
@@ -169,6 +179,11 @@ export function TermPane({
   const [choosing, setChoosing] = useState(false);
   const chooseModel = useCallback(() => setChoosing(true), []);
   const changeModel = canSwitch(harness) && !ended && row?.stale !== true ? chooseModel : null;
+  // Where it stands in the lists. The switcher and the menus of the page read the groups from here too.
+  const { known: hasGroups } = useGroups();
+  const [moving, setMoving] = useState(false);
+  const openMove = useCallback(() => setMoving(true), []);
+  const moveGroup = hasGroups && row !== undefined ? openMove : null;
   if (row?.ended !== undefined) {
     // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
     // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
@@ -223,7 +238,8 @@ export function TermPane({
   const only: MoreItem = { id: "conversation-only", label: "Conversation without the terminal", icon: "Comment", onSelect: open.showConversation };
   const opens = !open.offered ? [] : open.view === "terminal" && !open.first ? [only, openAsItem] : [openAsItem];
   const modelItem: MoreItem = { id: "model", label: "Change model", icon: "Swap", onSelect: chooseModel };
-  const viewItems = phonePanel ? [...opens, ...(changeModel ? [modelItem] : [])] : undefined;
+  const moveItem: MoreItem = { id: "move-group", label: MOVE_LABEL, icon: "Group", onSelect: openMove };
+  const viewItems = phonePanel ? [...opens, ...(changeModel ? [modelItem] : []), ...(moveGroup ? [moveItem] : [])] : undefined;
 
   // Only "terminal" mounts the terminal: its panel is what connects.
   let view = loading;
@@ -246,7 +262,7 @@ export function TermPane({
     <Suspense fallback={loading}>
       <TermRestartHost row={row} termId={termId} harness={harness}>
         <ModelSwitchContext.Provider value={changeModel}>
-          {view}
+          <MoveGroupContext.Provider value={moveGroup}>{view}</MoveGroupContext.Provider>
           {phonePanel && alone ? <AgentLargePage termId={termId} /> : null}
           {choosing && changeModel ? (
             <ModelDialog
@@ -255,6 +271,9 @@ export function TermPane({
               onClose={() => setChoosing(false)}
               showTerminal={open.view === "terminal" ? undefined : open.showTerminal}
             />
+          ) : null}
+          {moving && moveGroup && row !== undefined ? (
+            <MoveTerminal row={row} title={named?.title ?? harness} onClose={() => setMoving(false)} />
           ) : null}
         </ModelSwitchContext.Provider>
       </TermRestartHost>

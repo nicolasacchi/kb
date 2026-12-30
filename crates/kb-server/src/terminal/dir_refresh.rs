@@ -216,7 +216,9 @@ where
                 Some(started),
             );
             crate::terminal::open_terms::note_list(state, &data, now);
-            crate::terminal::events::emit_bound(state, &bound.unwrap_or_default(), now);
+            let bound = bound.unwrap_or_default();
+            crate::terminal::groups::follow_all(state, &bound, now);
+            crate::terminal::events::emit_bound(state, &bound, now);
             crate::terminal::events::end_sessions_from_list(state, &data, now);
         }
         _ => tracing::debug!("term directory list failed; directory kept"),

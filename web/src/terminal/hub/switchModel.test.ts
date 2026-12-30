@@ -49,6 +49,14 @@ describe("groupSwitcher", () => {
     expect(ids(g.thisProject)).toEqual(["e", "c"]);
   });
 
+  it("a terminal in a named group stands with that group, not with its project", () => {
+    const g = { group: "g1", group_name: "Corpora" };
+    const mixed = ordered([mkTerm("a", { cwd: "/w/p1", ...g }), mkTerm("b", { cwd: "/w/p1" }), mkTerm("c", { cwd: "/w/p2", ...g })]);
+    expect(ids(flattenSwitcher(mixed, "a")).slice(0, 2).sort()).toEqual(["a", "c"]);
+    expect(ids(flattenSwitcher(mixed, "b"))[0]).toBe("b");
+    expect(ids(groupSwitcher(mixed, "p1").thisProject)).toEqual(["b"]);
+  });
+
   it("a null project yields no This project group", () => {
     const g = groupSwitcher(rows, null);
     expect(g.thisProject).toEqual([]);

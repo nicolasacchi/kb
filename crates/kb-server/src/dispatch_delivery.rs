@@ -267,8 +267,18 @@ impl Clock for SystemClock {
     }
 }
 
-/// Side effects a daemon wants on a service step. Both default to nothing.
+/// Side effects a daemon wants on a service step. All default to nothing.
 pub trait Hooks: Send + Sync {
+    /// The runner confirmed the launch of act `act_id`; before anybody hears of
+    /// it. `resumed`: the session that runs again in it.
+    fn placing<'a>(
+        &'a self,
+        _act_id: &'a str,
+        _resumed: Option<&'a str>,
+        _term_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// The runner confirmed a launch (`term.created` for the SPA).
     fn launched(&self, _term_id: &str, _harness: &str, _cols: u16, _rows: u16) {}
     /// A row was appended to the ledger (`dispatch.updated`, once per row).
@@ -285,6 +295,33 @@ impl Hooks for NoHooks {}
 pub struct LiveHooks(pub Arc<KbHandles>, pub Arc<DispatchLedger>);
 
 impl Hooks for LiveHooks {
+    /// The new terminal stands where the session does that it goes on from: the
+    /// resumed one, or the sender when the daemon has verified it. A sender that
+    /// only claims an id gives nothing, also when the operator said yes.
+    fn placing<'a>(
+        &'a self,
+        act_id: &'a str,
+        resumed: Option<&'a str>,
+        term_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let sender = || {
+                let rows = self.1.read_rows().ok()?;
+                let act = rows.into_iter().find(|r| r.id == act_id)?;
+                let vouched = act.from.kind == FromKind::Session
+                    && act.consent == Consent::Free
+                    && crate::routes::dispatch_start::sender_verified(&self.0, &act.from.id);
+                vouched.then_some(act.from.id)
+            };
+            use crate::terminal::groups;
+            // It runs either way, under its project then.
+            if let Some(session) = resumed {
+                let _ = groups::resumes(&self.0, session, term_id).await;
+            } else if let Some(from) = sender() {
+                let _ = groups::inherit(&self.0, &from, term_id).await;
+            }
+        })
+    }
     fn launched(&self, term_id: &str, harness: &str, cols: u16, rows: u16) {
         crate::terminal::events::emit_created(&self.0, term_id, harness, cols, rows);
     }
@@ -380,10 +417,25 @@ impl DeliveryRunner for LiveRunner {
             } else {
                 req
             };
-            runner.call(req).await.map_err(|e| match e {
+            let reply = runner.call(req).await.map_err(|e| match e {
                 RunnerError::Unavailable | RunnerError::Timeout => CallError::Unavailable,
                 RunnerError::TooLarge | RunnerError::BadReply => CallError::BadReply,
-            })
+            });
+            // A page that starts the same session right after must see this one.
+            if let (
+                RunnerRequest::Launch {
+                    harness,
+                    resume_sid: Some(sid),
+                    ..
+                },
+                Ok(RunnerReply::Ok { data }),
+            ) = (req, &reply)
+            {
+                if let Some(id) = data.get("id").and_then(|v| v.as_str()) {
+                    crate::terminal::holders::note_start(&self.0, harness.as_str(), sid, id);
+                }
+            }
+            reply
         })
     }
 }
@@ -402,6 +454,7 @@ impl TargetProbe for LiveProbe {
                         .0
                         .live_registry
                         .reevaluate_claims(&self.0.terminals.term_dir, now);
+                    crate::terminal::groups::follow_all(&self.0, &bound, now);
                     crate::terminal::events::emit_bound(&self.0, &bound, now);
                 }
                 None => crate::terminal::dir_refresh::refresh_term_dir(&self.0).await,
@@ -418,15 +471,17 @@ impl TargetProbe for LiveProbe {
             tracing::debug!(term = %term_id, "bind launched: no pane pid known yet");
             return false;
         };
-        let bound = self
-            .0
-            .live_registry
-            .bind_by_pane_pid(term_id, pid, harness, chrono::Utc::now().timestamp())
-            .is_some();
-        if bound {
+        let bound = self.0.live_registry.bind_by_pane_pid(
+            term_id,
+            pid,
+            harness,
+            chrono::Utc::now().timestamp(),
+        );
+        if let Some(sid) = &bound {
+            crate::terminal::groups::follow(&self.0, sid, term_id);
             crate::terminal::events::emit_row_changed(&self.0, term_id);
         }
-        bound
+        bound.is_some()
     }
 
     fn gate(&self, term_id: &str) -> TargetFacts {
@@ -1979,7 +2034,8 @@ impl DeliveryService {
                         return self.refuse(&e, "runner-bad-reply").await;
                     };
                     let harness = *harness;
-                    let req = Self::launch_request(harness, cwd, resume_sid.clone());
+                    let resumed = resume_sid.clone();
+                    let req = Self::launch_request(harness, cwd, resumed.clone());
                     return match self.runner.call(&req).await {
                         Err(c) => self.refuse(&e, call_reason(c)).await,
                         Ok(RunnerReply::Err { code, .. }) => {
@@ -1994,6 +2050,7 @@ impl DeliveryService {
                                         .unwrap_or(d)
                                 };
                                 let pane_pid = Self::launched_pid(&data);
+                                self.hooks.placing(&e.act_id, resumed.as_deref(), &id).await;
                                 self.probe.seed_term(&id, pane_pid).await;
                                 // A start beat may have come first: bind it
                                 // by pane pid now, no further beat needed.

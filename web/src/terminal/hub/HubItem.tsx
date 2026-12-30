@@ -7,7 +7,9 @@
 // what is shown (name, harness, state and time in state, asks / finished, the
 // headline, every fact), in that order. Anything that only repeats a word
 // beside it (the state mark, the context meter) is hidden from that name. The
-// project is the heading and the label of the group the row sits in.
+// project is the heading and the label of the group the row sits in; under a
+// named group's heading it is one of the facts, and a row that is in a named
+// group but stands elsewhere (paused, or alone in one an agent made) says that.
 
 import { memo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
@@ -34,6 +36,7 @@ import { RunBadge } from "./RunBadge";
 import { finishedSince } from "./activity";
 import { focusOpenedTerminal } from "./focusOpened";
 import { opensHere } from "./railModel";
+import { GroupNote } from "../groups/GroupNote";
 import { buildHubUrl, folderOf, FROM_HUB_STATE, type HubRow } from "./termHub";
 
 /** The prefs store announces its own changes (useTermPrefs): the row has nothing to tell the page. */
@@ -51,6 +54,8 @@ interface HubItemProps {
   onBusy: (id: string, busy: boolean) => void;
   /** BPH-S3: the daemon says automatic pausing is off, so a killed row says how to turn it on. */
   offHint?: boolean;
+  /** It stands under the heading of a named group. */
+  inGroup?: boolean;
 }
 
 /**
@@ -59,13 +64,13 @@ interface HubItemProps {
  * from those fields alone (describeActivity).
  */
 function sameProps(a: HubItemProps, b: HubItemProps): boolean {
-  if (a.now !== b.now || a.phone !== b.phone || a.onBusy !== b.onBusy || a.offHint !== b.offHint) return false;
+  if (a.now !== b.now || a.phone !== b.phone || a.onBusy !== b.onBusy || a.offHint !== b.offHint || a.inGroup !== b.inGroup) return false;
   let k: keyof HubRow;
   for (k in a.row) if (k !== "activity" && a.row[k] !== b.row[k]) return false;
   return true;
 }
 
-export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint = false }: HubItemProps): ReactElement {
+export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint = false, inGroup = false }: HubItemProps): ReactElement {
   const { term, activity } = row;
   // BPH-S3: a paused, killed or restarted row says what happened in words and offers Resume; any other row is unchanged.
   const kind = endedKind(term);
@@ -82,6 +87,8 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   // A working copy stands in the group of its repository: its own folder is said here.
   const folder = folderOf(row);
   const isCopy = plain(folder) !== plain(row.project);
+  // What the heading over it does not say.
+  const where = inGroup ? { fact: "project", name: row.project } : row.groupName !== null ? { fact: "group", name: row.groupName } : null;
   const unsaved = live ? unsavedNote(row.live?.status?.save, now) : null;
   const stopped = live ? stopNote(term.go_on, now) : null;
   const finished = finishedSince(run, row.live, useLookedAt(term.session_id));
@@ -171,6 +178,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {headline}
             </span>
           )}
+          {phone && where !== null ? (
+            <span className="kb-hub__where" data-testid="hub-where" data-fact={where.fact} dir="auto">
+              {where.name}
+            </span>
+          ) : null}
         </span>
         {live ? <Told live={row.live} sid={term.session_id} now={now} whole={phone} /> : null}
         {phone ? (
@@ -184,6 +196,13 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
             {news === null ? null : (
               <span className="kb-hub__fact" data-fact="since" data-testid="hub-since">
                 {news}
+              </span>
+            )}
+            {where === null ? null : (
+              <span className="kb-hub__fact" data-fact={where.fact} data-testid="hub-where">
+                <span className="kb-hub__fact-clip" dir="auto">
+                  {where.name}
+                </span>
               </span>
             )}
             {isCopy ? (
@@ -252,6 +271,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         onPrefs={prefsAnnounced}
         {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
       />
+      {live ? <GroupNote row={row} now={now} /> : null}
       {live ? <PullList row={row} now={now} /> : null}
       <ManyNote row={row} />
       <TermAnswer row={row} place="row" onShown={setAnswering} />

@@ -148,6 +148,74 @@ pub(crate) const FANOUT_CAP: usize = 8;
 pub(crate) type CorpusFut<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
+/// The most a search request's body may weigh.
+const MAX_ASK_BYTES: usize = 8 * 1024;
+/// The longest text that is looked for, in characters.
+pub(crate) const MAX_ASK_CHARS: usize = 500;
+
+/// The body of a search that carries its words in the body, because a proxy
+/// writes whole addresses to its log: `sessions/find`, `slates-search`,
+/// `lookup`. `fields` names what may be asked. The refusal never repeats what
+/// was sent, as serde's own message would.
+#[allow(clippy::result_large_err)]
+pub(crate) fn read_ask<T: serde::de::DeserializeOwned>(
+    body: &[u8],
+    fields: &str,
+) -> Result<T, axum::response::Response<axum::body::Body>> {
+    if body.len() > MAX_ASK_BYTES {
+        return Err(terms::payload_too_large("request body over 8 KiB"));
+    }
+    serde_json::from_slice(body)
+        .map_err(|_| refuse_ask(format!("the body must be JSON with these fields: {fields}")))
+}
+
+/// 400 for a search that cannot be answered as it was asked.
+pub(crate) fn refuse_ask(why: impl Into<String>) -> axum::response::Response<axum::body::Body> {
+    terms::no_store(crate::middleware::error_to_problem_json(
+        &kb_core::Error::BadRequest(why.into()),
+    ))
+}
+
+/// The text of a search as one line, at most `max` characters long.
+#[allow(clippy::result_large_err)]
+pub(crate) fn ask_text(
+    text: &str,
+    max: usize,
+) -> Result<String, axum::response::Response<axum::body::Body>> {
+    // `one_line` drops these two, which would join the words around them.
+    let text = text.replace(['\u{2028}', '\u{2029}'], " ");
+    let line = kb_core::invisible::one_line(&text);
+    let line = line.trim();
+    if line.is_empty() || line.chars().count() > max {
+        return Err(refuse_ask(format!("text must be 1 to {max} characters")));
+    }
+    Ok(line.to_string())
+}
+
+/// The choices that a search in conversations and one on boards share.
+#[allow(clippy::result_large_err)]
+pub(crate) fn check_ask(
+    since_unix: Option<i64>,
+    until_unix: Option<i64>,
+    tool: Option<&str>,
+    limit: Option<u32>,
+) -> Result<(), axum::response::Response<axum::body::Body>> {
+    if let (Some(since), Some(until)) = (since_unix, until_unix) {
+        if since >= until {
+            return Err(refuse_ask("since_unix must be before until_unix"));
+        }
+    }
+    let known = kb_core::sessions::HARNESSES;
+    if tool.is_some_and(|t| !known.contains(&t)) {
+        let known = known.join(", ");
+        return Err(refuse_ask(format!("unknown tool; one of: {known}")));
+    }
+    if limit.is_some_and(|n| !(1..=50).contains(&n)) {
+        return Err(refuse_ask("limit must be 1 to 50"));
+    }
+    Ok(())
+}
+
 pub mod anchors;
 pub mod artifact;
 pub mod artifacts;
@@ -203,10 +271,12 @@ pub mod links;
 pub mod lists;
 pub mod log_level;
 pub mod lookup;
+pub mod lookup_all;
 pub mod memory;
 pub mod memory_links;
 pub mod metrics;
 pub mod notes;
+pub(crate) mod past_text;
 pub mod prompt;
 pub mod proposals;
 pub mod quarantine;
@@ -222,18 +292,21 @@ pub mod review_notes;
 pub mod saved_queries;
 pub mod schema;
 pub mod search;
+pub(crate) mod search_place;
 pub mod session_brief;
 pub mod session_card;
 pub mod session_documents;
 pub mod session_handoff;
 pub mod sessions;
 pub mod sessions_chain_view;
+pub mod sessions_find;
 pub mod sessions_lean;
 pub mod settings;
 pub mod share;
 pub mod shutdown;
 pub mod since_visit;
 pub mod slates;
+pub mod slates_search;
 pub mod slo;
 pub mod sources;
 pub mod spa;
@@ -284,6 +357,49 @@ mod tests {
             guess_content_type(Path::new("logomark.svg")),
             "image/svg+xml"
         );
+    }
+
+    use super::{ask_text, check_ask, read_ask};
+
+    #[test]
+    fn a_search_text_is_one_line_within_its_limit() {
+        let ok = |t: &str| ask_text(t, 5).ok();
+        assert_eq!(ok("  a\n\tb "), Some("a b".to_string()));
+        assert_eq!(ok("a\u{2028}b"), Some("a b".to_string()));
+        // Characters, not bytes.
+        assert_eq!(ok("ééééé"), Some("ééééé".to_string()));
+        assert_eq!(ok("abcdef"), None);
+        for nothing in ["", " \n ", "\u{200b}"] {
+            assert_eq!(ok(nothing), None, "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_choice_that_means_nothing_is_refused() {
+        let ok = |since, until, tool, limit| check_ask(since, until, tool, limit).is_ok();
+        assert!(ok(None, None, None, None));
+        assert!(ok(Some(1), Some(2), Some("claude"), Some(50)));
+        assert!(!ok(Some(2), Some(2), None, None));
+        assert!(!ok(None, None, Some("Claude Code"), None));
+        assert!(!ok(None, None, Some(""), None));
+        assert!(!ok(None, None, None, Some(0)));
+        assert!(!ok(None, None, None, Some(51)));
+    }
+
+    #[tokio::test]
+    async fn a_refused_search_does_not_repeat_what_was_asked() {
+        let body = br#"{"text": ["my words"]}"#;
+        let refused = read_ask::<std::collections::HashMap<String, String>>(body, "text");
+        let refused = refused.expect_err("a list is no text");
+        assert_eq!(refused.status(), 400);
+        assert_eq!(refused.headers()["cache-control"], "no-store");
+        let said = axum::body::to_bytes(refused.into_body(), 4096).await;
+        let said = String::from_utf8(said.unwrap().to_vec()).unwrap();
+        assert!(said.contains("these fields: text"), "{said}");
+        assert!(!said.contains("my words"), "{said}");
+        let heavy = vec![b' '; 8 * 1024 + 1];
+        let refused = read_ask::<String>(&heavy, "text").expect_err("too heavy");
+        assert_eq!(refused.status(), 413);
     }
 
     use super::buffered_join;

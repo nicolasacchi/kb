@@ -258,6 +258,15 @@ A carried line has a `carried` field that names the generation with the original
 line. Skip those lines when you read several generations together, or you count
 them twice.
 
+## Finding an old post
+
+`POST /api/slates-search` looks for words in the posts of every board, dropped
+and closed ones and the archives of rotations included: what was tried and given
+up is worth finding. Accents and capitals make no difference, a word is found by
+its beginning, and a post that lacks one of the words comes in a second list when
+no post has them all. The answer is in
+[http-api.md](http-api.md#what-a-search-on-boards-answers).
+
 ## The board (SPA)
 
 `/slates` (an inbox of every slate) and `/slates/:slug` (the full board,
@@ -423,7 +432,8 @@ honestly rather than pretending push parity that doesn't exist yet.
   log, no merge, no in-place edit — a change is a superseding post.
 - **No daemon clock acting on content.** No sweeper, no TTL, no
   auto-close, no auto-release; liveness is derived, never written.
-- **No indexing.** Never in search, recall, atlas, or reading progress.
+- **No indexing.** Never in document search, recall, atlas, or reading progress.
+  The search on boards reads the ledgers when it is asked and keeps nothing.
 - **No region/weight/sketch field, no emoji legend in injected text, no
   ghost lines with a lifetime, no ASCII art, no token-denominated
   budget, no refusal because the board is full** (the 2026-09-04 board

@@ -2659,6 +2659,34 @@ impl Storage {
         Ok(found.await?.hits)
     }
 
+    /// [`Self::hybrid_query_in`], or [`Self::bm25_query_in`] without a vector,
+    /// over the rows of `ids` that `rows` admits. The ids are a prefilter, so
+    /// no other row takes a place among the `limit`.
+    pub async fn ranked_among(
+        &self,
+        q: &str,
+        query_vec: Option<&[f32]>,
+        limit: u32,
+        rows: RowFilter,
+        ids: &[String],
+    ) -> Result<Vec<DocSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let among = filter_in("id", ids);
+        let predicate = Some(match rows.predicate() {
+            Some(kind) => format!("{kind} AND {among}"),
+            None => among,
+        });
+        match query_vec {
+            Some(vec) => Ok(self.hybrid_search(q, vec, limit, predicate).await?.hits),
+            None => {
+                let query = FullTextSearchQuery::new(q.into());
+                self.run_fts_query(query, limit, predicate).await
+            }
+        }
+    }
+
     /// The rows a memory recall may use, best first. Same searches and scores
     /// as [`Self::hybrid_query_in`], [`Self::bm25_query_in`] and
     /// [`Self::list_docs_in`]; only the filter and the two signals are added.
@@ -7335,6 +7363,43 @@ mod tests {
         let rows = s.recall_rows(&RecallQuery::Newest, 10, &filter).await;
         for row in rows.unwrap() {
             assert_eq!((row.text_match, row.vector_distance), (None, None));
+        }
+    }
+
+    /// Rows that are not asked for take no place among the `limit`, however
+    /// much better they match, with a vector and without one.
+    #[tokio::test]
+    async fn a_list_of_ids_is_applied_before_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut docs: Vec<Doc> = (0..6)
+            .map(|i| doc_with_embedding(&format!("t{i}"), "zorilla", "zorilla zorilla"))
+            .collect();
+        for id in ["it's", "other"] {
+            let text = "one zorilla was seen near the old mill by the river";
+            docs.push(doc_with_embedding(id, "Field notes", text));
+        }
+        for d in &mut docs {
+            d.kb_category = Some(crate::sessions::MEMORY_SESSION_CATEGORY.into());
+        }
+        s.upsert_docs(&docs).await.unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let q = toy_embed("zorilla zorilla zorilla");
+        let asked = ["it's".to_string(), "gone".to_string()];
+        let nothing: [&str; 0] = [];
+        for vector in [None, Some(q.as_slice())] {
+            for (rows, ids, want) in [
+                (RowFilter::All, &asked[..], &["it's"][..]),
+                (RowFilter::Transcripts, &asked[..], &["it's"][..]),
+                (RowFilter::Documents, &asked[..], &nothing[..]),
+                (RowFilter::All, &asked[..0], &nothing[..]),
+            ] {
+                let hits = s.ranked_among("zorilla", vector, 2, rows, ids).await;
+                let hits = hits.unwrap();
+                let got: Vec<&str> = hits.iter().map(|d| d.id.as_str()).collect();
+                assert_eq!(got, want, "{rows:?}, vector: {}", vector.is_some());
+            }
         }
     }
 

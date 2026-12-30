@@ -146,7 +146,8 @@ describe("a terminal that is not answering may be alive", () => {
     expect(posts()).toEqual([]);
     await act(async () => answer(true));
     await waitFor(() => expect(kills()).toHaveLength(1));
-    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "sess-1" });
+    // The old one may still have the session: the answer to the question is the word for it.
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "sess-1", second_copy: true });
     // BPH-A4: the old stale row is reaped only; a holder that answers is never ended.
     expect(kills()[0].url).toBe("/api/terms/s1/kill?only=stale");
   });
@@ -274,6 +275,17 @@ describe("Duplicate and Restart", () => {
       launched: { id: "t9", harness: "omp" },
     });
     expect(kills()).toEqual([]);
+  });
+
+  it("Duplicate starts beside the one it copies: in its named group; one that was not saved there is said", async () => {
+    const said = vi.spyOn(toast, "info");
+    launchReply = async () => json(200, { id: "t9", group_not_saved: true });
+    mount(rowOf(term("a1", { group: "g1", group_name: "Corpora" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", group: "g1" });
+    await waitFor(() => expect(said).toHaveBeenCalledWith(expect.stringContaining("its group was not saved")));
   });
 
   it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label, pin and unsent text", async () => {

@@ -786,6 +786,18 @@ select:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A helper's own transcript: the conversation it worked for. */
+.kb-sesctx__of {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--ink-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-sesctx__of a {
+  color: var(--accent);
+}
 .kb-sesctx__outcome {
   flex: 1 1 auto;
   min-width: 0;

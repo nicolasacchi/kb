@@ -125,6 +125,13 @@ impl Analyzer {
         });
     }
 
+    /// Every term the index would store for `text`, in order, with the bytes of
+    /// `text` it was written at.
+    pub fn each_term(&mut self, text: &str, mut each: impl FnMut(&str, std::ops::Range<usize>)) {
+        let mut stream = self.tokenizer.token_stream_for_doc(text);
+        stream.process(&mut |t| each(t.text.as_str(), t.offset_from..t.offset_to));
+    }
+
     /// The terms the index looks up for the query `text`. Empty when the query
     /// is only stop words or punctuation.
     pub fn query_terms(&mut self, text: &str) -> HashSet<String> {
@@ -314,6 +321,18 @@ mod tests {
         let c = cand("Zürich", "A VISIT to Basel");
         assert!(check("zurich", &c, None));
         assert!(check("ZURICH visit basel", &c, None));
+    }
+
+    #[test]
+    fn each_term_says_where_it_was_written() {
+        let text = "Perché the Reports";
+        let mut at = Vec::new();
+        Analyzer::new().unwrap().each_term(text, |term, bytes| {
+            at.push((term.to_string(), &text[bytes]))
+        });
+        let written: Vec<&str> = at.iter().map(|(_, w)| *w).collect();
+        assert_eq!(written, ["Perché", "Reports"]);
+        assert_eq!(at[1].0, "report");
     }
 
     #[test]

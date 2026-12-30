@@ -113,6 +113,7 @@ const CONTROLS: readonly (readonly string[])[] = [
   [".kb-cmdp__btn", ".kb-cmdp__btn--go"],
   [".tcs__btn", ".tcs__btn--primary"],
   [".kb-hubfind__mark"],
+  [".kb-said__mark"],
   [".kb-chgv__btn", ".kb-chgv__btn--main"],
   [".kb-launch__chip", '[aria-checked="true"]'],
   [".kb-launch__btn", ".kb-launch__btn--go"],

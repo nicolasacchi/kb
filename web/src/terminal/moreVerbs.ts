@@ -29,6 +29,7 @@ export type MoreVerbId =
   | "expand"
   | "fullscreen"
   | "hideBar"
+  | "moveGroup"
   | "beside"
   | "swapSides"
   | "openAs"
@@ -203,6 +204,9 @@ export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text
 /** Menu only, after Commands: the model in the title bar is its button there, where the bar has room for it. */
 export const MODEL_VERB: MoreVerb = { id: "model", label: "Change model", icon: "Swap" };
 
+/** Menu only, before Open beside, and only for a daemon that has groups: where the terminal stands in the lists. */
+export const MOVE_GROUP_VERB: MoreVerb = { id: "moveGroup", label: "Move to group\u2026", icon: "Group" };
+
 /** A setting, menu only, and only in full screen: the bar is out of the way until it is asked for (`barHide.ts`). */
 export const HIDE_BAR_VERB: MoreVerb = { id: "hideBar", label: "Hide bar", icon: "EyeOff" };
 
@@ -232,6 +236,7 @@ export const MORE_VERBS: readonly MoreVerb[] = [
     const next = FOLLOWS[v.id];
     return next ? [v, next] : [v];
   }),
+  MOVE_GROUP_VERB,
   ...SPLIT_GROUP,
   ...VIEW_GROUP,
   CLOSE_VERB,

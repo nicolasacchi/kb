@@ -1113,25 +1113,45 @@ pub struct ProseSection {
 pub(crate) struct SectionTracker {
     pub sections: Vec<ProseSection>,
     ordinal: usize,
+    nav: Vec<std::ops::Range<usize>>,
+}
+
+/// The lines of [`text_blocks`], the sections of [`text_blocks_sectioned`], and
+/// which lines are navigation (`<nav>`, `role="navigation"`): a list of
+/// contents repeats the headings, it is not where they stand. The ranges can
+/// overlap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlacedLines {
+    pub lines: Vec<String>,
+    pub sections: Vec<ProseSection>,
+    pub nav: Vec<std::ops::Range<usize>>,
 }
 
 /// [`text_blocks`] plus its h1–h3 sections, from ONE walk (the same walker,
 /// so `text` is byte-identical to `text_blocks(html)`).
 pub fn text_blocks_sectioned(html: &str) -> (String, Vec<ProseSection>) {
+    let placed = text_blocks_placed(html);
+    (placed.lines.join("\n"), placed.sections)
+}
+
+/// [`text_blocks_sectioned`] line by line, and which lines are navigation.
+pub fn text_blocks_placed(html: &str) -> PlacedLines {
     let doc = Html::parse_document(html);
     let p = ParserSet::instance();
     let Some(body) = doc.select(&p.body).next() else {
-        return (String::new(), Vec::new());
+        return PlacedLines::default();
     };
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut tracker = Some(SectionTracker::default());
     walk_blocks(*body, &mut lines, &mut cur, &mut tracker);
     flush_line(&mut lines, &mut cur);
-    (
-        lines.join("\n"),
-        tracker.map(|t| t.sections).unwrap_or_default(),
-    )
+    let SectionTracker { sections, nav, .. } = tracker.unwrap_or_default();
+    PlacedLines {
+        lines,
+        sections,
+        nav,
+    }
 }
 
 // --- Helpers -----------------------------------------------------------------
@@ -1420,8 +1440,14 @@ fn walk_blocks(
                             });
                         }
                     }
+                    let from = lines.len();
                     walk_blocks(child, lines, cur, tracker);
                     flush_line(lines, cur);
+                    if let Some(t) = tracker.as_mut() {
+                        if name == "nav" || el.attr("role") == Some("navigation") {
+                            t.nav.push(from..lines.len());
+                        }
+                    }
                 } else {
                     // Inline element (a, span, em, strong, code, …) — stay on
                     // the current line.
@@ -2131,6 +2157,20 @@ mod tests {
                 (2, "Two".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn placed_lines_say_which_ones_are_navigation() {
+        let html = "<body><h1>Top</h1><nav><ul><li><a>One</a></li><li>Two</li></ul></nav>\
+             <p>text</p><div role=\"navigation\"><p>next</p></div><h2>One</h2></body>";
+        let placed = text_blocks_placed(html);
+        assert_eq!(placed.lines, ["Top", "One", "Two", "text", "next", "One"]);
+        assert_eq!(placed.nav, [1..3, 4..5]);
+        let (text, sections) = text_blocks_sectioned(html);
+        assert_eq!(text, text_blocks(html));
+        assert_eq!(placed.lines.join("\n"), text);
+        assert_eq!(placed.sections, sections);
+        assert_eq!(sections[1].start_line, 5);
     }
 
     #[test]

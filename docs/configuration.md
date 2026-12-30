@@ -495,13 +495,13 @@ still succeeds without it.
 |---|---|---|---|
 | `kb` | string | unset (off) | Name of the `[kb.<name>]` corpus that receives the files. It must exist (a missing name is a hard config error) and its source directory must be a writable mount. |
 | `browse_roots` | array of absolute paths | `[]` (off) | Extra directories, on the machine that runs the runner, that the Files tab may browse and download from beside the terminal's launch directory. At most 8; each must be absolute, not `/`, with no `.` or `..` component, and unique after trailing slashes are dropped (any violation is a hard config error naming the key). Each entry is resolved with `realpath` by the runner when it is opened, and a root that no longer exists answers `not-found`. The Files tab shows a "Location" switcher only when the list is non-empty, and only the basename of an extra root is ever sent to the browser. Read-only: uploads still land in the upload area. |
-| `federated` | bool | `false` | Whether the files corpus joins federated reads. By default it is left out of `scope=all` search and of the `/api/context` pack, the way transcripts are left out of default search, so stored files do not show up in everyday results. A request that names the kb (`kb=<name>`) still gets it, `scope=one` on the kb is unchanged, and the skip is never a `degraded[]` entry. `true` treats it like any other corpus. Recall is unaffected: it only reads corpora with a `memory_scope`. |
+| `federated` | bool | `false` | Whether the files corpus joins federated reads. By default it is left out of `scope=all` search and of the `/api/context` pack, the way transcripts are left out of default search, so stored files do not show up in everyday results. A request that asks for it still gets it, by its name (`kb=<name>`) or, in a search, by its kind (`holds=files`, as the Search page does), `scope=one` on the kb is unchanged, and the skip is never a `degraded[]` entry. `true` treats it like any other corpus. Recall is unaffected: it only reads corpora with a `memory_scope`. |
 
 ```toml
 [terminal.files]
 kb = "files"
 browse_roots = ["/srv/shared/reports"]
-# federated = false   # default; true puts the files corpus in scope=all results
+# federated = false   # default; true puts the files corpus in every scope=all result
 ```
 
 The runner applies a fixed hard deny list on every root except the per-session
@@ -606,7 +606,7 @@ matching key.
 
 | variable | default | meaning |
 |---|---|---|
-| `KB_TERM_DAEMON_URL` | unset | The daemon that serves the terminals, when it is not the one with the memories: beats go to both, asks, permission requests, words in progress, `kb dispatch`, `kb tell` and `kb idea` to this one only. Loopback only. Set it in the runner's environment. See [Terminals on a daemon of their own](kb-term-install.md#terminals-on-a-daemon-of-their-own). |
+| `KB_TERM_DAEMON_URL` | unset | The daemon that serves the terminals, when it is not the one with the memories: beats go to both, asks, permission requests, words in progress, `kb dispatch`, `kb tell`, `kb idea` and `kb group` to this one only. Loopback only. Set it in the runner's environment. See [Terminals on a daemon of their own](kb-term-install.md#terminals-on-a-daemon-of-their-own). |
 | `KB_TERM_TOKEN_FILE` | unset | Absolute path of a file whose first line is the token of that daemon. Only for one that does not see its callers as loopback (a container). |
 | `KB_CAPTURE_LIVE` | unset (off) | `1`/`true`/`yes` turns on mid-session captures: a throttled capture on tool use and compaction, plus ONE interval-bypassing, debounced capture when a `blocked` beat arrives, so a pending question reaches the Conversation and needs-you views. Off by default in the public plugin; each capture costs a re-embed and reindex. |
 | `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
@@ -1331,7 +1331,7 @@ unusual.
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-  `term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
   `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
   after a restore each device turns its messages on again, nor `term-open.json`, `term-go-on.json` and `term-merges.json`, which say what runs on this machine) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate

@@ -1127,6 +1127,14 @@ pub enum Request {
     /// READ-ONLY, no arguments. An older runner answers `bad-request`
     /// (unknown variant `term_sessions`).
     TermSessions {},
+    /// Which live program on this host holds which session, for Claude and
+    /// omp, inside and outside kb's terminals; the runner answers
+    /// [`SessionHoldersData`]. READ-ONLY, no arguments, nothing is stopped or
+    /// written. What cannot be read is said (`unclear`, `unread`): no holder in
+    /// the answer means "nobody" only when neither covers the session. An older
+    /// runner answers `bad-request` (unknown variant `session_holders`) and
+    /// does not list the capability `holders`.
+    SessionHolders {},
     /// How much of each plan signed in on this host is used, and when it
     /// resets. The runner runs one fixed command (`omp usage --json
     /// --redact`), at most once in five minutes however many ask, and
@@ -1311,6 +1319,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_changes",
     "fs_recent",
     "term_sessions",
+    "session_holders",
     "usage_limits",
     "turns",
     "turn_act",
@@ -1328,8 +1337,8 @@ pub const RUNNER_OPS: &[&str] = &[
 /// `set_look` is there), `memory`, `ended` and `pause` (the ops of that name), and
 /// `exit_records` (the listing carries `ended` and `unresponsive`), and
 /// `launch_rules` (a `launch` may carry `rules`), and `agents` (`fs_agents`,
-/// and `fs_tail` may carry `side`). An older runner answers
-/// `ping` without the key, which reads as "none of these".
+/// and `fs_tail` may carry `side`), and `holders` (`session_holders`). An older
+/// runner answers `ping` without the key, which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
     "launch_look",
@@ -1339,6 +1348,7 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
     "exit_records",
     "launch_rules",
     "agents",
+    "holders",
 ];
 
 /// Longest `rules` of a launch.
@@ -1732,6 +1742,61 @@ pub struct TermSessionEntry {
     /// `null` when any attestation check fails (see
     /// `runner::term_sessions`).
     pub session_id: Option<String>,
+}
+
+/// Where a program runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HolderPlace {
+    /// In one of this runner's terminals.
+    Inside,
+    /// Not in one of them.
+    Outside,
+    /// The runner cannot tell.
+    Unknown,
+}
+
+/// A live program that holds a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionHolder {
+    /// `claude` or `omp`.
+    pub harness: Harness,
+    /// The session, as the program's own files name it.
+    pub session_id: String,
+    /// Its process id.
+    pub pid: u32,
+    /// When it started (unix seconds), if known.
+    pub started_unix: Option<i64>,
+    /// Where it runs.
+    pub place: HolderPlace,
+}
+
+/// A live program of which the runner cannot tell which session it holds, or
+/// whether a person is at it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnclearProgram {
+    /// `claude` or `omp`.
+    pub harness: Harness,
+    /// Its process id.
+    pub pid: u32,
+    /// Where it runs.
+    pub place: HolderPlace,
+    /// The sessions it may hold. EMPTY means any session of this harness.
+    pub may_hold: Vec<String>,
+}
+
+/// Success payload for `session_holders`. For one session of a harness: a row
+/// in `holders` says who holds it (two rows are two programs); without one, a
+/// row in `unclear` that names it or names none, or the harness in `unread`,
+/// means NOT KNOWN; only without all three does nobody hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionHoldersData {
+    /// By pid.
+    pub holders: Vec<SessionHolder>,
+    /// By pid.
+    pub unclear: Vec<UnclearProgram>,
+    /// The harnesses of which nothing could be looked at.
+    pub unread: Vec<Harness>,
 }
 
 /// One file of an `fs_recent` reply.
@@ -3088,7 +3153,7 @@ mod bph_s1_wire_tests {
 
     #[test]
     fn capabilities_name_every_new_op() {
-        for op in ["memory", "ended", "pause", "set_look"] {
+        for op in ["memory", "ended", "pause", "set_look", "session_holders"] {
             assert!(RUNNER_OPS.contains(&op), "{op} missing from RUNNER_OPS");
         }
         for cap in [
@@ -3100,6 +3165,7 @@ mod bph_s1_wire_tests {
             "exit_records",
             "launch_rules",
             "agents",
+            "holders",
         ] {
             assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
         }

@@ -182,15 +182,37 @@ test.describe("search (390x760)", () => {
     await expect(page.locator(".kb-lib__head .kb-ibtn__badge")).toHaveText("1");
   });
 
-  test("the kinds are chips of 44 px on one line", async ({ page }) => {
-    await page.goto(`${BASE}/search?kb=canon&q=kitchen`);
-    const kinds = page.getByRole("group", { name: "What to look for" });
-    await expect(kinds.getByRole("button")).toHaveText(["All", "Documents", "Memories"]);
-    const boxes = await kinds.getByRole("button").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON() as Box0 & { top: number }));
-    for (const b of boxes) expect(b.height).toBeGreaterThanOrEqual(43.5);
-    expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(1);
-    expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(0);
-  });
+  for (const width of [360, 390]) {
+    test(`the five kinds are chips of 44 px on two lines, none at the side (${width} px)`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 760 });
+      // The e2e daemon has no conversations, and boards only when another spec made one: both are put in here.
+      await page.route("**/api/kbs", async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        await route.fulfill({ response: res, json: [...body, { ...body[0], name: "talks", kind: "sessions" }] });
+      });
+      await page.route("**/api/slates", (route) => route.fulfill({ json: [{ ...SLATE, slug: "garden" }] }));
+      await page.goto(`${BASE}/search?kb=canon&q=kitchen`);
+      const kinds = page.getByRole("group", { name: "What to look for" });
+      await expect(kinds.getByRole("button")).toHaveText(["All", "Documents", "Conversations", "Memories", "Boards"]);
+      const boxes = await kinds.getByRole("button").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON() as Box0 & { top: number }));
+      for (const b of boxes) {
+        expect(b.height).toBeGreaterThanOrEqual(43.5);
+        expect(b.x).toBeGreaterThanOrEqual(0);
+        expect(b.x + b.width).toBeLessThanOrEqual(width);
+      }
+      expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(2);
+      expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(0);
+      // The choices of a kind have a line of their own, inside the page too.
+      await kinds.getByRole("button", { name: "Conversations" }).click();
+      for (const name of [/^When: /, /^Project: /]) {
+        const b = (await page.getByRole("button", { name }).boundingBox())!;
+        expect(b.height).toBeGreaterThanOrEqual(43.5);
+        expect(b.x + b.width).toBeLessThanOrEqual(width);
+      }
+      expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(0);
+    });
+  }
 
   test("the filters in force are one line that scrolls, each a 44 px target", async ({ page }) => {
     await page.goto(`${BASE}/search?kb=canon&caps=code&tags=pm`);
@@ -306,6 +328,18 @@ test.describe("desktop (1280x800) is what it was", () => {
 
 type Dim = { h?: number; w?: number; y?: number };
 type CapRow = { surface: string; size: string; keyboard: string; region: string; owner: string; kind: string; cap: Dim | null; enforced: Dim | null };
+/** One row of `GET /api/slates`, as empty as it can be. */
+const SLATE = {
+  head_seq: 0,
+  generation: 1,
+  updated_unix: 1,
+  closed: false,
+  topics: [],
+  counts: { now: 0, warn: 0, hand_unack: 0, ask_open: 0, take_live: 0, take_stale: 0, take_contested: 0, found: 0, idea: 0, tried: 0 },
+  ask_for_you: 0,
+  sessions_served: 0,
+  generation_posts: 0,
+};
 type Box0 = { x: number; y: number; width: number; height: number };
 
 const CAPS = JSON.parse(readFileSync(join(__dirname, "fixtures", "phone2-caps.json"), "utf8")) as { rows: CapRow[] };
@@ -381,6 +415,8 @@ test.describe("PH2LIB caps (phone2-caps.json, owner LIB)", () => {
 
   for (const s of SURFACES) {
     test(`caps: ${s.surface}`, async ({ page }, info) => {
+      // A board another spec made would add a chip, and with it a line, to Search.
+      if (s.surface === "search") await page.route("**/api/slates", (route) => route.fulfill({ json: [] }));
       const rows = await probeSurface(page, info, {
         surface: s.surface,
         open: async (p) => {

@@ -396,6 +396,11 @@ struct Asked {
 }
 
 impl ProjectFilter {
+    /// No project was named, so every session is kept.
+    pub fn keeps_all(&self) -> bool {
+        self.0.is_none()
+    }
+
     pub fn matches(&self, facts: ProjectFacts<'_>) -> bool {
         let Some(asked) = &self.0 else {
             return true;

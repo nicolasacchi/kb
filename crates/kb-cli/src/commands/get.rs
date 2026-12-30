@@ -15,7 +15,7 @@
 
 use super::write_stdout;
 use anyhow::{anyhow, Context, Result};
-use kb_core::guest::text::{to_text, TextCtx};
+use kb_core::guest::text::{to_text, GuestText, Redactor, TextCtx};
 use kb_core::reader_html::{render_body, RenderCtx, DEFAULT_MAX_DATA_IMAGE_BYTES};
 use std::collections::HashMap;
 
@@ -112,6 +112,12 @@ async fn fetch_metadata_md(base: &str, kb: &str, id: &str, bearer: Option<&str>)
 /// labels kept; script, style and the kb-prompt template dropped; images and
 /// inline SVG reduced to a marker.
 fn artifact_text(html: &str) -> Result<String> {
+    let text = to_plain_text(html, None)?;
+    Ok(text.text().trim_end().to_string())
+}
+
+/// [`artifact_text`] with its headings. `redact` is applied to every line.
+pub(super) fn to_plain_text(html: &str, redact: Option<Redactor<'_>>) -> Result<GuestText> {
     // No link map: a relative link keeps its label and loses its target, an
     // external one prints its URL after the label.
     let links = HashMap::new();
@@ -129,14 +135,18 @@ fn artifact_text(html: &str) -> Result<String> {
     let ctx = TextCtx {
         kb: "",
         links: &links,
-        redact: None,
+        redact,
     };
-    let text = to_text(&body, &ctx)
-        .map_err(|_| anyhow!("artifact exceeds the text conversion budget; use --format html"))?;
-    Ok(text.text().trim_end().to_string())
+    to_text(&body, &ctx)
+        .map_err(|_| anyhow!("artifact exceeds the text conversion budget; use --format html"))
 }
 
-async fn fetch_html(base: &str, kb: &str, id: &str, bearer: Option<&str>) -> Result<String> {
+pub(super) async fn fetch_html(
+    base: &str,
+    kb: &str,
+    id: &str,
+    bearer: Option<&str>,
+) -> Result<String> {
     let url = format!(
         "{base}/api/kb/{}/artifact/{}",
         crate::http::encode_path_segment(kb),

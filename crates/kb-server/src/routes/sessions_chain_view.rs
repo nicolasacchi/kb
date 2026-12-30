@@ -207,15 +207,35 @@ fn is_continuation_header(line: &str) -> bool {
 
 /// Blocking: read every member, recover its transcript and tail blocks, join.
 pub(crate) fn read_joined(paths: &[PathBuf]) -> std::io::Result<(String, TailBlocks)> {
+    join_captures(paths.iter().map(std::fs::read_to_string))
+}
+
+/// [`read_joined`] for captures that are read already, or as they are read.
+pub(crate) fn join_captures<S: AsRef<str>>(
+    captures: impl IntoIterator<Item = std::io::Result<S>>,
+) -> std::io::Result<(String, TailBlocks)> {
+    join_with_starts(captures).map(|(jsonl, tail, _)| (jsonl, tail))
+}
+
+/// [`join_captures`], and the line each part begins at.
+pub(crate) fn join_with_starts<S: AsRef<str>>(
+    captures: impl IntoIterator<Item = std::io::Result<S>>,
+) -> std::io::Result<(String, TailBlocks, Vec<usize>)> {
     let mut jsonl = String::new();
+    let mut starts = Vec::new();
+    let mut lines = 0;
     let mut tail = TailBlocks::default();
-    for (i, p) in paths.iter().enumerate() {
-        let html = std::fs::read_to_string(p)?;
-        let body = kb_core::sessions::recover_jsonl_from_capture(&html).ok_or_else(|| {
+    for (i, html) in captures.into_iter().enumerate() {
+        let html = html?;
+        let html = html.as_ref();
+        let body = kb_core::sessions::recover_jsonl_from_capture(html).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "no transcript in capture")
         })?;
+        let from = jsonl.len();
         append_part(&mut jsonl, &body, i > 0);
-        let t = TailBlocks::from_html(&html);
+        starts.push(lines);
+        lines += jsonl[from..].lines().count();
+        let t = TailBlocks::from_html(html);
         for c in t.commits {
             let dup = tail
                 .commits
@@ -234,7 +254,7 @@ pub(crate) fn read_joined(paths: &[PathBuf]) -> std::io::Result<(String, TailBlo
         // a later block replaces an earlier one: adding them would count twice.
         tail.workflows = t.workflows.or(tail.workflows);
     }
-    Ok((jsonl, tail))
+    Ok((jsonl, tail, starts))
 }
 
 /// Why a capture could not be decoded.

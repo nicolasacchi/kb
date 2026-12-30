@@ -1,0 +1,155 @@
+{
+  "schema": "kb-search-asks/1",
+  "note": [
+    "What the page Search and the command `kb search` ask, and what a pasted text is. Both sides are tested against this file, so they cannot drift apart.",
+    "Held by: crates/kb-server/tests/http_extra/find_ground.rs (every request is one the daemon takes), crates/kb-cli/src/commands/search_groups.rs (every request is the one the command sends) and crates/kb-core/src/found_ref.rs (`pasted`).",
+    "asks: `asked` is what was chosen, `requests` what must be sent for it, one for each kind. A time is given as it is after the choice (today, last week) was turned into seconds.",
+    "`own`: names each side sets as it needs them. They may be in a request and are not compared. All the rest must be equal, and nothing may be added.",
+    "The page may ask the corpus it is in by itself (`kb`, without `scope` and `holds`) and leave it out of the wide request (`except`). It never sends `also`; the command asks once for each wording.",
+    "`left_out`: a kind that a choice cannot apply to. It is not asked, and it is named. It is never asked without the choice.",
+    "pasted: the text, its `kind`, and the reference as it is printed. `kind` null: only words, so nothing is looked up."
+  ],
+  "own": ["deadline_ms", "detail", "except", "limit"],
+  "asks": [
+    {
+      "name": "plain words under All ask the four kinds and look nothing up",
+      "asked": {"text": "paint for the shed", "kind": "all"},
+      "requests": [
+        {"kind": "documents", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "documents,files"}},
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "paint for the shed"}},
+        {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "memory"}},
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "paint for the shed"}}
+      ]
+    },
+    {
+      "name": "each kind alone is the same request",
+      "asked": {"text": "paint for the shed", "kind": "documents"},
+      "requests": [
+        {"kind": "documents", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "documents,files"}}
+      ]
+    },
+    {
+      "name": "conversations alone",
+      "asked": {"text": "paint for the shed", "kind": "conversations"},
+      "requests": [
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "paint for the shed"}}
+      ]
+    },
+    {
+      "name": "memories alone",
+      "asked": {"text": "paint for the shed", "kind": "memories"},
+      "requests": [
+        {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "paint for the shed", "mode": "hybrid", "scope": "all", "holds": "memory"}}
+      ]
+    },
+    {
+      "name": "boards alone",
+      "asked": {"text": "paint for the shed", "kind": "boards"},
+      "requests": [{"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "paint for the shed"}}]
+    },
+    {
+      "name": "accents, capitals and signs are sent as they were typed",
+      "asked": {"text": "Perché \"build-report.json\" non c'è?", "kind": "all"},
+      "requests": [
+        {"kind": "documents", "method": "GET", "path": "/api/search", "query": {"q": "Perché \"build-report.json\" non c'è?", "mode": "hybrid", "scope": "all", "holds": "documents,files"}},
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "Perché \"build-report.json\" non c'è?"}},
+        {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "Perché \"build-report.json\" non c'è?", "mode": "hybrid", "scope": "all", "holds": "memory"}},
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "Perché \"build-report.json\" non c'è?"}}
+      ]
+    },
+    {
+      "name": "a project and a period narrow the conversations",
+      "asked": {
+        "text": "paint for the shed",
+        "kind": "conversations",
+        "project": "notes",
+        "since_unix": 1764547200,
+        "until_unix": 1765152000
+      },
+      "requests": [
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "paint for the shed", "project": "notes", "since_unix": 1764547200, "until_unix": 1765152000}}
+      ]
+    },
+    {
+      "name": "the project of a board is its name",
+      "asked": {"text": "paint for the shed", "kind": "boards", "project": "notes", "since_unix": 1764547200},
+      "requests": [
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "paint for the shed", "board": "notes", "since_unix": 1764547200}}
+      ]
+    },
+    {
+      "name": "a tool leaves out the kinds that have none",
+      "asked": {"text": "paint for the shed", "kind": "all", "tool": "omp"},
+      "requests": [
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "paint for the shed", "tool": "omp"}},
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "paint for the shed", "tool": "omp"}}
+      ],
+      "left_out": ["documents", "memories"]
+    },
+    {
+      "name": "the same thought in the other language is a second question",
+      "asked": {"text": "vernice per il capanno", "also": ["paint for the shed"], "kind": "conversations"},
+      "requests": [
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "vernice per il capanno"}},
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "paint for the shed"}}
+      ]
+    },
+    {
+      "name": "a pasted reference is looked up besides",
+      "asked": {"text": "notes#968", "kind": "all"},
+      "requests": [
+        {"kind": "reference", "method": "POST", "path": "/api/lookup", "body": {"text": "notes#968"}},
+        {"kind": "documents", "method": "GET", "path": "/api/search", "query": {"q": "notes#968", "mode": "hybrid", "scope": "all", "holds": "documents,files"}},
+        {"kind": "conversations", "method": "POST", "path": "/api/sessions/find", "body": {"text": "notes#968"}},
+        {"kind": "memories", "method": "GET", "path": "/api/search", "query": {"q": "notes#968", "mode": "hybrid", "scope": "all", "holds": "memory"}},
+        {"kind": "boards", "method": "POST", "path": "/api/slates-search", "body": {"text": "notes#968"}}
+      ]
+    }
+  ],
+  "pasted": [
+    {"text": "3f2a9c01b7de", "kind": "document", "ref": "3f2a9c01b7de"},
+    {"text": "notes/3f2a9c01b7de", "kind": "document", "ref": "notes/3f2a9c01b7de"},
+    {"text": "notes/3f2a9c01b7de#restore", "kind": "document", "ref": "notes/3f2a9c01b7de#restore"},
+    {"text": "kb:notes/3f2a9c01b7de", "kind": "document", "ref": "notes/3f2a9c01b7de"},
+    {"text": "mem:3f2a9c01b7de", "kind": "document", "ref": "3f2a9c01b7de"},
+    {"text": "https://kb.example.com/a/notes/3f2a9c01b7de", "kind": "document", "ref": "notes/3f2a9c01b7de"},
+    {"text": "https://my-notes--3f2a9c01b7de.artifacts.example.com/", "kind": "document", "ref": "3f2a9c01b7de"},
+    {"text": "https://kb.example.com/a/notes/ops/backup%20plan.html?sec=restore", "kind": "file", "ref": "/a/notes/ops/backup%20plan.html?sec=restore"},
+    {"text": "/a/notes/ops/plan.md", "kind": "file", "ref": "/a/notes/ops/plan.md"},
+    {"text": "backup-plan.html", "kind": "file", "ref": "backup-plan.html"},
+    {"text": "Backup plan of the server.md", "kind": "file", "ref": "Backup plan of the server.md"},
+    {"text": "ops/2026/plan.md", "kind": "file", "ref": "ops/2026/plan.md"},
+    {"text": "/srv/notes/ops/plan.md", "kind": "file", "ref": "/srv/notes/ops/plan.md"},
+    {"text": "2026-08-search-review", "kind": "file", "ref": "2026-08-search-review"},
+    {"text": "`photo_12.jpeg`", "kind": "file", "ref": "photo_12.jpeg"},
+    {"text": "0b1b1b1b-2222-3333-4444-555555555555", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555"},
+    {"text": "0B1B1B1B-2222-3333-4444-555555555555", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555"},
+    {"text": "0b1b1b1b-2222-3333-4444-555555555555#t-3f9c01b7de2a", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555#t-3f9c01b7de2a"},
+    {"text": "session:0b1b1b1b-2222-3333-4444-555555555555", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555"},
+    {"text": "session://0b1b1b1b-2222-3333-4444-555555555555", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555"},
+    {"text": "ses_01HXYZ42ab", "kind": "conversation", "ref": "ses_01HXYZ42ab"},
+    {"text": "http://localhost:8080/sessions/0b1b1b1b-2222-3333-4444-555555555555#t-3f9c01b7de2a", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555#t-3f9c01b7de2a"},
+    {"text": "https://kb.example.com/sessions/build_7", "kind": "conversation", "ref": "session:build_7"},
+    {"text": "https://kb.example.com/replay/talks/0b1b1b1b-2222-3333-4444-555555555555", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555"},
+    {"text": "https://kb.example.com/sessions?focus=0b1b1b1b-2222-3333-4444-555555555555", "kind": "conversation", "ref": "0b1b1b1b-2222-3333-4444-555555555555"},
+    {"text": "019a3f2c", "kind": "conversation_start", "ref": "019a3f2c"},
+    {"text": "019a3f2c-7d1", "kind": "conversation_start", "ref": "019a3f2c-7d1"},
+    {"text": "https://kb.example.com/terminals/09ab3cd4ef", "kind": "terminal", "ref": "/terminals/09ab3cd4ef"},
+    {"text": "/term/09ab3cd4ef", "kind": "terminal", "ref": "/terminals/09ab3cd4ef"},
+    {"text": "https://kb.example.com/sessions?term=09ab3cd4ef", "kind": "terminal", "ref": "/terminals/09ab3cd4ef"},
+    {"text": "notes#968", "kind": "post", "ref": "slate:notes#968"},
+    {"text": "slate:notes#968", "kind": "post", "ref": "slate:notes#968"},
+    {"text": "<https://kb.example.com/slates/notes?post=968>", "kind": "post", "ref": "slate:notes#968"},
+    {"text": "backup", "kind": null, "ref": null},
+    {"text": "the plan of the server", "kind": null, "ref": null},
+    {"text": "feedface", "kind": null, "ref": null},
+    {"text": "what about notes #968", "kind": null, "ref": null},
+    {"text": "flaky-test", "kind": null, "ref": null},
+    {"text": "version 2.5", "kind": null, "ref": null},
+    {"text": "09ab3cd4ef", "kind": null, "ref": null},
+    {"text": "https://kb.example.com/slates/notes", "kind": null, "ref": null},
+    {"text": "https://example.org/some/page", "kind": null, "ref": null},
+    {"text": "https://kb.example.com/terminals/_review", "kind": null, "ref": null},
+    {"text": "", "kind": null, "ref": null}
+  ]
+}

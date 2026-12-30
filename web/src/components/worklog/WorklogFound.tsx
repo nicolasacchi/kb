@@ -4,6 +4,7 @@
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
 import type { RecollectSessionOut } from "../../api/generated/RecollectSessionOut";
+import { useFoundDoor } from "../../hooks/useFoundDoor";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { plural } from "../../lib/day";
 import { plainMarkdown } from "../../lib/plainMarkdown";
@@ -20,19 +21,20 @@ import "../../terminal/hub/hubSearch.css";
 
 const HEADING = "Found in past conversations";
 
-function WithTerminals({ state, text }: { state: PastState; text: string }): ReactElement {
+function WithTerminals({ state, text, entry }: { state: PastState; text: string; entry: string }): ReactElement {
   const rows = useSwitchRows();
   const { rows: live } = useLiveSessions();
-  return <PastSearch state={state} text={text} rows={rows} busy={busyPlaces(live, rows.map((r) => r.term))} heading={HEADING} />;
+  return <PastSearch state={state} text={text} entry={entry} rows={rows} busy={busyPlaces(live, rows.map((r) => r.term))} heading={HEADING} />;
 }
 
-function Saved({ s, text }: { s: RecollectSessionOut; text: string }): ReactElement {
+function Saved({ s, text, entry }: { s: RecollectSessionOut; text: string; entry: string }): ReactElement {
+  const door = useFoundDoor(text, entry);
   const line = plainMarkdown(s.summary ?? s.outcome ?? "");
   const began = timeAgo(s.started_at);
   return (
     <section className="kb-hubfind__term" data-testid="worklog-saved" data-session={s.session_id}>
       <h3 className="kb-hubfind__name">
-        <Link className="kb-hubfind__door" dir="auto" to={sessionTurnUrl(s.session_id, null)}>
+        <Link className="kb-hubfind__door" dir="auto" {...door(sessionTurnUrl(s.session_id, null))}>
           {s.display_name}
         </Link>
       </h3>
@@ -48,7 +50,8 @@ function Saved({ s, text }: { s: RecollectSessionOut; text: string }): ReactElem
   );
 }
 
-export function WorklogFound({ found, text, admitted }: { found: Found; text: string; admitted: boolean }): ReactElement {
+/** `entry`: the entry of the history the answer is kept by, for the way back to it. */
+export function WorklogFound({ found, text, admitted, entry }: { found: Found; text: string; admitted: boolean; entry: string }): ReactElement {
   if (found.k === "short") {
     return (
       <p className="kb-hubfind__note" role="status" data-testid="worklog-found-note">
@@ -66,7 +69,7 @@ export function WorklogFound({ found, text, admitted }: { found: Found; text: st
           {found.partial ? " Not finished: some could not be searched." : ""}
         </p>
         {found.sessions.map((s) => (
-          <Saved key={`${s.kb}:${s.session_id}`} s={s} text={text} />
+          <Saved key={`${s.kb}:${s.session_id}`} s={s} text={text} entry={entry} />
         ))}
       </div>
     );
@@ -74,9 +77,9 @@ export function WorklogFound({ found, text, admitted }: { found: Found; text: st
   return (
     <div className="kb-hubfind" data-testid="worklog-found">
       {admitted ? (
-        <WithTerminals state={found} text={text} />
+        <WithTerminals state={found} text={text} entry={entry} />
       ) : (
-        <PastSearch state={found} text={text} rows={[]} busy={new Map()} heading={HEADING} />
+        <PastSearch state={found} text={text} entry={entry} rows={[]} busy={new Map()} heading={HEADING} />
       )}
     </div>
   );

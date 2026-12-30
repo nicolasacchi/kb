@@ -188,6 +188,8 @@ export async function fetchSessionsPage(
     /// collapsed default (omitted) hides them under their root. Sent only
     /// when flat so the default request is byte-identical to pre-A4.
     tree?: "collapsed" | "flat";
+    /// The id of a named group of terminals: only its sessions, one row for each. 404 when there is no such group.
+    group?: string;
   } = {},
   signal?: AbortSignal,
 ): Promise<SessionsListResponse> {
@@ -201,12 +203,14 @@ export async function fetchSessionsPage(
   if (opts.substance) params.set("substance", opts.substance);
   if (opts.harness) params.set("harness", opts.harness);
   if (opts.tree === "flat") params.set("tree", "flat");
+  if (opts.group) params.set("group", opts.group);
   const qs = params.toString();
   const r = await fetch(
     `${currentDaemonBase()}/api/sessions${qs ? `?${qs}` : ""}`,
     { headers: { Accept: "application/json" }, signal },
   );
-  if (!r.ok && r.status !== 404) throw new ApiError(`${r.status} ${r.statusText}`.trim(), r.status);
+  // A group that is gone is a failure, not a group with nothing in it.
+  if (!r.ok && (r.status !== 404 || opts.group)) throw new ApiError(`${r.status} ${r.statusText}`.trim(), r.status);
   return jsonOrEmpty<SessionsListResponse>(r, { sessions: [] });
 }
 // A4 — `kb-session-card/1` (`GET /api/sessions/{sid}/card`) + paged
@@ -278,6 +282,8 @@ export type SummaryLane = {
   parent_session_id?: string,
   child_total: number,
   resume: string,
+  /// The same command with the folder it works from. Absent = copy `resume`.
+  resume_in_folder?: string,
   /// Handoff lineage — both OMITTED from the JSON when empty (a missing
   /// field means "none").
   continued_from?: SessionLink,
@@ -768,23 +774,6 @@ export async function fetchSessionRecollect(
   );
   // A failure is said, not shown as "nothing found".
   if (!r.ok) throw new Error(`recollect: ${r.status} ${r.statusText}`);
-  return (await r.json()) as RecollectResponse;
-}
-
-/** The conversations of the page Search, in every corpus of sessions. Unlike the read above, a failure is an error: the
- *  page says that they did not answer. */
-export async function fetchConversations(
-  q: string,
-  limit: number,
-  deadlineMs: number,
-  signal?: AbortSignal,
-): Promise<RecollectResponse> {
-  const params = new URLSearchParams({ q, limit: String(limit), deadline_ms: String(deadlineMs) });
-  const r = await fetch(`${currentDaemonBase()}/api/sessions/recollect?${params.toString()}`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
-  if (!r.ok) throw new Error(`search in conversations: ${r.status}`);
   return (await r.json()) as RecollectResponse;
 }
 
