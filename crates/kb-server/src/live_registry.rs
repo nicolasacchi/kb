@@ -8,7 +8,10 @@
 //! daemon restart empties outright — the mitigation is the read route's
 //! Tier-0 degraded layer (`routes::sessions::live_status`), rebuilt from
 //! landed captures, not this module. If a daemon restart must survive, the
-//! design has already ruled that out; don't reach for a file here.
+//! design has already ruled that out; don't reach for a file here. What brings
+//! a row back is a living process that says it again: the runner's attestation
+//! ([`LiveRegistry::bind_attested`]) or an extension that resends its last
+//! beat ([`LiveRegistry::record_resent`]).
 //!
 //! Bounded two ways so a fleet that runs for months never leaks:
 //! [`REGISTRY_CAP`] entries total (LRU-by-touch eviction on overflow) and
@@ -26,7 +29,7 @@ use kb_core::sessions::live::{
     derive_state, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveState,
     LiveStatusInfo, ToldLine,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 /// Per-session cap on remembered touches (OL PRES1). The ring is in memory
@@ -311,6 +314,9 @@ pub struct LiveRegistry {
     /// Memory only (LF-7), bounded, expiring. Lock order: `claims` before
     /// `inner`.
     claims: Mutex<HashMap<String, PendingClaim>>,
+    /// Sessions whose row [`Self::bind_attested`] made: nobody said how they
+    /// stand. The first beat takes them out. Lock order: `inner` before this.
+    guessed: Mutex<HashSet<String>>,
 }
 
 /// DISPREBIND — why [`LiveRegistry::bind_attested`] bound nothing. Typed so a
@@ -420,8 +426,74 @@ impl LiveRegistry {
         self.record_beat_inner(row, now_unix, effect, is_start, Some(claimed))
     }
 
+    /// What a session said last, said again to a daemon that has restarted
+    /// since: `row.last_activity_unix` is when it was TRUE, so the session is
+    /// neither fresh nor waiting anew. `claimed` is as in
+    /// [`Self::record_beat_claimed`]; a resent beat never takes a terminal.
+    ///
+    /// `None`, and nothing changes, when the registry knows better: a beat of
+    /// this run that is as new or newer, a row that ended, another harness, or
+    /// a silence so long that the session would be presumed ended anyway. A row
+    /// the runner's attestation made is a guess (`waiting`, since the sweep),
+    /// so an older beat replaces it and keeps its terminal.
+    pub fn record_resent(
+        &self,
+        row: LiveRow,
+        now_unix: i64,
+        effect: BlockEffect,
+        claimed: Option<&str>,
+    ) -> Option<RecordOutcome> {
+        let policy = LivePolicy::default();
+        let (state, _) = derive_state(
+            row.holder,
+            row.last_activity_unix,
+            now_unix,
+            kb_core::sessions::live::StateSource::Hook,
+            &policy,
+        );
+        if matches!(state, LiveState::Finished | LiveState::PresumedEnded) {
+            return None;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        let is_guess = guessed.contains(&row.session_id);
+        if let Some(old) = g.get(&row.session_id) {
+            if old.holder == Holder::Ended
+                || old.harness != row.harness
+                || (!is_guess && old.last_activity_unix >= row.last_activity_unix)
+            {
+                return None;
+            }
+        }
+        guessed.remove(&row.session_id);
+        let mut out = Self::apply_beat(&mut g, row, now_unix, effect, false, Some(claimed));
+        if is_guess {
+            // The pages heard a guess, with the time of the guess.
+            out.previous_state = None;
+            out.previous_blocked = None;
+        }
+        Some(out)
+    }
+
     fn record_beat_inner(
         &self,
+        row: LiveRow,
+        now_unix: i64,
+        effect: BlockEffect,
+        is_start: bool,
+        carry: Option<Option<&str>>,
+    ) -> RecordOutcome {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.guessed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&row.session_id);
+        Self::apply_beat(&mut g, row, now_unix, effect, is_start, carry)
+    }
+
+    /// One beat, under the caller's lock on the rows.
+    fn apply_beat(
+        g: &mut HashMap<String, LiveRow>,
         mut row: LiveRow,
         now_unix: i64,
         effect: BlockEffect,
@@ -429,7 +501,6 @@ impl LiveRegistry {
         carry: Option<Option<&str>>,
     ) -> RecordOutcome {
         let policy = LivePolicy::default();
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         // TTL sweep — cheap at this cap (<=4096 entries), and only runs on
         // the write path, never on a read.
@@ -1167,6 +1238,10 @@ impl LiveRegistry {
                         g.remove(&oldest);
                     }
                 }
+                let mut guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+                guessed.retain(|s| g.contains_key(s));
+                guessed.insert(sid.to_string());
+                drop(guessed);
                 g.insert(
                     sid.to_string(),
                     LiveRow {
@@ -3184,5 +3259,126 @@ mod tests {
             "a row bound to another terminal keeps it"
         );
         assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
+    }
+
+    // ---- a session says again how it stands, after a restart ----
+
+    fn resend(reg: &LiveRegistry, r: LiveRow, now: i64) -> Option<RecordOutcome> {
+        let effect = if r.blocked {
+            BlockEffect::Set
+        } else {
+            BlockEffect::Clear
+        };
+        reg.record_resent(r, now, effect, None)
+    }
+
+    #[test]
+    fn a_resent_state_keeps_the_time_it_had() {
+        let reg = LiveRegistry::new();
+        let out = resend(&reg, row("s1", Holder::Human, 1_000, 1_900), 1_900).expect("restored");
+        assert_eq!(out.state, LiveState::Waiting);
+        assert_eq!(out.previous_state, None, "the pages hear of it once");
+        assert_eq!(stored(&reg, 1_900).last_activity_unix, 1_000);
+        // The waiting clock goes on: cold when it would have been cold.
+        let cold = 1_000 + LivePolicy::default().cold_after_secs;
+        assert_eq!(reg.snapshot(cold - 1)[0].1, LiveState::Waiting);
+        assert_eq!(reg.snapshot(cold)[0].1, LiveState::Cold);
+        // The question too is as old as it was.
+        let reg = LiveRegistry::new();
+        resend(&reg, blocked_row("s2", 1_000), 1_900).expect("restored");
+        let row = stored(&reg, 1_900);
+        assert!(row.blocked);
+        assert_eq!(row.blocked_since_unix, Some(1_000));
+    }
+
+    #[test]
+    fn a_late_resend_never_overwrites_what_this_run_heard() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("s1", Holder::Agent, 1_500, 1_500), 1_500);
+        for at in [1_000, 1_500] {
+            assert!(resend(&reg, row("s1", Holder::Human, at, 1_600), 1_600).is_none());
+        }
+        let kept = stored(&reg, 1_600);
+        assert_eq!(
+            (kept.holder, kept.last_activity_unix),
+            (Holder::Agent, 1_500)
+        );
+        assert_eq!(kept.touched_unix, 1_500, "nothing of the row changed");
+        // Newer than all it heard (an old beat arrived late): taken.
+        assert!(resend(&reg, row("s1", Holder::Human, 1_550, 1_600), 1_600).is_some());
+        // The same one a second time changes nothing.
+        assert!(resend(&reg, row("s1", Holder::Human, 1_550, 1_620), 1_620).is_none());
+    }
+
+    #[test]
+    fn a_resend_revives_nothing_and_changes_no_harness() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("over", Holder::Ended, 1_000, 1_000), 1_000);
+        assert!(resend(&reg, row("over", Holder::Human, 1_100, 1_200), 1_200).is_none());
+        assert!(reg.has_ended("over"));
+        let mut other = row("s1", Holder::Human, 1_100, 1_200);
+        other.harness = "omp".to_string();
+        reg.record_beat(row("s1", Holder::Agent, 1_000, 1_000), 1_000);
+        assert!(resend(&reg, other, 1_200).is_none());
+        // A turn that would be presumed ended is not brought back as one.
+        let long = 1_000 + LivePolicy::default().abandon_after_secs;
+        assert!(resend(&reg, row("old", Holder::Agent, 1_000, long), long).is_none());
+        assert!(!reg.known_session_ids().contains("old"));
+    }
+
+    /// The sweep of the terminals knows the session, not how it stands: what
+    /// the session says itself takes the place of that guess, though it is
+    /// older, and the terminal stays.
+    #[test]
+    fn a_resend_replaces_the_guess_of_an_attestation_and_keeps_its_terminal() {
+        let reg = LiveRegistry::new();
+        reg.bind_attested("term0001", 42, "s1", "claude", None, 1_900)
+            .unwrap();
+        let out = resend(&reg, with_pid(blocked_row("s1", 1_000), 42), 1_905).expect("replaced");
+        assert_eq!(out.previous_state, None, "the pages are told");
+        assert!(out.row.blocked);
+        assert_eq!(out.row.last_activity_unix, 1_000);
+        assert_eq!(
+            reg.term_for_session("s1", 1_905).as_deref(),
+            Some("term0001")
+        );
+        // It is a guess no more.
+        assert!(resend(
+            &reg,
+            with_pid(row("s1", Holder::Human, 900, 1_910), 42),
+            1_910
+        )
+        .is_none());
+
+        // A real beat ends the guess as well.
+        let reg = LiveRegistry::new();
+        reg.bind_attested("term0001", 42, "s1", "claude", None, 1_900)
+            .unwrap();
+        reg.record_beat_claimed(
+            with_pid(row("s1", Holder::Agent, 1_903, 1_903), 42),
+            1_903,
+            BlockEffect::Clear,
+            false,
+            None,
+        );
+        assert!(resend(
+            &reg,
+            with_pid(row("s1", Holder::Human, 1_000, 1_905), 42),
+            1_905
+        )
+        .is_none());
+
+        // The other order: the attestation adds the terminal, no new state.
+        let reg = LiveRegistry::new();
+        resend(&reg, with_pid(blocked_row("s1", 1_000), 42), 1_901).unwrap();
+        reg.bind_attested("term0001", 42, "s1", "claude", None, 1_905)
+            .unwrap();
+        let kept = stored(&reg, 1_905);
+        assert!(kept.blocked);
+        assert_eq!(kept.last_activity_unix, 1_000);
+        assert_eq!(
+            reg.term_for_session("s1", 1_905).as_deref(),
+            Some("term0001")
+        );
     }
 }

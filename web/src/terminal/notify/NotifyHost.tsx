@@ -16,7 +16,7 @@ import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { askFocus } from "../focusIntent";
 import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
-import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnRow } from "./derive";
+import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, holdStale, keepAsked, transitions, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { contextTag, contextText, eventLabel, eventTag, eventText, eventUrl, groupLabel, toldTag, toldText } from "./notifyText";
 import { contextStep, getContextLimit } from "./contextFull";
@@ -107,6 +107,7 @@ export default function NotifyHost(): ReactElement | null {
         blocked:
           !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
           (h.term.blocked === true || h.live?.blocked === true),
+        askedAt: h.live?.blocked === true ? h.live.blocked_since_unix : undefined,
         agents: h.live !== null && awaitsAgents(h.live, Date.now() / 1000),
         // BPH-S3: a paused or killed terminal has no pane; it is ended all the same and never notifies as "finished".
         ended: h.term.pane_dead || h.term.ended !== undefined,
@@ -114,7 +115,7 @@ export default function NotifyHost(): ReactElement | null {
         project: h.project,
       };
     });
-    const rows = holdStale(prevRef.current, read, stale);
+    const rows = keepAsked(prevRef.current, holdStale(prevRef.current, read, stale), snoozed);
     const isHidden = hidden();
     // Both terminals of a page that shows two; one that another one's full screen covers is not seen.
     const viewed = isHidden ? NONE_VIEWED : seenTerminals(split, pageId);

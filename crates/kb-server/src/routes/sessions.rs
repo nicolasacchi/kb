@@ -9612,6 +9612,9 @@ pub struct BeatBody {
     /// `status` beat `title` carries the harness's native session name.
     #[serde(default)]
     pub first_prompt: Option<String>,
+    /// The event an `event == "resend"` beat says again: see [`resent_event`].
+    #[serde(default)]
+    pub resent_event: Option<String>,
 }
 
 /// The `200` body of a `status` beat.
@@ -9621,6 +9624,14 @@ struct StatusBeatResponse {
     session_id: String,
     applied: bool,
     changed: bool,
+}
+
+/// The `200` body of a `resend` beat.
+#[derive(Serialize)]
+struct ResendBeatResponse {
+    ok: bool,
+    session_id: String,
+    applied: bool,
 }
 
 /// The `session.status` SSE payload: identity only, never values.
@@ -9817,6 +9828,15 @@ fn map_event(event: &str) -> Option<(Holder, bool)> {
         "end" => Some((Holder::Ended, false)),
         _ => None,
     }
+}
+
+/// What a `resend` beat says again: the last event of a session that a
+/// restarted daemon does not know, with its original `at`. It is an event name
+/// of its own, not a flag on an ordinary beat, so an older daemon refuses it
+/// (400, nothing recorded) instead of taking it for something new. Only how a
+/// session stands can be said again; a start or an end cannot.
+fn resent_event(named: Option<&str>) -> Option<&str> {
+    named.filter(|e| matches!(*e, "prompt" | "turn_end" | "blocked"))
 }
 
 /// AH7 — the background counts a beat may carry: `turn_end` only, parsed by
@@ -10107,7 +10127,17 @@ pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<(String, 
 /// silently ignored (serde default, see [`BeatBody`]); an unknown `event`,
 /// unknown `harness`, empty `session_id`, or unparseable `at` 400s with a
 /// problem+json body. Never a panic, never a 500.
-pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody>) -> Response {
+pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<BeatBody>) -> Response {
+    let resent = body.event == "resend";
+    if resent {
+        let Some(event) = resent_event(body.resent_event.as_deref()) else {
+            return error_to_problem_json(&kb_core::Error::BadRequest(format!(
+                "bad resent_event {:?} (expected one of: prompt, turn_end, blocked)",
+                body.resent_event
+            )));
+        };
+        body.event = event.to_string();
+    }
     // STATREG: `status` is not a lifecycle event (it never maps to a holder);
     // it is handled below, after the shared validation.
     let is_status = body.event == "status";
@@ -10115,7 +10145,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     if mapped.is_none() && !is_status {
         return error_to_problem_json(&kb_core::Error::BadRequest(format!(
             "unknown beat event {:?} (expected one of: start, prompt, tool, \
-             turn_end, blocked, unblocked, end, status)",
+             turn_end, blocked, unblocked, end, status, resend)",
             body.event
         )));
     }
@@ -10180,6 +10210,12 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     };
 
     let now_unix = chrono::Utc::now().timestamp();
+    // A resent beat is never from the future: it could not be replaced then.
+    let at_unix = if resent {
+        at_unix.min(now_unix)
+    } else {
+        at_unix
+    };
     // The start of the last answer is free text like `first_prompt`: one line,
     // scrubbed before it is capped, dropped whole on a surviving token.
     let last_line = body.last_line.as_deref().and_then(|s| {
@@ -10189,9 +10225,23 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         sanitize_touches(&body.event, body.detail.as_ref(), now_unix).into();
     let (detail_reason, blocked_tool) = blocked_detail(&body.event, body.detail.as_ref());
     let effect = block_effect(&body.event);
-    let tool_update = tool_update_for(&body.event, body.detail.as_ref(), at_unix, now_unix);
+    let tool_update = if resent {
+        crate::live_registry::ToolUpdate::Keep
+    } else {
+        tool_update_for(&body.event, body.detail.as_ref(), at_unix, now_unix)
+    };
     let background = sanitize_background(&body.event, body.detail.as_ref());
     let background_known = sanitize_background_known(&body.event, body.detail.as_ref());
+    // Agents awaited for longer than that were told of before the restart, and
+    // whether they still run is not known.
+    let stale = resent
+        && background.is_some()
+        && now_unix - at_unix >= crate::live_registry::AGENTS_WAIT_SECS;
+    let (background, background_known) = if stale {
+        (None, false)
+    } else {
+        (background, background_known)
+    };
     let request = sanitize_request(&body.event, body.detail.as_ref());
     let first_prompt = sanitize_first_prompt(body.first_prompt.as_deref());
     // The row's title is the same native-name hint as a status beat's: one
@@ -10207,7 +10257,8 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         term_str,
         body.pid,
     );
-    if terminal_enabled && term.is_none() {
+    // A resent beat takes no terminal, so its claim is not worth remembering.
+    if terminal_enabled && term.is_none() && !resent {
         if let Some(raw) = term_str {
             let known = state.terminals.term_dir.pane_pid(raw);
             let refresh = crate::terminal::binding::is_valid_term_id(raw)
@@ -10269,6 +10320,26 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         first_prompt,
         told: None,
     };
+
+    if resent {
+        // How it stands, and nothing else: no turn ended now, so no message
+        // goes out, no wait is over and no device is told.
+        let session_id = row.session_id.clone();
+        let outcome = state
+            .live_registry
+            .record_resent(row, now_unix, effect, term_str);
+        let applied = outcome.is_some();
+        if let Some(mut payload) = outcome.and_then(|o| session_state_event(&state, &o)) {
+            payload["resent"] = true.into();
+            state.bus.emit("session.state", payload);
+        }
+        return Json(ResendBeatResponse {
+            ok: true,
+            session_id,
+            applied,
+        })
+        .into_response();
+    }
 
     let had_term_claim = term_str.is_some();
     let term_before = state
@@ -12115,7 +12186,8 @@ mod lsc2_tests {
         ))
         .unwrap();
         assert_eq!(waits["agents_working"], serde_json::json!(true));
-        declared_all.retain(|k| k != "agents_working");
+        // `resent` is set by the route, on what a restarted daemon hears again.
+        declared_all.retain(|k| k != "agents_working" && k != "resent");
         assert_eq!(keys(&with_request), declared_all);
         let mut without_request = declared_all.clone();
         without_request.retain(|k| k != "request_kind");

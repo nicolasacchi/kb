@@ -2246,7 +2246,9 @@ Board address the terminal's own folder (the working directory's last segment)
 before any session is captured, and the tabs that truly need a capture say
 "Appears after the first capture". The first verified beat replaces the hint.
 
-**Restart: the runner re-attests an idle child.** The live registry and the
+**Restart: the runner re-attests an idle child.** (How the session stands, and
+since when, omp says again itself:
+[live-sessions.md](live-sessions.md#after-a-restart-of-the-daemon).) The live registry and the
 binding are memory-only, so a daemon restart erases the binding of a session
 that waits at its prompt (an idle session never beats). Two things bring it
 back, both from the runner's own attestation and never from the ledger or the
@@ -3391,7 +3393,8 @@ or switched off.
   pane ends a terminal here, and a finished-unseen mark is dropped only by a
   dead pane, by viewing the terminal or by its row leaving the list. A stale
   terminal shows no ask while it does not answer, and an ask that appears
-  across a stale read is raised once, when the terminal answers again.
+  across a stale read is raised once, when the terminal answers again. A question
+  that omp says again after a restart of the daemon is not raised a second time.
   The optional system Notification (tab hidden)
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
   when another terminal needs me** switch in Settings > Terminal, and does not come
@@ -3479,7 +3482,8 @@ me**, off by default and set on each device.
   end of a turn as well. The message goes out 8 seconds after that, and only if it
   still holds: a question answered meanwhile at the desk sends nothing. After a
   restart of the daemon the questions that were waiting already are not sent
-  again. A snooze is of one browser, so it does not stop a message.
+  again, also when omp says them again to the new daemon. A snooze is of one
+  browser, so it does not stop a message.
 - **What it says.** That it needs you or finished its turn, the terminal's name
   (your label, else the session's title, else the agent) and the project. Never the
   question, a command or an answer. The one text of a session it can carry is a line

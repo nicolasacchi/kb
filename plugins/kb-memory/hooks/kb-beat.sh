@@ -145,6 +145,14 @@
 #                                 companion status {permission_mode, branch}
 #                                 through the same marker (KB_BEAT_COMPANION_LOG
 #                                 receives its dry-run body, never stdout).
+#   (resend, omp) the extension says again how a session stands, to a daemon
+#                                 that has restarted since: argv event `resend`, stdin
+#                                 as for the event it names in `resent_event`
+#                                 (prompt | turn_end | blocked), plus `resent_at`, the
+#                                 unix second that event happened. The wire event is
+#                                 `resend` with `resent_event` and the ORIGINAL `at`: a
+#                                 daemon that does not know it refuses it, and none
+#                                 takes it for something new.
 #   KB_BEAT_AT                   internal: the UTC second a tool call happened, set
 #                                 by the two tool-call gates, which send detached
 #                                 (kb-hook-lib.sh hook_beat_detached). Becomes `at` of
@@ -248,7 +256,7 @@ _beat_t1() {
 # answer, the prompt) and the structured ones are read where they are used.
 in_sid="" in_cwd="" in_model="" in_tool="" in_tpath="" in_agent=""
 in_trigger="" in_source="" in_pmode="" in_ntype="" in_gtype="" in_hook_event="" in_message="" in_reason=""
-in_failed=""
+in_failed="" in_resent="" in_resent_at=""
 _fields="$(printf '%s' "$input" | jq -r '
   def tidy: gsub("\u001f"; "") | sub("\n+\\z"; "");
   def raw: if . == null or . == false then "" elif type == "string" then tidy else (tostring | tidy) end;
@@ -258,13 +266,26 @@ _fields="$(printf '%s' "$input" | jq -r '
     (.permission_mode | str), (.notification_type | raw),
     (.notificationType // .notification_type | raw), (.hook_event_name | raw),
     (.message | raw), (.message // .matcher // .action | raw),
-    (if (.kb_failed | type) == "object" then "1" else "" end), "" ]
+    (if (.kb_failed | type) == "object" then "1" else "" end),
+    (.resent_event | str),
+    (.resent_at | if type == "number" and . == floor and . >= 1000000000 and . <= 9999999999
+      then todate else "" end), "" ]
   | join("\u001f")' 2>/dev/null)" || true
 # Not a JSON object: nothing to send. A read of the empty text would put its
 # newline into the first field.
 [ -n "$_fields" ] || exit 0
 IFS=$'\x1f' read -r -d '' in_sid in_cwd in_model in_tool in_tpath in_agent in_trigger in_source \
-  in_pmode in_ntype in_gtype in_hook_event in_message in_reason in_failed _ <<<"$_fields" || true
+  in_pmode in_ntype in_gtype in_hook_event in_message in_reason in_failed in_resent in_resent_at \
+  _ <<<"$_fields" || true
+
+# A resend is built as the event it says again; only its wire name and `at` differ.
+resent_event=""
+if [ "$event" = "resend" ]; then
+  [ "$harness" = "omp" ] && [ -n "$in_resent_at" ] || exit 0
+  case "$in_resent" in prompt | turn_end | blocked) ;; *) exit 0 ;; esac
+  resent_event="$in_resent"
+  event="$in_resent"
+fi
 
 # --- session_id — per-harness, reusing each existing capture adapter's ----
 # own extraction rather than re-deriving it.
@@ -976,7 +997,9 @@ term="${KB_TERM_ID:-}"
 case "$term" in '' | *[!a-z0-9]*) term="" ;; esac
 [ "${#term}" -le 32 ] || term=""
 at=""
-if [ "$event" = "tool" ] \
+if [ -n "$resent_event" ]; then
+  at="$in_resent_at"
+elif [ "$event" = "tool" ] \
    && [[ "${KB_BEAT_AT:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
   at="$KB_BEAT_AT"
 elif command -v hook_iso_now >/dev/null 2>&1; then
@@ -988,6 +1011,9 @@ fi
 lease_secs="${KB_BEAT_LEASE_SECS:-900}"
 case "$lease_secs" in '' | *[!0-9]*) lease_secs=900 ;; esac
 
+wire_event="$event"
+[ -z "$resent_event" ] || wire_event=resend
+
 # The free-text fields go in on stdin, joined by the ASCII unit separator
 # (dropped from the two fields that may still hold one), in the order the
 # filter unpacks them.
@@ -996,7 +1022,8 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   "$first_prompt" "$status_title" "${last_line//$_us/}" | jq -Rs \
   --arg session_id "$session_id" \
   --arg harness "$harness" \
-  --arg event "$event" \
+  --arg event "$wire_event" \
+  --arg resent_event "$resent_event" \
   --arg at "$at" \
   --arg host "$host" \
   --argjson pid "$pid" \
@@ -1021,6 +1048,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
    | $text[3] as $title
    | $text[4] as $last_line
    | {v: 1, session_id: $session_id, harness: $harness, event: $event, at: $at}
+   + (if $resent_event != "" then {resent_event: $resent_event} else {} end)
    + (if $host != "" then {host: $host} else {} end)
    + (if $pid > 0 then {pid: $pid} else {} end)
    + (if $term != "" then {term: $term} else {} end)

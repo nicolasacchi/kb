@@ -386,3 +386,112 @@ async fn with_the_terminal_tier_off_no_runner_call_is_made() {
     assert_eq!(s.fake.calls(), 0);
     assert!(live_rows(s.addr).await.is_empty());
 }
+
+/// Post what an extension says again to a daemon that has restarted.
+async fn resend(
+    addr: std::net::SocketAddr,
+    sid: &str,
+    event: &str,
+    ago: i64,
+    pid: i64,
+    detail: Value,
+) -> Value {
+    let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+    let body = json!({
+        "v": 1, "session_id": sid, "harness": "omp", "event": "resend", "resent_event": event,
+        "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": "/work/proj", "pid": pid, "detail": detail,
+    });
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    resp.json().await.unwrap()
+}
+
+fn silent_secs(row: &Value) -> i64 {
+    chrono::Utc::now().timestamp() - row["since_unix"].as_i64().unwrap()
+}
+
+/// Without a terminal nobody attests the session: it says itself how it
+/// stands, with the time it had, and the event says that it is not news.
+#[tokio::test]
+async fn a_session_outside_a_terminal_is_known_again_when_it_says_how_it_stands() {
+    let s = boot(false, 0).await;
+    let (stop, task) = listen(s.addr);
+    let agents = json!({"background": {"agent": 13}, "background_known": true});
+    let r = resend(s.addr, "omp-waits", "turn_end", 1_800, 201, agents.clone()).await;
+    assert_eq!(r["applied"], true, "{r}");
+    resend(s.addr, "omp-long", "turn_end", 7_200, 202, agents).await;
+    let question =
+        json!({"tool": "ask", "request": {"kind": "question", "question": "Which one?"}});
+    resend(s.addr, "omp-asks", "blocked", 600, 203, question).await;
+    let rows = live_rows(s.addr).await;
+    let waits = &rows["omp-waits"];
+    assert_eq!(waits["state"], "waiting", "{waits}");
+    assert_eq!(waits["background"]["agent"], 13, "{waits}");
+    assert!((1_800..1_860).contains(&silent_secs(waits)), "{waits}");
+    // Its agents were told of an hour after the end of that turn.
+    assert!(
+        rows["omp-long"]["background"].is_null(),
+        "{}",
+        rows["omp-long"]
+    );
+    let asks = &rows["omp-asks"];
+    assert_eq!(asks["blocked"], true, "{asks}");
+    assert!((600..660).contains(&silent_secs(asks)), "{asks}");
+
+    // Said a second time, and said late: nothing changes.
+    beat(s.addr, "omp-asks", "omp", "prompt", 203).await;
+    let late = resend(s.addr, "omp-asks", "blocked", 600, 203, json!({})).await;
+    assert_eq!(late["applied"], false, "{late}");
+    assert_ne!(live_rows(s.addr).await["omp-asks"]["blocked"], true);
+
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    stop.store(true, Ordering::SeqCst);
+    let raw = task.await.unwrap();
+    assert_eq!(frames_for(&raw, "omp-waits"), 1, "{raw}");
+    assert_eq!(
+        frames_for(&raw, "omp-asks"),
+        2,
+        "resent, then the prompt: {raw}"
+    );
+    assert_eq!(raw.matches("\"resent\":true").count(), 3, "{raw}");
+}
+
+/// The sweep says only that the session is there; the session says the rest.
+#[tokio::test]
+async fn what_the_session_says_itself_replaces_the_guess_of_the_sweep() {
+    let s = boot(true, 0).await;
+    s.fake.attests(&[("tomp0001", 101, "omp", "omp-sess-a")]);
+    wait_bound(&s, &["omp-sess-a"], 20).await;
+    let r = resend(s.addr, "omp-sess-a", "turn_end", 1_800, 101, json!({})).await;
+    assert_eq!(r["applied"], true, "{r}");
+    let row = live_rows(s.addr).await.remove("omp-sess-a").unwrap();
+    assert_eq!(row["term"], "tomp0001", "{row}");
+    assert_eq!(row["state"], "waiting", "{row}");
+    assert!((1_800..1_860).contains(&silent_secs(&row)), "{row}");
+}
+
+/// A start, an end or no event at all cannot be said again.
+#[tokio::test]
+async fn only_how_a_session_stands_can_be_said_again() {
+    let s = boot(false, 0).await;
+    for named in [json!("start"), json!("end"), json!("resend"), Value::Null] {
+        let body = json!({"v": 1, "session_id": "s", "harness": "omp", "event": "resend",
+                          "resent_event": named, "at": "2026-01-01T00:00:00Z"});
+        let resp = reqwest::Client::new()
+            .post(format!("http://{}/api/sessions/beat", s.addr))
+            .header("Origin", BEAT_ORIGIN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{named}");
+    }
+    assert!(live_rows(s.addr).await.is_empty());
+}

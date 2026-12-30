@@ -2324,6 +2324,25 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             apart (memory only, no session needed), never rides
                                             `live-status` or an event, and shows in
                                             `GET /api/usage-limits`.
+                                            `event:"resend"` + `resent_event:
+                                            "prompt"|"turn_end"|"blocked"`
+                                            says a session's last event again
+                                            to a daemon that restarted since,
+                                            with its original `at` and the
+                                            `detail` it had. It sets the row
+                                            only where this run knows nothing
+                                            as new: a beat that is as new or
+                                            newer, an ended row, another
+                                            harness or a turn silent for 8 h
+                                            answers `applied:false`. It
+                                            replaces the row a terminal's
+                                            attestation made and keeps its
+                                            terminal. No message goes out, no
+                                            wait ends, no device is told.
+                                            Answers `{ok, session_id,
+                                            applied}`; another `resent_event`
+                                            is a 400, and so is `resend` on a
+                                            daemon that does not know it.
                                             Daemon-wide, NOT `{kb}`-scoped (a
                                             beat arrives before any capture
                                             exists to attribute it to).
@@ -2339,8 +2358,12 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             holder, project, since_unix,
                                             blocked, blocked_tool?,
                                             request_kind?,
-                                            agents_working?}`, never
-                                            free text. `agents_working` is
+                                            agents_working?, resent?}`, never
+                                            free text. `resent` is `true` when
+                                            a session said it again after a
+                                            restart: not news, and
+                                            `[webhooks]` leaves it out.
+                                            `agents_working` is
                                             `true` while a turn ended with
                                             background agents still reported
                                             (no count), and a change of it

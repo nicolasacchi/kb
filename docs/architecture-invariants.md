@@ -2461,7 +2461,17 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   Tier-0 row for the same id (never merged/enriched) — a freshly-restarted
   daemon is honest-but-coarse rather than empty, and the moment a beat
   lands for that session the row sharpens back to `source:"hook"`,
-  `confidence:"observed"`. This is NOT the tie-break #11's W7 amendment
+  `confidence:"observed"`. **Resend:** a process that outlives the daemon may
+  say its session's last event again (`event:"resend"`, today only omp's
+  extension, when its watch child connects to a new daemon run). It is not a beat
+  of now: it keeps its original `at`, `LiveRegistry::record_resent` refuses it
+  against anything this run heard that is as new or newer and against an ended
+  row, it replaces only the row `bind_attested` guessed, it never takes a
+  terminal, and the route stops after the registry: no dispatch, "send when
+  done", go-on or unsaved-turn step runs. Its `session.state` carries
+  `resent:true`, which the device messages and `[webhooks]` do not tell. A new
+  event name, not a flag, so an older daemon refuses it instead of taking it for
+  news. This is NOT the tie-break #11's W7 amendment
   set for the live transcript lane ("if the live view and a landed
   capture ever disagree, the capture wins by definition"): in the
   `live_status` merge the registry row wins even over a NEWER landed
@@ -2528,7 +2538,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   (`block_effect`). Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
   `per_type` (`SESSION_STATE_KEYS`, tied to the builder by a test); payload
   is `{session_id, harness, state, holder, project, since_unix, blocked,
-  blocked_tool?, request_kind?, agents_working?}` — `blocked_tool` is a validated tool-name token, and the
+  blocked_tool?, request_kind?, agents_working?, resent?}` — `blocked_tool` is a validated tool-name token, and the
   payload is deliberately NOT `title`/`last_line`/`detail_reason` (free text
   leaks in only through the request/response bodies above, never the SSE
   broadcast).

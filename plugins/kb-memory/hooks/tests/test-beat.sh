@@ -2212,6 +2212,41 @@ for _ in $(seq 1 30); do [ -s "$ds_clog" ] && break; sleep 0.1; done
 o="$(jq -cn '{session_id:"ds2-kill",prompt:"/compact"}' | env KB_BEAT=0 KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
 [ -z "$o" ] && ok "DISPSLASH2: KB_BEAT=0 stays silent" || bad "KB_BEAT=0 (got: $o)"
 
+# --- a session says again how it stands, to a daemon that has restarted -------
+rs_in() { # <event-json> <at-json> [more members]
+  printf '{"session_id":"rs-1","cwd":"/tmp/rs","resent_event":%s,"resent_at":%s%s}' "$1" "$2" "${3:-}"
+}
+o="$(beat_dryrun omp resend "$(rs_in '"turn_end"' 1800000000 ',"last_assistant_message":"done","background_agents":3,"background_known":true')")"
+if [ "$(jget "$o" '[.event,.resent_event,.at] | join(" ")')" = "resend turn_end 2027-01-15T08:00:00Z" ] \
+   && [ "$(jget "$o" '.last_line')" = "done" ] && [ "$(jget "$o" '.detail.background.agent')" = "3" ] \
+   && [ "$(jget "$o" '.detail.background_known')" = "true" ]; then
+  ok "resend: a turn end keeps its own time and what it said, under a name of its own"
+else
+  bad "resend turn_end (got: $o)"
+fi
+o="$(beat_dryrun omp resend "$(rs_in '"blocked"' 1800000000 ',"message":"ask: waiting","tool_name":"ask","kb_request":{"kind":"question","tool":"ask","question":"Which one?"}')")"
+if [ "$(jget "$o" '[.event,.resent_event,.detail.tool,.detail.request.question] | join(" ")')" = "resend blocked ask Which one?" ]; then
+  ok "resend: a question carries its request"
+else
+  bad "resend blocked (got: $o)"
+fi
+o="$(beat_dryrun omp resend "$(rs_in '"blocked"' 1800000000 ',"kb_request":{"kind":"question","tool":"ask","question":"Which one?"}')" KB_BEAT_CONTENT=0)"
+[ "$(jget "$o" '.event')" = "resend" ] && ! grep -q "Which one" <<<"$o" \
+  && ok "resend: KB_BEAT_CONTENT=0 sends no text" || bad "resend content (got: $o)"
+rs_bad=0
+for rs in '"start" 1800000000' '"end" 1800000000' '"tool" 1800000000' 'null 1800000000' \
+          '"turn_end" null' '"turn_end" "1800000000"' '"turn_end" 12' '"turn_end" 1800000000.5'; do
+  o="$(beat_dryrun omp resend "$(rs_in "${rs% *}" "${rs#* }")")"
+  [ -z "$o" ] || { rs_bad=1; echo "        [$rs] sent: $o"; }
+done
+o="$(beat_dryrun claude resend "$(rs_in '"turn_end"' 1800000000)")"
+[ -z "$o" ] || { rs_bad=1; echo "        claude sent: $o"; }
+[ "$rs_bad" -eq 0 ] && ok "resend: another event, a bad time or another harness sends nothing" || bad "resend refusals"
+o="$(beat_dryrun omp turn_end "$(rs_in '"blocked"' 1800000000)")"
+[ "$(jget "$o" '.event')" = "turn_end" ] && [ "$(jget "$o" 'has("resent_event")')" = "false" ] \
+  && [ "$(jget "$o" '.at')" != "2027-01-15T08:00:00Z" ] \
+  && ok "resend: an ordinary beat ignores its fields" || bad "resend leak (got: $o)"
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -427,6 +427,10 @@ impl Seen {
             };
             self.0.insert(session.to_string(), now)
         };
+        // Said again after a restart of the daemon: it was told of then.
+        if payload.get("resent").and_then(|r| r.as_bool()) == Some(true) {
+            return None;
+        }
         let kind = match was {
             _ if over => None,
             Some(w) if blocked => (!w.blocked).then_some(Kind::Asks),
@@ -1419,6 +1423,35 @@ mod tests {
         assert_eq!(Seen::default().judge(&old, 1_000 + FRESH_SECS + 1), None);
         let news = Seen::default().judge(&old, 1_000 + FRESH_SECS).unwrap();
         assert_eq!((news.kind, news.project.as_str()), (Kind::Asks, "demo"));
+    }
+
+    /// A session says again how it stands: no news, whatever was known of it,
+    /// but what happens next is judged against it.
+    #[test]
+    fn what_is_said_again_after_a_restart_is_no_news() {
+        let again = |state: &str, blocked: bool| {
+            let mut payload = event(state, blocked, 1_000);
+            payload["resent"] = true.into();
+            payload
+        };
+        // A question of a second ago, of a session nobody knew.
+        let mut seen = Seen::default();
+        assert_eq!(seen.judge(&again("working", true), 1_001), None);
+        assert_eq!(seen.judge(&event("working", false, 1_002), 1_002), None);
+        let next = seen.judge(&event("working", true, 1_003), 1_003).unwrap();
+        assert_eq!(next.kind, Kind::Asks);
+        // In the place of what the sweep of the terminals guessed.
+        let mut seen = Seen::default();
+        assert_eq!(seen.judge(&event("waiting", false, 1_000), 1_000), None);
+        assert_eq!(seen.judge(&again("working", true), 1_001), None);
+        // The end of a turn, after work was seen.
+        let mut seen = Seen::default();
+        assert_eq!(seen.judge(&event("working", false, 1_000), 1_000), None);
+        assert_eq!(seen.judge(&again("waiting", false), 1_001), None);
+        // And the turn after it is told of when it ends.
+        assert_eq!(seen.judge(&event("working", false, 1_002), 1_002), None);
+        let done = seen.judge(&event("waiting", false, 1_003), 1_003).unwrap();
+        assert_eq!(done.kind, Kind::Finished);
     }
 
     #[test]

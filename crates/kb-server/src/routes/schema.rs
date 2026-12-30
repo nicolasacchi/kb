@@ -540,7 +540,9 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
 /// trace of the request on this event); `agents_working?` is `true` while a
 /// turn ended with background agents still reported. The emitter is
 /// `routes::sessions::session_state_payload`; a test there ties the two.
-pub const SESSION_STATE_KEYS: [&str; 10] = [
+/// `resent?` is `true` on what a session said again to a restarted daemon
+/// (set by `routes::sessions::beat`): not news, so nobody is notified of it.
+pub const SESSION_STATE_KEYS: [&str; 11] = [
     "session_id",
     "harness",
     "state",
@@ -551,6 +553,7 @@ pub const SESSION_STATE_KEYS: [&str; 10] = [
     "blocked_tool?",
     "request_kind?",
     "agents_working?",
+    "resent?",
 ];
 
 /// The declared payload keys of `session.status` (emitted by

@@ -30,6 +30,7 @@ mod push;
 mod reindex;
 mod sessions_handoff;
 mod sessions_scrub;
+mod slate_watch_runs;
 mod status;
 mod status_watch;
 mod tell;

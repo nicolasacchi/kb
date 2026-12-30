@@ -1384,6 +1384,16 @@ the extension owns only the cadence:
   `--to omp` / `--to claude` does not wake the addressee (`to` is a label,
   not a delivery); an ask to `you` can still ride along in a delta.
 
+**After a restart of the daemon.** The same child says, after every connect,
+which run of the daemon it is connected to (`KB_SLATE_WATCH_RUNS=1`; an older
+`kb` says nothing and nothing changes). On a new run the extension sends the main
+session's last lifecycle beat again, `kb-beat.sh omp resend`, with the time it
+had, at once and once more after 20 s. The daemon drops one that is no newer than
+what it has heard, and an older daemon refuses the event. Claude Code has no
+process that stays connected, so its sessions outside a kb terminal come back with
+their next action. See
+[live-sessions.md](../../../docs/live-sessions.md#after-a-restart-of-the-daemon).
+
 **`/kb-slate`** prints the digest (`kb slate open`) with the push counters
 beneath it — state, events seen, deliveries and the last one's timestamp,
 watch restarts, failures. It is the only place a human can see whether the
@@ -1898,6 +1908,8 @@ its default unless the row says otherwise.
 | `KB_BEAT_ASK` | on | `kb-omp.ts` | setting | `0` turns off the omp ask beat only. |
 | `KB_BEAT_LEASE_SECS` | 900 | `kb-beat.sh` | setting | The `lease_secs` a beat carries. |
 | `KB_BEAT_AT` | unset | `kb-beat.sh` | internal | Time of the tool call, set by the two tool gates; read on `tool` beats only. |
+| `KB_BEAT_RESEND_AGAIN_SECS` | 20 | `kb-omp.ts` | test | Seconds until a resent beat is sent the second time. |
+| `KB_SLATE_WATCH_RUNS` | unset | `kb-omp.ts` | internal | Set to `1` for its `kb slate watch` child, which then names the daemon run after each connect. |
 | `KB_BEAT_PATH` | `/api/sessions/beat` | `kb-beat.sh` | test | Route the beat posts to. |
 | `KB_STATUS_MIN_INTERVAL_SECS` | 5 | `kb-beat.sh`, `kb-status-tee.sh`, `kb-omp.ts` | setting | A status change inside this window after a send is held for the next call; an unchanged status is not rebuilt inside it. |
 | `KB_STATUS_REFRESH_SECS` | 120 | `kb-beat.sh`, `kb-status-tee.sh`, `kb-omp.ts` | setting | An unchanged status is resent after this long. |

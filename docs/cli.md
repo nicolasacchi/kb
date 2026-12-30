@@ -2024,7 +2024,11 @@ kb slate watch [--once] [--timeout S] | stats | ls | doctor
                                     `done #n "promoted → …"`. `watch`
                                     follows `slate.updated` over
                                     `?filter=slug:<slug>`, skipping your
-                                    own session's posts. `stats` counts the
+                                    own session's posts; with `--json` and
+                                    `KB_SLATE_WATCH_RUNS=1` (the omp
+                                    extension) it also prints
+                                    `{"daemon_run":"<started_at>"}` after
+                                    each connect. `stats` counts the
                                     lifecycle (hands acknowledged, takes
                                     done/expired/contested, asks answered,
                                     tried echoes, posts per harness and

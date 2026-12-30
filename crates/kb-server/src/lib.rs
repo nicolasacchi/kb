@@ -1054,6 +1054,11 @@ fn spawn_webhook_bridge(
             if !types.contains(&env.type_) {
                 continue;
             }
+            // Said before, to the daemon that ran then: whoever turns these
+            // into notifications would tell it again.
+            if env.type_ == "session.state" && env.payload["resent"] == true {
+                continue;
+            }
             // Resolve + policy-filter *then* pin those addrs on the client so
             // reqwest cannot re-resolve to a blocked IP (DNS rebinding TOCTOU).
             // No redirects (below): a 302 must not retarget past the pin.
@@ -3702,12 +3707,22 @@ mod tests {
             sd_rx,
             Some(kb_core::config::WebhooksSection {
                 url: format!("http://{addr}/hook"),
-                types: vec!["artifact.indexed".into(), "comment.added".into()],
+                types: vec![
+                    "artifact.indexed".into(),
+                    "comment.added".into(),
+                    "session.state".into(),
+                ],
                 timeout_ms: Some(2000),
                 allow_private: false,
             }),
         )
         .expect("bridge spawns when configured");
+
+        // What a restarted daemon hears again is no news to a webhook.
+        bus.emit(
+            "session.state",
+            serde_json::json!({"session_id": "s", "blocked": true, "resent": true}),
+        );
 
         bus.emit(
             "artifact.indexed",

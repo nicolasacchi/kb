@@ -1665,6 +1665,14 @@ pub async fn watch(
         };
         backoff = 1;
         let mut reader = FrameReader::from_response(resp);
+        if ctx.json && std::env::var("KB_SLATE_WATCH_RUNS").is_ok_and(|v| v == "1") {
+            if let Some(run) = daemon_run(ctx).await {
+                if write_stdout_line(&json!({ "daemon_run": run }).to_string()).is_err() {
+                    note_stop(WatchStop::StdoutClosed);
+                    return Ok(());
+                }
+            }
+        }
         // Drain whatever landed while we were away, then follow.
         if drain_ends(drain(ctx, &mut last, &mut seen, once).await?, once) {
             return Ok(());
@@ -1702,6 +1710,28 @@ pub async fn watch(
         }
         backoff = (backoff * 2).min(30);
     }
+}
+
+/// Which run of the daemon answers: when it started. The omp extension asks
+/// for it (`KB_SLATE_WATCH_RUNS=1`, `--json` only) after every connect, because
+/// a daemon that has restarted knows no session that only waits. Best effort,
+/// with two more tries: a daemon that has just come up can be slow.
+async fn daemon_run(ctx: &Ctx) -> Option<String> {
+    for wait in [0, 1, 2] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let req = ctx
+            .client(5)
+            .ok()?
+            .get(format!("{}/api/identity", ctx.base));
+        let Ok(resp) = req.send().await else { continue };
+        let Ok(body) = resp.json::<Value>().await else {
+            continue;
+        };
+        if let Some(run) = body.get("started_at").and_then(Value::as_str) {
+            return Some(run.to_string());
+        }
+    }
+    None
 }
 
 enum DrainStatus {

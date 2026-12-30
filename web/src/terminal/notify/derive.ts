@@ -10,6 +10,10 @@ export interface AttnRow {
   sid: string | null;
   state: LiveState | null;
   blocked: boolean;
+  /** When the open question was asked (unix seconds), where the read says it. */
+  askedAt?: number;
+  /** The newest question this page has seen on the terminal ({@link keepAsked}). */
+  asked?: number;
   /** The turn ended but background agents still work (`awaitsAgents`): not finished yet. */
   agents: boolean;
   /** The pane is dead: ended terminals never notify. */
@@ -80,6 +84,31 @@ export function holdStale(
 }
 
 /**
+ * `next` with the newest question seen so far on each terminal. A daemon that
+ * restarted shows a session without its question until the session says it again,
+ * with the time it had: that is the same question, not one more. A question that
+ * is snoozed is forgotten, because it asks again when it wakes.
+ */
+export function keepAsked(
+  prev: readonly AttnRow[] | null,
+  next: readonly AttnRow[],
+  snoozed: { has(sid: string): boolean },
+): readonly AttnRow[] {
+  const before = new Map((prev ?? []).map((r) => [r.termId, r.asked]));
+  return next.map((r) => {
+    if (r.sid !== null && snoozed.has(r.sid)) return { ...r, asked: undefined };
+    const now = r.blocked ? r.askedAt : undefined;
+    const was = before.get(r.termId);
+    return { ...r, asked: now === undefined || (was !== undefined && was > now) ? was : now };
+  });
+}
+
+/** The question of `r` is one that `p` had seen already. */
+function askedBefore(r: AttnRow, p: AttnRow): boolean {
+  return r.askedAt !== undefined && p.asked !== undefined && r.askedAt <= p.asked;
+}
+
+/**
  * `prev === null` (first snapshot, or a reset after a resync/error) never
  * emits. A transition is judged per terminal id between the two snapshots, so
  * the same state seen again emits nothing.
@@ -109,7 +138,7 @@ export function transitions(
       continue;
     }
     if (r.blocked) {
-      if (!p.blocked) found.push({ kind: "asks", ...base });
+      if (!p.blocked && !askedBefore(r, p)) found.push({ kind: "asks", ...base });
     } else if (
       p.state !== null &&
       r.state !== null &&

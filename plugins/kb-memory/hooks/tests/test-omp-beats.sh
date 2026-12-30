@@ -104,6 +104,14 @@ chmod +x "$TMPROOT/code-hooks/kb-code-why.sh" "$TMPROOT/code-hooks/kb-code-annot
 cat >"$TMPROOT/bin/kb" <<'STUB'
 #!/usr/bin/env bash
 printf 'SPAWN kb %s\n' "$*" >>"$KB_PUSH_CALLS"
+# What a `kb` that knows KB_SLATE_WATCH_RUNS says of the daemon: the test writes it.
+if [ "${1:-} ${2:-}" = "slate watch" ] && [ "${KB_WATCH_DIES:-}" = "1" ]; then
+  printf '{"daemon_run":"run-%s"}\n' "$$"
+  exit 1
+fi
+if [ "${1:-} ${2:-}" = "slate watch" ] && [ -n "${KB_WATCH_LINES:-}" ] && [ "${KB_SLATE_WATCH_RUNS:-}" = "1" ]; then
+  exec tail -n +1 -f "$KB_WATCH_LINES"
+fi
 exit 1
 STUB
 chmod +x "$TMPROOT/bin/kb"
@@ -407,6 +415,131 @@ test("startPush does not spawn a slate watch for kind sub", async () => {
   await h.get("before_agent_start")({ prompt: "x" }, pushMainCtx);
   lines = (await stableRead(PUSH_CALLS)).split("\n").filter((l) => l.startsWith("SPAWN "));
   expect(lines.filter((l) => l.includes("slate watch") && l.includes("omp-main-push")).length).toBe(1);
+});
+
+// ---- a daemon that restarted hears again how the session stands ----
+test("what a session says again: its last state, with its own time", () => {
+  const ask = { message: "ask", tool_name: "ask" };
+  let last = M.nextLastBeat(undefined, "start", 100);
+  expect(last).toEqual({ event: "prompt", at: 100, extra: {} });
+  last = M.nextLastBeat(last, "tool", 130);
+  expect(last).toEqual({ event: "prompt", at: 130, extra: {} });
+  // Another tool of the same call goes on while the question is open.
+  last = M.nextLastBeat(last, "blocked", 140, ask);
+  last = M.nextLastBeat(last, "tool", 150);
+  expect(M.resendPayload(last)).toEqual({ ...ask, resent_event: "blocked", resent_at: 140 });
+  last = M.nextLastBeat(last, "unblocked", 160);
+  expect(last).toEqual({ event: "prompt", at: 160, extra: {} });
+  last = M.nextLastBeat(last, "turn_end", 200, { background_agents: 2, background_known: true });
+  expect(M.resendPayload(last)).toEqual({
+    background_agents: 2, background_known: true, resent_event: "turn_end", resent_at: 200,
+  });
+  expect(M.nextLastBeat(last, "end", 210)).toBeUndefined();
+  // Why a turn failed is not said again, and then its count is not to be trusted.
+  const failed = M.nextLastBeat(last, "turn_end", 220, { background_known: true, kb_failed: { why: "limit" } });
+  expect(M.resendPayload(failed)).toEqual({ resent_event: "turn_end", resent_at: 220 });
+});
+
+test("only a run that has not heard the last beat is told again", () => {
+  const last = { event: "turn_end", at: 1_800_000_000, extra: {} };
+  const earlier = "2027-01-15T07:00:00.5+00:00";
+  const later = "2027-01-15T09:00:00.5+00:00";
+  expect(M.runMissedBeat("", earlier, last)).toBe(false); // the one it was sent to
+  expect(M.runMissedBeat("", later, last)).toBe(true); // it restarted before the first connect
+  expect(M.runMissedBeat(earlier, earlier, last)).toBe(false); // the stream only broke
+  expect(M.runMissedBeat(earlier, later, last)).toBe(true);
+  expect(M.runMissedBeat(earlier, later, undefined)).toBe(false);
+  expect(M.slateWatchRun(JSON.stringify({ daemon_run: earlier }))).toBe(earlier);
+  expect(M.slateWatchRun('{"seq":4,"kind":"now"}')).toBe("");
+  expect(M.slateWatchRun('{"daemon_run"')).toBe("");
+});
+
+test("a new daemon run hears the last state again; a subagent, a broken stream and an ended session say nothing", async () => {
+  await Bun.sleep(600); // let earlier fire-and-forget beats land BEFORE truncating
+  writeFileSync(CALLS, "");
+  const lines = `${process.env.KB_TEST_CWD!}/watch-lines`;
+  const say = (run: string) => writeFileSync(lines, JSON.stringify({ daemon_run: run }) + "\n", { flag: "a" });
+  writeFileSync(lines, "");
+  process.env.KB_WATCH_LINES = lines;
+  process.env.KB_BEAT_RESEND_AGAIN_SECS = "2";
+  // Only this test's sessions: those of earlier tests still have a watch child, which reads the same lines.
+  const resends = async () =>
+    (await calls()).filter((l) => l.includes("kb-beat.sh omp resend") && l.includes("omp-resend-"));
+  const session = (sid: string, kind: string): any => ({
+    ...mainCtx,
+    agent: { ...mainCtx.agent, kind },
+    sessionManager: { ...mainCtx.sessionManager, getSessionId: () => sid },
+  });
+  const h = makePi();
+  const c = session("omp-resend-1", "main");
+  try {
+    say("2020-01-01T00:00:00+00:00");
+    await h.get("session_start")({}, c);
+    await h.get("before_agent_start")({ prompt: "x" }, c);
+    await h.get("session_stop")({ session_file: "" }, c);
+    const ended = Math.floor(Date.now() / 1000);
+    await h.get("session_start")({}, session("omp-resend-sub", "sub"));
+    await h.get("before_agent_start")({ prompt: "x" }, session("omp-resend-sub", "sub"));
+    await Bun.sleep(1_500);
+    expect((await resends()).length).toBe(0);
+    say("2020-01-01T00:00:00+00:00"); // the same run, after a broken stream
+    await Bun.sleep(500);
+    expect((await resends()).length).toBe(0);
+
+    say("2020-01-02T00:00:00+00:00");
+    await Bun.sleep(3_500);
+    const sent = (await resends()).map(payload);
+    expect(sent.length).toBe(2); // at once, and once more for a daemon that was busy
+    for (const p of sent) {
+      expect(p.session_id).toBe("omp-resend-1");
+      expect(p.resent_event).toBe("turn_end");
+      // The time of the turn's end, not of the resend.
+      expect(p.resent_at).toBeLessThanOrEqual(ended);
+      expect(p.resent_at).toBeGreaterThan(ended - 10);
+    }
+
+    await h.get("session_shutdown")({}, c);
+    say("2020-01-03T00:00:00+00:00");
+    await Bun.sleep(1_000);
+    expect((await resends()).length).toBe(2);
+  } finally {
+    delete process.env.KB_WATCH_LINES;
+    delete process.env.KB_BEAT_RESEND_AGAIN_SECS;
+  }
+});
+
+test("the watch child is not given up over many restarts of the daemon, only over 20 of its own", async () => {
+  const count = (sid: string) =>
+    readFileSync(PUSH_CALLS, "utf8").split("\n").filter((l) => l.includes("slate watch") && l.includes(sid)).length;
+  const session = (sid: string): any => ({
+    ...mainCtx,
+    sessionManager: { ...mainCtx.sessionManager, getSessionId: () => sid },
+  });
+  const real = globalThis.setTimeout;
+  // The backoff is 5 to 60 s; nothing else that is this long matters here.
+  (globalThis as any).setTimeout = (f: any, ms?: number, ...a: any[]) => real(f, (ms ?? 0) >= 5_000 ? 5 : ms, ...a);
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(50);
+  };
+  const h = makePi();
+  try {
+    process.env.KB_WATCH_DIES = "1";
+    await h.get("session_start")({}, session("omp-many-runs"));
+    await until(() => count("omp-many-runs") > 25);
+    expect(count("omp-many-runs")).toBeGreaterThan(25);
+    await h.get("session_shutdown")({}, session("omp-many-runs"));
+    // Without a daemon it never says a run.
+    delete process.env.KB_WATCH_DIES;
+    await h.get("session_start")({}, session("omp-no-daemon"));
+    await until(() => count("omp-no-daemon") >= 21);
+    await Bun.sleep(500);
+    expect(count("omp-no-daemon")).toBe(21);
+  } finally {
+    globalThis.setTimeout = real;
+    delete process.env.KB_WATCH_DIES;
+    await h.get("session_shutdown")({}, session("omp-no-daemon"));
+    await Bun.sleep(600); // its last beat is not of the next test
+  }
 });
 
 test("advisor tool_call on the main session does not beat", async () => {

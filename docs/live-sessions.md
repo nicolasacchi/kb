@@ -177,6 +177,37 @@ Known limits:
 - The counts are a label on the row, never an input to the state: they cannot
   change `derive_state`, the cold horizon, or a lane other than the split above.
 
+## After a restart of the daemon
+
+Who holds the ball is kept in memory only, so a daemon that restarts knows no
+session until it hears from it, and a session that waits for you says nothing.
+Three things bring one back:
+
+- **A session in a kb terminal** (Claude Code or omp): the runner says which
+  session each terminal holds, and the daemon asks it a few seconds after its
+  start ([kb-term.md](kb-term.md)). That tells that the session is there, not how
+  it stands: the row reads waiting, since the restart.
+- **omp, anywhere:** its extension stays connected to the daemon (the
+  `kb slate watch` child). When it connects to a new run of the daemon it sends
+  the session's last state again, working, waiting or blocked on you, with the
+  time it had. The waiting clock goes on where it was, no message is sent to a
+  device, and a state that is older than something the daemon has already heard
+  is dropped. It takes the place of what the terminal's runner said. Subagents
+  send nothing of their own.
+- **Every other session** comes back with its next action. Claude Code outside a
+  kb terminal runs a hook only when something happens and keeps no process that
+  could notice the restart, so a session that waits is missing until you type
+  into it. Its last capture still shows it, as presumed.
+
+Limits: an omp session needs its slate child, so not with `KB_SLATE_PUSH=0`,
+without a git repository, or after the child was given up (20 restarts in a row
+without a new run of the daemon, about a quarter of an hour without one). The
+state arrives within about a minute after the daemon is back. Model, title and
+context share come back with the next status beat. A turn that was silent for 8
+hours is not brought back, why a turn failed is not said again, and background
+agents are no longer counted once the turn ended an hour or more ago. An open page
+does not announce a question a second time that it had seen before the restart.
+
 ## Status beats
 
 A beat with `event: "status"` carries an optional typed status object (model,
@@ -478,7 +509,8 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 - A subagent prompt whose Notification carries no `agent_id` clears only when
   the subagent returns or the turn ends.
 - A daemon restart loses the flag until the next prompt (the registry is in
-  memory; Tier-0 rows are never blocked).
+  memory; Tier-0 rows are never blocked). omp says it again by itself, see
+  [After a restart of the daemon](#after-a-restart-of-the-daemon).
 - Eight hours of silence ends the claim: the row becomes `presumed_ended`
   and leaves the lane. In a kb terminal it does not take that long: the row
   becomes `finished` as soon as the daemon learns that the terminal the
@@ -506,8 +538,10 @@ an ntfy client into kb would cross it.
 
 The payload on `session.state` is deliberately small:
 `{session_id, harness, state, holder, project, since_unix, blocked,
-blocked_tool?, request_kind?, agents_working?}` — `blocked_tool` is a validated tool-name token and appears
-only while blocked; `request_kind` is the closed word `permission|question|plan`
+blocked_tool?, request_kind?, agents_working?, resent?}` — `blocked_tool` is a validated tool-name token and appears
+only while blocked; `resent: true` marks what a session said again after a
+restart of the daemon (the `[webhooks]` bridge leaves such an event out; a script
+on the event stream should too); `request_kind` is the closed word `permission|question|plan`
 and never any request text. There is **no** `title`/`last_line`/`detail_reason`
 (those only ever ride the request/response bodies, never the broadcast). It
 fires on a change of `(state, blocked)`, so becoming blocked or unblocked

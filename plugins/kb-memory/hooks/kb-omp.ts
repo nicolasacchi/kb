@@ -1198,6 +1198,64 @@ export function slateWatchEvent(line: string, ownSid: string): SlateWatchEvent |
 }
 
 /**
+ * Which run of the daemon the watch child is connected to: the line it prints
+ * after every connect because `KB_SLATE_WATCH_RUNS=1` asks for it (an older
+ * `kb` prints none). "" for any other line.
+ */
+export function slateWatchRun(line: string): string {
+  if (!line.startsWith('{"daemon_run"')) return "";
+  try {
+    const run = JSON.parse(line)?.daemon_run;
+    return typeof run === "string" ? run : "";
+  } catch {
+    return "";
+  }
+}
+
+/** What a session's last beat said: the event, when (unix seconds) and what came with it. */
+export type LastBeat = { event: "prompt" | "turn_end" | "blocked"; at: number; extra: Record<string, unknown> };
+
+/**
+ * The last beat after one more event, or undefined when nothing is to be said
+ * again (`end`). `tool`: the agent did something. That moves the time of a
+ * turn, but a question that is still open stays what it was.
+ */
+export function nextLastBeat(
+  last: LastBeat | undefined,
+  event: string,
+  at: number,
+  extra: Record<string, unknown> = {},
+): LastBeat | undefined {
+  if (event === "end") return undefined;
+  if (event === "tool" && last?.event === "blocked") return last;
+  if (event === "blocked" || event === "turn_end") return { event, at, extra };
+  return { event: "prompt", at, extra: {} };
+}
+
+/**
+ * Whether a daemon run has not heard `last`: the run changed since, or it is
+ * the first one seen and it began after the beat. When in doubt it is said
+ * again; the daemon keeps whatever it knows better.
+ */
+export function runMissedBeat(before: string, run: string, last: LastBeat | undefined): boolean {
+  if (!last || !run || run === before) return false;
+  return before !== "" || Date.parse(run) / 1000 > last.at;
+}
+
+/** The stdin of `kb-beat.sh omp resend` that says `last` again. */
+export function resendPayload(last: LastBeat): Record<string, unknown> {
+  // Why a turn failed is not said again: the daemon acts on that. Without it
+  // the count of what still runs cannot be trusted either.
+  const { kb_failed, background_known, ...rest } = last.extra;
+  return {
+    ...rest,
+    ...(background_known === true && !kb_failed ? { background_known } : {}),
+    resent_event: last.event,
+    resent_at: last.at,
+  };
+}
+
+/**
  * An ask addressed to someone else is not omp's to answer: `to` set and
  * neither `any` nor `omp` (so `you`, `claude`, `codex`... are skipped). Absent
  * `to` (every pre-AW ask) stays pushed, as before. The ask still sits in the
@@ -2310,6 +2368,34 @@ export default function kbMemoryOmp(pi: {
     return open;
   }
 
+  // The last beat of each main session, kept for a daemon that restarts: its
+  // registry is memory only, and a session that waits never beats again.
+  const lastBeats = new Map<string, LastBeat & { info: Awaited<ReturnType<typeof sessionInfo>> }>();
+  function noteBeat(info: Awaited<ReturnType<typeof sessionInfo>>, event: string, extra?: Record<string, unknown>) {
+    const next = nextLastBeat(lastBeats.get(info.sid), event, Math.floor(Date.now() / 1000), extra);
+    if (next) lastBeats.set(info.sid, { ...next, info });
+    else lastBeats.delete(info.sid);
+  }
+  /**
+   * Say the last beat of `sid` again, with the time it had. Twice, because a
+   * daemon that has just started may be too busy to take the first; it ignores
+   * a second one, and one that is older than a beat it has heard.
+   */
+  function resendBeat(sid: string) {
+    const send = () => {
+      const last = lastBeats.get(sid);
+      if (!last || !HOOKS || kbOff()) return;
+      const { info } = last;
+      void run(join(HOOKS, "kb-beat.sh"), ["omp", "resend"], {
+        input: { session_id: info.sid, cwd: info.cwd, model: info.model, ...resendPayload(last) },
+        timeoutMs: 5_000,
+      }).catch(() => {});
+    };
+    send();
+    const t = setTimeout(send, envSecs("KB_BEAT_RESEND_AGAIN_SECS", 20) * 1000);
+    (t as any)?.unref?.();
+  }
+
   /**
    * One lifecycle EVENT to kb-beat.sh (never a state — the daemon derives
    * state, invariant #11/LSC). `extra` rides the stdin JSON: the script's
@@ -2323,6 +2409,7 @@ export default function kbMemoryOmp(pi: {
   ) {
     if (info.isSub) return;
     if (!HOOKS || !info.sid) return;
+    noteBeat(info, event, extra);
     void run(join(HOOKS, "kb-beat.sh"), ["omp", event], {
       input: { session_id: info.sid, cwd: info.cwd, model: info.model, ...(extra ?? {}) },
       timeoutMs: 5_000,
@@ -2438,6 +2525,7 @@ export default function kbMemoryOmp(pi: {
    */
   function toolBeat(info: Awaited<ReturnType<typeof sessionInfo>>, tool: string, path: unknown) {
     if (!HOOKS || info.isSub || !info.sid) return;
+    noteBeat(info, "tool");
     let seen = toolBeats.get(info.sid);
     if (!seen) toolBeats.set(info.sid, (seen = { tool: "" }));
     const state = seen;
@@ -3450,6 +3538,10 @@ export default function kbMemoryOmp(pi: {
     failures: number;
     lastDeliveredIso: string;
     note: string;
+    /** The daemon run the child said it is connected to, "" before the first. */
+    daemonRun: string;
+    /** `restarts` when that run was first seen: the limit counts from there. */
+    restartsAtRun: number;
     /** Chain-ROOT ask seq -> "authored by this session" (only resolved answers; a failed lookup is never cached). */
     ownAsk: Map<number, boolean>;
     /** Any ask version's seq -> its chain root, so a later answer on the same version skips the walk. */
@@ -3677,6 +3769,16 @@ export default function kbMemoryOmp(pi: {
   };
 
   const onWatchLine = (p: Pusher, line: string) => {
+    const daemonRun = slateWatchRun(line);
+    if (daemonRun) {
+      const missed = runMissedBeat(p.daemonRun, daemonRun, lastBeats.get(p.sid));
+      // Every restart of the daemon costs the child a few: without this a session
+      // that lives through some of them would give up and never be known again.
+      if (daemonRun !== p.daemonRun) p.restartsAtRun = p.restarts;
+      p.daemonRun = daemonRun;
+      if (missed) resendBeat(p.sid);
+      return;
+    }
     const ev = slateWatchEvent(line, p.sid);
     if (!ev) return;
     // A seq going backwards means a purge restarted the ledger: every
@@ -3719,7 +3821,9 @@ export default function kbMemoryOmp(pi: {
     args.push("--parent-pid", String(process.pid));
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(KB, args, { stdio: ["ignore", "pipe", "pipe"] });
+      // An environment variable, not a flag: an older `kb` would refuse a flag.
+      const env = { ...process.env, KB_SLATE_WATCH_RUNS: "1" };
+      child = spawn(KB, args, { stdio: ["ignore", "pipe", "pipe"], env });
     } catch {
       p.failures++;
       p.note = "kb could not be started";
@@ -3744,10 +3848,10 @@ export default function kbMemoryOmp(pi: {
       if (p.child !== child) return;
       p.child = null;
       if (p.stopped) return;
-      if (p.restarts >= PUSH_MAX_RESTARTS) {
+      if (p.restarts - p.restartsAtRun >= PUSH_MAX_RESTARTS) {
         p.stopped = true;
         p.restarting = false;
-        p.note = `push gave up after ${p.restarts} restarts${p.note ? ` — ${p.note}` : ""}`;
+        p.note = `push gave up after ${p.restarts - p.restartsAtRun} restarts${p.note ? ` — ${p.note}` : ""}`;
         return;
       }
       p.restarts++;
@@ -3800,6 +3904,8 @@ export default function kbMemoryOmp(pi: {
           failures: 0,
           lastDeliveredIso: "",
           note: "",
+          daemonRun: "",
+          restartsAtRun: 0,
           ownAsk: new Map(),
           rootOf: new Map(),
           woken: new Set(),
@@ -4314,6 +4420,9 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
       for (const sid of [...pushers.keys()]) if (sid !== info.sid) stopPush(sid);
+      if (info.sid && !info.isSub) {
+        for (const sid of [...lastBeats.keys()]) if (sid !== info.sid) lastBeats.delete(sid);
+      }
       // omp cancels a plan review on a session switch and reports it under the
       // NEW session, so the old session's keys would never be closed.
       if (info.sid && !info.isSub) {

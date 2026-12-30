@@ -703,6 +703,31 @@ describe("a context that is almost full", () => {
   });
 });
 
+describe("NotifyHost and a restart of the daemon", () => {
+  const P = "/terminals/a";
+  const asks = (at: number) => [lv("a"), lv("b", { blocked: true, blocked_since_unix: at })];
+  it("a question that is said again is told once; the next one is told", () => {
+    const r = render(ui(P));
+    change(r, P, asks(1_000));
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    // The daemon restarted: no session, then the guess of the sweep, then the question with its own time.
+    change(r, P, [], [term("a"), term("b", { session_id: null })]);
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })], [term("a"), term("b")]);
+    change(r, P, asks(999));
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+    change(r, P, [lv("a"), lv("b")]);
+    change(r, P, asks(1_050));
+    expect(toastInfo).toHaveBeenCalledTimes(2);
+  });
+  it("a question asked while the daemon was away is told", () => {
+    const r = render(ui(P));
+    change(r, P, [], [term("a"), term("b", { session_id: null })]);
+    change(r, P, asks(1_000), [term("a"), term("b")]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+  });
+});
+
 // SNOOZE - a snoozed blocked session asks nobody until it wakes.
 describe("NotifyHost and snooze", () => {
   it("no toast and no asks mark while snoozed; the ask fires when the snooze is lifted", () => {
@@ -717,6 +742,18 @@ describe("NotifyHost and snooze", () => {
     expect(toastInfo).toHaveBeenCalledTimes(1);
     expect(toastInfo.mock.calls[0][0]).toBe("Title b (proj) needs you");
     expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+    __resetSnoozes();
+  });
+
+  it("a question that was told before it was snoozed asks again when it wakes", () => {
+    __resetSnoozes();
+    const blockedB = lv("b", { blocked: true, blocked_since_unix: 1_000 });
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), blockedB]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    act(() => void addSnooze(makeSnooze(blockedB as unknown as LiveStatusRow, "1h", Date.now())));
+    act(() => removeSnooze("s-b"));
+    expect(toastInfo).toHaveBeenCalledTimes(2);
     __resetSnoozes();
   });
 });
