@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveStatusRow } from "../../api/sessions";
 import { ChoiceBar } from "./ChoiceBar";
 import { SETTLE_MS } from "../pressGuards";
-import { byId, maybeById, mkDrive, mount, press, rigAnswers, settle, type AnswerRig, type Mounted } from "./driveTestkit";
+import { SCREEN_AGAIN_MS } from "../answer/useAnswer";
+import { byId, click, maybeById, mkDrive, mount, press, rigAnswers, settle, tap, type AnswerRig, type Mounted } from "./driveTestkit";
 
 let rows: Array<Partial<LiveStatusRow>> = [];
 
@@ -80,7 +81,7 @@ describe("ChoiceBar", () => {
   it("discloses 5-9 behind a button", () => {
     rows = [ASKS];
     show();
-    press(byId(m!.host, "kb-drive-choice-more"));
+    tap(byId(m!.host, "kb-drive-choice-more"));
     for (const k of ["5", "6", "7", "8", "9"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
   });
 
@@ -93,12 +94,12 @@ describe("ChoiceBar", () => {
     rig.shows(question(0));
     show();
     await ready();
-    press(byId(m!.host, "kb-drive-choice-more"));
+    tap(byId(m!.host, "kb-drive-choice-more"));
     const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Esc"];
     for (const [i, k] of names.entries()) {
       // Every answer brings the next question of the prompt.
       rig.shows(question(i + 1));
-      press(byId(m!.host, `kb-drive-choice-${k}`));
+      tap(byId(m!.host, `kb-drive-choice-${k}`));
       await ready();
     }
     expect(rig.sent()).toEqual(names.map((k, i) => ({ keys: [k], prompt: rig.token(question(i)), viewer: "ws-abc1234567" })));
@@ -108,10 +109,10 @@ describe("ChoiceBar", () => {
   it("a press before the prompt was read, or just after the bar appeared, sends nothing", async () => {
     rows = [ASKS];
     show();
-    press(byId(m!.host, "kb-drive-choice-1"));
+    tap(byId(m!.host, "kb-drive-choice-1"));
     await settle(40);
     expect(byId(m!.host, "kb-drive-choice-1").getAttribute("aria-disabled")).toBe("false");
-    press(byId(m!.host, "kb-drive-choice-1"));
+    tap(byId(m!.host, "kb-drive-choice-1"));
     await settle(40);
     expect(rig.sent()).toEqual([]);
   });
@@ -128,9 +129,9 @@ describe("ChoiceBar", () => {
     rows = [ASKS];
     show();
     await ready();
-    press(byId(m!.host, "kb-drive-choice-1"));
+    tap(byId(m!.host, "kb-drive-choice-1"));
     await ready();
-    press(byId(m!.host, "kb-drive-choice-1"));
+    tap(byId(m!.host, "kb-drive-choice-1"));
     await settle(40);
     expect(rig.sent()).toHaveLength(1);
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Answer sent.");
@@ -149,6 +150,59 @@ describe("ChoiceBar", () => {
     rows = [{ term: "abcd1234", blocked: false }];
     act(() => m!.root.render(<ChoiceBar drive={mkDrive({ harness: "claude" })} />));
     expect(m!.host.innerHTML).toBe("");
+  });
+
+  it("contact alone, or a press the scroll takes over, answers nothing; a tap answers once", async () => {
+    rows = [ASKS];
+    show();
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-1"));
+    press(byId(m!.host, "kb-drive-choice-1"), "pointercancel");
+    await settle(40);
+    expect(rig.sent()).toEqual([]);
+    tap(byId(m!.host, "kb-drive-choice-1"));
+    await settle(40);
+    expect(rig.sent()).toHaveLength(1);
+  });
+
+  it("a click that lands on another answer than the one touched answers nothing", async () => {
+    rows = [ASKS];
+    show();
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-2"));
+    press(byId(m!.host, "kb-drive-choice-2"), "pointerup");
+    click(byId(m!.host, "kb-drive-choice-1"));
+    await settle(40);
+    expect(rig.sent()).toEqual([]);
+  });
+
+  it("a swipe that starts on 5-9 does not open it", () => {
+    rows = [ASKS];
+    show();
+    press(byId(m!.host, "kb-drive-choice-more"));
+    press(byId(m!.host, "kb-drive-choice-more"), "pointercancel");
+    expect(byId(m!.host, "kb-drive-choice-more").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("an answer names the prompt the finger touched, not one drawn before the finger lifted", async () => {
+    const first = [" First?", " \u276f 1. Yes", "   2. No"];
+    rows = [ASKS];
+    rig.shows(first);
+    show();
+    await settle(40);
+    // Touched after the bar stood still, while the second read of the screen is still to come.
+    act(() => void vi.advanceTimersByTime(SETTLE_MS));
+    press(byId(m!.host, "kb-drive-choice-1"));
+    rig.shows([" Second?", " \u276f 1. Yes", "   2. No"]);
+    await act(async () => {
+      vi.advanceTimersByTime(SCREEN_AGAIN_MS);
+    });
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-1"), "pointerup");
+    click(byId(m!.host, "kb-drive-choice-1"));
+    await settle(40);
+    // The daemon compares the token with the screen and refuses an old one.
+    expect(rig.sent().map((b) => b.prompt)).toEqual([rig.token(first)]);
   });
 
   it("never takes focus on press", () => {
@@ -174,7 +228,7 @@ describe("ChoiceBar", () => {
   it("the 5-9 disclosure shows a Minus icon (not a unicode minus) once open", () => {
     rows = [ASKS];
     show();
-    press(byId(m!.host, "kb-drive-choice-more"));
+    tap(byId(m!.host, "kb-drive-choice-more"));
     const more = byId(m!.host, "kb-drive-choice-more");
     expect(more.textContent).toBe("");
     expect(more.querySelector("svg")).not.toBeNull();

@@ -17,7 +17,7 @@ import { createStickyMods } from "./stickyMods";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import type { ConfirmFn } from "./driveApi";
 import type { PhoneMeasure } from "./fitPhone";
-import { byId, click, maybeById, mount, press, rigFetch, settle, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
+import { byId, click, maybeById, mount, press, rigFetch, settle, tap, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
 
 const confirmMock = vi.fn<ConfirmFn>(async () => true);
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
@@ -418,20 +418,20 @@ describe("DriveDock PHIN3: the direct-typing opt-out", () => {
   });
   const toggle = (): HTMLElement => byId(m!.host, "kb-drive-direct-toggle");
 
-  it("default on: Type directly is pressed, flips off on pointerdown (stored 0) and back, never moves focus", () => {
+  it("default on: Type directly is pressed, flips off on a tap (stored 0) and back, never moves focus", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
     const ta = document.createElement("textarea");
     document.body.appendChild(ta);
     ta.focus();
     expect(toggle().getAttribute("aria-label")).toBe("Type directly in the terminal");
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
-    const ev = press(toggle());
+    const ev = tap(toggle());
     expect(ev.defaultPrevented).toBe(true);
     expect(toggle().getAttribute("aria-label")).toBe("Type directly in the terminal");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
     expect(document.activeElement).toBe(ta);
-    press(toggle());
+    tap(toggle());
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
     ta.remove();
@@ -454,7 +454,7 @@ describe("DriveDock PHIN3: the direct-typing opt-out", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(maybeById(m!.host, "kb-drive-composer")).not.toBeNull();
     // a tap still opts out
-    press(toggle());
+    tap(toggle());
     expect(toggle().getAttribute("data-direct")).toBe("off");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
   });
@@ -495,7 +495,7 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
     expect(maybeById(m!.host, "kb-drive-composer")).toBeNull();
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
-    const ev = press(longKey());
+    const ev = tap(longKey());
     expect(ev.defaultPrevented).toBe(true);
     const sheet = byId(m!.host, "kb-drive-long");
     expect(sheet.contains(byId(m!.host, "kb-drive-composer"))).toBe(true);
@@ -507,41 +507,41 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
 
   it("the draft survives close and reopen", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
-    press(longKey());
+    tap(longKey());
     typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "half a thought");
     press(byId(m!.host, "kb-drive-long-close"));
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
-    press(longKey());
+    tap(longKey());
     expect((byId(m!.host, "kb-drive-input") as HTMLTextAreaElement).value).toBe("half a thought");
   });
 
   it("Escape and the scrim close it", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
-    press(longKey());
+    tap(longKey());
     act(() => {
       byId(m!.host, "kb-drive-long").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
-    press(longKey());
+    tap(longKey());
     press(byId(m!.host, "kb-drive-long-scrim"));
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
   });
 
   it("Send pastes once over REST (the paste rules), then the sheet closes and the draft is empty", async () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
-    press(longKey());
+    tap(longKey());
     typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "hello there");
     click(byId(m!.host, "kb-drive-send"));
     await settle();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
-    press(longKey());
+    tap(longKey());
     expect((byId(m!.host, "kb-drive-input") as HTMLTextAreaElement).value).toBe("");
   });
 
   it("PHONEMIN2: an attach inside the sheet leaves it open (path pasted); a send closes it", async () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
-    press(longKey());
+    tap(longKey());
     rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: "0123456789abcdef".repeat(4) });
     const el = byId(m!.host, "kb-drive-file") as HTMLInputElement;
     Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
@@ -559,7 +559,7 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
     const dockEl = byId(m!.host, "kb-drive");
     expect(dockEl.style.getPropertyValue("--kb-drive-long-room")).toBe("");
-    press(longKey());
+    tap(longKey());
     expect(dockEl.style.getPropertyValue("--kb-drive-long-room")).toMatch(/^\d+px$/);
     press(byId(m!.host, "kb-drive-long-close"));
     expect(dockEl.style.getPropertyValue("--kb-drive-long-room")).toBe("");
@@ -567,7 +567,7 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
 
   it("a multi-line message without bracketed paste is refused as ever (zero requests, sheet stays)", async () => {
     dock(row({ bracket_paste_flag: false }), () => MEASURE, { direct: mkDirect() });
-    press(longKey());
+    tap(longKey());
     typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "a\nb");
     click(byId(m!.host, "kb-drive-send"));
     await settle();
@@ -586,7 +586,7 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
       </QueryClientProvider>
     );
     m = mount(tree(direct));
-    press(longKey());
+    tap(longKey());
     expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
     act(() => m!.root.render(tree(null)));
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
@@ -637,7 +637,7 @@ describe("DriveDock PHUI-TERM: the guard line in direct typing", () => {
     press(byId(m!.host, "kb-drive-key-C-c"), "pointerup");
     const all = (): HTMLElement[] => [...m!.host.querySelectorAll<HTMLElement>('[data-testid="kb-drive-caption"]')];
     expect(all()).toHaveLength(1);
-    press(byId(m!.host, "kb-drive-key-long"));
+    tap(byId(m!.host, "kb-drive-key-long"));
     expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
     expect(all()).toHaveLength(1);
     expect(all()[0]!.textContent).toBe("Hold to send Ctrl-C");

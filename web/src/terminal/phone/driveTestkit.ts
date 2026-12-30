@@ -131,7 +131,7 @@ export async function settle(rounds = 6): Promise<void> {
 }
 
 /** A cancelable pointer/mouse event on `el`; returns it so the caller can read `defaultPrevented`. */
-export function press(el: Element, type: "pointerdown" | "pointerup" | "mousedown" = "pointerdown"): Event {
+export function press(el: Element, type: "pointerdown" | "pointerup" | "pointercancel" | "mousedown" = "pointerdown"): Event {
   const ev =
     type === "mousedown"
       ? new MouseEvent(type, { bubbles: true, cancelable: true })
@@ -140,6 +140,14 @@ export function press(el: Element, type: "pointerdown" | "pointerup" | "mousedow
     el.dispatchEvent(ev);
   });
   return ev;
+}
+
+/** A finger tap: down, up, then the click the browser sends. Returns the pointerdown. */
+export function tap(el: Element): Event {
+  const down = press(el);
+  press(el, "pointerup");
+  click(el);
+  return down;
 }
 
 export const byId = (host: ParentNode, id: string): HTMLElement => {

@@ -1,8 +1,9 @@
 // T18 — the key bar: the keys a phone keyboard does not have.
 //
 // It NEVER takes focus (a focus move pops the soft keyboard and drops the
-// composer): every button acts on `pointerdown` and calls `preventDefault()`
-// on both `pointerdown` and `mousedown`, and carries `tabIndex={-1}`. Keys are
+// composer): every button calls `preventDefault()` on both `pointerdown` and
+// `mousedown`, and carries `tabIndex={-1}`. The keys scroll sideways, so a button
+// acts on `click` (`useTapPress`): a swipe scrolls and sends nothing. Keys are
 // sent as NAMES only (`keys.ts`). Ctrl-C and Ctrl-D must be HELD (600 ms) so a stray tap
 // cannot interrupt the harness. CMDSHEET: a held `/` and the More sheet's Commands row open the
 // command sheet (the effective catalogue, `CommandSheet`), whose entries ride the
@@ -29,6 +30,7 @@ import { askGuard } from "./leftConfirm";
 import { guardCtx } from "./lineFact";
 import type { StickyMods } from "./stickyMods";
 import { useHoldConfirm } from "./useHoldConfirm";
+import { useTapPress } from "./useTapPress";
 
 const KEY_ICONS = {
   ArrowUp: Icon.ArrowUp,
@@ -66,7 +68,7 @@ function failed(e: unknown): void {
   if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
 }
 
-/** A button that never moves focus; `act` runs on pointerdown. An icon key is icon-only: it names itself on a long press. */
+/** A button that never moves focus; `act` runs on a tap. An icon key is icon-only: it names itself on a long press. */
 function NoFocusButton(props: {
   label: string;
   aria: string;
@@ -76,13 +78,8 @@ function NoFocusButton(props: {
   icon?: keyof typeof KEY_ICONS;
   primary?: boolean;
 }) {
-  const press = {
-    onPointerDown: (e: { preventDefault(): void }) => {
-      e.preventDefault();
-      props.act();
-    },
-    onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
-  };
+  const tap = useTapPress();
+  const press = tap(props.testId, props.act, props.icon !== undefined);
   const cls = `kb-drive__key${props.wide ? " kb-drive__key--wide" : ""}`;
   if (props.icon) {
     const G = KEY_ICONS[props.icon];
@@ -120,6 +117,7 @@ function NoFocusButton(props: {
 function DirectToggle({ effective }: { effective: boolean }) {
   const [directOn, setDirectOn] = usePhoneDirectPref();
   const paused = directOn && !effective;
+  const tap = useTapPress();
   return (
     <IconBtn
       tabIndex={-1}
@@ -129,12 +127,8 @@ function DirectToggle({ effective }: { effective: boolean }) {
       icon={<Icon.Keyboard aria-hidden="true" />}
       aria-pressed={directOn && effective}
       data-direct={paused ? "paused" : directOn ? "on" : "off"}
-      onPointerDown={(e) => {
-        // Never steals focus: the soft keyboard and the proxy keep theirs.
-        e.preventDefault();
-        setDirectOn(!directOn);
-      }}
-      onMouseDown={(e) => e.preventDefault()}
+      // Never steals focus: the soft keyboard and the proxy keep theirs.
+      {...tap("direct", () => setDirectOn(!directOn), true)}
     />
   );
 }
@@ -142,10 +136,11 @@ function DirectToggle({ effective }: { effective: boolean }) {
 /**
  * PHIN2 - the sticky Ctrl button (direct typing only): one tap arms it for the next key from the
  * bar or the soft keyboard, a double tap locks it, another tap releases. Like every bar button it
- * acts on pointerdown and never takes focus.
+ * acts on a tap and never takes focus.
  */
 function StickyCtrl({ mods }: { mods: StickyMods }) {
   const state = useSyncExternalStore(mods.subscribe, mods.getState, mods.getState);
+  const tap = useTapPress();
   return (
     <button
       type="button"
@@ -155,11 +150,7 @@ function StickyCtrl({ mods }: { mods: StickyMods }) {
       data-mod={state === "off" ? undefined : state}
       aria-pressed={state !== "off"}
       aria-label={state === "locked" ? "Control, locked" : "Control, applies to the next key"}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        mods.tap();
-      }}
-      onMouseDown={(e) => e.preventDefault()}
+      {...tap("ctrl", () => mods.tap())}
     >
       {state === "locked" ? "Ctrl lock" : "Ctrl"}
     </button>
@@ -169,6 +160,7 @@ function StickyCtrl({ mods }: { mods: StickyMods }) {
 export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBarProps) {
   // PHIN2: non-null = direct typing is on, so keys ride the proxy's WS input path (REST otherwise).
   const direct = useDirectInput();
+  const tap = useTapPress();
   const [menuOpen, setMenuOpen] = useState(false);
   // PHUI-TERM: the More sheet's Commands row opens this same sheet (the Slash hold is the gesture).
   useRegisterMoreAction("commands", () => setMenuOpen(true));
@@ -377,11 +369,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
               testId="kb-drive-key-long"
               label="Write a long message"
               icon={<Icon.Pen aria-hidden="true" />}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                onLong();
-              }}
-              onMouseDown={(e) => e.preventDefault()}
+              {...tap("long", onLong, true)}
             />
           ) : null}
           <span className="kb-drive__replies-host" ref={repliesRef} />

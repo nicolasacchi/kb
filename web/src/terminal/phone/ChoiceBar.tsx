@@ -25,6 +25,7 @@ import { isDigit } from "../answer/answerModel";
 import { useAnswer } from "../answer/useAnswer";
 import { requestKey, type ChoiceButton } from "./choiceKeys";
 import type { Drive } from "./driveApi";
+import { useTapPress } from "./useTapPress";
 
 export interface ChoiceBarProps {
   drive: Drive;
@@ -43,6 +44,8 @@ function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
   const captionId = useId();
   const answer = useAnswer(drive, { live: row, key: requestKey(row) }, onTyped);
   const { plan, keys } = answer;
+  // The keys scroll sideways: they answer on a tap, never on contact.
+  const tap = useTapPress();
 
   const icons = { ArrowUp: Icon.ArrowUp, ArrowDown: Icon.ArrowDown } as const;
   const btn = (b: ChoiceButton) => {
@@ -57,11 +60,7 @@ function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
         aria-disabled={answer.off}
         aria-label={b.aria}
         title={b.aria}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          answer.press(b);
-        }}
-        onMouseDown={(e) => e.preventDefault()}
+        {...tap(b.id, () => answer.press(b))}
       >
         {G ? <G aria-hidden="true" /> : b.label}
       </button>
@@ -107,11 +106,7 @@ function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
                 aria-expanded={more}
                 aria-label={more ? "Fewer choices" : "More choices"}
                 title={more ? "Fewer choices" : "More choices"}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  setMore((v) => !v);
-                }}
-                onMouseDown={(e) => e.preventDefault()}
+                {...tap("more", () => setMore((v) => !v))}
               >
                 {more ? <Icon.Minus aria-hidden="true" /> : "5-9"}
               </button>

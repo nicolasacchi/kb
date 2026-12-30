@@ -11,7 +11,7 @@ import { STALE_PROMPT_COPY, UNSEEN_COPY } from "../answer/useAnswer";
 import { SETTLE_MS } from "../pressGuards";
 import { ChoiceBar } from "./ChoiceBar";
 import { PROMPT_CHANGED_TYPE } from "./driveApi";
-import { byId, mkDrive, mount, press, rigAnswers, settle, type AnswerRig, type Mounted } from "./driveTestkit";
+import { byId, mkDrive, mount, rigAnswers, settle, tap as fingerTap, type AnswerRig, type Mounted } from "./driveTestkit";
 
 let rows: Array<Partial<LiveStatusRow>> = [];
 const toastErr = vi.fn();
@@ -71,7 +71,7 @@ async function show(harness: string, row: Partial<LiveStatusRow>): Promise<void>
   await ready();
 }
 async function tap(id: string): Promise<void> {
-  press(byId(m!.host, `kb-drive-choice-${id}`));
+  fingerTap(byId(m!.host, `kb-drive-choice-${id}`));
   await ready();
 }
 const ids = (): string[] =>

@@ -44,6 +44,23 @@ describe("the tab bodies' scroller", () => {
   });
 });
 
+describe("the closed panels grip is wide enough to touch", () => {
+  it("its hit area reaches var(--touch-min) in from the edge, without widening the drawn grip", () => {
+    expect(rule('.kb-termshell__sheet[data-open="0"] .kb-termshell__handle')).toMatch(/position:\s*relative/);
+    const hit = rule('.kb-termshell__sheet[data-open="0"] .kb-termshell__handle::before');
+    expect(hit).toMatch(/content:\s*""/);
+    expect(hit).toMatch(/position:\s*absolute/);
+    expect(hit).toMatch(/right:\s*0;/);
+    expect(hit).toMatch(/width:\s*var\(--touch-min\);/);
+    expect(read("../../../ui/src/tokens.css")).toMatch(/--touch-min:\s*44px;/);
+    expect(rule(".kb-termshell__handle")).toMatch(/min-width:\s*28px/);
+  });
+
+  it("Jump to latest stands clear of it where the two share a height", () => {
+    expect(css).toMatch(/body:has\(\.kb-termshell__sheet\[data-open="0"\]\) \.kb-term-phone__jump \{\s*right:\s*calc\(var\(--touch-min\) \+ var\(--pad-1\)\);/);
+  });
+});
+
 describe("phone layers over the terminal", () => {
   /** The layers of `body:has(:is(...))` in front of `target`. */
   const layers = (sheet: string, target: string): string[] => {

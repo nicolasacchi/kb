@@ -632,6 +632,40 @@ test.describe("FUTERMPOLISH phone sheet @phone", () => {
     expect(cut).toBeLessThanOrEqual(1);
   });
 
+  test("PHONEKEYS: a swipe that starts on Esc scrolls the key row and sends nothing; a tap sends one key", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "CDP Input.dispatchTouchEvent is Chromium-only");
+    const stats = (await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" })) as unknown as {
+      drive: Array<{ op: string }>;
+    };
+    const keys = page.locator('[data-testid="kb-drive-keys"]');
+    const scrolls = await keys.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    test.skip(!scrolls, "everything fits this phone: there is nothing to swipe");
+    const sent = (): number => stats.drive.filter((c) => c.op === "keys").length;
+    const esc = page.locator('[data-testid="kb-drive-key-Esc"]');
+    const box = (await esc.boundingBox())!;
+    const x0 = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: string, x?: number) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+    await touch("touchStart", x0);
+    for (let i = 1; i <= 8; i += 1) {
+      await touch("touchMove", x0 - i * 12);
+      await page.waitForTimeout(16);
+    }
+    await touch("touchEnd");
+    await expect.poll(() => keys.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await page.waitForTimeout(400);
+    expect(sent()).toBe(0);
+    await keys.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+    await esc.tap();
+    await expect.poll(sent).toBe(1);
+    await page.waitForTimeout(400);
+    expect(sent()).toBe(1);
+  });
+
   test("W6e: in Watch, a grid wider than the screen puts a dot on More and says cropped in the status line", async ({ page }) => {
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
     await expect(page.locator('[data-testid="kb-term-phone-more"]')).toHaveAttribute("data-cropped", "1");

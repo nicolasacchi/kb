@@ -4538,7 +4538,10 @@ composer stay and Fit to phone floats over the pane.
     Ctrl-U, then with direct typing the sticky Ctrl, S-Enter, the navigation keys and
     Long), and **Enter** pinned at the right behind a hairline, filled with the accent
     colour only while typing goes straight into the terminal. Keys are 44 px; the
-    arrows, Backspace and Enter are icons. The dock reads, top to bottom: the guard line
+    arrows, Backspace and Enter are icons. A key goes when the finger lifts from a tap,
+    so a swipe along the row scrolls it and sends nothing (the answer keys do the same);
+    Ctrl-C, Ctrl-D and `/` keep their press and hold, and a long press that shows an
+    icon's name does not send it. The dock reads, top to bottom: the guard line
     (one visible line, 20 px), the quick replies, the keys, the composer (one line:
     attach, the field, a Send icon button).
   - Quick replies: a row of tinted pills above the key bar, hidden while the soft

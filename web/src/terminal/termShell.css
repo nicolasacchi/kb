@@ -241,6 +241,25 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-driv
 .kb-termshell__sheet[data-open="1"] .kb-termshell__handle {
   width: 100%;
 }
+/* The closed grip is narrow and sits on the edge where Android's back gesture starts: its touch area
+ * reaches a whole control's width in from that edge. */
+.kb-termshell__sheet[data-open="0"] .kb-termshell__handle {
+  position: relative;
+}
+.kb-termshell__sheet[data-open="0"] .kb-termshell__handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--touch-min);
+}
+/* A short landscape phone puts "Jump to latest" at the grip's height: it stands clear of that area. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  body:has(.kb-termshell__sheet[data-open="0"]) .kb-term-phone__jump {
+    right: calc(var(--touch-min) + var(--pad-1));
+  }
+}
 .kb-termshell__grip {
   width: 4px;
   height: 28px;

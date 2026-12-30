@@ -12,7 +12,7 @@ import { KeyBar } from "./KeyBar";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput, type DirectInput } from "./directInput";
 import { useRegisterGridActions, useRegisterMoreAction } from "./moreActions";
-import { byId, maybeById, mkDrive, press, rigFetch, type FetchRig } from "./driveTestkit";
+import { byId, maybeById, mkDrive, rigFetch, tap, type FetchRig } from "./driveTestkit";
 
 vi.mock("../../components/ConfirmProvider", async (orig) => ({
   ...(await orig<typeof import("../../components/ConfirmProvider")>()),
@@ -854,7 +854,7 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     withBar(send);
     mount(fakeTerm(false).term);
     expect(maybeById(host!, "kb-drive-key-ctrl")).toBeNull();
-    press(byId(bar(), "kb-drive-key-Esc"));
+    tap(byId(bar(), "kb-drive-key-Esc"));
     await settle();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
     expect(send).not.toHaveBeenCalled();
@@ -867,8 +867,8 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     withBar(send);
     mount(fakeTerm(false).term);
     act(() => proxy().focus());
-    press(byId(bar(), "kb-drive-key-Esc"));
-    press(byId(bar(), "kb-drive-key-Up"));
+    tap(byId(bar(), "kb-drive-key-Esc"));
+    tap(byId(bar(), "kb-drive-key-Up"));
     await settle();
     expect(send.mock.calls).toEqual([["\x1b"], ["\x1b[A"]]);
     expect(rig.calls).toHaveLength(0);
@@ -881,7 +881,7 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     withBar(send);
     mount(fakeTerm(false).term);
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
-    press(ctrl());
+    tap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("true");
     expect(ctrl().dataset.mod).toBe("armed");
     act(() => {
@@ -898,7 +898,7 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     withBar(vi.fn(() => true));
     mount(fakeTerm(false).term);
     act(() => proxy().focus());
-    press(ctrl());
+    tap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("true");
     act(() => proxy().blur());
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
@@ -908,7 +908,7 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     setSearch("?direct=1");
     withBar(vi.fn(() => true));
     mount(fakeTerm(false).term);
-    press(ctrl());
+    tap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("true");
     click('[data-testid="kb-term-phone-mode"]');
     expect(maybeById(host!, "kb-drive-key-ctrl")).toBeNull();
@@ -921,7 +921,7 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     withBar(vi.fn(() => true));
     const f = fakeTerm(false);
     const hostRef = mount(f.term);
-    press(ctrl());
+    tap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("true");
     streamOver = { phase: "reconnecting" };
     act(() => root!.render(createElement(Harness, { term: f.term, hostRef })));
@@ -932,8 +932,8 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     setSearch("?direct=1");
     withBar(vi.fn(() => false));
     mount(fakeTerm(false).term);
-    press(ctrl());
-    press(byId(bar(), "kb-drive-key-Esc"));
+    tap(ctrl());
+    tap(byId(bar(), "kb-drive-key-Esc"));
     await settle();
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
   });
@@ -968,7 +968,7 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     expect(q("[data-kb-term-viewport]")).toBe(viewport);
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
 
-    press(ctrl()!);
+    tap(ctrl()!);
     expect(ctrl()!.getAttribute("aria-pressed")).toBe("true");
 
     act(() => setPhoneDirectPref(false));
@@ -1009,7 +1009,7 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     mount(fakeTerm(false).term);
     act(() => setPhoneDirectPref(true));
     act(() => setPhoneDirectPref(false));
-    press(byId(host!, "kb-drive-key-Esc"));
+    tap(byId(host!, "kb-drive-key-Esc"));
     for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
     expect(send).not.toHaveBeenCalled();

@@ -128,7 +128,7 @@
   box-shadow: inset 0 calc(var(--drv-bw) * -2) 0 var(--accent);
 }
 
-/* BPHONE - pressed and focus. A key acts on pointerdown and never takes focus, so the pressed
+/* BPHONE - pressed and focus. A key acts on a tap and never takes focus, so the pressed
  * look is `:active`, and the sticky-Ctrl states win over it by SPECIFICITY (the pressed variants
  * below), not by source order, and the ring is for
  * the controls a keyboard can reach (Fit, Release, Send, the composer). */

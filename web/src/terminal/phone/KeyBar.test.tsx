@@ -10,7 +10,8 @@ import { terminalOwnsEscape } from "./escape";
 import { CAPTION } from "./planSend";
 import { LOST_BEFORE_TEXT } from "../inputLine";
 import { KeyBar, moreToRight } from "./KeyBar";
-import { byId, click, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
+import { LONG_PRESS_MS } from "@kb/ui/useLongPressLabel";
+import { byId, click, maybeById, mkDrive, mount, press, rigFetch, settle, tap as fingerTap, type FetchRig, type Mounted } from "./driveTestkit";
 import type { Drive } from "./driveApi";
 import { DirectInputContext, type DirectInput } from "./directInput";
 import { createDirectLine } from "./directLine";
@@ -86,13 +87,13 @@ describe("KeyBar", () => {
     ta.remove();
   });
 
-  it("sends the first plain key as its NAME on pointerdown, and the taps made meanwhile in one request, in order", async () => {
+  it("sends the first plain key as its NAME at once on its tap, and the taps made meanwhile in one request, in order", async () => {
     const { onTyped } = bar(mkDrive());
-    press(byId(m!.host, "kb-drive-key-Tab"));
+    fingerTap(byId(m!.host, "kb-drive-key-Tab"));
     // Before anything was awaited: a single tap waits for nothing.
     expect(rig.calls).toHaveLength(1);
     for (const name of ["S-Tab", "Up", "Down", "Left", "Right", "C-u", "Esc"]) {
-      press(byId(m!.host, `kb-drive-key-${name}`));
+      fingerTap(byId(m!.host, `kb-drive-key-${name}`));
     }
     await vi.waitFor(() => expect(onTyped).toHaveBeenCalledTimes(8));
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys", "/api/terms/abcd1234/keys"]);
@@ -105,20 +106,20 @@ describe("KeyBar", () => {
     const err = vi.spyOn(toast, "err");
     rig.reply(503, { detail: "terminal runner unavailable" });
     const { onTyped } = bar(mkDrive());
-    for (const name of ["Up", "Down", "Tab"]) press(byId(m!.host, `kb-drive-key-${name}`));
-    press(byId(m!.host, "kb-drive-key-Enter"));
+    for (const name of ["Up", "Down", "Tab"]) fingerTap(byId(m!.host, `kb-drive-key-${name}`));
+    fingerTap(byId(m!.host, "kb-drive-key-Enter"));
     await vi.waitFor(() => expect(err).toHaveBeenCalledTimes(2));
     await settle();
     expect(new Set(err.mock.calls.map((c) => c[0]))).toEqual(new Set(["terminal runner unavailable", LOST_BEFORE_TEXT]));
     expect(rig.calls).toHaveLength(1);
     expect(onTyped).not.toHaveBeenCalled();
     // The next tap starts afresh.
-    press(byId(m!.host, "kb-drive-key-Up"));
+    fingerTap(byId(m!.host, "kb-drive-key-Up"));
     await settle();
     expect(rig.calls).toHaveLength(2);
   });
 
-  it("FUKEYBAR: Backspace sends the name BSpace on pointerdown and never takes focus", async () => {
+  it("FUKEYBAR: Backspace sends the name BSpace on a tap and never takes focus", async () => {
     const ta = document.createElement("textarea");
     document.body.appendChild(ta);
     ta.focus();
@@ -126,7 +127,7 @@ describe("KeyBar", () => {
     const b = byId(m!.host, "kb-drive-key-BSpace");
     expect(b.tabIndex).toBe(-1);
     expect(press(b, "mousedown").defaultPrevented).toBe(true);
-    press(b);
+    fingerTap(b);
     await settle();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
     expect(keyBody(0)).toEqual(["BSpace"]);
@@ -158,7 +159,7 @@ describe("KeyBar", () => {
   it("the Enter button is the enter op (not a key), and a 409 shows its reason as the caption", async () => {
     rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "output never went quiet" });
     const { onCaption } = bar(mkDrive());
-    press(byId(m!.host, "kb-drive-key-Enter"));
+    fingerTap(byId(m!.host, "kb-drive-key-Enter"));
     await settle();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/enter"]);
     expect(onCaption).toHaveBeenLastCalledWith(CAPTION.enterRefused("output never went quiet"));
@@ -166,10 +167,10 @@ describe("KeyBar", () => {
 
   it("a REST Enter and a REST Tab both report that something was typed", async () => {
     const { onTyped } = bar(mkDrive());
-    press(byId(m!.host, "kb-drive-key-Enter"));
+    fingerTap(byId(m!.host, "kb-drive-key-Enter"));
     await settle();
     expect(onTyped).toHaveBeenCalledTimes(1);
-    press(byId(m!.host, "kb-drive-key-Tab"));
+    fingerTap(byId(m!.host, "kb-drive-key-Tab"));
     await settle();
     expect(onTyped).toHaveBeenCalledTimes(2);
   });
@@ -178,7 +179,7 @@ describe("KeyBar", () => {
     const err = vi.spyOn(toast, "err");
     rig.reply(503, { type: "urn:kb:errors:terminal-runner-unavailable", detail: "terminal runner unavailable" });
     bar(mkDrive());
-    press(byId(m!.host, "kb-drive-key-Tab"));
+    fingerTap(byId(m!.host, "kb-drive-key-Tab"));
     await settle();
     expect(err).toHaveBeenCalledWith("terminal runner unavailable");
   });
@@ -354,7 +355,7 @@ describe("KeyBar", () => {
         return true;
       });
       bar(mkDrive({ harness: "claude", confirm }));
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(keyBody(0)).toEqual(["Left"]);
@@ -363,7 +364,7 @@ describe("KeyBar", () => {
     it("declining sends nothing", async () => {
       const confirm = vi.fn(async () => false);
       bar(mkDrive({ harness: "claude", confirm }));
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(rig.calls).toHaveLength(0);
     });
@@ -380,11 +381,11 @@ describe("KeyBar", () => {
       });
       const d = mkDrive({ harness: "claude", confirm });
       bar(d);
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(localStorage.getItem(`kb.term.leftok.${d.termId}`)).toBe("1");
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(rig.calls).toHaveLength(2);
@@ -398,7 +399,7 @@ describe("KeyBar", () => {
       });
       const d = mkDrive({ harness: "claude", confirm });
       bar(d);
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(localStorage.getItem(`kb.term.leftok.${d.termId}`)).toBeNull();
       expect(rig.calls).toHaveLength(0);
@@ -409,13 +410,13 @@ describe("KeyBar", () => {
       const d = mkDrive({ harness: "claude", confirm });
       lineFact.set(d.termId, true);
       bar(d);
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(confirm).not.toHaveBeenCalled();
       expect(keyBody(0)).toEqual(["Left"]);
-      press(byId(m!.host, "kb-drive-key-Enter"));
+      fingerTap(byId(m!.host, "kb-drive-key-Enter"));
       await settle();
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(confirm).toHaveBeenCalledTimes(1);
     });
@@ -423,8 +424,8 @@ describe("KeyBar", () => {
     it("asks on every Left (the SPA cannot see the prompt)", async () => {
       const confirm = vi.fn(async () => true);
       bar(mkDrive({ harness: "claude", confirm }));
-      press(byId(m!.host, "kb-drive-key-Left"));
-      press(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
+      fingerTap(byId(m!.host, "kb-drive-key-Left"));
       await settle();
       expect(confirm).toHaveBeenCalledTimes(2);
     });
@@ -447,7 +448,7 @@ describe("KeyBar", () => {
         </div>
       </Sheet>,
     );
-    press(byId(document.body, "kb-drive-key-Esc"));
+    fingerTap(byId(document.body, "kb-drive-key-Esc"));
     await settle();
     expect(keyBody(0)).toEqual(["Esc"]);
     expect(onClose).not.toHaveBeenCalled();
@@ -466,6 +467,97 @@ describe("KeyBar", () => {
       panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PHONEKEYS: a swipe on the key row sends nothing", () => {
+  const key = (name: string): HTMLElement => byId(m!.host, `kb-drive-key-${name}`);
+
+  it("contact alone and a press the scroll takes over send nothing; a tap sends one key", async () => {
+    bar(mkDrive());
+    for (const name of ["Esc", "BSpace", "Enter"]) {
+      press(key(name), "pointerdown");
+      press(key(name), "pointercancel");
+    }
+    press(key("Tab"), "pointerdown");
+    press(byId(m!.host, "kb-drive-direct-toggle"), "pointerdown");
+    press(byId(m!.host, "kb-drive-direct-toggle"), "pointercancel");
+    await settle();
+    expect(rig.calls).toHaveLength(0);
+    expect(localStorage.getItem("kb.term.phoneDirect")).toBeNull();
+    fingerTap(key("Esc"));
+    await settle();
+    expect(rig.calls).toHaveLength(1);
+    expect(keyBody(0)).toEqual(["Esc"]);
+  });
+
+  it("an icon key held long enough to show its name sends nothing on release; the next tap sends", async () => {
+    vi.useFakeTimers();
+    bar(mkDrive());
+    press(key("BSpace"), "pointerdown");
+    await act(async () => {
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+    });
+    press(key("BSpace"), "pointerup");
+    click(key("BSpace"));
+    await settle();
+    expect(rig.calls).toHaveLength(0);
+    fingerTap(key("BSpace"));
+    await settle();
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it("a scroll keeps the name from showing (new output in the terminal): the slow press then sends", async () => {
+    vi.useFakeTimers();
+    bar(mkDrive());
+    press(key("BSpace"), "pointerdown");
+    const output = document.body.appendChild(document.createElement("div"));
+    act(() => void output.dispatchEvent(new Event("scroll")));
+    await act(async () => {
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+    });
+    expect(document.querySelector(".kb-longlabel")).toBeNull();
+    press(key("BSpace"), "pointerup");
+    click(key("BSpace"));
+    await settle();
+    expect(rig.calls).toHaveLength(1);
+    output.remove();
+  });
+
+  it("a long press the browser sends no click for does not swallow a later click", async () => {
+    vi.useFakeTimers();
+    bar(mkDrive());
+    press(key("BSpace"), "pointerdown");
+    await act(async () => {
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+    });
+    press(key("BSpace"), "pointerup");
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    click(key("BSpace"));
+    await settle();
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it("a key with a written name has no name to show: a slow press still sends", async () => {
+    vi.useFakeTimers();
+    bar(mkDrive());
+    press(key("Esc"), "pointerdown");
+    await act(async () => {
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+    });
+    press(key("Esc"), "pointerup");
+    click(key("Esc"));
+    await settle();
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it("a click with no press before it (assistive tech) sends", async () => {
+    bar(mkDrive());
+    click(key("Esc"));
+    await settle();
+    expect(rig.calls).toHaveLength(1);
   });
 });
 
@@ -531,7 +623,7 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     return { direct, send, onTyped, tick: (ms: number) => (clock += ms) };
   }
   const ctrl = (): HTMLElement => byId(m!.host, "kb-drive-key-ctrl");
-  const tap = (name: string) => press(byId(m!.host, `kb-drive-key-${name}`));
+  const tap = (name: string) => fingerTap(byId(m!.host, `kb-drive-key-${name}`));
 
   it("a key is its raw bytes on the WS, with no REST call", async () => {
     const { send, onTyped } = directBar();
@@ -565,26 +657,26 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     expect(byId(m!.host, "kb-drive-key-C-u").nextElementSibling).toBe(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
     expect(ctrl().textContent).toBe("Ctrl");
-    press(ctrl());
+    fingerTap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("true");
     expect(ctrl().dataset.mod).toBe("armed");
     tick(100);
-    press(ctrl());
+    fingerTap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("true");
     expect(ctrl().dataset.mod).toBe("locked");
     expect(ctrl().textContent).toBe("Ctrl lock");
-    press(ctrl());
+    fingerTap(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
   });
 
   it("an armed Ctrl takes the next bar key once: Esc and y go plain, Up becomes Ctrl+Up", () => {
     const { send } = directBar();
-    press(ctrl());
+    fingerTap(ctrl());
     tap("Esc");
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
-    press(ctrl());
+    fingerTap(ctrl());
     tap("Up");
-    press(ctrl());
+    fingerTap(ctrl());
     tap("Right");
     tap("Right");
     expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b", "\x1b[1;5A", "\x1b[1;5C", "\x1b[C"]);
@@ -592,7 +684,7 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
 
   it("a key Ctrl does not change consumes the latch and goes plain", () => {
     const { send } = directBar();
-    press(ctrl());
+    fingerTap(ctrl());
     tap("Tab");
     tap("Tab");
     expect(send.mock.calls.map((c) => c[0])).toEqual(["\t", "\t"]);
@@ -601,9 +693,9 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
 
   it("a locked Ctrl keeps applying until tapped off", () => {
     const { send, tick } = directBar();
-    press(ctrl());
+    fingerTap(ctrl());
     tick(100);
-    press(ctrl());
+    fingerTap(ctrl());
     tap("Up");
     tap("Down");
     expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[1;5A", "\x1b[1;5B"]);
@@ -739,7 +831,7 @@ describe("KeyBar Long message key (PHIN3)", () => {
     bar(true, onLong);
     const key = byId(m!.host, "kb-drive-key-long");
     expect(key.getAttribute("aria-label")).toBe("Write a long message");
-    const ev = press(key);
+    const ev = fingerTap(key);
     expect(ev.defaultPrevented).toBe(true);
     expect(onLong).toHaveBeenCalledTimes(1);
   });
@@ -776,7 +868,7 @@ describe("KeyBar PHINPREF direct-only keys", () => {
     );
     return { direct, send };
   }
-  const tap = (name: string) => press(byId(m!.host, `kb-drive-key-${name}`));
+  const tap = (name: string) => fingerTap(byId(m!.host, `kb-drive-key-${name}`));
 
   it("Shift+Enter sends the CSI-u bytes once, with no REST call and the mirror untouched", async () => {
     const { send, direct } = directBar();
@@ -794,7 +886,7 @@ describe("KeyBar PHINPREF direct-only keys", () => {
 
   it("an armed Ctrl is consumed and Shift+Enter goes plain", () => {
     const { send, direct } = directBar();
-    press(byId(m!.host, "kb-drive-key-ctrl"));
+    fingerTap(byId(m!.host, "kb-drive-key-ctrl"));
     tap("shift-enter");
     expect(direct.mods.getState()).toBe("off");
     expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[13;2u"]);
@@ -833,7 +925,7 @@ describe("KeyBar PHINPREF direct-only keys", () => {
 
   it("an armed Ctrl is consumed by a nav key, which goes plain", () => {
     const { send, direct } = directBar();
-    press(byId(m!.host, "kb-drive-key-ctrl"));
+    fingerTap(byId(m!.host, "kb-drive-key-ctrl"));
     tap("nav-Delete");
     expect(direct.mods.getState()).toBe("off");
     expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[3~"]);
@@ -934,8 +1026,8 @@ describe("KeyBar PHUI-TERM layout", () => {
     expect(t.getAttribute("aria-label")).toBe("Type directly in the terminal");
     expect(t.getAttribute("aria-pressed")).toBe("true");
     expect(t.getAttribute("data-direct")).toBe("on");
-    // A tap flips the pref (on pointerdown, never taking focus) and the name does not change.
-    expect(press(t, "pointerdown").defaultPrevented).toBe(true);
+    // A tap flips the pref (never taking focus) and the name does not change.
+    expect(fingerTap(t).defaultPrevented).toBe(true);
     t = byId(m!.host, "kb-drive-direct-toggle");
     expect(t.getAttribute("data-direct")).toBe("off");
     expect(t.getAttribute("aria-label")).toBe("Type directly in the terminal");
