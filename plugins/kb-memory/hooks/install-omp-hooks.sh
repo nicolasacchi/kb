@@ -10,21 +10,29 @@
 # build that lacks it, which is every release as of writing; see that
 # file's header for the double-coverage note against kb-omp.ts's own lane).
 #
+# It also links the skills and commands Claude gets from the plugins: each
+# plugins/*/skills/<name> with a SKILL.md into <agent-dir>/skills/<name>, and
+# each plugins/*/commands/<name>.md into <agent-dir>/commands/<name>.md. The
+# list is read from the folders, never written here. omp alone reads these
+# two directories. A name already in ~/.agents (which other agents read too)
+# or in the agent directory is left as it is.
+#
 # The symlink (not a copy) is deliberate: omp's extension loader resolves
 # the entry's realpath before importing and cache-busts on mtime, so edits
 # to this repo propagate to the next session with no reinstall — the same
 # operator-managed relationship ~/.config/opencode/plugin/kb-memory.ts has.
 # Agent definitions are re-read per dispatch, so the same holds for them.
 #
-# Idempotent; backs up any pre-existing different file; --uninstall removes
+# Idempotent; backs up any pre-existing different extension or agent file (a
+# skill or command of somebody else's is never moved); --uninstall removes
 # only what this script installed.
 #
 # Usage:
 #   plugins/kb-memory/hooks/install-omp-hooks.sh [--agent-dir DIR] [--check]
 #   plugins/kb-memory/hooks/install-omp-hooks.sh --uninstall [--agent-dir DIR]
 #
-# --check reports each target as installed, missing or foreign, writes
-# nothing, and exits 1 when an install is needed.
+# --check reports each target as installed, missing, foreign or already
+# there (in ~/.agents), writes nothing, and exits 1 when an install is needed.
 #
 # The extension shells out to its sibling scripts (kb-recall.sh,
 # kb-wake.sh, kb-capture-omp.sh, kb-distill-nudge-omp.sh, kb-beat*.sh) via
@@ -41,9 +49,10 @@ BACKEND_SRC="$HERE/kb-omp-memory-backend.ts"
 BACKEND_TARGET_NAME="kb-memory-backend.ts"
 AGENT_SRC="$HERE/omp-agents/kb-librarian.md"
 AGENT_TARGET_NAME="kb-librarian.md"
+PLUGINS="$(cd "$HERE/../.." && pwd)"
 
 usage() {
-  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -62,6 +71,9 @@ TARGET="$EXT_DIR/$TARGET_NAME"
 BACKEND_TARGET="$EXT_DIR/$BACKEND_TARGET_NAME"
 AGENTS_DIR="$AGENT_DIR/agents"
 AGENT_TARGET="$AGENTS_DIR/$AGENT_TARGET_NAME"
+SKILLS_DIR="$AGENT_DIR/skills"
+COMMANDS_DIR="$AGENT_DIR/commands"
+BACKEND_NOTE="omp: note — the memory-backend extension does nothing on omp 19.9.0 (that omp has no pi.registerMemoryBackend); memory works through the hooks of the first extension."
 
 is_ours() { # <path> <src> -> 0 when <path> is our symlink to <src>
   [ -L "$1" ] && [ "$(readlink -f "$1")" = "$(readlink -f "$2")" ]
@@ -116,11 +128,119 @@ unlink_one() {
   return 1
 }
 
+# The skills and commands of every plugin, one "<kind> <name> <source>" per
+# line, tab separated. <name> is the entry's name in skills/ or commands/.
+list_entries() {
+  for f in "$PLUGINS"/*/skills/*/SKILL.md; do
+    [ -f "$f" ] || continue
+    d="${f%/SKILL.md}"
+    printf 'skill\t%s\t%s\n' "${d##*/}" "$d"
+  done
+  for f in "$PLUGINS"/*/commands/*.md; do
+    [ -f "$f" ] || continue
+    printf 'command\t%s\t%s\n' "${f##*/}" "$f"
+  done
+}
+
+# A dangling link to the same entry of another checkout (this repo moved).
+is_stale() { # <path> <kind> <name>
+  [ -L "$1" ] && [ ! -e "$1" ] || return 1
+  case "$(readlink "$1")" in
+    */plugins/*/"$2"s/"$3") return 0 ;;
+  esac
+  return 1
+}
+
+# entry_state <kind> <name> <src> — sets STATE and WHERE:
+#   installed  our link is in the agent directory
+#   stale      our link, pointing at a checkout that is gone
+#   foreign    something else has the name in the agent directory
+#   taken      something else has the name in ~/.agents or ~/.agent
+#   shared     the same entry is already linked there
+#   missing    nothing has the name
+entry_state() {
+  WHERE="$AGENT_DIR/$1s/$2"
+  if is_ours "$WHERE" "$3"; then STATE=installed; return 0; fi
+  if is_stale "$WHERE" "$1" "$2"; then
+    stale=1
+  elif [ -e "$WHERE" ] || [ -L "$WHERE" ]; then
+    STATE=foreign; return 0
+  else
+    stale=0
+  fi
+  same=""
+  for shared in "$HOME/.agents/$1s/$2" "$HOME/.agent/$1s/$2"; do
+    [ -e "$shared" ] || continue
+    if [ "$(readlink -f "$shared")" = "$(readlink -f "$3")" ]; then
+      same="$shared"
+    else
+      STATE=taken; WHERE="$shared"; return 0
+    fi
+  done
+  if [ -n "$same" ]; then STATE=shared; WHERE="$same"; return 0; fi
+  if [ "$stale" = 1 ]; then STATE=stale; else STATE=missing; fi
+}
+
+check_entries() { # 0 unless an install would add one
+  missing=0
+  while IFS="$(printf '\t')" read -r kind name src; do
+    entry_state "$kind" "$name" "$src"
+    case "$STATE" in
+      installed) echo "omp: $kind $name installed — $WHERE" ;;
+      shared) echo "omp: $kind $name already there — $WHERE" ;;
+      foreign|taken) echo "omp: $kind $name foreign — $WHERE is not ours; left alone" ;;
+      *) echo "omp: $kind $name missing — $WHERE"; missing=1 ;;
+    esac
+  done <<EOF
+$(list_entries)
+EOF
+  return "$missing"
+}
+
+install_entries() {
+  while IFS="$(printf '\t')" read -r kind name src; do
+    entry_state "$kind" "$name" "$src"
+    case "$STATE" in
+      shared) echo "omp: $kind $name already there — $WHERE" ;;
+      foreign|taken) echo "omp: $kind $name left alone — $WHERE is not ours" ;;
+      *)
+        [ "$STATE" != stale ] || rm -f "$WHERE"
+        link_one "$src" "$AGENT_DIR/${kind}s" "$AGENT_DIR/${kind}s/$name" "$kind $name"
+        ;;
+    esac
+  done <<EOF
+$(list_entries)
+EOF
+}
+
+# Removes our links only: those to an entry of this checkout (also one that has
+# since left it), and stale ones to another checkout.
+uninstall_entries() {
+  while IFS="$(printf '\t')" read -r kind name src; do
+    entry_state "$kind" "$name" "$src"
+    case "$STATE" in
+      installed) unlink_one "$src" "$AGENT_DIR/${kind}s" "$WHERE" "$kind $name" ;;
+      *) is_stale "$AGENT_DIR/${kind}s/$name" "$kind" "$name" && rm -f "$AGENT_DIR/${kind}s/$name" || true ;;
+    esac
+  done <<EOF
+$(list_entries)
+EOF
+  for link in "$SKILLS_DIR"/* "$COMMANDS_DIR"/*; do
+    [ -L "$link" ] || continue
+    case "$(readlink "$link")" in
+      "$PLUGINS"/*) rm -f "$link"; echo "omp: removed $link" ;;
+    esac
+  done
+  rmdir "$SKILLS_DIR" "$COMMANDS_DIR" 2>/dev/null || true
+}
+
 if [ "${CHECK:-0}" = 1 ]; then
   rc=0
   check_one "$SRC" "$TARGET" "extension" || rc=1
   check_one "$BACKEND_SRC" "$BACKEND_TARGET" "memory-backend extension" || rc=1
   check_one "$AGENT_SRC" "$AGENT_TARGET" "task agent" || rc=1
+  check_entries || rc=1
+  echo "$BACKEND_NOTE"
   exit "$rc"
 fi
 
@@ -129,6 +249,7 @@ if [ "${UNINSTALL:-0}" = 1 ]; then
   unlink_one "$SRC" "$EXT_DIR" "$TARGET" "extension" || rc=1
   unlink_one "$BACKEND_SRC" "$EXT_DIR" "$BACKEND_TARGET" "memory-backend extension" || rc=1
   unlink_one "$AGENT_SRC" "$AGENTS_DIR" "$AGENT_TARGET" "task agent" || rc=1
+  uninstall_entries
   exit "$rc"
 fi
 
@@ -139,8 +260,9 @@ fi
 link_one "$SRC" "$EXT_DIR" "$TARGET" "extension"
 link_one "$BACKEND_SRC" "$EXT_DIR" "$BACKEND_TARGET" "memory-backend extension"
 link_one "$AGENT_SRC" "$AGENTS_DIR" "$AGENT_TARGET" "task agent"
+install_entries
 
 echo "omp: loads on the NEXT session start (extensions load at startup)."
-echo "omp: kb tools = kb_context/kb_recall/kb_remember/kb_why/kb_recollect + kb_slate_{open,delta,post} + kbcode_*; commands = /kb-context, /kb-desk, /kb-slate, /kb-distill; kill switch = --kb-off."
-echo "omp: memory.backend=\"kb\" is ALSO available if the installed omp supports pi.registerMemoryBackend (silent no-op otherwise) — see kb-omp-memory-backend.ts header for the double-coverage note against the tools/injection lane above."
+echo "omp: kb tools = kb_context, kb_recall, kb_remember, kb_why, kb_recollect, kb_slate_open, kb_slate_delta, kb_slate_post, kb_slate_show, kb_slate_history, kb_slate_stats, kb_slate_ls, kbcode_search, kbcode_usages, kbcode_why, kbcode_pack; commands = /kb-context, /kb-desk, /kb-slate, /kb-distill and the plugins' own, linked above; kill switch = --kb-off."
+echo "$BACKEND_NOTE"
 echo "omp: sessions corpus gate: KB_SESSIONS_DIR=${KB_SESSIONS_DIR:-$HOME/kb/sessions} (export it in your shell profile if you use another dir)."

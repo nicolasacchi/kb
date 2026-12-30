@@ -2979,10 +2979,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_for_an_unseen_terminal_is_entered_and_a_file_list_is_not() {
-        let rig = rig().await;
-        works(&rig.state, chrono::Utc::now().timestamp());
         for (text, from_composer) in [("/compact", false), ("@notes", true), ("go on", true)] {
-            assert_eq!(rig.say(text).await.0, StatusCode::OK);
+            // A terminal of its own: right after an Enter it takes no message.
+            let rig = rig().await;
+            works(&rig.state, chrono::Utc::now().timestamp());
+            let (status, body) = rig.say(text).await;
+            assert_eq!(status, StatusCode::OK, "{text}: {body}");
             let seen = rig.seen.lock().unwrap();
             let enter = seen.iter().rfind(|v| v["op"] == "enter").unwrap();
             assert_eq!(enter["from_composer"], from_composer, "{text}");

@@ -495,7 +495,7 @@ describe("agents open as conversations", () => {
     await settle();
     expect(sent("files")).toHaveLength(1);
     expect(sent("paste")).toEqual([]);
-    expect(err).toHaveBeenCalledWith("Uploaded. The agent waits for your answer.");
+    expect(err).toHaveBeenCalledWith("Uploaded. The agent waits for your answer.", expect.objectContaining({ label: "Try again" }));
   });
 
   it("the Stop button names no key", async () => {

@@ -132,6 +132,14 @@ kb recall "kb-setup verified" --scope all --json  # explicit: deterministic
                                                     # bare default) infers
 ```
 
+## Step 6a — only if the user also uses omp (Oh My Pi)
+
+Claude Code's plugins do not reach omp. After approval, from a kb checkout run
+`plugins/kb-memory/hooks/install-omp-hooks.sh`: it links the extension, the
+skills and these commands for omp. To update later, fast-forward the checkout
+(run the script again when a new skill has appeared), then restart the omp
+sessions.
+
 ## Step 6b — optional: import existing Claude Code history and memory
 
 Offer both, transcripts first, each as a dry-run the user inspects before

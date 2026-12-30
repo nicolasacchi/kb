@@ -9,7 +9,10 @@
 //!   by hand; only `statusLine.command` is ever read from settings.json, and
 //!   only the tee path is ever printed, never the wrapped command).
 //! * omp: `kb-omp.ts`, symlinked by `install-omp-hooks.sh` to
-//!   `<agent dir>/extensions/kb-memory.ts`.
+//!   `<agent dir>/extensions/kb-memory.ts`, and the plugins' skills and
+//!   commands, linked by the same script under `<agent dir>` (or already in
+//!   `~/.agents`). One row: a current extension with one of those missing is
+//!   a WARN.
 //!
 //! The reference copy is read from DISK (`<checkout>/plugins/kb-memory/hooks`),
 //! never embedded: `plugins/` is in `.dockerignore`.
@@ -406,7 +409,77 @@ fn omp_fix(reference_hooks: Option<&Path>) -> String {
     }
 }
 
-pub(super) fn omp_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
+/// The names of the plugins' skills (`skills/<name>/SKILL.md`) and commands
+/// (`commands/<name>.md`) that omp finds neither in its agent dir nor in the
+/// shared `~/.agents` / `~/.agent`. The list is read from the folders, as the
+/// installer does.
+fn unlinked_skills(reference_hooks: &Path, agent_dir: &Path, home: Option<&Path>) -> Vec<String> {
+    let Some(plugins) = reference_hooks.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    let entries = |dir: PathBuf| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect()
+    };
+    let linked = |kind: &str, name: &std::ffi::OsStr| {
+        agent_dir.join(kind).join(name).exists()
+            || home.is_some_and(|h| {
+                [".agents", ".agent"]
+                    .iter()
+                    .any(|d| h.join(d).join(kind).join(name).exists())
+            })
+    };
+    let mut missing = Vec::new();
+    for plugin in entries(plugins.to_path_buf()) {
+        for skill in entries(plugin.join("skills")) {
+            if let Some(name) = skill.file_name() {
+                if skill.join("SKILL.md").is_file() && !linked("skills", name) {
+                    missing.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        for command in entries(plugin.join("commands")) {
+            if let Some(name) = command.file_name() {
+                let md = command.extension().is_some_and(|x| x == "md");
+                if md && command.is_file() && !linked("commands", name) {
+                    let name = name.to_string_lossy();
+                    missing.push(format!("/{}", name.trim_end_matches(".md")));
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing
+}
+
+/// A passing extension row turns into a WARN when skills are not linked. Any
+/// other row already says what to do.
+fn with_omp_skills(env: &StatusLaneEnv, row: HookCheck) -> HookCheck {
+    let (Some(dir), Some(hooks)) = (&env.omp_agent_dir, &env.reference_hooks_dir) else {
+        return row;
+    };
+    if row.status != CheckStatus::Pass {
+        return row;
+    }
+    let missing = unlinked_skills(hooks, dir, env.home.as_deref());
+    if missing.is_empty() {
+        return row;
+    }
+    HookCheck::warn(
+        row.id,
+        format!(
+            "omp extension is current, but omp does not have these kb skills and commands: {}",
+            missing.join(", ")
+        ),
+    )
+    .with_fix(omp_fix(Some(hooks)))
+}
+
+fn omp_extension_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
     const ID: &str = "status-ext-omp";
     let Some(dir) = &env.omp_agent_dir else {
         return (HookCheck::skip(ID, "cannot resolve home"), false);
@@ -500,9 +573,11 @@ pub(super) fn decide_samples(
 /// Entry: the four status-lane rows, in a fixed order.
 pub(super) fn status_lane_checks(env: &StatusLaneEnv, live: &LiveProbes) -> Vec<HookCheck> {
     let (claude, claude_present) = claude_row(env);
-    let (omp, omp_present) = omp_row(env);
+    let (ext, omp_present) = omp_extension_row(env);
     let claude_pass = claude.status == CheckStatus::Pass;
-    let omp_pass = omp.status == CheckStatus::Pass;
+    // Missing skills say nothing about the status beat: judge the extension.
+    let omp_pass = ext.status == CheckStatus::Pass;
+    let omp = with_omp_skills(env, ext);
     vec![
         claude,
         omp,
@@ -569,6 +644,12 @@ mod tests {
         let d = f.env.omp_agent_dir.as_ref().unwrap().join("extensions");
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The omp row as `status_lane_checks` prints it.
+    fn omp_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
+        let (row, present) = omp_extension_row(env);
+        (with_omp_skills(env, row), present)
     }
 
     struct CCase(
@@ -756,6 +837,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn omp_missing_skills_warn_with_the_installer() {
+        let f = fx(true);
+        let plugin = f.hooks.parent().unwrap().to_path_buf();
+        let skill = plugin.join("skills/kb-thing");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "x").unwrap();
+        fs::create_dir_all(plugin.join("commands")).unwrap();
+        fs::write(plugin.join("commands/kb-cmd.md"), "x").unwrap();
+        fs::write(ext_dir(&f).join(EXT_INSTALLED_NAME), REF_EXT).unwrap();
+
+        let (row, present) = omp_row(&f.env);
+        assert!(present);
+        assert_eq!(row.id, "status-ext-omp");
+        assert_eq!(row.status, CheckStatus::Warn, "{}", row.detail);
+        assert!(row.detail.contains("/kb-cmd"), "{}", row.detail);
+        assert!(row.detail.contains("kb-thing"), "{}", row.detail);
+        let fix = f.hooks.join(INSTALL_OMP_NAME).display().to_string();
+        assert!(row.fix.unwrap().contains(&fix));
+
+        // The status beat does not need the skills: the samples are still judged.
+        let live = LiveProbes {
+            claude: LiveProbe::Unreachable,
+            omp: LiveProbe::Rows {
+                total: 1,
+                with_status: 0,
+            },
+        };
+        let rows = status_lane_checks(&f.env, &live);
+        assert_eq!(rows[1].status, CheckStatus::Warn, "{}", rows[1].detail);
+        assert_eq!(rows[3].id, "status-samples-omp");
+        assert_eq!(rows[3].status, CheckStatus::Warn, "{}", rows[3].detail);
+
+        // One in the agent dir, one already in the shared folder: both count.
+        let agent = f.env.omp_agent_dir.as_ref().unwrap().join("commands");
+        fs::create_dir_all(&agent).unwrap();
+        fs::write(agent.join("kb-cmd.md"), "x").unwrap();
+        fs::create_dir_all(f.env.home.as_ref().unwrap().join(".agents/skills/kb-thing")).unwrap();
+        let (row, _) = omp_row(&f.env);
+        assert_eq!(row.status, CheckStatus::Pass, "{}", row.detail);
+    }
+
+    #[test]
+    fn omp_absent_with_skills_is_skip() {
+        let f = fx(true);
+        let skill = f.hooks.parent().unwrap().join("skills/kb-thing");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "x").unwrap();
+        let (row, present) = omp_row(&f.env);
+        assert!(!present);
+        assert_eq!(row.status, CheckStatus::Skip);
     }
 
     #[test]

@@ -1017,7 +1017,8 @@ async fn a_known_sender_is_re_derived_for_claude_and_omp_and_for_no_other() {
         assert_eq!(s.fake.count("term_sessions"), asked, "{harness}");
         let act = last_of(&s.paths, Kind::Stop);
         assert_eq!(act.from.harness, harness);
-        assert_eq!(act.consent == Consent::Free, asked == 1, "{harness}: {v}");
+        // To stop what it started, a session needs nobody's yes.
+        assert_eq!(act.consent, Consent::Free, "{harness}: {v}");
     }
 }
 

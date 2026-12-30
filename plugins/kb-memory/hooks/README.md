@@ -32,7 +32,7 @@ opencode, Grok Build) and a full extension-based wiring for omp
 | `kb-hook-lib.sh` | none: sourced by every shell hook above, never executed | The shared helpers: the one deadline model (`KB_HOOK_BUDGET_SECS`, default 13; `run_to <cap> cmd...` runs a command under the smaller of the cap and what is left of the budget, rc 124 on a miss; `hook_deadline_init` starts it and probes `timeout(1)` once, so call it in the hook's own shell and not inside `$(...)`), the tool-call helpers (`hook_tool_input`, `hook_marker_fresh`, `hook_beat_detached`, `hook_iso_now`, `hook_plain_id`), the nudges' incremental scan (`hook_scan_new`, `hook_scan_done`), `hook_export_identity` (`KB_SESSION_ID`, `KB_HARNESS`), the private capture spool and its replay and detached drain, the per-transcript capture lock and the capture intents beside it, the beat and status helpers, and `hook_adapter_land`. Writes: the spool (`KB_CAPTURE_SPOOL`, else `$KB_CACHE_DIR/capture-spool`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-spool`), the lock directory (`KB_CAPTURE_LOCKS`, same fallbacks with `capture-locks`) and capture marker files. Fails: every consumer sources it fail-open, so a standalone copy of one hook without this file gets inline no-op stubs and runs unbounded instead of breaking the turn. |
 | `kb-omp.ts` | omp extension events (`before_agent_start`, `session_stop`, `session.compacting`, `session_shutdown`, `session_start`, `tool_call`, the approval and plan-review events); see "omp (Oh My Pi) registration" | The omp extension: shells out to the same hooks every other harness uses, registers the `kb_*`, `kb_slate_*` and `kbcode_*` tools and the slash commands, runs the slate push and dispatch watch children. Writes nothing of its own: the hooks it runs write. Fails: handlers and tools never throw into omp (a tool returns a short error string), and each shell hook exits 0 on its own failures. |
 | `kb-omp-memory-backend.ts` | none today: it registers with omp's `registerMemoryBackend` extension API, which no installed omp release has | Lets kb answer omp's native `recall`/`retain` tools if that API ships; `install-omp-hooks.sh` links it as a second extension. Writes nothing. Fails: without the API it is a byte-silent no-op. Do not use it together with the `kb-omp.ts` injection lane, which doubles the memory context. |
-| `install-omp-hooks.sh` | run by hand | Symlinks `kb-omp.ts` and `kb-omp-memory-backend.ts` into the omp agent's `extensions/` directory and `omp-agents/kb-librarian.md` into `agents/`; takes `--agent-dir DIR` and `--uninstall` (`--check` is parsed and has no effect). Writes: symlinks only, moving a different file already there to a `.bak.<timestamp>` copy. Fails: exits 1 on an unknown option or a missing source file, and `--uninstall` exits 1 when it finds a file it did not install and leaves it. It is idempotent. |
+| `install-omp-hooks.sh` | run by hand | Symlinks `kb-omp.ts` and `kb-omp-memory-backend.ts` into the omp agent's `extensions/` directory, `omp-agents/kb-librarian.md` into `agents/`, and every plugin's skills and commands into `skills/` and `commands/`; takes `--agent-dir DIR`, `--check` and `--uninstall`. Writes: symlinks only, moving a different extension or agent file already there to a `.bak.<timestamp>` copy (a skill or command of somebody else's is left where it is). Fails: exits 1 on an unknown option or a missing source file; `--check` exits 1 when an install would add something; `--uninstall` exits 1 when it finds an extension or agent file it did not install and leaves it. It is idempotent. |
 | `install-git-trailer.sh` | run by hand: `install-git-trailer.sh [--uninstall] <repo-path>...` | Sets the repo-local `core.hooksPath` to `git-dispatch/`, whose `prepare-commit-msg` stamps a `Kb-Session:` trailer on commits made during a captured session and chains to the repo's own hooks. Writes: the local git config key only. Fails: refuses a repo whose `core.hooksPath` already points elsewhere; the dispatcher is fail-open for the trailer and passes the repo hook's exit code through. See "`Kb-Session` commit trailer". |
 
 Hooks never block: any internal failure exits 0 with nothing injected.
@@ -1216,15 +1216,30 @@ the wiring here is one in-repo module plus an installer:
   where omp's native auto-discovery loads it into every session. The symlink
   is deliberate: omp's loader resolves the entry's realpath and cache-busts
   on mtime, so repo edits apply to the next session with no reinstall.
-  Idempotent; backs up any pre-existing different file; `--uninstall`
-  removes only what it installed; a re-run prints "already installed";
+  Idempotent; backs up any pre-existing different extension or agent file;
+  `--uninstall` removes only what it installed; a re-run prints "already installed";
   `--check` reports each target as installed, missing or foreign, writes
   nothing, and exits 1 when an install is needed (kb-code's
   `install-omp-hook.sh` has the same `--check`). It also links
   `kb-omp-memory-backend.ts` and `omp-agents/kb-librarian.md`, and accepts
   `--agent-dir DIR`. The extension registers the tools `kb_context`,
   `kb_recall`, `kb_remember`, `kb_why` and `kb_recollect` beside the
-  `kb_slate_*` tools.
+  `kb_slate_*` and `kbcode_*` tools.
+
+  The memory-backend extension does nothing on omp 19.9.0: that omp has no
+  `pi.registerMemoryBackend`. Memory works through the hooks of `kb-omp.ts`.
+
+  **Skills and commands.** Claude Code gets them from the plugins; omp gets
+  links from this script. Each `plugins/*/skills/<name>` with a `SKILL.md`
+  is linked into `<agent-dir>/skills/<name>`, and each
+  `plugins/*/commands/<name>.md` into `<agent-dir>/commands/<name>.md`. omp
+  alone reads these two directories, so agents that read `~/.agents` see
+  nothing new. The list comes from the folders: after a new skill lands, run
+  the script again (`--check` names what is missing, and so does
+  `kb doctor --hooks`). A skill that `~/.agents/skills` already links to the
+  same folder is reported as already there and not linked twice. A skill or
+  command of the same name that is something else, in either place, is left
+  as it is and reported.
 
 ```sh
 plugins/kb-memory/hooks/install-omp-hooks.sh            # install

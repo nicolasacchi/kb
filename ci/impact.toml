@@ -555,6 +555,8 @@ unaffected_by = [
 reads = [
   # test-omp-beats.sh: KB_CODE_OMP_TS and KB_CODE_ANN_TS point into this directory
   "plugins/kb-code/hooks/",
+  # test-omp-beats.sh: the skill file that /kb-distill names must exist
+  "plugins/kb-memory/skills/kb-distill/SKILL.md",
 ]
 prune = true
 roots = ["plugins/kb-memory/"]
@@ -564,6 +566,48 @@ file = "plugins/kb-memory/hooks/tests/test-omp-beats.sh"
 path = "docs/live-sessions.md"
 kind = "text"
 reason = "a comment inside the TypeScript the script writes out"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/install-omp-hooks.sh"
+path = "plugins/*"
+kind = "text"
+reason = "this lane does not run the installer; ci-selfcheck does, through test-omp-install.sh"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-install.sh"
+path = "plugins"
+kind = "text"
+reason = "this lane does not run the installer test; ci-selfcheck does"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-install.sh"
+path = "plugins/*/skills/*/SKILL.md"
+kind = "text"
+reason = "this lane does not run the installer test; ci-selfcheck does"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-install.sh"
+path = "plugins/*/commands/*.md"
+kind = "text"
+reason = "this lane does not run the installer test; ci-selfcheck does"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-install.sh"
+path = "plugins/kb-memory/commands/kb-setup.md"
+kind = "text"
+reason = "this lane does not run the installer test; ci-selfcheck does"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-install.sh"
+path = "plugins/kb-memory/skills/kb-distill"
+kind = "text"
+reason = "this lane does not run the installer test; ci-selfcheck does"
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-install.sh"
+path = "plugins/kb-memory/skills/kb-verify"
+kind = "text"
+reason = "this lane does not run the installer test; ci-selfcheck does"
 
 # --- spa-image: `docker build --target spa` and `--target kb-code-spa` ------------
 # BuildKit builds only the target stage. Those two stages COPY web/package*.json,

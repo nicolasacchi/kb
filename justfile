@@ -78,6 +78,7 @@ doc-anchors:
     scripts/check-pinned-by.sh
     scripts/check-kt-amendments.sh
     scripts/check-claude-md.sh
+    scripts/check-harness-parity.sh
 
 # v0.44 F1 (I3) — compile-free proof that CI cannot pass without running, and
 # that the gates' own self-tests still pass. A step of ci.yml's supply-chain
@@ -124,6 +125,7 @@ ci-selfcheck:
     scripts/check-pinned-by.sh --self-test
     scripts/check-kt-amendments.sh --self-test
     scripts/check-claude-md.sh --self-test
+    scripts/check-harness-parity.sh --self-test
     plugins/kb-research/skills/kb-claims/claims.sh --self-test
     bash plugins/kb-memory/hooks/tests/test-omp-install.sh
 

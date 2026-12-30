@@ -171,12 +171,10 @@ function table(rows: Row[]): string {
 
 type FakeStats = { setBlocked(on: boolean, tool?: string): void };
 
-async function openTerm(page: Page, size: { width: number; height: number }, o: { blocked?: boolean } = {}): Promise<FakeStats> {
+async function openTerm(page: Page, size: { width: number; height: number }): Promise<FakeStats> {
   await page.setViewportSize(size);
   await installCloseWatcherStub(page);
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX, drive: true, viewer: "ws-e2eviewer01" })) as FakeStats;
-  // The live-status poll runs every 10 s: a block set before the page loads is there on the first read.
-  if (o.blocked) stats.setBlocked(true, "Bash");
   await mockView(page, 24);
   await page.goto(`${BASE}/term/${TERM_ID}`);
   await expect(page.locator("[data-kb-term-viewport]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -394,15 +392,18 @@ test.describe("PHUI0 phone layout probe", () => {
     // Busy: the choice bar (52), a guard line (20) and an attachment chip (44) on top of idle: at most 320.
     test(`phone terminal busy ${sz}`, async ({ page }, info) => {
       await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
-      await openTerm(page, size, { blocked: true });
-      await expect(page.locator(".kb-drive__choice")).toBeVisible({ timeout: 25_000 });
-      // A guard line: a tapped Ctrl-C says to hold it.
-      await page.locator('[data-testid="kb-drive-key-C-c"]').click();
-      await expect(page.locator(".kb-drive__caption")).toBeVisible();
+      const stats = await openTerm(page, size);
       // An attachment chip: a synthetic picture through the composer's file input.
       const png = Buffer.alloc(72, 0x5a);
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
       await page.setInputFiles('[data-testid="kb-drive-file"]', { name: "p.png", mimeType: "image/png", buffer: png });
+      await expect(page.locator(".kb-drive__attached")).toBeVisible();
+      // The question comes after it: while the agent asks, no file is written on the prompt.
+      stats.setBlocked(true, "Bash");
+      await expect(page.locator(".kb-drive__choice")).toBeVisible({ timeout: 25_000 });
+      // A guard line: a tapped Ctrl-C says to hold it.
+      await page.locator('[data-testid="kb-drive-key-C-c"]').click();
+      await expect(page.locator(".kb-drive__caption")).toBeVisible();
       await expect(page.locator(".kb-drive__attached")).toBeVisible();
       const rows = await record(page, info, "terminal-busy", size, TERM_PROBE);
       assertCaps(rows, sz, { closed: 320 });

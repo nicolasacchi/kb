@@ -88,7 +88,7 @@ vi.mock("./phone/PhoneTerminal", () => ({
     else if (term.element.parentElement !== host) host.appendChild(term.element);
   },
 }));
-vi.mock("./gfx", () => ({ attachGfx: () => ({ dispose() {}, setTheme() {} }) }));
+vi.mock("./gfx", () => ({ attachGfx: () => ({ dispose() {}, markLive() {}, onReset() {}, onFullJoin() {}, onGfxReset() {}, onImageDef() {}, notifyMetricsChanged() {}, setTheme() {}, media: {} }) }));
 vi.mock("./fonts", async (orig) => ({
   ...(await orig<typeof import("./fonts")>()),
   fontGate: () => ({ ready: Promise.resolve(true), done: Promise.resolve() }),

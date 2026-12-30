@@ -201,6 +201,8 @@ test.describe("CVTYPE phone 390x844", () => {
     const stats = await openPhone(page);
     await openPhoneReader(page);
     const sc = page.locator(SCROLL);
+    // A view that just opened goes to its end over a few frames: a position set meanwhile is lost to that.
+    await turnsSettled(page);
     await sc.evaluate((e) => {
       e.scrollTop = 120;
     });
@@ -208,6 +210,7 @@ test.describe("CVTYPE phone 390x844", () => {
     await turnsSettled(page);
     const before = await sc.evaluate((e) => e.scrollTop);
     expect(before).toBeGreaterThan(0);
+    expect(await sc.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop), "away from the end, which is kept in view when the room shrinks").toBeGreaterThan(200);
     const down = await geometry(page);
 
     await page.locator(PROXY).focus();
@@ -292,6 +295,8 @@ test.describe("CVTYPE phone 390x844", () => {
     const stats = await openPhone(page);
     await openPhoneReader(page);
     const sc = page.locator(SCROLL);
+    // A view that just opened goes to its end over a few frames: a position set meanwhile is lost to that.
+    await turnsSettled(page);
     await sc.evaluate((e) => {
       e.scrollTop = 120;
     });

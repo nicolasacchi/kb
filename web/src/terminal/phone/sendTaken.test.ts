@@ -7,7 +7,7 @@ const TERM = "abcd1234";
 const row = (over: Partial<TurnFacts> = {}): TurnFacts => ({ session_id: "s1", state: "waiting", blocked: false, since_unix: 100, ...over });
 
 function rig(harness: string, text = "run the tests", before: TurnFacts | undefined = row()) {
-  let now = before;
+  let now: TurnFacts | undefined = before;
   const listeners = new Set<() => void>();
   const say = vi.fn();
   const unsay = vi.fn();

@@ -232,7 +232,11 @@ changes a default.
    needs-you banner. Each capture costs a re-embed and reindex of that session;
    on a slow disk keep the interval long. Variables are listed in
    [configuration.md](configuration.md#plugin-environment-for-the-terminal-not-kbtoml-keys).
-3. **Status chips (model, context %, cost, mode, branch).** For Claude Code,
+3. **omp.** Run `plugins/kb-memory/hooks/install-omp-hooks.sh` from the plugin
+   checkout: it links kb's extension, skills and commands for omp. To update,
+   fast-forward the checkout (and run the script again when a skill was added),
+   then restart the omp sessions.
+4. **Status chips (model, context %, cost, mode, branch).** For Claude Code,
    wrap the user settings' `statusLine.command` with the plugin's tee, using the
    plugin directory's absolute path:
 

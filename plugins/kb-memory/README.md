@@ -11,7 +11,9 @@ Claude Code memory via the kb daemon. Three surfaces:
   opencode, Grok Build, and omp (Oh My Pi) — via per-harness
   capture/nudge adapters and, for omp, a TS extension (`kb-omp.ts`) plus
   `install-omp-hooks.sh`. Full detail, install modes, and the memory protocol
-  are in [`hooks/README.md`](hooks/README.md).
+  are in [`hooks/README.md`](hooks/README.md). For omp, one step: run that
+  script (it also links the skills and commands below for omp), fast-forward
+  the checkout to update, and restart the omp sessions.
 - **`/kb-distill`** (`skills/kb-distill/SKILL.md`) — the episodic→semantic
   bridge: distills one captured session (or a `--since` window) into 1–3
   durable, provenance-stamped memories — what was decided, what shipped, what

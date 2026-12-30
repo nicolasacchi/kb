@@ -3343,7 +3343,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
       openMore();
       for (const id of [TOOLS, QUEUED]) {
         expect(btn(id)!.disabled, id).toBe(true);
-        expect(btn(id)!.textContent, id).toContain("Not attached");
+        // The reason stands beside the row, and names it for a screen reader.
+        const why = btn(id)!.getAttribute("aria-describedby");
+        expect(why && document.getElementById(why)?.textContent, id).toBe("Not attached");
       }
     });
 

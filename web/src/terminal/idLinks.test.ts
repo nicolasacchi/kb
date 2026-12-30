@@ -85,11 +85,11 @@ describe("idLinksAtRow", () => {
   });
 
   it("so does an address that the program broke: an id on its second row is no link of its own", () => {
-    const head = `https://a.dev/${"x".repeat(25)}`;
+    const head = `https://a.dev/${"x".repeat(34)}`;
     const rows: Array<[string, boolean]> = [[` ${head}`, false], [` /s/${UUID} d-2`, false]];
-    expect(idLinksAtRow(src(rows), 1, 41, ON).map((r) => r.target.text)).toEqual(["d-2"]);
+    expect(idLinksAtRow(src(rows), 1, 50, ON).map((r) => r.target.text)).toEqual(["d-2"]);
     // With room left behind the address the rows are two things.
-    expect(idLinksAtRow(src(rows), 1, 60, ON).map((r) => r.target.text)).toEqual([UUID, "d-2"]);
+    expect(idLinksAtRow(src(rows), 1, 70, ON).map((r) => r.target.text)).toEqual([UUID, "d-2"]);
   });
 
   it("gates carry through to the row scan", () => {

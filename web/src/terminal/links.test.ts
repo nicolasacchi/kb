@@ -47,7 +47,7 @@ describe("linksAtRow", () => {
   });
 
   it("does not join across a row that is not a continuation", () => {
-    const l = linksAtRow(src([["https://a.dev/ab", false], ["cd", false]]), 1, 16);
+    const l = linksAtRow(src([["https://a.dev/ab", false], ["cd", false]]), 1, 30);
     expect(l).toEqual([]);
   });
 

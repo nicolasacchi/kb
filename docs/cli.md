@@ -162,7 +162,11 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     `status-ext-omp` (`<omp agent
                                     dir>/extensions/kb-memory.ts`
                                     exists, is not a dangling symlink,
-                                    and is current), and
+                                    and is current; with a current
+                                    extension, a plugin skill or command
+                                    that is neither under `<omp agent
+                                    dir>` nor in `~/.agents` is a WARN
+                                    naming it), and
                                     `status-samples-claude` /
                                     `status-samples-omp` (one live
                                     session of that harness carries a

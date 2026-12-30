@@ -1,0 +1,39 @@
+# Every difference between Claude Code and omp, as a written decision.
+# Checked by scripts/check-harness-parity.sh (its head explains the columns).
+kind	key	omp	proof	note
+hook	UserPromptSubmit	before_agent_start	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Recall and the prompt beat run for every prompt.
+hook	SessionStart:startup	session_start	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The start beat is sent here; the wake goes with the first prompt, because what session_start returns reaches nobody.
+hook	SessionStart:resume	session_switch	plugins/kb-memory/hooks/tests/test-omp-beats.sh	/resume swaps the session in place; a session resumed at launch starts with session_start.
+hook	SessionStart:clear	session_switch	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp starts a fresh conversation with /new, which swaps the session.
+hook	SessionStart:compact	session_compact	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The full wake comes back with the next prompt, also after a compaction in the middle of a turn.
+hook	Stop	session_stop	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Capture, nudge and the turn-end beat.
+hook	StopFailure	session_stop	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp has one stop event; a failed turn is read from its last assistant message.
+hook	SessionEnd	session_shutdown	plugins/kb-memory/hooks/tests/test-omp-beats.sh	Final capture and the end beat.
+hook	Notification	tool_approval_requested	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The blocked beat for an approval. Claude's notice for an idle prompt has no omp event; the turn-end beat of session_stop says the same.
+hook	PermissionRequest	tool_approval_requested	plugins/kb-memory/hooks/tests/test-omp-perm.sh	The page answers omp's approval through the extension.
+hook	PreToolUse	tool_call	plugins/kb-memory/hooks/tests/test-omp-beats.sh	The tool-start beat.
+hook	PreToolUse:AskUserQuestion	none	-	omp gives extensions no way to answer its question form. Nearest: the session shows as blocked, and the person answers with Up, Down and Enter from the page, the phone or the terminal.
+hook	PostToolUse	tool_call	plugins/kb-memory/hooks/tests/test-omp-beats.sh	omp's mid-turn capture and heartbeat are made before the tool runs, not after it.
+hook	PreCompact	session.compacting	plugins/kb-memory/hooks/tests/test-omp-capture-lifecycle.sh	Capture, and the recalled memories and slate go into the summary.
+claude-only	crates/kb-cli/src/commands/session_bundle.rs :: if harness != "claude" {	same	-	Export prints the harness name of every session that is not Claude's.
+claude-only	crates/kb-cli/src/commands/session_bundle.rs :: if harness == "claude" {	none	-	rehydrate places a transcript where only claude -r reads it. For an omp export the person gets the command that resumes it with omp instead.
+claude-only	crates/kb-cli/src/commands/session_bundle.rs :: if harness != "claude" {	none	-	After rehydrate of an omp capture the person reads that the copy is for reference and gets the resume command.
+claude-only	crates/kb-cli/src/commands/sessions.rs :: let harness_suffix = if harness == "claude"	same	-	The CLI leaves out the harness name for Claude, the usual case; an omp session shows it.
+claude-only	crates/kb-cli/src/commands/sessions.rs :: Some(h) if h != "claude"	same	-	The CLI leaves out the harness name for Claude, the usual case; an omp session shows it.
+claude-only	crates/kb-cli/src/commands/sessions.rs :: let harness_bit = if harness != "claude"	same	-	The CLI leaves out the harness name for Claude, the usual case; an omp session shows it.
+claude-only	crates/kb-cli/src/commands/sessions.rs :: harness != "claude") {	same	-	The CLI leaves out the harness name for Claude, the usual case; an omp session shows it.
+claude-only	crates/kb-cli/src/commands/sessions_handoff.rs :: if harness == Harness::Claude {	same	-	Only claude -r depends on the folder of the transcript; an omp session is resumed without that check.
+claude-only	crates/kb-cli/src/commands/slate.rs :: if h != "claude" && h != "unknown"	same	-	A statistics figure that counts posts of agents other than Claude; omp's posts are in it.
+claude-only	crates/kb-server/src/dispatch_keys.rs :: if harness != "claude" ||	same	-	The version picks the keys typed into Claude's approval prompt. omp's approval is answered through its extension, with no keys.
+claude-only	crates/kb-server/src/routes/dispatch_start.rs :: h == "claude"	same	-	After a daemon restart the harness is unknown, so an omp sender is re-read from the runner's record by the same path.
+claude-only	crates/kb-server/src/routes/sessions.rs :: body.harness == "claude"	same	-	Only Claude's status line reports plan limits. The limits of omp's plans come from the runner, which asks omp.
+claude-only	crates/kb-server/src/routes/terms.rs :: harness == Harness::Claude {	same	-	A handoff into Claude cannot be full screen; one into omp can.
+claude-only	crates/kb-term/src/profiles/mod.rs :: if fullscreen && req.harness == "claude"	same	-	Unsets a Claude variable for full screen; omp gets full screen from its overlay file.
+claude-only	crates/kb-term/src/profiles/mod.rs :: if req.auto_theme && req.harness == "claude"	same	-	omp follows the look through the themes in its overlay file.
+claude-only	crates/kb-term/src/runner/term_sessions.rs :: != Some("claude")	same	-	This function reads Claude's per-process record; omp's sessions are attested by their own function, from omp's terminal record.
+claude-only	crates/kb-term/src/wire.rs :: handoff && harness == Harness::Claude	same	-	A handoff into Claude stays classic; one into omp may be full screen.
+claude-only	web/src/components/HandoffPanel.tsx :: if (harness === "claude") return	same	-	The next line offers Continue in Claude Code for an omp session.
+claude-only	web/src/terminal/model/ModelDialog.tsx :: enabled: harness !== "claude"	same	-	The model list adds the names omp sessions have used; Claude gets its fixed families.
+claude-only	web/src/terminal/model/ModelDialog.tsx :: const may = harness === "claude"	same	-	The sentence says Claude may ask to confirm a model change in the terminal; omp's message has no such sentence.
+claude-only	web/src/terminal/model/models.ts :: if (harness === "claude") return out;	same	-	omp's list also holds the full names its sessions have used.
+claude-only	web/src/terminal/phone/choiceKeys.ts :: if (harness === "claude") return claudePlan();	same	-	The next lines give omp its keys for approvals and questions. For a plan review the phone's bar is read-only: answer it on the Dispatch page or in the terminal.
