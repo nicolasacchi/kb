@@ -850,12 +850,20 @@ cap_fingerprint() {
 cap_capture_exists() { compgen -G "$KB_SESSIONS_DIR/session-*-$(hook_sid_key "$1").html" >/dev/null 2>&1; }
 
 cap_req_bump() { # <base>
-  (
-    flock 8 || exit 0
-    n="$(cat "$1.req" 2>/dev/null)"
-    case "$n" in '' | *[!0-9]*) n=0 ;; esac
-    printf '%s\n' "$((n + 1))" >"$1.req"
-  ) 8>"$1.reqlock" 9>&- 2>/dev/null
+  local rc try
+  for try in 1 2 3 4 5; do
+    (
+      flock 8 || exit 0
+      # The cleanup removed the file while this one waited: lock the new one.
+      # Bounded: without a usable /dev/fd the test never succeeds.
+      [ /dev/fd/8 -ef "$1.reqlock" ] || [ "$try" = 5 ] || exit 3
+      n="$(cat "$1.req" 2>/dev/null)"
+      case "$n" in '' | *[!0-9]*) n=0 ;; esac
+      printf '%s\n' "$((n + 1))" >"$1.req"
+    ) 8>"$1.reqlock" 9>&- 2>/dev/null
+    rc=$?
+    [ "$rc" = 3 ] || return 0
+  done
   return 0
 }
 # The lock owner's identity (pid|start time), so a request that finds the lock
@@ -1153,6 +1161,8 @@ cap_tab_set() { # <file> <idx> <part id> <key>
 }
 cap_tab_del() { # <file> <idx>
   local tmp="$1.tmp.$$"
+  # No table: the redirect below would create an empty <file>.tmp that stays.
+  [ -f "$1" ] || return 0
   awk -F'\t' -v i="$2" '$1 != i' "$1" >"$tmp" 2>/dev/null && mv -f "$tmp" "$1" 2>/dev/null
   [ -s "$1" ] || rm -f "$1"
   return 0
@@ -2073,7 +2083,7 @@ capture_one() {
   SECONDS=0
   cap_pick_source "$tpath" "$sid"
   [ -f "$CAP_SRC" ] || return 0
-  local ldir key base g cur first=1
+  local ldir key base g cur first=1 reopened=0
   if command -v flock >/dev/null 2>&1 && ldir="$(hook_capture_lock_dir 2>/dev/null)" \
     && key="$(hook_capture_key "$tpath" 2>/dev/null)" \
     && mkdir -p "$ldir" 2>/dev/null && chmod 700 "$ldir" 2>/dev/null; then
@@ -2106,6 +2116,13 @@ capture_one() {
         exec 9>&-
         return 0
       fi
+    fi
+    # The cleanup (`kb doctor --hooks --fix`) may have removed the file between
+    # the open and the lock: a lock on that file excludes nobody.
+    if ! [ /dev/fd/9 -ef "$base.lock" ] && [ "$reopened" -lt 5 ]; then
+      reopened=$((reopened + 1))
+      exec 9>&-
+      continue
     fi
     cap_owner_write "$base"
     first=0

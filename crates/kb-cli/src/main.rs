@@ -807,11 +807,17 @@ enum Cmd {
         /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `save-*`,
         /// `distill-nudged-*`, `distill-scan-*` and `waked-*`. Also remove the
         /// temporary raw transcripts a killed capture left in the private
-        /// capture spool more than one hour ago. Every other `--hooks` check
-        /// stays read-only.
+        /// capture spool more than one hour ago, the capture lock sets nobody
+        /// has used for 30 days and the empty temporary files in that
+        /// directory older than one day. Every other `--hooks` check stays
+        /// read-only.
         // Provenance: D30 (v0.42)
         #[arg(long)]
         fix: bool,
+        /// With `--fix`: remove what `--fix` removes and do nothing else (no
+        /// check, no daemon, no output). The session-start hook runs this.
+        #[arg(long, requires_all = ["hooks", "fix"])]
+        gc_only: bool,
         /// Exit 1 when any check is WARN or FAIL (SKIP never trips it), so a
         /// script can gate on the report. Without it the exit code is 0
         /// whatever the report says. `cli-skew` and the off-host-copy
@@ -6345,8 +6351,13 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
             fix,
+            gc_only,
             strict,
         } => {
+            if gc_only {
+                commands::doctor::gc_hook_state();
+                return Ok(());
+            }
             if public_mirror {
                 let code = commands::doctor::public_mirror(cli.config.as_ref(), json)?;
                 if code != 0 {

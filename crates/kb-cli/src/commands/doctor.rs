@@ -57,6 +57,7 @@ use std::path::{Path, PathBuf};
 
 mod capture;
 mod capture_files;
+mod hook_gc;
 mod term;
 mod term_files;
 mod unsaved;
@@ -2987,6 +2988,10 @@ pub async fn hooks(
         gc_stale_slate_markers(&kb_dir, now)
     });
     checks.push(slate_marker_gc_check(cache_dir.as_deref(), now, removed));
+    // The capture lock directory; `--fix` removes the idle sets.
+    let locks = crate::commands::sessions_capture::publish_lock_dir();
+    let removed = fix.then(|| locks.as_deref().map_or(0, |d| hook_gc::sweep(d, now)));
+    checks.push(hook_gc::lock_dir_check(locks.as_deref(), now, removed));
     // i) queued remember writes + spooled captures (v0.44 X6).
     checks.push(outbox_check(cache_dir.as_deref()));
     // What a killed capture left behind; `--fix` removes the staging copies.
@@ -3044,6 +3049,27 @@ pub async fn hooks(
         print!("{}", render_human(&checks));
     }
     Ok(strict_exit_code(&checks, strict))
+}
+
+/// `--fix --gc-only`: the removals of `--fix` and nothing else - no check, no
+/// daemon, no output. The session-start hook runs it once a day.
+pub fn gc_hook_state() {
+    let now = chrono::Utc::now().timestamp();
+    if let Some(cache) = resolve_cache_dir() {
+        gc_stale_slate_markers(&cache.join("kb"), now);
+    }
+    if let Some(dir) = crate::commands::sessions_capture::publish_lock_dir() {
+        hook_gc::sweep(&dir, now);
+    }
+    if let Some(dir) = crate::commands::sessions_capture::spool_dir() {
+        capture_files::gc_spool_tmp(&dir, now);
+    }
+}
+
+/// How many files `--fix` would remove from the marker directory `kb_dir` and
+/// the capture lock directory: what `kb chores` counts.
+pub(crate) fn stale_hook_state(kb_dir: &Path, locks: Option<&Path>, now: i64) -> usize {
+    find_stale_slate_markers(kb_dir, now).len() + locks.map_or(0, |d| hook_gc::removable(d, now))
 }
 
 /// `--strict`: 1 when any check is WARN or FAIL, else 0. A SKIP (could not

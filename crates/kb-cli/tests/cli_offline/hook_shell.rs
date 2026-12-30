@@ -192,6 +192,13 @@ fn beat_hook_shell_tests() {
     run("test-beat.sh");
 }
 
+/// Old hook state is removed once a day, a removed lock file excludes nobody,
+/// and dropping a row from a missing table leaves no temporary file.
+#[test]
+fn hook_state_cleanup_shell_test() {
+    run("test-gc.sh");
+}
+
 #[test]
 fn wake_hook_shell_tests() {
     run("test-wake-slate.sh");

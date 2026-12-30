@@ -1880,6 +1880,7 @@ its default unless the row says otherwise.
 | `KB_CAPTURE_SEG_SPOOL_MAX` | 8 | `kb-capture-omp.sh` | setting | Parts of one session that may sit in the spool before no more are parked. |
 | `KB_CAPTURE_SEG_SPOOL_SC_MAX` | 67108864 | `kb-capture-omp.sh` | setting | Largest sidecar payload parked in the spool with a part; a bigger one is regenerated on the next pass. |
 | `KB_CAPTURE_SPOOL` | `$KB_CACHE_DIR/capture-spool`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-spool` | `kb-hook-lib.sh` | setting | Directory of the private capture spool. |
+| `KB_HOOK_GC` | on | `kb-wake.sh` (`hook_gc_daily` in `kb-hook-lib.sh`) | setting | `0` does not remove old hook state once a day. See "Removing old hook state". |
 | `KB_CAPTURE_LOCKS` | `$KB_CACHE_DIR/capture-locks`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-locks` | `kb-hook-lib.sh` | setting | Directory of the per-transcript capture locks. |
 | `KB_UNSAVED_DIR` | `$KB_CACHE_DIR/unsaved-sessions`, else `${XDG_CACHE_HOME:-~/.cache}/kb/unsaved-sessions` | `kb-hook-lib.sh`, `kb-omp.ts` | setting | Directory of the private copies of sessions their agent stopped saving. |
 | `KB_SAVE_CHECK` | on | `kb-beat.sh`, `kb-omp.ts` | setting | `0` does not watch whether the agent still saves its session. See "When omp stops saving a session". |
@@ -1939,6 +1940,27 @@ its default unless the row says otherwise.
 | `KB_BEAT_PID` | unset | `kb-beat.sh`, `kb-beat-throttle.sh`, `kb-beat-pretool.sh`, `kb-beat-permission.sh` | internal | The harness's pid, set by a script that starts `kb-beat.sh` in the harness's place, so the beat does not name that script. |
 | `KB_CAPTURE_RUN` | unset | `kb-capture-omp.sh` | internal | A marker the pass sets so its watchdog can find its own children. |
 | `KB_CAPTURE_ISOLATED` | unset | `kb-capture-omp.sh` | internal | Set to 1 when the script re-runs itself in its own session. |
+
+## Removing old hook state
+
+The first session start of a day runs `kb doctor --hooks --fix --gc-only`,
+detached, at the lowest CPU and IO priority and for at most ten minutes. The
+hook itself only reads the day stamp (`<cache>/kb/hooks-gc-day`). A `kb`
+without the flag does nothing.
+
+- Session markers in `<cache>/kb` with a known name prefix and older than 30
+  days (`kb doctor --hooks` lists the prefixes under `--fix`).
+- In the capture lock directory, a set (all files of one transcript) untouched
+  for 30 days, with no intent and no held lock, loses its locks, fingerprints,
+  request counter and caches. The tables of landed parts (`.seg`, `.seg.pend`,
+  `.cseg`), the plans (`.plan`, `.cplan`, `.target`) and parked parts stay: a
+  resumed session needs them, or it would leave superseded parts in the corpus.
+  Without the fingerprint it is captured once more, into the same file.
+- Empty temporary files there, older than one day.
+
+A locker checks, after it got a lock, that the path still names the file it
+opened, so a lock file removed while it waited is opened again. A script or a
+`kb` from before this check does not. Removal needs `flock`.
 
 ## Install — pick one
 

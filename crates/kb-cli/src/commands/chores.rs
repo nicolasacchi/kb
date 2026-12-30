@@ -3,8 +3,8 @@
 //! A THIN COMPOSITION of reads that already exist: the distill queue
 //! (`GET /api/sessions?undistilled=1`), the project slate's counts
 //! (`GET /api/slates`), the memory triage queue (`GET /api/memory/triage`),
-//! the resurface queue (`GET /api/kb/{kb}/resurface`) and a local scan of
-//! the hook marker directory. It prints one line per DUE chore, naming the
+//! the resurface queue (`GET /api/kb/{kb}/resurface`) and a local count of
+//! the hook state `kb doctor --hooks --fix` would remove. It prints one line per DUE chore, naming the
 //! skill to run and why, and stores nothing: the daemon schedules and runs
 //! nothing, the skills stay agent-layer (no in-daemon LLM, #10/#26), and a
 //! lane that cannot be read is reported as unavailable rather than guessed.
@@ -48,9 +48,8 @@ pub const SLATE_ROTATE_POSTS: u64 = 300;
 pub const TRIAGE_DUE_MIN: usize = 5;
 /// Resurface items at which a look is due.
 pub const RESURFACE_DUE_MIN: usize = 10;
-/// Hook marker files older than this many days are stale...
-pub const STALE_MARKER_DAYS: u64 = 14;
-/// ...and this many of them make a prune due.
+/// This many hook state files that `kb doctor --hooks --fix` would remove
+/// (idle for its 30 days) make a prune due.
 pub const STALE_MARKER_DUE_MIN: usize = 2_000;
 
 /// Days since the newest `weekly-review` note (what `/kb-weekly` writes) at
@@ -158,8 +157,8 @@ pub fn decide(i: &ChoreInputs) -> Vec<Chore> {
     if let Some(n) = i.stale_markers.filter(|n| *n >= STALE_MARKER_DUE_MIN) {
         out.push(Chore {
             id: "stale-markers",
-            skill: format!("`find <cache>/kb -type f -mtime +{STALE_MARKER_DAYS} -delete`"),
-            reason: format!("{n} hook marker files older than {STALE_MARKER_DAYS}d"),
+            skill: "`kb doctor --hooks --fix`".into(),
+            reason: format!("{n} hook state files nobody has used for 30d"),
         });
     }
     if let Some(Some(days)) = i
@@ -275,17 +274,14 @@ fn cache_dir() -> Option<PathBuf> {
     Some(base.join("kb"))
 }
 
-/// Count regular files under `dir` whose mtime is older than `days`.
-pub fn count_stale_markers(dir: &Path, days: u64, now: std::time::SystemTime) -> Option<usize> {
-    let cutoff = now.checked_sub(std::time::Duration::from_secs(days * 86_400))?;
-    let rd = std::fs::read_dir(dir).ok()?;
-    Some(
-        rd.filter_map(|e| e.ok())
-            .filter_map(|e| e.metadata().ok())
-            .filter(|m| m.is_file())
-            .filter(|m| m.modified().map(|t| t < cutoff).unwrap_or(false))
-            .count(),
-    )
+/// The capture lock directory to count idle sets in. Not for `--line`: it can
+/// hold 100,000 files, one `stat` each, and on a cold disk that alone outlasts
+/// the session-start hook's 3 s, which then loses the whole line, at every start.
+fn counted_lock_dir(line: bool) -> Option<PathBuf> {
+    if line {
+        return None;
+    }
+    super::sessions_capture::publish_lock_dir()
 }
 
 async fn get_json(client: &reqwest::Client, url: &str) -> reqwest::Result<Value> {
@@ -462,8 +458,13 @@ async fn gather(
         return Err(anyhow!("the daemon stopped answering"));
     }
 
-    let stale_markers =
-        cache.and_then(|d| count_stale_markers(d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
+    let stale_markers = cache.filter(|d| d.is_dir()).map(|d| {
+        super::doctor::stale_hook_state(
+            d,
+            counted_lock_dir(line).as_deref(),
+            chrono::Utc::now().timestamp(),
+        )
+    });
     let mut unchecked = lanes.unchecked.take();
     unchecked.sort_unstable();
     Ok(ChoreInputs {
@@ -892,19 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_markers_counts_only_old_regular_files() {
-        let dir = std::env::temp_dir().join(format!("kb-chores-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("fresh"), "x").unwrap();
-        std::fs::write(dir.join("old"), "x").unwrap();
-        // "Now" 30 days ahead makes both files older than the 14d cutoff;
-        // "now" itself makes neither stale.
-        let now = std::time::SystemTime::now();
-        assert_eq!(count_stale_markers(&dir, 14, now), Some(0));
-        let later = now + std::time::Duration::from_secs(30 * 86_400);
-        assert_eq!(count_stale_markers(&dir, 14, later), Some(2));
-        assert_eq!(count_stale_markers(&dir.join("missing"), 14, later), None);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn the_line_does_not_scan_the_capture_locks() {
+        assert_eq!(counted_lock_dir(true), None);
     }
 }

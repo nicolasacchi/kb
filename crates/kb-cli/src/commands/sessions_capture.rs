@@ -499,20 +499,30 @@ impl PublishLock {
             if std::fs::create_dir_all(&dir).is_err() {
                 return Self { _file: None };
             }
-            let f = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(dir.join(format!("publish-{sid}.plock")));
-            match f {
-                Ok(f) => {
-                    // SAFETY: flock on a valid, owned fd.
-                    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-                    Self {
-                        _file: if rc == 0 { Some(f) } else { None },
-                    }
+            let path = dir.join(format!("publish-{sid}.plock"));
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                let f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&path);
+                let Ok(f) = f else {
+                    return Self { _file: None };
+                };
+                // SAFETY: flock on a valid, owned fd.
+                if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                    return Self { _file: None };
                 }
-                Err(_) => Self { _file: None },
+                // `kb doctor --hooks --fix` removes idle lock files: a lock on
+                // a removed one excludes nobody, so open the new one. Bounded: on a
+                // file system without stable inode numbers it never matches.
+                if is_file_at(&f, &path) || tries >= 5 {
+                    // Opening does not move the mtime, and the cleanup goes by it.
+                    let _ = f.set_modified(std::time::SystemTime::now());
+                    return Self { _file: Some(f) };
+                }
             }
         }
         #[cfg(not(unix))]
@@ -520,6 +530,16 @@ impl PublishLock {
             let _ = sid;
             Self { _file: None }
         }
+    }
+}
+
+/// Whether `path` still names the file `f` has open.
+#[cfg(unix)]
+pub(crate) fn is_file_at(f: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (f.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
     }
 }
 

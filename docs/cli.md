@@ -66,7 +66,7 @@ kb --config F doctor --public-mirror [--json]
                                     on any, 0 clean. Excludes --hooks.
 kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
    [--daemon URL] [--json] [--fix]  integrity check, distinct from `kb
-   [--strict]                       daemon doctor` above. v0.44 F8:
+   [--gc-only] [--strict]           daemon doctor` above. v0.44 F8:
                                     `cli-skew` (this binary's stamp vs the
                                     daemon's /api/identity build_sha, with
                                     commits behind when git can resolve
@@ -247,8 +247,18 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     `capture-spool-tmp`: temporary raw
                                     transcripts a killed capture left in the
                                     private spool more than one hour ago;
-                                    `--fix` removes those too. Every other
-                                    check here stays read-only.
+                                    `--fix` removes those too.
+                                    `capture-locks`: the size of the capture
+                                    lock directory. `--fix` removes the lock
+                                    sets nobody has used for 30 days (lock
+                                    held or intent waiting: left; tables of
+                                    landed parts and segment plans: kept)
+                                    and empty temporary files older than one
+                                    day. `--fix --gc-only` does the removals
+                                    and nothing else (no check, no daemon,
+                                    no output): `kb-wake.sh` runs it once a
+                                    day. Every other check here stays
+                                    read-only.
                                     `capture-intent`: turn ends waiting for
                                     their detached capture, left untouched
                                     for more than 15 minutes. The hooks retry
@@ -1411,7 +1421,7 @@ kb inbox [--limit N] [--json] [--daemon URL]
                                     /api/dispatch, /api/slates, /api/proposals,
                                     /api/guest/drops. For one day in review
                                     rather than now, see `kb changes`.
-kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
+kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, hook state files `kb doctor --hooks --fix` would remove (`--line` leaves the capture lock directory out of that count), an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
 kb sessions backfill-project-key [--apply] [--daemon URL]
                                     fill NULL `project_key` from the row's

@@ -904,6 +904,28 @@ hook_detach_run() {
   return 0
 }
 
+# hook_gc_daily - once a day, start the removal of hook state nobody uses any
+# more (`kb doctor --hooks --fix --gc-only`: old session markers, idle capture
+# lock sets, empty temporary files), detached and at low priority. The hook only
+# pays for reading the day stamp. A `kb` without the flag does nothing.
+# KB_HOOK_GC=0 turns it off.
+hook_gc_daily() {
+  local dir day last="" low=()
+  [ "${KB_HOOK_GC:-}" != 0 ] || return 0
+  command -v kb >/dev/null 2>&1 || return 0
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
+  day="$(date +%Y-%m-%d)"
+  [ -r "$dir/hooks-gc-day" ] && IFS= read -r last <"$dir/hooks-gc-day"
+  [ "$last" != "$day" ] || return 0
+  # Stamped first: a cleanup that fails is tried again tomorrow, not at every start.
+  mkdir -p "$dir" 2>/dev/null && { printf '%s\n' "$day" >"$dir/hooks-gc-day"; } 2>/dev/null || return 0
+  command -v nice >/dev/null 2>&1 && low+=(nice -n 19)
+  command -v ionice >/dev/null 2>&1 && low+=(ionice -c 3)
+  command -v timeout >/dev/null 2>&1 && low+=(timeout 600)
+  hook_detach_run "" ${low[@]+"${low[@]}"} kb doctor --hooks --fix --gc-only
+  return 0
+}
+
 # _hook_mtime <path> - epoch seconds, 0 when it is gone. GNU stat has an -f of
 # its own (the file system, as text): only a number counts.
 _hook_mtime() {
@@ -970,12 +992,18 @@ hook_capture_lock_run() {
   base="$ldir/$key"
   if [ "${KB_CAPTURE_NO_FLOCK:-}" != 1 ] && command -v flock >/dev/null 2>&1; then
     (
-      exec 9>"$base.cap.lock" 2>/dev/null || exit 125
-      if [ "$wait_ms" -le 0 ]; then
-        flock -n 9 || exit 126
-      else
-        flock -w "$(hook_fmt_secs "$wait_ms")" 9 || exit 126
-      fi
+      # Bounded: without a usable /dev/fd the test below never succeeds.
+      for _ in 1 2 3 4 5; do
+        exec 9>"$base.cap.lock" 2>/dev/null || exit 125
+        if [ "$wait_ms" -le 0 ]; then
+          flock -n 9 || exit 126
+        else
+          flock -w "$(hook_fmt_secs "$wait_ms")" 9 || exit 126
+        fi
+        # The cleanup may have removed the file between the open and the lock: a
+        # lock on a removed file excludes nobody, so open the new one.
+        [ /dev/fd/9 -ef "$base.cap.lock" ] && break
+      done
       "$@" 9>&- # the lock lives in THIS subshell; the capture (and any orphan) must not inherit it
     )
     rc=$?

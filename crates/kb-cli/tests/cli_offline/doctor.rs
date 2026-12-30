@@ -157,3 +157,42 @@ fn doctor_warns_on_nonzero_decode_skips() {
         "warn detail should carry the count + the reindex hint, got: {detail}"
     );
 }
+
+/// What the session-start hook runs once a day: it removes old hook state and
+/// says nothing, and the flag means nothing without `--hooks --fix`.
+#[test]
+fn doctor_gc_only_removes_old_hook_state_in_silence() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join("cache/kb");
+    let locks = cache.join("capture-locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+    let key = "a".repeat(24);
+    let put = |path: std::path::PathBuf| {
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_modified(old).unwrap();
+        path
+    };
+    let lock = put(locks.join(format!("{key}.lock")));
+    let table = put(locks.join(format!("{key}.seg")));
+    let marker = put(cache.join("status-old"));
+    let run = |args: &[&str]| {
+        Command::cargo_bin("kb")
+            .unwrap()
+            .env("HOME", home.path())
+            .env("KB_HOME", home.path().join("kbhome"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env_remove("KB_CACHE_DIR")
+            .env_remove("KB_CAPTURE_LOCKS")
+            .env_remove("KB_CAPTURE_SPOOL")
+            .args(args)
+            .assert()
+    };
+    run(&["doctor", "--hooks", "--gc-only"]).failure();
+    assert!(lock.exists() && marker.exists());
+    run(&["doctor", "--hooks", "--fix", "--gc-only"])
+        .success()
+        .stdout("");
+    assert!(!lock.exists() && !marker.exists());
+    assert!(table.exists());
+}

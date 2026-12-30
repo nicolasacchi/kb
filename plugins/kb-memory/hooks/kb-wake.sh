@@ -144,6 +144,7 @@ recall_args=()
   hook_deadline_init() { :; }
   run_to() { shift; "$@"; }
   hook_export_identity() { :; }
+  hook_gc_daily() { :; }
   # No library, no rule for the URL: an overridden daemon gets no token.
   hook_kb_daemon_env() { [ -z "${KB_DAEMON_URL:-}" ] || export KB_CONFIG_DIR=/nonexistent/kb; }
   # No library, no size guard: the text goes out as it is.
@@ -159,6 +160,9 @@ hook_export_identity "$sid" "${KB_HARNESS:-$([ -n "${CLAUDE_PLUGIN_ROOT:-}" ] &&
 if [ -n "${KB_SESSIONS_DIR:-}" ] && [ -f "$(dirname "$0")/kb-capture.sh" ]; then
   bash "$(dirname "$0")/kb-capture.sh" --sweep </dev/null >/dev/null 2>&1 || true
 fi
+
+# Hook state nobody uses any more is removed once a day, in the background.
+hook_gc_daily
 
 # SL3 — the slate HYBRID block. `kb slate` is per-project shared working
 # state (who is on what, open questions, dead ends — NOT memory), read at
