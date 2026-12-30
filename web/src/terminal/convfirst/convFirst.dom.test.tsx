@@ -58,6 +58,7 @@ import { CAPTION } from "../phone/planSend";
 import { SETTLE_MS } from "../pressGuards";
 import { fakeDt } from "../upload.testkit";
 import { __resetTicketStash } from "../ticketStash";
+import { resetHideBarForTest } from "../barHide";
 import { ASK_MS, NOTHING_TO_SHOW } from "./useOpenView";
 
 const SID = "sid-1";
@@ -88,6 +89,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
+  resetHideBarForTest();
   resetOpenAsForTest();
   __resetTicketStash();
   clearConvPlaces();
@@ -313,9 +315,19 @@ describe("agents open as conversations", () => {
     await settle();
     expect(conversation()).not.toBeNull();
     expect(document.querySelector("[data-kb-cover]")).toBe(frame);
+    // The conversation in the terminal's place has the same slim bar, the same rows, and one way out.
+    expect(screen.getByTestId("kb-term-bar").hasAttribute("data-slim")).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Exit full screen" })).toHaveLength(1);
+    expect(screen.queryByTestId("kb-term-close")).toBeNull();
+    fireEvent.click(screen.getByTestId("kb-term-more"));
+    expect(screen.getByTestId("kb-term-more-close")).toBeTruthy();
+    expect(screen.getByTestId("kb-term-bar").hasAttribute("data-hide")).toBe(false);
+    fireEvent.click(screen.getByTestId("kb-term-more-hide-bar"));
+    expect(screen.getByTestId("kb-term-bar").hasAttribute("data-hide")).toBe(true);
     fireEvent.keyDown(composer(), { key: "F11", shiftKey: true });
     await settle();
     expect(cover()).toBeUndefined();
+    expect(screen.getByTestId("kb-term-bar").hasAttribute("data-hide")).toBe(false);
     expect(screen.getByTestId("kb-term-fullscreen").getAttribute("aria-label")).toBe("Full screen");
   });
 

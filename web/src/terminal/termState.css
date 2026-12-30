@@ -566,3 +566,161 @@
   border-top: 1px solid var(--rule);
   color: var(--ink-mute);
 }
+
+/* ---- Full screen: the slim bar (data-slim). ----
+ * 26 px in all: its 24 px buttons and one px above and below. The panel keeps
+ * no padding over it and no gap under it (its margin takes the panel's gap
+ * back), so the grid gains both. */
+.kb-term[data-kb-term-fullscreen]:not([data-kb-reader="full"]) {
+  padding-top: env(safe-area-inset-top, 0);
+}
+
+.kb-term .kb-term__bar[data-slim] {
+  flex: none;
+  height: 26px;
+  min-height: 0;
+  margin-bottom: calc(-1 * var(--pad-2));
+}
+
+/* The state stands before the name: what the agent does is what the list beside the page said. */
+.kb-term__bar[data-slim] .kb-term__state {
+  order: -1;
+}
+
+/* It waits for the operator: the pill is filled, over the word that says so. */
+.kb-term__bar[data-slim] .kb-term__state.kb-term__state--pill[data-mark="needs"],
+.kb-term__barnotice[data-kind="needs"] {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--warn) 24%, var(--bg-panel-2));
+  border-color: var(--warn);
+}
+
+/* A session that is only guessed: said in the name's tooltip here. */
+.kb-term__bar[data-slim] .kb-term__actions > .kb-term-binding {
+  display: none;
+}
+
+/* Exit says its word at every width (the kit clips a button's word in a narrow window). */
+.kb-term__bar[data-slim] .kb-term__vbtn .kb-ibtn__word {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  white-space: nowrap;
+}
+
+/* The list of terminals is not on screen: the switcher's number is how many of them wait, and there is none
+ * while nobody does. */
+.kb-term__bar[data-slim] .kb-term-switcher__count--badge {
+  display: none;
+}
+.kb-term__bar[data-slim] .kb-term-switcher__badge--sr {
+  position: static;
+  box-sizing: border-box;
+  width: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--pad-1);
+  clip-path: none;
+  line-height: 16px;
+}
+
+/* "Hide bar": the bar is out of the panel's flow, so the terminal has its room, and it comes OVER the text:
+ * nothing below it moves. Away, it stands above the window's edge; it is not `visibility: hidden`, because F6
+ * has to be able to give it the focus. Its ground reaches over the panel's side padding by shadows: padding
+ * would count in the width the header lays the icons out for. */
+.kb-term .kb-term__bar[data-hide] {
+  position: absolute;
+  top: env(safe-area-inset-top, 0);
+  right: var(--pad-2);
+  left: var(--pad-2);
+  z-index: var(--z-popover-hi);
+  margin-bottom: 0;
+  background: var(--bg-panel-2);
+  box-shadow:
+    calc(-1 * var(--pad-2)) 0 0 var(--bg-panel-2),
+    var(--pad-2) 0 0 var(--bg-panel-2),
+    0 1px 0 var(--rule-hi);
+  transition:
+    transform 0.12s ease-out,
+    opacity 0.12s ease-out;
+}
+.kb-term .kb-term__bar[data-hide="away"] {
+  transform: translateY(-110%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The strip that brings it: over the first pixels of whatever the pane shows. */
+.kb-term__edge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: var(--z-popover);
+  height: 4px;
+}
+
+/* The notice and the hint, in the middle of the top edge, over the text and under the bar. */
+.kb-term__overbar {
+  position: absolute;
+  top: env(safe-area-inset-top, 0);
+  right: 0;
+  left: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  padding: 0 var(--pad-3);
+  pointer-events: none;
+}
+/* The bar is over the text: what it would cover starts under it. The outcome of an action keeps one place, whether
+ * the bar is there or not (over a conversation it is low enough already). */
+.kb-term__bar[data-hide="shown"] ~ .kb-term__overbar {
+  top: calc(26px + env(safe-area-inset-top, 0));
+}
+.kb-term:has(> .kb-term__bar[data-hide]):not(:has(.kb-term__pane .kb-convview)) .kb-term__status-text {
+  top: calc(26px + var(--pad-1));
+}
+/* Below the bar of a conversation that lies over the terminal: its buttons stay in view. */
+.kb-term:has(.kb-term__pane .kb-convview) > .kb-term__overbar {
+  top: calc(var(--ctl-h) + var(--pad-3));
+}
+.kb-term__barnotice,
+.kb-term__barhint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+}
+.kb-term__barnotice {
+  font-weight: 600;
+}
+.kb-term__barnotice[data-kind="lost"] {
+  border-color: var(--warn);
+}
+
+/* The Conversation view over the window has a bar and an exit of its own. */
+.kb-term[data-kb-reader="full"] > :is(.kb-term__edge, .kb-term__overbar) {
+  display: none;
+}
+
+/* The Icon guide starts under the slim bar. */
+.kb-term[data-kb-term-fullscreen] .kb-term__guide {
+  top: calc(26px + var(--pad-1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-term .kb-term__bar[data-hide] {
+    transition: none !important;
+  }
+}

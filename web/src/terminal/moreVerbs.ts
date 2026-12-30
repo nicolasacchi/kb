@@ -7,6 +7,10 @@
 // A verb with a `bar` place is ALSO an icon button of the title bar: which group it sits in, how long
 // it is kept when the bar runs out of room, and what the Icon guide says about it. The menu keeps
 // every verb as a labelled row whatever the bar shows, so nothing is reachable only through an icon.
+//
+// In full screen the bar is SLIM: only the verbs with a `full` place are in it, in `SLIM_GROUPS` order, and
+// every other one is folded into More from the start (`TermHeader`). Close, which has no row while its icon
+// is always there, has one then (`CLOSE_VERB`), and `HIDE_BAR_VERB` is offered.
 
 import type { IconName } from "@kb/ui/iconVerbs";
 
@@ -23,6 +27,7 @@ export type MoreVerbId =
   | "find"
   | "expand"
   | "fullscreen"
+  | "hideBar"
   | "beside"
   | "swapSides"
   | "openAs"
@@ -30,6 +35,7 @@ export type MoreVerbId =
   | "screenReader"
   | "readouts"
   | "guide"
+  | "close"
   | "end";
 
 /** The bar's groups, left to right. A thin rule separates two groups that both show something. */
@@ -44,6 +50,9 @@ export const BAR_GROUPS: readonly { id: BarGroup; label: string }[] = [
   { id: "end", label: "End" },
   { id: "tail", label: "Menu and close" },
 ];
+
+/** The slim bar's groups, left to right: the way out stands last, in the corner. */
+export const SLIM_GROUPS: readonly BarGroup[] = ["view", "tools", "tail", "window"];
 
 export interface BarPlace {
   group: BarGroup;
@@ -63,14 +72,16 @@ export interface BarPlace {
    * switcher, Full screen, Panels); absent, it never folds (More and Close).
    */
   last?: number;
+  /** The icon stays in the slim bar of full screen, with its own `keep` and `last` there. Absent: it is only a row of More then. */
+  full?: { keep: number; last?: number };
   /** One line for the Icon guide. */
   what: string;
   /** What the button's tooltip adds to its name when the panel gives no hint of its own. */
   hint?: string;
   /** The button's test id when it is not `kb-term-bar-<id>` (the ids older tests and specs already use). */
   testId?: string;
-  /** A toggle that is ON wears another name and icon (Exit full screen). */
-  on?: { label: string; icon: IconName; what: string };
+  /** A toggle that is ON wears another name and icon, and may say a word beside it (Exit full screen). */
+  on?: { label: string; icon: IconName; what: string; word?: string };
 }
 
 export interface MoreVerb {
@@ -93,7 +104,7 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
     // The reader's main door. It is not one of the icons that fold while the text keeps its room:
     // it stays through all of them, through a Fit held for attention, the labels and the name's
     // give, and is the first of the last ones to go, before the switcher.
-    bar: { group: "view", keep: 0, last: 4, what: READER_WHAT, hint: READER_WHAT },
+    bar: { group: "view", keep: 0, last: 4, full: { keep: 0, last: 2 }, what: READER_WHAT, hint: READER_WHAT },
   },
   {
     id: "fit",
@@ -129,7 +140,7 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
     id: "find",
     label: "Find",
     icon: "Search",
-    bar: { group: "tools", keep: 4, what: "Search the terminal's scrollback.", testId: "kb-term-find-toggle" },
+    bar: { group: "tools", keep: 4, full: { keep: 1 }, what: "Search the terminal's scrollback.", testId: "kb-term-find-toggle" },
   },
   {
     id: "expand",
@@ -145,9 +156,10 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
       group: "window",
       keep: 0,
       last: 2,
+      full: { keep: 0 },
       what: "Fill the screen with the terminal.",
       testId: "kb-term-fullscreen",
-      on: { label: "Exit full screen", icon: "Collapse", what: "Return the terminal to the page." },
+      on: { label: "Exit full screen", icon: "Collapse", what: "Return the terminal to the page.", word: "Exit" },
     },
   },
 ];
@@ -190,11 +202,23 @@ export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text
 /** Menu only, after Commands: the model in the title bar is its button there, where the bar has room for it. */
 export const MODEL_VERB: MoreVerb = { id: "model", label: "Change model", icon: "Swap" };
 
+/** A setting, menu only, and only in full screen: the bar is out of the way until it is asked for (`barHide.ts`). */
+export const HIDE_BAR_VERB: MoreVerb = { id: "hideBar", label: "Hide bar", icon: "EyeOff" };
+
+/** Close: an icon of the bar, and in full screen, where the slim bar has none, a row before End. */
+export const CLOSE_VERB: MoreVerb = {
+  id: "close",
+  label: "Close",
+  icon: "X",
+  bar: { group: "tail", keep: 0, what: "Leave the terminal. It keeps running." },
+};
+
 /** The rows that are no icon of the bar, by the verb they follow. */
 const FOLLOWS: Partial<Record<MoreVerbId, MoreVerb>> = {
   conversation: CONVERSATION_ONLY_VERB,
   fontUp: FONT_RESET_VERB,
   commands: MODEL_VERB,
+  fullscreen: HIDE_BAR_VERB,
 };
 
 /** Every verb in menu order. */
@@ -205,6 +229,7 @@ export const MORE_VERBS: readonly MoreVerb[] = [
   }),
   ...SPLIT_GROUP,
   ...VIEW_GROUP,
+  CLOSE_VERB,
   END_VERB,
 ];
 
@@ -221,7 +246,7 @@ export function endLabel(remove: boolean): string {
 }
 
 /** The bar's icons that are not menu rows: they are drawn by the host, the shell or the header itself. */
-export type BarOnlyId = "terminals" | "panels" | "more" | "close";
+export type BarOnlyId = "terminals" | "panels" | "more";
 export type BarVerbId = MoreVerbId | BarOnlyId;
 
 export interface BarVerb {
@@ -237,11 +262,10 @@ const BAR_ONLY: readonly BarVerb[] = [
     id: "terminals",
     label: "Terminals",
     icon: "TerminalHub",
-    bar: { group: "tools", keep: 0, last: 3, what: "Switch to another terminal. The number counts the live ones." },
+    bar: { group: "tools", keep: 0, last: 3, full: { keep: 0, last: 1 }, what: "Switch to another terminal. The number counts the live ones; in full screen, the ones that wait for you." },
   },
   { id: "panels", label: "Panels", icon: "Panel", bar: { group: "window", keep: 0, last: 1, what: "Show or hide the panels beside the terminal." } },
-  { id: "more", label: "More", icon: "More", bar: { group: "tail", keep: 0, what: "Every action by name, the view settings and this guide." } },
-  { id: "close", label: "Close", icon: "X", bar: { group: "tail", keep: 0, what: "Leave the terminal. It keeps running." } },
+  { id: "more", label: "More", icon: "More", bar: { group: "tail", keep: 0, full: { keep: 0 }, what: "Every action by name, the view settings and this guide." } },
 ];
 
 /** The bar, left to right. Every id of one group is contiguous, in `BAR_GROUPS` order. */
@@ -283,6 +307,23 @@ export function barVerb(id: BarVerbId): BarVerb {
   if (v === undefined) throw new Error(`moreVerbs: ${id} is not a bar verb`);
   return v;
 }
+
+const SLIM_ORDER: readonly { id: BarGroup; label: string }[] = [
+  ...SLIM_GROUPS.map((id) => BAR_GROUPS.find((g) => g.id === id) as { id: BarGroup; label: string }),
+  ...BAR_GROUPS.filter((g) => !SLIM_GROUPS.includes(g.id)),
+];
+
+/**
+ * The groups of the bar, left to right: in full screen the slim bar's first. The others have nothing to show
+ * there, but they are listed: an icon of theirs that has the focus as full screen begins must still be in the
+ * page when the header folds it, or the focus is lost before More can take it.
+ */
+export function barGroups(slim: boolean): readonly { id: BarGroup; label: string }[] {
+  return slim ? SLIM_ORDER : BAR_GROUPS;
+}
+
+/** The verbs the slim bar of full screen does not show: they are rows of More there, in bar order. */
+export const SLIM_AWAY: readonly BarVerbId[] = BAR_VERBS.filter((v) => v.bar.full === undefined).map((v) => v.id);
 
 /** The test id of a bar button. */
 export function barTestId(v: BarVerb): string {

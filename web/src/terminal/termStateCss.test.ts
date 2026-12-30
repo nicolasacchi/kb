@@ -21,6 +21,32 @@ describe("termState.css: the bar's box never depends on what it shows", () => {
     expect(bar).not.toContain("max-height");
   });
 
+  it("full screen: the slim bar is 26 px in all and takes back the panel's gap; the 24 px buttons fit in it", () => {
+    const slim = rule(".kb-term .kb-term__bar[data-slim]");
+    expect(slim).toMatch(/(^|\s)height:\s*26px;/);
+    expect(slim).toMatch(/min-height:\s*0;/);
+    expect(slim).toMatch(/margin-bottom:\s*calc\(-1 \* var\(--pad-2\)\);/);
+    expect(rule('.kb-term[data-kb-term-fullscreen]:not([data-kb-reader="full"])')).toMatch(/padding-top:\s*env\(safe-area-inset-top, 0\);/);
+  });
+
+  it("a hidden bar is out of the flow in both its states, can take the focus, and takes no pointer while it is away", () => {
+    expect(rule(".kb-term .kb-term__bar[data-hide]")).toMatch(/position:\s*absolute;/);
+    const away = rule('.kb-term .kb-term__bar[data-hide="away"]');
+    expect(away).toMatch(/pointer-events:\s*none;/);
+    expect(away).not.toMatch(/visibility|display|position|height/);
+    expect(css.slice(css.lastIndexOf("@media (prefers-reduced-motion: reduce)"))).toMatch(/\[data-hide\] \{\s*transition:\s*none !important;/);
+  });
+
+  it("the notice and the hint of a hidden bar take no pointer, so the text under them is reached", () => {
+    expect(rule(".kb-term__overbar")).toMatch(/pointer-events:\s*none;/);
+    expect(rule(".kb-term__edge")).not.toContain("pointer-events");
+  });
+
+  it("the hint and an action's outcome are not under a hidden bar that has come over the text", () => {
+    expect(rule('.kb-term__bar[data-hide="shown"] ~ .kb-term__overbar')).toMatch(/top:\s*calc\(26px/);
+    expect(rule(".kb-term:has(> .kb-term__bar[data-hide]):not(:has(.kb-term__pane .kb-convview)) .kb-term__status-text")).toMatch(/top:\s*calc\(26px/);
+  });
+
   it("the Find box's match note is one line", () => {
     expect(rule(".kb-term__bar .kb-term__findnote")).toMatch(/white-space:\s*nowrap;/);
   });

@@ -74,7 +74,7 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
 import { ModelSwitchContext } from "./model/context";
-import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
+import { BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -84,6 +84,7 @@ import { FullscreenPortal } from "./FullscreenPortal";
 import { beforeMoved, countHits, findNext, FIND_START, type FindHit } from "./find";
 import { shortCountNote, useWholeHistory } from "./shortHistory";
 import { useFullscreen } from "./useFullscreen";
+import { setHideBar, useHideBar } from "./barHide";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
@@ -265,6 +266,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const hideRef = useRef(false);
   const fs = useFullscreen(panelEl, isMobile);
   const fsOn = fs.on && !isMobile;
+  const hideBar = useHideBar();
   // Read by the fit from the first one on: a panel that is mounted in full screen starts with its bounds.
   fullRef.current = fsOn;
   // The panel's box changes with the next layout: refit the FONT. The grid follows by itself
@@ -677,10 +679,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
     leavePanel();
   };
   /** Close: the panel goes away and the terminal is disconnected (the program runs on). */
-  const closePanel = (e: MouseEvent): void => {
+  const closeNow = (byFinger: boolean): void => {
     closeOnLeave();
-    leave(byTouch(e));
+    leave(byFinger);
   };
+  const closePanel = (e: MouseEvent): void => closeNow(byTouch(e));
 
   // iOS Safari has no CloseWatcher: the sheet takes one history entry of its
   // own so edge-swipe Back closes it instead of leaving the page.
@@ -814,6 +817,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     onOwner,
     // Entering or leaving full screen fits the grid by itself: desktop only, and only on a live stream.
     fullscreen: !isMobile && fs.settled,
+    barHidden: hideBar,
     covered: !isMobile && fs.covered,
     // A terminal launched from this window is fitted to it once, when it first goes live and is really new.
     fitOnOpen: props.fitOnOpen === true,
@@ -944,6 +948,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
       onSelect: fs.toggle,
       attrs: { "data-testid": "kb-term-more-fullscreen" },
     }),
+    ...(fs.on
+      ? [
+          row(HIDE_BAR_VERB, {
+            onSelect: () => setHideBar(!hideBar),
+            attrs: { "data-testid": "kb-term-more-hide-bar", role: "menuitemcheckbox", "aria-checked": String(hideBar) },
+          }),
+        ]
+      : []),
     // A page beside this one cannot be seen in full screen.
     ...(props.onOpenBeside && !fs.on
       ? [row(byId(SPLIT_GROUP, "beside"), { onSelect: props.onOpenBeside, attrs: { "data-testid": "kb-term-more-beside" } })]
@@ -991,9 +1003,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
       attrs: { "data-testid": "kb-term-more-readouts" },
     },
     row(byId(VIEW_GROUP, "guide"), { onSelect: () => setGuideOpen(true), attrs: { "data-testid": "kb-term-more-guide" } }),
+    ...(fs.on || props.onRequestEnd ? [{ rule: true } as MenuItem] : []),
+    // The slim bar of full screen has no Close.
+    ...(fs.on ? [row(CLOSE_VERB, { onSelect: () => closeNow(false), attrs: { "data-testid": "kb-term-more-close" } })] : []),
     ...(props.onRequestEnd
       ? [
-          { rule: true } as MenuItem,
           row(END_VERB, {
             label: endLabel(props.endRemove === true),
             onSelect: props.onRequestEnd,
@@ -1255,6 +1269,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           testId="kb-term-close"
           size="sm"
           className="kb-term__vbtn"
+          attrs={{ "data-bar-verb": "close" }}
           onClick={closePanel}
         />
       </TermHeader>

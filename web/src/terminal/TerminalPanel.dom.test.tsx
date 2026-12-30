@@ -332,6 +332,7 @@ import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
 import { FramedContext, __resetPageFullscreen, pageFullscreen } from "./pageFullscreen";
+import { resetHideBarForTest } from "./barHide";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
 import { CONV_HINT_TEXT } from "./convview/useConvViewPanel";
@@ -361,6 +362,7 @@ beforeEach(() => {
   // A test that failed while it unmounted never reached its own clear; its terminal is not this test's.
   clearPool();
   window.localStorage.clear();
+  resetHideBarForTest();
   terms.length = 0;
   lastSession = null;
   sessionStart.mockReset();
@@ -1343,9 +1345,12 @@ describe("full screen", () => {
     it("hands the page's grid back: the leaving take is sent, then the panel closes", async () => {
       await mountClosable();
       await enterFull();
+      // Close is a row of More there.
+      expect(q("kb-term-close")).toBeNull();
+      openMore();
       // The page's box again, as soon as full screen is left.
       box = { w: 1400, h: 800 };
-      act(() => q("kb-term-close")!.click());
+      act(() => q("kb-term-more-close")!.click());
       // Not closed in the click: the inline box has to be measured first.
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
@@ -1361,8 +1366,9 @@ describe("full screen", () => {
     it("a second press on Close while the first is waiting does not close at once: the leaving take still goes out, and the panel closes once", async () => {
       await mountClosable();
       await enterFull();
+      openMore();
       box = { w: 1400, h: 800 };
-      act(() => q("kb-term-close")!.click());
+      act(() => q("kb-term-more-close")!.click());
       // Full screen is off now; the close is waiting for the inline box.
       act(() => q("kb-term-close")!.click());
       expect(onClose).not.toHaveBeenCalled();
@@ -1393,8 +1399,9 @@ describe("full screen", () => {
       await mountClosable();
       await enterFull();
       act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
+      openMore();
       box = { w: 1400, h: 800 };
-      act(() => q("kb-term-close")!.click());
+      act(() => q("kb-term-more-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1608,6 +1615,49 @@ describe("full screen", () => {
     expect(rig.calls).toHaveLength(0);
     expect(confirmMock).not.toHaveBeenCalled();
     expect(text("kb-term-status")).toBe("The grid is owned by desk-1; Fit to window takes it.");
+  });
+
+  it("Hide bar is a row of More in full screen only; each change of it takes the grid once, and the bar coming over the text takes none", async () => {
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    const takes = (): number => rig.calls.filter((c) => c.url.endsWith("/take-size")).length;
+    const rest = async (): Promise<void> => {
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+    };
+    openMore();
+    expect(q("kb-term-more-hide-bar")).toBeNull();
+    expect(q("kb-term-more-close")).toBeNull();
+    box = { w: 2800, h: 1500 };
+    await act(async () => q("kb-term-more-fullscreen")!.click());
+    await rest();
+    const entered = takes();
+    openMore();
+    expect(q("kb-term-more-hide-bar")!.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(q("kb-term-more-hide-bar")!.getAttribute("aria-checked")).toBe("false");
+    box = { w: 2800, h: 1526 };
+    act(() => q("kb-term-more-hide-bar")!.click());
+    (document.activeElement as HTMLElement).blur();
+    await rest();
+    expect(takes()).toBe(entered + 1);
+    expect(q("kb-term-bar")!.hasAttribute("data-hide")).toBe(true);
+    // Over the text and away again: no take.
+    act(() => q("kb-term-more")!.focus());
+    expect(q("kb-term-bar")!.dataset.hide).toBe("shown");
+    act(() => q("kb-term-more")!.blur());
+    await new Promise((r) => setTimeout(r, 400));
+    await settle(4);
+    expect(q("kb-term-bar")!.dataset.hide).toBe("away");
+    expect(takes()).toBe(entered + 1);
+    openMore();
+    expect(q("kb-term-more-hide-bar")!.getAttribute("aria-checked")).toBe("true");
+    box = { w: 2800, h: 1500 };
+    act(() => q("kb-term-more-hide-bar")!.click());
+    await rest();
+    expect(takes()).toBe(entered + 2);
+    expect(q("kb-term-bar")!.hasAttribute("data-hide")).toBe(false);
   });
 
   it("closing the panel leaves full screen; so does unmounting it", async () => {

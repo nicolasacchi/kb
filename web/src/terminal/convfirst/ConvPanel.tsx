@@ -27,6 +27,7 @@ import { toast } from "../../lib/toast";
 import { AgentLarge } from "../agents/AgentLarge";
 import { TermAnswer } from "../answer/TermAnswer";
 import { askingOf } from "../answer/answerModel";
+import { setHideBar, useHideBar } from "../barHide";
 import { focusBack, focusFirstControl, isLeaveKey, phonePanelFocus } from "../barFocus";
 import { composeHere } from "../composeHere";
 import { closeOpenTerminal } from "../enginePool";
@@ -42,7 +43,7 @@ import { useLimitChip } from "../limits/useUsageLimits";
 import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
 import { ModelSwitchContext } from "../model/context";
-import { END_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
+import { CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
 import { coloursItem, useTerminalLook } from "../useTerminalLook";
@@ -279,10 +280,11 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     if (phone && popSheetEntry()) return;
     props.onClose?.(byFinger, phone && !hideRef.current);
   };
-  const close = (e: MouseEvent): void => {
+  const closeNow = (byFinger: boolean): void => {
     closeOpenTerminal(termId);
-    leave(byTouch(e));
+    leave(byFinger);
   };
+  const close = (e: MouseEvent): void => closeNow(byTouch(e));
   const back = (): void => leave(false);
   const hide = (): void => {
     hideRef.current = true;
@@ -294,6 +296,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   useTouchGuard(phone ? panelEl : null);
   // The page's, as in the terminal: the switch between the two keeps it.
   const fs = useFullscreen(panelEl, phone);
+  const hideBar = useHideBar();
   const phoneFullscreen = useToggleOrSay(fs, () => toast.info(FULLSCREEN_FAILED));
 
   const [moreActions] = useState(createMoreActions);
@@ -483,6 +486,14 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     ...(changeModel ? [item(MODEL_VERB, "kb-term-more-model", { onSelect: changeModel })] : []),
     item(verb(VERBS_GROUP, "find"), "kb-term-more-find", { onSelect: openFind }),
     item(verb(VERBS_GROUP, "fullscreen"), "kb-term-more-fullscreen", { label: fs.on ? "Exit full screen" : "Full screen", onSelect: fs.toggle }),
+    ...(fs.on
+      ? [
+          item(HIDE_BAR_VERB, "kb-term-more-hide-bar", {
+            onSelect: () => setHideBar(!hideBar),
+            attrs: { role: "menuitemcheckbox", "aria-checked": String(hideBar) },
+          }),
+        ]
+      : []),
     ...(props.onOpenBeside && !fs.on ? [item(verb(SPLIT_GROUP, "beside"), "kb-term-more-beside", { onSelect: props.onOpenBeside })] : []),
     ...(props.onSwapSides && !fs.on ? [item(verb(SPLIT_GROUP, "swapSides"), "kb-term-more-swap", { onSelect: props.onSwapSides })] : []),
     { rule: true },
@@ -508,9 +519,10 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
           },
         ]
       : []),
+    ...(fs.on || props.onRequestEnd ? [{ rule: true } as MenuItem] : []),
+    ...(fs.on ? [item(CLOSE_VERB, "kb-term-more-close", { onSelect: () => closeNow(false) })] : []),
     ...(props.onRequestEnd
       ? [
-          { rule: true } as MenuItem,
           item(END_VERB, "kb-term-end", { label: endLabel(props.endRemove === true), onSelect: props.onRequestEnd, disabled: props.endPending === true }),
         ]
       : []),
@@ -556,7 +568,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
         moreItems={moreItems}
         bar={bar}
       >
-        <IconBtn label="Close" icon={<Icon.X aria-hidden="true" />} testId="kb-term-close" size="sm" className="kb-term__vbtn" onClick={close} />
+        <IconBtn label="Close" icon={<Icon.X aria-hidden="true" />} testId="kb-term-close" size="sm" className="kb-term__vbtn" attrs={{ "data-bar-verb": "close" }} onClick={close} />
       </TermHeader>
       {says}
       {conversation}

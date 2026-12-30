@@ -9,13 +9,16 @@ import {
   BAR_GROUPS,
   BAR_GUIDE,
   BAR_VERBS,
+  CLOSE_VERB,
   END_VERB,
   FONT_RESET_VERB,
   MORE_VERBS,
   MORE_VERB_IDS,
+  SLIM_AWAY,
   VERBS_GROUP,
   VIEW_GROUP,
   barGroup,
+  barGroups,
   barTestId,
   barVerb,
   coloursLabel,
@@ -37,7 +40,7 @@ const PHONE_LABELS: Partial<Record<MoreVerbId, string>> = {
 };
 
 describe("moreVerbs", () => {
-  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Expand output, Full screen, the second terminal, then View, then End alone", () => {
+  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Expand output, Full screen, Hide bar, the second terminal, then View, then Close and End", () => {
     expect(MORE_VERB_IDS).toEqual([
       "conversation",
       "conversationOnly",
@@ -51,6 +54,7 @@ describe("moreVerbs", () => {
       "find",
       "expand",
       "fullscreen",
+      "hideBar",
       "beside",
       "swapSides",
       "openAs",
@@ -58,6 +62,7 @@ describe("moreVerbs", () => {
       "screenReader",
       "readouts",
       "guide",
+      "close",
       "end",
     ]);
     expect(VERBS_GROUP.map((v) => v.id)).toEqual(["conversation", "fit", "release", "fontDown", "fontUp", "commands", "find", "expand", "fullscreen"]);
@@ -161,6 +166,24 @@ describe("the title bar's icon toolbar (derived from the same list)", () => {
     expect(MORE_VERB_IDS).toContain("conversation");
     // Whatever can fold is a row of the menu, so folding never hides an action.
     for (const v of BAR_VERBS.filter((x) => x.bar.keep > 0)) expect(MORE_VERB_IDS, v.id).toContain(v.id);
+  });
+
+  it("the slim bar of full screen: Conversation, Terminals, Find, More and the way out in the corner; every other verb is a row of More", () => {
+    expect(barGroups(false)).toBe(BAR_GROUPS);
+    const slim = barGroups(true).flatMap((g) => barGroup(g.id).filter((v) => v.bar.full !== undefined));
+    expect(slim.map((v) => v.id)).toEqual(["conversation", "terminals", "find", "more", "fullscreen"]);
+    // The groups with nothing in it come last, and all are there: the header folds an icon out of them, focus and all.
+    expect(barGroups(true).map((g) => g.id)).toEqual(["view", "tools", "tail", "window", "grid", "text", "end"]);
+    expect(SLIM_AWAY).toEqual(["fit", "release", "fontDown", "fontUp", "commands", "expand", "panels", "end", "close"]);
+    // Nothing is lost: what the slim bar does not show is a row. The side panels are not on screen there.
+    for (const id of SLIM_AWAY.filter((x) => x !== "panels")) expect(MORE_VERB_IDS, id).toContain(id);
+    // More and the way out never fold; the others do, Find first.
+    expect(slim.filter((v) => v.bar.full!.keep === 0 && v.bar.full!.last === undefined).map((v) => v.id)).toEqual(["more", "fullscreen"]);
+    expect(slim.filter((v) => v.bar.full!.keep > 0).map((v) => v.id)).toEqual(["find"]);
+    expect(barVerb("conversation").bar.full!.last).toBeGreaterThan(barVerb("terminals").bar.full!.last!);
+    // The way out says its word; its row of More and its accessible name say the whole of it.
+    expect(barVerb("fullscreen").bar.on).toMatchObject({ label: "Exit full screen", word: "Exit" });
+    expect(barVerb("close").label).toBe(CLOSE_VERB.label);
   });
 
   it("the two text sizes are one unit: same group, same keep, side by side; no other two foldable icons tie", () => {

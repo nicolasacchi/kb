@@ -59,6 +59,7 @@ const order: string[] = [];
 
 interface Over {
   fullscreen?: boolean;
+  barHidden?: boolean;
   covered?: boolean;
   owner?: string | null;
   /** The list cannot vouch for the grid's owner (the panel passes `undefined`). */
@@ -117,6 +118,7 @@ function render(): void {
         onBeforeFit={() => order.push("before")}
         say={(s) => said.push(s)}
         fullscreen={over.fullscreen}
+        barHidden={over.barHidden}
         covered={over.covered}
         fitOnOpen={over.fitOnOpen}
         live={over.streamLive}
@@ -399,6 +401,50 @@ describe("entering and leaving full screen fits the grid to the window", () => {
     set({ owner: "kb-term" });
     await frame(6);
     expect(takes()).toEqual([]);
+  });
+});
+
+describe("hiding the title bar in full screen", () => {
+  it("one take when it is hidden and one when it is back for good, each for the box of then; a render between them takes nothing", async () => {
+    over = { fullscreen: true, barHidden: false };
+    render();
+    await frame(4);
+    expect(takes()).toHaveLength(0);
+    box = { w: FULL.w, h: FULL.h + 26 };
+    set({ barHidden: true });
+    await frame(4);
+    expect(takes()).toEqual([{ ...dimsOf(box), viewer: "ws-abc1234567" }]);
+    // The bar comes over the text and goes: the panel renders, its box is the same.
+    set({});
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+    over.streamGrid = dimsOf(box);
+    box = { ...FULL };
+    set({ barHidden: false });
+    await frame(4);
+    expect(takes()).toHaveLength(2);
+    expect(takes()[1]).toEqual({ ...dimsOf(FULL), viewer: "ws-abc1234567" });
+  });
+
+  it("entering with the bar hidden is one take, like any entering; outside full screen the setting takes nothing", async () => {
+    render();
+    set({ barHidden: true });
+    await frame(4);
+    expect(takes()).toHaveLength(0);
+    box = { w: FULL.w, h: FULL.h + 26 };
+    set({ fullscreen: true });
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("goes by the rules of entering: another client's grid is left alone, and it is said", async () => {
+    over = { fullscreen: true, barHidden: false, owner: "desk-1" };
+    render();
+    box = { w: FULL.w, h: FULL.h + 26 };
+    set({ barHidden: true });
+    await frame(4);
+    expect(takes()).toHaveLength(0);
+    expect(said).toHaveLength(1);
   });
 });
 

@@ -63,6 +63,9 @@
 // hidden (a background tab does not take the grid, and nothing is made up for
 // when it is shown again); in full screen the side panels are not a cause.
 //
+// "Hide bar" (`barHide.ts`), switched on or off in full screen, changes the box like entering does and is
+// fitted by the same rule, once. The bar coming over the text and going again changes no box, so no grid.
+//
 // The terminal of a page that another one covers in full screen is out of sight: nothing is sent for it, and
 // what would have been is looked at once when it is on screen again. It keeps its own box meanwhile, so that
 // is one take when the box is another one by then (or it was full screen itself), and none otherwise.
@@ -113,6 +116,8 @@ export interface GridControlsProps {
    * automatic fit at all: neither this one nor the one that follows the window.
    */
   fullscreen?: boolean;
+  /** "Hide bar" is on. Its change while the panel is in full screen runs the automatic fit, like entering. */
+  barHidden?: boolean;
   /** Another terminal of the page covers this one in full screen: nothing is sent until it is seen again. */
   covered?: boolean;
   /**
@@ -220,7 +225,7 @@ export interface GridActions {
  * without asking.
  */
 export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | null): GridActions {
-  const { termId, harness, viewer, owner, say, onOwner, fullscreen, fitOnOpen, live, startedUnix } = props;
+  const { termId, harness, viewer, owner, say, onOwner, fullscreen, barHidden, fitOnOpen, live, startedUnix } = props;
   const covered = props.covered === true;
   const confirm: ConfirmFn = confirmFn ?? (async () => false);
   const queryClient = useQueryClient();
@@ -671,6 +676,15 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     if (due !== null) fitWhenSettled(due);
     else fitWhenSettled("follow", before.box);
   }, [termId, fullscreen, covered, follows, cancelAuto, fitWhenSettled, hostBox]);
+
+  // The title bar was hidden or brought back for good, in full screen: the box is another one. Together with an
+  // entering or a leaving it is that one's fit.
+  const barWas = useRef({ termId, fullscreen, barHidden });
+  useEffect(() => {
+    const was = barWas.current;
+    barWas.current = { termId, fullscreen, barHidden };
+    if (was.termId === termId && was.fullscreen === true && fullscreen === true && was.barHidden !== barHidden) fitWhenSettled();
+  }, [termId, fullscreen, barHidden, fitWhenSettled]);
 
   // The first time a terminal is live after it was opened or switched to in this
   // window, the grid is fitted ONCE: it follows the window (a grid the web owns

@@ -13,6 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openTermMore, pressTermMoreRow, TERM_MORE_MENU } from "./fixtures/term-more";
 import { decodePng, forceDom, pixel, type Rgb } from "./spa-terminal-gfx-lib";
 import {
   Api, MAIN, OFF, TTL, alive, procStateOf, PORT_MAIN, PORT_TTL, PORT_OFF,
@@ -1618,10 +1619,11 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   // Escape is not bound by the overlay: it stays open
   await page.keyboard.press("Escape");
   expect((await fullState(page)).overlay).toBe(true);
-  // the bar is a slim header with Fit, Release (when owned), Find and Exit
-  for (const id of ["kb-term-fit", "kb-term-find-toggle", "kb-term-fullscreen", "kb-term-close"]) {
+  // the bar is slim: Find, More and Exit stay in it, Fit and Close are rows of More
+  for (const id of ["kb-term-find-toggle", "kb-term-more", "kb-term-fullscreen"]) {
     await expect(page.locator(`[data-testid="${id}"]`)).toBeVisible();
   }
+  for (const id of ["kb-term-fit", "kb-term-close"]) await expect(page.locator(`[data-testid="${id}"]`)).toHaveCount(0);
 
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => (await fullState(page)).overlay).toBe(false);
@@ -1638,7 +1640,7 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   const pageGrid = `${paged.cols}x${paged.rows}`;
   const screenGrid = `${full.cols}x${full.rows}`;
   expect(paged.font, "the page's fit lands on the default font").toBe(14);
-  await page.locator('[data-testid="kb-term-close"]').click();
+  await pressTermMoreRow(page, "kb-term-more-close");
   await expect(page.locator('[data-testid="kb-terminal"]')).toHaveCount(0);
   // Closing from full screen is leaving it: the page's grid is handed back by ONE take, and that take was
   // sent before the panel went away (read here with no wait: it is already counted once the panel is gone).
@@ -1690,7 +1692,8 @@ test("FUTERMFULL: Close inside a still unanswered entering take: the leaving tak
   await page.setViewportSize({ width: 1280, height: 720 });
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
   // The runner's answer to a take-size is held back while `hold` is set: the window a fast Close falls into.
-  const HOLD_MS = 800;
+  // Under the 2 s that a Close waits for it (CLOSE_TAKE_WAIT_MS), over what opening More takes.
+  const HOLD_MS = 1800;
   let hold = false;
   /** Every take-size in the order it was asked and let through: `ask CxR`, `pass CxR`. */
   const wire: string[] = [];
@@ -1716,9 +1719,11 @@ test("FUTERMFULL: Close inside a still unanswered entering take: the leaving tak
   await expect.poll(() => takes().length, { timeout: 15_000 }).toBe(2);
   const screenGrid = takes()[1];
   expect(screenGrid, "entering asks for the screen's grid").not.toBe(pageGrid);
+  // Close is a row of More there: with the menu open first, only the press is inside the held take.
+  await openTermMore(page);
   // Close at once: the entering take is on the wire and not answered yet.
   expect(wire, "the entering take is still held when Close is pressed").toEqual([`ask ${pageGrid}`, `pass ${pageGrid}`, `ask ${screenGrid}`]);
-  await page.locator('[data-testid="kb-term-close"]').click();
+  await page.locator(`${TERM_MORE_MENU} [data-testid="kb-term-more-close"]`).click();
   await expect(page.locator('[data-testid="kb-terminal"]')).toHaveCount(0, { timeout: 15_000 });
   // The leaving take was sent only after the entering one got through, and before the panel went away (read
   // with no wait: it is already on the wire once the panel is gone). Its own answer is not waited for.

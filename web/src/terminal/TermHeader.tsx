@@ -30,8 +30,14 @@
 //               that cannot hold it, it takes the whole bar until it closes (`data-find="over"`);
 //   `readouts`  the grid / font / input / cropped readouts, always in the DOM (hidden), shown by the menu.
 // The status chips (`StatusChips`) are the single home of the typed live status.
+//
+// In full screen the desktop bar is SLIM (`data-slim`): the state, the name and the context on the left, the
+// verbs with a `full` place (`moreVerbs.ts`) on the right. The rest is what a narrow bar does anyway: the other
+// verbs count as folded from the start, so More has them, wears the mark of one that asks for attention and
+// takes the focus of one that goes. The words that are not drawn are in the name's tooltip and description.
+// With "Hide bar" on, the slim bar stands outside the window's edge until it is wanted (`barHide.ts`).
 
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
@@ -46,10 +52,12 @@ import { RUN_LABEL } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
 import { noteTermTitle } from "./termEdits";
 import { useTermTitle, type TermTitle } from "./useTermTitle";
-import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
+import { BAR_VERBS, SLIM_AWAY, barGroup, barGroups, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
 import { foldTakes, layBar, type BarLay, type BarRoom, type FoldItem, type TextPiece } from "./barFold";
 import { NOT_FOUND, phaseWord } from "./phaseWord";
 import { inTerminal } from "./barFocus";
+import { PRESUMED_LABEL } from "./BindingChip";
+import { BAR_HINT_MS, barHint, takeBarHint, useBarPeek, useHideBar } from "./barHide";
 import "./termState.css";
 
 export type HeaderPhase = string;
@@ -108,7 +116,7 @@ export interface TermHeaderProps {
   needsYou?: boolean;
   /** The harness reports it is working: the state mark is the working shape. */
   working?: boolean;
-  /** Desktop: the panel is in full screen. The side panels are not on screen then, so there is no Panels control. */
+  /** Desktop: the panel is in full screen: the bar is slim. The side panels are not on screen then, so there is no Panels control. */
   fullscreen?: boolean;
   /**
    * TERMUI (desktop): the verbs on offer as icon buttons, in any order. Each is also a row of the More
@@ -262,15 +270,16 @@ interface BarWidths {
  * 0, the one write, before the first read): the caller writes the bar's own count back. So the
  * widths do not depend on the bar's width, and one measure serves every width.
  * `held` are the icons that ask for attention now: they stay in the bar while the first tier folds.
+ * `slim`: only the verbs of the slim bar are counted, each with its place there.
  */
-function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: ReadonlySet<string>): BarWidths | null {
+function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: ReadonlySet<string>, slim: boolean): BarWidths | null {
   if (bar.querySelector(".kb-term__chips") !== null) bar.setAttribute("data-chips", "0");
   const tools = bar.querySelector<HTMLElement>(".kb-term__tools");
   const unit = tools?.querySelector<HTMLElement>('[data-group="tail"] .kb-term__vbtn')?.offsetWidth ?? 0;
   if (tools === null || unit === 0) return null;
   const gap = px(getComputedStyle(bar).columnGap);
   const slot = tools.querySelector<HTMLElement>(".kb-term__actions");
-  const text: BarRoom = { fixed: 0, chip: outer(slot?.querySelector<HTMLElement>(".kb-term-binding") ?? null), labels: 0, name: 0, nameFloor: 0 };
+  const text: BarRoom = { fixed: 0, chip: slim ? 0 : outer(slot?.querySelector<HTMLElement>(".kb-term-binding") ?? null), labels: 0, name: 0, nameFloor: 0 };
   for (const el of leadItems(bar)) {
     if (el.classList.contains("kb-term__name")) {
       const room = nameRoom(el);
@@ -301,6 +310,8 @@ function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: Readon
   const switcher = slot?.querySelector<HTMLElement>('[data-bar-verb="terminals"]') ?? null;
   const items: FoldItem[] = [];
   for (const v of BAR_VERBS) {
+    const place = slim ? v.bar.full : v.bar;
+    if (place === undefined) continue;
     let width = unit;
     if (v.id === "commands") {
       if (!slot?.querySelector('[data-bar-verb="commands"]')) continue;
@@ -308,7 +319,9 @@ function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: Readon
       if (switcher === null) continue;
       width = switcher.offsetWidth;
     } else if (!offered.has(v.id)) continue;
-    items.push({ id: v.id, group: v.bar.group, width, keep: v.bar.keep, unit: v.bar.unit, hold: held.has(v.id), last: v.bar.last });
+    // The one button with a word beside its icon; it never folds in the slim bar, so it can be read there.
+    else if (slim && v.bar.on?.word !== undefined) width = wide(tools.querySelector(`[data-bar-verb="${v.id}"]`)) || unit;
+    items.push({ id: v.id, group: v.bar.group, width, keep: place.keep, unit: v.bar.unit, hold: held.has(v.id), last: place.last });
   }
   return { items, room: text, rule };
 }
@@ -390,6 +403,47 @@ const StateDot = memo(function StateDot({ phase, mark, word }: { phase: HeaderPh
 });
 
 const BarChips = memo(StatusChips);
+
+/** The phases of a connection that is gone. One that is made again counts only after the terminal was live (`DeskBar`). */
+const LOST: ReadonlySet<HeaderPhase> = new Set(["reconnecting", "expired", "blocked"]);
+
+/**
+ * What stands at the window's top edge while the bar is hidden: the strip that brings it, a small notice of what
+ * the bar would say when the agent waits or the connection is lost, and, for a moment, the hint. The strip takes
+ * the pointer's events, so a program under it that uses the mouse does not get them; the other two take none.
+ */
+function HiddenBar({ edge, says, hint }: { edge: Ref<HTMLDivElement>; says: { mark: StateMarkState; word: string; kind: "needs" | "lost" } | null; hint: string }) {
+  const [hinting, setHinting] = useState(false);
+  useEffect(() => {
+    if (takeBarHint()) setHinting(true);
+  }, []);
+  useEffect(() => {
+    if (!hinting) return;
+    const timer = window.setTimeout(() => setHinting(false), BAR_HINT_MS);
+    return () => window.clearTimeout(timer);
+  }, [hinting]);
+  return (
+    <>
+      <div className="kb-term__edge" data-testid="kb-term-bar-edge" aria-hidden="true" ref={edge} onMouseDown={keepFocus} />
+      <div className="kb-term__overbar" data-testid="kb-term-bar-over">
+        {says ? (
+          // The pill it repeats is still in the tree, and the panel's own live region has said it.
+          <span className="kb-term__barnotice" data-testid="kb-term-bar-notice" data-kind={says.kind} aria-hidden="true">
+            <StateMark state={says.mark} />
+            {says.word}
+          </span>
+        ) : null}
+        <span role="status" className="kb-term__barhint-slot">
+          {hinting ? (
+            <span className="kb-term__barhint" data-testid="kb-term-bar-hint">
+              {hint}
+            </span>
+          ) : null}
+        </span>
+      </div>
+    </>
+  );
+}
 
 const LEAD_GLYPHS_RE = /^[^\p{L}\p{N}]+/u;
 const bareTitle = (s: string): string => s.replace(/\s+/g, " ").replace(LEAD_GLYPHS_RE, "").trim();
@@ -479,6 +533,7 @@ const BarButton = memo(function BarButton({ verb, onPress, pressed, disabled, re
       icon={<Glyph aria-hidden="true" />}
       testId={barTestId(verb)}
       size="sm"
+      {...(on?.word ? { word: on.word } : {})}
       className={`kb-term__vbtn${verb.tone === "danger" ? " kb-term__vbtn--danger" : ""}`}
       attrs={{
         "data-bar-verb": verb.id,
@@ -549,6 +604,9 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     if (name.endsWith("…")) fullName = bareTitle(progTitle);
   }
   const shownTitle = progTitle && !dup ? progTitle : "";
+  // Slim only where More holds what is not drawn.
+  const slim = props.fullscreen === true && !!moreItems;
+  const barChips = useMemo(() => (slim ? chips.filter((c) => c.id === "context") : chips), [slim, chips]);
 
   // What is on offer now, by id: the panel's verbs plus the icons the header draws itself. The actions
   // slot (Commands, the switcher) is the host's: the measure finds what it holds in the DOM.
@@ -564,6 +622,8 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   // An icon that asks for attention stays in the bar: the fold is measured again when one starts or stops asking.
   const held = new Set((bar ?? []).filter((a) => a.attn !== undefined && a.disabled !== true).map((a) => a.id as string));
   const heldKey = [...held].sort().join(" ");
+  // The slim bar's rows of More, as if they had folded: the ones on offer.
+  const away = slim ? SLIM_AWAY.filter((id) => (id === "commands" ? !!actions : offered.has(id))) : NOTHING_GIVEN.fold;
 
   // Icons fold only where the menu can still reach them. The natural widths are measured before the
   // first paint and again when what takes room changes; a resize in between reads the bar's own width
@@ -607,12 +667,13 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     if (width === 0) {
       // Every change of the tree so far is in this measure: none of them asks for another.
       content.current?.takeRecords();
-      widths.current = canFold ? measureBar(el, offered, held) : null;
+      widths.current = canFold ? measureBar(el, offered, held, slim) : null;
       width = el.clientWidth;
     }
     const w = widths.current;
     const prev = given.current;
-    const next = w === null ? NOTHING_GIVEN : layBar(w.items, w.room, width, w.rule);
+    const laid = w === null ? NOTHING_GIVEN : layBar(w.items, w.room, width, w.rule);
+    const next = slim ? { ...laid, fold: [...away, ...laid.fold] } : laid;
     given.current = next;
     givenAt.current = width;
     // Read before the layout is applied, while the icon is still there. Focus outside the bar and
@@ -636,7 +697,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   useLayoutEffect(() => {
     widths.current = null;
     layOut.current(true);
-  }, [canFold, offerKey, heldKey, name, findOpen]);
+  }, [canFold, slim, offerKey, heldKey, name, findOpen]);
   useEffect(() => {
     const el = barRef.current;
     if (!canFold || !el) return;
@@ -668,11 +729,35 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       document.fonts?.removeEventListener("loadingdone", remeasure);
       for (const ro of sizes) ro.disconnect();
     };
-  }, [canFold]);
+    // `slim` moves More to another group: the boxes to watch are looked up again.
+  }, [canFold, slim]);
 
   const mark = markFor(phase, props.needsYou === true, props.working === true, named?.run ?? null);
   const word = stateWord(phase, mark) ?? phaseWord(phase, props.blockedReason);
   const captionText = caption ? captionRest(caption, phase, word) : "";
+  const unknown = stateUnknown(phase, props.needsYou === true, props.working === true, named?.run ?? null);
+
+  // What the slim bar does not draw, in words: the name's tooltip and its accessible description.
+  const unsaid = slim
+    ? [
+        ...(name !== null ? [harness] : []),
+        ...(project ? [`folder ${project}`] : []),
+        ...(shownTitle ? [`title ${shownTitle}`] : []),
+        ...chips.filter((c) => c.id !== "context").map((c) => c.label),
+        ...(captionText ? [captionText] : []),
+        ...(rail.presumed === true ? [PRESUMED_LABEL.toLowerCase()] : []),
+      ]
+    : [];
+  const headTitle = [name !== null ? fullName : slim ? harness : null, ...unsaid].filter((x): x is string => !!x).join(" \u00b7 ");
+  const headSays = unsaid.length > 0 ? { "aria-description": unsaid.join(", ") } : {};
+
+  const hiding = useHideBar() && slim;
+  const edgeRef = useRef<HTMLDivElement | null>(null);
+  const peeks = useBarPeek(barRef, edgeRef, hiding, findOpen);
+  const wasLive = useRef(false);
+  if (phase === "live") wasLive.current = true;
+  const lost = LOST.has(phase) || (phase === "connecting" && wasLive.current);
+  const kind = mark === "needs" ? "needs" : lost ? "lost" : null;
 
   // An icon held for attention that the narrowest bar folded all the same: its mark moves to More.
   const lostAct = (bar ?? []).find((a) => a.attn !== undefined && a.disabled !== true && folded.includes(a.id));
@@ -701,7 +786,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       case "more":
         return menuItems ? <MoreMenu key={v.id} items={menuItems} attn={lostAct?.attn} what={lostWhat} /> : null;
       case "close":
-        return children ? <Fragment key={v.id}>{children}</Fragment> : null;
+        return children && !folded.includes(v.id) ? <Fragment key={v.id}>{children}</Fragment> : null;
       default: {
         const act = acts.get(v.id);
         return act && !folded.includes(v.id) ? (
@@ -723,41 +808,50 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     }
   };
 
-  return (
+  const drawn = (
     <div
       className="kb-term__bar"
       data-testid="kb-term-bar"
+      data-slim={slim ? "" : undefined}
+      data-hide={hiding ? (peeks ? "shown" : "away") : undefined}
       data-fold={folded.length > 0 ? folded.join(" ") : undefined}
       ref={barRef}
     >
       {name !== null ? (
         // The outer box is what the bar sizes (termState.css); the text box inside ellipsizes. `dir="auto"`:
         // a right-to-left name is cut at its end, not at its beginning. The name is the page's heading.
-        <span className="kb-term__name" data-testid="kb-term-name" title={fullName ?? undefined} dir="auto" role="heading" aria-level={1}>
+        <span className="kb-term__name" data-testid="kb-term-name" title={headTitle} {...headSays} dir="auto" role="heading" aria-level={1}>
           <span className="kb-term__name-text">{name}</span>
         </span>
       ) : null}
-      <span className={`kb-term__heading${name !== null ? " kb-term__heading--sub" : ""}`}>
-        {/* A terminal with no name yet is headed by its harness. */}
-        <span className="kb-term__harness" data-testid="kb-term-harness" {...(name === null ? { role: "heading", "aria-level": 1 } : {})}>
-          {harness}
-        </span>
-        {project ? (
-          <span className="kb-term__project" data-testid="kb-term-project">
-            <span className="kb-term__project-text">{project}</span>
+      {slim && name !== null ? null : (
+        <span className={`kb-term__heading${name !== null ? " kb-term__heading--sub" : ""}`}>
+          {/* A terminal with no name yet is headed by its harness. */}
+          <span
+            className="kb-term__harness"
+            data-testid="kb-term-harness"
+            {...(name === null ? { role: "heading", "aria-level": 1 } : {})}
+            {...(slim ? { title: headTitle, ...headSays } : {})}
+          >
+            {harness}
           </span>
-        ) : null}
-      </span>
-      {stateUnknown(phase, props.needsYou === true, props.working === true, named?.run ?? null) ? null : <StateDot phase={phase} mark={mark} word={word} />}
-      {shownTitle ? (
+          {project && !slim ? (
+            <span className="kb-term__project" data-testid="kb-term-project">
+              <span className="kb-term__project-text">{project}</span>
+            </span>
+          ) : null}
+        </span>
+      )}
+      {unknown ? null : <StateDot phase={phase} mark={mark} word={word} />}
+      {shownTitle && !slim ? (
         // The outer box is what the bar squeezes; the inner text drops out of it (termState.css)
         // once the box is too narrow to say anything.
         <span className="kb-term__progtitle" data-testid="kb-term-title" title={shownTitle} dir="auto">
           <span className="kb-term__progtitle-text">{shownTitle}</span>
         </span>
       ) : null}
-      <BarChips chips={chips} />
-      {captionText ? (
+      <BarChips chips={barChips} />
+      {captionText && !slim ? (
         // The outer box is the bar's spring; the text in it is what the bar gives room to.
         <span className="kb-term__caption" data-testid="kb-term-caption" title={captionText}>
           <span className="kb-term__caption-text">{captionText}</span>
@@ -767,7 +861,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       )}
       {find}
       <div className="kb-term__tools" role="group" aria-label="Terminal actions" data-testid="kb-term-tools">
-        {BAR_GROUPS.map((g) => {
+        {barGroups(slim).map((g) => {
           const cells = barGroup(g.id).map(cell);
           return cells.some((c) => c !== null) ? (
             <span className="kb-term__tgroup" role="group" aria-label={g.label} data-group={g.id} key={g.id}>
@@ -782,6 +876,14 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
         </span>
       ) : null}
     </div>
+  );
+  return (
+    <>
+      {drawn}
+      {hiding ? (
+        <HiddenBar edge={edgeRef} says={kind !== null && !peeks ? { mark, word, kind } : null} hint={barHint(acts.get("fullscreen")?.keys)} />
+      ) : null}
+    </>
   );
 }
 

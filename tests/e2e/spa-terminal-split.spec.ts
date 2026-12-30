@@ -646,11 +646,11 @@ test.describe("Two terminals side by side", () => {
       await openTwo(page);
       await pressMore(page, "kb1", "kb-term-more-fullscreen");
       await expectFull(page, "kb1", how);
-      await pane(page, "kb1").getByTestId("kb-term-close").click();
+      await pressMore(page, "kb1", "kb-term-more-close");
       await expect(page).toHaveURL(url("kb2"));
       await expectFull(page, "kb2", how);
       await expectFitted(page, "kb2");
-      await pane(page, "kb2").getByTestId("kb-term-close").click();
+      await pressMore(page, "kb2", "kb-term-more-close");
       await expect(panes(page)).toHaveCount(0);
       await expectNotFull(page);
     });
@@ -682,6 +682,114 @@ test.describe("Two terminals side by side", () => {
       await expectNotFull(page);
     });
   }
+
+  test("full screen: the bar is 26 px with the way out in words, and More has what it does not show", async ({ page }) => {
+    await fullScreenBy(page, "window");
+    const t = await terminals(page, ["kb1", "kb2"]);
+    await page.goto(url("kb1"));
+    await expectFitted(page, "kb1");
+    const bar = pane(page, "kb1").getByTestId("kb-term-bar");
+    expect((await bar.boundingBox())!.height, "outside full screen").toBe(28);
+    await pressMore(page, "kb1", "kb-term-more-fullscreen");
+    await expectFull(page, "kb1", "window");
+    await expectFitted(page, "kb1");
+
+    const box = (await bar.boundingBox())!;
+    expect([box.y, box.height]).toEqual([0, 26]);
+    // The terminal starts right under it.
+    expect((await pane(page, "kb1").locator("[data-kb-term]").boundingBox())!.y).toBe(26);
+    const buttons = bar.locator("button:visible");
+    expect(await buttons.count()).toBeGreaterThan(3);
+    const small = await buttons.evaluateAll((els) =>
+      els.filter((el) => el.getBoundingClientRect().height < 24 || el.getBoundingClientRect().width < 24).map((el) => el.outerHTML.slice(0, 120)),
+    );
+    expect(small, "every button is a target of 24 px").toEqual([]);
+    const exit = bar.getByRole("button", { name: "Exit full screen", exact: true });
+    await expect(exit).toBeVisible();
+    await expect(exit.getByText("Exit", { exact: true })).toBeVisible();
+    await expect(bar.getByTestId("kb-term-harness"), "the harness is in the tooltip").toHaveCount(0);
+    await expect(bar.getByTestId("kb-term-close")).toHaveCount(0);
+
+    await bar.getByTestId("kb-term-more").click();
+    const menu = page.locator(TERM_MORE_MENU);
+    for (const row of ["fit", "font-down", "font-up", "commands", "hide-bar", "close"]) {
+      await expect(menu.getByTestId(`kb-term-more-${row}`), row).toBeVisible();
+    }
+    await expect(menu.getByTestId("kb-term-more-hide-bar")).toHaveAttribute("aria-checked", "false");
+    await page.keyboard.press("Escape");
+
+    t.asking.add("kb1");
+    await expect(bar.locator(".kb-term__state")).toHaveAttribute("data-mark", "needs", { timeout: SLOW });
+    await expect(bar.locator(".kb-term__state")).toContainText("needs you");
+
+    await exit.click();
+    await expectNotFull(page);
+    await expect(bar.getByTestId("kb-term-close")).toBeVisible();
+  });
+
+  test("Hide bar: one take, then the bar comes over the text for the pointer and for F6 and the grid never changes", async ({ page }) => {
+    await fullScreenBy(page, "window");
+    const t = await terminals(page, ["kb1", "kb2"]);
+    await page.goto(url("kb1"));
+    await expectFitted(page, "kb1");
+    await pressMore(page, "kb1", "kb-term-more-fullscreen");
+    await expectFull(page, "kb1", "window");
+    await expectFitted(page, "kb1");
+    const before = takes(t, "kb1").length;
+
+    const bar = pane(page, "kb1").getByTestId("kb-term-bar");
+    const host = pane(page, "kb1").locator("[data-kb-term]");
+    await pressMore(page, "kb1", "kb-term-more-hide-bar");
+    await page.mouse.move(600, 400);
+    await keyboardOf(page, "kb1").focus();
+    await expect(bar).toHaveAttribute("data-hide", "away");
+    // First: it is gone after a few seconds.
+    await expect(pane(page, "kb1").getByTestId("kb-term-bar-hint")).toContainText("Shift+F11 leaves full screen.");
+    await expectTakes(page, t, "kb1", before + 1);
+    const alone = (await host.boundingBox())!;
+    expect(alone.y, "the terminal has the bar's room").toBe(0);
+
+    // Text selected up to the first row is no wish for the bar.
+    await page.mouse.move(400, 200);
+    await page.mouse.down();
+    await page.mouse.move(400, 60, { steps: 5 });
+    await page.mouse.move(400, 1, { steps: 5 });
+    await page.waitForTimeout(500);
+    await expect(bar).toHaveAttribute("data-hide", "away");
+    await page.mouse.up();
+    await page.mouse.move(600, 400);
+
+    await page.mouse.move(600, 1);
+    await expect(bar).toHaveAttribute("data-hide", "shown");
+    await expect.poll(async () => (await bar.boundingBox())!.y).toBe(0);
+    expect(await host.boundingBox(), "nothing moves under it").toEqual(alone);
+    await page.mouse.move(600, 400);
+    await expect(bar).toHaveAttribute("data-hide", "away");
+
+    await keyboardOf(page, "kb1").focus();
+    await page.keyboard.press("F6");
+    await expect(bar).toHaveAttribute("data-hide", "shown");
+    expect(await bar.evaluate((el) => el.contains(document.activeElement)), "the keyboard is in the bar").toBe(true);
+    await page.keyboard.press("F6");
+    await expect(keyboardOf(page, "kb1")).toBeFocused();
+    await expect(bar).toHaveAttribute("data-hide", "away");
+
+    t.asking.add("kb1");
+    const notice = pane(page, "kb1").getByTestId("kb-term-bar-notice");
+    await expect(notice).toHaveText("needs you", { timeout: SLOW });
+    await expect(notice).toBeInViewport();
+    expect(takes(t, "kb1"), "only the setting itself took the grid").toHaveLength(before + 1);
+    expect(typedInto(t.tap.kb1), "neither key was typed").toBe("");
+
+    await page.keyboard.press("Shift+F11");
+    await expectNotFull(page);
+    await expect(bar).not.toHaveAttribute("data-hide");
+    await expect(bar).toBeInViewport();
+    // Remembered: the next full screen begins without the bar.
+    await page.keyboard.press("Shift+F11");
+    await expectFull(page, "kb1", "window");
+    await expect(bar).toHaveAttribute("data-hide", "away");
+  });
 
   test("Larger text in one terminal: both follow, one take each", async ({ page }) => {
     const t = await terminals(page, ["kb1", "kb2"]);

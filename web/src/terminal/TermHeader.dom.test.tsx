@@ -38,6 +38,7 @@ import { editsOf } from "./termEdits";
 import { LISTED, PhoneTitleBar, markFor } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
 import { FindNote } from "./FindNote";
+import { BAR_HINT_MS, resetHideBarForTest, setHideBar } from "./barHide";
 
 afterEach(() => {
   cleanup();
@@ -1433,7 +1434,9 @@ describe("TERMUI: the icon toolbar", () => {
         expect(groups(container).window).toEqual(["Full screen"]);
         // The narrowest bar: Panels is not folded (it is not there), and More has no row for it.
         resize(0);
-        expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation terminals fullscreen");
+        expect(fold(container)).toBe("fit release fontDown fontUp commands expand end close find conversation terminals");
+        // The way out is still there.
+        expect(groups(container).window).toEqual(["Full screen"]);
         act(() => q(container, "kb-term-more")!.click());
         expect(q(container, "kb-term-more-terminals")).not.toBeNull();
         expect(q(container, "kb-term-more-panels")).toBeNull();
@@ -1446,6 +1449,34 @@ describe("TERMUI: the icon toolbar", () => {
         act(() => q(container, "kb-term-more")!.click());
         resize(ALL);
         expect(q(container, "term-rail-toggle")).not.toBeNull();
+      });
+
+      it("is slim: Conversation, the switcher, Find, More and the way out, in that order; the rest is folded into More from the start, and back on leaving", () => {
+        const { container, rerender } = render(inFull(false));
+        expect(q(container, "kb-term-bar")!.hasAttribute("data-slim")).toBe(false);
+        rerender(inFull(true));
+        const bar = q(container, "kb-term-bar")!;
+        expect(bar.hasAttribute("data-slim")).toBe(true);
+        expect(fold(container)).toBe("fit release fontDown fontUp commands expand end close");
+        expect(Array.from(container.querySelectorAll<HTMLElement>(".kb-term__tgroup")).map((g) => g.dataset.group)).toEqual(["view", "tools", "tail", "window"]);
+        // The Commands button is only not drawn (by the stylesheet): it owns the palette and its shortcut.
+        expect(shown(container)).toEqual(["Conversation", "Commands", "Terminals", "Find", "More", "Full screen"]);
+        rerender(inFull(false));
+        expect(fold(container)).toBe("");
+        expect(shown(container)).toHaveLength(14);
+      });
+
+      it("a control that leaves the bar on entering hands the keyboard to More; the full screen icon keeps it", () => {
+        const { container, rerender } = render(inFull(false));
+        q(container, "kb-term-fit")!.focus();
+        rerender(inFull(true));
+        expect(document.activeElement).toBe(q(container, "kb-term-more"));
+        rerender(inFull(false));
+        const icon = q(container, "kb-term-fullscreen")!;
+        icon.focus();
+        rerender(inFull(true));
+        expect(q(container, "kb-term-fullscreen")).toBe(icon);
+        expect(document.activeElement).toBe(icon);
       });
     });
 
@@ -1462,6 +1493,157 @@ describe("TERMUI: the icon toolbar", () => {
   });
 });
 
+
+describe("the slim bar of full screen", () => {
+  const noop = (): void => {};
+  const acts = (over: Partial<BarAct> = {}): BarAct[] => [
+    { id: "fit", onClick: noop, ...over },
+    { id: "find", onClick: noop },
+    { id: "fullscreen", onClick: noop, pressed: true, keys: "Shift+F11" },
+  ];
+  const more = [{ id: "find", label: "Find", onSelect: noop }];
+  const chips = statusChips({ model: "opus", context_pct: 42, cost_usd: 1.5, branch: "main" });
+  const slim = (over: Partial<React.ComponentProps<typeof TermHeader>> = {}, binding: Binding = {}) =>
+    inShell(
+      <TermHeader compact={false} harness="omp" project="demo" phase="live" chips={chips} progTitle="building" bar={acts()} moreItems={more} fullscreen {...over}>
+        <button data-testid="kb-term-close" aria-label="Close" />
+      </TermHeader>,
+      "t1",
+      binding,
+    );
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetHideBarForTest();
+    h.named = { title: "Fix the login form", source: "derived", run: "working" };
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("says the state, the name and the context, and nothing else; the rest is in the name's tooltip and description", () => {
+    const { container } = render(slim({}, { sid: "s1", presumed: true }));
+    expect(q(container, "kb-term-state")!.textContent).toBe("working");
+    const name = q(container, "kb-term-name")!;
+    expect(name.textContent).toBe("Fix the login form");
+    expect(Array.from(container.querySelectorAll<HTMLElement>("[data-chip]")).map((c) => c.dataset.chip)).toEqual(["context"]);
+    for (const id of ["kb-term-harness", "kb-term-project", "kb-term-title", "kb-term-caption"]) expect(q(container, id), id).toBeNull();
+    expect(name.title).toBe("Fix the login form \u00b7 omp \u00b7 folder demo \u00b7 title building \u00b7 opus \u00b7 $1.50 \u00b7 main \u00b7 session linked by folder");
+    expect(name.getAttribute("aria-description")).toBe("omp, folder demo, title building, opus, $1.50, main, session linked by folder");
+  });
+
+  it("a terminal with no name yet is headed by its harness, with the same tooltip", () => {
+    h.named = null;
+    const { container } = render(slim());
+    const head = within(container).getByRole("heading", { level: 1 });
+    expect(head).toBe(q(container, "kb-term-harness"));
+    expect(head.title).toContain("folder demo");
+    expect(q(container, "kb-term-project")).toBeNull();
+  });
+
+  it("outside full screen the bar is what it was", () => {
+    const { container } = render(slim({ fullscreen: false }));
+    expect(q(container, "kb-term-bar")!.hasAttribute("data-slim")).toBe(false);
+    expect(container.querySelectorAll("[data-chip]")).toHaveLength(4);
+    expect(q(container, "kb-term-project")!.textContent).toBe("demo");
+    expect(q(container, "kb-term-name")!.title).toBe("Fix the login form");
+    expect(q(container, "kb-term-name")!.hasAttribute("aria-description")).toBe(false);
+    expect(q(container, "kb-term-close")).not.toBeNull();
+  });
+
+  it("the way out is an icon and a word, named whole, with its key", () => {
+    const { container } = render(slim());
+    const out = q(container, "kb-term-fullscreen")!;
+    expect(out.textContent).toBe("Exit");
+    expect(out.querySelector("svg")).not.toBeNull();
+    expect(out.getAttribute("aria-label")).toBe("Exit full screen");
+    expect(out.title).toBe("Exit full screen (Shift+F11)");
+  });
+
+  it("Fit asks for attention from More, where its row is", () => {
+    const { container } = render(slim({ bar: acts({ attn: "mismatch", hint: "the grid leaves room unused" }) }));
+    expect(q(container, "kb-term-fit")).toBeNull();
+    const btn = q(container, "kb-term-more")!;
+    expect(btn.getAttribute("data-attn")).toBe("mismatch");
+    expect(btn.getAttribute("aria-description")).toBe("Fit to window: the grid leaves room unused");
+  });
+
+  describe("hidden", () => {
+    const bar = (c: HTMLElement): HTMLElement => q(c, "kb-term-bar")!;
+
+    it("only in full screen, and only when it was asked for", () => {
+      const { container, rerender } = render(slim());
+      expect(bar(container).hasAttribute("data-hide")).toBe(false);
+      expect(q(container, "kb-term-bar-edge")).toBeNull();
+      act(() => setHideBar(true));
+      expect(bar(container).dataset.hide).toBe("away");
+      expect(q(container, "kb-term-bar-edge")).not.toBeNull();
+      rerender(slim({ fullscreen: false }));
+      expect(bar(container).hasAttribute("data-hide")).toBe(false);
+      expect(q(container, "kb-term-bar-edge")).toBeNull();
+      expect(q(container, "kb-term-bar-over")).toBeNull();
+    });
+
+    it("the keyboard, the pointer at the edge, an open menu and an open Find bring it", async () => {
+      setHideBar(true);
+      const { container } = render(slim());
+      expect(bar(container).dataset.hide).toBe("away");
+      act(() => void q(container, "kb-term-bar-edge")!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+      expect(bar(container).dataset.hide).toBe("shown");
+      cleanup();
+      const b = render(slim());
+      act(() => q(b.container, "kb-term-find-toggle")!.focus());
+      expect(bar(b.container).dataset.hide).toBe("shown");
+      cleanup();
+      const c = render(slim());
+      await act(async () => q(c.container, "kb-term-more")!.click());
+      expect(bar(c.container).dataset.hide).toBe("shown");
+      cleanup();
+      const d = render(slim());
+      expect(bar(d.container).dataset.hide).toBe("away");
+      d.rerender(slim({ find: <span className="kb-term__find" /> }));
+      expect(bar(d.container).dataset.hide).toBe("shown");
+    });
+
+    it("a press on the strip at the edge does not take the keyboard from the terminal", () => {
+      setHideBar(true);
+      const { container } = render(slim());
+      const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      act(() => void q(container, "kb-term-bar-edge")!.dispatchEvent(press));
+      expect(press.defaultPrevented).toBe(true);
+    });
+
+    it("a small notice says that the agent waits, or that the connection is lost, while the bar is away; no other state does", () => {
+      setHideBar(true);
+      const { container, rerender } = render(slim());
+      expect(q(container, "kb-term-bar-notice")).toBeNull();
+      rerender(slim({ needsYou: true }));
+      expect(q(container, "kb-term-bar-notice")!.textContent).toBe("needs you");
+      act(() => q(container, "kb-term-find-toggle")!.focus());
+      expect(q(container, "kb-term-bar-notice"), "the pill says it").toBeNull();
+      cleanup();
+      const b = render(slim({ phase: "connecting" }));
+      expect(q(b.container, "kb-term-bar-notice"), "a first connection is not a lost one").toBeNull();
+      b.rerender(slim({ phase: "live" }));
+      for (const [phase, word] of [["reconnecting", "reconnecting"], ["connecting", "connecting"], ["expired", "signed out"], ["blocked", "blocked"]] as const) {
+        b.rerender(slim({ phase }));
+        expect(q(b.container, "kb-term-bar-notice")!.textContent, phase).toBe(word);
+        expect(q(b.container, "kb-term-bar-notice")!.dataset.kind).toBe("lost");
+      }
+      b.rerender(slim({ phase: "ended" }));
+      expect(q(b.container, "kb-term-bar-notice")).toBeNull();
+    });
+
+    it("says for a moment how to get it and how to leave, once, and not again for the next terminal", () => {
+      vi.useFakeTimers();
+      setHideBar(true);
+      const { container } = render(slim());
+      expect(q(container, "kb-term-bar-hint")!.textContent).toMatch(/top edge.*F6.*Shift\+F11 leaves full screen/);
+      act(() => void vi.advanceTimersByTime(BAR_HINT_MS));
+      expect(q(container, "kb-term-bar-hint")).toBeNull();
+      cleanup();
+      const next = render(slim());
+      expect(q(next.container, "kb-term-bar-hint")).toBeNull();
+    });
+  });
+});
 
 describe("TERMUI: the program title is remembered per terminal", () => {
   const phoneProps = { mode: "watch" as const, onMode: () => {}, moreOpen: false, onMore: () => {} };
