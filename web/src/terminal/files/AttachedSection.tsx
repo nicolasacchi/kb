@@ -50,7 +50,7 @@ function Row({ termId, dir, e, small, opener }: { termId: string; dir: string; e
         </span>
       </div>
       <div className="kb-filesrail__tools">
-        <PasteButton termId={termId} text={path} answer={{ path, name, kind: refKind(e.name) }} />
+        <PasteButton termId={termId} text={path} answer={{ path, name, kind: refKind(e.name), bytes: e.bytes }} />
       </div>
     </li>
   );

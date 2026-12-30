@@ -1,7 +1,7 @@
 // ATTACH - the exact text that is written on a prompt.
 
 import { describe, expect, it } from "vitest";
-import { cursorRowHasText, cursorTouchesText, planPastes, promptPastes, type CursorTerm, type RefFile } from "./promptRef";
+import { atInputBox, cursorRowHasText, cursorTouchesText, planPastes, promptPastes, type CursorTerm, type RefFile } from "./promptRef";
 
 const f = (path: string, kind?: string): RefFile => (kind === undefined ? { path } : { path, kind });
 
@@ -98,5 +98,28 @@ describe("cursorTouchesText", () => {
       expect(cursorRowHasText(term(row, x)), row).toBe(false);
     }
     expect(cursorRowHasText(null)).toBe(false);
+  });
+});
+
+describe("atInputBox", () => {
+  const r = "\u2500".repeat(40);
+  it.each([
+    ["empty", `Working\n${r}\n\u276f\u00a0\n${r}\n  hint\n`],
+    ["with a draft of two lines", `${r}\n\u276f one\n  two\n${r}\n`],
+    ["with a title in its rule", `${"\u2500".repeat(36)} name \u2500\n\u276f \n${r}`],
+    ["for a shell command", `${r}\n! ls\n${r}\n`],
+  ])("the input box %s", (_what, screen) => {
+    expect(atInputBox(screen)).toBe(true);
+  });
+
+  it.each([
+    ["an empty screen", ""],
+    ["one rule", `${r}\n\u276f 1. Yes\n  2. No\n`],
+    ["a question with a rule in it", `${r}\n Which?\n\u276f 1. one\n${r}\n  3. Chat about this\n`],
+    ["its marked option under that rule", `${r}\n Which?\n  1. one\n${r}\n\u276f 3. Chat about this\n`],
+    ["a question under an old box", `${r}\n\u276f \n${r}\n text\n${r}\n Proceed?\n \u276f 1. Yes\n`],
+    ["short dashes", "\u2500\u2500\u2500\n\u276f \n\u2500\u2500\u2500\n"],
+  ])("not %s", (_what, screen) => {
+    expect(atInputBox(screen)).toBe(false);
   });
 });

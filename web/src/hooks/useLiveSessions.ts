@@ -29,6 +29,7 @@
 import { useEffect } from "react";
 import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import { fetchLiveStatus, type LiveStatusRow } from "../api/sessions";
+import { LIVE_SESSIONS_KEY } from "../lib/liveSessionsKey";
 import { blockedCount } from "../lib/liveSessionLanes";
 import { isSnoozed, snoozeDeadline, type SnoozeEntry } from "../lib/snooze";
 import { pruneSnoozes } from "../lib/snoozeStore";
@@ -37,7 +38,7 @@ import { useSnoozedRows } from "./useSnoozedRows";
 
 /// Exported so the bridge (`queryClient.ts`) and any other consumer key off
 /// the SAME query key rather than re-typing the literal.
-export const LIVE_SESSIONS_KEY = ["sessions", "live"] as const;
+export { LIVE_SESSIONS_KEY };
 
 const POLL_MS = 10_000;
 const EMPTY: LiveStatusRow[] = [];

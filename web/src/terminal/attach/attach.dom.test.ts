@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 // ATTACH - the one door: upload, write the reference, never Enter.
 
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
 import { composeHere } from "../composeHere";
 import { __resetToasts, peekToasts } from "../../lib/toast";
 import type { TransportRequest, TransportResponse } from "../files/filesApi";
 import { recentFor, resetRecent } from "../files/recentStore";
 import { cancelUploads, clearUploads, resetUploads, setUploadTransport } from "../files/uploadRunner";
-import { answered, idle, kindOf, okAnswer, until } from "./attach.testkit";
-import { attachFiles, filesLabel, namePasted, tellPrompt, writtenSentence } from "./attach";
+import { answered, ASKING, idle, INPUT_BOX, kindOf, okAnswer, until } from "./attach.testkit";
+import { attachFiles, filesLabel, namePasted, tellPrompt, writeRefs, writtenSentence } from "./attach";
 
 const T = "t1";
 const file = (name: string, type = "text/plain"): File => new File(["body"], name, { type });
@@ -19,14 +21,23 @@ const says = (): string[] => peekToasts().map((t) => t.msg);
 let pastes: Array<Record<string, unknown>>;
 let refuse: Array<{ status: number; body: unknown }>;
 let urls: string[];
+/** What a read of the terminal's screen answers, and how many there were. */
+let screen: unknown;
+let reads: number;
 
 beforeEach(() => {
   pastes = [];
   refuse = [];
   urls = [];
+  screen = ASKING;
+  reads = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (_url: string, init: RequestInit) => {
+    vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/read")) {
+        reads += 1;
+        return new Response(JSON.stringify(screen), { status: 200 });
+      }
       const no = refuse.shift();
       if (no) return new Response(JSON.stringify(no.body), { status: no.status });
       pastes.push(JSON.parse(init.body as string) as Record<string, unknown>);
@@ -199,6 +210,116 @@ describe("a conversation without its terminal", () => {
     } finally {
       end();
     }
+  });
+});
+
+describe.each(["claude", "omp"])("the terminal on show while %s asks", (harness) => {
+  const liveRows = (blocked: boolean, term = T): QueryClient => {
+    const qc = new QueryClient();
+    qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", harness, term, blocked }]);
+    return qc;
+  };
+  const ask = (qc: QueryClient, blocked: boolean): void => {
+    qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", harness, term: T, blocked }]);
+  };
+
+  it("nothing is written; Try again writes once the answer is given", async () => {
+    const qc = liveRows(true);
+    const r = await attachFiles(T, [png(), file("n.txt")], { harness, qc });
+    expect(r.written).toEqual([]);
+    expect(r.uploaded).toHaveLength(2);
+    expect(pastes).toEqual([]);
+    expect(says()).toEqual(["Uploaded. The agent waits for your answer."]);
+    expect(recentFor(T)).toHaveLength(2);
+    const t = peekToasts()[0];
+    expect(t.action?.label).toBe("Try again");
+    ask(qc, false);
+    t.action!.onClick();
+    await until(() => expect(texts()).toEqual(["/up/p.png ", "@/up/n.txt "]));
+    await until(() => expect(says().at(-1)).toBe("2 files are on the prompt. Type your message, then send."));
+  });
+
+  it("a question that comes up between two pastes holds back the second", async () => {
+    const qc = liveRows(false);
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (u: string, init: RequestInit) => {
+      const res = await real(u, init);
+      ask(qc, true);
+      return res;
+    });
+    const r = await attachFiles(T, [png(), file("n.txt")], { harness, qc });
+    expect(texts()).toEqual(["/up/p.png "]);
+    expect(r.written.map((f) => f.name)).toEqual(["p.png"]);
+    expect(says()).toEqual(["Uploaded. The agent waits for your answer."]);
+  });
+
+  it("a file from the Files tab is held the same; another terminal's question holds nothing", async () => {
+    expect(await writeRefs(T, [answered("a.txt")], { harness, qc: liveRows(true) })).toEqual([]);
+    expect(pastes).toEqual([]);
+    expect(await writeRefs(T, [answered("a.txt")], { harness, qc: liveRows(true, "other") })).toHaveLength(1);
+    expect(texts()).toEqual(["@/up/a.txt "]);
+  });
+});
+
+describe("a status that is older than the answer", () => {
+  const blocked = (harness: string): QueryClient => {
+    const qc = new QueryClient();
+    qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", harness, term: T, blocked: true }]);
+    return qc;
+  };
+
+  it("Claude does not say that a permission was refused: with its input box on the screen the file is written", async () => {
+    screen = INPUT_BOX;
+    const r = await attachFiles(T, [png()], { harness: "claude", qc: blocked("claude") });
+    expect(r.written).toHaveLength(1);
+    expect(texts()).toEqual(["/up/p.png "]);
+    expect(says()).toEqual([]);
+  });
+
+  it.each([
+    ["a part of a question", { ...INPUT_BOX, prompt_cut: true }],
+    ["a question beside a box", { ...INPUT_BOX, prompt: ASKING.prompt }],
+    ["neither", { text: "a form\n  Name: \n", truncated: false }],
+    ["nothing that can be read", {}],
+  ])("a screen with %s holds the file back", async (_what, shown) => {
+    screen = shown;
+    const r = await attachFiles(T, [png()], { harness: "claude", qc: blocked("claude") });
+    expect(r.written).toEqual([]);
+    expect(pastes).toEqual([]);
+    expect(says()).toEqual(["Uploaded. The agent waits for your answer."]);
+  });
+
+  it("omp says when it was answered: its screen is not read", async () => {
+    screen = INPUT_BOX;
+    expect((await attachFiles(T, [png()], { harness: "omp", qc: blocked("omp") })).written).toEqual([]);
+    expect(pastes).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  it("no screen is read while nothing is asked", async () => {
+    await attachFiles(T, [png()], { harness: "claude", qc: new QueryClient() });
+    expect(texts()).toEqual(["/up/p.png "]);
+    expect(reads).toBe(0);
+  });
+});
+
+describe("a picture too large to be seen as one", () => {
+  const big = (name = "big.png") => ({ ...answered(name, "image"), bytes: 20 * 1024 * 1024 + 1 });
+
+  it("is said of omp alone, and only over 20 MiB", () => {
+    expect(writtenSentence("omp", [big()])).toBe("big.png is too large for omp to see as a picture; its path is on the prompt. Type your message, then send.");
+    expect(writtenSentence("omp", [big("a.png"), big("b.png"), answered("n.txt", "text", true)])).toBe(
+      "n.txt is on the prompt. 2 files are too large for omp to see as pictures; their paths are on the prompt. Type your message, then send. A copy is kept in kb.",
+    );
+    expect(writtenSentence("omp", [{ ...big(), bytes: 20 * 1024 * 1024 }])).toBe("big.png is on the prompt. Type your message, then send.");
+    expect(writtenSentence("omp", [{ ...big("big.pdf"), kind: "pdf" }])).toBe("big.pdf is on the prompt. Type your message, then send.");
+    expect(writtenSentence("claude", [big()])).toBe("big.png is on the prompt. Type your message, then send.");
+  });
+
+  it("a mention behind it is kept apart from its bare path", async () => {
+    setUploadTransport(async (r) => okAnswer(nameOf(r) === "big.png" ? big() : answered(nameOf(r))));
+    await attachFiles(T, [file("big.png", "image/png"), file("n.txt")], { harness: "omp" });
+    expect(texts()).toEqual(["/up/big.png ", " @/up/n.txt "]);
   });
 });
 

@@ -2,7 +2,7 @@
 // OMP-CONV - the one capability table, and the strings that moved onto it.
 
 import { describe, expect, it } from "vitest";
-import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, keepsPictures, readScreenNote, takesWhileWorking } from "./harnessCaps";
+import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, keepsPictures, pictureMaxBytes, readScreenNote, takesWhileWorking, unblocksLate } from "./harnessCaps";
 import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
@@ -48,6 +48,15 @@ describe("harnessCaps renderer (FSR2)", () => {
 
 it("only omp keeps the pictures of a conversation where they can be read by their hash", () => {
   expect(["omp", "claude", "codex", "", "constructor"].filter(keepsPictures)).toEqual(["omp"]);
+});
+
+it("a limit on the size of a picture is known of omp alone", () => {
+  expect(pictureMaxBytes("omp")).toBe(20 * 1024 * 1024);
+  for (const h of ["claude", "codex", "", "constructor"]) expect(pictureMaxBytes(h), h).toBeNull();
+});
+
+it("only Claude's report that it is blocked is checked against its screen", () => {
+  expect(["omp", "claude", "codex", "", "constructor"].filter(unblocksLate)).toEqual(["claude"]);
 });
 
 describe("harnessCaps readsRefs (ATTACH)", () => {

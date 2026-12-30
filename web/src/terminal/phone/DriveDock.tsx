@@ -17,7 +17,7 @@ import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { AttachStatus } from "../attach/AttachStatus";
-import { attachFiles, filesLabel, namePasted, writtenSentence } from "../attach/attach";
+import { AGENT_ASKS, agentAsks, attachFiles, filesLabel, namePasted, writtenSentence } from "../attach/attach";
 import { tellOnce } from "../inputLine";
 import { tellQuotePlace } from "../quote/quotePlace";
 import { toast } from "../../lib/toast";
@@ -287,6 +287,8 @@ export function DriveDock(props: DriveDockProps) {
     }
     if (got.files.length > 0) return attach(namePasted(got.files));
     if (got.text === "") return setCaption("There is nothing to paste.");
+    // A question form would take the text as its answer, or drop it.
+    if (await agentAsks(queryClient, termId)) return setCaption(`${AGENT_ASKS} Nothing was pasted.`);
     try {
       const r = await sendText(drive, got.text, { enter: false, toPrompt: true });
       if (r.kind !== "sent") return;

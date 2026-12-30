@@ -19,7 +19,8 @@ export type HarnessCaps = {
   bangShell: boolean;
   /**
    * It reads a file whose path stands on its prompt: a bare picture path becomes a picture chip, `@path` is read
-   * with the message (`attach/promptRef.ts`). False: the path is written as a shell reads it.
+   * with the message (`attach/promptRef.ts`; omp reads it only with a message that starts a turn, one sent while
+   * it works carries the path). False: the path is written as a shell reads it.
    */
   readsRefs: boolean;
 };
@@ -52,14 +53,25 @@ interface Row extends HarnessCaps {
   copyMargin: number;
   /** That text has the line breaks of the screen in its prose. Claude Code joins the lines itself. */
   copyBroken: boolean;
+  /**
+   * A picture file larger than this it does not take as a picture; the path stays on its prompt. Null: nothing
+   * in this repo says of a limit.
+   */
+  pictureMaxBytes: number | null;
+  /**
+   * It does not report that its question was answered: a refused permission stays "blocked" until the next message,
+   * an approved one until its tool has ended (docs/live-sessions.md, "Honest gaps"). Only where its screen can be
+   * read for it (`attach/promptRef.ts`).
+   */
+  unblocksLate: boolean;
 }
 
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pasteLines: null, copyMargin: 0, copyBroken: false },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, pasteLines: 90, copyMargin: 1, copyBroken: true },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pictureMaxBytes: null, unblocksLate: true, pasteLines: null, copyMargin: 0, copyBroken: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, pictureMaxBytes: 20 * 1024 * 1024, unblocksLate: false, pasteLines: 90, copyMargin: 1, copyBroken: true },
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pasteLines: null, copyMargin: 0, copyBroken: false };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pictureMaxBytes: null, unblocksLate: false, pasteLines: null, copyMargin: 0, copyBroken: false };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -146,6 +158,16 @@ export function takesLines(harness: string, brackets: boolean | null): boolean {
 /** The pictures of its conversations can be read by their hash. */
 export function keepsPictures(harness: string): boolean {
   return row(harness).keepsPictures;
+}
+
+/** The largest picture file the harness takes as a picture, or null when no limit is known. */
+export function pictureMaxBytes(harness: string): number | null {
+  return row(harness).pictureMaxBytes;
+}
+
+/** Its "blocked" can be old, and its screen tells whether it still asks. */
+export function unblocksLate(harness: string): boolean {
+  return row(harness).unblocksLate;
 }
 
 /** What the harness does with a message that arrives while it works, or null when that is not known. */

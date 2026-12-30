@@ -57,7 +57,7 @@ function SharedRow({ id, item, termId, harness }: { id: string; item: KeptFile |
       const a = await sendKeptToTerminal(termId, item, { transport: currentUploadTransport() });
       addRecent(termId, a);
       invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
-      const written = await writeRefs(termId, [a], { harness });
+      const written = await writeRefs(termId, [a], { harness, qc });
       if (written.length > 0) setNote({ text: writtenSentence(harness, written), to: termId });
     } catch (e) {
       const msg = uploadMessage(e);

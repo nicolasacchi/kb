@@ -4574,18 +4574,31 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   - **What is written.** For Claude and omp a picture is its bare absolute path, and
     the pictures of one upload go in a paste of their own (`/…/a.png /…/b.png `),
     which these programs turn into attached pictures. A text file and a PDF are a
-    mention (`@/…/notes.txt `), which is read with the message. Any other file is its
-    path. In a shell and every other program all of them are paths, quoted where a
-    shell needs it. When text stands right before the cursor, a space goes first,
-    except before pictures.
+    mention (`@/…/notes.txt `), which is read with the message. A message sent while
+    omp works carries only the path of a mention, and omp opens the file itself; a
+    picture does arrive. [Send when done](#send-when-done) delivers the whole file.
+    Any other file is its path. In a shell and every other program all of them are
+    paths, quoted where a shell needs it. When text stands right before the cursor,
+    a space goes first, except before pictures.
   - **While it uploads** a chip on the terminal names the file and how far it is, says
     how many wait, and has **Cancel** for all of them. Files go up one after the other
     and are written in the order they came. The terminal has the keyboard from the
     drop or the choice on, so you go on typing, and leaving the terminal stops
     nothing. A file that could not be written is not uploaded again: **Try again** in
     the notice writes it.
+  - **While the agent asks** nothing is written on the prompt: a question form takes
+    a paste as its answer or drops it. The file is uploaded, the notice says
+    "Uploaded. The agent waits for your answer." and **Try again** writes it once you
+    have answered. The phone's **Paste** key holds back the clipboard's text the same
+    way. The page goes by the terminal's live status, so a question that no status
+    has reported yet is not seen. Claude does not report that a permission was refused,
+    or approved while its tool still runs: there the page looks at the screen, and
+    writes when Claude's input box is on it and no question.
+  - **Menus.** With an omp menu open (`/model` and similar) a pasted reference is
+    lost, and kb cannot see that menu; the file stays in the Files tab.
   - **Limits.** 32 MiB per file; 256 files and 128 MiB per terminal, 64 files with an
-    older runner. What is over, empty or refused is named, and the others go on.
+    older runner. What is over, empty or refused is named, and the others go on. omp
+    takes no picture over 20 MiB: its path stays on the prompt, and the notice says so.
   - **What kb keeps.** With `[terminal.files] kb` set, a copy of every file, pictures
     too, however it came (the notice then says "A copy is kept in kb").
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,

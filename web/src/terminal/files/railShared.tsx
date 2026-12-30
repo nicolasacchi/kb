@@ -5,6 +5,7 @@
 // through `displayName`.
 
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useNowTick } from "../../hooks/useNowTick";
 import { timeAgo } from "../../lib/time";
 import { toast } from "../../lib/toast";
@@ -78,11 +79,13 @@ export const errText = (e: unknown, fallback: string): string => (e instanceof D
 export function PasteButton({ termId, text, answer }: { termId: string; text: string; answer?: WrittenFile }): ReactElement {
   const [busy, setBusy] = useState(false);
   const { harness, onPasted } = useTermRail();
+  // Not `useQueryClient`: with no provider there are no live rows to read, and the button works all the same.
+  const qc = useContext(QueryClientContext);
   const go = async (): Promise<void> => {
     setBusy(true);
     try {
       if (answer !== undefined) {
-        const written = await writeRefs(termId, [answer], { harness });
+        const written = await writeRefs(termId, [answer], { harness, qc });
         if (written.length === 0) return;
         toast.ok(writtenSentence(harness, written));
         onPasted?.();

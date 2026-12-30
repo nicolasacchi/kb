@@ -5,8 +5,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
+import { __resetToasts, peekToasts } from "../../lib/toast";
 import type { TermRow } from "../../api/terms";
-import { answered, until } from "../attach/attach.testkit";
+import { answered, ASKING, INPUT_BOX, until } from "../attach/attach.testkit";
 import { fetchTransport } from "../files/filesApi";
 import { resetRecent } from "../files/recentStore";
 import { resetUploads, setUploadTransport } from "../files/uploadRunner";
@@ -65,6 +67,7 @@ afterEach(() => {
   resetUploads();
   resetRecent();
   setUploadTransport(undefined);
+  __resetToasts();
   vi.unstubAllGlobals();
 });
 
@@ -98,19 +101,21 @@ function dock(
     /** PHIN3: the direct-typing context the panel provides while the proxy is effective. */
     direct?: DirectInput | null;
     attachRef?: { current: ((files: File[]) => void) | null };
+    harness?: string;
   } = {},
 ) {
   const qc = seededClient();
-  const { direct = null, ...props } = extra;
+  const { direct = null, harness = "omp", ...props } = extra;
   m = mount(
     <QueryClientProvider client={qc}>
       <MoreActionsContext.Provider value={more}>
         <DirectInputContext.Provider value={direct}>
-          <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={r} measure={measure} {...props} />
+          <DriveDock termId="abcd1234" harness={harness} viewer="ws-abc1234567" row={r} measure={measure} {...props} />
         </DirectInputContext.Provider>
       </MoreActionsContext.Provider>
     </QueryClientProvider>,
   );
+  return qc;
 }
 
 /** The More sheet's "Fit to phone" row: the dock's registered handler. */
@@ -563,6 +568,41 @@ describe("DriveDock ATTACH: files and the clipboard while typing goes straight i
     await until(() => expect(rig.urls()).toEqual([PASTE]));
     expect(rig.calls[0].json?.text).toBe("from the clipboard");
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+  });
+
+  it.each(["claude", "omp"])("Paste writes no text while %s asks, and writes it once the answer is given", async (harness) => {
+    clipboard(holds("text/plain", { text: async () => "from the clipboard" } as Blob));
+    const qc = dock(row({ harness }), () => MEASURE, { direct: mkDirect(), harness });
+    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "sid-1", harness, term: "abcd1234", blocked: true }]));
+    rig.reply(200, ASKING);
+    pasteKey();
+    await until(() => expect(said()).toBe("The agent waits for your answer. Nothing was pasted."));
+    expect(rig.urls()).not.toContain(PASTE);
+    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "sid-1", harness, term: "abcd1234", blocked: false }]));
+    pasteKey();
+    await until(() => expect(rig.urls().at(-1)).toBe(PASTE));
+    expect(rig.urls().filter((u) => u === PASTE)).toHaveLength(1);
+  });
+
+  it.each(["claude", "omp"])("Paste uploads a picture while %s asks, and does not write it", async (harness) => {
+    rig.reply(200, answered("p.png", "image"));
+    rig.reply(200, ASKING);
+    clipboard(holds("image/png", picture()));
+    const qc = dock(row({ harness }), () => MEASURE, { direct: mkDirect(), harness });
+    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "sid-1", harness, term: "abcd1234", blocked: true }]));
+    pasteKey();
+    await until(() => expect(peekToasts().map((t) => t.msg)).toEqual(["Uploaded. The agent waits for your answer."]));
+    expect(rig.urls()[0]).toMatch(/\/files\?name=/);
+    expect(rig.urls()).not.toContain(PASTE);
+  });
+
+  it("Paste writes after a permission was refused in Claude, which does not report it", async () => {
+    clipboard(holds("text/plain", { text: async () => "from the clipboard" } as Blob));
+    const qc = dock(row({ harness: "claude" }), () => MEASURE, { direct: mkDirect(), harness: "claude" });
+    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "sid-1", harness: "claude", term: "abcd1234", blocked: true }]));
+    rig.reply(200, INPUT_BOX);
+    pasteKey();
+    await until(() => expect(rig.urls()).toEqual(["/api/terms/abcd1234/read", PASTE]));
   });
 
   it("Paste uploads the clipboard's picture", async () => {

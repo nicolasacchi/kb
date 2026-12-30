@@ -80,7 +80,7 @@ function KeptRow({ termId, kb, f, origin, blocked, open }: { termId: string; kb:
       if (alive.current) setSent(a);
       // Cancelled too late: the file is there (the button writes it), but it was not wanted on the prompt.
       if (ac.signal.aborted) return;
-      const written = await writeRefs(termId, [a], { harness });
+      const written = await writeRefs(termId, [a], { harness, qc });
       if (written.length > 0) {
         toast.ok(writtenSentence(harness, written));
         onPasted?.();

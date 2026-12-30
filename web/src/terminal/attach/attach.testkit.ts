@@ -23,6 +23,16 @@ export const okAnswer = (body: unknown): TransportResponse => ({ status: 200, st
 export const kindOf = (name: string): string =>
   /\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : /\.pdf$/i.test(name) ? "pdf" : /\.(txt|md|log)$/i.test(name) ? "text" : "opaque";
 
+const RULE = "\u2500".repeat(40);
+/** What a read of the screen answers while Claude asks, and with the box one types in on it. */
+export const ASKING = {
+  text: `${RULE}\n Proceed?\n \u276f 1. Yes\n   2. No\n`,
+  truncated: false,
+  prompt: { lines: [" Proceed?", " \u276f 1. Yes", "   2. No"], token: "t", abridged: false },
+  prompt_cut: false,
+};
+export const INPUT_BOX = { text: `Refused\n\n${RULE}\n\u276f\u00a0\n${RULE}\n  ? for shortcuts\n`, truncated: false, prompt: null, prompt_cut: false };
+
 /** Let everything run until `check` passes; its last failure is thrown. */
 export async function until(check: () => void): Promise<void> {
   for (let i = 0; ; i += 1) {

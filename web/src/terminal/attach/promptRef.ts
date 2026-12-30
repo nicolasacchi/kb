@@ -3,14 +3,15 @@
 // Claude Code and omp turn a paste that holds ONLY bare absolute picture paths, joined by a space and with one at
 // the end, into picture chips. With words around it, with `@` in front, or (omp) with one path of another file in
 // the same paste, it stays text. So the pictures go in a paste of their own. `@path` stays text and is read with
-// the message. The space at the end closes the program's file list, which would take the first Enter.
+// the message; a message sent while omp works carries the path only, and omp opens the file itself. The space at
+// the end closes the program's file list, which would take the first Enter.
 
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import { hasControl, shellQuotePath } from "../files/filesApi";
-import { harnessCaps } from "../harnessCaps";
+import { harnessCaps, pictureMaxBytes } from "../harnessCaps";
 
 /** An answer of the upload. An older server may not say the kind. */
-export type RefFile = Pick<FileUploadAnswer, "path"> & { kind?: string };
+export type RefFile = Pick<FileUploadAnswer, "path"> & { kind?: string; bytes?: number };
 
 /** One paste and the files it names. */
 export interface PlannedPaste<T> {
@@ -20,6 +21,12 @@ export interface PlannedPaste<T> {
 
 /** The path can be written to a terminal at all. */
 export const canPaste = (f: RefFile): boolean => !hasControl(f.path);
+
+/** A picture the program will not take as one: its path stays on the prompt as text. */
+export function tooLargeAsPicture(harness: string, f: RefFile): boolean {
+  const max = pictureMaxBytes(harness);
+  return f.kind === "image" && max !== null && (f.bytes ?? 0) > max;
+}
 
 const mention = (f: RefFile): string =>
   (f.kind === "text" || f.kind === "pdf") && shellQuotePath(f.path) === f.path ? `@${f.path}` : f.path;
@@ -37,7 +44,9 @@ export function planPastes<T extends RefFile>(harness: string, files: readonly T
   const out: PlannedPaste<T>[] = [];
   // Never a space in front: it would be no picture paste any more, and the program sets the chip apart itself.
   if (pictures.length > 0) out.push({ text: line(pictures.map((f) => f.path)), files: pictures });
-  if (others.length > 0) out.push({ text: (out.length === 0 ? lead : "") + line(others.map(mention)), files: others });
+  // A picture that is refused leaves its bare path with no space behind it: a mention would run into it.
+  const apart = out.length === 0 ? lead : pictures.some((f) => tooLargeAsPicture(harness, f)) ? " " : "";
+  if (others.length > 0) out.push({ text: apart + line(others.map(mention)), files: others });
   return out;
 }
 
@@ -47,6 +56,28 @@ export function planPastes<T extends RefFile>(harness: string, files: readonly T
  */
 export function promptPastes(harness: string, files: readonly RefFile[], touches: boolean): string[] {
   return planPastes(harness, files, touches).map((p) => p.text);
+}
+
+/** Mostly dashes from the first column on: the lines above and below Claude's input box (one may hold a title). */
+function isRule(row: string): boolean {
+  const chars = [...row.trimEnd()];
+  const dashes = chars.filter((c) => c === "\u2500").length;
+  return chars[0] === "\u2500" && dashes >= 20 && dashes * 5 >= chars.length * 4;
+}
+
+/**
+ * The last thing on Claude's `screen` is the box one types in. A question stands in its place: one may draw a rule
+ * above a marked option, but none below it.
+ */
+export function atInputBox(screen: string): boolean {
+  const rows = screen.split("\n");
+  const ruleBefore = (end: number): number => {
+    let at = end - 1;
+    while (at >= 0 && !isRule(rows[at])) at -= 1;
+    return at;
+  };
+  const top = ruleBefore(ruleBefore(rows.length));
+  return top >= 0 && /^[\u276f!](\s|$)/.test(rows[top + 1]);
 }
 
 /** The slice of a terminal this reads (xterm's own shape). */
