@@ -106,6 +106,15 @@ pub struct KbConfig {
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectSection>,
 
+    /// `[host_paths]`: host folder = the folder as this daemon sees it. A
+    /// transcript records the paths of the machine the agent ran on; a daemon
+    /// in a container knows its corpora by mount path. The table is only used
+    /// to resolve the files of a session to documents
+    /// ([`crate::sessions::locate`]), never to compute an artifact id (#27).
+    /// Empty by default: nothing is rewritten.
+    #[serde(default)]
+    pub host_paths: BTreeMap<String, String>,
+
     /// W7 (sessions-rethink R15/LF-1) — `[sessions]` daemon-wide live-follow
     /// config. Daemon-global like `[defaults]`/`[retention]` (NOT per-kb —
     /// live transcripts aren't corpus-bound). Absent (the default) leaves
@@ -3579,6 +3588,43 @@ impl KbConfig {
                         e,
                     ));
                 }
+            }
+        }
+
+        // [host_paths]: both sides are compared component by component, so a
+        // relative one or a `..` could never match what is meant.
+        for (host, served) in &self.host_paths {
+            let pointer = "/host_paths";
+            let mut sound = true;
+            for (side, folder) in [("host", host), ("served", served)] {
+                let folder = Path::new(folder);
+                let climbs = folder
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir));
+                if !folder.is_absolute() || climbs {
+                    sound = false;
+                    issues.push(ValidationIssue::hard(
+                        pointer,
+                        format!(
+                            "the {side} folder `{}` must be an absolute path without `..`",
+                            folder.display()
+                        ),
+                    ));
+                }
+            }
+            if sound
+                && !self
+                    .kb
+                    .values()
+                    .any(|kb| crate::sessions::folders_overlap(Path::new(served), &kb.path))
+            {
+                issues.push(ValidationIssue::warn(
+                    pointer,
+                    format!(
+                        "`{served}` neither contains nor lies under the folder of a kb, so this \
+                         line links nothing"
+                    ),
+                ));
             }
         }
 
@@ -7439,6 +7485,60 @@ mod tests {
     fn resolved_live_dir_none_when_unset() {
         let s = SessionsSection::default();
         assert_eq!(s.resolved_live_dir(), None);
+    }
+}
+
+#[cfg(test)]
+mod host_paths_tests {
+    use super::*;
+
+    fn issues(lines: &str) -> Vec<ValidationIssue> {
+        KbConfig::from_toml_str(&format!(
+            "[host_paths]\n{lines}\n[kb.notes]\npath = \"/srv/notes\"\n"
+        ))
+        .unwrap()
+        .validate()
+        .into_iter()
+        .filter(|i| i.pointer == "/host_paths")
+        .collect()
+    }
+
+    #[test]
+    fn host_paths_is_empty_unless_it_is_configured() {
+        let c = KbConfig::from_toml_str("[kb.notes]\npath = \"/srv/notes\"\n").unwrap();
+        assert!(c.host_paths.is_empty());
+    }
+
+    #[test]
+    fn a_host_folder_of_a_corpus_is_accepted_above_at_and_below_its_root() {
+        for served in ["/srv", "/srv/notes", "/srv/notes/daily"] {
+            let found = issues(&format!("\"/home/me/x\" = \"{served}\""));
+            assert!(found.is_empty(), "{served}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_relative_or_climbing_side_is_an_error() {
+        for line in [
+            "\"home/me/notes\" = \"/srv/notes\"",
+            "\"/home/me/notes\" = \"srv/notes\"",
+            "\"/home/me/../notes\" = \"/srv/notes\"",
+            "\"/home/me/notes\" = \"/srv/x/../notes\"",
+        ] {
+            let found = issues(line);
+            assert_eq!(found.len(), 1, "{line}: {found:?}");
+            assert!(found[0].is_hard(), "{line}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_serves_no_corpus_is_a_warning() {
+        // `/srv/notes-old` shares a prefix as text, not as a folder.
+        for served in ["/var/lib/other", "/srv/notes-old"] {
+            let found = issues(&format!("\"/home/me/x\" = \"{served}\""));
+            assert_eq!(found.len(), 1, "{served}: {found:?}");
+            assert!(!found[0].is_hard(), "{served}: {found:?}");
+        }
     }
 }
 

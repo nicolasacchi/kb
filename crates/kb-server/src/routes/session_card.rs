@@ -47,6 +47,8 @@ const CARD_DECISIONS_CAP: usize = 50;
 const CARD_COMMITS_CAP: usize = 50;
 const CARD_RESEARCH_CAP: usize = 20;
 const CARD_COMMENTS_CAP: usize = 20;
+/// The comments lane reads one review file per touched document.
+const CARD_COMMENT_DOCUMENTS_CAP: usize = 200;
 const CARD_READINGS_CAP: usize = 20;
 const CARD_SLATE_CAP: usize = 20;
 const CARD_CHILDREN_CAP: u32 = 50;
@@ -400,6 +402,7 @@ pub(super) async fn files_lane(
                     read,
                     edited,
                     wrote,
+                    ..Default::default()
                 },
                 rows,
                 true,
@@ -414,6 +417,19 @@ pub(super) async fn files_lane(
             )
         }
     }
+}
+
+/// [`files_lane`] plus the documents among the files. Only the card shows
+/// them, so the brief does not pay for the lookup.
+async fn files_and_documents_lane(
+    state: &Arc<KbHandles>,
+    session: &SessionOut,
+    session_id: &str,
+) -> (FilesLane, Vec<FileRow>, bool) {
+    let (mut lane, rows, ok) = files_lane(state, session, session_id).await;
+    (lane.documents, lane.documents_total) =
+        super::session_documents::documents_of(state, session, &rows).await;
+    (lane, rows, ok)
 }
 
 pub(super) async fn decisions_lane(
@@ -594,16 +610,22 @@ async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Comments
     }
     let rows: Vec<kb_core::storage::sqlite::SessionFileRow> =
         file_joined.into_iter().flatten().flatten().collect();
-    let touched: std::collections::HashSet<(String, String)> = rows
-        .iter()
-        .filter(|r| r.in_corpus)
-        .filter_map(|r| Some((r.target_kb.clone()?, r.target_artifact_id.clone()?)))
-        .collect();
+    let mut ranks: std::collections::BTreeMap<(String, String), u8> =
+        std::collections::BTreeMap::new();
+    for r in rows.iter().filter(|r| r.in_corpus) {
+        let (Some(kb), Some(aid)) = (&r.target_kb, &r.target_artifact_id) else {
+            continue;
+        };
+        let rank = ranks.entry((kb.clone(), aid.clone())).or_default();
+        *rank = (*rank).max(action_bucket(&r.action));
+    }
+    let (checked, caption) = comment_documents(&ranks);
     let mut by_kb: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
-    for (kb, aid) in &touched {
+    for (kb, aid) in checked {
         by_kb.entry(kb.clone()).or_default().insert(aid.clone());
     }
+    let touched: std::collections::HashSet<(String, String)> = ranks.into_keys().collect();
     let by_kb = &by_kb;
     let mut futs: Vec<super::CorpusFut<'_, Vec<CommentItem>>> = Vec::new();
     for (kb_name, kb_ctx) in state.kbs.iter() {
@@ -773,7 +795,27 @@ async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Comments
         raised_count,
         open: open.into_iter().take(CARD_COMMENTS_CAP).collect(),
         raised: raised.into_iter().take(CARD_COMMENTS_CAP).collect(),
+        caption,
     }
+}
+
+/// Which touched documents the comments lane reads, and what to say when it
+/// does not read them all. Written and edited ones come before those the
+/// session only read.
+fn comment_documents(
+    ranks: &std::collections::BTreeMap<(String, String), u8>,
+) -> (Vec<&(String, String)>, Option<String>) {
+    let mut all: Vec<(&(String, String), u8)> = ranks.iter().map(|(k, r)| (k, *r)).collect();
+    // Stable: within a rank the (kb, id) order of the map stays.
+    all.sort_by_key(|(_, rank)| std::cmp::Reverse(*rank));
+    let caption = (all.len() > CARD_COMMENT_DOCUMENTS_CAP).then(|| {
+        format!(
+            "open comments: checked {CARD_COMMENT_DOCUMENTS_CAP} of {} touched files",
+            all.len()
+        )
+    });
+    all.truncate(CARD_COMMENT_DOCUMENTS_CAP);
+    (all.into_iter().map(|(k, _)| k).collect(), caption)
 }
 
 /// RP reader behind `readings`: history opens in the session window,
@@ -1736,7 +1778,7 @@ pub async fn card(
         control,
     ) = tokio::join!(
         summary_lane(&state, &session, &session_id, &chain_parts),
-        files_lane(&state, &session, &session_id),
+        files_and_documents_lane(&state, &session, &session_id),
         decisions_lane(&state, &session, &session_id),
         commits_lane(&state, &session, &session_id),
         research_lane(&state, &session_id),
@@ -1856,6 +1898,26 @@ mod tests {
         let (rt, rp) = children_predicate(&root).args();
         assert_eq!(rt, None);
         assert_eq!(rp.as_deref(), Some("root-1"));
+    }
+
+    #[test]
+    fn the_comments_lane_reads_changed_documents_first_and_says_when_it_stops() {
+        let key = |i: usize| ("notes".to_string(), format!("{i:04}"));
+        let mut ranks: std::collections::BTreeMap<_, _> = (0..CARD_COMMENT_DOCUMENTS_CAP)
+            .map(|i| (key(i), 0))
+            .collect();
+        let (all, caption) = comment_documents(&ranks);
+        assert_eq!((all.len(), caption), (CARD_COMMENT_DOCUMENTS_CAP, None));
+
+        // One more, edited, and last by id.
+        ranks.insert(key(9999), action_bucket("edit"));
+        let (some, caption) = comment_documents(&ranks);
+        assert_eq!(some.len(), CARD_COMMENT_DOCUMENTS_CAP);
+        assert_eq!(some[0], &key(9999));
+        assert_eq!(
+            caption.as_deref(),
+            Some("open comments: checked 200 of 201 touched files")
+        );
     }
 
     #[test]

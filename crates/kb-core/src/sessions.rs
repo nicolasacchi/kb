@@ -3764,6 +3764,34 @@ pub struct CorpusMount {
     /// Source root on disk. Matched via [`crate::paths::doc_rel_path`], which
     /// canonicalises both sides (symlinked roots resolve, invariant #27).
     pub source_root: PathBuf,
+    /// The `[host_paths]` entries that lead into this corpus: `(host folder,
+    /// the folder the daemon sees)`. The served folder is the source root, a
+    /// folder below it or one above it, so several host folders can feed one
+    /// corpus. See [`host_roots_for`].
+    pub host_roots: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Do these two folders lie on one line: equal, or one above the other?
+/// Compared by component, on the paths as written and on their canonical form.
+pub fn folders_overlap(a: &Path, b: &Path) -> bool {
+    let on_one_line = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+    on_one_line(a, b)
+        || on_one_line(
+            &crate::paths::canonical_abs(a),
+            &crate::paths::canonical_abs(b),
+        )
+}
+
+/// The `[host_paths]` entries that lead into the corpus at `source_root`.
+pub fn host_roots_for(
+    source_root: &Path,
+    host_paths: &std::collections::BTreeMap<String, String>,
+) -> Vec<(PathBuf, PathBuf)> {
+    host_paths
+        .iter()
+        .map(|(host, served)| (PathBuf::from(host), PathBuf::from(served)))
+        .filter(|(_, served)| folders_overlap(served, source_root))
+        .collect()
 }
 
 /// Process-global mount table. The daemon (kb-server) sets this once at
@@ -3808,36 +3836,80 @@ pub fn corpus_mounts() -> Arc<Vec<CorpusMount>> {
 /// `path` is verbatim from the transcript — absolute, or relative to the
 /// session's working dir. Relative paths are absolutised against `cwd` (the
 /// session's modal cwd); a relative path with no `cwd` can't be resolved.
-/// Matching reuses [`crate::paths::doc_rel_path`] (canonicalises both sides,
-/// handles symlinked roots, returns empty when the path isn't under the
-/// root), so the artifact id is `ArtifactId::from_path(rel)` — the same
-/// source-relative id the indexer assigned (invariant #27), with no lance
-/// lookup.
+/// The matching is [`locate`]; the artifact id is `ArtifactId::from_path(rel)`
+/// — the same source-relative id the indexer assigned (invariant #27), with no
+/// lance lookup. `in_corpus` means "under a corpus folder", not "is an indexed
+/// document": a picture or a script in that folder resolves too.
 pub fn resolve_corpus_path(
     path: &str,
     cwd: Option<&str>,
     mounts: &[CorpusMount],
 ) -> (bool, Option<String>, Option<String>) {
+    match locate(path, cwd, mounts) {
+        Some((kb, rel)) => {
+            let id = crate::ids::ArtifactId::from_path(&rel).as_str().to_string();
+            (true, Some(kb), Some(id))
+        }
+        None => (false, None, None),
+    }
+}
+
+/// The one place that turns a transcript path into `(kb, source-relative
+/// path)`; `None` when it lies in no corpus.
+///
+/// 1. The path is made absolute against `cwd` and `.` / `..` are removed as
+///    text.
+/// 2. It is tried as it stands against every mount, most specific root first
+///    ([`crate::paths::doc_rel_path`]: canonicalises both sides).
+/// 3. Only then the longest host folder of all mounts that contains it is
+///    replaced by its served folder ([`CorpusMount::host_roots`]) and the
+///    result is tried again. `/home/me/kb` never contains `/home/me/kb-old`.
+///
+/// Touches the file system (canonicalisation), so a caller with many paths
+/// runs it off the async workers.
+pub fn locate(path: &str, cwd: Option<&str>, mounts: &[CorpusMount]) -> Option<(String, String)> {
     if mounts.is_empty() {
-        return (false, None, None);
+        return None;
     }
     let p = Path::new(path);
-    let abs: PathBuf = if p.is_absolute() {
-        p.to_path_buf()
-    } else if let Some(c) = cwd.filter(|c| !c.is_empty()) {
-        Path::new(c).join(p)
+    let abs = if p.is_absolute() {
+        clean_path(p)
     } else {
-        return (false, None, None);
+        clean_path(&Path::new(cwd.filter(|c| !c.is_empty())?).join(p))
     };
-    let abs_str = abs.to_string_lossy();
-    for m in mounts {
-        let rel = crate::paths::doc_rel_path(&abs_str, &m.source_root);
-        if !rel.is_empty() {
-            let id = crate::ids::ArtifactId::from_path(&rel).as_str().to_string();
-            return (true, Some(m.kb.clone()), Some(id));
+    if let Some(hit) = in_a_mount(&abs, mounts) {
+        return Some(hit);
+    }
+    let (rest, served) = mounts
+        .iter()
+        .flat_map(|m| &m.host_roots)
+        .filter_map(|(host, served)| Some((abs.strip_prefix(host).ok()?, served)))
+        .min_by_key(|(rest, _)| rest.components().count())?;
+    in_a_mount(&served.join(rest), mounts)
+}
+
+fn in_a_mount(abs: &Path, mounts: &[CorpusMount]) -> Option<(String, String)> {
+    let canon = abs.canonicalize().ok();
+    mounts.iter().find_map(|m| {
+        let rel = crate::paths::doc_rel_path_resolved(abs, canon.as_deref(), &m.source_root);
+        (!rel.is_empty()).then(|| (m.kb.clone(), rel))
+    })
+}
+
+/// `path` without `.` and `..`, as text: the file need not exist here.
+fn clean_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
         }
     }
-    (false, None, None)
+    out
 }
 
 #[cfg(test)]
@@ -5971,6 +6043,7 @@ mod tests {
         let mounts = vec![CorpusMount {
             kb: "research".into(),
             source_root: root.clone(),
+            host_roots: vec![],
         }];
         let (in_c, kb, id) = resolve_corpus_path(&file.to_string_lossy(), None, &mounts);
         assert!(in_c);
@@ -5992,6 +6065,7 @@ mod tests {
         let mounts = vec![CorpusMount {
             kb: "research".into(),
             source_root: root.clone(),
+            host_roots: vec![],
         }];
         // cwd = the corpus root; relative path "b.html" resolves under it.
         let (in_c, kb, _id) = resolve_corpus_path("b.html", Some(&root.to_string_lossy()), &mounts);
@@ -6008,10 +6082,179 @@ mod tests {
         let mounts = vec![CorpusMount {
             kb: "research".into(),
             source_root: root.clone(),
+            host_roots: vec![],
         }];
         let (in_c, _, _) = resolve_corpus_path("/etc/hosts", None, &mounts);
         assert!(!in_c);
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    fn mount(kb: &str, root: &Path, host_roots: &[(&str, &Path)]) -> CorpusMount {
+        CorpusMount {
+            kb: kb.into(),
+            source_root: root.to_path_buf(),
+            host_roots: host_roots
+                .iter()
+                .map(|(host, served)| (PathBuf::from(host), served.to_path_buf()))
+                .collect(),
+        }
+    }
+
+    fn found(kb: &str, rel: &str) -> Option<(String, String)> {
+        Some((kb.to_string(), rel.to_string()))
+    }
+
+    #[test]
+    fn locate_maps_a_host_path_only_when_the_table_has_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("notes");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = "/home/me/project/notes/plan.html";
+
+        let bare = [mount("notes", &root, &[])];
+        assert_eq!(locate(host, None, &bare), None);
+        assert_eq!(resolve_corpus_path(host, None, &bare), (false, None, None));
+
+        let mapped = [mount("notes", &root, &[("/home/me/project/notes", &root)])];
+        // The file does not have to exist: a deleted one still has its name.
+        assert_eq!(locate(host, None, &mapped), found("notes", "plan.html"));
+        let id = crate::ids::ArtifactId::from_path("plan.html");
+        assert_eq!(
+            resolve_corpus_path(host, None, &mapped),
+            (true, Some("notes".into()), Some(id.as_str().to_string()))
+        );
+    }
+
+    #[test]
+    fn locate_compares_host_folders_by_component() {
+        let root = Path::new("/srv/kbtest-notes");
+        let mounts = [mount("notes", root, &[("/home/me/kb", root)])];
+        assert_eq!(locate("/home/me/kb-old/a.html", None, &mounts), None);
+        assert_eq!(
+            locate("/home/me/kb/a.html", None, &mounts),
+            found("notes", "a.html")
+        );
+    }
+
+    #[test]
+    fn locate_takes_the_longest_host_folder_of_all_mounts() {
+        let notes = Path::new("/srv/kbtest-notes");
+        let docs = Path::new("/srv/kbtest-docs");
+        // In both orders: the length decides, not the position.
+        let a = mount("notes", notes, &[("/home/me/project", notes)]);
+        let b = mount("docs", docs, &[("/home/me/project/app/docs", docs)]);
+        for mounts in [[a.clone(), b.clone()], [b, a]] {
+            assert_eq!(
+                locate("/home/me/project/app/docs/x.html", None, &mounts),
+                found("docs", "x.html")
+            );
+            assert_eq!(
+                locate("/home/me/project/app/y.html", None, &mounts),
+                found("notes", "app/y.html")
+            );
+        }
+    }
+
+    #[test]
+    fn locate_feeds_one_corpus_from_two_host_folders() {
+        let root = Path::new("/srv/kbtest-notes");
+        let (one, two) = (root.join("one"), root.join("two"));
+        let mounts = [mount(
+            "notes",
+            root,
+            &[("/home/me/a", &one), ("/data/b", &two)],
+        )];
+        assert_eq!(
+            locate("/home/me/a/x.html", None, &mounts),
+            found("notes", "one/x.html")
+        );
+        assert_eq!(
+            locate("/data/b/x.html", None, &mounts),
+            found("notes", "two/x.html")
+        );
+    }
+
+    #[test]
+    fn locate_accepts_a_served_folder_above_the_corpus() {
+        let root = Path::new("/srv/kbtest/docs/notes");
+        let mounts = [mount(
+            "notes",
+            root,
+            &[("/home/me/app", Path::new("/srv/kbtest"))],
+        )];
+        assert_eq!(
+            locate("/home/me/app/docs/notes/x.html", None, &mounts),
+            found("notes", "x.html")
+        );
+        assert_eq!(locate("/home/me/app/src/x.rs", None, &mounts), None);
+    }
+
+    #[test]
+    fn locate_cleans_dots_and_joins_the_cwd_before_it_compares() {
+        let root = Path::new("/srv/kbtest-notes");
+        let mounts = [mount("notes", root, &[("/home/me/notes", root)])];
+        let cwd = Some("/home/me/app");
+        assert_eq!(
+            locate("../notes/./daily/a.html", cwd, &mounts),
+            found("notes", "daily/a.html")
+        );
+        // A `..` that leaves the folder is not in it.
+        assert_eq!(locate("/home/me/notes/../secret.html", None, &mounts), None);
+        assert_eq!(
+            locate("/srv/kbtest-notes/../secret.html", None, &mounts),
+            None
+        );
+        assert_eq!(locate("a.html", None, &mounts), None, "relative, no cwd");
+        assert_eq!(locate("a.html", Some(""), &mounts), None);
+    }
+
+    #[test]
+    fn locate_prefers_the_path_as_it_stands_over_the_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (real, other) = (tmp.path().join("real"), tmp.path().join("other"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(real.join("a.html"), b"x").unwrap();
+        let real_text = real.to_string_lossy().to_string();
+        let mounts = [
+            mount("real", &real, &[]),
+            mount("other", &other, &[(real_text.as_str(), &other)]),
+        ];
+        assert_eq!(
+            locate(&real.join("a.html").to_string_lossy(), None, &mounts),
+            found("real", "a.html")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_maps_into_a_symlinked_corpus_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.html"), b"x").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let table = std::collections::BTreeMap::from([
+            (
+                "/home/me/notes".to_string(),
+                real.to_string_lossy().to_string(),
+            ),
+            (
+                "/home/me/x".to_string(),
+                "/srv/kbtest-elsewhere".to_string(),
+            ),
+        ]);
+        // The served folder is written as the real one, the corpus as the link.
+        let mounts = [CorpusMount {
+            kb: "notes".into(),
+            host_roots: host_roots_for(&link, &table),
+            source_root: link,
+        }];
+        assert_eq!(mounts[0].host_roots.len(), 1, "{:?}", mounts[0].host_roots);
+        assert_eq!(
+            locate("/home/me/notes/a.html", None, &mounts),
+            found("notes", "a.html")
+        );
     }
 
     #[test]
@@ -6021,10 +6264,12 @@ mod tests {
             CorpusMount {
                 kb: "a".into(),
                 source_root: PathBuf::from("/srv/a"),
+                host_roots: vec![],
             },
             CorpusMount {
                 kb: "ab".into(),
                 source_root: PathBuf::from("/srv/a/b"),
+                host_roots: vec![],
             },
         ]);
         let m = corpus_mounts();

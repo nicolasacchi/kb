@@ -132,6 +132,7 @@ async fn hybrid_scope_all_weights_by_score_despite_empty_keyword_corpus() {
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

@@ -1666,6 +1666,18 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             never scored), `{available: false,
                                             reason: "dispatch disabled"}` when
                                             `[dispatch]` is off.
+                                            The `files` lane also has
+                                            `documents[{kb, source_relative,
+                                            title, action: write|edit}]`
+                                            (first 20, written ones first) and
+                                            `documents_total`: the corpus
+                                            documents the session wrote or
+                                            edited that exist now. Memories,
+                                            sessions and terminal uploads are
+                                            not in it. The `comments` lane reads
+                                            at most 200 touched files; when
+                                            there are more, `caption` says how
+                                            many were checked.
                                             kbt2 adds a `stats` lane
                                             (additive): `{available,
                                             reason?, model?, stats?}`
@@ -4650,6 +4662,24 @@ POST /api/sessions/backfill-tree             V0047 — fill NULL
                                             unmatched}], degraded[]}:
                                             the counts are rows (would_change/
                                             changed) and items (unmatched).
+POST /api/sessions/relink-files              recompute where every stored session
+     [?apply=true]                          file leads, from its recorded path
+                                            with this daemon's corpora and
+                                            `[host_paths]`. Run it once after
+                                            either changed. Dry-run unless
+                                            `apply=true`; a second run changes
+                                            nothing. Returns {apply, scanned,
+                                            would_change, changed, kbs[{kb,
+                                            would_change, changed}] (by where
+                                            the sessions are stored),
+                                            targets[{kb, linked, on_disk,
+                                            unlinked, rows}] (by where the files
+                                            lie; a low `on_disk` beside `linked`
+                                            means a wrong line in the table),
+                                            without_files[], degraded[]}. Counts
+                                            are rows; no path is in the answer.
+                                            CLI: `kb sessions relink-files
+                                            [--apply]`.
 GET  /api/why?path=<file>                   R2 — the WHY assembler: the past
                                             sessions that touched a file + their
                                             prompt/decisions/commits. Basename-
@@ -4674,6 +4704,29 @@ GET  /api/artifacts/{kb}/{id}/sessions      AS — the sessions that worked with
                                             of <artifact-id-or-path> [--kb]`
                                             (W4 — previously unreachable from
                                             the CLI at all).
+                                            `written_by` is the ONE session that
+                                            stands for the document:
+                                            {session_id, kb, display_name,
+                                            harness, at, how: wrote|edited,
+                                            others}. It is the session the
+                                            document's own `kb-session` tag
+                                            names, else the earliest that wrote
+                                            it, else the earliest that edited
+                                            it; a session that changed more than
+                                            20 documents of the corpus is not
+                                            named, and a helper session is shown
+                                            as the one the person started.
+                                            `others` counts the other sessions
+                                            that wrote or edited it. Absent when
+                                            none is known, and on a session
+                                            capture. Surfaced, never scored.
+                                            Rows are matched on corpus AND id
+                                            (the same path in two corpora is one
+                                            id). A moved document keeps the
+                                            sessions of its earlier ids, each for
+                                            the time it had that id, and an old
+                                            id answers for where the document is
+                                            now. An unknown kb is a 404.
 GET  /api/sessions/by-commit?sha=<sha>      kb-code Wave 0 (W0.6) — the
                                             sha→session reverse lookup: every
                                             session_commits row (newest

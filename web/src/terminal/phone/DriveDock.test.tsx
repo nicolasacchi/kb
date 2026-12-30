@@ -119,6 +119,9 @@ const fit = async (): Promise<void> => {
 const releaseAction = (): (() => void) | null => more.get().grid?.release ?? null;
 
 describe("DriveDock: a quote (QUOTE)", () => {
+  // The unsent message is kept for the terminal: the next case would find it.
+  afterEach(() => window.localStorage.clear());
+
   it.each(["claude", "omp"])("goes into the message while its field is on the page (%s)", async (harness) => {
     dock(row());
     act(() => void quoteOnPrompt("abcd1234", harness, "one"));

@@ -6238,30 +6238,38 @@ impl Db {
 
     /// Every session edge pointing at one artifact, for the reverse
     /// "sessions that touched this file" lookup (A7). Filters to in-corpus
-    /// rows resolved to this `target_artifact_id`. Newest capture only
-    /// (#11) — multi-capture re-records the same edges, so without the
-    /// pred a reverse lookup returns each touch once per Stop.
+    /// rows resolved to this `target_artifact_id` in `target_kb`: an id is a
+    /// hash of the source-relative path, so `README.md` has the same one in
+    /// every corpus. Newest capture only (#11) — multi-capture re-records the
+    /// same edges, so without the pred a reverse lookup returns each touch
+    /// once per Stop.
     pub fn session_files_for_artifact(
         &self,
+        target_kb: &str,
         target_artifact_id: &str,
     ) -> Result<Vec<SessionFileRow>> {
         let mut stmt = self
             .conn
             .prepare_cached(&Self::session_files_for_artifact_sql())?;
         let rows = stmt
-            .query_map(params![target_artifact_id], Self::map_session_file)?
+            .query_map(
+                params![target_artifact_id, target_kb],
+                Self::map_session_file,
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     /// `in_corpus = 1` must stay a literal term: it is what lets SQLite use
-    /// the partial `idx_session_files_target_artifact`.
+    /// the partial `idx_session_files_target_artifact`. The `+` keeps
+    /// `target_kb` a filter on the few rows that index finds.
     fn session_files_for_artifact_sql() -> String {
         format!(
             "SELECT artifact_id_session, session_id, path, basename, action,
                     in_corpus, target_kb, target_artifact_id, via_subagent
              FROM session_files
              WHERE target_artifact_id = ?1 AND in_corpus = 1
+               AND +target_kb = ?2
                AND {}",
             // Qualified by the outer table's own name — see the identical
             // rationale on `session_research_for_sessions` above. This scan
@@ -6271,6 +6279,124 @@ impl Db {
             // for the bare-`session_id` self-correlation bug.
             newest_capture_pred("artifact_id_session", "session_files.session_id")
         )
+    }
+
+    /// The distinct corpus files of `target_kb` that each of these sessions
+    /// wrote or edited, as `(logical session id, target_artifact_id)`: the
+    /// parts of a segmented session count as one, under its first part's id.
+    /// `session_ids` are logical ids. Newest captures only (#11).
+    pub fn session_files_changed_in_kb(
+        &self,
+        target_kb: &str,
+        session_ids: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for ids in session_ids.chunks(400) {
+            let marks = vec!["?"; ids.len()].join(",");
+            // Two arms, so that each seeks its own index; `+` keeps it that way.
+            let arm = |who: &str| {
+                format!(
+                    "SELECT COALESCE(s.segment_of, s.session_id), f.target_artifact_id
+                     FROM sessions s
+                     JOIN session_files f ON f.artifact_id_session = s.artifact_id
+                     WHERE s.is_newest = 1 AND {who} IN ({marks})
+                       AND f.in_corpus = 1 AND +f.target_kb = ?
+                       AND f.target_artifact_id IS NOT NULL
+                       AND f.action IN ('write', 'edit')"
+                )
+            };
+            let sql = format!(
+                "{} AND s.segment_of IS NULL UNION {} ORDER BY 1, 2",
+                arm("s.session_id"),
+                arm("s.segment_of")
+            );
+            let kb = [target_kb.to_string()];
+            let binds = ids.iter().chain(&kb).chain(ids).chain(&kb);
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One page of stored touches for the relink pass, in primary-key order
+    /// from just after `after`. Every capture is included, not only the newest:
+    /// a delete can make an older one the newest again.
+    pub fn session_files_page(
+        &self,
+        after: Option<&SessionFileKey>,
+        limit: u32,
+    ) -> Result<Vec<StoredFileLink>> {
+        let first = SessionFileKey::default();
+        let after = after.unwrap_or(&first);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.artifact_id_session, f.path, f.action, s.cwd,
+                    f.in_corpus, f.target_kb, f.target_artifact_id
+             FROM (SELECT * FROM session_files
+                   WHERE (artifact_id_session, path, action) > (?1, ?2, ?3)
+                   ORDER BY artifact_id_session, path, action LIMIT ?4) f
+             LEFT JOIN sessions s ON s.artifact_id = f.artifact_id_session
+             ORDER BY f.artifact_id_session, f.path, f.action",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![after.artifact_id_session, after.path, after.action, limit],
+                |r| {
+                    Ok(StoredFileLink {
+                        key: SessionFileKey {
+                            artifact_id_session: r.get(0)?,
+                            path: r.get(1)?,
+                            action: r.get(2)?,
+                        },
+                        cwd: r.get(3)?,
+                        link: FileLink {
+                            in_corpus: r.get::<_, i64>(4)? != 0,
+                            target_kb: r.get(5)?,
+                            target_artifact_id: r.get(6)?,
+                        },
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Store recomputed links, one transaction per call; returns how many rows
+    /// changed. A row is named by its full primary key and its session's cwd,
+    /// the two things its link was computed from: a capture may have replaced
+    /// the rows since the page was read, and then this writes nothing. `path`
+    /// is never touched.
+    pub fn session_files_relink(&mut self, rows: &[StoredFileLink]) -> Result<u64> {
+        let tx = self.conn.transaction()?;
+        let mut changed = 0u64;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE session_files
+                 SET in_corpus = ?4, target_kb = ?5, target_artifact_id = ?6
+                 WHERE artifact_id_session = ?1 AND path = ?2 AND action = ?3
+                   AND (in_corpus IS NOT ?4 OR target_kb IS NOT ?5
+                        OR target_artifact_id IS NOT ?6)
+                   AND NOT EXISTS (SELECT 1 FROM sessions s
+                                   WHERE s.artifact_id = ?1 AND s.cwd IS NOT ?7)",
+            )?;
+            for r in rows {
+                changed += stmt.execute(params![
+                    r.key.artifact_id_session,
+                    r.key.path,
+                    r.key.action,
+                    r.link.in_corpus as i64,
+                    r.link.target_kb,
+                    r.link.target_artifact_id,
+                    r.cwd,
+                ])? as u64;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// R2 (`kb why`) — every session edge whose file BASENAME matches. The
@@ -7790,6 +7916,124 @@ impl Db {
             }
         }
         Ok(Some((cur_id, cur_rel)))
+    }
+
+    /// Which documents each of these ids named between `from` and `until`, as
+    /// `(asked id, id now)`. The inverse of [`Self::moves_names_of`], under the
+    /// same rule: a name can be used again, so an id that is a document today
+    /// may have been another one then. An id that never moved leads to itself.
+    pub fn moves_named_between(
+        &self,
+        ids: &[String],
+        from: i64,
+        until: i64,
+    ) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, new_id, moved_at FROM moves
+             WHERE old_id = ?1 AND id > ?2 AND moved_at >= ?3 AND completed_at IS NOT ?4
+             ORDER BY id LIMIT 1",
+        )?;
+        let mut leaves = |id: &str, after: i64, since: i64| {
+            stmt.query_row(
+                params![id, after, since, crate::relocate::MOVE_ABANDONED_AT],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            let mut after = 0;
+            for _ in 0..64 {
+                let Some((row, mut now, moved_at)) = leaves(id, after, from)? else {
+                    // Nothing left this name since: what has it now is meant.
+                    out.push((id.clone(), id.clone()));
+                    break;
+                };
+                // Row ids only go up, so a cycle ends by itself.
+                let mut hop = row;
+                for _ in 0..64 {
+                    let Some((next, new_id, _)) = leaves(&now, hop, i64::MIN)? else {
+                        break;
+                    };
+                    (hop, now) = (next, new_id);
+                }
+                out.push((id.clone(), now));
+                if moved_at > until {
+                    break;
+                }
+                after = row;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every id the document that is now `id` has had, newest first, `id`
+    /// itself included, each with the time in which it named THIS document. A
+    /// name can be used again: `a` moves to `b`, then a new file is written at
+    /// `a`. Only the row ids decide the order, and they only go down, so a
+    /// cycle ends by itself. Abandoned moves never took place.
+    pub fn moves_names_of(&self, id: &str) -> Result<Vec<DocName>> {
+        // `new_id` has no index: the table has one row per move ever made.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, old_id, new_id, moved_at FROM moves
+             WHERE (old_id = ?1 OR new_id = ?1) AND id < ?2 AND completed_at IS NOT ?3
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut left_before = self.conn.prepare_cached(
+            "SELECT moved_at FROM moves
+             WHERE old_id = ?1 AND id < ?2 AND completed_at IS NOT ?3
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut out = Vec::new();
+        let mut name = DocName {
+            id: id.to_string(),
+            from: None,
+            until: None,
+        };
+        let mut before = i64::MAX;
+        for _ in 0..64 {
+            let last: Option<(i64, String, String, i64)> = stmt
+                .query_row(
+                    params![name.id, before, crate::relocate::MOVE_ABANDONED_AT],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            match last {
+                // The document came here from another name.
+                Some((row, old_id, new_id, moved_at)) if new_id == name.id && old_id != new_id => {
+                    // Another document may have had this name before it came.
+                    name.from = left_before
+                        .query_row(
+                            params![name.id, row, crate::relocate::MOVE_ABANDONED_AT],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    out.push(std::mem::replace(
+                        &mut name,
+                        DocName {
+                            id: old_id,
+                            from: None,
+                            until: Some(moved_at),
+                        },
+                    ));
+                    before = row;
+                }
+                // Another document left this name; this one was made after.
+                Some((_, _, _, moved_at)) => {
+                    name.from = Some(moved_at);
+                    break;
+                }
+                None => break,
+            }
+        }
+        out.push(name);
+        Ok(out)
     }
 
     /// True when a delete of `old_rel` should be suppressed: an incomplete
@@ -9385,6 +9629,42 @@ pub struct SessionFileRow {
     /// rather than the main thread. The main-thread row always wins a
     /// `(path, action)` collision, so a row is never both.
     pub via_subagent: bool,
+}
+
+/// The primary key of a `session_files` row. The default sorts before every
+/// row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionFileKey {
+    pub artifact_id_session: String,
+    pub path: String,
+    pub action: String,
+}
+
+/// Where a touched path leads: the three columns of a `session_files` row
+/// that `sessions::resolve_corpus_path` computes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileLink {
+    pub in_corpus: bool,
+    pub target_kb: Option<String>,
+    pub target_artifact_id: Option<String>,
+}
+
+/// A stored touch with what its link is computed from (`key.path` and `cwd`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFileLink {
+    pub key: SessionFileKey,
+    pub cwd: Option<String>,
+    pub link: FileLink,
+}
+
+/// One id a document has had ([`Db::moves_names_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocName {
+    pub id: String,
+    /// Before this another document had the id.
+    pub from: Option<i64>,
+    /// At this time the document moved away from the id.
+    pub until: Option<i64>,
 }
 
 /// One row from the `memory_recalls` table (V0035, MI-W1.1; `used` V0037,
@@ -12808,7 +13088,7 @@ mod tests {
         assert_eq!(hits[0].1, "kb");
         assert_eq!(hits[0].2, "abc123def456");
         // The edge must come from the newest capture's artifact_id (cap-new).
-        let by_art = db.session_files_for_artifact("abc123def456").unwrap();
+        let by_art = db.session_files_for_artifact("kb", "abc123def456").unwrap();
         assert_eq!(by_art.len(), 1);
         assert_eq!(by_art[0].artifact_id_session, "cap-new");
     }
@@ -12830,7 +13110,7 @@ mod tests {
             f.target_artifact_id = Some("abc123def456".into());
             db.session_files_replace(cap, &[f]).unwrap();
         }
-        let by_art = db.session_files_for_artifact("abc123def456").unwrap();
+        let by_art = db.session_files_for_artifact("kb", "abc123def456").unwrap();
         assert_eq!(by_art.len(), 1, "no duplicate reverse edges: {by_art:?}");
         assert_eq!(by_art[0].artifact_id_session, "cap-new");
         let by_base = db.session_files_for_basename("sub.html").unwrap();
@@ -16053,13 +16333,274 @@ mod tests {
         let main_row = by_session.iter().find(|f| f.path == "/p/main.rs").unwrap();
         assert!(!main_row.via_subagent);
 
-        let by_artifact = db.session_files_for_artifact("abc123def456").unwrap();
+        let by_artifact = db.session_files_for_artifact("kb", "abc123def456").unwrap();
         assert_eq!(by_artifact.len(), 1);
         assert!(by_artifact[0].via_subagent);
 
         let by_basename = db.session_files_for_basename("sub.html").unwrap();
         assert_eq!(by_basename.len(), 1);
         assert!(by_basename[0].via_subagent);
+    }
+
+    fn linked(
+        art: &str,
+        sid: &str,
+        path: &str,
+        action: &str,
+        kb: &str,
+        id: &str,
+    ) -> SessionFileRow {
+        SessionFileRow {
+            in_corpus: true,
+            target_kb: Some(kb.into()),
+            target_artifact_id: Some(id.into()),
+            ..session_file(art, sid, path, action)
+        }
+    }
+
+    /// `README.md` has one id in every corpus.
+    #[test]
+    fn session_files_for_artifact_keeps_two_corpora_with_one_id_apart() {
+        let mut db = db();
+        for (art, sid, kb) in [("art-1", "sid-a", "notes"), ("art-2", "sid-b", "docs")] {
+            db.sessions_upsert(&session_row(art, sid, 1_700_000_000))
+                .unwrap();
+            let row = linked(
+                art,
+                sid,
+                &format!("/srv/{kb}/README.md"),
+                "edit",
+                kb,
+                "same",
+            );
+            db.session_files_replace(art, &[row]).unwrap();
+        }
+        let who = |kb: &str| -> Vec<String> {
+            db.session_files_for_artifact(kb, "same")
+                .unwrap()
+                .into_iter()
+                .map(|r| r.session_id)
+                .collect()
+        };
+        assert_eq!(who("notes"), ["sid-a"]);
+        assert_eq!(who("docs"), ["sid-b"]);
+        assert!(who("other").is_empty());
+    }
+
+    #[test]
+    fn changed_files_are_counted_per_corpus_and_per_whole_session() {
+        let mut db = db();
+        db.sessions_upsert(&session_row("p1", "sid-a", 1_700_000_000))
+            .unwrap();
+        let mut part = session_row("p2", "sid-a-p02", 1_700_000_100);
+        part.segment_of = Some("sid-a".into());
+        part.segment_idx = Some(2);
+        db.sessions_upsert(&part).unwrap();
+        db.session_files_replace(
+            "p1",
+            &[
+                linked("p1", "sid-a", "/n/a", "write", "notes", "a"),
+                linked("p1", "sid-a", "/n/r", "read", "notes", "r"),
+                linked("p1", "sid-a", "/d/x", "write", "docs", "x"),
+            ],
+        )
+        .unwrap();
+        db.session_files_replace(
+            "p2",
+            &[
+                linked("p2", "sid-a-p02", "/n/a", "edit", "notes", "a"),
+                linked("p2", "sid-a-p02", "/n/b", "edit", "notes", "b"),
+            ],
+        )
+        .unwrap();
+        let ids = ["sid-a".to_string(), "sid-unknown".to_string()];
+        let pair = |id: &str| ("sid-a".to_string(), id.to_string());
+        assert_eq!(
+            db.session_files_changed_in_kb("notes", &ids).unwrap(),
+            [pair("a"), pair("b")]
+        );
+    }
+
+    fn all_links(db: &Db) -> Vec<StoredFileLink> {
+        db.session_files_page(None, 100).unwrap()
+    }
+
+    #[test]
+    fn relink_pages_in_key_order_and_a_second_pass_changes_nothing() {
+        let mut db = db();
+        for art in ["art-1", "art-2"] {
+            db.sessions_upsert(&session_row(art, art, 1_700_000_000))
+                .unwrap();
+            let rows: Vec<_> = ["/h/a", "/h/b"]
+                .iter()
+                .map(|p| session_file(art, art, p, "edit"))
+                .collect();
+            db.session_files_replace(art, &rows).unwrap();
+        }
+        let mut seen = Vec::new();
+        let mut after = None;
+        loop {
+            let page = db.session_files_page(after.as_ref(), 3).unwrap();
+            let Some(last) = page.last() else { break };
+            after = Some(last.key.clone());
+            seen.extend(page);
+        }
+        assert_eq!(seen, all_links(&db));
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[0].cwd.as_deref(), Some("/home/user/project/kb"));
+
+        for row in &mut seen {
+            row.link = FileLink {
+                in_corpus: true,
+                target_kb: Some("notes".into()),
+                target_artifact_id: Some(row.key.path.clone()),
+            };
+        }
+        assert_eq!(db.session_files_relink(&seen).unwrap(), 4);
+        assert_eq!(all_links(&db), seen);
+        assert_eq!(db.session_files_relink(&seen).unwrap(), 0);
+        // Reading a page never writes, and `path` stays what it was.
+        assert_eq!(all_links(&db)[0].key.path, "/h/a");
+    }
+
+    /// A capture can replace the rows between the page and the write.
+    #[test]
+    fn relink_leaves_a_row_that_was_replaced_in_between_alone() {
+        let mut db = db();
+        db.sessions_upsert(&session_row("art-1", "sid-a", 1_700_000_000))
+            .unwrap();
+        let old = [
+            session_file("art-1", "sid-a", "gone.html", "edit"),
+            session_file("art-1", "sid-a", "kept.html", "edit"),
+        ];
+        db.session_files_replace("art-1", &old).unwrap();
+        let mut page = all_links(&db);
+        for row in &mut page {
+            row.link = FileLink {
+                in_corpus: true,
+                target_kb: Some("notes".into()),
+                target_artifact_id: Some("stale".into()),
+            };
+        }
+        // The new capture has other files, and another working folder.
+        let mut newer = session_row("art-1", "sid-a", 1_700_000_000);
+        newer.cwd = Some("/home/user/elsewhere".into());
+        db.sessions_upsert(&newer).unwrap();
+        let new = [
+            session_file("art-1", "sid-a", "kept.html", "edit"),
+            session_file("art-1", "sid-a", "new.html", "write"),
+        ];
+        db.session_files_replace("art-1", &new).unwrap();
+        let before = all_links(&db);
+        assert_eq!(db.session_files_relink(&page).unwrap(), 0);
+        assert_eq!(all_links(&db), before);
+    }
+
+    #[test]
+    fn a_documents_names_go_back_through_its_moves() {
+        let mut db = db();
+        let mut mv = |old: &str, new: &str, at: i64, done: i64| {
+            let row = db
+                .moves_insert_intent(old, new, &format!("{old}.html"), &format!("{new}.html"), at)
+                .unwrap();
+            db.moves_mark_completed(row, done).unwrap();
+        };
+        mv("a", "b", 100, 101);
+        mv("b", "c", 200, 201);
+        // Never took place.
+        mv("x", "c", 300, crate::relocate::MOVE_ABANDONED_AT);
+        let name = |id: &str, from: Option<i64>, until: Option<i64>| DocName {
+            id: id.into(),
+            from,
+            until,
+        };
+        assert_eq!(
+            db.moves_names_of("c").unwrap(),
+            [
+                name("c", None, None),
+                name("b", None, Some(200)),
+                name("a", None, Some(100)),
+            ]
+        );
+        assert_eq!(
+            db.moves_names_of("never").unwrap(),
+            [name("never", None, None)]
+        );
+        // A new document at `a` is not the one that left it.
+        assert_eq!(
+            db.moves_names_of("a").unwrap(),
+            [name("a", Some(100), None)]
+        );
+        let now = |from: i64, until: i64| {
+            db.moves_named_between(&["a".into(), "c".into(), "never".into()], from, until)
+                .unwrap()
+                .into_iter()
+                .map(|(_, now)| now)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(now(10, 20), ["c", "c", "never"]);
+        // After the move `a` is a new document, not the one that left.
+        assert_eq!(now(150, 160), ["a", "c", "never"]);
+        // A session that was at work during the move may have meant both.
+        assert_eq!(now(90, 110), ["c", "a", "c", "never"]);
+    }
+
+    /// `plan` is put aside as `old`, then `draft` becomes the new `plan`.
+    #[test]
+    fn a_document_moved_to_a_used_name_does_not_inherit_its_past() {
+        let mut db = db();
+        for (old, new, at) in [("plan", "old", 100), ("draft", "plan", 200)] {
+            let row = db
+                .moves_insert_intent(old, new, &format!("{old}.html"), &format!("{new}.html"), at)
+                .unwrap();
+            db.moves_mark_completed(row, at).unwrap();
+        }
+        let names = db.moves_names_of("plan").unwrap();
+        assert_eq!((names[0].id.as_str(), names[0].from), ("plan", Some(100)));
+        assert_eq!((names[1].id.as_str(), names[1].until), ("draft", Some(200)));
+        // The other direction agrees: a session of before 100 wrote `old`.
+        let one = |id: &str, from: i64, until: i64| {
+            db.moves_named_between(&[id.to_string()], from, until)
+                .unwrap()
+        };
+        let pair = |a: &str, b: &str| [(a.to_string(), b.to_string())];
+        assert_eq!(one("plan", 10, 20), pair("plan", "old"));
+        assert_eq!(one("plan", 300, 310), pair("plan", "plan"));
+        assert_eq!(one("draft", 10, 20), pair("draft", "plan"));
+    }
+
+    #[test]
+    fn a_documents_names_end_on_a_cycle_and_at_a_reused_name() {
+        let mut db = db();
+        let mut mv = |old: &str, new: &str, at: i64| {
+            let row = db
+                .moves_insert_intent(old, new, &format!("{old}.html"), &format!("{new}.html"), at)
+                .unwrap();
+            db.moves_mark_completed(row, at).unwrap();
+        };
+        mv("a", "b", 100);
+        mv("b", "a", 200);
+        // Then `a` leaves again, and the new document at `a` goes to `d`.
+        mv("a", "c", 300);
+        mv("a", "d", 400);
+        let ids = |id: &str| -> Vec<(String, Option<i64>)> {
+            db.moves_names_of(id)
+                .unwrap()
+                .into_iter()
+                .map(|n| (n.id, n.until))
+                .collect()
+        };
+        let at = |id: &str, until: Option<i64>| (id.to_string(), until);
+        assert_eq!(
+            ids("c"),
+            [
+                at("c", None),
+                at("a", Some(300)),
+                at("b", Some(200)),
+                at("a", Some(100))
+            ]
+        );
+        assert_eq!(ids("d"), [at("d", None), at("a", Some(400))]);
     }
 
     #[test]
@@ -16076,7 +16617,7 @@ mod tests {
         db.session_files_replace("art-1", &[in_corpus, out_of_corpus])
             .unwrap();
         // Reverse lookup finds the in-corpus edge only.
-        let hits = db.session_files_for_artifact("abc123def456").unwrap();
+        let hits = db.session_files_for_artifact("kb", "abc123def456").unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].target_kb.as_deref(), Some("kb"));
     }
@@ -16122,7 +16663,9 @@ mod tests {
         live_b.target_artifact_id = Some("shared-target".into());
         db.session_files_replace("b-only", &[live_b]).unwrap();
 
-        let hits = db.session_files_for_artifact("shared-target").unwrap();
+        let hits = db
+            .session_files_for_artifact("kb", "shared-target")
+            .unwrap();
         let paths: std::collections::BTreeSet<&str> =
             hits.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(

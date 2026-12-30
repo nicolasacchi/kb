@@ -147,6 +147,7 @@ async fn boot_git_kb_with_future_era() -> (tempfile::TempDir, SocketAddr, String
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

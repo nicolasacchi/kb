@@ -5009,6 +5009,11 @@ const REASONING_MAX: usize = 8;
 #[derive(Debug, Serialize)]
 pub struct ArtifactSessionsResponse {
     pub sessions: Vec<ArtifactSessionOut>,
+    /// The one session that stands for this document; absent when no captured
+    /// session wrote or edited it, and on a session capture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub written_by: Option<super::session_documents::WrittenBy>,
 }
 
 /// `GET /api/artifacts/{kb}/{artifact_id}/sessions` — the sessions that
@@ -5018,62 +5023,85 @@ pub struct ArtifactSessionsResponse {
 /// DISTINCT actions it took (read/wrote/edited — not collapsed to one), an
 /// `authored` flag for the artifact's origin session (lance `kb_session`), and —
 /// for the top mutating/authoring sessions — its steering decisions + commits.
+///
+/// A document that was moved also has the sessions of its earlier ids, each for
+/// the time in which it had that id; the id of a document that moved away
+/// answers for where it is now.
 pub async fn artifact_sessions(
     State(state): State<Arc<KbHandles>>,
     Path((kb, artifact_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let artifact_id = &artifact_id;
-    let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionFileRow>>> =
-        Vec::new();
+    let (target_kb, target_ctx) = match super::resolve_kb(&state, &kb) {
+        Ok(found) => found,
+        Err(resp) => return resp,
+    };
+    let live = |id: String| async move { target_ctx.storage.get_by_id(id).await.ok().flatten() };
+    let mut artifact_id = artifact_id;
+    let mut doc = live(artifact_id.clone()).await;
+    if doc.is_none() {
+        let moved = target_ctx.storage.moves_lookup(artifact_id.clone()).await;
+        if let Ok(Some((now, _))) = moved {
+            doc = live(now.clone()).await;
+            artifact_id = now;
+        }
+    }
+    let mut names = target_ctx
+        .storage
+        .moves_names_of(artifact_id.clone())
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(kb = %target_kb, error = %e, "moves_names_of failed");
+            vec![kb_core::storage::sqlite::DocName {
+                id: artifact_id.clone(),
+                from: None,
+                until: None,
+            }]
+        });
+    if doc.is_none() {
+        // Nothing lives here now, so all that is known is about what did.
+        names[0].from = None;
+    }
+
+    // Each row with the index of the name it was found under.
+    type NamedRow = (usize, kb_core::storage::sqlite::SessionFileRow);
+    let (names_ref, target_kb_ref) = (&names, &target_kb);
+    let mut futs: Vec<super::CorpusFut<'_, Vec<NamedRow>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
-            ctx.storage
-                .session_files_for_artifact(artifact_id.clone())
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "session_files_for_artifact failed");
-                    Vec::new()
-                })
+            let mut out = Vec::new();
+            for (at, name) in names_ref.iter().enumerate() {
+                match ctx
+                    .storage
+                    .session_files_for_artifact(
+                        target_kb_ref.as_str().to_string(),
+                        name.id.clone(),
+                    )
+                    .await
+                {
+                    Ok(rows) => out.extend(rows.into_iter().map(|r| (at, r))),
+                    Err(e) => {
+                        tracing::warn!(kb = %kb_name, error = %e, "session_files_for_artifact failed")
+                    }
+                }
+            }
+            out
         }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let rows: Vec<kb_core::storage::sqlite::SessionFileRow> =
-        super::buffered_join(futs, state.fanout_cap)
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-
-    // Fold per session into its distinct action set (read+edit stays read+edit).
-    let mut sets: std::collections::BTreeMap<String, ArtifactActionSet> =
-        std::collections::BTreeMap::new();
-    for r in &rows {
-        let e = sets.entry(r.session_id.clone()).or_default();
-        match r.action.as_str() {
-            "read" => e.read = true,
-            "write" => e.wrote = true,
-            "edit" => e.edited = true,
-            _ => {}
-        }
-    }
+    let rows: Vec<NamedRow> = super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
 
     // Origin: the session this artifact was born in (`<meta kb-session>` → lance
     // `kb_session`, resolved against the path kb). Union it in even when it left
     // no file row, so "which session created this" is never silently missing.
-    let origin: Option<String> = match super::resolve_kb(&state, &kb) {
-        Ok((_, ctx)) => ctx
-            .storage
-            .get_by_id(artifact_id.clone())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|d| d.kb_session),
-        Err(_) => None,
-    };
-    if let Some(sid) = &origin {
-        sets.entry(sid.clone()).or_default();
-    }
+    let is_capture = doc.as_ref().is_some_and(|d| {
+        d.kb_category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
+    });
+    let origin: Option<String> = doc.and_then(|d| d.kb_session);
 
     // Resolve every touching session's row (display_name/started_at/kb/prompt)
     // in ONE batched metadata fan-out — `sessions_get_many` per corpus, first-
@@ -5081,7 +5109,14 @@ pub async fn artifact_sessions(
     // `lookup_session` fan-out awaited serially. Same result (sessions_get_many
     // returns the newest capture per id, #11); memory_count isn't surfaced here
     // so this skips the second per-session count fan-out too.
-    let ids: Vec<String> = sets.keys().cloned().collect();
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|(_, r)| &r.session_id)
+        .chain(&origin)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect();
     let ids_ref = &ids;
     let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
@@ -5114,6 +5149,54 @@ pub async fn artifact_sessions(
     {
         meta.entry(sid).or_insert(so); // first-wins in submission order
     }
+
+    // Fold per session into its distinct action set (read+edit stays
+    // read+edit). A name counts only for the time it meant this document.
+    let mut sets: std::collections::BTreeMap<String, ArtifactActionSet> =
+        std::collections::BTreeMap::new();
+    for (at, r) in &rows {
+        let Some(so) = meta.get(&r.session_id) else {
+            continue;
+        };
+        let name = &names[*at];
+        let ended = so.ended_at.max(so.started_at);
+        if name.from.is_some_and(|t| ended < t) || name.until.is_some_and(|t| so.started_at > t) {
+            continue;
+        }
+        let e = sets.entry(r.session_id.clone()).or_default();
+        match r.action.as_str() {
+            "read" => e.read = true,
+            "write" => e.wrote = true,
+            "edit" => e.edited = true,
+            _ => {}
+        }
+    }
+    if let Some(sid) = &origin {
+        sets.entry(sid.clone()).or_default();
+    }
+
+    let written_by = if is_capture {
+        None
+    } else {
+        let touches = sets
+            .iter()
+            .filter_map(|(sid, set)| {
+                Some(super::session_documents::Touch {
+                    session: meta.get(sid)?,
+                    wrote: set.wrote,
+                    edited: set.edited,
+                })
+            })
+            .collect();
+        super::session_documents::written_by(
+            &state,
+            &target_kb,
+            target_ctx,
+            origin.as_deref(),
+            touches,
+        )
+        .await
+    };
 
     let mut out = Vec::with_capacity(sets.len());
     for (sid, set) in sets {
@@ -5173,7 +5256,11 @@ pub async fn artifact_sessions(
         row.commits = commits.remove(&row.session_id).unwrap_or_default();
     }
 
-    Json(ArtifactSessionsResponse { sessions: out })
+    Json(ArtifactSessionsResponse {
+        sessions: out,
+        written_by,
+    })
+    .into_response()
 }
 
 /// Action severity for collapsing/sorting: edit > write > read.

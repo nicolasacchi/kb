@@ -3565,6 +3565,18 @@ enum SessionsAction {
         #[arg(long)]
         daemon: Option<String>,
     },
+    /// Recompute which document every stored session file leads to. Run it
+    /// once after `[host_paths]` or the folder of a corpus changed; new
+    /// captures are linked by themselves. Dry-run by default (prints what
+    /// would change per corpus); `--apply` writes. Requires a running daemon.
+    RelinkFiles {
+        /// Write the links. Absent = dry-run; nothing is written.
+        #[arg(long)]
+        apply: bool,
+        /// Daemon to run it through (default: the local one).
+        #[arg(long)]
+        daemon: Option<String>,
+    },
     /// Print the daemon-rendered session card (`kb-session-card/1`) as
     /// the daemon's `text`, verbatim. The CLI NEVER renders card lanes of
     /// its own (the slate-digest precedent); `--json` prints the whole
@@ -7608,6 +7620,10 @@ async fn run(cli: Cli) -> Result<()> {
                     bearer.as_deref(),
                 )
                 .await
+            }
+            SessionsAction::RelinkFiles { apply, daemon } => {
+                let bearer = read_bearer();
+                commands::sessions::relink_files(apply, daemon.as_deref(), bearer.as_deref()).await
             }
             SessionsAction::Card {
                 session_id,

@@ -112,6 +112,75 @@ pub async fn wait_http_up(addr: std::net::SocketAddr) {
     .await
 }
 
+/// One finished agent session, as [`capture_html`] writes it.
+#[derive(Default)]
+pub struct Captured<'a> {
+    pub sid: &'a str,
+    pub prompt: &'a str,
+    pub cwd: &'a str,
+    /// Start, in unix seconds; the session lasts one minute.
+    pub at: i64,
+    /// `(tool, path)` in order: `("Write", "/srv/notes/plan.html")`.
+    pub files: &'a [(&'a str, &'a str)],
+    /// The session that started this one as a helper.
+    pub root: Option<&'a str>,
+}
+
+/// The capture file of a session: what the capture hooks leave in a sessions
+/// corpus.
+pub fn capture_html(s: &Captured<'_>) -> String {
+    let time = |secs: i64| {
+        chrono::DateTime::from_timestamp(s.at + secs, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let calls: Vec<serde_json::Value> = s
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, (tool, path))| {
+            serde_json::json!({
+                "type": "tool_use", "id": format!("call-{i}"), "name": tool,
+                "input": {"file_path": path},
+            })
+        })
+        .collect();
+    let mut records = Vec::new();
+    if let Some(root) = s.root {
+        records.push(serde_json::json!({
+            "sessionId": s.sid, "type": "adapter-meta", "harness": "omp",
+            "parentSessionId": root, "rootSessionId": root,
+        }));
+    }
+    records.push(serde_json::json!({
+        "type": "user", "sessionId": s.sid, "cwd": s.cwd, "timestamp": time(0),
+        "promptSource": "typed", "message": {"role": "user", "content": s.prompt},
+    }));
+    records.push(serde_json::json!({
+        "type": "assistant", "sessionId": s.sid, "cwd": s.cwd, "timestamp": time(30),
+        "message": {"role": "assistant", "model": "model-x", "content": calls},
+    }));
+    records.push(serde_json::json!({
+        "type": "assistant", "sessionId": s.sid, "cwd": s.cwd, "timestamp": time(60),
+        "message": {"role": "assistant", "model": "model-x",
+            "content": [{"type": "text", "text": "Done with all of it."}]},
+    }));
+    let jsonl: Vec<String> = records.iter().map(|r| r.to_string()).collect();
+    wrap_transcript(s.sid, &jsonl.join("\n"))
+}
+
+/// The capture envelope around a transcript.
+pub fn wrap_transcript(sid: &str, jsonl: &str) -> String {
+    let body = jsonl
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<!DOCTYPE html>\n<html><head><meta name=\"kb-category\" content=\"memory-session\">\
+         <meta name=\"kb-session\" content=\"{sid}\"></head><body>\n<pre>{body}</pre>\n</body></html>\n"
+    )
+}
+
 /// Poll `GET /api/kb/{kb}/docs` until at least `min` docs are listed.
 pub async fn wait_docs_listed(addr: std::net::SocketAddr, kb: &str, min: usize) {
     let kb = kb.to_string();

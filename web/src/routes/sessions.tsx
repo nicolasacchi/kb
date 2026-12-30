@@ -2142,7 +2142,9 @@ function FilesTouchedSection({
   // into ONE corpus (one per kb when a session spans more than one).
   const pivotGroups = groupIdsByKb(
     files
-      .filter((f) => f.in_corpus && f.kb && f.target_artifact_id)
+      // `source_relative` is there only when the document exists: a path can
+      // lie under a corpus folder without being one.
+      .filter((f) => f.in_corpus && f.kb && f.target_artifact_id && f.source_relative)
       .map((f) => ({ kb: f.kb as string, id: f.target_artifact_id as string })),
   );
   if (files.length === 0) return null;

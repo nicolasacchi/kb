@@ -509,10 +509,13 @@ export default function SessionPage() {
   const notCommittedFiles = new Set(notCommitted?.files ?? []);
   const memoryById = new Map(memories.map((m) => [m.id, m] as const));
   const recalled = card.memory.available ? card.memory.recalled : [];
+  const documents = card.files.available ? (card.files.documents ?? []) : [];
+  const documentsTotal = Math.max(card.files.documents_total ?? 0, documents.length);
   // A section with nothing in it is not drawn: one line at the end of the page names them all. A lane that could
   // not be read keeps its section, because it has a reason to give.
   const has = {
     children: !card.children.available || card.children.total > 0,
+    documents: documents.length > 0,
     files: !card.files.available || card.files.total > 0,
     decisions: !card.decisions.available || card.decisions.total > 0,
     commits: !card.commits.available || card.commits.commits.length > 0,
@@ -522,6 +525,7 @@ export default function SessionPage() {
       !card.comments.available ||
       card.comments.open_count > 0 ||
       card.comments.raised_count > 0 ||
+      card.comments.caption != null ||
       !card.readings.available ||
       card.readings.total > 0,
     images: isMobile || imagesShownFor === sid,
@@ -830,6 +834,26 @@ export default function SessionPage() {
         <ChildrenSection sid={sid} lane={card.children} open={open || wanted === "sec-children"} />
       )}
 
+      {/* Only corpus documents, each a link; Files below stays the plain list of paths. */}
+      {has.documents && (
+      <Section name="documents" title={`Documents · ${documentsTotal}`} open={open}>
+        <ul className="kb-sp__list kb-sp__docs">
+          {documents.map((d) => (
+            <li key={`${d.kb}:${d.source_relative}`}>
+              <Link to={artifactHref(d.kb, d.source_relative)}>{d.title || d.source_relative}</Link>
+              <span className="kb-sp__meta">
+                {" "}
+                {d.action === "write" ? "written" : "edited"} · {d.kb}
+              </span>
+            </li>
+          ))}
+        </ul>
+        {documentsTotal > documents.length && (
+          <p className="kb-sp__caption">showing {documents.length} of {documentsTotal}</p>
+        )}
+      </Section>
+      )}
+
       {has.files && (
       <Section name="files" title={`Files · ${card.files.available ? card.files.total : 0}`} open={open}>
         {!card.files.available ? (
@@ -1004,11 +1028,12 @@ export default function SessionPage() {
       <Section name="comments" title="Comments" open={open}>
         {!card.comments.available ? (
           <Unavailable reason={card.comments.reason} />
-        ) : card.comments.open_count === 0 && card.comments.raised_count === 0 ? null : (
+        ) : card.comments.open_count === 0 && card.comments.raised_count === 0 && !card.comments.caption ? null : (
           <>
             <p className="kb-sp__total">
               {card.comments.open_count} open · {card.comments.raised_count} raised
             </p>
+            {card.comments.caption && <p className="kb-sp__caption">{card.comments.caption}</p>}
             <ul className="kb-sp__list">
               {[...card.comments.open, ...card.comments.raised].map((c) => (
                 <li key={c.comment_id}>

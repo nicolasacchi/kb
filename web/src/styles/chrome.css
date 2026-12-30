@@ -1743,6 +1743,27 @@
   font-size: var(--fs-sm);
   color: var(--ink-mute);
 }
+/* Which session wrote the document. */
+.kb-pinsp__written {
+  margin: 14px 0 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.kb-pinsp__written a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@media (pointer: coarse) {
+  /* The whole height of the line takes the tap. */
+  .kb-pinsp__written a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+}
 .kb-pinsp__mark {
   min-height: var(--ctl-h);
   padding: 0 var(--pad-2);

@@ -44,6 +44,7 @@ import Passport from "./inspector/Passport";
 import ReadingLine from "./inspector/ReadingLine";
 import type { ReadMarkControl } from "../hooks/useReadMark";
 import TopicsSection from "./inspector/TopicsSection";
+import WrittenByLine from "./inspector/WrittenByLine";
 import MoveArtifactModal from "./MoveArtifactModal";
 import { artifactHref } from "../lib/artifactHref";
 import { folderIndexNote } from "../lib/folderIndexNote";
@@ -1006,6 +1007,7 @@ export default function PreviewInspector({
 
         {show("meta") && (
           <>
+        {!isSession && <WrittenByLine kb={kb} artifactId={doc.id} />}
         {canEdit ? (
           <>
             <h4>Tags</h4>

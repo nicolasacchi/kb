@@ -49,14 +49,14 @@ use crate::storage::lance::{
 use crate::storage::schema::{ChunkDoc, Doc};
 use crate::storage::sqlite::{
     AtlasFramePoint, AtlasFrameRow, AtlasLabelRow, CascadeDbOutcome, CodeRefDoc, CodeRefHeaderRow,
-    CodeRefRow, CommitMapRow, CorkboardRow, DayKindCount, Db, EdgeRow, ErrorRow, ExclusionRow,
-    FolderStats, FollowUpRow, FollowUpsTaken, FunnelCounts, HistoryRow, ListEntryRow, ListRow,
-    MemoryCommitRow, MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow,
+    CodeRefRow, CommitMapRow, CorkboardRow, DayKindCount, Db, DocName, EdgeRow, ErrorRow,
+    ExclusionRow, FolderStats, FollowUpRow, FollowUpsTaken, FunnelCounts, HistoryRow, ListEntryRow,
+    ListRow, MemoryCommitRow, MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow,
     MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectStatsRow, ReadingResume,
     RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart, ServedRecallRow,
-    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow, SessionIdPrefixRow,
-    SessionResearchRow, SessionRow, SessionUsageRow, ShareRow, SloSnapshotRow, SnapshotMeta,
-    SourceRow, SweepOutcome,
+    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileKey, SessionFileRow,
+    SessionIdPrefixRow, SessionResearchRow, SessionRow, SessionUsageRow, ShareRow, SloSnapshotRow,
+    SnapshotMeta, SourceRow, StoredFileLink, SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -326,6 +326,19 @@ pub enum StorageMsg {
     MovesLookup {
         key: String,
         reply: oneshot::Sender<Result<Option<(String, String)>>>,
+    },
+    /// The documents these ids named in a span of time
+    /// (`Db::moves_named_between`).
+    MovesNamedBetween {
+        ids: Vec<String>,
+        from: i64,
+        until: i64,
+        reply: oneshot::Sender<Result<Vec<(String, String)>>>,
+    },
+    /// Every id a document has had (`Db::moves_names_of`).
+    MovesNamesOf {
+        id: String,
+        reply: oneshot::Sender<Result<Vec<DocName>>>,
     },
     /// F3a — durable delete-suppression check for the watcher race guard.
     MovesSuppressesDelete {
@@ -1478,8 +1491,30 @@ pub enum StorageMsg {
     /// Session files — the reverse "sessions that touched this artifact"
     /// edge set (A7); in-corpus rows only.
     SessionFilesForArtifact {
+        target_kb: String,
         target_artifact_id: String,
         reply: oneshot::Sender<Result<Vec<SessionFileRow>>>,
+    },
+    /// The corpus files each of these sessions wrote or edited in one kb
+    /// (`Db::session_files_changed_in_kb`).
+    SessionFilesChangedInKb {
+        target_kb: String,
+        session_ids: Vec<String>,
+        reply: oneshot::Sender<Result<Vec<(String, String)>>>,
+    },
+    /// One page of stored touches for the relink pass
+    /// (`Db::session_files_page`).
+    SessionFilesPage {
+        after: Option<SessionFileKey>,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<StoredFileLink>>>,
+    },
+    /// Store recomputed links (`Db::session_files_relink`). `last` ends a pass
+    /// that changed rows: the index generation moves once, not once per page.
+    SessionFilesRelink {
+        rows: Vec<StoredFileLink>,
+        last: bool,
+        reply: oneshot::Sender<Result<u64>>,
     },
     /// R2 (`kb why`) — session edges matching a file basename, the robust key
     /// for "which sessions touched this file" (most touched files aren't kb
@@ -1879,6 +1914,8 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::ListDocsWithAtlas { .. }
             | StorageMsg::GetAtlasLabels { .. }
             | StorageMsg::MovesLookup { .. }
+            | StorageMsg::MovesNamedBetween { .. }
+            | StorageMsg::MovesNamesOf { .. }
             | StorageMsg::MovesSuppressesDelete { .. }
             | StorageMsg::MovesListIncomplete { .. }
             | StorageMsg::ListChunksForDoc { .. }
@@ -1973,6 +2010,8 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsGetByArtifactIds { .. }
             | StorageMsg::SessionFilesForSession { .. }
             | StorageMsg::SessionFilesForArtifact { .. }
+            | StorageMsg::SessionFilesChangedInKb { .. }
+            | StorageMsg::SessionFilesPage { .. }
             | StorageMsg::SessionFilesForBasename { .. }
             | StorageMsg::SessionDecisionsForSession { .. }
             | StorageMsg::SessionDecisionsForSessions { .. }
@@ -2537,6 +2576,8 @@ impl MessageClass {
             | StorageMsg::SessionsGetByArtifactIds { .. }
             | StorageMsg::SessionFilesForSession { .. }
             | StorageMsg::SessionFilesForArtifact { .. }
+            | StorageMsg::SessionFilesChangedInKb { .. }
+            | StorageMsg::SessionFilesPage { .. }
             | StorageMsg::SessionFilesForBasename { .. }
             | StorageMsg::SessionDecisionsForSession { .. }
             | StorageMsg::SessionDecisionsForSessions { .. }
@@ -4026,6 +4067,17 @@ impl StorageActor {
             StorageMsg::MovesLookup { key, reply } => {
                 let _ = reply.send(self.db.moves_lookup(&key));
             }
+            StorageMsg::MovesNamedBetween {
+                ids,
+                from,
+                until,
+                reply,
+            } => {
+                let _ = reply.send(self.db.moves_named_between(&ids, from, until));
+            }
+            StorageMsg::MovesNamesOf { id, reply } => {
+                let _ = reply.send(self.db.moves_names_of(&id));
+            }
             StorageMsg::MovesSuppressesDelete {
                 old_rel,
                 now_unix,
@@ -4964,10 +5016,38 @@ impl StorageActor {
                 let _ = reply.send(self.db.session_files_for_session(&session_id));
             }
             StorageMsg::SessionFilesForArtifact {
+                target_kb,
                 target_artifact_id,
                 reply,
             } => {
-                let _ = reply.send(self.db.session_files_for_artifact(&target_artifact_id));
+                let _ = reply.send(
+                    self.db
+                        .session_files_for_artifact(&target_kb, &target_artifact_id),
+                );
+            }
+            StorageMsg::SessionFilesChangedInKb {
+                target_kb,
+                session_ids,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.db
+                        .session_files_changed_in_kb(&target_kb, &session_ids),
+                );
+            }
+            StorageMsg::SessionFilesPage {
+                after,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.db.session_files_page(after.as_ref(), limit));
+            }
+            StorageMsg::SessionFilesRelink { rows, last, reply } => {
+                let result = self.db.session_files_relink(&rows);
+                if last {
+                    self.bump_generation();
+                }
+                let _ = reply.send(result);
             }
             StorageMsg::SessionFilesForBasename { basename, reply } => {
                 let _ = reply.send(self.db.session_files_for_basename(&basename));
@@ -5597,6 +5677,28 @@ impl StorageHandle {
     /// F3a — chain-aware moves lookup (old_id or old_rel → (new_id, new_rel)).
     pub async fn moves_lookup(&self, key: String) -> Result<Option<(String, String)>> {
         self.send_and_await(|reply| StorageMsg::MovesLookup { key, reply })
+            .await
+    }
+
+    /// `(asked, id now)` of the documents these ids named between two times.
+    pub async fn moves_named_between(
+        &self,
+        ids: Vec<String>,
+        from: i64,
+        until: i64,
+    ) -> Result<Vec<(String, String)>> {
+        self.send_and_await(|reply| StorageMsg::MovesNamedBetween {
+            ids,
+            from,
+            until,
+            reply,
+        })
+        .await
+    }
+
+    /// Every id the document that is now `id` has had, newest first.
+    pub async fn moves_names_of(&self, id: String) -> Result<Vec<DocName>> {
+        self.send_and_await(|reply| StorageMsg::MovesNamesOf { id, reply })
             .await
     }
 
@@ -7589,16 +7691,55 @@ impl StorageHandle {
     }
 
     /// Session files — the reverse "sessions that touched this artifact"
-    /// lookup (A7).
+    /// lookup (A7) for one document of `target_kb`.
     pub async fn session_files_for_artifact(
         &self,
+        target_kb: String,
         target_artifact_id: String,
     ) -> Result<Vec<SessionFileRow>> {
         self.send_and_await(|reply| StorageMsg::SessionFilesForArtifact {
+            target_kb,
             target_artifact_id,
             reply,
         })
         .await
+    }
+
+    /// `(logical session id, target_artifact_id)` of every corpus file these
+    /// sessions wrote or edited in `target_kb`.
+    pub async fn session_files_changed_in_kb(
+        &self,
+        target_kb: String,
+        session_ids: Vec<String>,
+    ) -> Result<Vec<(String, String)>> {
+        self.send_and_await(|reply| StorageMsg::SessionFilesChangedInKb {
+            target_kb,
+            session_ids,
+            reply,
+        })
+        .await
+    }
+
+    /// One page of stored touches in primary-key order, for the relink pass.
+    pub async fn session_files_page(
+        &self,
+        after: Option<SessionFileKey>,
+        limit: u32,
+    ) -> Result<Vec<StoredFileLink>> {
+        self.send_and_await(|reply| StorageMsg::SessionFilesPage {
+            after,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    /// Store recomputed links; returns how many rows changed. Pass `last` once,
+    /// at the end of a pass that changed something: it moves the index
+    /// generation.
+    pub async fn session_files_relink(&self, rows: Vec<StoredFileLink>, last: bool) -> Result<u64> {
+        self.send_and_await(|reply| StorageMsg::SessionFilesRelink { rows, last, reply })
+            .await
     }
 
     /// R2 (`kb why`) — session edges matching a file basename.
@@ -8784,6 +8925,17 @@ mod tests {
 
         assert_eq!(h.sessions_backfill_project_key(true).await.unwrap(), (0, 0));
         assert_eq!(h.index_generation(), g0 + 1, "a no-op apply must not bump");
+    }
+
+    #[tokio::test]
+    async fn a_relink_pass_moves_the_generation_once_at_its_end() {
+        let (h, _tmp) = handle().await;
+        let g0 = h.index_generation();
+        assert!(h.session_files_page(None, 10).await.unwrap().is_empty());
+        assert_eq!(h.session_files_relink(Vec::new(), false).await.unwrap(), 0);
+        assert_eq!(h.index_generation(), g0, "a page must not bump");
+        h.session_files_relink(Vec::new(), true).await.unwrap();
+        assert_eq!(h.index_generation(), g0 + 1);
     }
 
     fn transcript(id: &str) -> Doc {

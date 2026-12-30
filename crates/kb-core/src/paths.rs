@@ -738,10 +738,15 @@ impl KbPaths {
 /// indexing) we fall back to raw-prefix matching.
 pub fn doc_rel_path(absolute_path: &str, source_root: &Path) -> String {
     let path = Path::new(absolute_path);
+    doc_rel_path_resolved(path, path.canonicalize().ok().as_deref(), source_root)
+}
+
+/// [`doc_rel_path`] for a caller that tries one path against many roots: the
+/// canonical form of `path` (`None` when it has none) is computed once.
+pub fn doc_rel_path_resolved(path: &Path, canon_path: Option<&Path>, source_root: &Path) -> String {
     let canon_root = cached_canonical_root(source_root);
-    let canon_path = path.canonicalize();
-    let (root, p) = match (canon_root.as_ref(), canon_path.as_ref()) {
-        (Some(r), Ok(p)) => (r.as_path(), p.as_path()),
+    let (root, p) = match (canon_root.as_ref(), canon_path) {
+        (Some(r), Some(p)) => (r.as_path(), p),
         _ => (source_root, path),
     };
     match p.strip_prefix(root) {

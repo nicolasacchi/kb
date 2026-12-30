@@ -231,6 +231,7 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

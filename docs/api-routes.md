@@ -265,6 +265,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/projects` | `routes::sessions::projects` |
 | GET | `/api/sessions/recall-coverage` | `routes::sessions::recall_coverage` |
 | GET | `/api/sessions/recollect` | `routes::sessions::recollect` |
+| POST | `/api/sessions/relink-files` | `routes::session_documents::relink_files` |
 | GET | `/api/sessions/research-rollup` | `routes::sessions::research_rollup` |
 | GET | `/api/sessions/threads` | `routes::sessions::threads` |
 | POST | `/api/sessions/threads/save` | `routes::sessions::save_thread` |

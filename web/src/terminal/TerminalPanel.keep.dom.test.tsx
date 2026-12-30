@@ -53,7 +53,7 @@ vi.mock("@xterm/xterm", () => ({
     select = vi.fn();
     buf = { type: "normal", viewportY: 0, baseY: 0 };
     private dataCb: (d: string) => void = () => {};
-    private scrollCb: () => void = () => {};
+    private scrollCbs = new Set<() => void>();
     constructor(o: { cols: number; rows: number }) {
       this.cols = o.cols;
       this.rows = o.rows;
@@ -80,7 +80,7 @@ vi.mock("@xterm/xterm", () => ({
       this.dataCb(data);
     }
     scrolled(): void {
-      this.scrollCb();
+      for (const cb of [...this.scrollCbs]) cb();
     }
     open(host: HTMLElement): void {
       const el = document.createElement("div");
@@ -97,8 +97,9 @@ vi.mock("@xterm/xterm", () => ({
     onData(cb: (d: string) => void): void {
       this.dataCb = cb;
     }
-    onScroll(cb: () => void): void {
-      this.scrollCb = cb;
+    onScroll(cb: () => void): { dispose(): void } {
+      this.scrollCbs.add(cb);
+      return { dispose: () => void this.scrollCbs.delete(cb) };
     }
     onWriteParsed(): void {}
     onBinary(): void {}

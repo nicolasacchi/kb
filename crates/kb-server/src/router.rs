@@ -856,6 +856,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/sessions/backfill-tree",
             post(routes::sessions::backfill_tree),
         )
+        // `kb sessions relink-files`: where the stored session files lead,
+        // recomputed after `[host_paths]` or a corpus folder changed.
+        .route(
+            "/sessions/relink-files",
+            post(routes::session_documents::relink_files),
+        )
         // R9 — research rollups + the activity funnel (static, before dynamic).
         .route(
             "/sessions/research-rollup",

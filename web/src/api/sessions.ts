@@ -25,6 +25,7 @@ import type { SessionFoldersResponse } from "./generated/SessionFoldersResponse"
 import type { SessionFileOut } from "./generated/SessionFileOut";
 import type { SessionFilesResponse } from "./generated/SessionFilesResponse";
 import type { ArtifactSessionOut } from "./generated/ArtifactSessionOut";
+import type { WrittenBy } from "./generated/WrittenBy";
 import type { ArtifactSessionsResponse } from "./generated/ArtifactSessionsResponse";
 import type { DecisionOut } from "./generated/DecisionOut";
 import type { SessionDecisionsResponse } from "./generated/SessionDecisionsResponse";
@@ -101,6 +102,7 @@ export type {
   SessionFilesResponse,
   ArtifactSessionOut,
   ArtifactSessionsResponse,
+  WrittenBy,
   DecisionOut,
   SessionDecisionsResponse,
   CommitOut,
@@ -313,6 +315,10 @@ export type FilesLane = {
   read: number,
   edited: number,
   wrote: number,
+  /// Documents of a corpus the session wrote or edited, first 20. Absent from
+  /// an older daemon.
+  documents?: { kb: string, source_relative: string, title: string, action: string }[],
+  documents_total?: number,
 };
 
 export type DecisionItem = {
@@ -376,6 +382,8 @@ export type CommentsLane = {
   raised_count: number,
   open: CommentItem[],
   raised: CommentItem[],
+  /// Set when not every touched file was checked for open comments.
+  caption?: string,
 };
 
 export type ReadingItem = {
@@ -990,13 +998,14 @@ export async function fetchArtifactSessions(
   kb: string,
   artifactId: string,
   signal?: AbortSignal,
-): Promise<ArtifactSessionOut[]> {
+): Promise<ArtifactSessionsResponse> {
   const r = await fetch(
     `${currentDaemonBase()}/api/artifacts/${encodeURIComponent(kb)}/${encodeURIComponent(artifactId)}/sessions`,
     { headers: { Accept: "application/json" }, signal },
   );
-  const body = await jsonOrEmpty<ArtifactSessionsResponse>(r, { sessions: [] });
-  return body.sessions;
+  // A failure must not read as "no session wrote this".
+  if (!r.ok && r.status !== 404) throw new Error(`${r.status} ${r.statusText}`);
+  return jsonOrEmpty<ArtifactSessionsResponse>(r, { sessions: [] });
 }
 
 export async function fetchSession(

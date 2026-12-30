@@ -46,7 +46,7 @@ function colophonDate(unixSeconds: number): string {
 }
 
 /// The colophon: created/modified date · edition (version short-id) ·
-/// origin-session link. Every value comes from hooks the always-docked
+/// link to the session that wrote it. Every value comes from hooks the always-docked
 /// PreviewInspector rail already calls for the open artifact
 /// (`useVersions`/`useArtifactSessions`, keyed `["versions", kb, id]` /
 /// `["artifact-sessions", kb, id]`) — react-query dedupes by key, so
@@ -56,8 +56,7 @@ function colophonDate(unixSeconds: number): string {
 export function FolioColophon({ kb, doc }: { kb: string; doc: DocSummary }) {
   const { versions } = useVersions(kb, doc.id, true);
   const latest = versions[0];
-  const { sessions } = useArtifactSessions(kb, doc.id);
-  const origin = sessions.find((s) => s.authored);
+  const { writtenBy } = useArtifactSessions(kb, doc.id);
 
   const created = doc.created_unix ?? null;
   // Honest label: fall back to mtime (nullable on btime-less filesystems /
@@ -82,16 +81,16 @@ export function FolioColophon({ kb, doc }: { kb: string; doc: DocSummary }) {
       ),
     });
   }
-  if (origin) {
+  if (writtenBy) {
     items.push({
       key: "session",
       node: (
         <Link
-          to={`/sessions?kb=${encodeURIComponent(kb)}&focus=${encodeURIComponent(origin.session_id)}`}
+          to={`/sessions/${encodeURIComponent(writtenBy.session_id)}`}
           className="kb-folio-colophon__session"
-          title="open the origin session in the worklog"
+          title={writtenBy.display_name}
         >
-          from session →
+          {writtenBy.how === "edited" ? "edited in session →" : "from session →"}
         </Link>
       ),
     });

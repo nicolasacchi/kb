@@ -1005,6 +1005,81 @@ async fn sessions_corpus_404_even_if_listed() {
     assert!(!home.body.contains("sessions") && !home.body.contains("SESSIONS-CORPUS"));
 }
 
+/// The operator sees which session wrote a document; a reader never does.
+#[tokio::test]
+async fn the_session_that_wrote_a_document_never_reaches_a_reader_page() {
+    use kb_core::storage::sqlite::{Db, SessionFileRow, SessionRow};
+    let fx = boot(Opts::default()).await;
+    let beta = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    let root = fx.tmp.path();
+    let paths = KbPaths::rooted_at(
+        root,
+        format!("test-{}", root.file_name().unwrap().to_string_lossy()),
+    );
+    // The daemon opened this file too; WAL lets a second connection write.
+    let sid = "4b1f6a2e-session";
+    let name = "Plan the harbour works";
+    {
+        let mut db = Db::open(&paths.kb_sqlite(&KbName::new("sessions").unwrap())).unwrap();
+        db.sessions_upsert(&SessionRow {
+            artifact_id: "capture00001".into(),
+            session_id: sid.into(),
+            started_at: 1_740_823_200,
+            ended_at: 1_740_823_260,
+            first_user_prompt: Some(name.into()),
+            source_relative: "capture.html".into(),
+            harness: "claude".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.session_files_replace(
+            "capture00001",
+            &[SessionFileRow {
+                artifact_id_session: "capture00001".into(),
+                session_id: sid.into(),
+                path: "/srv/pub/beta.html".into(),
+                basename: "beta.html".into(),
+                action: "write".into(),
+                in_corpus: true,
+                target_kb: Some("pub".into()),
+                target_artifact_id: Some(beta.clone()),
+                via_subagent: false,
+            }],
+        )
+        .unwrap();
+    }
+    // The operator is told which session wrote it.
+    let told: serde_json::Value = reqwest::get(format!(
+        "http://{}/api/artifacts/pub/{beta}/sessions",
+        fx.addr
+    ))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(told["written_by"]["session_id"], sid, "{told}");
+    assert_eq!(told["written_by"]["display_name"], name, "{told}");
+
+    for (token, tail) in [
+        (&fx.good, format!("/k/pub/d/{beta}")),
+        (&fx.commenter, format!("/k/pub/d/{beta}")),
+        (&fx.good, "/k/pub/".to_string()),
+        (&fx.good, "/k/pub/search?q=second".to_string()),
+        (&fx.good, "/".to_string()),
+    ] {
+        let page = get(&fx, &r(token, &tail)).await;
+        assert_eq!(page.status, 200, "{tail}");
+        for secret in [sid, name, "/sessions/", "ritten by"] {
+            assert!(
+                !page.body.contains(secret),
+                "`{secret}` in {tail}: {}",
+                page.body
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn post_put_delete_patch_rejected_on_every_reader_path() {
     let fx = boot(Opts::default()).await;

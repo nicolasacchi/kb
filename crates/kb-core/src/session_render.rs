@@ -1073,46 +1073,18 @@ fn tool_kind_class(kind: view::ToolClass) -> &'static str {
 fn render_file_path(p: &str) -> String {
     let cwd = RENDER_CWD.with(|c| c.borrow().clone());
     let mounts = crate::sessions::corpus_mounts();
-    let (in_corpus, kb, _id) = crate::sessions::resolve_corpus_path(p, cwd.as_deref(), &mounts);
-    if in_corpus {
-        if let Some(kb) = kb {
-            let rel = resolve_source_relative(p, cwd.as_deref(), &kb, &mounts);
-            return format!(
-                r##"<a class="ses-path" href="#" data-kb="{}" data-rel="{}">{}</a>"##,
-                esc(&kb).replace('"', "&quot;"),
-                esc(&rel).replace('"', "&quot;"),
-                esc(&truncate(p, 90))
-            );
-        }
+    if let Some((kb, rel)) = crate::sessions::locate(p, cwd.as_deref(), &mounts) {
+        return format!(
+            r##"<a class="ses-path" href="#" data-kb="{}" data-rel="{}">{}</a>"##,
+            esc(&kb).replace('"', "&quot;"),
+            esc(&rel).replace('"', "&quot;"),
+            esc(&truncate(p, 90))
+        );
     }
     format!(
         r#"<span class="ses-path ses-path--plain">{}</span>"#,
         esc(&truncate(p, 90))
     )
-}
-
-fn resolve_source_relative(
-    p: &str,
-    cwd: Option<&str>,
-    kb: &str,
-    mounts: &[crate::sessions::CorpusMount],
-) -> String {
-    use std::path::Path;
-    let abs = {
-        let pp = Path::new(p);
-        if pp.is_absolute() {
-            pp.to_path_buf()
-        } else if let Some(c) = cwd.filter(|c| !c.is_empty()) {
-            Path::new(c).join(pp)
-        } else {
-            return String::new();
-        }
-    };
-    mounts
-        .iter()
-        .find(|m| m.kb == kb)
-        .map(|m| crate::paths::doc_rel_path(&abs.to_string_lossy(), &m.source_root))
-        .unwrap_or_default()
 }
 
 // ─── the interpretation catalog's other card kinds ──────────────────────

@@ -1437,6 +1437,9 @@ pub async fn of(
         println!("{}", serde_json::to_string_pretty(&body)?);
         return Ok(());
     }
+    if let Some(line) = written_by_line(&body) {
+        println!("{line}");
+    }
     let empty: Vec<serde_json::Value> = Vec::new();
     let rows = body["sessions"].as_array().unwrap_or(&empty);
     if rows.is_empty() {
@@ -1489,6 +1492,106 @@ pub async fn of(
         }
     }
     Ok(())
+}
+
+/// The first line of `kb sessions of` (PURE): the one session the daemon named
+/// for the document, `None` when it named none. The daemon decides, so the web
+/// says the same.
+fn written_by_line(body: &serde_json::Value) -> Option<String> {
+    let by = body.get("written_by")?;
+    let sid = by["session_id"].as_str()?;
+    let verb = match by["how"].as_str() {
+        Some("edited") => "Edited by",
+        _ => "Written by",
+    };
+    let name = by["display_name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(sid);
+    let date = format_started(by["at"].as_i64().unwrap_or(0));
+    let others = match by["others"].as_u64() {
+        Some(n) if n > 0 => format!(" +{n} edited"),
+        _ => String::new(),
+    };
+    Some(format!(
+        "{verb} {}, {}{others}  [{sid}]",
+        truncate(name, 64),
+        date.split(' ').next().unwrap_or(&date),
+    ))
+}
+
+/// `kb sessions relink-files [--apply]`: have the daemon recompute which
+/// document every stored session file leads to. Only the daemon knows the
+/// folders it is served, so there is no offline path. Prints counts and corpus
+/// names, never a file path.
+pub async fn relink_files(apply: bool, daemon: Option<&str>, bearer: Option<&str>) -> Result<()> {
+    let url = require_daemon(daemon, bearer).await?;
+    // One pass over every stored file of every capture.
+    let client = http::client_with_timeout_and_bearer(3600, bearer)?;
+    let body: serde_json::Value = client
+        .post(format!("{url}{}", relink_files_path(apply)))
+        .send()
+        .await
+        .with_context(|| format!("POST {url}/api/sessions/relink-files"))?
+        .error_for_status()?
+        .json()
+        .await?;
+    print!("{}", relink_files_report(&body));
+    let mut stopped = false;
+    for lane in body["degraded"].as_array().into_iter().flatten() {
+        stopped = true;
+        eprintln!(
+            "warning: stopped early for kb {} ({})",
+            lane["kb"].as_str().unwrap_or("?"),
+            lane["error_class"].as_str().unwrap_or("other")
+        );
+    }
+    if stopped {
+        bail!("not every kb was finished; run it again");
+    }
+    Ok(())
+}
+
+/// The route + query for one run (PURE: pinned by a unit test).
+fn relink_files_path(apply: bool) -> String {
+    format!("/api/sessions/relink-files?apply={apply}")
+}
+
+/// What `kb sessions relink-files` prints (PURE).
+fn relink_files_report(body: &serde_json::Value) -> String {
+    let n = |v: &serde_json::Value, key: &str| v[key].as_u64().unwrap_or(0);
+    let mut out = format!(
+        "would_change={} changed={} scanned={}\n",
+        n(body, "would_change"),
+        n(body, "changed"),
+        n(body, "scanned")
+    );
+    for t in body["targets"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {}: {} linked ({} on disk), {} unlinked, {} in all\n",
+            t["kb"].as_str().unwrap_or("?"),
+            n(t, "linked"),
+            n(t, "on_disk"),
+            n(t, "unlinked"),
+            n(t, "rows")
+        ));
+    }
+    let without: Vec<&str> = body["without_files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|kb| kb.as_str())
+        .collect();
+    if !without.is_empty() {
+        out.push_str(&format!(
+            "no session file leads to: {}\n",
+            without.join(", ")
+        ));
+    }
+    if body["apply"] != serde_json::json!(true) && n(body, "would_change") > 0 {
+        out.push_str("nothing was written; repeat with --apply\n");
+    }
+    out
 }
 
 /// `kb sessions commit-map [--since] [--limit] [--offset]` (cli-grok
@@ -3141,6 +3244,51 @@ mod tests {
     fn truncate_caps_at_n_with_ellipsis() {
         assert_eq!(truncate("hello", 10), "hello");
         assert_eq!(truncate("hello world", 5), "hello…");
+    }
+
+    #[test]
+    fn written_by_line_says_who_when_and_how_many_others() {
+        let mut body = serde_json::json!({"sessions": [], "written_by": {
+            "session_id": "s-1", "kb": "sessions", "display_name": "Plan the garden",
+            "harness": "claude", "at": 1_779_616_800, "how": "wrote", "others": 0
+        }});
+        assert_eq!(
+            written_by_line(&body).unwrap(),
+            "Written by Plan the garden, 2026-05-24  [s-1]"
+        );
+        body["written_by"]["how"] = "edited".into();
+        body["written_by"]["others"] = 2.into();
+        assert_eq!(
+            written_by_line(&body).unwrap(),
+            "Edited by Plan the garden, 2026-05-24 +2 edited  [s-1]"
+        );
+        assert_eq!(written_by_line(&serde_json::json!({"sessions": []})), None);
+    }
+
+    #[test]
+    fn relink_files_is_a_dry_run_that_says_so() {
+        assert_eq!(
+            relink_files_path(false),
+            "/api/sessions/relink-files?apply=false"
+        );
+        assert_eq!(
+            relink_files_path(true),
+            "/api/sessions/relink-files?apply=true"
+        );
+        let mut body = serde_json::json!({
+            "apply": false, "scanned": 9, "would_change": 4, "changed": 0,
+            "targets": [{"kb": "notes", "linked": 4, "on_disk": 3, "unlinked": 0, "rows": 5}],
+            "without_files": ["docs", "ideas"],
+        });
+        assert_eq!(
+            relink_files_report(&body),
+            "would_change=4 changed=0 scanned=9\n\
+             \x20 notes: 4 linked (3 on disk), 0 unlinked, 5 in all\n\
+             no session file leads to: docs, ideas\n\
+             nothing was written; repeat with --apply\n"
+        );
+        body["apply"] = true.into();
+        assert!(!relink_files_report(&body).contains("--apply"));
     }
 
     #[test]

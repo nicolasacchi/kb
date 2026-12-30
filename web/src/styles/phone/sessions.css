@@ -515,6 +515,11 @@
   :root:root .kb-sp__more {
     min-height: var(--touch-min);
   }
+  :root:root .kb-sp__docs a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
   :root:root .kb-sp__files-fold > summary {
     display: list-item;
     box-sizing: border-box;

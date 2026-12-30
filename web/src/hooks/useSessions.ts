@@ -39,6 +39,7 @@ import {
   fetchWhy,
   fetchSessionWork,
   type ArtifactSessionOut,
+  type WrittenBy,
   type ByArtifactResponse,
   type CommitFilesResponse,
   type CommitOut,
@@ -406,7 +407,13 @@ const EMPTY_ARTIFACT_SESSIONS: ArtifactSessionOut[] = [];
 export function useArtifactSessions(
   kb: string | null,
   artifactId: string | null,
-): { sessions: ArtifactSessionOut[]; loading: boolean } {
+): {
+  sessions: ArtifactSessionOut[];
+  /// The session that wrote it, null when none is known; undefined until the
+  /// daemon has answered.
+  writtenBy: WrittenBy | null | undefined;
+  loading: boolean;
+} {
   const enabled = !!kb && !!artifactId;
   const q = useQuery({
     queryKey: ["artifact-sessions", kb, artifactId] as const,
@@ -415,7 +422,8 @@ export function useArtifactSessions(
       fetchArtifactSessions(kb as string, artifactId as string, signal),
   });
   return {
-    sessions: q.data ?? EMPTY_ARTIFACT_SESSIONS,
+    sessions: q.data?.sessions ?? EMPTY_ARTIFACT_SESSIONS,
+    writtenBy: q.data ? (q.data.written_by ?? null) : undefined,
     loading: enabled && q.isPending,
   };
 }

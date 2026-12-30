@@ -224,6 +224,7 @@ pub mod schema;
 pub mod search;
 pub mod session_brief;
 pub mod session_card;
+pub mod session_documents;
 pub mod session_handoff;
 pub mod sessions;
 pub mod sessions_chain_view;

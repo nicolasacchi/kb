@@ -283,6 +283,16 @@ pub struct FileItem {
     pub via_subagent: bool,
 }
 
+/// A document of a corpus that the session wrote or edited, and that exists.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DocumentItem {
+    pub kb: String,
+    pub source_relative: String,
+    pub title: String,
+    /// `"write" | "edit"`: the stronger of what the session did.
+    pub action: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct FilesLane {
     pub available: bool,
@@ -295,6 +305,11 @@ pub struct FilesLane {
     pub read: u32,
     pub edited: u32,
     pub wrote: u32,
+    /// The documents among the files, one entry each, first 20. Memories and
+    /// sessions are not documents here.
+    pub documents: Vec<DocumentItem>,
+    /// Every such document, not just the emitted ones.
+    pub documents_total: u32,
 }
 
 impl FilesLane {
@@ -428,6 +443,10 @@ pub struct CommentsLane {
     pub open: Vec<CommentItem>,
     /// First 20 raised items, newest first.
     pub raised: Vec<CommentItem>,
+    /// Present when the session touched more documents than were checked for
+    /// open comments: `open_count` is then not the whole number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 impl CommentsLane {
@@ -826,6 +845,21 @@ fn render_section_lines(card: &SessionCard) -> Vec<(String, Vec<String>)> {
                 f.files.len() - 10
             )));
         }
+        if f.documents_total > 0 {
+            lines.push(sanitize_line(&format!("documents: {}", f.documents_total)));
+            for item in f.documents.iter().take(5) {
+                lines.push(sanitize_line(&format!(
+                    "  {}/{} ({})",
+                    item.kb, item.source_relative, item.action
+                )));
+            }
+            if f.documents_total > 5 {
+                lines.push(sanitize_line(&format!(
+                    "  … and {} more",
+                    f.documents_total - 5
+                )));
+            }
+        }
         sections.push(("files".into(), lines));
     }
 
@@ -893,6 +927,9 @@ fn render_section_lines(card: &SessionCard) -> Vec<(String, Vec<String>)> {
             "comments: open {}, raised {}",
             c.open_count, c.raised_count
         ))];
+        if let Some(caption) = &c.caption {
+            lines.push(sanitize_line(&format!("  {caption}")));
+        }
         for item in c.open.iter().take(5) {
             lines.push(sanitize_line(&format!("  open: {}", item.body)));
         }
@@ -1437,6 +1474,31 @@ mod tests {
         assert!(text.contains("slate: unavailable (no slate)"), "{text:?}");
         // Pure: same input -> identical output.
         assert_eq!(render_text(&card), text);
+    }
+
+    #[test]
+    fn render_text_lists_documents_and_what_the_comments_left_out() {
+        let mut card = empty_card();
+        card.summary = available_summary();
+        card.files.available = true;
+        card.comments.available = true;
+        assert!(!render_text(&card).contains("documents:"));
+        card.files.documents = (0..6)
+            .map(|i| DocumentItem {
+                kb: "notes".into(),
+                source_relative: format!("plan-{i}.html"),
+                title: "A plan".into(),
+                action: "write".into(),
+            })
+            .collect();
+        card.files.documents_total = 7;
+        card.comments.caption = Some("checked 200 of 300 documents".into());
+        let text = render_text(&card);
+        assert!(text.contains("documents: 7\n"), "{text}");
+        assert!(text.contains("  notes/plan-4.html (write)\n"), "{text}");
+        assert!(!text.contains("plan-5"), "{text}");
+        assert!(text.contains("  … and 2 more\n"), "{text}");
+        assert!(text.contains("  checked 200 of 300 documents\n"), "{text}");
     }
 
     #[test]

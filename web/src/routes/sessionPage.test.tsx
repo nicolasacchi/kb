@@ -342,6 +342,50 @@ describe("SessionPage", () => {
     expect(screen.queryByTestId("session-whole-answer")).toBeNull();
   });
 
+  it("lists the corpus documents as links, before the files", async () => {
+    const card = fullCard();
+    Object.assign(card.files, {
+      documents: [
+        { kb: "docs", source_relative: "plans/a b.html", title: "The plan", action: "write" },
+        { kb: "notes", source_relative: "todo.md", title: "", action: "edit" },
+      ],
+      documents_total: 23,
+    });
+    vi.stubGlobal("fetch", mockFetch({ card }));
+    renderPage();
+    const sec = await screen.findByTestId("session-sec-documents");
+    expect(sec.querySelector("h2")!.textContent).toBe("Documents · 23");
+    const links = [...sec.querySelectorAll("a")];
+    expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      ["The plan", "/a/docs/plans/a%20b.html"],
+      ["todo.md", "/a/notes/todo.md"],
+    ]);
+    expect(sec.textContent).toContain("showing 2 of 23");
+    const files = screen.getByTestId("session-sec-files");
+    expect(sec.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(files.querySelector("a")).toBeNull();
+  });
+
+  it("has no Documents section when the session touched none", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    await screen.findByTestId("session-sec-files");
+    expect(screen.queryByTestId("session-sec-documents")).toBeNull();
+  });
+
+  it("says when not every file was checked for open comments", async () => {
+    const card = fullCard();
+    Object.assign(card.comments, {
+      open: [],
+      open_count: 0,
+      raised_count: 0,
+      caption: "open comments: checked 200 of 640 touched files",
+    });
+    vi.stubGlobal("fetch", mockFetch({ card }));
+    renderPage();
+    expect((await screen.findByTestId("session-sec-comments")).textContent).toContain("checked 200 of 640");
+  });
+
   it("is not a second main landmark, and each section is a heading below the title", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();

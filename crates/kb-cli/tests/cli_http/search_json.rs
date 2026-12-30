@@ -100,6 +100,7 @@ async fn boot() -> (tempfile::TempDir, std::net::SocketAddr) {
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

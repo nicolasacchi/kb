@@ -173,6 +173,7 @@ async fn boot(corpora: Vec<Corpus>) -> Daemon {
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

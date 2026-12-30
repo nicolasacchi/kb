@@ -655,9 +655,25 @@ mod tests {
             &["ui", "retention"],
             // `server`, `indexer`, `memory` and `kb` hold open keys too: rows below.
             &[
-                "daemon", "server", "indexer", "storage", "share", "webhooks", "defaults",
-                "identity", "backup", "memory", "kb", "projects", "sessions", "terminal",
-                "dispatch", "reader", "guest", "ebook",
+                "daemon",
+                "server",
+                "indexer",
+                "storage",
+                "share",
+                "webhooks",
+                "defaults",
+                "identity",
+                "backup",
+                "memory",
+                "kb",
+                "projects",
+                "sessions",
+                "terminal",
+                "dispatch",
+                "reader",
+                "guest",
+                "ebook",
+                "host_paths",
             ],
         ),
         (
@@ -830,6 +846,8 @@ name = "reader"
 display = "Reader"
 [projects.demo]
 roots = ["/srv/demo"]
+[host_paths]
+"/home/me/notes" = "/srv/notes"
 [ebook]
 folio_url = "https://folio.example.com"
 folio_token_file = "/etc/kb/folio-token"
@@ -871,9 +889,12 @@ redactions = [{ pattern = "p", replacement = "r" }]
         let mut open = 0;
         for leaf in &all {
             let mut changed = live.clone();
-            *changed
-                .pointer_mut(&format!("/{}", leaf.join("/")))
-                .unwrap() = Value::from("changed");
+            // A key of `[host_paths]` is a path, and a pointer escapes its `/`.
+            let pointer: String = leaf
+                .iter()
+                .map(|key| format!("/{}", key.replace('~', "~0").replace('/', "~1")))
+                .collect();
+            *changed.pointer_mut(&pointer).unwrap() = Value::from("changed");
             let found = locked_difference(&mut Vec::new(), &live, &changed);
             if is_open(leaf) {
                 open += 1;

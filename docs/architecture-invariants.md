@@ -1978,6 +1978,19 @@ remember`/`recall`), which it pushes every turn. Load-bearing constraints:
   computed-on-read JOIN (no edge table): in-corpus `target_artifact_id` →
   `review::load` (never parsing `.review/*` by hand, #6), fanned out (#28).
 
+*Document links (2026-12):* where a session file leads is stored on its
+`session_files` row at ingest, by `sessions::locate` ALONE (the transcript view
+and `kb sessions relink-files` call the same function). A path that lies under
+no corpus is tried through `[host_paths]`; matching is by path component and the
+longest folder wins. The stored link is a cache of (path, cwd, mounts), so a
+change of the table or of a corpus folder needs `relink-files`, which only the
+storage actor writes. `in_corpus` says that a path lies under a corpus, NOT that
+a document exists: draw a link only from a resolved `source_relative`. The
+reverse lookup matches `target_kb` AND the id, because ids collide across
+corpora. `written_by` and the card's `documents` are computed at read time and
+surfaced, never a rank, sort or filter term; a session capture never has a
+`written_by`.
+
 **Wave-0 amendment (kb-code program, 2026-07-18) — the capture envelope is a
 split contract, and the session↔commit join is exact going forward.**
 `kb sessions capture` (Rust, `crates/kb-cli/src/commands/sessions_capture.rs`;
@@ -4072,7 +4085,10 @@ registered BEFORE the rename + durable moves-table suppression consulted by
 ABANDONS never-renamed intents so they can't suppress a real delete
 forever. Old identities keep resolving through the newest-wins `moves`
 chain: SPA shell `/a/{kb}/{old_rel}` → 301 (query preserved), `/lookup`
-returns the live doc as Exact, `/docs/{old_id}` → 301. Known accepted
+returns the live doc as Exact, `/docs/{old_id}` → 301. A session captured in
+ANOTHER corpus keeps the old id on its `session_files` rows: both directions of
+the document link ask the `moves` chain at read time, an old id counting only
+for the time it meant this document. `[host_paths]` never takes part in an id. Known accepted
 costs: atlas historical coords strand until the next rebuild. (FU1 wired
 the shared indexer DedupCache into relocate — rekey on move, no re-embed.)
 

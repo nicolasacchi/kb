@@ -134,6 +134,7 @@ pub(crate) async fn boot_with_memory(
         memory,
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

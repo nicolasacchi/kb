@@ -1455,6 +1455,8 @@ kb sessions backfill-project-key [--apply] [--daemon URL]
                                     repo_root or cwd; a dry run unless --apply
 kb sessions backfill-tree [--apply] [--sessions-dir DIR] [--batch N]
                                     V0047 — walk the host omp sessions tree (`~/.omp/agent/sessions`) and fill NULL lineage columns (`parent_session_id`, `root_session_id`, `project_slug`) on omp rows through the daemon (`POST /api/sessions/backfill-tree`). Dry-run by default (prints `would_change=<n> changed=<n> unmatched=<n>` — rows; rows; items); `--apply` writes. Never overwrites a non-NULL value. Requires a running daemon (no offline path)
+kb sessions relink-files [--apply] [--daemon URL]
+                                    recompute which document every stored session file leads to; run it once after `[host_paths]` or the folder of a corpus changed (new captures are linked by themselves). Dry-run by default: prints `would_change=<n> changed=<n> scanned=<n>`, then per corpus how many rows are newly linked, how many of those files exist on disk and how many lose their link, then the corpora no session file leads to. `--apply` writes; a second run changes nothing. Requires a running daemon (no offline path)
 kb sessions rollup [--folder] [--project] [--substance] [--limit N]
                                        R9 — top research queries per project folder (or overall)
 kb sessions funnel [--folder] [--project] [--substance]
@@ -1463,7 +1465,7 @@ kb sessions ledger [--project] [--days]
                                     W6 — one project's sessions/commits/decisions/research grouped by UTC day (default 7, max 31)
 kb sessions search <q> [--limit N] [--folder] [--project] [--substance] [--harness] [--json]
                                     Search sessions by keyword (title / first prompt / folder)
-kb sessions of <id|path> [--kb NAME]   Which session(s) touched this artifact, and how
+kb sessions of <id|path> [--kb NAME]   Who wrote this artifact (first line), then every session that touched it, and how
 kb sessions commit-map [--since UNIX] [--offset] [--limit]
                                     Flat bulk commit↔session feed, offset-paginated
 kb sessions by-job <ulid>              W4/R8 — the grokclaude job join: every Claude Code session whose transcript invoked this job. Scopes: driver (invoked) or child (job's own capture)

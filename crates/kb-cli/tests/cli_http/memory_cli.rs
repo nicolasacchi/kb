@@ -117,6 +117,7 @@ async fn boot_memory_with_aliases(aliases: Vec<String>) -> (tempfile::TempDir, S
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

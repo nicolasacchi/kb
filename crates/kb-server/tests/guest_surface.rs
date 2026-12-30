@@ -3837,6 +3837,75 @@ async fn hidden_rows_never_crowd_a_readable_document_out_of_a_guest_search() {
     assert!(!r.body.contains("Hidden Kestrel"), "{}", r.body);
 }
 
+/// The operator sees which session wrote a document; a guest never does.
+#[tokio::test]
+async fn the_session_that_wrote_a_document_never_reaches_a_guest() {
+    use kb_core::storage::sqlite::{Db, SessionFileRow, SessionRow};
+    let fx = boot(Opts::default()).await;
+    let beta = id_of(&fx, "Beta Notes");
+    let paths = &fx.paths;
+    // The daemon opened this file too; WAL lets a second connection write.
+    let sid = "4b1f6a2e-session";
+    let name = "Plan the harbour works";
+    {
+        let mut db = Db::open(&paths.kb_sqlite(&KbName::new("other").unwrap())).unwrap();
+        db.sessions_upsert(&SessionRow {
+            artifact_id: "capture00001".into(),
+            session_id: sid.into(),
+            started_at: 1_740_823_200,
+            ended_at: 1_740_823_260,
+            first_user_prompt: Some(name.into()),
+            source_relative: "capture.html".into(),
+            harness: "claude".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.session_files_replace(
+            "capture00001",
+            &[SessionFileRow {
+                artifact_id_session: "capture00001".into(),
+                session_id: sid.into(),
+                path: "/srv/pub/beta.html".into(),
+                basename: "beta.html".into(),
+                action: "write".into(),
+                in_corpus: true,
+                target_kb: Some("pub".into()),
+                target_artifact_id: Some(beta.clone()),
+                via_subagent: false,
+            }],
+        )
+        .unwrap();
+    }
+    // The operator is told which session wrote it.
+    let told: serde_json::Value = reqwest::get(format!(
+        "http://{}/api/artifacts/pub/{beta}/sessions",
+        fx.addr
+    ))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(told["written_by"]["session_id"], sid, "{told}");
+    assert_eq!(told["written_by"]["display_name"], name, "{told}");
+
+    for path in [
+        format!("/g/v1/docs/pub/{beta}"),
+        "/g/v1/docs?kb=pub".to_string(),
+        "/g/v1/search?kb=pub&q=second".to_string(),
+    ] {
+        let answer = g(&fx, &path, &fx.good).await;
+        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
+        for secret in [sid, name, "written_by"] {
+            assert!(
+                !answer.body.contains(secret),
+                "`{secret}` in {path}: {}",
+                answer.body
+            );
+        }
+    }
+}
+
 #[test]
 fn the_guest_search_goes_through_the_boundary_floor_and_the_shared_excerpt() {
     let src = include_str!("../src/routes/guest.rs");

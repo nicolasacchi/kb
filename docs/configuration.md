@@ -1689,6 +1689,47 @@ fix  = "/home/me/kb-templates/fix.html"
 kb new --template idea --title "Ring buffer sizing" --kb notes --out notes/ring.html
 ```
 
+## `[host_paths]`
+
+Which folder of the host is which folder of this daemon. A session records the
+paths of the machine the agent ran on (`/home/me/project/notes/plan.html`). A
+daemon in a container knows the same file by its mount (`/srv/notes/plan.html`),
+so without this table no session is linked to the documents it wrote: the
+reader says "No session known" and the session page has no Documents.
+
+Leave the table out when the daemon runs on the host itself.
+
+```toml
+[host_paths]
+"/home/me/project/notes" = "/srv/notes"
+"/home/me/project/docs"  = "/srv/docs"
+```
+
+Each line is `host folder = the same folder as this daemon sees it`. Both must
+be absolute paths without `..`. The longest host folder that matches a path
+wins. A line may point at the folder of a corpus, above it or below it; a line
+that touches no corpus is a warning and is ignored. The table is only used to
+link the files of a session. It never changes the id of a document.
+
+For a container, Docker can print the lines:
+
+```bash
+docker inspect <container> --format '{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%q = %q\n" .Source .Destination}}{{end}}{{end}}'
+```
+
+Lines for non-corpus mounts can be left out.
+
+New captures are linked from the next start on. For the sessions already
+stored, run the relink once: first without `--apply`, to read what would
+change, then with it.
+
+```bash
+kb sessions relink-files
+kb sessions relink-files --apply
+```
+
+The key is [locked](#who-may-change-a-key-over-http).
+
 ## `[projects.<id>]`
 
 W3.A — a declarative registry that relabels/merges the sessions "projects

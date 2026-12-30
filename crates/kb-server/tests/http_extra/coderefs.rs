@@ -129,6 +129,7 @@ async fn boot(files: &[(&str, String)]) -> (tempfile::TempDir, std::net::SocketA
         memory: Default::default(),
         kb: kb_map,
         projects: Default::default(),
+        host_paths: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),

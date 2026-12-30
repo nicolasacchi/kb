@@ -2233,6 +2233,8 @@ async fn backfill_memory_links_seed(
 /// Every `[kb.*]` section contributes `(kb name, source path)`; the indexer's
 /// session-capture hook resolves touched-file paths against it so a session
 /// captured in `[kb.sessions]` links to the artifact it edited in another kb.
+/// `[host_paths]` rides along, so a transcript written on the host resolves in
+/// a daemon that sees the same folder under a mount path.
 /// Idempotent; re-run on a config-reload restart.
 fn install_corpus_mounts(config: &kb_core::config::KbConfig) {
     let mounts = config
@@ -2241,6 +2243,7 @@ fn install_corpus_mounts(config: &kb_core::config::KbConfig) {
         .map(|(name, sec)| kb_core::sessions::CorpusMount {
             kb: name.as_str().to_string(),
             source_root: sec.path.clone(),
+            host_roots: kb_core::sessions::host_roots_for(&sec.path, &config.host_paths),
         })
         .collect();
     kb_core::sessions::set_corpus_mounts(mounts);

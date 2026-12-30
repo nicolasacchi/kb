@@ -189,7 +189,7 @@ struct Filters {
 /// Does this corpus hold captured sessions? `default_search_category =
 /// "memory-session"`, else a kb named `sessions`: the test the recall and
 /// turn routes use to find the ledger.
-fn is_sessions_corpus(kb: &KbName, default_category: Option<&str>) -> bool {
+pub(super) fn is_sessions_corpus(kb: &KbName, default_category: Option<&str>) -> bool {
     default_category == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
         || kb.as_str() == "sessions"
 }
