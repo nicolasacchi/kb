@@ -119,13 +119,17 @@ GET  /api/kbs[?counts=false]                list configured kbs. Default: with
                                             code_url, code_repos [omitted when
                                             empty], embedding_model,
                                             project_slugs [always an array,
-                                            empty when unset]) — never touches the
-                                            storage actor; the per-prompt
+                                            empty when unset], paused) — never
+                                            touches the storage actor; the per-prompt
                                             pre-flight (remember / recall
                                             auto scope / context / doctor).
                                             The count fields are ABSENT, not
                                             0. An older daemon ignores the
-                                            param and returns counts.
+                                            param and returns counts. Every row,
+                                            in both forms, carries `paused`
+                                            (bool, read from memory): nothing
+                                            is indexed until resume. An older
+                                            daemon sends no `paused`.
 GET  /api/kb/{kb}/sources                   sources in a kb
 GET  /api/kb/{kb}/docs[?offset=N&limit=N&projection=slim|default|atlas
    &folder=PATH&folder_exact=1&tags=CSV&caps=CSV&since=7d|30d|all&index=1
@@ -1360,6 +1364,9 @@ POST /api/kb/{kb}/proposals/{id}/reject     per-kb .proposals/ queue; approve
                                             carry `memory_created_at` (unix
                                             secs, > 0): the approved memory's
                                             `kb-created` (imported facts).
+                                            Approving into a paused corpus
+                                            answers `paused: true` (omitted
+                                            when false).
 GET  /api/anchors/stale                     Q1: fleet-wide cold load for the
                                             SPA stale-anchors dashboard.
                                             Reads each kb's persisted
@@ -5888,6 +5895,11 @@ POST   /api/kb/{kb}/artifacts               write a memory artifact (write-only;
                                             files without it fall back to the
                                             name shape. Absent
                                             => the timestamp name, 201, as before.
+                                            A PAUSED corpus still gets the file
+                                            (refusing would lose the text) and
+                                            the answer, new or replayed, carries
+                                            `paused: true` (omitted when false):
+                                            nothing finds it until resume.
                                             U3: four ADDITIVE optional
                                             provenance fields — author ("you" |
                                             "claude", the ROLE split, not an

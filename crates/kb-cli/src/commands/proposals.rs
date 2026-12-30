@@ -227,6 +227,9 @@ pub async fn approve(
             out["artifact_id"].as_str().unwrap_or("?")
         );
     }
+    if out["paused"] == true {
+        eprintln!("{}", super::memory::paused_warning(&kb));
+    }
     Ok(())
 }
 

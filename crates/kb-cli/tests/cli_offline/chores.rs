@@ -256,7 +256,7 @@ fn failing_lanes_are_never_taken_for_nothing_due() {
     let text = line(&daemon.url, cache.path());
     // `resurface` reads twice and is named once.
     assert!(
-        text.contains("0 due; not checked: memory-triage, resurface — run"),
+        text.contains("0 due; not checked: memory-triage, paused, resurface — run"),
         "{text}"
     );
     // Said once, and asked again after an hour, not on the next day.

@@ -3,7 +3,8 @@
 //! A THIN COMPOSITION of reads that already exist: the distill queue
 //! (`GET /api/sessions?undistilled=1`), the project slate's counts
 //! (`GET /api/slates`), the memory triage queue (`GET /api/memory/triage`),
-//! the resurface queue (`GET /api/kb/{kb}/resurface`) and a local count of
+//! the resurface queue (`GET /api/kb/{kb}/resurface`), the paused flag of the
+//! memory corpora (`GET /api/kbs?counts=false`) and a local count of
 //! the hook state `kb doctor --hooks --fix` would remove. It prints one line per DUE chore, naming the
 //! skill to run and why, and stores nothing: the daemon schedules and runs
 //! nothing, the skills stay agent-layer (no in-daemon LLM, #10/#26), and a
@@ -83,6 +84,9 @@ pub struct ChoreInputs {
     /// `(cli_sha, daemon_sha)` when both stamps are known and name different
     /// commits (lane readable, no skew = `Some(None)`).
     pub cli_skew: Option<Option<(String, String)>>,
+    /// Names of the paused memory corpora (empty also for a daemon that does
+    /// not say).
+    pub paused_memory: Option<Vec<String>>,
     /// Lanes that ran out of [`LINE_BUDGET`] or failed, sorted; not the ones
     /// that are off by configuration.
     pub unchecked: Vec<&'static str>,
@@ -99,6 +103,20 @@ pub struct Chore {
 /// exercised by a unit test.
 pub fn decide(i: &ChoreInputs) -> Vec<Chore> {
     let mut out = Vec::new();
+    if let Some(names) = i.paused_memory.as_ref().filter(|n| !n.is_empty()) {
+        let resume: Vec<String> = names
+            .iter()
+            .map(|n| format!("`kb resume --kb {n}`"))
+            .collect();
+        out.push(Chore {
+            id: "paused-memory",
+            skill: resume.join(", "),
+            reason: format!(
+                "memory corpus {} paused: new memories there are not found by search or recall",
+                names.join(", ")
+            ),
+        });
+    }
     if let Some(n) = i.undistilled.filter(|n| *n >= DISTILL_DUE_MIN) {
         let shown = if n >= DISTILL_PAGE {
             format!("{DISTILL_PAGE}+")
@@ -439,7 +457,14 @@ async fn gather(
             })
     });
 
-    let (undistilled, slate, resurface_items, weekly_note_age_days, cli_skew) = tokio::join!(
+    let paused_memory = lanes.read("paused", async {
+        get_json(&client, &format!("{base}/api/kbs?counts=false"))
+            .await
+            .map(|v| Some(paused_memory_names(v.as_array()?)))
+    });
+
+    let (paused_memory, undistilled, slate, resurface_items, weekly_note_age_days, cli_skew) = tokio::join!(
+        paused_memory,
         undistilled,
         slate,
         resurface_items,
@@ -475,12 +500,24 @@ async fn gather(
         stale_markers,
         weekly_note_age_days,
         cli_skew,
+        paused_memory,
         unchecked,
     })
 }
 
+/// Pure: the paused memory corpora among `GET /api/kbs` rows.
+fn paused_memory_names(rows: &[Value]) -> Vec<String> {
+    rows.iter()
+        .filter(|k| k["paused"] == true && k["memory_scope"].is_string())
+        .filter_map(|k| k["name"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn unavailable(i: &ChoreInputs) -> Vec<&'static str> {
     let mut v = Vec::new();
+    if i.paused_memory.is_none() {
+        v.push("paused");
+    }
     if i.undistilled.is_none() {
         v.push("distill");
     }
@@ -672,6 +709,7 @@ mod tests {
             slate: Some(None),
             weekly_note_age_days: Some(Some(WEEKLY_NOTE_DUE_DAYS - 1)),
             cli_skew: Some(None),
+            paused_memory: Some(Vec::new()),
             unchecked: Vec::new(),
         };
         assert!(decide(&i).is_empty());

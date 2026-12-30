@@ -183,6 +183,11 @@ pub struct ApproveResponse {
     pub outcome: String,
     pub artifact_id: String,
     pub path: String,
+    /// The corpus is paused: the memory is saved but not searchable until
+    /// `kb resume`. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub paused: bool,
 }
 
 /// `POST /api/kb/{kb}/proposals` — the agent-layer submit verb (`kb
@@ -462,6 +467,7 @@ pub async fn approve(
             outcome: "approved".to_string(),
             artifact_id: ingested.id,
             path: ingested.path,
+            paused: ingested.paused,
         }),
     )
         .into_response()

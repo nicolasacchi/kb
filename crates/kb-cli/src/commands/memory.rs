@@ -102,6 +102,7 @@ pub async fn remember(
                     body["path"].as_str().unwrap_or("?")
                 );
             }
+            warn_if_paused(&body);
             // The daemon just answered: replay anything an earlier outage
             // spooled. Best effort, one stderr line per entry; never fails
             // THIS write.
@@ -227,6 +228,8 @@ pub(crate) async fn drain_outbox(
                     body["id"].as_str().unwrap_or("?"),
                     e.client_ref
                 ));
+                // Stderr in both callers, never part of the report.
+                warn_if_paused(&body);
             }
             Err(err) if crate::outbox::is_transient(&err) => {
                 lines.push(format!("outbox: still unreachable ({err}); stopping"));
@@ -446,7 +449,30 @@ pub(crate) async fn remember_inner(
             anyhow!(msg)
         });
     }
-    Ok(resp.json().await?)
+    let mut saved: serde_json::Value = resp.json().await?;
+    // The corpus name rides along only when paused: every caller that warns
+    // (and the omp `kb_remember` tool, from `--json`) needs it.
+    if saved["paused"] == true {
+        saved["kb"] = serde_json::json!(kb);
+    }
+    Ok(saved)
+}
+
+/// What a write into a paused corpus says: the file is saved, nothing will
+/// find it until the corpus is resumed.
+pub(crate) fn paused_warning(kb: &str) -> String {
+    format!(
+        "warning: saved, but the corpus {kb} is paused, so no search or recall will find it \
+         until: kb resume --kb {kb}"
+    )
+}
+
+/// Print [`paused_warning`] to stderr when the daemon's write answer says so.
+/// An older daemon sends no `paused` field and nothing is printed.
+pub(crate) fn warn_if_paused(saved: &serde_json::Value) {
+    if saved["paused"] == true {
+        eprintln!("{}", paused_warning(saved["kb"].as_str().unwrap_or("?")));
+    }
 }
 
 /// `kb recall "<query>"` — ranked fan-out across the in-scope corpora.

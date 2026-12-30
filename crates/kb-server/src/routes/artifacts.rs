@@ -262,6 +262,10 @@ pub struct IngestResponse {
     /// request already wrote (nothing was written this time).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replayed: bool,
+    /// `true` when the corpus is paused: the file is on disk, but nothing
+    /// indexes it (so no search or recall finds it) until `kb resume`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 pub async fn create(
@@ -542,6 +546,7 @@ pub(crate) fn ingest_keyed(
                 id,
                 path: rel,
                 replayed: true,
+                paused: ctx.ingest.gate().paused(),
             });
         }
     } else {
@@ -590,6 +595,7 @@ pub(crate) fn ingest_keyed(
         id,
         path: rel,
         replayed: false,
+        paused: ctx.ingest.gate().paused(),
     })
 }
 

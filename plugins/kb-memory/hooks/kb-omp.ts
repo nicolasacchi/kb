@@ -3101,7 +3101,22 @@ export default function kbMemoryOmp(pi: {
           : [];
         if (tags.length) args.push(`--tags=${tags.join(",")}`);
         args.push("--json", "--", fact);
-        return cli(KB, args, 60_000);
+        const res = await cli(KB, args, 60_000);
+        if (res.isError) return res;
+        // A paused corpus: the CLI warns on stderr, which `cli` drops on
+        // success, so say it from the JSON.
+        const text = res.content[0].text;
+        let saved: any;
+        try {
+          saved = JSON.parse(text);
+        } catch {
+          return res;
+        }
+        if (saved?.paused !== true) return res;
+        const kb = typeof saved.kb === "string" && saved.kb ? saved.kb : "<corpus>";
+        return ok(
+          `warning: saved, but the corpus ${kb} is paused, so no search or recall will find it until: kb resume --kb ${kb}\n${text}`,
+        );
       },
     });
 

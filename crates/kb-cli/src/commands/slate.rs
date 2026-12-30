@@ -1409,6 +1409,7 @@ pub async fn promote(
                     written.get("path").and_then(Value::as_str).unwrap_or("?")
                 );
             }
+            super::memory::warn_if_paused(&written);
             format!("mem {id}")
         }
         "note" => {

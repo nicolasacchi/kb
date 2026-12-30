@@ -25,6 +25,7 @@ mod inbox;
 mod json_output;
 mod lookup;
 mod omp_tail_parity;
+mod paused_corpus;
 mod public_mirror;
 mod pull;
 mod push;

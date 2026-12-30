@@ -546,7 +546,7 @@ pub async fn log_level(
 }
 
 /// P5: `kb daemon doctor` — pokes the daemon HTTP API and prints a
-/// health report. Seven checks: identity reachable, kbs configured,
+/// health report. Checks: identity reachable, kbs configured, paused corpora,
 /// open-error count, stats responsive, decode-skips clean (no rows
 /// silently dropped from results), embedder/semantic path (one
 /// tiny semantic search per kb, with a warm-up retry), event bus
@@ -670,6 +670,11 @@ async fn run_doctor_once(endpoint: Option<&str>, bearer: Option<&str>) -> Result
                 "kbs",
                 format!("{} configured ({})", kbs.len(), names.join(", ")),
             ));
+        }
+
+        // 2b) paused corpora: a memory written there is not indexed.
+        if !kbs.is_empty() {
+            report.push(paused_check(&kbs));
         }
 
         // 3) open errors per kb
@@ -975,6 +980,44 @@ fn print_json(report: &DoctorReport) {
         },
     });
     println!("{out}");
+}
+
+/// The `paused` check, from the `GET /api/kbs` rows. A paused memory corpus
+/// warns (memory saved there is never found); a paused ordinary corpus can be
+/// on purpose, so it is listed without changing the verdict. Rows without the
+/// field come from an older daemon: unknown, not a tick.
+fn paused_check(kbs: &[serde_json::Value]) -> Check {
+    if kbs.iter().any(|k| k["paused"].as_bool().is_none()) {
+        return Check::skip("paused", "unknown from this daemon".into());
+    }
+    let (mut memory, mut other) = (Vec::new(), Vec::new());
+    for kb in kbs.iter().filter(|k| k["paused"] == true) {
+        let name = kb["name"].as_str().unwrap_or("?");
+        let item = format!("{name} (`kb resume --kb {name}`)");
+        if kb["memory_scope"].is_string() {
+            memory.push(item);
+        } else {
+            other.push(item);
+        }
+    }
+    let mut parts = Vec::new();
+    if !memory.is_empty() {
+        parts.push(format!(
+            "paused, new memories are not found by search or recall: {}",
+            memory.join(", ")
+        ));
+    }
+    if !other.is_empty() {
+        parts.push(format!("paused, not memory: {}", other.join(", ")));
+    }
+    let detail = parts.join("; ");
+    if !memory.is_empty() {
+        Check::warn("paused", detail)
+    } else if !other.is_empty() {
+        Check::skip("paused", detail)
+    } else {
+        Check::ok("paused", "no paused corpus".into())
+    }
 }
 
 /// Count open errors that are failed edge writes (`record_edges:` rows,

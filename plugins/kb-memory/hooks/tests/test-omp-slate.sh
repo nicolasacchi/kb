@@ -70,6 +70,14 @@ if [ -n "${KB_FAKE_NOTES:-}" ]; then
   echo "the real error" >&2
   exit 1
 fi
+if [ "${1:-}" = "remember" ] && [ "${KB_FAKE_PAUSED:-}" = "no" ]; then
+  echo '{"id":"0123456789ab","path":"m.html"}'
+  exit 0
+fi
+if [ "${1:-}" = "remember" ] && [ -n "${KB_FAKE_PAUSED:-}" ]; then
+  echo '{"id":"0123456789ab","path":"m.html","paused":true,"kb":"notes"}'
+  exit 0
+fi
 if [ "${1:-}" != "slate" ]; then echo "unexpected: $*" >&2; exit 1; fi
 case "${2:-}" in
   watch)
@@ -365,6 +373,27 @@ test("a 0 number from a model never reaches the CLI as a value", async () => {
   }
   for (const flag of ["--budget", "--since", "--limit", "--all", "--topic", "--salience", "--title", "--link", "--tags", "--source"]) {
     expect(calls).not.toContain(flag);
+  }
+});
+
+test("kb_remember says when the corpus it saved into is paused", async () => {
+  const { tools } = makePi();
+  const save = async () =>
+    (await tools.get("kb_remember").execute("id", { fact: "f", summary: "s" }, null, null, ctx));
+  process.env.KB_FAKE_PAUSED = "1";
+  try {
+    const out = await save();
+    expect(out.isError).toBeUndefined();
+    const text = out.content[0].text as string;
+    expect(text).toContain(
+      "warning: saved, but the corpus notes is paused, so no search or recall will find it until: kb resume --kb notes",
+    );
+    expect(text).toContain("0123456789ab");
+    // An older daemon, or a corpus that is not paused: the answer is unchanged.
+    process.env.KB_FAKE_PAUSED = "no";
+    expect((await save()).content[0].text).toBe('{"id":"0123456789ab","path":"m.html"}');
+  } finally {
+    delete process.env.KB_FAKE_PAUSED;
   }
 });
 

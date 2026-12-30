@@ -52,6 +52,10 @@ pub struct KbSummary {
     /// is omitted), so a client can tell "daemon knows no alias" from "daemon
     /// predates the field".
     pub project_slugs: Vec<String>,
+    /// The corpus is paused (`kb pause`): nothing is indexed until `kb
+    /// resume`. Always present, so a client can tell "not paused" from
+    /// "daemon predates the field".
+    pub paused: bool,
 }
 
 /// `GET /api/kbs?counts=false` — config fields only. Same field names as
@@ -77,6 +81,8 @@ pub struct KbConfigSummary {
     /// is omitted), so a client can tell "daemon knows no alias" from "daemon
     /// predates the field".
     pub project_slugs: Vec<String>,
+    /// See [`KbSummary::paused`]. Read from the in-memory ingest gate.
+    pub paused: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -113,6 +119,7 @@ pub(crate) fn config_summaries(state: &KbHandles) -> Vec<KbConfigSummary> {
                 .as_ref()
                 .map(|e| crate::embed_cache::embedder_model_name(e).to_string()),
             project_slugs: ctx.project_slugs.clone(),
+            paused: ctx.ingest.gate().paused(),
         })
         .collect()
 }
@@ -155,6 +162,7 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                     .as_ref()
                     .map(|e| crate::embed_cache::embedder_model_name(e).to_string()),
                 project_slugs: ctx.project_slugs.clone(),
+                paused: ctx.ingest.gate().paused(),
             }
         }));
     }

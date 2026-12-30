@@ -45,4 +45,10 @@ embedding_model: string | null,
  * is omitted), so a client can tell "daemon knows no alias" from "daemon
  * predates the field".
  */
-project_slugs: Array<string>, };
+project_slugs: Array<string>, 
+/**
+ * The corpus is paused (`kb pause`): nothing is indexed until `kb
+ * resume`. Always present, so a client can tell "not paused" from
+ * "daemon predates the field".
+ */
+paused: boolean, };

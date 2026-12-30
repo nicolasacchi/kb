@@ -31285,3 +31285,119 @@ async fn client_errors_ring_is_bounded_and_spa_error_fires_per_new_fingerprint()
     assert_eq!(got["errors"][0]["message"], "m209");
     assert_eq!(got["since_boot"]["total"], 12 + 1 + 210);
 }
+
+/// Pause or resume a corpus through its (single) source.
+async fn set_corpus_paused(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    kb: &str,
+    verb: &str,
+) {
+    let sources: Vec<serde_json::Value> = client
+        .get(url(addr, &format!("/api/kb/{kb}/sources")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let slug = sources[0]["slug"].as_str().unwrap();
+    let resp = client
+        .post(url(addr, &format!("/api/kb/{kb}/sources/{slug}/{verb}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+}
+
+/// A write into a paused corpus still lands on disk, says `paused`, and is
+/// indexed after `resume`.
+#[tokio::test]
+async fn memory_written_into_a_paused_corpus_says_so_and_is_indexed_after_resume() {
+    let (tmp, addr) = boot_memory_corpora(&[], &[]).await;
+    let client = reqwest::Client::new();
+    set_corpus_paused(&client, addr, "globalmem", "pause").await;
+
+    let post = |body: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            let resp = client
+                .post(url(addr, "/api/kb/globalmem/artifacts"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = resp.status().as_u16();
+            (status, resp.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+    let keyed = serde_json::json!({
+        "title": "Kept while paused", "body": "x", "client_ref": "pausedkey01"
+    });
+    let (status, first) = post(keyed.clone()).await;
+    assert_eq!(status, 201, "{first}");
+    assert_eq!(first["paused"], true, "{first}");
+    let file = tmp
+        .path()
+        .join("globalmem")
+        .join(first["path"].as_str().unwrap());
+    assert!(file.exists(), "the text must not be lost");
+
+    let (status, replay) = post(keyed).await;
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["paused"], true, "{replay}");
+
+    set_corpus_paused(&client, addr, "globalmem", "resume").await;
+    let (status, second) = post(serde_json::json!({"title": "After", "body": "y"})).await;
+    assert_eq!(status, 201);
+    assert!(second.get("paused").is_none(), "{second}");
+    let first_id = first["id"].clone();
+    wait_for_doc(&client, addr, "globalmem", |d| d["id"] == first_id).await;
+}
+
+#[tokio::test]
+async fn approving_into_a_paused_corpus_and_the_kbs_listing_carry_paused() {
+    let (_tmp, addr) = boot_memory_corpora(&[], &[]).await;
+    let client = reqwest::Client::new();
+    let proposal: serde_json::Value = client
+        .post(url(addr, "/api/kb/globalmem/proposals"))
+        .json(&serde_json::json!({"title": "Candidate", "body": "x"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    set_corpus_paused(&client, addr, "globalmem", "pause").await;
+
+    for query in ["/api/kbs", "/api/kbs?counts=false"] {
+        let rows: Vec<serde_json::Value> = client
+            .get(url(addr, query))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let paused =
+            |name: &str| rows.iter().find(|r| r["name"] == name).unwrap()["paused"].clone();
+        assert_eq!(paused("globalmem"), true, "{query}");
+        assert_eq!(paused("projmem"), false, "{query}");
+    }
+
+    let id = proposal["id"].as_str().unwrap();
+    let approved: serde_json::Value = client
+        .post(url(
+            addr,
+            &format!("/api/kb/globalmem/proposals/{id}/approve"),
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["outcome"], "approved", "{approved}");
+    assert_eq!(approved["paused"], true, "{approved}");
+}

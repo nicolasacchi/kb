@@ -24,7 +24,10 @@ kb daemon [--config kb.toml]        run an axum daemon (foreground)
 kb daemon stop                      SIGTERM the daemon holding the state-dir
                                     lock; waits up to 10s for it to exit
 kb daemon doctor [--endpoint URL]   green/yellow/red health report
-   [--json] [--watch SECS]          (identity, kbs, errors, stats,
+   [--json] [--watch SECS]          (identity, kbs, paused corpora (a yellow
+                                    warning for a paused MEMORY corpus; a
+                                    paused ordinary one is only listed; an
+                                    older daemon: unknown), errors, stats,
                                     embedder/semantic probe, bus, and
                                     share-token: a yellow warning when `[share]`
                                     is configured but the daemon has no API
@@ -1267,7 +1270,9 @@ kb exclude <target> [--kb NAME] [--rm] [--list] [--note TEXT] [--json]
                                     are excluded verbatim (pre-emptive)
 kb pause [--kb NAME] [--json]       stop a source's ingest until `kb resume`
 kb resume [--kb NAME] [--json]      (v0.24 D6: paused is now enforced at
-                                    the ingest gate — stale by design)
+                                    the ingest gate — stale by design). A
+                                    write into a paused corpus is saved but not
+                                    searchable until resume, and says so
 kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (sqlite via VACUUM INTO + validated lance +
                                     .review + .attachments + .proposals);
@@ -1431,7 +1436,7 @@ kb inbox [--limit N] [--json] [--daemon URL]
                                     /api/dispatch, /api/slates, /api/proposals,
                                     /api/guest/drops. For one day in review
                                     rather than now, see `kb changes`.
-kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, hook state files `kb doctor --hooks --fix` would remove (`--line` leaves the capture lock directory out of that count), an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
+kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, a paused memory corpus (`paused-memory`, named with its `kb resume`; never resumed for you), hook state files `kb doctor --hooks --fix` would remove (`--line` leaves the capture lock directory out of that count), an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
 kb sessions backfill-project-key [--apply] [--daemon URL]
                                     fill NULL `project_key` from the row's
@@ -1711,7 +1716,13 @@ kb remember <text> [--title T] [--summary S]
                                     nothing and exits non-zero unless the daemon
                                     accepted the write. v0.44 X6: a client_ref
                                     reused with DIFFERENT content is a 409, not
-                                    a silent drop of the new text.
+                                    a silent drop of the new text. A write into
+                                    a paused corpus keeps the `remembered <id>`
+                                    line, exits 0 and warns on stderr (`saved,
+                                    but the corpus <kb> is paused, ... until:
+                                    kb resume --kb <kb>`); --json carries
+                                    `paused` and `kb`. The outbox replay and
+                                    `kb slate promote --to memory` warn too.
 kb outbox flush [--daemon URL] [--json]
 kb outbox list [--json]
                                     v0.44 X3: replay / show the `kb remember`
@@ -1741,7 +1752,8 @@ kb proposals [list] [--kb NAME]
 kb proposals approve <id>
    [--kb NAME] [--json] [--daemon URL]
                                     write the memory (the exact `kb remember`
-                                    path) and drop the candidate.
+                                    path) and drop the candidate. Warns on
+                                    stderr when the corpus is paused.
 kb proposals reject <id> [--kb NAME]
    [--daemon URL]
                                     discard the candidate; writes nothing.
