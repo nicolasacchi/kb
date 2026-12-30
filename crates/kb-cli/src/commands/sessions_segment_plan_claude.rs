@@ -26,9 +26,16 @@
 //!   on the live chain (not a `tool_result` carrier, not `isMeta`, not a
 //!   sidechain or compaction-summary record, not a synthetic `<...>` wrapper)
 //!   and only when no `tool_use` issued since the previous human prompt is
-//!   still waiting for its result, and the hard cut of rule 4 is OFF: a stretch
-//!   with no legal cut stays one large part and the caller decides whether it
-//!   still fits the capture cap.
+//!   still waiting for its result. A result closes its call wherever it stands
+//!   in the file before the prompt: of several calls made in parallel only one
+//!   result is on the chain, the others hang off it. The hard cut of rule 4 is
+//!   OFF: a stretch with no legal cut stays in one large part, the plan goes on
+//!   at the next legal cut (`far_cut`), and the caller decides whether that part
+//!   still fits the capture cap,
+//! * the pinned cuts: a frozen part of the checkpoint is kept as it is while its
+//!   boundary is still a legal cut, even where today's rules would choose
+//!   another one, so a session captured in parts by an older kb goes on from its
+//!   last frozen part and no part is landed a second time.
 //!
 //! Everything else - the 16 MiB target, rules 1-3, the decide-late freezing, the
 //! checkpoint (size, index checksum, window hash, first-line hash, adapter
@@ -39,9 +46,9 @@
 //! the continuation header of part N >= 2).
 
 use super::sessions_segment_plan::{
-    canon_id, first_line_sha, id_value, plan_cuts_with, read_range, read_state, scan_with,
-    truthy_str, validate, window_sha, write_state, Classified, Entry, Kind, StoredPart, Trailer,
-    PLAN_SCHEMA, STATE_MARK, STATE_VERSION,
+    canon_id, far_limit, first_line_sha, id_value, plan_cuts_with, read_range, read_state,
+    scan_with, truthy_str, validate, window_sha, write_state, Classified, Cut, Entry, Kind,
+    StoredPart, Trailer, PLAN_SCHEMA, STATE_MARK, STATE_VERSION,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
@@ -284,8 +291,9 @@ fn live_set(entries: &[Entry], metas: &[Meta]) -> Option<Vec<bool>> {
 }
 
 /// The entries with every human-prompt candidate that is NOT a legal cut
-/// demoted to `Kind::Other` (off the live chain, or a `tool_use` issued since
-/// the previous prompt still waiting for its result). `plan_cuts_with` then
+/// demoted to `Kind::Other` (off the live chain, or a live `tool_use` issued
+/// since the previous prompt still waiting for its result, which may itself be
+/// off the chain: parallel calls). `plan_cuts_with` then
 /// sees only legal cut points. Reads the prefix up to a candidate only, so a
 /// decision never changes when lines are appended behind it (except through a
 /// leaf change, which the divergence check reports).
@@ -299,7 +307,7 @@ fn legal_work(entries: &[Entry], metas: &[Meta], on: Option<&[bool]>) -> Vec<Ent
         };
         match e.kind {
             Kind::Assistant if live => pending.extend(metas[i].uses.iter().cloned()),
-            Kind::ToolResult if live => {
+            Kind::ToolResult => {
                 for r in &metas[i].results {
                     pending.remove(r);
                 }
@@ -316,6 +324,60 @@ fn legal_work(entries: &[Entry], metas: &[Meta], on: Option<&[bool]>) -> Vec<Ent
         }
     }
     work
+}
+
+/// The stored frozen parts that still stand, as cuts: the longest prefix whose
+/// ids and line counts match and whose end is still a legal cut in `work`. A part
+/// over [`far_limit`] is planned again each time: it is too large to be
+/// landed at the default target, and a leaf that moved back can have made cuts inside it legal.
+fn pinned_cuts(entries: &[Entry], work: &[Entry], stored: &[StoredPart], target: u64) -> Vec<Cut> {
+    let mut cuts: Vec<Cut> = Vec::new();
+    let mut start = 0usize;
+    for sp in stored {
+        let end = usize::try_from(sp.n_entries)
+            .ok()
+            .and_then(|len| start.checked_add(len))
+            .filter(|&e| e > start && e < work.len() && work[e].kind == Kind::User);
+        let Some(end) = end else { break };
+        let (first, last) = boundary_ids(&entries[start..end]);
+        let size: u64 = work[start..end].iter().map(|e| e.len).sum();
+        if first != sp.first_id || last != sp.last_id || size > far_limit(target.max(1)) {
+            break;
+        }
+        cuts.push(Cut {
+            start,
+            end,
+            frozen: true,
+            kind: cut_kind(work, start, end, target),
+        });
+        start = end;
+    }
+    cuts
+}
+
+/// The name `plan_cuts_with` gives the cut that leaves `[start, end)`.
+fn cut_kind(work: &[Entry], start: usize, end: usize, target: u64) -> &'static str {
+    let t = target.max(1);
+    let size: u64 = work[start..end].iter().map(|e| e.len).sum();
+    if size > t.saturating_mul(2) {
+        "user-far"
+    } else if size > t {
+        "user-late"
+    } else if size < t - t / 2 {
+        "user-early"
+    } else {
+        let mut back = work[..end].iter().rev().map(|e| e.kind);
+        match back.find(|k| matches!(k, Kind::User | Kind::Compaction)) {
+            Some(Kind::Compaction) => "compaction",
+            _ => "user",
+        }
+    }
+}
+
+fn boundary_ids(slice: &[Entry]) -> (String, String) {
+    let first = slice.iter().find_map(|e| e.id.clone());
+    let last = slice.iter().rev().find_map(|e| e.id.clone());
+    (first.unwrap_or_default(), last.unwrap_or_default())
 }
 
 #[derive(Clone, Debug)]
@@ -413,17 +475,25 @@ pub(crate) fn plan_file_claude(
     let metas: Vec<Meta> = entries.iter().map(meta_of).collect();
     let on = live_set(&entries, &metas);
     let work = legal_work(&entries, &metas, on.as_deref());
-    let positions: Vec<usize> = (0..n).collect();
-    let cuts = plan_cuts_with(&work, &positions, opts.target_bytes, false);
+    let mut cuts = if prev_target == Some(opts.target_bytes) {
+        pinned_cuts(&entries, &work, &stored_parts, opts.target_bytes)
+    } else {
+        Vec::new()
+    };
+    let open = cuts.last().map_or(0, |c| c.end);
+    let positions: Vec<usize> = (open..n).collect();
+    cuts.extend(
+        plan_cuts_with(&work, &positions, opts.target_bytes, false)
+            .into_iter()
+            .map(|c| Cut {
+                start: c.start + open,
+                end: c.end + open,
+                ..c
+            }),
+    );
     let mut parts: Vec<CPart> = Vec::with_capacity(cuts.len());
     for (k, c) in cuts.iter().enumerate() {
-        let slice = &entries[c.start..c.end];
-        let first_id = slice.iter().find_map(|e| e.id.clone()).unwrap_or_default();
-        let last_id = slice
-            .iter()
-            .rev()
-            .find_map(|e| e.id.clone())
-            .unwrap_or_default();
+        let (first_id, last_id) = boundary_ids(&entries[c.start..c.end]);
         let start_offset = if k == 0 { 0 } else { entries[c.start].offset };
         let end_offset = if c.end >= n {
             size

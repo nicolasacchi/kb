@@ -352,8 +352,9 @@ fn plan_cuts(entries: &[Entry], live: &[usize], target: u64) -> Vec<Cut> {
 
 /// [`plan_cuts`] with rule 4 (the HARD cut at an entry boundary) switchable.
 /// omp keeps it; the Claude planner (CAPSEG) turns it off, because a hard cut
-/// could split a tool call from its result: an unsplittable stretch stays one
-/// (large) part and the caller decides whether it still fits the capture cap.
+/// could split a tool call from its result. It takes [`far_cut`] instead, so a
+/// long stretch with no legal cut costs one large part, not every cut behind it;
+/// the caller decides whether that part still fits the capture cap.
 pub(crate) fn plan_cuts_with(
     entries: &[Entry],
     live: &[usize],
@@ -427,6 +428,9 @@ pub(crate) fn plan_cuts_with(
                     }
                     b += 1;
                 }
+                if !allow_hard && chosen.is_none() && total > t2 {
+                    chosen = far_cut(entries, live, &legal, &cum, s, t);
+                }
                 if allow_hard && chosen.is_none() && total > t2 {
                     let mut b = s + 1;
                     while b < n && size(s, b) < t {
@@ -460,6 +464,52 @@ pub(crate) fn plan_cuts_with(
         });
     }
     cuts
+}
+
+/// The largest part a far cut may leave, just under three targets: with the
+/// default 16 MiB target that is the 48 MiB capture cap, less room for the
+/// header line the adapter puts in front of a continuation part.
+pub(crate) fn far_limit(t: u64) -> u64 {
+    t.saturating_mul(3) - t / 64
+}
+
+/// No cut is legal in `[t/2, 2t]` after `s`: the next legal one if the part it
+/// leaves stays within [`far_limit`] (`user-far`), else the last one before
+/// `t/2` (`user-early`), which leaves less for the part that holds the long
+/// stretch, else the next legal one whatever its size. `None` = not decided yet.
+///
+/// The answer does not change when lines are appended: the first legal cut past
+/// `2t` stays the first, and without one the early cut is taken only once every
+/// later cut would be past the limit.
+fn far_cut(
+    entries: &[Entry],
+    live: &[usize],
+    legal: &[bool],
+    cum: &[u64],
+    s: usize,
+    t: u64,
+) -> Option<(usize, &'static str)> {
+    let n = live.len();
+    let size = |b: usize| cum[b] - cum[s];
+    let limit = far_limit(t);
+    let next = (s + 1..n).find(|&b| legal[b] && size(b) > t.saturating_mul(2));
+    if next.is_some_and(|b| size(b) <= limit) {
+        return next.map(|b| (b, "user-far"));
+    }
+    if next.is_none() && size(n) <= limit {
+        return None;
+    }
+    // Never a part with no turn in it (the lines before the first prompt).
+    let turn = (s..n).find(|&p| legal[p] || entries[live[p]].kind == Kind::Assistant);
+    let early = turn.and_then(|first| {
+        (first + 1..n)
+            .take_while(|&b| size(b) < t - t / 2)
+            .filter(|&b| legal[b])
+            .last()
+    });
+    early
+        .map(|b| (b, "user-early"))
+        .or(next.map(|b| (b, "user-far")))
 }
 
 // --- checkpoint ---------------------------------------------------------------

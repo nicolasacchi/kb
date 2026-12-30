@@ -621,11 +621,15 @@ registering anywhere `kb-memory` is already installed. Design:
     human prompt on the live `parentUuid` chain: not a `tool_result` carrier,
     not `isMeta`, not a sidechain or compaction-summary record, not a synthetic
     `<...>` wrapper, and not while a `tool_use` issued since the previous
-    prompt is still waiting for its result. Non-chain lines (snapshots,
+    prompt is still waiting for its result. A result counts wherever it stands
+    in the file before the prompt: of several calls made in parallel only one
+    result is on the chain. Non-chain lines (snapshots,
     `last-prompt`, queue operations, summaries) ride with the part holding
     their file position, a rewound branch stays in the slice it sits in, and a
     `compact_boundary` is preferred as a cut when it fits. There is no hard
-    cut: a stretch with no legal cut stays one large part.
+    cut: a stretch with no legal cut stays in one large part and the plan goes
+    on at the next legal cut (`user-far`), or, when that part would pass three
+    targets, first at the last small one before the stretch (`user-early`).
   - **The chain.** Part 1 keeps the bare session id (the artifact never moves)
     and is the first slice with NO header, so a below-threshold capture and a
     chain's part 1 are the same shape. Part k >= 2 is `<id>-pNN`: the verbatim
@@ -642,6 +646,18 @@ registering anywhere `kb-memory` is already installed. Design:
     never copied). The planner's checkpoint is validated on every run (size, index
     checksum, the 4 KiB window before the indexed end, the first-line hash); a
     transcript Claude rewrites in place is re-indexed, never trusted.
+  - **Closed parts stay, or are replaced whole.** The planner keeps every closed
+    part of its checkpoint while the cut behind it is still legal (and the part is
+    not over three targets, too large to land), also where
+    today's rules would cut elsewhere, so a session captured in parts by an older
+    kb goes on from its last closed part. What cannot be kept is planned again:
+    the parts behind a rewind, or all of them when the checkpoint is lost or the
+    target changed. The hook then removes (`kb sessions drop-part`) every
+    continuation part that does not start where the plan's part of that number
+    starts, or that the plan no longer has, BEFORE it lands anything: a pass that
+    is cut short leaves a gap the next one fills, never a turn twice. With the
+    table lost too, the starts are read from the capture files. Review comments
+    on a part that is removed go with it.
   - **Subagent sidecars** go to the part whose time range holds their first
     timestamp (the sidecar files are staged into that part's own scratch
     directory; workflow journals and TaskOutput snapshots are not staged for a
@@ -668,9 +684,9 @@ registering anywhere `kb-memory` is already installed. Design:
     the comments left behind.
   - **Over the 48 MiB cap.** The cap is NOT raised and `--allow-oversized` is
     never passed: every part is checked against it before it is landed, and the
-    capture is refused if one part still exceeds it (the planner cuts near the
-    segment target but has no hard cut, so a stretch with no legal cut can grow
-    past `2 x target` and up to or beyond the cap). The CAPFIX refusal
+    capture is refused if one part still exceeds it (the planner has no
+    hard cut, so one stretch with no legal cut in it that is larger than the cap
+    by itself stays one part). The CAPFIX refusal
     (`refused/over_cap`, the doctor WARN, the Conversation footer) now fires only
     when segmentation itself is impossible (kill switch, no `kb`, a `kb` without
     `segment-plan --harness claude`, a planner error, or a stretch with no legal

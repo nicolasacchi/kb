@@ -1320,3 +1320,142 @@ fn a_falsy_last_model_at_a_part_start_falls_back_to_omp_like_jq() {
     assert_eq!(r.parts[0].dmodel, json!("prov/a"));
     assert_eq!(r.parts[1].dmodel, json!("omp"));
 }
+
+// --- far cuts are the Claude planner's only ----------------------------------------
+
+/// `plan_cuts_with` as it was before far cuts, with the hard cut on: what omp
+/// has always been cut with. A frozen copy, never to follow the real one.
+fn plan_cuts_before_far_cuts(entries: &[Entry], live: &[usize], target: u64) -> Vec<Cut> {
+    let n = live.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let t = target.max(1);
+    let mut cum: Vec<u64> = Vec::with_capacity(n + 1);
+    cum.push(0);
+    for &i in live {
+        let last = cum[cum.len() - 1];
+        cum.push(last + entries[i].len);
+    }
+    let mut legal = vec![false; n];
+    let mut after_comp = vec![false; n];
+    let mut seen_comp = false;
+    for (p, &i) in live.iter().enumerate() {
+        match entries[i].kind {
+            Kind::User => {
+                legal[p] = true;
+                after_comp[p] = seen_comp;
+                seen_comp = false;
+            }
+            Kind::Compaction => seen_comp = true,
+            _ => {}
+        }
+    }
+    let size = |s: usize, b: usize| cum[b] - cum[s];
+    let t2 = t.saturating_mul(2);
+    let half = t - t / 2;
+    let mut cuts: Vec<Cut> = Vec::new();
+    let mut s = 0usize;
+    while s < n {
+        let total = cum[n] - cum[s];
+        let mut chosen: Option<(usize, &'static str)> = None;
+        if total > t {
+            let mut best_any: Option<usize> = None;
+            let mut best_comp: Option<usize> = None;
+            let mut b = s + 1;
+            while b < n && size(s, b) <= t {
+                if legal[b] && size(s, b) >= half {
+                    best_any = Some(b);
+                    if after_comp[b] {
+                        best_comp = Some(b);
+                    }
+                }
+                b += 1;
+            }
+            if let Some(b) = best_comp {
+                chosen = Some((b, "compaction"));
+            } else if let Some(b) = best_any {
+                chosen = Some((b, "user"));
+            } else {
+                let mut b = s + 1;
+                while b < n && size(s, b) <= t2 {
+                    if legal[b] && size(s, b) > t {
+                        chosen = Some((b, "user-late"));
+                        break;
+                    }
+                    b += 1;
+                }
+                if chosen.is_none() && total > t2 {
+                    let mut b = s + 1;
+                    while b < n && size(s, b) < t {
+                        b += 1;
+                    }
+                    if b < n {
+                        chosen = Some((b, "hard"));
+                    }
+                }
+            }
+        }
+        match chosen {
+            Some((b, kind)) => {
+                cuts.push(Cut {
+                    start: s,
+                    end: b,
+                    frozen: true,
+                    kind,
+                });
+                s = b;
+            }
+            None => break,
+        }
+    }
+    if s < n {
+        cuts.push(Cut {
+            start: s,
+            end: n,
+            frozen: false,
+            kind: "tail",
+        });
+    }
+    cuts
+}
+
+/// The far cut is reached only with the hard cut off, so omp's parts are the
+/// ones it had: every session here, at every target, long stretches included.
+#[test]
+fn omp_cuts_are_the_ones_from_before_far_cuts() {
+    let mut kinds = std::collections::BTreeSet::new();
+    for seed in 1..=40u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
+        let mut g = Gen::new();
+        let mut calls = 0;
+        for _ in 0..60 {
+            grow(&mut g, &mut rng, &mut calls);
+            if rng.below(12) == 0 {
+                for _ in 0..8 {
+                    g.assistant(600);
+                }
+            }
+        }
+        let fx = Fx::new();
+        fx.write(&g);
+        let mut f = File::open(fx.src()).unwrap();
+        let size = f.metadata().unwrap().len();
+        let mut entries = Vec::new();
+        scan(&mut f, 0, size, &mut entries).unwrap();
+        let live = live_chain(&entries);
+        for target in [1, 600, 1500, 2000, 4000, 9000, 1 << 24] {
+            let flat = |cuts: Vec<Cut>| -> Vec<(usize, usize, bool, &'static str)> {
+                cuts.into_iter()
+                    .map(|c| (c.start, c.end, c.frozen, c.kind))
+                    .collect()
+            };
+            let now = flat(plan_cuts(&entries, &live, target));
+            let before = flat(plan_cuts_before_far_cuts(&entries, &live, target));
+            assert_eq!(now, before, "seed {seed} target {target}");
+            kinds.extend(now.into_iter().map(|c| c.3));
+        }
+    }
+    let every = ["compaction", "hard", "tail", "user", "user-late"];
+    assert!(kinds.iter().eq(every.iter()), "{kinds:?}");
+}

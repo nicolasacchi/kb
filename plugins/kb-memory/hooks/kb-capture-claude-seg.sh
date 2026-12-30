@@ -101,6 +101,60 @@ cap_cseg_drop_orphans() { # <tab> <n> <rawsid>
   return "$bad"
 }
 
+# Does the capture of <part-id> start at the record <first-id> (a JSON string)?
+# The first line of its <pre> is the continuation header, the second the prompt
+# the part was cut at.
+cap_cseg_starts_at() { # <part-id> <first-id>
+  local f
+  for f in "$KB_SESSIONS_DIR"/session-*-"$(hook_sid_key "$1")".html; do
+    [ -f "$f" ] || continue
+    awk 'p { print; exit } index($0, "<pre>{") { p = 1 }' "$f" 2>/dev/null \
+      | grep -qF -e "\"uuid\":$2" -e "\"uuid\": $2" || return 1
+  done
+  return 0
+}
+
+# Drop the continuation parts that do not start where the plan's part of the same
+# number starts, or that the plan no longer has (a rewind behind a closed part, or
+# a lost checkpoint planned again with other cuts). BEFORE anything is landed: a
+# new part beside an old one that starts inside it would show turns twice, and a
+# pass can be cut short between the two. An unchanged chain costs no file read.
+# The table may be lost too, so the corpus itself is asked. Highest first, so an
+# interrupted drop leaves no hole that would hide the rest. rc 1 = one is left,
+# 124 = no time to finish (a Stop hands over to its worker, as for a landing).
+cap_cseg_drop_stale() { # <tab> <n> <rawsid>   (PFIRST[] holds each part's first id)
+  local tab="$1" n="$2" rawsid="$3" i=2 max pid row rc
+  local -a stale=()
+  max="$(cap_cseg_tab_max "$tab")"
+  case "$max" in '' | *[!0-9]*) max=0 ;; esac
+  while :; do
+    pid="$(cap_cseg_part_id "$rawsid" "$i")"
+    if cap_cseg_exists "$pid"; then
+      row="$(cap_cseg_tab_get "$tab" "$i")"
+      if [ "$i" -gt "$n" ]; then
+        stale+=("$i")
+      elif [ -n "$row" ]; then
+        row="${row#*|}"
+        [ "${row%%|*}" = "${PFIRST[$i]}" ] || stale+=("$i")
+      else
+        cap_cseg_starts_at "$pid" "${PFIRST[$i]}" || stale+=("$i")
+      fi
+    elif [ "$i" -gt "$n" ] && [ "$i" -gt "$max" ]; then
+      break
+    fi
+    i=$((i + 1))
+  done
+  for ((i = ${#stale[@]} - 1; i >= 0; i--)); do
+    cap_cseg_kb 20 sessions drop-part --session-id "$(cap_cseg_part_id "$rawsid" "${stale[$i]}")" \
+      --segment-of "$rawsid" --out "$KB_SESSIONS_DIR" >/dev/null
+    rc=$?
+    [ "$rc" = 124 ] && return 124
+    [ "$rc" = 0 ] || return 1
+    cap_cseg_tab_del "$tab" "${stale[$i]}"
+  done
+  return 0
+}
+
 # The sidecar -> part assignment of this pass: CSEG_SC_FILE[] / CSEG_SC_PART[].
 cap_cseg_assign_sidecars() { # <sdir> <n>   (PTS[] holds each part's first timestamp)
   CSEG_SC_FILE=()
@@ -208,22 +262,23 @@ cap_cseg_pass() { # <transcript> <hook-session-id> <size> <tab>
 
   if [ "$n" -le 1 ]; then
     # One part: the unchanged single-capture path lands the whole transcript
-    # under the bare id. A chain that shrank (a rewrite) loses its extra parts.
-    if [ -n "$(cap_cseg_tab_get "$tab" 2)" ]; then
-      cap_cseg_drop_orphans "$tab" 1 "$rawsid" || return 1
-      rm -f "$tab" 2>/dev/null
-    fi
+    # under the bare id. A chain that shrank (a rewrite) loses its extra parts
+    # first, also when the table is lost; not when the whole is refused anyway,
+    # because then nothing would replace them.
     [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ] && return 8
+    cap_cseg_drop_stale "$tab" 1 "$rawsid" || return $?
+    rm -f "$tab" 2>/dev/null
     return 9
   fi
 
-  local -a PID=() PKEY=() PSTATE=() PBYTES=() PTS=()
+  local -a PID=() PKEY=() PSTATE=() PBYTES=() PTS=() PFIRST=()
   local pidx pstate pfirst plast pcount pbytes pts
   while IFS=$'\t' read -r pidx pstate pfirst plast pcount pbytes pts; do
     PID[$pidx]="$(cap_cseg_part_id "$rawsid" "$pidx")"
     PSTATE[$pidx]="$pstate"
     PBYTES[$pidx]="$pbytes"
     PTS[$pidx]="$pts"
+    PFIRST[$pidx]="$pfirst"
     if [ "$pstate" = live ]; then
       PKEY[$pidx]="live|$pfirst|$plast|$pcount|b$pbytes"
     else
@@ -237,6 +292,8 @@ cap_cseg_pass() { # <transcript> <hook-session-id> <size> <tab>
     case "${PBYTES[$i]}" in '' | *[!0-9]*) return 8 ;; esac
     [ "${PBYTES[$i]}" -le "$HOOK_CAPTURE_CAP_BYTES" ] || return 8
   done
+
+  cap_cseg_drop_stale "$tab" "$n" "$rawsid" || return $?
 
   cap_cseg_assign_sidecars "$(dirname "$tpath")/$rawsid/subagents" "$n"
 

@@ -139,6 +139,25 @@ impl Tx {
         }
     }
 
+    /// One turn whose three calls run in parallel, as Claude Code writes it: a
+    /// record per call, each the parent of the next, and each result a child of
+    /// its OWN call. Only the last result is on the chain.
+    fn parallel_turn(&mut self, rec: usize) -> String {
+        let prompt = self.human(rec);
+        let calls: Vec<(String, String)> = (0..3)
+            .map(|i| {
+                let tool = format!("par-{}-{i}", self.n);
+                (self.assistant(rec, Some(&tool)), tool)
+            })
+            .collect();
+        for (call, tool) in calls {
+            self.tip = Some(call);
+            self.result(rec, &tool);
+        }
+        self.assistant(rec, None);
+        prompt
+    }
+
     fn text(&self) -> String {
         let mut s = self.lines.join("\n");
         s.push('\n');
@@ -518,4 +537,291 @@ fn an_unknown_harness_is_refused_by_the_cli_entry() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("--harness"), "{err}");
+}
+
+/// The uuid each part after the first starts at.
+fn starts(src: &Path, p: &ClaudePlan) -> Vec<String> {
+    p.parts
+        .iter()
+        .skip(1)
+        .map(|x| {
+            let rec = line_at(src, x.start_offset);
+            rec["uuid"].as_str().unwrap().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn results_of_parallel_calls_off_the_chain_close_their_calls() {
+    let mut tx = Tx::new();
+    let prompts: Vec<String> = (0..10).map(|_| tx.parallel_turn(300)).collect();
+    let text = tx.text();
+    let (_d, src, state) = rig(&text);
+    // A turn is 8 records, 2400 bytes: every prompt is a cut at this target.
+    let p = plan(&src, &state, 2400);
+    assert_eq!(starts(&src, &p), prompts[1..], "{}", p.json);
+    assert_eq!(emitted(&src, &p), text.as_bytes());
+}
+
+#[test]
+fn a_result_off_the_chain_written_after_the_prompt_still_blocks_the_cut() {
+    let mut tx = Tx::new();
+    tx.human(300);
+    let call = tx.assistant(300, Some("tool-slow"));
+    let h1 = tx.human(300);
+    let on = tx.tip.clone();
+    tx.tip = Some(call);
+    tx.result(300, "tool-slow");
+    tx.tip = on;
+    let h2 = tx.human(300);
+    tx.assistant(300, None);
+    let (_d, src, state) = rig(&tx.text());
+    let got = starts(&src, &plan(&src, &state, 1000));
+    assert!(
+        !got.contains(&h1),
+        "a call was cut from its result: {got:?}"
+    );
+    assert_eq!(got, [h2]);
+}
+
+#[test]
+fn a_gap_over_twice_the_target_does_not_end_the_plan() {
+    // No legal cut in [500, 2000]; the next one leaves 2400, under the limit.
+    let mut tx = Tx::new();
+    tx.human(300);
+    for _ in 0..7 {
+        tx.assistant(300, None);
+    }
+    let undecided = tx.text();
+    let next = tx.human(300);
+    for _ in 0..6 {
+        tx.assistant(300, None);
+        tx.human(300);
+    }
+    let text = tx.text();
+    let (_d, src, state) = rig(&undecided);
+    let p = plan(&src, &state, 1000);
+    assert_eq!(p.parts.len(), 1, "{}", p.json);
+    assert!(!p.parts[0].frozen, "nothing is decided yet: {}", p.json);
+    std::fs::write(&src, &text).unwrap();
+    let p = plan(&src, &state, 1000);
+    assert_eq!(p.parts[0].cut, "user-far", "{}", p.json);
+    assert_eq!(starts(&src, &p)[0], next);
+    assert!(p.parts.len() >= 4, "{}", p.json);
+    assert_eq!(emitted(&src, &p), text.as_bytes());
+}
+
+#[test]
+fn a_gap_over_the_limit_is_left_alone_with_the_last_small_cut_before_it() {
+    let mut tx = Tx::new();
+    tx.snapshot();
+    tx.human(200);
+    tx.assistant(200, None);
+    let small = tx.human(200);
+    for _ in 0..12 {
+        tx.assistant(300, None);
+    }
+    let gap = tx.text();
+    let next = tx.human(300);
+    for _ in 0..6 {
+        tx.assistant(300, None);
+        tx.human(300);
+    }
+    let text = tx.text();
+    let (_d, src, state) = rig(&gap);
+    // Already past the limit: the small cut is decided before the gap ends.
+    let p = plan(&src, &state, 1000);
+    assert_eq!(p.parts[0].cut, "user-early", "{}", p.json);
+    assert_eq!(starts(&src, &p), std::slice::from_ref(&small));
+    std::fs::write(&src, &text).unwrap();
+    let p = plan(&src, &state, 1000);
+    let got = starts(&src, &p);
+    assert_eq!(got[..2], [small, next], "{}", p.json);
+    assert!(p.parts[0].reused, "{}", p.json);
+    assert_eq!(p.parts[1].cut, "user-far", "{}", p.json);
+    assert!(p.parts.len() >= 5, "{}", p.json);
+    assert_eq!(emitted(&src, &p), text.as_bytes());
+}
+
+#[test]
+fn the_lines_before_the_first_prompt_are_never_a_part() {
+    let mut tx = Tx::new();
+    tx.snapshot();
+    tx.human(200);
+    for _ in 0..12 {
+        tx.assistant(300, None);
+    }
+    let next = tx.human(300);
+    let (_d, src, state) = rig(&tx.text());
+    let p = plan(&src, &state, 1000);
+    assert_eq!(starts(&src, &p), [next], "{}", p.json);
+}
+
+/// What the parts are, apart from what a checkpoint adds.
+fn shape(p: &CPart) -> (u64, u64, &'static str) {
+    (p.start_offset, p.end_offset, p.cut)
+}
+
+#[test]
+fn a_decision_never_changes_when_lines_are_appended() {
+    // Line by line, planned from nothing each time: short and long turns,
+    // parallel calls, gaps past the limit, compactions.
+    for seed in 0..6usize {
+        let mut tx = Tx::new();
+        for i in 0..14usize {
+            match (i * 5 + seed) % 7 {
+                0 | 1 => tx.turns(1, 350),
+                2 | 3 => {
+                    tx.parallel_turn(320);
+                }
+                4 => {
+                    tx.human(250);
+                    for _ in 0..(8 + 3 * seed) {
+                        tx.assistant(300, None);
+                    }
+                }
+                5 => {
+                    tx.boundary();
+                }
+                _ => {
+                    tx.human(300);
+                }
+            }
+        }
+        let mut before: Vec<(u64, u64, &'static str)> = Vec::new();
+        for k in 1..=tx.lines.len() {
+            let (_d, src, state) = rig(&(tx.lines[..k].join("\n") + "\n"));
+            let p = plan(&src, &state, 1000);
+            let frozen: Vec<_> = p.parts.iter().filter(|x| x.frozen).map(shape).collect();
+            assert!(
+                frozen.starts_with(&before),
+                "seed {seed} line {k}: {before:?} became {frozen:?}"
+            );
+            before = frozen;
+        }
+        assert!(before.len() >= 4, "seed {seed}: {before:?}");
+    }
+}
+
+/// A checkpoint as an older kb left it: one frozen part of the first `lines`
+/// lines, whatever today's rules would choose.
+fn store_one_part(state: &Path, lines: usize) {
+    let loaded = read_state(state).unwrap().unwrap();
+    let (first_id, last_id) = boundary_ids(&loaded.entries[..lines]);
+    let trailer = Trailer {
+        part_count: 2,
+        parts: vec![StoredPart {
+            idx: 1,
+            first_id,
+            last_id,
+            n_entries: lines as u64,
+        }],
+        ..loaded.trailer
+    };
+    write_state(state, &loaded.entries, trailer).unwrap();
+}
+
+#[test]
+fn parts_of_an_older_plan_stay_and_the_rest_is_cut_with_todays_rules() {
+    // 8 lines a turn. Today part 1 is two turns; the older plan froze three.
+    let mut tx = Tx::new();
+    for _ in 0..12 {
+        tx.parallel_turn(300);
+    }
+    let text = tx.text();
+    let (_d, src, state) = rig(&text);
+    let target = 5000;
+    let fresh = plan(&src, &state, target);
+    assert_eq!(fresh.parts[0].n_entries, 16, "{}", fresh.json);
+
+    store_one_part(&state, 24);
+    let p = plan(&src, &state, target);
+    assert_eq!(p.json["checkpoint"]["status"], "valid", "{}", p.json);
+    assert!(p.json["divergence"].is_null(), "{}", p.json);
+    assert!(p.parts[0].frozen && p.parts[0].reused, "{}", p.json);
+    assert_eq!(p.parts[0].n_entries, 24);
+    assert_eq!(p.parts[0].cut, "user-late");
+    assert_eq!(p.parts[1].n_entries, 16, "{}", p.json);
+    assert_eq!(emitted(&src, &p), text.as_bytes(), "no overlap, no gap");
+
+    // Resumed later: every frozen part is the same one, and is reused.
+    for _ in 0..4 {
+        tx.parallel_turn(300);
+    }
+    std::fs::write(&src, tx.text()).unwrap();
+    let later = plan(&src, &state, target);
+    let kept = p.parts.iter().filter(|x| x.frozen).count();
+    for (a, b) in p.parts.iter().zip(&later.parts).take(kept) {
+        assert!(b.reused, "{}", later.json);
+        assert_eq!(shape(a), shape(b));
+    }
+    assert!(later.parts.len() > p.parts.len());
+    assert_eq!(emitted(&src, &later), tx.text().as_bytes());
+
+    // A checkpoint that has to be rebuilt keeps them too.
+    let mut o = opts(target);
+    o.adapter_ver = "t2".to_string();
+    let rebuilt = plan_file_claude(&src, &state, &o).unwrap();
+    assert_eq!(rebuilt.json["checkpoint"]["status"], "rebuilt");
+    assert_eq!(rebuilt.parts[0].n_entries, 24, "{}", rebuilt.json);
+    assert!(rebuilt.json["divergence"].is_null(), "{}", rebuilt.json);
+
+    // Another target plans everything again, and says so.
+    let other = plan(&src, &state, target + 1);
+    assert_eq!(other.parts[0].n_entries, 16, "{}", other.json);
+    assert_eq!(other.json["divergence"]["first_mismatch_part"], 1);
+}
+
+#[test]
+fn a_rewind_behind_a_frozen_boundary_keeps_the_parts_before_it() {
+    let mut tx = Tx::new();
+    tx.turns(3, 400);
+    let mid = tx.tip.clone();
+    tx.turns(9, 400);
+    let (_d, src, state) = rig(&tx.text());
+    let before = plan(&src, &state, 3000);
+    assert!(before.parts.iter().filter(|p| p.frozen).count() >= 3);
+    // The conversation goes on from the third turn: the prompts behind it left
+    // the chain, and part 3 ended at one of them.
+    tx.tip = mid;
+    tx.turns(6, 400);
+    std::fs::write(&src, tx.text()).unwrap();
+    let after = plan(&src, &state, 3000);
+    assert_eq!(
+        after.json["divergence"]["first_mismatch_part"], 3,
+        "{}",
+        after.json
+    );
+    assert!(after.parts[1].reused && !after.parts[2].reused);
+    for (a, b) in after.parts.iter().zip(&before.parts).take(2) {
+        assert_eq!(shape(a), shape(b));
+    }
+    assert_eq!(emitted(&src, &after), tx.text().as_bytes());
+}
+
+#[test]
+fn a_part_over_the_limit_is_planned_again_when_its_prompts_come_back() {
+    let mut tx = Tx::new();
+    tx.human(300);
+    let root = tx.assistant(300, None);
+    tx.turns(4, 400);
+    let old_leaf = tx.tip.clone().unwrap();
+    // A rewind to the first answer takes every prompt after it off the chain.
+    tx.tip = Some(root);
+    let next = tx.human(300);
+    let (_d, src, state) = rig(&tx.text());
+    let p = plan(&src, &state, 2000);
+    assert_eq!(starts(&src, &p), [next], "{}", p.json);
+    assert!(p.parts[0].frozen && p.parts[0].cut == "user-far");
+    assert!(p.parts[0].end_offset > far_limit(2000), "{}", p.json);
+    // The rewind is taken back.
+    tx.last_prompt(&old_leaf);
+    std::fs::write(&src, tx.text()).unwrap();
+    let p = plan(&src, &state, 2000);
+    assert!(p.parts.len() >= 3, "{}", p.json);
+    for part in &p.parts {
+        let bytes = part.end_offset - part.start_offset;
+        assert!(bytes <= far_limit(2000), "{}", p.json);
+    }
+    assert_eq!(emitted(&src, &p), tx.text().as_bytes());
 }

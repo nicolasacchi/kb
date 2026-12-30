@@ -4,6 +4,7 @@
 Every byte is generated here (no real session content). Run with `python3 -I`.
 
   gen <out> <turns> <rec-bytes> [sentinel]   deterministic: N turns are a prefix of N+k turns
+  gen-parallel <out> <turns> <rec-bytes>     the same, with three calls a turn made in parallel
   chain <dir> <session-id> <out>             rebuild the chained transcript from the capture files
   dups <file>                                print how many `uuid` values appear more than once
   parts <dir> <session-id>                   print the capture file names of the chain, in order
@@ -52,6 +53,37 @@ def gen(out, turns, size, sentinel):
         lines.append(json.dumps(rec("assistant", n, parent, pad, {"message": {"role": "assistant", "content": [
             {"type": "text", "text": "done %d %s" % (t, pad)}]}})))
         parent = "u-%06d" % n
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def gen_parallel(out, turns, size):
+    """A record per call, each the parent of the next; each result a child of its OWN
+    call, so only the last one is on the chain."""
+    lines = []
+    n = 0
+    parent = None
+    pad = "x" * max(0, size - 330)
+
+    def put(kind, up, extra):
+        nonlocal n
+        n += 1
+        lines.append(json.dumps(rec(kind, n, up, pad, extra)))
+        return "u-%06d" % n
+
+    for t in range(turns):
+        parent = put("user", parent, {"message": {"role": "user", "content": "prompt %d %s" % (t, pad)}})
+        calls = []
+        for c in range(3):
+            tool = "tool-%d-%d" % (t, c)
+            parent = put("assistant", parent, {"message": {"role": "assistant", "content": [
+                {"type": "text", "text": pad}, {"type": "tool_use", "id": tool, "name": "Bash", "input": {}}]}})
+            calls.append((parent, tool))
+        for up, tool in calls:
+            parent = put("user", up, {"toolUseResult": {"stdout": "ok"}, "message": {
+                "role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": "ok " + pad}]}})
+        parent = put("assistant", parent, {"message": {"role": "assistant", "content": [
+            {"type": "text", "text": "done %d %s" % (t, pad)}]}})
     with open(out, "w") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -109,6 +141,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "gen":
         gen(a[1], int(a[2]), int(a[3]), a[4] if len(a) > 4 else "")
+    elif a[0] == "gen-parallel":
+        gen_parallel(a[1], int(a[2]), int(a[3]))
     elif a[0] == "chain":
         chain(a[1], a[2], a[3])
     elif a[0] == "dups":

@@ -14,6 +14,12 @@
 #   g8  growth interrupted after a new cut: a stale old tail is never next to the new one
 #   g9  nothing landed yet but parts remain: handed over (timeout), never a bare error
 #   g10 workflow agents count in the last part only, also after growth
+#   g11 lost checkpoint and table: parts that still fit are kept, other cuts replace
+#       the old parts without a turn ever being there twice, and none is left behind
+#   g12 a rewind behind a closed part, interrupted: no turn twice, the parts before stay
+#   g13 parallel tool calls: cut into parts, not refused over the cap
+#   g14 a transcript rewritten to one part: the old parts go, also with the table
+#       lost; they stay when the whole is refused; no time to drop is a timeout
 #   g7  content-free: a sentinel in the transcript never reaches a marker, beat or stderr
 #
 # Synthetic transcripts only (fixtures/claude-chain-tool.py). Needs the REAL `kb`.
@@ -70,6 +76,7 @@ if [ "\${1:-}" = sessions ] && [ "\${2:-}" = capture ] && [ -n "\${MOCK_FAIL_CAP
   n="\$(grep -c 'sessions capture' "\$MOCK_KB_LOG")"
   [ "\$n" -ge "\$MOCK_FAIL_CAPTURE_FROM" ] && exit 1
 fi
+[ "\${1:-} \${2:-}" = "sessions drop-part" ] && [ -n "\${MOCK_DROP_TIMEOUT:-}" ] && exit 124
 exec "$REAL_KB" "\$@"
 KB
   chmod +x "$rig/bin/kb" "$rig/hooks/kb-beat.sh"
@@ -78,7 +85,7 @@ KB
   : >"$MOCK_KB_LOG"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
   export KB_CAPTURE_SYNC=1 KB_CAPTURE_BUDGET_SECS=60
-  unset MOCK_NO_PLANNER MOCK_FAIL_CAPTURE_FROM KB_CAPTURE_CLAUDE_SEGMENTS KB_CAPTURE_SEGMENT_BYTES \
+  unset MOCK_NO_PLANNER MOCK_DROP_TIMEOUT MOCK_FAIL_CAPTURE_FROM KB_CAPTURE_CLAUDE_SEGMENTS KB_CAPTURE_SEGMENT_BYTES \
     KB_CAPTURE_SEG_FREEZE_PER_PASS KB_CAPTURE_DETACHED_BUDGET_SECS
   marker="$XDG_CACHE_HOME/kb/capture-state-$SID"
   rm -f "$marker"
@@ -288,6 +295,92 @@ check "after growth it is the new last part, and no other" "$(last_part)" "$(wf_
 grep -q '"totals":{"agents":2,"tokens":14,' "$KB_SESSIONS_DIR/$(last_part)" \
   && ok "it counts both agents once" || bad "the last part does not count both agents once"
 chain_equals_source && ok "the chain is still the source bytes" || bad "chain differs from the source"
+
+echo "== g11: checkpoint and table lost, then planned again =="
+setup_rig g11
+gen 60 1000
+export KB_CAPTURE_SEGMENT_BYTES=60000
+stop
+g11_n="$(nparts)"
+[ "$g11_n" -ge 4 ] && ok "segmented into $g11_n parts" || bad "expected >= 4 parts, got $g11_n"
+rm -rf "$KB_CAPTURE_LOCKS"
+: >"$MOCK_KB_LOG"
+stop
+check "the same cuts: no part is dropped" "0" "$(calls 'drop-part')"
+chain_equals_source && ok "and the chain equals the source" || bad "chain differs after a lost checkpoint"
+# Other cuts: every size in turn, smaller parts and larger ones, each interrupted
+# after its first landing.
+for seg in 45000 100000; do
+  rm -rf "$KB_CAPTURE_LOCKS"
+  export KB_CAPTURE_SEGMENT_BYTES="$seg"
+  : >"$MOCK_KB_LOG"
+  MOCK_FAIL_CAPTURE_FROM=2 stop
+  [ "$(calls 'drop-part')" -ge 1 ] && ok "$seg: parts that start elsewhere are dropped" || bad "$seg: nothing dropped"
+  python3 -I "$TOOL" chain "$KB_SESSIONS_DIR" "$SID" "$rig/g11.jsonl"
+  check "$seg: interrupted, no duplicated turn" "0" "$(python3 -I "$TOOL" dups "$rig/g11.jsonl")"
+  stop
+  chain_equals_source && ok "$seg: the next pass completes the chain, nothing left over" || bad "$seg: chain differs"
+done
+[ "$(nparts)" -lt "$g11_n" ] && ok "larger parts: fewer files ($(nparts))" || bad "old parts left behind: $(nparts)"
+
+echo "== g12: a rewind behind a closed part, interrupted =="
+setup_rig g12
+gen 60 1000
+export KB_CAPTURE_SEGMENT_BYTES=60000
+stop
+first="$(mtimes | head -n 1)"
+# The conversation goes on from the answer of turn 20 (record 80): the prompts
+# behind it leave the chain, so the parts cut at them are planned again.
+python3 -I - "$tr" <<'PY'
+import json, sys
+p = sys.argv[1]
+rows = [json.loads(l) for l in open(p)]
+tail = [json.loads(json.dumps(r).replace("u-0", "v-0").replace("tool-", "again-")) for r in rows[100:200]]
+tail[1]["parentUuid"] = "u-000080"
+with open(p, "a") as f:
+    for r in tail:
+        f.write(json.dumps(r) + "\n")
+PY
+: >"$MOCK_KB_LOG"
+MOCK_FAIL_CAPTURE_FROM=2 stop
+[ "$(calls 'drop-part')" -ge 1 ] && ok "the parts the rewind moved are dropped first" || bad "nothing dropped"
+python3 -I "$TOOL" chain "$KB_SESSIONS_DIR" "$SID" "$rig/g12.jsonl"
+check "interrupted: no duplicated turn" "0" "$(python3 -I "$TOOL" dups "$rig/g12.jsonl")"
+stop
+chain_equals_source && ok "the next pass completes the chain" || bad "chain differs after a rewind"
+check "the part before the rewind is untouched" "$first" "$(mtimes | head -n 1)"
+
+echo "== g13: parallel tool calls: only one of three results is on the chain =="
+setup_rig g13
+python3 -I "$TOOL" gen-parallel "$tr" 1300 5000
+size="$(stat -c %s "$tr")"
+[ "$size" -gt 50331648 ] && ok "fixture is over the cap ($size bytes)" || bad "fixture is not over the cap ($size)"
+stop
+check "marker is ok, not refused" "ok" "$(mval state)"
+[ "$(nparts)" -ge 3 ] && ok "$(nparts) parts landed" || bad "too few parts: $(nparts)"
+chain_equals_source && ok "the chain equals the source" || bad "chain differs"
+
+echo "== g14: rewritten to a transcript with no cut in it: one part =="
+setup_rig g14
+gen 60 1000
+export KB_CAPTURE_SEGMENT_BYTES=60000
+stop
+g14_n="$(nparts)"
+[ "$g14_n" -ge 3 ] && ok "segmented into $g14_n parts" || bad "expected >= 3 parts, got $g14_n"
+gen 1 13000000
+: >"$MOCK_KB_LOG"
+stop
+check "over the cap in one part: refused" "refused" "$(mval state)"
+check "and the parts it had are kept" "$g14_n" "$(nparts)"
+check "none was dropped" "0" "$(calls 'drop-part')"
+gen 1 20000
+MOCK_DROP_TIMEOUT=1 stop
+check "no time to drop: a timeout, not an error" "timeout" "$(mval reason)"
+check "and nothing was landed beside the old parts" "0" "$(calls 'sessions capture')"
+rm -rf "$KB_CAPTURE_LOCKS"
+stop
+check "table lost: one capture, no old part beside it" "1" "$(nparts)"
+chain_equals_source && ok "and it is the source" || bad "capture differs from the source"
 
 echo "== g7: nothing of the transcript reaches a marker, a beat or stderr =="
 setup_rig g7
