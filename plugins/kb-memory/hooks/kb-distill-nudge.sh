@@ -9,9 +9,16 @@
 # distill-scan-<session>), plus
 # any Task-tool subagent sidecars (MI-W0.3) — no daemon round-trip, so it
 # fires on the very first Stop and with the daemon down. Matches the Bash
-# tool's serialized input (`"command":"…git commit`), not prose mentions. A
-# marker file caps the nudge at once per session. Every failure path exits
-# 0 — a nudge must never block.
+# tool's serialized input (`"command":"…git commit`), not prose mentions.
+# Every failure path exits 0 — a nudge must never block.
+#
+# The reminder comes back (kb-hook-lib.sh hook_keep_run): the first one is at
+# once after a commit with no save; later ones need a commit after the last
+# reminder or save and KB_KEEP_EVERY_HOURS (default 20) since it.
+# KB_KEEP_EVERY_HOURS=0 keeps it at once per session. Only the first reminder
+# prints a systemMessage, which speaks to the person. Every reminder leaves a
+# line in distill-keep-note-<session> that kb-recall.sh hands to the agent with
+# the next real prompt. A subagent's Stop (agent_id) does nothing.
 #
 # MI-W0.3 — suppression is now SUCCESS-aware: a session only suppresses the
 # nudge when the transcript shows `kb remember` actually SUCCEEDED (its own
@@ -54,14 +61,17 @@ hook_dir="${0%/*}"
   exit 0
 }
 
-# ONE jq, reading the hook's stdin itself. The third field only ends the second.
-fields="$(jq -r '[.transcript_path, .session_id, ""] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)" || true
-IFS=$'\x1f' read -r -d '' tpath sid _ <<<"$fields" || true
-[ -n "$tpath" ] && [ -f "$tpath" ] && [ -n "$sid" ] || exit 0
+# ONE jq, reading the hook's stdin itself. The last field only ends the one before.
+fields="$(jq -r '[.transcript_path, .session_id, .agent_id, ""] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)" || true
+IFS=$'\x1f' read -r -d '' tpath sid agent _ <<<"$fields" || true
+[ -n "$tpath" ] && [ -f "$tpath" ] && [ -n "$sid" ] && [ -z "$agent" ] || exit 0
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
-marker="$marker_dir/distill-nudged-$(hook_sid_key "$sid")"
-hook_marker_seen "$marker_dir/distill-nudged-" "$sid" && exit 0
+key="$(hook_sid_key "$sid")"
+marker="$marker_dir/distill-nudged-$key"
+state="$marker_dir/distill-keep-$key"
+note="$marker_dir/distill-keep-note-$key"
+scan="$marker_dir/distill-scan-$key"
 
 # Parent transcript + any subagent sidecars (the -f test drops the literal
 # pattern a glob leaves behind when there are none).
@@ -72,31 +82,42 @@ for f in "$tdir/$sid/subagents"/*.jsonl; do
   [ -f "$f" ] && files+=("$f")
 done
 
-# Only new lines are read. That is enough: a session is settled by the first
-# successful remember (hook_scan_done) or by the first commit without one (the
-# marker), so nothing found earlier is ever still open.
-scan="$marker_dir/distill-scan-$(hook_sid_key "$sid")"
-lines="$(hook_scan_new "$scan" "${files[@]}")" || exit 0
-[ -n "$lines" ] || exit 0
-if LC_ALL=C grep -qaE 'remembered [0-9a-f]{12}' <<<"$lines"; then
-  hook_scan_done "$scan"
-  exit 0
-fi
 # The `([^"\\]|\\.)*` prefix walks escaped quotes/backslashes inside the JSON
 # string, so `echo "x" && git commit …` still matches.
-LC_ALL=C grep -qaE '"command":"([^"\\]|\\.)*git commit' <<<"$lines" || exit 0
+has_commit() { LC_ALL=C grep -qaE '"command":"([^"\\]|\\.)*git commit'; }
+
+hook_keep_every
+if [ "$hook_keep_secs" -gt 0 ]; then
+  hook_keep_run "$state" "$scan" has_commit \
+    "$marker" "$marker_dir/distill-nudged-$(hook_sid_key_lossy "$sid")" -- "${files[@]}"
+  due=$?
+  [ "$hook_keep_saved" != 1 ] || rm -f "$note" 2>/dev/null
+  [ "$due" = 0 ] || exit 0
+else
+  # Once per session. Only new lines are read, and that is enough: the session
+  # is settled by the first successful remember (hook_scan_done) or by the
+  # first commit without one (the marker).
+  [ ! -f "$state" ] || exit 0
+  hook_marker_seen "$marker_dir/distill-nudged-" "$sid" && exit 0
+  lines="$(hook_scan_new "$scan" "${files[@]}")" || exit 0
+  [ -n "$lines" ] || exit 0
+  if LC_ALL=C grep -qaE 'remembered [0-9a-f]{12}' <<<"$lines"; then
+    hook_scan_done "$scan"
+    rm -f "$note" 2>/dev/null
+    exit 0
+  fi
+  has_commit <<<"$lines" || exit 0
+  hook_keep_first=1
+fi
 
 mkdir -p "$marker_dir" 2>/dev/null && : >"$marker" 2>/dev/null
-# Shared ledger relay. Marker above already caps this at once per session;
-# the grep is the same session-id dedup grok uses if the marker is gone.
+{ printf '%s\n' "$HOOK_KEEP_TEXT" >"$note"; } 2>/dev/null
+# Shared ledger relay, one entry per session: the same session-id dedup grok uses.
 ledger="$marker_dir/distill-pending"
 if [ -f "$ledger" ] && grep -qF "claude $sid " "$ledger" 2>/dev/null; then
   :
 else
   printf 'claude %s %s\n' "$sid" "$(date +%s)" >>"$ledger" 2>/dev/null || true
 fi
-jq -n --arg sid "$sid" '{systemMessage:
-  ("kb: this session has commits but no curated memory — run /kb-distill "
-   + $sid + " to keep what was decided/shipped (--dry-run to preview). "
-   + "This will be replayed at the next session start.")}' \
-  2>/dev/null || exit 0
+[ "$hook_keep_first" = 1 ] || exit 0
+jq -n --arg text "$HOOK_KEEP_TEXT" '{systemMessage: $text}' 2>/dev/null || exit 0

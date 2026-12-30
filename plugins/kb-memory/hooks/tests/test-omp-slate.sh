@@ -129,6 +129,9 @@ case "${2:-}" in
     printf '{"post":{"seq":%s,"kind":"ask","line":"which?","prov":{"harness":"omp","session_id":"%s"}},"refs":[],"thread":[]}\n' "${3:-0}" "$own"
     exit 0
     ;;
+  open)
+    if [ -n "${KB_FAKE_BOARD:-}" ]; then echo '{"text":"#1 now rewriting","head_seq":1}'; exit 0; fi
+    ;;
   delta)
     if [ -n "${KB_FAKE_NO_KINDS:-}" ] && printf ' %s' "$@" | grep -q -- '--kinds'; then
       echo "error: unexpected argument '--kinds' found" >&2
@@ -213,6 +216,31 @@ function makePi() {
   });
   return { tools, handlers, commands, sent };
 }
+
+test("the board is not asked for a second time after a compaction", () => {
+  const d = makePi().tools.get("kb_slate_open").description as string;
+  expect(d).not.toContain("again after a compaction");
+  expect(d).toContain("after a compaction the board is already in the context");
+});
+
+test("a compaction that cannot read the board names the tool", async () => {
+  const { handlers } = makePi();
+  const run = async () => ((await handlers.get("session.compacting")({}, ctx))?.context ?? []).join("\n");
+  process.env.KB_FAKE_BOARD = "1";
+  try {
+    const got = await run();
+    expect(got).toContain("#1 now rewriting");
+    expect(got).not.toContain("kb_slate_open");
+  } finally {
+    delete process.env.KB_FAKE_BOARD;
+  }
+  process.env.KB_FAKE_NOTES = "1"; // every call of the fake kb fails
+  try {
+    expect(await run()).toContain("the board could not be read at this compaction; call kb_slate_open");
+  } finally {
+    delete process.env.KB_FAKE_NOTES;
+  }
+});
 
 test("the post tool covers the twelve kinds plus D28's three sugars", () => {
   expect(M.SLATE_POST_KINDS).toEqual([

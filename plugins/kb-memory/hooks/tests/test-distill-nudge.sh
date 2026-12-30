@@ -27,6 +27,7 @@ exit 0
 EOF
 chmod +x "$TMPROOT/bin/kb"
 export PATH="$TMPROOT/bin:$PATH"
+unset KB_KEEP_EVERY_HOURS
 export KB_SESSIONS_DIR="$TMPROOT/sessions"
 mkdir -p "$KB_SESSIONS_DIR"
 
@@ -115,13 +116,13 @@ fires      "sidecar-only commit -> fires"                                      "
 fires      "regression: kb remember command present but FAILED -> still fires" "$TMPROOT/t4/transcript.jsonl" "sess-4"
 fires      "no sidecar dir present -> unchanged single-file behavior"          "$TMPROOT/t1/transcript.jsonl" "sess-nosidecar"
 
-# Once-per-session marker: a second run against the SAME cache dir must
+# A second run: a reminder was just given, so a second run against the SAME cache dir must
 # stay silent even though the transcript still matches.
 out2="$(run_nudge "$TMPROOT/t1/transcript.jsonl" "sess-1" "$TMPROOT/cache-sess-1")"
 if [ -z "$out2" ]; then
-  ok "marker caps the nudge at once per session"
+  ok "a second Stop right after a reminder is silent"
 else
-  bad "marker caps the nudge at once per session (got: $out2)"
+  bad "a second Stop right after a reminder is silent (got: $out2)"
 fi
 
 # --- a Stop reads only what was appended since the last one -----------------
@@ -149,11 +150,11 @@ suppressed "a half-written commit line -> silent" "$T" "sess-inc-half"
 printf '%s\n' "ommit -m later${line_commit##*ommit -m later}" >>"$T"
 fires      "its second half arrives -> fires" "$T" "sess-inc-half"
 
-# A remember settles the session, also for a commit that comes later.
+# A remember resets the clock: a commit right after it is silent.
 printf '%s\n%s\n' "$line_commit" "$line_remembered" >"$T"
 suppressed "commit and remember -> silent" "$T" "sess-inc-done"
 printf '%s\n' "$line_commit" >>"$T"
-suppressed "another commit after the remember -> still silent" "$T" "sess-inc-done"
+suppressed "another commit within 20 h of the remember -> silent" "$T" "sess-inc-done"
 
 # A rewritten, shorter transcript is read again from the start.
 { for _ in 1 2 3 4 5; do printf '%s\n' "$line_text"; done; } >"$T"
@@ -176,6 +177,160 @@ if grep -q '^slate' "$KB_CALL_SPY" 2>/dev/null; then
 else
   ok "the nudge never posts a slate ask"
 fi
+
+# --- the reminder that comes back (fake times in the state, no sleeping) ----
+RECALL="$HOOKS_DIR/kb-recall.sh"
+KC="$TMPROOT/keep"
+K="$KC/kb"
+mkdir -p "$K"
+T="$TMPROOT/keep.jsonl"
+ago() { echo $(($(date +%s) - $1 * 3600)); }
+# keep <sid> [env...] - one Stop; prints the hook's stdout.
+keep() {
+  local sid="$1"
+  shift
+  printf '{"transcript_path":"%s","session_id":"%s"}' "$T" "$sid" \
+    | env XDG_CACHE_HOME="$KC" "$@" "$NUDGE"
+  RC=$?
+}
+note() { [ -f "$K/distill-keep-note-$1" ]; }
+state() { cat "$K/distill-keep-$1" 2>/dev/null; }
+# set_state <sid> <hours ago> <commit pending> <reminded>
+set_state() { printf '%s %s %s\n' "$(ago "$2")" "$3" "$4" >"$K/distill-keep-$1"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1 (state: $(state k1) $(ls "$K" | tr '\n' ' '))"; fi; }
+
+printf '%s\n' "$line_commit" >"$T"
+out="$(keep k1)"
+check "first commit, no save: reminds at once, to the person" '[[ $out == *systemMessage*"commits were made since the last saved memory"* ]]'
+check "and leaves a pending line for the agent" 'note k1'
+text="$(printf '%s' "$out" | jq -r .systemMessage)"
+check "the text is at most 400 characters and does not say to stop" '[ "${#text}" -le 400 ] && [[ $text != *[Ss]top* ]] && [[ $text == *"at most 3 facts"*"--summary"*"kb recall"* ]]'
+check "one ledger entry" '[ "$(grep -c "^claude k1 " "$K/distill-pending")" = 1 ]'
+rm -f "$K/distill-keep-note-k1"
+
+set_state k1 1 0 1
+printf '%s\n' "$line_commit" >>"$T"
+out="$(keep k1)"
+check "a second commit 1 hour later is silent" '[ -z "$out" ] && ! note k1'
+set_state k1 21 1 1
+out="$(keep k1)"
+check "that commit is still due 21 hours after the reminder, with nothing new read" 'note k1'
+check "a later reminder prints no systemMessage" '[ -z "$out" ]'
+check "the ledger keeps one entry per session" '[ "$(grep -c "^claude k1 " "$K/distill-pending")" = 1 ]'
+rm -f "$K/distill-keep-note-k1"
+set_state k1 21 0 1
+printf '%s\n' "$line_commit" >>"$T"
+keep k1 >/dev/null
+check "a commit 21 hours after the reminder reminds again" 'note k1'
+
+printf '%s\n' "$line_text" "$line_remembered" >>"$T"
+set_state k1 30 1 1
+keep k1 >/dev/null
+read -r at pending _ <"$K/distill-keep-k1"
+check "a save resets the clock and drops the pending line" '[ "$pending" = 0 ] && [ $(($(date +%s) - at)) -lt 60 ] && ! note k1'
+printf '%s\n' "$line_commit" >>"$T"
+keep k1 >/dev/null
+check "a commit right after the save is silent" '! note k1'
+set_state k1 21 1 1
+keep k1 >/dev/null
+check "and reminds 20 hours after the save" 'note k1'
+rm -f "$K/distill-keep-note-k1"
+set_state k1 100 0 1
+printf '%s\n' "$line_text" >>"$T"
+out="$(keep k1)"
+check "no new commit means silence, however long ago" '[ -z "$out" ] && ! note k1'
+set_state k1 2 1 1
+keep k1 KB_KEEP_EVERY_HOURS=1 >/dev/null
+check "KB_KEEP_EVERY_HOURS sets the interval" 'note k1'
+rm -f "$K/distill-keep-note-k1"
+
+# KB_KEEP_EVERY_HOURS=0: once per session, and a save settles it.
+printf '%s\n' "$line_commit" >"$T"
+out="$(keep z1 KB_KEEP_EVERY_HOURS=0)"
+check "=0: the first commit reminds" '[[ $out == *systemMessage* ]] && note z1'
+printf '%s\n' "$line_commit" >>"$T"
+out="$(keep z1 KB_KEEP_EVERY_HOURS=0)"
+check "=0: never a second time" '[ -z "$out" ] && [ ! -f "$K/distill-keep-z1" ]'
+printf '%s\n' "$line_commit" "$line_remembered" >"$T"
+keep z2 KB_KEEP_EVERY_HOURS=0 >/dev/null
+printf '%s\n' "$line_commit" >>"$T"
+out="$(keep z2 KB_KEEP_EVERY_HOURS=0)"
+check "=0: a save settles the session" '[ -z "$out" ] && [ "$(cat "$K/distill-scan-z2")" = done ]'
+
+# State of the old version counts as a reminder at its file time.
+printf '%s\n' "$line_commit" >"$T"
+: >"$K/distill-nudged-old1"
+keep old1 >/dev/null
+check "a fresh old marker: silent" '! note old1'
+: >"$K/distill-nudged-old2"
+touch -d "@$(ago 21)" "$K/distill-nudged-old2"
+out="$(keep old2)"
+check "a 21 h old marker: a commit reminds, not as the first time" '[ -z "$out" ] && note old2'
+printf '%s\n' "$line_commit" "$line_remembered" "$line_commit" >"$T"
+printf 'done\n' >"$K/distill-scan-old3"
+keep old3 >/dev/null
+check "a fresh old done state: silent" '! note old3'
+printf 'done\n' >"$K/distill-scan-old4"
+touch -d "@$(ago 21)" "$K/distill-scan-old4"
+keep old4 >/dev/null
+check "a 21 h old done state: a commit after the save reminds" 'note old4'
+printf '%s\n' "$line_text" >>"$T"
+keep old4 >/dev/null
+check "and a finished scan goes on reading" '[ "$(cat "$K/distill-scan-old4")" != done ]'
+
+printf '%s\n' "$line_commit" >"$T"
+printf 'garbage here\n' >"$K/distill-keep-b1"
+out="$(keep b1; echo "rc=$?")"
+check "a broken state file exits 0, silent, and is rewritten" '[ "$out" = rc=0 ] && [[ $(state b1) =~ ^[0-9]+\ [01]\ [01]$ ]]'
+mkdir -p "$K/distill-keep-b2"
+out="$(keep b2; echo "rc=$?")"
+check "a state that cannot be written never reminds" '[ "$out" = rc=0 ] && ! note b2'
+out="$(printf '{"transcript_path":"%s","session_id":"sub1","agent_id":"a1"}' "$T" | XDG_CACHE_HOME="$KC" "$NUDGE")"
+check "a subagent gets no reminder" '[ -z "$out" ] && ! note sub1'
+
+# Lines count by their own time, not by the order the files are read in.
+at_time() { # <hours ago> <line>
+  printf '%s\n' "{\"timestamp\":\"$(date -u -d "@$(ago "$1")" +%Y-%m-%dT%H:%M:%S).000Z\",${2#\{}"
+}
+mkdir -p "$TMPROOT/o1/subagents"
+at_time 2 "$line_remembered" >"$T"
+at_time 3 "$line_commit" >"$TMPROOT/o1/subagents/agent-a.jsonl"
+keep o1 >/dev/null
+check "a subagent's commit before the parent's save leaves nothing pending" '[[ $(state o1) == *" 0 0" ]]'
+at_time 1 "$line_commit" >>"$TMPROOT/o1/subagents/agent-a.jsonl"
+set_state o1 21 0 1
+keep o1 >/dev/null
+check "one after it reminds" 'note o1'
+# A transcript that shrank is read again in full.
+{ at_time 40 "$line_commit"; at_time 39 "$line_remembered"; printf '%s\n' "$line_text" "$line_text"; } >"$T"
+keep o2 >/dev/null
+set_state o2 21 0 1
+{ at_time 40 "$line_commit"; at_time 39 "$line_remembered"; } >"$T"
+keep o2 >/dev/null
+read -r at _ <"$K/distill-keep-o2"
+check "an old save read again does not reset the clock" '[ $(($(date +%s) - at)) -gt 72000 ]'
+at_time 1 "$line_commit" >>"$T"
+keep o2 >/dev/null
+check "and the next commit reminds" 'note o2'
+
+# --- the pending line reaches the next real prompt of THIS session ----------
+prompt() { # <sid> <prompt>
+  jq -n --arg s "$1" --arg p "$2" '{session_id:$s, cwd:"/tmp", prompt:$p}' \
+    | env XDG_CACHE_HOME="$KC" KB_HOOK_FMT=plain KB_TURN=0 "$RECALL" 2>/dev/null
+}
+printf '%s\n' "$line_commit" >"$T"
+keep p1 >/dev/null
+MARK="commits were made since the last saved memory"
+out="$(prompt other "please fix the login test")"
+check "another session never sees it" '[[ $out != *"$MARK"* ]] && note p1'
+out="$(prompt p1 "<task-notification>
+<task-id>t</task-id>
+</task-notification>")"
+check "a background-task notice does not use it up" '[[ $out != *"$MARK"* ]] && note p1'
+out="$(jq -n '{session_id:"p1", cwd:"/tmp", prompt:"ok"}' | env XDG_CACHE_HOME="$KC" KB_TURN=0 "$RECALL" 2>/dev/null)"
+check "the next real prompt carries it in additionalContext" '[[ $(jq -r .hookSpecificOutput.additionalContext <<<"$out") == *"$MARK"* ]] && ! note p1'
+out="$(prompt p1 "please fix the login test")"
+check "and only that one" '[[ $out != *"$MARK"* ]]'
 
 echo
 echo "passed=$PASS failed=$FAIL"

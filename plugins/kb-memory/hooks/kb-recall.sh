@@ -29,9 +29,10 @@
 # last because it alone may hold anything.
 #
 # Two of them say that the prompt gives nothing to recall on:
-#   trivial  a slash command, or fewer than two word tokens (3+ unicode
-#            letters/digits), CJK text excepted. Kill switch:
-#            KB_RECALL_SKIP_TRIVIAL=0.
+#   trivial  a slash command, fewer than two word tokens (3+ unicode
+#            letters/digits, CJK text excepted), or an approval: at most 8
+#            tokens, each a number or a word of the closed English/Italian
+#            list in `approval`. Kill switch: KB_RECALL_SKIP_TRIVIAL=0.
 #   notice   a background-task notification: it reports that a task ended, and
 #            the harness submits it through this same event. Leading
 #            <system-reminder> blocks and a "[SYSTEM NOTIFICATION" preamble are
@@ -44,10 +45,26 @@ fields="$(jq -r '
                  elif ($v | type) == "string" then $v
                  else "" end;
   def one: tostring | split("\u001f") | join("") | sub("\n+\\z"; "");
+  # Lower case (jq lowers ASCII only, so the accented i is folded by hand),
+  # apostrophes dropped, other punctuation a space. The length test comes first:
+  # these gsub calls over a long pasted text take seconds.
+  def approval:
+    ["ok","okay","yes","yep","no","si","va","bene","vai","avanti","procedi",
+     "procediamo","continua","continuiamo","continue","proceed","go","ahead",
+     "please","perfetto","ottimo","funziona","grazie","thanks","thank","you",
+     "great","good","fine","done","fatto","tutto","con","and","e","then","poi",
+     "pure","ora","adesso","now","conferma","confermo","confirm","approved",
+     "approvo","daccordo"] as $words
+    | ascii_downcase | gsub("[ìÌíÍ]"; "i") | gsub("\\p{M}"; "")
+    | gsub("[\u0027’ʼ]"; "") | gsub("\\p{P}"; " ")
+    | [scan("\\S+")]
+    | length > 0 and length <= 8
+      and all(.[]; test("^[0-9]+$") or (. as $t | any($words[]; . == $t)));
   def trivial: (sub("^\\s+"; "")) as $p
     | (($p | split(" ")[0] | split("\n")[0] | split("\t")[0]) | test("^/[A-Za-z0-9_:-]+$")) as $slash
     | (([$p | scan("[\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}]")] | length) >= 2) as $cjk
-    | $slash or (($cjk | not) and (([$p | scan("[\\p{L}\\p{N}]{3,}")] | length) < 2));
+    | $slash or (($cjk | not) and (([$p | scan("[\\p{L}\\p{N}]{3,}")] | length) < 2))
+      or (($p | length) <= 200 and ($p | approval));
   def after($t): split($t)[1:] | join($t);
   def lead: sub("^\\s+"; "")
     | if startswith("<system-reminder") and contains("</system-reminder>")
@@ -651,7 +668,19 @@ if [ -n "$slate_delta" ]; then
   fi
 fi
 
-[ -n "$block" ] || exit 0
+# The save reminder that kb-distill-nudge.sh left for THIS session: it goes to
+# the agent with the next real prompt, once. A background-task notice leaves it.
+keep_note=""
+if [ "$notice" != "1" ] && [ -n "$sid" ] && command -v hook_sid_key >/dev/null 2>&1; then
+  note_file="$cache/distill-keep-note-$(hook_sid_key "$sid")"
+  if [ -f "$note_file" ]; then
+    { IFS= read -r keep_note <"$note_file"; } 2>/dev/null
+    rm -f "$note_file" 2>/dev/null || keep_note=""
+    keep_note="${keep_note:0:400}"
+  fi
+fi
+
+[ -n "$block$keep_note" ] || exit 0
 
 # WAKEBUDGET: Claude Code replaces an additionalContext of more than 10,000
 # characters with a file path and a short preview (see kb-wake.sh). Five
@@ -678,6 +707,11 @@ if [ "$is_claude" = "1" ] && [ -n "${HOOK_FIT_JQ:-}" ] && [ "${#block}" -gt 4750
           | ($ctx | lines_within($max - ($cut | units) - 1)) + "\n" + $cut
         end
     end' 2>/dev/null)" && [ -n "$shortened" ] && block="$shortened"
+fi
+
+# Added after the fit: 9,500 and 400 characters stay under Claude's 10,000.
+if [ -n "$keep_note" ]; then
+  if [ -n "$block" ]; then block="$block"$'\n\n'"$keep_note"; else block="$keep_note"; fi
 fi
 
 # KB_HOOK_FMT=plain prints the block bare (no hookSpecificOutput envelope).

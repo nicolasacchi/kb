@@ -252,7 +252,8 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     `beat-heartbeat-*`, `beat-tool-*`,
                                     `status-*`, `save-*`,
                                     `distill-nudged-*`,
-                                    `distill-scan-*`, `waked-*`), and
+                                    `distill-scan-*`, `distill-keep-*`,
+                                    `waked-*`), and
                                     `--fix` removes them.
                                     `capture-spool-tmp`: temporary raw
                                     transcripts a killed capture left in the

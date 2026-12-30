@@ -1293,7 +1293,8 @@ struct StaleSlateMarker {
 /// `status-` (`kb-status-tee.sh`, the last status sent and looked at),
 /// `save-` (`kb-beat.sh`, the transcript size it compares turn by turn),
 /// `distill-nudged-` and `distill-scan-` (the distill nudges: already asked,
-/// and how far the transcript was read) and `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
+/// and how far the transcript was read), `distill-keep-` (the save reminder's
+/// state, rewritten on every stop, and its pending line) and `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
 /// behind; nothing writes them any more) are the other
 /// per-session files that accumulate forever beside the slate cursor/topic
 /// pair. The slate ledger is not in this list and is never touched. Files
@@ -1309,6 +1310,7 @@ const SESSION_MARKER_PREFIXES: &[&str] = &[
     "save-",
     "distill-nudged-",
     "distill-scan-",
+    "distill-keep-",
     "waked-",
 ];
 
@@ -3928,6 +3930,7 @@ mod tests {
         assert!(is_slate_marker_name("status-checked-sess-a"));
         assert!(is_slate_marker_name("save-base-sess-a"));
         assert!(is_slate_marker_name("distill-scan-omp-sess-a"));
+        assert!(is_slate_marker_name("distill-keep-omp-sess-a"));
         assert!(is_slate_marker_name("waked-kimi-sess-a"));
         // A non-marker is not selected. The slate ledger is not a marker
         // name, and a prefix without the trailing hyphen is not either.

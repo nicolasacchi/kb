@@ -10,8 +10,8 @@
 # its shell command as plain text inside .arguments.command, so this selects
 # bash toolCalls via jq (from the few lines that name `git commit` at all) and
 # greps those commands for `git commit`; the
-# `remembered <12-hex-id>` success marker is plain text either way, so it's
-# the same regex every sibling uses.
+# `remembered <12-hex-id>` success marker is plain text either way. The kb_remember
+# tool prints JSON instead, so its result counts too (HOOK_SAVED_RE).
 #
 # Output channel differs from Claude/codex: omp session_stop stdout reaches
 # nobody, so the CALLER (plugins/kb-memory/hooks/kb-omp.ts) shows this
@@ -22,6 +22,12 @@
 # SLATE2 — a firing nudge posts NOTHING to the slate: the ask lane holds
 # questions only, and distill debt is already carried by the pending ledger
 # above and `kb sessions list --undistilled`.
+#
+# In hook mode the reminder comes back (kb-hook-lib.sh hook_keep_run): the first
+# one is at once after a commit with no save; later ones need a commit after the
+# last reminder or save and KB_KEEP_EVERY_HOURS (default 20) since it.
+# KB_KEEP_EVERY_HOURS=0 keeps it at once per session, as does a copy without the
+# lib. A line on stdout is one reminder: the caller follows it.
 #
 # Modes:
 #   hook mode : stdin carries {session_file, session_id, cwd}   (from kb-omp.ts)
@@ -40,48 +46,66 @@ command -v jq >/dev/null 2>&1 || exit 0
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 ledger="$marker_dir/distill-pending"
 
+KEEP_TEXT="${HOOK_KEEP_TEXT:-kb: commits were made since the last saved memory. If something durable was decided, shipped or failed, save at most 3 facts with \`kb remember\` (with \`--summary\`), after checking with \`kb recall\` that they are not there already. If nothing is durable, go on with your task.}"
+
+SAVED_RE="${HOOK_SAVED_RE:-remembered [0-9a-f]{12\}}"
+
+# Did the session run git commit through a Bash tool call? (stdin: transcript
+# lines; arguments.command is plain text inside the omp toolCall block)
+has_commit() {
+  LC_ALL=C grep -aF 'git commit' 2>/dev/null \
+    | jq -r 'select(.type == "message") | .message.content[]?
+            | select(.type == "toolCall"
+                     and ((.name // "") | ascii_downcase) == "bash")
+            | .arguments.command // empty' 2>/dev/null \
+    | grep -q 'git commit'
+}
+
 check_one() { # <session file> <session id> <hook|cli>
-  local tpath="$1" sid="$2" mode="$3" lines scan=""
+  local tpath="$1" sid="$2" mode="$3" lines scan="" every=0
   [ -f "$tpath" ] || return 0
   [ -n "$sid" ] || return 0
 
-  # Once per session, like every sibling nudge.
   [ -d "$marker_dir" ] || mkdir -p "$marker_dir" 2>/dev/null || return 0
   local marker="$marker_dir/distill-nudged-omp-$sid"
-  [ -e "$marker" ] && return 0
+  local state="$marker_dir/distill-keep-omp-$sid"
+  if [ "$mode" = hook ] && command -v hook_keep_run >/dev/null 2>&1; then
+    hook_keep_every
+    every="$hook_keep_secs"
+  fi
 
-  # The lines that can matter. In hook mode the new ones are enough: the first
-  # remember or the first commit settles the session.
-  if [ "$mode" = hook ] && command -v hook_scan_new >/dev/null 2>&1; then
-    scan="$marker_dir/distill-scan-omp-$sid"
-    lines="$(hook_scan_new "$scan" "$tpath")" || return 0
+  if [ "$every" -gt 0 ]; then
+    hook_keep_run "$state" "$marker_dir/distill-scan-omp-$sid" has_commit "$marker" -- "$tpath" || return 0
   else
-    lines="$(LC_ALL=C grep -aE 'git commit|remembered [0-9a-f]{12}' -- "$tpath" 2>/dev/null)"
+    # Once per session, like the codex nudge.
+    [ -e "$marker" ] && return 0
+    [ "$mode" = cli ] || [ ! -f "$state" ] || return 0
+
+    # The lines that can matter. In hook mode the new ones are enough: the first
+    # remember or the first commit settles the session.
+    if [ "$mode" = hook ] && command -v hook_scan_new >/dev/null 2>&1; then
+      scan="$marker_dir/distill-scan-omp-$sid"
+      lines="$(hook_scan_new "$scan" "$tpath")" || return 0
+    else
+      lines="$(LC_ALL=C grep -aE "git commit|$SAVED_RE" -- "$tpath" 2>/dev/null)"
+    fi
+    [ -n "$lines" ] || return 0
+
+    if LC_ALL=C grep -qaE "$SAVED_RE" <<<"$lines"; then
+      [ -z "$scan" ] || hook_scan_done "$scan"
+      return 0
+    fi
+    has_commit <<<"$lines" || return 0
   fi
-  [ -n "$lines" ] || return 0
 
-  if LC_ALL=C grep -qaE 'remembered [0-9a-f]{12}' <<<"$lines"; then
-    [ -z "$scan" ] || hook_scan_done "$scan"
-    return 0
-  fi
-  # Did the session run git commit through a Bash tool call?
-  # (arguments.command is plain text inside the omp toolCall block)
-  if ! LC_ALL=C grep -aF 'git commit' <<<"$lines" 2>/dev/null \
-      | jq -r 'select(.type == "message") | .message.content[]?
-              | select(.type == "toolCall"
-                       and ((.name // "") | ascii_downcase) == "bash")
-              | .arguments.command // empty' 2>/dev/null \
-      | grep -q 'git commit'; then
-    return 0
-  fi
+  # Marked first: a reminder that cannot be recorded would come back every stop.
+  { : >"$marker"; } 2>/dev/null || return 0
 
-  printf '%s\n' \
-    "This omp session committed code but kept no curated memory — consider: kb remember \"<the durable fact/decision>\" (supersede with --supersedes <id> when it changes)."
+  printf '%s\n' "$KEEP_TEXT"
 
-  touch "$marker" 2>/dev/null
-
-  # Shared cross-harness relay: next interactive wake surfaces + consumes.
-  printf 'omp %s %s\n' "$sid" "$(date +%s)" >>"$ledger" 2>/dev/null || true
+  # Shared cross-harness relay, one entry per session.
+  grep -qF "omp $sid " "$ledger" 2>/dev/null \
+    || printf 'omp %s %s\n' "$sid" "$(date +%s)" >>"$ledger" 2>/dev/null || true
   return 0
 }
 

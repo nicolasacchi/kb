@@ -6,7 +6,7 @@ Claude Code memory via the kb daemon. Three surfaces:
   `hooks.json` registers 19 commands on 10 events) that wire kb in
   as Claude Code's memory. The core four are: `UserPromptSubmit` recall, `SessionStart` protocol
   re-injection, verbatim `Stop`-hook transcript capture, and a `Stop`-hook
-  nudge that suggests `/kb-distill` when a session committed code but kept no
+  reminder to save durable facts when commits were made since the last saved
   memory. The same corpus also serves other coding-agent harnesses — Codex,
   opencode, Grok Build, and omp (Oh My Pi) — via per-harness
   capture/nudge adapters and, for omp, a TS extension (`kb-omp.ts`) plus

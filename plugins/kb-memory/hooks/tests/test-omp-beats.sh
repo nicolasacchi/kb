@@ -48,8 +48,16 @@ export KB_BEAT_PPID_LOG="$TMPROOT/ppid.log"
 # Says what the test put into its file, once that file is there.
 export KB_NUDGE_SAYS="$TMPROOT/nudge-says"
 : >"$KB_NUDGE_SAYS"
+# With the flag file the stub hands over to the real script.
+export KB_NUDGE_REAL="$HOOKS_DIR/kb-distill-nudge-omp.sh"
+export KB_NUDGE_DIR="$TMPROOT/nudge"
+mkdir -p "$KB_NUDGE_DIR/sessions" "$KB_NUDGE_DIR/cache/kb"
 cat >"$TMPROOT/hooks/kb-distill-nudge-omp.sh" <<'STUB'
 #!/usr/bin/env bash
+if [ -e "$KB_NUDGE_DIR/real" ]; then
+  KB_SESSIONS_DIR="$KB_NUDGE_DIR/sessions" XDG_CACHE_HOME="$KB_NUDGE_DIR/cache" \
+    KB_KEEP_EVERY_HOURS=20 exec bash "$KB_NUDGE_REAL"
+fi
 cat >/dev/null 2>&1
 for ((i = 0; i < 200; i++)); do
   [ -e "$KB_NUDGE_SAYS" ] && break
@@ -359,9 +367,11 @@ test("a stop that goes on tells no turn_end; the stop after it does", async () =
     const first = await h.get("session_stop")({ session_file: "" }, c);
     expect(first.continue).toBe(true);
     expect(await turnEnds()).toBe(0);
-    // Once per session: the nudge that says it again only shows its line.
+    // The script decides: nothing to say, no extra turn.
+    writeFileSync(NUDGE, "");
     expect(await h.get("session_stop")({ session_file: "" }, c)).toBeUndefined();
     expect(await turnEnds()).toBe(1);
+    writeFileSync(NUDGE, "distill this session\n");
     // omp drops the continuation of an aborted stop, so nothing else tells the end.
     const signal = AbortSignal.abort();
     expect(await h.get("session_stop")({ session_file: "", signal }, nudgeCtx("omp-nudge-2"))).toBeUndefined();
@@ -1186,6 +1196,39 @@ test("a failed turn is not continued by the nudge; the next good end still is", 
     expect(await turnEnds()).toBe(1);
   } finally {
     writeFileSync(NUDGE, "");
+  }
+});
+
+test("reminders 21 hours apart give a turn each; an aborted, failed or subagent stop gives none", async () => {
+  const dir = process.env.KB_NUDGE_DIR!;
+  const file = `${dir}/keep.jsonl`;
+  const commit = JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c", name: "bash", arguments: { command: "git commit -m x" } }] } }) + "\n";
+  const sid = "omp-keep-1";
+  const state = `${dir}/cache/kb/distill-keep-omp-${sid}`;
+  const at = (hours: number) => writeFileSync(state, `${Math.floor(Date.now() / 1000) - hours * 3600} 1 1\n`);
+  const c: any = { ...mainCtx, sessionManager: { ...mainCtx.sessionManager, getSessionId: () => sid, getSessionFile: () => file } };
+  const sub: any = { ...subCtx, sessionManager: { ...subCtx.sessionManager, getSessionFile: () => file } };
+  writeFileSync(file, commit);
+  writeFileSync(`${dir}/real`, "");
+  const h = makePi();
+  const stop = (evt: any = {}, on: any = c) => h.get("session_stop")({ session_file: "", ...evt }, on);
+  try {
+    // None of these may use the reminder up.
+    expect(await stop({ signal: AbortSignal.abort() })).toBeUndefined();
+    expect(await stop({ last_assistant_message: { role: "assistant", content: [], stopReason: "aborted" } })).toBeUndefined();
+    expect(await stop({ last_assistant_message: errored("502 Provider returned error") })).toBeUndefined();
+    expect(await stop({}, sub)).toBeUndefined();
+    const first = await stop();
+    expect(first.continue).toBe(true);
+    expect(first.additionalContext).toContain("commits were made since the last saved memory");
+    expect(first.additionalContext.length).toBeLessThanOrEqual(400);
+    expect(first.additionalContext).not.toMatch(/stop/i);
+    expect(await stop()).toBeUndefined();
+    at(21);
+    expect((await stop()).continue).toBe(true);
+    expect(await stop()).toBeUndefined();
+  } finally {
+    rmSync(`${dir}/real`);
   }
 });
 

@@ -487,7 +487,11 @@ hook_beat_detached() {
 # --- the distill nudges' transcript scan --------------------------------------
 # The only lines the three nudges can act on. Each applies its own harness'
 # exact test to the lines this prefilter lets through.
-HOOK_DISTILL_RE='git commit|remembered [0-9a-f]{12}'
+# HOOK_SAVED_RE is a successful save: the line `kb remember` prints, or the
+# result of the omp tool kb_remember, which prints JSON with the new id (a queued
+# or failed write has none).
+HOOK_SAVED_RE='remembered [0-9a-f]{12}|"toolName":"kb_remember".*\\"id\\": ?\\"[0-9a-f]{12}\\"'
+HOOK_DISTILL_RE="git commit|$HOOK_SAVED_RE"
 
 # hook_scan_new <state-file> <file>... - print the matching lines
 # (HOOK_DISTILL_RE) that were appended since the last call with this state file,
@@ -551,6 +555,119 @@ hook_scan_new() {
 # can never be nudged, so later calls of hook_scan_new read nothing.
 hook_scan_done() {
   { printf 'done\n' >"$1"; } 2>/dev/null || true
+}
+
+# --- the save reminder that comes back ----------------------------------------
+# kb-distill-nudge.sh and kb-distill-nudge-omp.sh remind a session again when a
+# commit was seen after the last reminder or successful `kb remember` and
+# KB_KEEP_EVERY_HOURS have passed since. The state file is one line,
+# `<epoch of that time> <commit seen since: 0|1> <reminded before: 0|1>`; it is
+# rewritten on every stop, so `kb doctor --hooks --fix` (prefix distill-keep-)
+# never takes it from a session that is still in use.
+HOOK_KEEP_TEXT='kb: commits were made since the last saved memory. If something durable was decided, shipped or failed, save at most 3 facts with `kb remember` (with `--summary`), after checking with `kb recall` that they are not there already. If nothing is durable, go on with your task.'
+
+# hook_keep_every - sets hook_keep_secs from KB_KEEP_EVERY_HOURS (default 20).
+# 0 = once per session, and a successful remember settles the session.
+hook_keep_every() {
+  local h="${KB_KEEP_EVERY_HOURS:-20}"
+  case "$h" in *[!0-9]*) h=20 ;; esac
+  [ "${#h}" -le 6 ] || h=20
+  hook_keep_secs=$((10#$h * 3600))
+}
+
+_hook_keep_write() { # <state> <epoch> <pending> <reminded>
+  [ -d "${1%/*}" ] || mkdir -p "${1%/*}" 2>/dev/null
+  { printf '%s %s %s\n' "$2" "$3" "$4" >"$1"; } 2>/dev/null
+}
+
+# _hook_keep_order <epoch or ""> - transcript lines on stdin, printed in the order
+# of their own timestamps, without those that are not later than <epoch>. The scan
+# prints file after file, so a subagent's commit would come after the save its
+# parent made later; and it reads a file again in full when that file shrank or
+# the last read ended inside a line, so old lines come back. A line without a
+# timestamp is kept, in its place.
+_hook_keep_order() {
+  local after="" tab=$'\t'
+  if [ -n "$1" ]; then
+    after="$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
+  fi
+  LC_ALL=C awk -v after="$after" '
+    {
+      if (match($0, /"timestamp":"[0-9][0-9T:.-]*Z"/)) {
+        at = substr($0, RSTART + 13, RLENGTH - 14)
+        if (after != "" && substr(at, 1, 19) <= after) next
+      }
+      print at "\t" $0
+    }' | LC_ALL=C sort -s -t "$tab" -k 1,1 | cut -f 2-
+}
+
+# hook_keep_run <state> <scan-state> <has-commit fn> <old marker>... -- <file>...
+# rc 0 = a reminder is due now; it is already recorded in <state>, so a state
+# that cannot be written never reminds. <has-commit fn> reads transcript lines
+# on stdin. Sets hook_keep_saved=1 when a successful remember was read, and
+# hook_keep_first=1 for the first reminder of the session. A marker or a `done`
+# scan state from before this file existed counts as that time, at its mtime.
+hook_keep_run() {
+  local state="$1" scan="$2" has_commit="$3" at="" pending=0 reminded=0
+  local now lines="" n m line="" old_done=0
+  shift 3
+  local -a markers=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    markers+=("$1")
+    shift
+  done
+  shift
+  hook_keep_saved=0
+  hook_keep_first=0
+  now="${EPOCHSECONDS:-$(date +%s 2>/dev/null)}"
+  case "$now" in '' | *[!0-9]*) return 1 ;; esac
+  if [ -f "$state" ]; then
+    { IFS=' ' read -r at pending reminded _ <"$state"; } 2>/dev/null
+    case "$at:$pending:$reminded" in
+      *[!0-9]*:[01]:[01] | :*) line=broken ;;
+      *:[01]:[01]) ;;
+      *) line=broken ;;
+    esac
+    # A broken state counts like an old marker.
+    if [ "$line" = broken ] || [ "${#at}" -gt 12 ]; then
+      at="$(_hook_mtime "$state")" pending=0 reminded=1
+    fi
+  else
+    for m in "${markers[@]}"; do
+      [ -f "$m" ] || continue
+      at="$(_hook_mtime "$m")" reminded=1
+      break
+    done
+    if [ -z "$at" ] && [ -f "$scan" ]; then
+      { IFS= read -r line <"$scan"; } 2>/dev/null
+      if [ "$line" = "done" ]; then
+        # That state kept no offsets: read from the start, and only a commit
+        # after the last remember counts.
+        at="$(_hook_mtime "$scan")" old_done=1
+        rm -f "$scan" 2>/dev/null
+      fi
+    fi
+  fi
+  lines="$(hook_scan_new "$scan" "$@")" || lines=""
+  [ -z "$lines" ] || lines="$(_hook_keep_order "$at" <<<"$lines")"
+  n="$(LC_ALL=C grep -naE "$HOOK_SAVED_RE" <<<"$lines" 2>/dev/null | tail -n 1)"
+  if [ -n "$n" ]; then
+    n="${n%%:*}"
+    lines="$(tail -n "+$((n + 1))" <<<"$lines")"
+    hook_keep_saved=1
+    pending=0
+    [ "$old_done" = 1 ] || at="$now"
+  fi
+  if "$has_commit" <<<"$lines"; then pending=1; fi
+  if [ -z "$at" ]; then
+    # Never reminded, never saved: a commit reminds at once.
+    [ "$pending" = 1 ] || return 1
+  elif [ "$pending" != 1 ] || [ $((now - 10#$at)) -lt "$hook_keep_secs" ]; then
+    _hook_keep_write "$state" "$at" "$pending" "$reminded"
+    return 1
+  fi
+  [ "$reminded" = 1 ] || hook_keep_first=1
+  _hook_keep_write "$state" "$now" 0 1
 }
 
 # The capture engine's transcript cap (48 MiB, sessions.rs

@@ -808,7 +808,8 @@ enum Cmd {
         /// Remove the per-session marker files under `~/.cache/kb` older
         /// than 30 days: `slate-cursor-*`, `slate-topic-*`, `context-scent-*`,
         /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `save-*`,
-        /// `distill-nudged-*`, `distill-scan-*` and `waked-*`. Also remove the
+        /// `distill-nudged-*`, `distill-scan-*`, `distill-keep-*` and
+        /// `waked-*`. Also remove the
         /// temporary raw transcripts a killed capture left in the private
         /// capture spool more than one hour ago, the capture lock sets nobody
         /// has used for 30 days and the empty temporary files in that

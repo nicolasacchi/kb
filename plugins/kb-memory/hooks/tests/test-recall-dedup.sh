@@ -170,6 +170,25 @@ for p in "come funziona il deploy della pipeline" "please explain the deploy pip
   hook "$p" "sid-t"
   if recalled; then ok "recalls: '$p'"; else bad "skipped a real prompt '$p'"; fi
 done
+# An approval of at most 8 tokens: every one a number or in the closed list.
+for p in "ok procedi con tutto" "perfetto funziona" "sì, va bene" "SÌ, VA BENE!" "3 procedi" "go ahead please" \
+  "D’accordo, procedi adesso." "ok d'accordo" "yes, thank you!"; do
+  hook "$p" "sid-ap"
+  if ! recalled && grep -q '^slate ' "$LOG"; then ok "approval, no recall, slate runs: '$p'"; else bad "approval '$p': $(cat "$LOG")"; fi
+done
+hook "3 procedi" "sid-ap-first"
+if ! recalled && grep -q '^context ' "$LOG" && grep -q '^slate ' "$LOG"; then ok "approval on turn 1: context and slate still run"; else bad "approval turn 1: $(cat "$LOG")"; fi
+for p in "procedi con il deploy" "fix login test" "ok but check the parser" "si va bene vai avanti pure ora adesso grazie"; do
+  hook "$p" "sid-ap"
+  if recalled; then ok "recalls: '$p'"; else bad "skipped a real prompt '$p'"; fi
+done
+# The word list is only compared with a short prompt: on a long pasted text its
+# gsub calls would take seconds before every answer.
+hook "okay$(printf '%200s' '')please" "sid-ap"
+if recalled; then ok "a prompt over 200 characters is not compared with the list"; else bad "the approval test runs on a prompt of any length"; fi
+hook "ok procedi con tutto" "sid-ap" KB_RECALL_SKIP_TRIVIAL=0
+recalled && ok "KB_RECALL_SKIP_TRIVIAL=0: recalls an approval" || bad "kill switch ignored for approvals"
+
 hook "ok" "sid-t" KB_RECALL_SKIP_TRIVIAL=0
 recalled && ok "KB_RECALL_SKIP_TRIVIAL=0: recalls 'ok'" || bad "kill switch ignored"
 
