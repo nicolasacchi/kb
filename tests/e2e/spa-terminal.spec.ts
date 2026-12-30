@@ -489,7 +489,7 @@ test.describe("T14 — desktop terminal panel", () => {
     ).toBe("L000100");
   });
 
-  test("F6 goes from the terminal to its title bar and back; closing Find gives the keyboard to the control that opened it, not to the terminal", async ({ page }) => {
+  test("F6 goes from the terminal to its title bar and back; closing Find gives the keyboard back to the terminal after a mouse press, else to the control that opened it", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await openTerminal(page);
     await expect.poll(async () => (await bufferInfo(page)).phase, { timeout: 30_000 }).toBe("live");
@@ -502,7 +502,7 @@ test.describe("T14 — desktop terminal panel", () => {
     await page.keyboard.press("F6");
     await expect(input).toBeFocused();
 
-    // Find, from its icon (or from More where the bar has folded it): Esc closes it and the keyboard is on that control.
+    // Find by the mouse: the press leaves the keyboard in the terminal, and closing Find gives it back there.
     const icon = page.locator('[data-testid="kb-term-find-toggle"]');
     const opener = (await icon.isVisible()) ? icon : page.locator('[data-testid="kb-term-more"]');
     if (opener === icon) await icon.click();
@@ -510,6 +510,16 @@ test.describe("T14 — desktop terminal panel", () => {
       await opener.click();
       await page.locator('.kb-menu__surface [data-testid="kb-term-more-find"]').click();
     }
+    await expect(page.locator('[data-testid="kb-term-find-input"]')).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="kb-term-find-input"]')).toHaveCount(0);
+    await expect(input).toBeFocused();
+
+    // By the keyboard: Esc closes it and the keyboard is on the control that opened it.
+    await page.keyboard.press("F6");
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    if (opener !== icon) await page.locator('.kb-menu__surface [data-testid="kb-term-more-find"]').press("Enter");
     await expect(page.locator('[data-testid="kb-term-find-input"]')).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.locator('[data-testid="kb-term-find-input"]')).toHaveCount(0);

@@ -1034,6 +1034,35 @@ describe("focus and copy", () => {
     expect(sendInputMock).not.toHaveBeenCalled();
   });
 
+  it("a terminal selection that the view hides is dropped and Ctrl+C is ^C; a visible one is copied", async () => {
+    const term = await mountPanel();
+    await openManual();
+    let selected = true;
+    let row = 0;
+    Object.assign(term, {
+      hasSelection: () => selected,
+      clearSelection: () => void (selected = false),
+      getSelection: () => "picked",
+      getSelectionPosition: () => ({ start: { x: 0, y: row }, end: { x: 3, y: row } }),
+    });
+    const screen = host!.querySelector(".xterm-screen")!.getBoundingClientRect();
+    view()!.getBoundingClientRect = () => ({ bottom: screen.top + screen.height / 2 }) as DOMRect;
+    const ctrlC = () => term.keyHandler!({ type: "keydown", key: "c", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, preventDefault: vi.fn() });
+    const written = navigator.clipboard.writeText as ReturnType<typeof vi.fn>;
+
+    row = term.viewportY;
+    written.mockClear();
+    expect(ctrlC()).toBe(true);
+    expect(selected).toBe(false);
+    expect(written).not.toHaveBeenCalled();
+
+    selected = true;
+    row = term.viewportY + term.rows - 1;
+    expect(ctrlC()).toBe(false);
+    await settle(2);
+    expect(written).toHaveBeenCalledWith("picked");
+  });
+
   it("without a selection in the view Ctrl+C is left to the terminal (^C)", async () => {
     const term = await mountPanel();
     await openManual();

@@ -55,6 +55,7 @@ import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { getOpenAs, resetOpenAsForTest, setOpenAs } from "../openAs";
 import { CAPTION } from "../phone/planSend";
 import { SETTLE_MS } from "../pressGuards";
+import { fakeDt } from "../upload.testkit";
 import { __resetTicketStash } from "../ticketStash";
 import { ASK_MS, NOTHING_TO_SHOW } from "./useOpenView";
 
@@ -110,6 +111,8 @@ beforeEach(() => {
       const { pathname } = new URL(String(input), "http://kb.test");
       if (init?.method === "POST") {
         wire.posts.push({ op: pathname.split("/").pop()!, body: typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null });
+        if (pathname.endsWith("/upload")) return json({ path: "/up/p.png", bytes: 4, mime: "image/png", sha256: "0123456789abcdef".repeat(4) });
+        if (pathname.endsWith("/files")) return json({ path: "/up/n.txt" });
         return json(pathname.endsWith("/ticket") ? { ticket: `ticket-${wire.posts.length}`, expires_in: 30, term: "t1" } : {});
       }
       if (pathname === "/api/terms") return json({ terms: [wire.term] });
@@ -367,6 +370,27 @@ describe("agents open as conversations", () => {
     expect(conversation()!.closest("[inert]")).toBeNull();
     expect(document.activeElement).toBe(composer());
     nothingConnected();
+  });
+
+  it("a picture and a text file dropped on it are uploaded and their paths pasted, without Enter", async () => {
+    await open();
+    const files = [new File([new Uint8Array(4)], "p.png", { type: "image/png" }), new File(["hi"], "n.txt", { type: "text/plain" })];
+    const dataTransfer = fakeDt({ types: ["Files"], files });
+    // False: the browser's own action is off.
+    expect(fireEvent.dragOver(screen.getByTestId("kb-terminal"), { dataTransfer })).toBe(false);
+    expect(fireEvent.drop(screen.getByTestId("convpanel-view"), { dataTransfer })).toBe(false);
+    await settle();
+    expect(sent("upload")).toHaveLength(1);
+    expect(sent("files")).toHaveLength(1);
+    expect(sent("paste").map((b) => b?.text)).toEqual(["/up/p.png /up/n.txt"]);
+    expect(sent("keys")).toEqual([]);
+    expect(fireEvent.dragOver(screen.getByTestId("kb-terminal"), { dataTransfer: fakeDt({ types: ["text/plain"] }) })).toBe(true);
+  });
+
+  it("the Stop button names no key", async () => {
+    wire.live = [mkLive(SID, { harness: "omp", term: "t1", state: "working" })];
+    await open();
+    expect(screen.getByTestId("convpanel-stop").getAttribute("title")).toBe("Stop the agent");
   });
 
   it("Stop is one Esc while the agent works, and nothing while it does not", async () => {

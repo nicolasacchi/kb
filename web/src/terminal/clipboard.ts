@@ -19,7 +19,8 @@ export function osc52ClipboardText(
   const parts = data.split(";");
   if (parts.length < 2) return null;
   try {
-    return atob(parts[1]);
+    // The payload is UTF-8, and `atob` gives one character per byte.
+    return new TextDecoder().decode(Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0)));
   } catch {
     return null;
   }

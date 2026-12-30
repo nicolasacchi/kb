@@ -16,7 +16,8 @@ import { toast } from "../../lib/toast";
 import { tellOnce } from "../inputLine";
 import { agentName, isPlainCommand } from "../harnessCaps";
 import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
-import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
+import { UPLOAD_TYPES, isPicture, pastedAnyFiles, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
+import { fetchTransport, fileRefusal, uploadFile } from "../files/filesApi";
 import { loadAlong, saveAlong, withWords } from "./along";
 import { CAPTION, planSend } from "./planSend";
 import { WHEN_DONE_LABEL, WHEN_DONE_TITLE } from "../prompts/whenDone";
@@ -92,6 +93,8 @@ export interface ComposerHandle {
   /** Send `text` as a quick reply is sent: the message being written stays. */
   send(text: string): void;
   focus(): void;
+  /** Upload these files and paste their paths into the prompt (never Enter). */
+  attachFiles(files: File[]): void;
 }
 
 export interface ComposerProps {
@@ -333,41 +336,85 @@ export function Composer(props: ComposerProps) {
     },
     send: (t) => void send(t),
     focus: () => taRef.current?.focus(),
+    attachFiles: (files) => void attachFiles(files),
   }));
 
-  // `dropped` = further pictures of the same multi-file paste that are NOT attached.
-  const attach = async (file: File, dropped = 0): Promise<void> => {
+  /** False, and the caption says why, when nothing can be attached now. */
+  const mayAttach = (busyCaption: string): boolean => {
     if (attaching.current || busy) {
-      onCaption(CAPTION.attachBusy);
-      return;
+      onCaption(busyCaption);
+      return false;
     }
     if (openWith !== undefined && blocked) {
       onCaption(CAPTION.answerFirst);
-      return;
+      return false;
     }
+    return true;
+  };
+
+  /** Upload one after the other, then paste the paths of those that went. `several`: a failed upload names its file. */
+  const deliver = async (files: File[], several: boolean, dropped: number): Promise<void> => {
+    attaching.current = true;
+    setBusy(true);
+    const failed = (e: unknown, file: File, named: boolean): void => {
+      const why = e instanceof DriveError ? e.detail : isPicture(file) ? "Could not send the picture" : "Could not send the file";
+      if (tellOnce(e)) toast.err(named ? `${file.name} was not taken: ${why}` : why);
+    };
+    try {
+      const done: Array<{ path: string; chip: string; picture: boolean }> = [];
+      for (const file of files) {
+        try {
+          if (isPicture(file)) {
+            const stored = await uploadImage(drive.termId, file);
+            done.push({ path: stored.path, chip: imageChip(stored.sha256, stored.mime), picture: true });
+          } else {
+            const stored = await uploadFile(drive.termId, file, { transport: fetchTransport });
+            done.push({ path: stored.path, chip: file.name, picture: false });
+          }
+        } catch (e) {
+          failed(e, file, several);
+        }
+      }
+      if (done.length === 0) return;
+      // The paths are PASTED (never entered): the harness reads the files by path.
+      const r = await sendText(drive, done.map((d) => d.path).join(" "), { enter: false, toPrompt: true });
+      if (r.kind === "sent") {
+        onTyped?.();
+        const pictures = done.every((d) => d.picture);
+        setChip(done.length === 1 ? done[0].chip : `${done.length} ${pictures ? "pictures" : "files"}`);
+        const said = openWith === undefined ? (pictures ? CAPTION.pastedOnly : CAPTION.filePasted) : pictures ? CAPTION.pictureWaits : CAPTION.fileWaits;
+        onCaption(dropped > 0 ? `${said} ${CAPTION.extraDropped(dropped)}` : said);
+      }
+    } catch (e) {
+      // The paste of all the paths: no one file's failure.
+      failed(e, files[0], false);
+    } finally {
+      attaching.current = false;
+      setBusy(false);
+    }
+  };
+
+  // The picker and a pasted picture. `dropped` = further pictures of the same multi-file paste that are NOT attached.
+  const attach = async (file: File, dropped = 0): Promise<void> => {
+    if (!mayAttach(CAPTION.attachBusy)) return;
     const refusal = uploadRefusal(file);
     if (refusal !== null) {
       toast.err(refusal);
       return;
     }
-    attaching.current = true;
-    setBusy(true);
-    try {
-      const stored = await uploadImage(drive.termId, file);
-      // The path is PASTED (never entered): the harness reads the file by path.
-      const r = await sendText(drive, stored.path, { enter: false, toPrompt: true });
-      if (r.kind === "sent") {
-        onTyped?.();
-        setChip(imageChip(stored.sha256, stored.mime));
-        const said = openWith === undefined ? CAPTION.pastedOnly : CAPTION.pictureWaits;
-        onCaption(dropped > 0 ? `${said} ${CAPTION.extraDropped(dropped)}` : said);
-      }
-    } catch (e) {
-      if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not send the picture");
-    } finally {
-      attaching.current = false;
-      setBusy(false);
-    }
+    await deliver([file], false, dropped);
+  };
+
+  // Dropped files, and a paste with a file that is no picture: each takes its own door.
+  const attachFiles = async (files: File[]): Promise<void> => {
+    if (files.length === 0 || !mayAttach(CAPTION.fileBusy)) return;
+    const several = files.length > 1;
+    const taken = files.filter((file) => {
+      const refusal = isPicture(file) ? uploadRefusal(file) : fileRefusal(file);
+      if (refusal !== null) toast.err(several ? `${file.name} was not taken: ${refusal}` : refusal);
+      return refusal === null;
+    });
+    if (taken.length > 0) await deliver(taken, several, 0);
   };
 
   // Buttons act on click but never take focus on press: the textarea keeps it
@@ -462,6 +509,13 @@ export function Composer(props: ComposerProps) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
+            // A file that is no picture (and no text on the clipboard) goes the way a dropped one does.
+            const all = pastedAnyFiles(e.clipboardData);
+            if (all.some((f) => !f.type.startsWith("image/"))) {
+              e.preventDefault();
+              void attachFiles(all);
+              return;
+            }
             // A pasted picture (no text on the clipboard) is uploaded like a picked one.
             // One picture at a time: the rest of a multi-file paste is dropped, and the status says so.
             const [first, ...rest] = pastedPictureFiles(e.clipboardData);

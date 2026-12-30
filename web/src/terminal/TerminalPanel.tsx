@@ -177,6 +177,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     idLinks: () => idCtxRef.current,
     covered: () => convOpenRef.current,
     moveReader: (move) => convHandleRef.current?.move(move),
+    coveredTo: () => paneRef.current?.querySelector<HTMLElement>("[data-kb-convview]")?.getBoundingClientRect().bottom ?? null,
     pickedInReader: () =>
       selectionInsideView(window.getSelection(), paneRef.current?.querySelector<HTMLElement>("[data-kb-convview]") ?? null),
   }));
@@ -221,10 +222,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const findHitRef = useRef<FindHit>({ ...FIND_START });
   // A hit of the search over all terminals opened this one: its Find starts with the text found. The
   // phone's Find is another one (`PhoneFindBar`), and there the terminal only opens.
+  /** The terminal had the keyboard when Find was opened: closing Find gives it back there. */
+  const findFromTerm = useRef(false);
   useEffect(() => {
     const text = takeFind(props.termId);
     if (text === null || isMobile) return;
     findHitRef.current = { ...FIND_START };
+    findFromTerm.current = false;
     setFindQuery(text);
     setFindOpen(true);
   }, [props.termId, isMobile]);
@@ -542,6 +546,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const pastePath = useCallback((text: string): void => termRef.current?.paste(text), [termRef]);
   useTerminalPaste({
     hostRef,
+    dropEl: panelEl,
     termId: props.termId,
     active: termInst !== null && !isMobile,
     paste: pastePath,
@@ -716,11 +721,19 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const openAs = useOpenAs();
   const look = useTerminalLook(props.termId);
 
-  // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
+  /** The keyboard is in this panel's terminal. */
+  const keyboardInTerm = (): boolean => {
+    const at = document.activeElement;
+    return inTerminal(at) && panelEl?.contains(at) === true;
+  };
+  // Closing Find hands the keyboard back to the terminal when it had it at the open (a mouse press on the icon
+  // or on More leaves it there), else to what opened it: the Find icon, or More when that icon is
   // folded. A bar with neither (the phone's) hands it to the terminal.
   const closeFind = (): void => {
+    // Also when the reader has gone back to the terminal since, and closes Find with the mouse.
+    const toTerm = findFromTerm.current || keyboardInTerm();
     setFindOpen(false);
-    if (!focusBack(panelEl, "kb-term-find-toggle")) termRef.current?.focus();
+    if (toTerm || !focusBack(panelEl, "kb-term-find-toggle")) termRef.current?.focus();
   };
 
   const runFind = (dir: 1 | -1): void => {
@@ -832,8 +845,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
     focusBack(panelEl, null);
   };
   const openFind = (): void => {
-    if (conv.open) conv.openFind();
-    else setFindOpen(true);
+    if (conv.open) {
+      conv.openFind();
+      return;
+    }
+    // Asked for again while it is open, from its own field: where it was opened from still counts.
+    findFromTerm.current = keyboardInTerm() || (findOpen && findFromTerm.current);
+    setFindOpen(true);
   };
   const openCommands = (): void => {
     // The palette's state lives in the Commands button (CommandsButton owns it and its shortcut): the row asks

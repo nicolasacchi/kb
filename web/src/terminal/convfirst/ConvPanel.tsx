@@ -10,7 +10,7 @@
 //
 // A chunk of its own. It must not import the engine or `@xterm/*` (`no-static-xterm.test.ts`).
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
@@ -23,6 +23,7 @@ import { cwdBase } from "../../components/TermControls";
 import { useDispatchHolds } from "../../hooks/useDispatch";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { toast } from "../../lib/toast";
 import { AgentLarge } from "../agents/AgentLarge";
 import { TermAnswer } from "../answer/TermAnswer";
 import { askingOf } from "../answer/answerModel";
@@ -52,6 +53,7 @@ import { TermHeader, type BarAct } from "../TermHeader";
 import { useTermRestart } from "../TermRestartContext";
 import { exitText } from "../TermStateOverlay";
 import { useTermFont } from "../termFont";
+import { dragHasFiles, droppedFiles } from "../upload";
 import { useFullscreen } from "../useFullscreen";
 import { useTouchGuard } from "../useScrollPin";
 import { CommandSheet } from "../phone/CommandSheet";
@@ -77,6 +79,8 @@ import "./convPanel.css";
 
 /** A second Stop is another Esc, which can mean something else to the agent: not before this. */
 export const STOP_AGAIN_MS = 3_000;
+/** A file dropped while there is no composer to take it. */
+export const DROP_NOT_TAKEN = "The file was not taken: nothing can be sent to this terminal now.";
 
 export interface ConvPanelProps
   extends Pick<
@@ -342,7 +346,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     </div>
   );
 
-  const stopTitle = blocked ? "The agent waits for your answer" : live !== undefined && !running ? "The agent is not working" : "Stop the agent (Esc)";
+  const stopTitle = blocked ? "The agent waits for your answer" : live !== undefined && !running ? "The agent is not working" : "Stop the agent";
   const dock = alive ? (
     <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
@@ -457,6 +461,19 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     );
   }
 
+  // A file dropped anywhere on the panel goes to the composer: the browser would open it in place of the page.
+  const dragOver = (e: DragEvent): void => {
+    if (!e.defaultPrevented && dragHasFiles(e.dataTransfer)) e.preventDefault();
+  };
+  const drop = (e: DragEvent): void => {
+    if (e.defaultPrevented) return;
+    const files = droppedFiles(e.dataTransfer);
+    if (files.length === 0) return;
+    e.preventDefault();
+    if (composer.current) composer.current.attachFiles(files);
+    else toast.err(DROP_NOT_TAKEN);
+  };
+
   const verb = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const item = (v: MoreVerb, testId: string, extra: Partial<Omit<Extract<MenuItem, { id: string }>, "id">> & { onSelect: () => void }): MenuItem => {
     const G = Icon[v.icon];
@@ -519,6 +536,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       data-kb-alone="desktop"
       data-kb-term-fullscreen={fs.on ? "" : undefined}
       ref={setPanelEl}
+      onDragOver={dragOver}
+      onDrop={drop}
       // F6 goes from the composer to the title bar and, from anywhere else in the pane, back, as in a terminal.
       onKeyDown={(e) => {
         if (!isLeaveKey(e)) return;

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // FUTERMPASTE — picture paste and drop on the desktop panel host.
 
-import { act, useRef } from "react";
+import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "../lib/toast";
@@ -264,5 +264,59 @@ describe("FUMINPANEL upload hardening", () => {
     expect(pasted).toEqual([]);
     expect(err).not.toHaveBeenCalled();
     expect(said.at(-1)).not.toBe(PASTE_NOTE);
+  });
+});
+
+describe("a file dropped beside the host", () => {
+  function Panel() {
+    const hostRef = useRef<HTMLDivElement | null>(null);
+    const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+    useTerminalPaste({ hostRef, dropEl: panel, termId: "abcd1234", active: true, paste: (t) => pasted.push(t), say: (m) => said.push(m) });
+    return (
+      <div ref={setPanel}>
+        <div data-testid="bar" />
+        <div data-testid="reader">
+          <div data-testid="own" />
+        </div>
+        <div ref={hostRef} data-testid="host" />
+      </div>
+    );
+  }
+  const mountPanel = (): ((id: string) => Element) => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root!.render(<Panel />));
+    return (id) => container!.querySelector(`[data-testid="${id}"]`)!;
+  };
+  const files = () => fakeDt({ types: ["Files"], files: [png(4)] });
+
+  it.each(["bar", "reader"])("on the %s: uploaded and pasted without Enter", async (where) => {
+    const at = mountPanel();
+    expect((await fire(at(where), "dragover", files())).defaultPrevented).toBe(true);
+    expect((await fire(at(where), "drop", files())).defaultPrevented).toBe(true);
+    expect(pasted).toEqual(["/up/x.png"]);
+  });
+
+  it("on the host it is taken once", async () => {
+    const at = mountPanel();
+    await fire(at("host"), "drop", files());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(pasted).toEqual(["/up/x.png"]);
+  });
+
+  it("a drop a nested target took is left to it", async () => {
+    const at = mountPanel();
+    at("own").addEventListener("drop", (e) => e.preventDefault());
+    await fire(at("own"), "drop", files());
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("a drag without files is not prevented, and a paste there is not taken", async () => {
+    const at = mountPanel();
+    expect((await fire(at("bar"), "dragover", fakeDt({ types: ["text/plain"] }))).defaultPrevented).toBe(false);
+    expect((await fire(at("bar"), "drop", fakeDt({ types: ["text/plain"] }))).defaultPrevented).toBe(false);
+    expect((await fire(at("bar"), "paste", files())).defaultPrevented).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -49,6 +49,7 @@ import { useTermTitle, type TermTitle } from "./useTermTitle";
 import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
 import { foldTakes, layBar, type BarLay, type BarRoom, type FoldItem, type TextPiece } from "./barFold";
 import { NOT_FOUND, phaseWord } from "./phaseWord";
+import { inTerminal } from "./barFocus";
 import "./termState.css";
 
 export type HeaderPhase = string;
@@ -460,6 +461,9 @@ interface BarButtonProps extends Omit<BarAct, "id" | "onClick"> {
   onPress: (id: BarVerbId) => void;
 }
 
+/** On mousedown: the press does not take the keyboard from where it is (Tab still reaches the button). */
+const keepFocus = (e: { preventDefault(): void }): void => e.preventDefault();
+
 /** One verb of the toolbar as an icon button: its name, its tooltip, its pressed and disabled states. */
 const BarButton = memo(function BarButton({ verb, onPress, pressed, disabled, reason, label: own, hint, tip, keys, attn: asks }: BarButtonProps) {
   const on = pressed === true ? verb.bar.on : undefined;
@@ -485,6 +489,7 @@ const BarButton = memo(function BarButton({ verb, onPress, pressed, disabled, re
       {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
       {...(tip ? { titleText: tip } : note ? { titleText: `${label}: ${note}` } : {})}
       {...(keys ? { keys } : {})}
+      onMouseDown={keepFocus}
       onClick={() => onPress(verb.id)}
     />
   );
@@ -502,6 +507,7 @@ const PanelsButton = memo(function PanelsButton({ toggle }: { toggle: NonNullabl
       attrs={{ "data-bar-verb": "panels" }}
       aria-expanded={toggle.open}
       aria-controls={toggle.controlsId}
+      onMouseDown={keepFocus}
       onClick={toggle.toggle}
     />
   );
@@ -513,6 +519,7 @@ const MoreMenu = memo(function MoreMenu({ items, attn, what }: { items: MenuItem
     <Menu
       className="kb-term__menu"
       align="end"
+      returnFocus="origin"
       trigger={{
         label: "More",
         icon: <Icon.More aria-hidden="true" />,
@@ -612,7 +619,8 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     const active = document.activeElement;
     const inBar = active !== null && el.contains(active) ? active : null;
     const icon = inBar !== null && inBar.closest(".kb-term__tools") !== null ? inBar.closest("[data-bar-verb]") : null;
-    if (prev.find === "over" && !findOpen) focusTo.current = "find";
+    // Not when the close already gave the keyboard back to the terminal.
+    if (prev.find === "over" && !findOpen) focusTo.current = inTerminal(active) ? null : "find";
     else if (next.find === "over" && prev.find !== "over" && inBar !== null && inBar.closest(".kb-term__find") === null) focusTo.current = "findInput";
     else focusTo.current = foldTakes(prev.fold, next.fold, icon?.getAttribute("data-bar-verb") ?? null) ? "more" : null;
     writeLay(el, next);

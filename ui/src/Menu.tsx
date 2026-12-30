@@ -13,6 +13,7 @@ import {
   useState,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type Ref,
 } from "react";
@@ -60,6 +61,11 @@ export interface MenuProps {
   /** Opt-in type-ahead. Off by default and never enabled in web-code. */
   typeahead?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /**
+   * `origin`: a row chosen by pointer hands the keyboard back to what had it when the trigger was pressed with the
+   * mouse, when that is still there. A keyboard choice and Esc go to the trigger, as without it.
+   */
+  returnFocus?: "origin";
   /** Accessible name of the surface when the trigger is a render prop that does not use `triggerId`. */
   surfaceLabel?: string;
 }
@@ -87,12 +93,14 @@ export function menuHandlesKey(
 
 const isEntry = (i: MenuItem): i is MenuEntry => "id" in i;
 
-export function Menu({ trigger, items, variant = "menu", className, fixed, align = "start", typeahead, onOpenChange, surfaceLabel }: MenuProps) {
+export function Menu({ trigger, items, variant = "menu", className, fixed, align = "start", typeahead, onOpenChange, returnFocus, surfaceLabel }: MenuProps) {
   const [open, setOpenState] = useState(false);
   const [pos, setPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
   const wrap = useRef<HTMLSpanElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const trig = useRef<HTMLButtonElement>(null);
+  /** What had the focus when the trigger was pressed (`returnFocus="origin"`). */
+  const origin = useRef<HTMLElement | null>(null);
   const surfaceId = useId();
   const autoTriggerId = useId();
   const triggerId = (typeof trigger === "function" ? undefined : trigger.id) ?? autoTriggerId;
@@ -100,6 +108,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
 
   const setOpen = useCallback(
     (next: boolean) => {
+      if (!next) origin.current = null;
       setOpenState(next);
       onOpenChange?.(next);
     },
@@ -149,6 +158,8 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
   };
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
+    // Opened by a key: a mouse press on the trigger before it (let go elsewhere) no longer counts.
+    if (!open) origin.current = null;
     const list = enabled();
     const at = list.indexOf(document.activeElement as HTMLElement);
     if (!menuHandlesKey(e, { open, itemFocused: at >= 0, typeahead })) return;
@@ -189,6 +200,22 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
     }
   };
 
+  // Mousedown comes before the press moves the focus, so this is still where the keyboard was.
+  const rememberOrigin = (e: ReactMouseEvent) => {
+    if (open || surface.current?.contains(e.target as Node)) return;
+    origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  };
+
+  // Before `onSelect`, so a row that takes the focus itself still wins.
+  const choose = (byPointer: boolean) => {
+    const back = byPointer ? origin.current : null;
+    close(false);
+    // A terminal's input lies where its cursor is: giving it the focus back must not scroll to that.
+    back?.focus({ preventScroll: true });
+    // Gone, or nothing that takes the focus: the trigger.
+    if (!back || document.activeElement !== back) trig.current?.focus();
+  };
+
   const toggle = () => setOpen(!open);
   const aria = {
     "aria-haspopup": variant === "listbox" ? ("listbox" as const) : ("menu" as const),
@@ -197,7 +224,13 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
   };
 
   return (
-    <span className="kb-menu" ref={wrap} onKeyDown={onKeyDown} onBlur={onFocusOut}>
+    <span
+      className="kb-menu"
+      ref={wrap}
+      onKeyDown={onKeyDown}
+      onBlur={onFocusOut}
+      onMouseDown={returnFocus === "origin" ? rememberOrigin : undefined}
+    >
       {typeof trigger === "function" ? (
         trigger({ open, toggle, ref: trig, aria, triggerId })
       ) : (
@@ -232,8 +265,8 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
                   disabled={it.disabled}
                   aria-describedby={it.disabled && it.reason ? `${surfaceId}-${it.id}-reason` : undefined}
                   {...it.attrs}
-                  onClick={() => {
-                    close(true);
+                  onClick={(e) => {
+                    choose(e.detail > 0);
                     it.onSelect();
                   }}
                 >

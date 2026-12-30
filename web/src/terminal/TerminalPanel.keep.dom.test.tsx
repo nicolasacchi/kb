@@ -651,6 +651,7 @@ describe("who holds the terminal", () => {
       bell: () => {},
       idLinks: () => ({ dispatchEnabled: false, boundSid: undefined }),
       covered: () => false,
+      coveredTo: () => null,
       moveReader: () => {},
       pickedInReader: () => false,
     });

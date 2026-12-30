@@ -3563,3 +3563,103 @@ describe("TERMLINKS dispatch and session ids are followable", () => {
     expect(el.title).toBe("");
   });
 });
+
+describe("a mouse press leaves the keyboard in the terminal", () => {
+  afterEach(() => {
+    helperInput.on = false;
+  });
+  async function typing(): Promise<{ term: FakeTermInst; input: HTMLTextAreaElement }> {
+    helperInput.on = true;
+    await mountPanel();
+    const term = await profile();
+    const input = host!.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    act(() => input.focus());
+    return { term, input };
+  }
+  const mouse = (el: Element, type: string): boolean => {
+    let through = true;
+    act(() => {
+      through = el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    return through;
+  };
+  // More by mouse: mousedown, the browser focuses the button, the click, then a click on the row.
+  const chooseByMouse = (row: string): void => {
+    const trigger = q("kb-term-more")!;
+    mouse(trigger, "mousedown");
+    act(() => trigger.focus());
+    act(() => trigger.click());
+    mouse(q(row)!, "click");
+  };
+
+  it("on every verb of the title bar; More and Close are left as they were", async () => {
+    const { input } = await typing();
+    const verbs = Array.from(host!.querySelectorAll<HTMLButtonElement>(".kb-term__bar button[data-bar-verb]")).filter(
+      (b) => !b.disabled && !["more", "commands", "terminals"].includes(b.dataset.barVerb!),
+    );
+    expect(verbs.map((b) => b.dataset.barVerb)).toEqual(expect.arrayContaining(["find", "fullscreen"]));
+    for (const b of verbs) expect(mouse(b, "mousedown"), b.dataset.barVerb).toBe(false);
+    expect(document.activeElement).toBe(input);
+    expect(mouse(q("kb-term-more")!, "mousedown")).toBe(true);
+    expect(mouse(q("kb-term-close")!, "mousedown")).toBe(true);
+  });
+
+  it("More by mouse: the terminal has the keyboard after the row; by keyboard: More has it", async () => {
+    const { input } = await typing();
+    chooseByMouse("kb-term-screen-reader");
+    await settle(2);
+    expect(document.activeElement).toBe(input);
+    act(() => q("kb-term-more")!.focus());
+    pressRow("kb-term-screen-reader");
+    await settle(2);
+    expect(document.activeElement).toBe(q("kb-term-more"));
+  });
+
+  it("Find opened by the mouse gives the keyboard back to the terminal when it closes", async () => {
+    const { term } = await typing();
+    // The guarded press: the focus has not moved when the click comes.
+    act(() => q("kb-term-find-toggle")!.click());
+    term.focus.mockClear();
+    act(() => q("kb-term-find-close")!.click());
+    expect(term.focus).toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(q("kb-term-find-toggle"));
+  });
+
+  it("Find opened from More by mouse does the same", async () => {
+    const { term } = await typing();
+    chooseByMouse("kb-term-more-find");
+    term.focus.mockClear();
+    act(() => q("kb-term-find-close")!.click());
+    expect(term.focus).toHaveBeenCalled();
+  });
+
+  it("Find chosen again from More while it is open still gives the keyboard back to the terminal", async () => {
+    const { term } = await typing();
+    act(() => q("kb-term-find-toggle")!.click());
+    act(() => q("kb-term-find-input")!.focus());
+    chooseByMouse("kb-term-more-find");
+    term.focus.mockClear();
+    act(() => q("kb-term-find-close")!.click());
+    expect(term.focus).toHaveBeenCalled();
+  });
+
+  it("Find closed by the mouse from the terminal leaves the keyboard there, also when a key had opened it", async () => {
+    const { input } = await typing();
+    act(() => q("kb-term-find-toggle")!.focus());
+    act(() => q("kb-term-find-toggle")!.click());
+    act(() => input.focus());
+    act(() => q("kb-term-find-toggle")!.click());
+    expect(q("kb-term-find-input")).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("Find opened with the keyboard on its icon goes back to the icon", async () => {
+    const { term } = await typing();
+    act(() => q("kb-term-find-toggle")!.focus());
+    act(() => q("kb-term-find-toggle")!.click());
+    term.focus.mockClear();
+    act(() => q("kb-term-find-close")!.click());
+    expect(document.activeElement).toBe(q("kb-term-find-toggle"));
+    expect(term.focus).not.toHaveBeenCalled();
+  });
+});

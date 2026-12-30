@@ -288,3 +288,84 @@ describe("Menu accessibility (DK-U0b)", () => {
     expect(surfaceOf(el)).not.toBeNull();
   });
 });
+
+describe("Menu returnFocus=origin", () => {
+  const send = (el: Element, type: string, detail = 0) =>
+    act(() => void el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })));
+  const field = () => host!.querySelector("input")!;
+  const trigger = () => host!.querySelector("button")!;
+  const row = (label: string) =>
+    Array.from(host!.querySelectorAll<HTMLElement>("[data-kb-menu-item]")).find((b) => b.textContent === label)!;
+  const view = (extra: Partial<Parameters<typeof Menu>[0]> = {}, list: MenuItem[] = items()) =>
+    mount(
+      <div>
+        <input />
+        <Menu trigger={{ label: "More", icon: <i /> }} items={list} {...extra} />
+      </div>,
+    );
+  // What a mouse press does: mousedown, then the browser focuses the button, then the click.
+  const pressTrigger = () => {
+    send(trigger(), "mousedown", 1);
+    act(() => trigger().focus());
+    act(() => trigger().click());
+  };
+
+  it("a row chosen by pointer gives the focus back to where it was, before onSelect", () => {
+    const at: Array<Element | null> = [];
+    view({ returnFocus: "origin" }, items(vi.fn(() => at.push(document.activeElement))));
+    act(() => field().focus());
+    pressTrigger();
+    send(row("Alpha"), "click", 1);
+    expect(document.activeElement).toBe(field());
+    expect(at).toEqual([field()]);
+  });
+
+  it("a keyboard choice and Esc go to the trigger", () => {
+    view({ returnFocus: "origin" });
+    act(() => field().focus());
+    pressTrigger();
+    send(row("Alpha"), "click", 0);
+    expect(document.activeElement).toBe(trigger());
+    act(() => field().focus());
+    pressTrigger();
+    key(document.activeElement!, "Escape");
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it("an origin that is gone gives the focus to the trigger", () => {
+    view({ returnFocus: "origin" });
+    act(() => field().focus());
+    pressTrigger();
+    field().remove();
+    send(row("Alpha"), "click", 1);
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it("a press on the trigger that opened nothing does not count for a later opening by key", () => {
+    view({ returnFocus: "origin" });
+    act(() => field().focus());
+    send(trigger(), "mousedown", 1);
+    act(() => trigger().focus());
+    key(trigger(), "Enter");
+    act(() => trigger().click());
+    send(row("Alpha"), "click", 1);
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it("gives the focus back without scrolling to it", () => {
+    view({ returnFocus: "origin" });
+    act(() => field().focus());
+    pressTrigger();
+    const focus = vi.spyOn(field(), "focus");
+    send(row("Alpha"), "click", 1);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("without the prop a row chosen by pointer focuses the trigger", () => {
+    view();
+    act(() => field().focus());
+    pressTrigger();
+    send(row("Alpha"), "click", 1);
+    expect(document.activeElement).toBe(trigger());
+  });
+});

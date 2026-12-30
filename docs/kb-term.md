@@ -1821,7 +1821,11 @@ session page's Terminal section is only a door to it.
     the Terminals popover to its icon, Commands to its icon, and the Icon guide
     to More; when that icon is folded into More, More gets it. The terminal
     gets it only where the bar has neither, and when the surface was opened
-    from the terminal with a shortcut. An open Find that takes the whole bar
+    from the terminal with a shortcut. A mouse press does not move the
+    keyboard at all: on an icon of the title bar (not Commands, the switcher,
+    More or Close) it stays where it was, a row of More chosen with the mouse
+    gives it back to where it was, and a Find opened that way from the terminal
+    closes back to the terminal. An open Find that takes the whole bar
     over while another control of the bar has the focus hands the focus to its
     input: the rest of the bar is out of sight then.
   - **Who gives up room.** The state pill always shows (except under a Find
@@ -3123,6 +3127,10 @@ nothing on the page: it counts for the next terminal you open.
   a file's path, a memory, a turn that is resent) is added to the message instead.
   **Stop** is one Esc; it is off while the agent does not work, while it asks, and
   for 3 s after a press.
+- **Dropping files.** A file dropped anywhere on the conversation goes to the
+  message field: pictures and other files are uploaded one after the other (same
+  types and limits as on the terminal) and their paths are pasted into the prompt,
+  never entered. What is not taken is named. Nothing is taken while the agent asks.
 - **Answering.** A question stands under the conversation with the prompt from the
   screen and its keys, as on [a row of the hub](#the-terminals-hub): the answer is
   bound to the prompt it was read from. A question that waits on the Dispatch page
@@ -4360,7 +4368,9 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   then clears it once the clipboard write has succeeded (a refused write keeps the
   selection and shows a toast), so a second Ctrl/Cmd+C is ^C (the Windows Terminal convention);
   with no selection the key is ^C. Ctrl/Cmd+Shift+C always copies and
-  Ctrl/Cmd+Shift+V is the browser's paste.
+  Ctrl/Cmd+Shift+V is the browser's paste. While the Conversation view covers the
+  terminal, a selection that lies wholly under it does not count: Ctrl/Cmd+C
+  clears it and is ^C. Text a program copies (OSC 52) arrives as UTF-8.
 - **Picture paste and drop.** A paste whose clipboard carries a picture file and
   no `text/plain`, or a dropped file, is uploaded through the same
   `POST /api/terms/{id}/upload` the phone composer uses (PNG, JPEG, GIF or WebP up
@@ -4368,8 +4378,10 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   returned absolute path is pasted into the prompt and never followed by Enter; the
   status line says so, and whether the program attaches a picture from a pasted path
   is the program's own behaviour. A text paste, bracketed paste and Ctrl/Cmd+Shift+V
-  are untouched. The listener is on the panel host in the capture phase; the phone
-  composer takes a pasted picture the same way.
+  are untouched. The paste listener is on the panel host in the capture phase. A
+  file dropped anywhere else on the panel (the title bar, the Conversation view)
+  is taken the same way. The phone composer takes a pasted picture the same way,
+  and a pasted file that is no picture through `…/files`.
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,
   trailing punctuation and an unbalanced closing bracket are trimmed, and
   a click opens it in a new tab with `noopener,noreferrer`. A double-width

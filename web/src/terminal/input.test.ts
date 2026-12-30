@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { clipboardAction, inputLabel, scrolledUp, type KeyLike } from "./input";
+import { clipboardAction, inputLabel, isPlainCopy, scrolledUp, selectionCovered, type KeyLike, type SelectionTerm } from "./input";
 
 const key = (o: Partial<KeyLike>): KeyLike => ({
   type: "keydown",
@@ -46,5 +47,35 @@ describe("input chip and scroll", () => {
     expect(scrolledUp({ viewportY: 10, baseY: 100 })).toBe(true);
     expect(scrolledUp({ viewportY: 100, baseY: 100 })).toBe(false);
     expect(scrolledUp({ viewportY: 0, baseY: 0 })).toBe(false);
+  });
+});
+
+describe("a selection under the Conversation view", () => {
+  // 10 rows of 20 px, the screen at the top of the window; the buffer is scrolled by 100 rows.
+  const term = (start: number, end: number, endX = 3): SelectionTerm => {
+    const element = document.createElement("div");
+    const screen = document.createElement("div");
+    screen.className = "xterm-screen";
+    screen.getBoundingClientRect = () => ({ top: 0, height: 200 }) as DOMRect;
+    element.appendChild(screen);
+    return { rows: 10, element, buffer: { active: { viewportY: 100 } }, getSelectionPosition: () => ({ start: { x: 0, y: start }, end: { x: endX, y: end } }) };
+  };
+
+  it("is covered only when its last row is above the view's end", () => {
+    expect(selectionCovered(term(101, 102), 100)).toBe(true);
+    expect(selectionCovered(term(50, 60), 100)).toBe(true);
+    expect(selectionCovered(term(101, 105), 100)).toBe(false);
+    expect(selectionCovered(term(108, 108), 100)).toBe(false);
+    // It ends before the first column of the first visible row.
+    expect(selectionCovered(term(103, 105, 0), 100)).toBe(true);
+    expect(selectionCovered(term(101, 102), null)).toBe(false);
+  });
+
+  it("only a plain Ctrl or Cmd+C drops it", () => {
+    expect(isPlainCopy(key({ ctrlKey: true }))).toBe(true);
+    expect(isPlainCopy(key({ metaKey: true }))).toBe(true);
+    expect(isPlainCopy(key({ ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(isPlainCopy(key({ ctrlKey: true, type: "keyup" }))).toBe(false);
+    expect(isPlainCopy(key({}))).toBe(false);
   });
 });

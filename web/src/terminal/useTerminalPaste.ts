@@ -2,7 +2,9 @@
 // non-picture file goes through `…/files`, a picture still through `…/upload`).
 //
 // A capture-phase listener on the panel host (the xterm textarea is its
-// descendant, so the host sees the event first). It acts ONLY on a paste that
+// descendant, so the host sees the event first). A drop beside the host (the
+// title bar, the Conversation view) is heard on `dropEl`, in the bubble phase,
+// so a target in it that took the drop keeps it. It acts ONLY on a paste that
 // carries a file and no `text/plain`; every text paste, xterm's
 // bracketed paste and Ctrl+Shift+V stay untouched. A dropped file goes the
 // same way. The upload is `upload.ts` (one home); the returned path is pasted
@@ -29,6 +31,8 @@ export const FILE_PASTE_NOTE = "File path pasted, not sent.";
 export interface TerminalPasteOptions {
   /** The panel host element ref. */
   hostRef: { current: HTMLElement | null };
+  /** The whole panel: a file dropped anywhere on it is taken like one dropped on the host. Paste is the host's. */
+  dropEl?: HTMLElement | null;
   termId: string;
   /** Listen only while a desktop terminal is mounted on the host. */
   active: boolean;
@@ -41,7 +45,7 @@ export interface TerminalPasteOptions {
 export function useTerminalPaste(opts: TerminalPasteOptions): void {
   const ref = useRef(opts);
   ref.current = opts;
-  const { active, hostRef, termId } = opts;
+  const { active, hostRef, termId, dropEl = null } = opts;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -102,14 +106,25 @@ export function useTerminalPaste(opts: TerminalPasteOptions): void {
       void run(files);
     };
 
+    const onPanelDragOver = (e: Event): void => {
+      if (!e.defaultPrevented) onDragOver(e);
+    };
+    const onPanelDrop = (e: Event): void => {
+      if (!e.defaultPrevented) onDrop(e);
+    };
+
+    dropEl?.addEventListener("dragover", onPanelDragOver);
+    dropEl?.addEventListener("drop", onPanelDrop);
     host.addEventListener("paste", onPaste, true);
     host.addEventListener("dragover", onDragOver, true);
     host.addEventListener("drop", onDrop, true);
     return () => {
       abort.abort();
+      dropEl?.removeEventListener("dragover", onPanelDragOver);
+      dropEl?.removeEventListener("drop", onPanelDrop);
       host.removeEventListener("paste", onPaste, true);
       host.removeEventListener("dragover", onDragOver, true);
       host.removeEventListener("drop", onDrop, true);
     };
-  }, [active, hostRef, termId]);
+  }, [active, hostRef, termId, dropEl]);
 }

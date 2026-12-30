@@ -1096,8 +1096,7 @@ describe("TERMUI: the icon toolbar", () => {
         resize(3 * 24);
         expect(findAttr(container)).toBe("over");
         q(container, "kb-term-find-input")!.focus();
-        // What the panel does on Close find or Escape: the terminal takes the focus, and Find unmounts.
-        q(container, "pane")!.focus();
+        // Find unmounts with the keyboard in it: the panel had no icon in sight to give it to.
         rerender(withFind(false));
         expect(findAttr(container)).toBeNull();
         expect(fold(container).split(" ")).toContain("find");
@@ -1106,11 +1105,20 @@ describe("TERMUI: the icon toolbar", () => {
         // A bar that is wide again by the time Find closes: its icon is in the bar and takes the focus.
         rerender(withFind(true));
         expect(findAttr(container)).toBe("over");
-        q(container, "pane")!.focus();
+        q(container, "kb-term-find-input")!.focus();
         barW = ALL;
         rerender(withFind(false));
         expect(fold(container)).toBe("");
         expect(document.activeElement).toBe(q(container, "kb-term-find-toggle"));
+
+        // The panel gave the keyboard to the terminal: it stays there.
+        barW = 3 * 24;
+        rerender(withFind(true));
+        resize(3 * 24);
+        expect(findAttr(container)).toBe("over");
+        q(container, "pane")!.focus();
+        rerender(withFind(false));
+        expect(document.activeElement).toBe(q(container, "pane"));
       });
 
       it("closing an inline Find leaves the focus where the panel put it (the terminal), as before", () => {
@@ -1782,5 +1790,18 @@ describe("DK-TERM-A: the More menu, Find slot and rail toggle", () => {
     expect(viaHeader).toBe(direct);
     expect(viaHeader).not.toContain("kb-term__bar");
     expect(viaHeader).not.toContain("kb-menu");
+  });
+});
+
+describe("the Panels button", () => {
+  it("does not take the keyboard at a mouse press", () => {
+    const { container } = render(
+      <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: () => {}, controlsId: "r1" } }}>
+        <TermHeader compact={false} harness="omp" phase="live" chips={[]} />
+      </TermRailContext.Provider>,
+    );
+    const button = container.querySelector('[data-testid="term-rail-toggle"]')!;
+    // False: the press is prevented, so the focus does not move.
+    expect(button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
   });
 });

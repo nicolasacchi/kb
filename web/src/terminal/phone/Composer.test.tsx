@@ -1026,3 +1026,67 @@ describe("PHUI-TERM composer", () => {
     expect(rig.calls).toHaveLength(0);
   });
 });
+
+describe("files that are no pictures", () => {
+  const SHA = "0123456789abcdef".repeat(4);
+  const png = (): File => new File([new Uint8Array(4)], "p.png", { type: "image/png" });
+  const txt = (): File => new File(["hi"], "n.txt", { type: "text/plain" });
+  const stored = { path: "/up/p.png", bytes: 4, mime: "image/png", sha256: SHA };
+
+  /** Under a conversation, held by its handle. */
+  function Held({ handleRef }: { handleRef: ComposerProps["handleRef"] }) {
+    const [caption, setCaption] = useState<string | null>(null);
+    return (
+      <MoreActionsContext.Provider value={more}>
+        <Composer drive={mkDrive()} bracketPaste blocked={false} bound caption={caption} onCaption={setCaption} openWith={vi.fn()} handleRef={handleRef} />
+      </MoreActionsContext.Provider>
+    );
+  }
+
+  it("a picture and a text file go one after the other, each by its own door; the paths are pasted, not entered", async () => {
+    rig.reply(200, stored);
+    rig.reply(200, { path: "/up/n.txt" });
+    const handle = createRef<ComposerHandle>();
+    m = mount(<Held handleRef={handle} />);
+    act(() => handle.current!.attachFiles([png(), txt()]));
+    await settle(12);
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/files?name=n.txt", "/api/terms/abcd1234/paste"]);
+    expect(rig.calls[2].json?.text).toBe("/up/p.png /up/n.txt");
+    expect(byId(m.host, "kb-drive-chip").textContent).toBe("2 files");
+  });
+
+  it("says which file was not taken and pastes the others", async () => {
+    const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
+    rig.reply(200, { path: "/up/n.txt" });
+    const handle = createRef<ComposerHandle>();
+    m = mount(<Held handleRef={handle} />);
+    act(() => handle.current!.attachFiles([new File([], "empty.log"), txt()]));
+    await settle(12);
+    expect(err).toHaveBeenCalledWith("empty.log was not taken: That file is empty.");
+    expect(rig.calls.at(-1)!.json?.text).toBe("/up/n.txt");
+  });
+
+  it("paths that cannot be pasted are not blamed on the first file", async () => {
+    const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
+    rig.reply(200, stored);
+    rig.reply(200, { path: "/up/n.txt" });
+    rig.reply(503, { type: "urn:kb:errors:terminal-runner-unavailable", detail: "down" });
+    const handle = createRef<ComposerHandle>();
+    m = mount(<Held handleRef={handle} />);
+    act(() => handle.current!.attachFiles([png(), txt()]));
+    await settle(12);
+    expect(err.mock.calls.map((c) => c[0])).toEqual(["down"]);
+  });
+
+  it("a pasted text file (no text on the clipboard) is taken", async () => {
+    rig.reply(200, { path: "/up/n.txt" });
+    m = mount(<Host drive={mkDrive()} />);
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "clipboardData", { value: fakeDt({ types: ["Files"], files: [txt()] }) });
+    byId(m.host, "kb-drive-input").dispatchEvent(ev);
+    await settle(12);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/files?name=n.txt", "/api/terms/abcd1234/paste"]);
+    expect(rig.calls[1].json?.text).toBe("/up/n.txt");
+  });
+});

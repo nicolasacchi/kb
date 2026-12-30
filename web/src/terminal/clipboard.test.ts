@@ -73,3 +73,11 @@ describe("writeClipboardIfRecent", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("osc52ClipboardText reads UTF-8", () => {
+  const set = (text: string): string => `c;${btoa(String.fromCharCode(...new TextEncoder().encode(text)))}`;
+
+  it.each(["perché →", "done 🎉 città", "a\nb"])("gives %j back whole", (text) => {
+    expect(osc52ClipboardText(set(text), 1000, 2000)).toBe(text);
+  });
+});

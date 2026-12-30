@@ -30,7 +30,7 @@ import { TERM_FONT_FAMILY, fontGate } from "./fonts";
 import { attachGfx, type GfxHandle, type OpenPicture } from "./gfx";
 import { idLinksAtRow, type IdLinkCtx } from "./idLinks";
 import { inflater } from "./inflate";
-import { clipboardAction, scrolledUp } from "./input";
+import { clipboardAction, isPlainCopy, scrolledUp, selectionCovered } from "./input";
 import { DROPPED_TEXT, addTypingSocket, inLine, lineBusy, tellOnce } from "./inputLine";
 import { LINK_DEFER_MS, shouldOpenLink } from "./linkClick";
 import { isMacLike, linkHint, linksAtRow, openExternal, openInApp } from "./links";
@@ -133,6 +133,8 @@ export interface EngineView {
   covered(): boolean;
   /** A scroll chord while it does. */
   moveReader(move: ReaderMove): void;
+  /** Where the Conversation view ends (px from the top of the window); null when it is not on the page. */
+  coveredTo(): number | null;
   /** The page's selection is inside the Conversation view. */
   pickedInReader(): boolean;
 }
@@ -839,6 +841,9 @@ export class TermEngine implements PooledEngine {
           return false;
         }
       }
+      // A selection that the Conversation view hides wholly is not one the reader can mean: Ctrl/Cmd+C
+      // drops it and is ^C.
+      if (covered && isPlainCopy(ev) && selectionCovered(term, this.view?.coveredTo() ?? null)) term.clearSelection();
       // Copy only with a selection (else Ctrl/Cmd+C stays ^C); Ctrl/Cmd+Shift+C
       // always copies and +V leaves the paste to the browser's paste event.
       const action = clipboardAction(ev, term.hasSelection());

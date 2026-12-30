@@ -58,6 +58,9 @@ export const CAPTION = {
   // Under a conversation without its terminal: there is no key bar and no choice bar to point at.
   answerFirst: "The agent waits for your answer. Give it first, then send this.",
   pictureWaits: "The picture goes with your next message.",
+  fileBusy: "Still sending the previous file.",
+  filePasted: "File path pasted, not sent.",
+  fileWaits: "The file goes with your next message.",
   unseenNotSent: (detail: string): string => `Written in the terminal, but not sent: ${detail}. Show the terminal to look.`,
   unlinked: "No session is linked to this terminal now. A message opens the terminal.",
 } as const;
