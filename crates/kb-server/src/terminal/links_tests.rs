@@ -319,13 +319,16 @@ async fn omp_names_the_session_it_was_copied_from_with_its_first_beat() {
     let rig = rig().await;
     let state = &rig.state;
     begins(state, Some(json!({"session_id": "s0", "kind": "way"}))).await;
+    // Asked for, not read from the file: the row is on the disk a moment before kb goes by it.
+    let mut from = origin(state, SID).await;
     for _ in 0..200 {
-        if !written(state).is_empty() {
+        if from.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+        from = origin(state, SID).await;
     }
-    let from = origin(state, SID).await.expect("a link");
+    let from = from.expect("a link");
     assert_eq!((from.kind, from.by), (LinkKind::Way, LinkBy::Tool));
     assert_eq!(from.session_id.as_deref(), Some("s0"));
 }
