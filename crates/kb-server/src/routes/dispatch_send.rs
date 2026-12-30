@@ -882,7 +882,7 @@ pub(crate) fn certain_refusal(
 }
 
 /// DISPREBIND + DISPSENDER: re-derive, from the runner's attestation, the
-/// claimed sender (claude, or one the registry does not know) and the target
+/// claimed sender (claude, omp, or one the registry does not know) and the target
 /// the verb resolves. A request the pause or the rate cap refuses, an
 /// operator sender, and a sender that already holds a terminal make no runner
 /// call; any failure leaves everything as it was.
@@ -900,7 +900,8 @@ pub(crate) async fn rebind_parties(
     } else {
         session_id.as_deref().filter(|s| {
             let h = sender_harness(state, s);
-            (h.is_empty() || h == "claude") && !crate::terminal::rebind::holds(state, s)
+            (h.is_empty() || crate::terminal::rebind::rebindable(&h))
+                && !crate::terminal::rebind::holds(state, s)
         })
     };
     let target = matches!(verb, Verb::Send | Verb::Interrupt | Verb::Ask | Verb::Reply);

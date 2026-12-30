@@ -8,7 +8,7 @@
 // answering a blocked dialog IS pressing Enter.
 //
 // OMPKEYS: what a button sends comes from the pure per-harness map (`choiceKeys.ts`); a harness/kind pair that
-// was never observed renders the options as read-only text.
+// was never observed renders the options as read-only text, with the way to the Dispatch page while that one answers.
 //
 // How an answer goes is the list's (`answer/useAnswer.ts`): it names the prompt the daemon read off the screen, and
 // goes only while that prompt is still there. Where the daemon sees none there is no answer key, and the bar says
@@ -18,11 +18,13 @@
 // caption stays whole in the DOM and is the group's accessible description, so nothing is lost to the ellipsis.
 
 import { useId, useState } from "react";
+import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { useDispatchHolds } from "../../hooks/useDispatch";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { LiveStatusRow } from "../../api/sessions";
 import { isDigit } from "../answer/answerModel";
-import { useAnswer } from "../answer/useAnswer";
+import { LOOK_LABEL, useAnswer } from "../answer/useAnswer";
 import { requestKey, type ChoiceButton } from "./choiceKeys";
 import type { Drive } from "./driveApi";
 import { useTapPress } from "./useTapPress";
@@ -37,6 +39,22 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const { rows } = useLiveSessions();
   const row = rows.find((r) => r.term === drive.termId && r.blocked);
   return row ? <Bar drive={drive} row={row} onTyped={onTyped} /> : null;
+}
+
+/** Where a prompt without keys is answered: on the Dispatch page while it waits there, else as `hint` says. */
+function Elsewhere({ sid, hint }: { sid: string; hint: string }) {
+  const held = useDispatchHolds(sid) === true;
+  return (
+    <p className="kb-drive__choice-hint" data-testid="kb-drive-choice-hint">
+      {held ? (
+        <span>
+          This waits on the <Link to="/dispatch">Dispatch page</Link>
+        </span>
+      ) : (
+        hint
+      )}
+    </p>
+  );
 }
 
 function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
@@ -113,19 +131,27 @@ function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
             ) : null}
             {rest.map(btn)}
           </div>
-          {optionList(plan.options)}
+          {optionList(answer.options)}
+          {answer.how !== "" ? (
+            <p className="kb-drive__choice-how" data-testid="kb-drive-choice-how">
+              {answer.how}
+            </p>
+          ) : null}
           {!answer.busy && answer.note !== "" ? (
             <p className="kb-drive__choice-hint" data-testid="kb-drive-choice-hint">
               {answer.note}
             </p>
           ) : null}
+          {answer.look !== null ? (
+            <button type="button" tabIndex={-1} className="kb-drive__key kb-drive__key--choice" data-testid="kb-drive-choice-look" {...tap("look", answer.look)}>
+              {LOOK_LABEL}
+            </button>
+          ) : null}
         </>
       ) : (
         <div className="kb-drive__choice-readonly" data-testid="kb-drive-choice-readonly">
           {optionList(plan.options)}
-          <p className="kb-drive__choice-hint" data-testid="kb-drive-choice-hint">
-            {plan.hint}
-          </p>
+          <Elsewhere sid={row.session_id} hint={plan.hint} />
         </div>
       )}
     </div>

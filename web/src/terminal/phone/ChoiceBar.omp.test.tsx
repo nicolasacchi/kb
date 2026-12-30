@@ -5,21 +5,26 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveStatusRow } from "../../api/sessions";
-import { STALE_PROMPT_COPY, UNSEEN_COPY } from "../answer/useAnswer";
+import { ABRIDGED_COPY, STALE_PROMPT_COPY, UNSEEN_COPY } from "../answer/useAnswer";
 import { SETTLE_MS } from "../pressGuards";
 import { ChoiceBar } from "./ChoiceBar";
+import { OMP_QUESTION_HOW } from "./choiceKeys";
 import { PROMPT_CHANGED_TYPE } from "./driveApi";
 import { byId, mkDrive, mount, rigAnswers, settle, tap as fingerTap, type AnswerRig, type Mounted } from "./driveTestkit";
 
 let rows: Array<Partial<LiveStatusRow>> = [];
+/** Whether the Dispatch board answers for the session; null while that is not known. */
+let held: boolean | null = false;
 const toastErr = vi.fn();
 
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows, loading: false }),
   LIVE_SESSIONS_KEY: ["sessions", "live"],
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchHolds: () => held }));
 vi.mock("../../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: vi.fn() } }));
 
 /** An approval as omp draws it, with `on` marked. */
@@ -37,6 +42,7 @@ beforeEach(() => {
   qc = new QueryClient();
   toastErr.mockReset();
   rows = [];
+  held = false;
   rig.shows(approvalScreen("Approve"));
 });
 afterEach(() => {
@@ -65,7 +71,9 @@ async function show(harness: string, row: Partial<LiveStatusRow>): Promise<void>
   rows = [row];
   m = mount(
     <QueryClientProvider client={qc}>
-      <ChoiceBar drive={mkDrive({ harness })} />
+      <MemoryRouter>
+        <ChoiceBar drive={mkDrive({ harness })} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   await ready();
@@ -136,8 +144,19 @@ describe("omp approval", () => {
   it("no prompt on the screen: no key at all, and it says to answer in the terminal", async () => {
     rig.shows(null);
     await start();
-    expect(ids()).toEqual(["caption", "hint"]);
+    expect(ids()).toEqual(["caption", "hint", "look"]);
     expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(UNSEEN_COPY);
+  });
+
+  it("Look again reads the screen and types nothing; a command that is whole by then can be approved", async () => {
+    rig.shows([" Bash: python3 - \u2026", " \u276f Approve", "   Deny"], true);
+    await start();
+    expect(ids()).toEqual(["caption", "deny", "hint", "look"]);
+    expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(ABRIDGED_COPY);
+    rig.shows(approvalScreen("Approve"));
+    await tap("look");
+    expect(rig.sent()).toEqual([]);
+    expect(ids()).toEqual(["caption", "deny", "Up", "Down", "Enter"]);
   });
 
   it("Deny posts [Esc]", async () => {
@@ -151,7 +170,8 @@ describe("omp ask", () => {
   it("Up, Down and the marked option; the options are text too, not buttons; no digits", async () => {
     rig.shows([" Which?", "   Alpha", " \u276f Beta"]);
     await show("omp", blocked({ request: { kind: "question", question: "Which?", options: ["Alpha", "Beta"] } }));
-    expect(ids()).toEqual(["caption", "Up", "Down", "Enter", "options"]);
+    expect(ids()).toEqual(["caption", "Up", "Down", "Enter", "options", "how"]);
+    expect(byId(m!.host, "kb-drive-choice-how").textContent).toBe(OMP_QUESTION_HOW);
     expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Beta");
     expect(byId(m!.host, "kb-drive-choice-options").textContent).toBe("AlphaBeta");
     expect(m!.host.querySelectorAll("button").length).toBe(3);
@@ -172,6 +192,19 @@ describe("unobserved combinations are read-only", () => {
       expect(rig.calls).toHaveLength(0);
     });
   }
+  it("a plan that waits on the board: says so, with the link to the Dispatch page", async () => {
+    held = true;
+    await show("omp", blocked({ request: { kind: "plan", summary: "p" } }));
+    const hint = byId(m!.host, "kb-drive-choice-hint");
+    expect(hint.textContent).toBe("This waits on the Dispatch page");
+    expect(hint.querySelector("a")?.getAttribute("href")).toBe("/dispatch");
+    expect(m!.host.querySelectorAll("button").length).toBe(0);
+  });
+  it("while that is not known it says what it always said", async () => {
+    held = null;
+    await show("omp", blocked({ request: { kind: "plan", summary: "p" } }));
+    expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe("Answer this in the terminal");
+  });
   it("shows the options of a read-only request as text", async () => {
     await show("omp", blocked({ request: { kind: "plan", options: ["Yes", "No"] } }));
     expect(byId(m!.host, "kb-drive-choice-options").textContent).toBe("YesNo");

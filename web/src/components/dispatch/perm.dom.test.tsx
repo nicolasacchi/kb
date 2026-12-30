@@ -178,7 +178,7 @@ describe("the permission card", () => {
     expect(within(byId("d-13")).getByRole("button", { name: "Approve d-13" })).toBeTruthy();
   });
 
-  it("an omp card shows the harness and the note, keeps both buttons, and hides the undeliverable message", () => {
+  it("an omp card shows the harness and the note, keeps both buttons, and sends the message with Deny alone", () => {
     const omp = perm({
       to: { session_id: "sess-perm-1", harness: "omp", cwd_basename: "demo" },
       answers: { tool: "bash", args_sha: "beef02", args_scrubbed: "echo hi" },
@@ -186,11 +186,16 @@ describe("the permission card", () => {
     render(<NeedsYou acts={[omp]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
     expect(screen.getByTestId("dispatch-perm-harness").textContent).toBe("omp");
     expect(screen.getByTestId("dispatch-perm-omp-note").textContent).toContain("omp's own prompt");
-    expect(screen.queryByTestId("dispatch-perm-message")).toBeNull();
+    fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "bash", "beef02", undefined);
+    // The same field, in the same words, as on a Claude card.
+    expect(screen.getByLabelText("Message to the model for d-9")).toBe(screen.getByTestId("dispatch-perm-message"));
+    expect(screen.getByText("Message to the model (optional, with Deny)")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("dispatch-perm-message"), { target: { value: " use the other one " } });
     fireEvent.click(screen.getByTestId("dispatch-perm-allow"));
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "allow", "bash", "beef02", undefined);
     fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
-    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "bash", "beef02", undefined);
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "bash", "beef02", "use the other one");
   });
 
   it("an omp plan review reads Approve plan and Keep planning, shows the title, and its feedback rides the deny", () => {

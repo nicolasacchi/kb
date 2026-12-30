@@ -829,11 +829,12 @@ options as text with "Answer this in the terminal".
 |---|---|
 | claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Esc: one key each. Every option has its digit, so there is no Enter, Up or Down (the key bar below has them) |
 | omp, tool approval | Deny (Esc), Up, Down, and Enter with the words of the option the terminal marks ("Approve", or the answer for the session once Down has marked it) |
-| omp, ask form | Up, Down, and Enter with the words of the marked option; the options are listed as text |
-| omp plan review | none in the bar: read-only text and the hint. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice, the review stays open at the terminal although the card is gone |
+| omp, ask form | Up, Down, and Enter with the words of the marked option; the options are listed as text, with a sentence that says how they are answered |
+| omp plan review | none in the bar: read-only text and the hint, which is a link to the Dispatch page while the plan waits there. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice, the review stays open at the terminal although the card is gone |
 | no request on the beat, any other harness | none: read-only text and the hint |
 
-omp ignores digits and `y` on its prompts, so none are offered. Under omp's
+omp ignores digits and `y` on its prompts, so none are offered; Enter on the marked
+option answers its question form. omp has no way to answer that form from outside. Under omp's
 `approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
 not one of the relayable key names), and the bar cannot see that setting, so
 Enter may have no effect there.
@@ -845,10 +846,13 @@ daemon looks at the screen again in the request that writes the key (`prompt` on
 `POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
 nothing is sent and a toast says so. When no prompt is found on the screen, or not all
 of it fits there, there are no keys, and the bar says to answer in the terminal; of a
-command that the program itself shortens only the refusal is there. A digit that the
+command that the program itself shortens only the refusal is there. **Look again** beside
+such a note reads the screen once more and types nothing: Expand output (Ctrl+O) opens
+the whole command inside omp's approval, and nothing reports that. A digit that the
 prompt has no option for is not shown. A prompt with several questions is answered here
 one question after the other; its last step, which sends the answers, is a question
-like the others.
+like the others. omp reports only the first question of such a form, so the options as
+text go once the form asks the next one.
 
 ## Stale-anchors dashboard
 

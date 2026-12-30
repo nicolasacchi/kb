@@ -370,10 +370,21 @@ async fn wait_pastes(s: &Stack, n: usize) {
 
 /// A live-registry beat (the ordinary way a session binds).
 async fn beat(addr: std::net::SocketAddr, sid: &str, event: &str, term: Option<&str>) {
+    beat_of(addr, "claude", PANE_PID, sid, event, term).await;
+}
+
+async fn beat_of(
+    addr: std::net::SocketAddr,
+    harness: &str,
+    pid: i64,
+    sid: &str,
+    event: &str,
+    term: Option<&str>,
+) {
     let mut body = json!({
-        "v": 1, "session_id": sid, "harness": "claude", "event": event,
+        "v": 1, "session_id": sid, "harness": harness, "event": event,
         "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        "cwd": "/work/proj", "pid": PANE_PID, "detail": {},
+        "cwd": "/work/proj", "pid": pid, "detail": {},
     });
     if let Some(t) = term {
         body["term"] = json!(t);
@@ -987,4 +998,58 @@ async fn an_operator_approve_of_a_send_from_an_unattested_sender_delivers_after_
     wait_pastes(&s, 1).await;
     assert_eq!(refusal_of(&s.paths, &id), None, "{v}");
     assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+}
+
+/// A sender that beat without its terminal (the daemon started after it, say)
+/// is known by its harness: claude and omp are asked for, no other is.
+#[tokio::test]
+async fn a_known_sender_is_re_derived_for_claude_and_omp_and_for_no_other() {
+    for (harness, asked) in [("claude", 1), ("omp", 1), ("codex", 0)] {
+        let s = boot_restarted().await;
+        s.fake.list_term_pid(PARENT_TERM, harness, PARENT_PID);
+        s.fake
+            .attests_all(&[(PARENT_TERM, PARENT_PID, harness, PARENT)]);
+        beat_of(s.addr, harness, PARENT_PID, PARENT, "start", None).await;
+        // A stop has no target to re-derive: the call is the sender's.
+        let stop = json!({"kind": "stop", "of": "d-1", "session_id": PARENT});
+        let (st, v) = claimed_post(s.addr, &stop).await;
+        assert!(st < 500, "{harness}: {st} {v}");
+        assert_eq!(s.fake.count("term_sessions"), asked, "{harness}");
+        let act = last_of(&s.paths, Kind::Stop);
+        assert_eq!(act.from.harness, harness);
+        assert_eq!(act.consent == Consent::Free, asked == 1, "{harness}: {v}");
+    }
+}
+
+/// The card of a CAPTURED session: its harness is that of the capture.
+#[tokio::test]
+async fn the_card_of_a_captured_session_finds_its_terminal_again_for_claude_and_omp() {
+    for (harness, asked) in [("claude", 1), ("omp", 1), ("codex", 0)] {
+        let s = boot_restarted().await;
+        {
+            let smoke = KbName::new("smoke").unwrap();
+            let mut db = kb_core::storage::sqlite::Db::open(&s.paths.kb_sqlite(&smoke)).unwrap();
+            db.sessions_upsert(&kb_core::storage::sqlite::SessionRow {
+                artifact_id: "art-1".into(),
+                session_id: CHILD.into(),
+                started_at: 1_000,
+                ended_at: 1_600,
+                source_relative: "sessions/session-1000-child.html".into(),
+                cwd: Some("/work/proj".into()),
+                harness: harness.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        s.fake.list_term(TERM, harness);
+        s.fake.attests(TERM, harness, CHILD);
+        let (st, card) = get_json(&s, &format!("/api/sessions/{CHILD}/card")).await;
+        assert_eq!(st, 200, "{card}");
+        assert_eq!(s.fake.count("term_sessions"), asked, "{harness}");
+        assert_eq!(card["terminal"]["available"], asked == 1, "{card}");
+        if asked == 1 {
+            assert_eq!(card["terminal"]["term_id"], TERM, "{card}");
+            assert_eq!(card["terminal"]["harness"], harness, "{card}");
+        }
+    }
 }

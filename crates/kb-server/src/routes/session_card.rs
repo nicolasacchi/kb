@@ -1806,9 +1806,10 @@ pub async fn card(
     // Compute the terminal lane BEFORE moving `summary` into the card:
     // the child case resolves through the summary's root_session_id.
     let root_sid = summary.root_session_id.clone();
-    // DISPREBIND: a claude session (or the root it runs under) whose binding a
-    // daemon restart erased is re-derived from the runner's attestation first.
-    if summary.harness == "claude" {
+    // DISPREBIND: a claude or omp session (or the root it runs under) whose
+    // binding a daemon restart erased is re-derived from the runner's
+    // attestation first.
+    if crate::terminal::rebind::rebindable(&summary.harness) {
         for sid in std::iter::once(session_id.as_str()).chain(root_sid.as_deref()) {
             crate::terminal::rebind::rebind_for(&state, sid, None, CARD_REBIND_COOLDOWN).await;
         }

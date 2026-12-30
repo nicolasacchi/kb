@@ -920,9 +920,9 @@ shutdown or `session_stop` drops it silently, except that `session_stop` keeps
 an open plan review: the session stays blocked until the review is answered,
 even if a turn starts and ends meanwhile. The ask block has its own kill
 switch, `KB_BEAT_ASK=0`, which turns off the ask beat only (approvals and plan
-review stay). Whether the choice bar's keys actually answer omp's ask form and
-approval prompt has not been checked on a real omp session; see the OMPPAR entry
-in [spike-findings.md](spike-findings.md).
+review stay). Up, Down and Enter answer omp's ask form (checked on omp 19.9.0) and
+its approval prompt; digits do nothing in either (see
+[Choice bar keys per harness](web-ui.md#choice-bar-keys-per-harness)).
 
 ## Open it on the web
 

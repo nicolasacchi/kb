@@ -13,7 +13,8 @@
 //   * a press just after an answer appeared, went or changed anywhere on the page counts for nothing.
 //
 // Screen text is terminal bytes: it is held here, never in a query cache. It is read twice per question (a prompt
-// may be drawn a moment after it is reported) and after each key; nothing polls.
+// may be drawn a moment after it is reported), after each key, and when somebody asks for it (`look`): a command
+// that the program shortened can be opened in the terminal, and nothing reports that. Nothing polls.
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -34,7 +35,7 @@ import {
 } from "../phone/driveApi";
 import { tellOnce } from "../inputLine";
 import { targetsMoved, targetsSettled } from "../pressGuards";
-import { SHOWN_COLS, answerKeys, markedOption, movesOnly, refuses, shownLines, withOptions, type Asking } from "./answerModel";
+import { SHOWN_COLS, answerKeys, markedOption, movesOnly, optionsOf, refuses, shownLines, withOptions, type Asking } from "./answerModel";
 
 /** The second read of the screen, for a prompt that is drawn after the harness reported it. */
 export const SCREEN_AGAIN_MS = 1500;
@@ -57,6 +58,10 @@ export const ABRIDGED_COPY = "Only a part of the command is shown. Approve it in
 export const JUST_TYPED_COPY = "The terminal got a key a moment ago. Check the question and answer again.";
 export const SENT_COPY = "Answer sent.";
 export const LATE_COPY = "Answer sent. The agent has not reported back yet.";
+
+/** Where the screen can show by now what it did not: the way back to the keys is to read it again. */
+const LOOK_AGAIN: ReadonlySet<string> = new Set([UNSEEN_COPY, CUT_COPY, ABRIDGED_COPY]);
+export const LOOK_LABEL = "Look again";
 
 const REFUSED: Readonly<Record<string, string | undefined>> = {
   [PROMPT_CHANGED_TYPE]: STALE_PROMPT_COPY,
@@ -119,6 +124,10 @@ export interface Answer {
   keys: ChoiceButton[];
   /** The same for the ones behind the 5-9 disclosure. */
   more: ChoiceButton[];
+  /** The reported options as text, while they are what is asked. */
+  options: string[];
+  /** How the options are answered; "" where there is nothing to say, or no key. */
+  how: string;
   /** The prompt, or else the end of the screen, as it is shown. */
   lines: string[];
   /** `lines` are the prompt, all of it. */
@@ -130,6 +139,8 @@ export interface Answer {
   busy: boolean;
   /** What there is to say beside the keys; "" for nothing. */
   note: string;
+  /** Read the screen once more, where it may show by now what it did not; null where that is not on offer. */
+  look: (() => void) | null;
   press: (b: ChoiceButton) => void;
 }
 
@@ -221,16 +232,20 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
     const here = said.length === 0 ? [...keys] : withOptions(keys, said);
     return abridged ? here.filter(refuses) : here;
   };
+  const keys = offer(answerKeys(plan, markedOption(said)));
   return {
     plan,
-    keys: offer(answerKeys(plan, markedOption(said))),
+    keys,
     more: plan.mode === "keys" ? offer(plan.more) : [],
+    options: optionsOf(plan.options, said),
+    how: plan.mode === "keys" && keys.length > 0 ? (plan.how ?? "") : "",
     lines: prompt !== null ? said : shownLines(shot?.tail ?? []),
     whole: prompt !== null,
     off,
     reading,
     busy: sending || answered,
     note,
+    look: LOOK_AGAIN.has(note) ? again : null,
     press: (b) => void send(b),
   };
 }

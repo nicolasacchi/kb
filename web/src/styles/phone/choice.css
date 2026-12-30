@@ -7,6 +7,7 @@
   }
 
   :root:root .kb-drive__choice-options,
+  :root:root .kb-drive__choice-how,
   :root:root .kb-drive__choice-hint {
     line-height: 1.35;
     overflow-wrap: anywhere;
@@ -16,5 +17,11 @@
     min-height: var(--touch-min);
     display: flex;
     align-items: center;
+  }
+
+  :root:root .kb-drive__choice-hint a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
   }
 }

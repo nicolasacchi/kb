@@ -248,6 +248,12 @@ async fn attempt(
 /// decides; a closed list, so a newer runner's other harness binds nothing).
 const REBINDABLE: [&str; 2] = ["claude", "omp"];
 
+/// Whether a session of `harness` can get its terminal back from what the
+/// runner attests: for any other a caller need not ask.
+pub(crate) fn rebindable(harness: &str) -> bool {
+    REBINDABLE.contains(&harness)
+}
+
 /// Bind the session an attested entry names to its terminal: the one bind
 /// both the lazy path and the boot sweep use. Never replaces a binding and
 /// never revives an ended row (`bind_attested` refuses both).
@@ -257,7 +263,7 @@ fn bind_entry(state: &KbHandles, e: &TermSessionEntry, now: i64) -> Rebind {
     else {
         return Rebind::Refused(Reason::None);
     };
-    if !REBINDABLE.contains(&harness) {
+    if !rebindable(harness) {
         return Rebind::Refused(Reason::None);
     }
     // The terminal is the runner's: seed the directory so the session's next

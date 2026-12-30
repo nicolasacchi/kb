@@ -6,7 +6,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub, type WholeTermRow } from "../hub/termHub";
 import { choiceKeysFor } from "../phone/choiceKeys";
-import { SHOWN_COLS, answerKeys, askingOf, markedOption, movesOnly, refuses, shownLines, withOptions } from "./answerModel";
+import { SHOWN_COLS, answerKeys, askingOf, markedOption, movesOnly, optionsOf, refuses, shownLines, withOptions } from "./answerModel";
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 
@@ -128,5 +128,22 @@ describe("answerKeys", () => {
 
   it("none for a harness whose prompts were never observed", () => {
     expect(ids("codex", { ...REQUEST }, "Approve")).toEqual([]);
+  });
+});
+
+describe("optionsOf", () => {
+  const options = ["Alpha", "Beta"];
+
+  it("the reported options while the prompt has each on a row of its own, or was not read yet", () => {
+    expect(optionsOf(options, [])).toEqual(options);
+    expect(optionsOf(options, [" Which?", " \u276f \u25cb Alpha", "   [ ] Beta"])).toEqual(options);
+    const long = "A long option that a narrow box wraps";
+    expect(optionsOf([long], [" \u276f A long option that", "     a narrow box wraps"])).toEqual([long]);
+    const code = ["`serde`", "**No** crate"];
+    expect(optionsOf(code, [" \u276f \u25cb serde", "   \u25cb No crate"])).toEqual(code);
+  });
+
+  it("none once the form asks its next question", () => {
+    expect(optionsOf(options, [" \u2713 Which?", "    \u2713 Alpha   Beta", " Which size?", " \u276f \u25cb Small"])).toEqual([]);
   });
 });

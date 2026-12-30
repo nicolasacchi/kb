@@ -75,6 +75,29 @@ export function withOptions(keys: readonly ChoiceButton[], prompt: readonly stri
   });
 }
 
+/** The most characters that a program draws before the words of an option: a dot, a check mark (as in `ask.rs`). */
+const MARKER_CHARS = 4;
+/** Enough of an option to know it by, before a narrow box wraps it. */
+const HEAD_CHARS = 16;
+/** The report has the words as the agent wrote them; omp draws their Markdown (`unstyled` in `ask.rs`). */
+const unstyled = (text: string): string => text.replace(/[`*_~]/g, "");
+
+/**
+ * The reported `options`, unless `prompt` asks something else by now: of a form with several questions only the
+ * first is reported, and its options say nothing about the ones after it.
+ */
+export function optionsOf(options: readonly string[], prompt: readonly string[]): string[] {
+  const rows = prompt.map((line) => unstyled(MARK_RE.exec(line)?.[1] ?? line).trimStart());
+  const asked = (option: string): boolean => {
+    const head = [...unstyled(option)].slice(0, HEAD_CHARS).join("").trim();
+    return rows.some((row) => {
+      const at = row.indexOf(head);
+      return at >= 0 && at <= MARKER_CHARS;
+    });
+  };
+  return prompt.length === 0 || options.every(asked) ? [...options] : [];
+}
+
 /** The key that refuses, the only one that may answer an abridged prompt. */
 export const refuses = (b: ChoiceButton): boolean => b.seq.length === 1 && b.seq[0] === "Esc";
 

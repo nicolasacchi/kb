@@ -14,7 +14,15 @@
 //! **A prompt that is not whole gets no token** ([`Unseen::Cut`]): somebody who
 //! reads only the end of a command must not approve it. The whole one starts at
 //! its own top border. A line that only looks like a border is in the agent's
-//! hands (a diff, a command); a program never draws such a line at column 0.
+//! hands (a diff, a command). Claude never draws such a line at column 0; omp
+//! does (its code blocks start there), so a form of omp's that is known by its
+//! title must say the reported question too, and the lowest one counts.
+//!
+//! **omp's form with several questions** is reported once, with its first
+//! question. omp folds each question that has its answer, so later the options
+//! that were reported have no row of their own. Its title counts the answers
+//! (`Ask · 1 of 2 answered`), which is how it is known ([`counts_answers`]) and
+//! what gives each step its own token.
 //!
 //! [`AnswerLocks`] is what every writer of an answer holds around its read, its
 //! compare and its write. It also closes the one case the token does not: a
@@ -81,15 +89,7 @@ pub(crate) fn find(
             let (first, last) = numbered(&rows)?;
             part(&rows, first, last)
         }
-        "omp" => {
-            let request = request.ok_or(Unseen::Nothing)?;
-            (0..rows.len())
-                .rev()
-                .filter(|row| marked(rows[*row]))
-                .map(|row| part(&rows, row, row))
-                .find(|(lines, _)| is_omp_prompt(lines, request))
-                .ok_or(Unseen::Nothing)?
-        }
+        "omp" => omps(&rows, request.ok_or(Unseen::Nothing)?)?,
         _ => return Err(Unseen::Nothing),
     };
     if !whole || lines.len() > MAX_LINES || lines.iter().any(|l| l.chars().count() > MAX_LINE_CHARS)
@@ -276,35 +276,89 @@ fn part(rows: &[&str], first: usize, last: usize) -> (Vec<String>, bool) {
             let line = if topped && at == start {
                 without_countdown(clean(row))
             } else if boxed {
-                clean(row)
+                clean(row).to_string()
             } else if is_rule(row) {
-                ""
+                String::new()
             } else {
-                row.trim_end()
+                row.trim_end().to_string()
             };
-            (!line.trim().is_empty()).then(|| line.to_string())
+            (!line.trim().is_empty()).then_some(line)
         })
         .collect();
     (lines, topped && closed)
 }
 
-/// omp counts down in the title of a prompt: `Allow bash (12s)`.
-fn without_countdown(title: &str) -> &str {
-    match title.rsplit_once(" (") {
-        Some((head, tail))
-            if tail.strip_suffix("s)").is_some_and(|secs| {
-                !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit())
-            }) =>
-        {
-            head
+/// omp counts down in the title of a prompt: `Allow bash (12s)`, and before the
+/// count of a form with several questions: `Ask (12s) · 1 of 2 answered`.
+fn without_countdown(title: &str) -> String {
+    if let Some((head, (secs, rest))) = title
+        .rsplit_once(" (")
+        .and_then(|(head, tail)| Some((head, tail.split_once("s)")?)))
+    {
+        let counts = !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
+        if counts && (rest.is_empty() || head.trim() == "Ask") {
+            return format!("{head}{rest}");
         }
-        _ => title,
+    }
+    title.to_string()
+}
+
+/// omp's prompt that `request` is about, and whether it is whole: the lowest
+/// marked one that can be it.
+fn omps(rows: &[&str], request: &BlockedRequest) -> Result<(Vec<String>, bool), Unseen> {
+    for row in (0..rows.len()).rev().filter(|row| marked(rows[*row])) {
+        let (mut lines, whole) = part(rows, row, row);
+        let form = request.kind == RequestKind::Question && counts_answers(&lines);
+        let scrolls = form && without_scroll_bar(&mut lines);
+        if is_omp_prompt(&lines, request) {
+            return Ok((lines, whole));
+        }
+        // What stands above a form is text, whatever it looks like.
+        if form {
+            return Err(if scrolls {
+                Unseen::Cut
+            } else {
+                Unseen::Nothing
+            });
+        }
+    }
+    Err(Unseen::Nothing)
+}
+
+/// Whether the box `lines` are of is omp's form with several questions: its
+/// title is `Ask · 1 of 2 answered`.
+fn counts_answers(lines: &[String]) -> bool {
+    let words: Vec<&str> = lines
+        .first()
+        .map(|title| title.split_whitespace().collect())
+        .unwrap_or_default();
+    let count = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    match words[..] {
+        ["Ask", dot, n, "of", m, "answered"] => {
+            !dot.contains(char::is_alphanumeric) && count(n) && count(m)
+        }
+        _ => false,
     }
 }
 
+/// A form higher than the terminal scrolls inside its box. Take its bar off the
+/// ends of the rows (the track is a box character, which is off already), and
+/// say whether there was one.
+fn without_scroll_bar(lines: &mut [String]) -> bool {
+    let mut scrolls = false;
+    for line in lines {
+        if let Some(text) = line.strip_suffix(" \u{2588}") {
+            *line = text.trim_end().to_string();
+            scrolls = true;
+        }
+    }
+    scrolls
+}
+
 /// Whether `lines` are the prompt that `request` is about, and not a message or
-/// a menu that is marked the same way: an approval ends with Deny, a question
-/// has every option that was reported on a row of its own.
+/// a menu that is marked the same way: an approval ends with Deny; a question
+/// has every option that was reported on a row of its own, or is a form with
+/// several that has the reported question on one, open or folded.
 fn is_omp_prompt(lines: &[String], request: &BlockedRequest) -> bool {
     if lines.iter().filter(|l| marked(l)).count() != 1 {
         return false;
@@ -315,28 +369,53 @@ fn is_omp_prompt(lines: &[String], request: &BlockedRequest) -> bool {
                 .unwrap_or_else(|| l.trim_start())
                 .starts_with("Deny")
         }),
-        RequestKind::Question => request.options.as_deref().is_some_and(|options| {
-            !options.is_empty()
-                && options
-                    .iter()
-                    .all(|option| lines.iter().any(|l| is_option(l, option)))
-        }),
+        RequestKind::Question => {
+            let options = request.options.as_deref().is_some_and(|options| {
+                !options.is_empty()
+                    && options
+                        .iter()
+                        .all(|option| lines.iter().any(|l| is_option(l, option)))
+            });
+            options
+                || counts_answers(lines)
+                    && request.question.as_deref().is_some_and(|question| {
+                        !question.trim().is_empty()
+                            && lines.iter().any(|l| !marked(l) && is_option(l, question))
+                    })
+        }
         RequestKind::Plan => false,
     }
 }
 
-/// Whether the row `line` is the one of `option`: its words start the row, but
-/// for a mark and a marker, and "No" is not "Notes".
+/// Whether the row `line` is the one of `option` (or of a question): its words
+/// start the row, but for a mark and a marker, and "No" is not "Notes". The
+/// report has the words as the agent wrote them; omp draws their Markdown, so
+/// `` `code` `` stands there without its ticks.
 fn is_option(line: &str, option: &str) -> bool {
-    let head: String = option.chars().take(OPTION_HEAD_CHARS).collect();
     let label = after_mark(line).unwrap_or_else(|| line.trim_start());
-    let Some((marker, rest)) = label.split_once(head.trim_end()) else {
+    starts_row(label, option) || starts_row(&unstyled(label), &unstyled(option))
+}
+
+fn starts_row(label: &str, words: &str) -> bool {
+    let head: String = words.chars().take(OPTION_HEAD_CHARS).collect();
+    let head = head.trim();
+    if head.is_empty() {
+        return false;
+    }
+    let Some((marker, rest)) = label.split_once(head) else {
         return false;
     };
-    let whole = option.chars().count() <= OPTION_HEAD_CHARS;
+    let whole = words.chars().count() <= OPTION_HEAD_CHARS;
     marker.chars().count() <= OPTION_MARKER_CHARS
         && !marker.ends_with(char::is_alphanumeric)
         && !(whole && rest.starts_with(char::is_alphanumeric))
+}
+
+/// `text` without the characters of Markdown that style words.
+fn unstyled(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '`' | '*' | '_' | '~'))
+        .collect()
 }
 
 /// How long the prompt that got a key counts as answered while no read shows
@@ -704,6 +783,237 @@ mod tests {
             );
             assert_eq!(found.err(), Some(Unseen::Nothing));
         }
+    }
+
+    /// omp's form over its composer, as omp 19.9.0 draws it.
+    fn form(title: &str, rows: &[&str]) -> String {
+        let bar = "\u{2500}".repeat(20);
+        let rows: String = rows
+            .iter()
+            .map(|r| format!("\u{2502} {r:<44} \u{2502}\n"))
+            .collect();
+        format!(
+            "\u{256d}\u{2500} {title} {bar}\u{256e}\n{rows}\u{2570}{bar}\u{256f}\n  Working\n{bar}\n\n{bar}\n"
+        )
+    }
+    fn two_questions() -> BlockedRequest {
+        request(serde_json::json!({
+            "kind": "question", "question": "Which colour?", "options": ["Red", "Blue"],
+        }))
+    }
+    const FIRST: [&str; 9] = [
+        "Which colour?",
+        "\u{276f} \u{25cb} Red",
+        "  \u{25cb} Blue",
+        "  \u{25cb} Other: type your own",
+        "",
+        "\u{25cb} Which size?",
+        "   Small   Large",
+        "",
+        "  Submit",
+    ];
+    const SECOND: [&str; 9] = [
+        "\u{2713} Which colour?",
+        "   \u{2713} Red   Blue",
+        "",
+        "Which size?",
+        "\u{276f} \u{25cb} Small",
+        "  \u{25cb} Large",
+        "  \u{25cb} Other: type your own",
+        "",
+        "  Submit",
+    ];
+    const LAST: [&str; 9] = [
+        "\u{2713} Which colour?",
+        "   \u{2713} Red   Blue",
+        "",
+        "\u{2713} Which size?",
+        "   \u{2713} Small   Large",
+        "",
+        "\u{276f} Submit",
+        "",
+        "",
+    ];
+
+    #[test]
+    fn each_step_of_omps_form_is_a_prompt_with_its_own_token() {
+        let ask = two_questions();
+        let mut tokens = std::collections::HashSet::new();
+        for (title, rows, takes) in [
+            ("Ask \u{b7} 0 of 2 answered", FIRST, "\u{25cb} Red"),
+            ("Ask \u{b7} 1 of 2 answered", SECOND, "\u{25cb} Small"),
+            ("Ask \u{b7} 2 of 2 answered", LAST, "Submit"),
+        ] {
+            let p = find("omp", Some(&ask), Some(100), &form(title, &rows));
+            let p = p.ok().unwrap_or_else(|| panic!("{title}"));
+            assert_eq!(p.lines[0].trim(), title, "the count is in the token");
+            let taken: Vec<_> = p.lines.iter().filter_map(|l| after_mark(l)).collect();
+            assert_eq!(taken, [takes]);
+            assert!(!p.abridged);
+            assert!(tokens.insert(p.token), "{title}");
+        }
+        // The same rows under another count are another step.
+        let recount = form("Ask \u{b7} 1 of 3 answered", &SECOND);
+        let p = find("omp", Some(&ask), Some(100), &recount).ok().unwrap();
+        assert!(tokens.insert(p.token));
+    }
+
+    /// With a time limit omp counts down before the count of the answers.
+    #[test]
+    fn a_form_that_counts_down_keeps_its_token_and_is_known_at_each_step() {
+        let ask = two_questions();
+        for (answers, rows) in [("0 of 2", FIRST), ("1 of 2", SECOND), ("2 of 2", LAST)] {
+            let at = |limit: &str| {
+                let title = format!("Ask{limit} \u{b7} {answers} answered");
+                let p = find("omp", Some(&ask), Some(100), &form(&title, &rows));
+                p.ok().unwrap_or_else(|| panic!("{title}")).token
+            };
+            assert_eq!(at(" (25s)"), at(" (9s)"), "{answers}");
+            assert_eq!(at(" (25s)"), at(""), "{answers}");
+        }
+        // Only the seconds of a form's title go.
+        let kept = "Allow bash (12s) \u{b7} once";
+        assert_eq!(without_countdown(kept), kept);
+    }
+
+    /// The report has the Markdown the agent wrote, the screen what it says.
+    #[test]
+    fn a_question_with_code_in_it_is_known_without_its_ticks() {
+        let ask = request(serde_json::json!({
+            "kind": "question", "question": "Use `serde` or **not**?", "options": ["`Yes`", "No"],
+        }));
+        let first = [
+            "Use serde or not?",
+            "\u{276f} \u{25cb} Yes",
+            "  \u{25cb} No",
+            "",
+            "  Submit",
+        ];
+        let second = [
+            "\u{2713} Use serde or **not**?",
+            "   \u{2713} Yes   No",
+            "",
+            "Which size?",
+            "\u{276f} \u{25cb} Small",
+            "",
+            "  Submit",
+        ];
+        let seen = |title: &str, rows: &[&str]| find("omp", Some(&ask), None, &form(title, rows));
+        assert!(seen("Ask", &first).is_ok());
+        assert!(seen("Ask \u{b7} 1 of 2 answered", &second).is_ok());
+        assert!(!is_option("  Notes", "`No`"));
+        assert!(!is_option("  anything", "**"));
+    }
+
+    #[test]
+    fn a_box_that_is_not_the_reported_form_is_none() {
+        let ask = two_questions();
+        let title = "Ask \u{b7} 1 of 2 answered";
+        let seen = |ask: &BlockedRequest, screen: &str| find("omp", Some(ask), None, screen).err();
+        assert_eq!(seen(&ask, &form(title, &SECOND)), None);
+        let other = request(serde_json::json!({
+            "kind": "question", "question": "Which shape?", "options": ["Round", "Square"],
+        }));
+        assert_eq!(seen(&other, &form(title, &SECOND)), Some(Unseen::Nothing));
+        for other_title in ["Plan", "Ask", "Ask \u{b7} two of 2 answered", "Asks 1 of 2"] {
+            assert_eq!(
+                seen(&ask, &form(other_title, &SECOND)),
+                Some(Unseen::Nothing),
+                "{other_title}"
+            );
+        }
+        let unmarked = SECOND.map(|r| r.trim_start_matches('\u{276f}'));
+        assert_eq!(seen(&ask, &form(title, &unmarked)), Some(Unseen::Nothing));
+        // Its top, or its bottom, is not on the screen.
+        let whole = form(title, &SECOND);
+        let (_, topless) = whole.split_once('\n').unwrap();
+        assert!(seen(&ask, topless).is_some());
+        let (bottomless, _) = whole.split_once('\u{2570}').unwrap();
+        assert_eq!(seen(&ask, bottomless), Some(Unseen::Cut));
+        // An approval is no form, and a form no approval.
+        let permission = request(serde_json::json!({"kind": "permission", "tool": "bash"}));
+        for (title, rows) in [
+            ("Ask \u{b7} 0 of 2 answered", FIRST),
+            (title, SECOND),
+            ("Ask \u{b7} 2 of 2 answered", LAST),
+        ] {
+            assert_eq!(
+                seen(&permission, &form(title, &rows)),
+                Some(Unseen::Nothing)
+            );
+        }
+        let approval = omp(12, "Which colour?", APPROVE);
+        assert_eq!(seen(&ask, &approval), Some(Unseen::Nothing));
+    }
+
+    /// An agent can print such a box: omp draws a code block from column 0.
+    #[test]
+    fn the_lowest_form_counts_not_one_that_was_printed_above_it() {
+        let ask = two_questions();
+        let printed = form("Ask \u{b7} 2 of 2 answered", &LAST);
+        let real = form("Ask \u{b7} 1 of 2 answered", &SECOND);
+        let find = |screen: String| find("omp", Some(&ask), None, &screen);
+        let p = find(format!("{printed}{real}")).ok().unwrap();
+        assert_eq!(p.lines[0].trim(), "Ask \u{b7} 1 of 2 answered");
+        let stranger = SECOND.map(|r| {
+            if r.ends_with("Which colour?") {
+                "\u{2713} Which shape?"
+            } else {
+                r
+            }
+        });
+        let other = form("Ask \u{b7} 1 of 2 answered", &stranger);
+        assert_eq!(
+            find(format!("{printed}{other}")).err(),
+            Some(Unseen::Nothing)
+        );
+    }
+
+    /// In a low terminal the form scrolls inside its box, with a bar at the end
+    /// of its rows.
+    #[test]
+    fn a_form_that_scrolls_says_that_it_is_cut_once_the_question_is_out_of_sight() {
+        let ask = two_questions();
+        let title = "Ask \u{b7} 1 of 2 answered";
+        let bar = |r: &str, c: char| format!("{r:<42} {c}");
+        let (thumb, track) = ('\u{2588}', '\u{2502}');
+        let shown = [
+            bar("\u{2713} Which colour?", track),
+            bar("Which size?", track),
+            bar("\u{276f} \u{25cb} Small", thumb),
+        ];
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        let p = find("omp", Some(&ask), None, &form(title, &shown));
+        let p = p.ok().unwrap();
+        assert_eq!(p.lines[3], " \u{276f} \u{25cb} Small", "without the bar");
+        let below = form(title, &shown[1..]);
+        assert_eq!(
+            find("omp", Some(&ask), None, &below).err(),
+            Some(Unseen::Cut)
+        );
+    }
+
+    #[test]
+    fn a_long_question_is_known_by_its_start() {
+        let title = "Ask \u{b7} 1 of 2 answered";
+        let long =
+            "Which of the two sizes should the new container have, given that one is cheaper?";
+        let ask = |question: &str| {
+            request(serde_json::json!({
+                "kind": "question", "question": question, "options": ["Red", "Blue"],
+            }))
+        };
+        let mut rows = vec![
+            "\u{2713} Which of the two sizes should the new",
+            "  container have, given that one is cheaper?",
+        ];
+        rows.extend(&SECOND[1..]);
+        let screen = form(title, &rows);
+        for question in [long, "Which of the two sizes shou\u{2026}"] {
+            assert!(find("omp", Some(&ask(question)), None, &screen).is_ok());
+        }
+        // A short one has to be there in full.
+        assert!(find("omp", Some(&ask("Which o")), None, &screen).is_err());
     }
 
     #[test]

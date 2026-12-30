@@ -17,6 +17,7 @@ import {
   PROMPT_CHANGED_TYPE,
   SCREEN_UNREAD_TYPE,
 } from "../phone/driveApi";
+import { OMP_QUESTION_HOW } from "../phone/choiceKeys";
 import { SETTLE_MS } from "../pressGuards";
 import { TermAnswer, type TermAnswerProps } from "./TermAnswer";
 import {
@@ -223,7 +224,7 @@ describe("what is asked", () => {
   it("a prompt that is not whole has no key, and it says why", async () => {
     wire.screen = { status: 200, body: { text: " make install\n \u276f 1. Yes\n", truncated: false, prompt: null, prompt_cut: true } };
     await show(rowOf());
-    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryAllByRole("button")).toEqual([key("look")]);
     expect(note()).toBe(CUT_COPY);
   });
 
@@ -235,7 +236,7 @@ describe("what is asked", () => {
     Object.assign((part.body as { prompt: object }).prompt, { abridged: true });
     wire.screen = part;
     await show(rowOf({}, { harness }));
-    expect(screen.getAllByRole("button")).toEqual([key(id)]);
+    expect(screen.getAllByRole("button")).toEqual([key(id), key("look")]);
     expect(note()).toBe(ABRIDGED_COPY);
     await press(id);
     expect(wire.sent).toEqual([{ url: "/api/terms/a/keys", body: { keys: ["Esc"], prompt: tokenOf(part) } }]);
@@ -294,9 +295,51 @@ describe("never blind", () => {
     cleanup();
     wire.screen = RUNS;
     await show(rowOf());
-    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryAllByRole("button")).toEqual([key("look")]);
     expect(note()).toBe(UNSEEN_COPY);
     expect(screen.getByTestId("answer-screen").textContent).toBe("Running");
+  });
+});
+
+describe("Look again", () => {
+  it.each([
+    ["claude", "1"],
+    ["omp", "Enter"],
+  ])("%s: a command that was opened in the terminal is read when asked for, not before, and nothing is typed", async (harness, id) => {
+    const whole = asks(" python3 - <<'PY'", " print(1)", " \u276f 1. Yes", "   2. No");
+    const part = asks(" python3 - <<'PY' \u2026", " \u276f 1. Yes", "   2. No");
+    Object.assign((part.body as { prompt: object }).prompt, { abridged: true });
+    wire.screen = part;
+    await show(rowOf({}, { harness }));
+    await pass(SCREEN_AGAIN_MS);
+    wire.screen = whole;
+    await pass(60_000);
+    expect(note()).toBe(ABRIDGED_COPY);
+    const before = wire.reads.length;
+    act(() => key("look").focus());
+    await press("look");
+    expect(wire.reads.length).toBe(before + 1);
+    expect(wire.sent).toEqual([]);
+    expect(note()).toBe("");
+    expect(screen.queryByTestId("answer-look")).toBeNull();
+    // The button took the keyboard with it.
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "open" }));
+    await pass(SETTLE_MS);
+    await press(id);
+    expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(whole)]);
+  });
+
+  it("is there for a question that was not seen, and not while an answer is on its way", async () => {
+    wire.screen = RUNS;
+    await show(rowOf());
+    wire.screen = YES_NO;
+    await press("look");
+    expect(off("1")).toBe(false);
+    await pass(SETTLE_MS);
+    wire.screen = RUNS;
+    await press("1");
+    expect(note()).toBe(SENT_COPY);
+    expect(screen.queryByTestId("answer-look")).toBeNull();
   });
 });
 
@@ -344,13 +387,37 @@ describe("an answer", () => {
     expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(YES_NO), tokenOf(NEXT)]);
   });
 
+  it("a form with several questions is answered to its end: each step shows its own marked row at once", async () => {
+    const steps = [
+      asks(" Ask \u00b7 0 of 2 answered", " Which?", " \u276f \u25cb Alpha", "   \u25cb Beta", " \u25cb Which size?", "    Small   Large", "   Submit"),
+      asks(" Ask \u00b7 1 of 2 answered", " \u2713 Which?", "    \u2713 Alpha   Beta", " Which size?", " \u276f \u25cb Small", "   \u25cb Large", "   Submit"),
+      asks(" Ask \u00b7 2 of 2 answered", " \u2713 Which?", "    \u2713 Alpha   Beta", " \u2713 Which size?", "    \u2713 Small   Large", " \u276f Submit"),
+    ];
+    wire.screen = steps[0];
+    await show(rowOf({ request: { ...CHOICE } }, { harness: "omp" }));
+    expect(screen.getByTestId("answer-options").textContent).toBe("AlphaBeta");
+    expect(screen.getByTestId("answer-how").textContent).toBe(OMP_QUESTION_HOW);
+    const labels: Array<string | null> = [];
+    for (const next of [steps[1], steps[2], RUNS]) {
+      labels.push(key("Enter").textContent);
+      wire.screen = next;
+      await press("Enter");
+      await pass(SETTLE_MS);
+      // The options that were reported are those of the first question.
+      if (next !== RUNS) expect(screen.queryByTestId("answer-options")).toBeNull();
+    }
+    expect(labels).toEqual(["\u25cb Alpha", "\u25cb Small", "Submit"]);
+    expect(wire.sent.map((s) => s.body)).toEqual(steps.map((s) => ({ keys: ["Enter"], prompt: tokenOf(s) })));
+    expect(note()).toBe(SENT_COPY);
+  });
+
   it("the second report of an answered question brings no key back", async () => {
     const { change } = await show(rowOf());
     wire.screen = RUNS;
     await press("1");
     change(rowOf({ blocked_since_unix: 103 }));
     await pass(SETTLE_MS);
-    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByTestId("answer-keys")).toBeNull();
     expect(wire.sent).toHaveLength(1);
   });
 

@@ -15,6 +15,9 @@
 //  - while the composer holds a draft, the mark is on Deny, Enter denies and sends the draft, and the arrows
 //    edit the draft;
 //  - Enter does nothing in the first 500 ms of the prompt.
+// omp's question form (observed on 19.9.0): Up and Down move the mark and Enter takes the marked option; digits
+// do nothing. After an answer omp folds that question and marks the next one; the last step marks Submit. An
+// extension cannot answer it: omp has such a call for approvals and plan reviews alone.
 // So Enter is offered with the words of the marked option and only while one is seen (`answerKeys` in
 // `answer/answerModel.ts`), and the daemon looks at the prompt again before it writes the key.
 //
@@ -23,7 +26,7 @@
 //    is not one of the relay's closed key names. The bar cannot see the setting, so Enter may do nothing.
 //  - omp ask: which option is marked is on the screen only, so there is no per-option button; Esc on a clean
 //    form is unobserved (a second Esc aborts the turn), so it is withheld.
-//  - omp plan review: never tested.
+//  - omp plan review: never tested. The Dispatch page answers it.
 //  - any harness besides claude and omp: only those two raise blocked beats.
 
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
@@ -48,10 +51,13 @@ export type ChoicePlan =
       more: ChoiceButton[];
       /** The request's options as text beside the buttons (omp ask), never as buttons. */
       options: string[];
+      /** How the options are answered, where the buttons do not say it by themselves. */
+      how?: string;
     }
   | { mode: "readonly"; options: string[]; hint: string };
 
 export const READONLY_HINT = "Answer this in the terminal";
+export const OMP_QUESTION_HOW = "omp takes this answer by keys: move, then press the marked one.";
 
 const one = (name: KeyName, label: string, aria: string, icon?: KeyIcon): ChoiceButton => ({
   id: name,
@@ -95,7 +101,13 @@ function ompPermissionPlan(): ChoicePlan {
 }
 
 function ompQuestionPlan(request: BlockedRequest): ChoicePlan {
-  return { mode: "keys", buttons: [MOVERS.Up, MOVERS.Down, MOVERS.Enter], more: [], options: [...(request.options ?? [])] };
+  return {
+    mode: "keys",
+    buttons: [MOVERS.Up, MOVERS.Down, MOVERS.Enter],
+    more: [],
+    options: [...(request.options ?? [])],
+    how: OMP_QUESTION_HOW,
+  };
 }
 
 /** The plan for a harness and the blocked request it raised (undefined = the beat carried none). */

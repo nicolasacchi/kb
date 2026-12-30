@@ -68,8 +68,8 @@ export function rigFetch(): FetchRig {
 export interface AnswerRig {
   calls: FetchCall[];
   urls(): string[];
-  /** The prompt the next reads of the screen find; null for none. */
-  shows(prompt: string[] | null): void;
+  /** The prompt the next reads of the screen find; null for none. `abridged`: the program shows a part of it. */
+  shows(prompt: string[] | null, abridged?: boolean): void;
   /** The token the daemon gives such a prompt. */
   token(prompt: string[]): string;
   /** Refuse the next key. */
@@ -83,6 +83,7 @@ export function rigAnswers(): AnswerRig {
   const calls: FetchCall[] = [];
   const token = (lines: string[]): string => `token of ${lines.join("/")}`;
   let shown: string[] | null = [" Proceed?", " \u276f 1. Yes", "   2. No"];
+  let part = false;
   let refusal: { status: number; body: unknown } | null = null;
   const reply = (status: number, body: unknown): Response =>
     ({ ok: status < 400, status, statusText: "", json: async () => body }) as unknown as Response;
@@ -92,7 +93,7 @@ export function rigAnswers(): AnswerRig {
       const json = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
       calls.push({ url, init, json });
       if (url.endsWith("/read")) {
-        return reply(200, { text: (shown ?? ["Running"]).join("\n"), prompt: shown === null ? null : { lines: shown, token: token(shown) } });
+        return reply(200, { text: (shown ?? ["Running"]).join("\n"), prompt: shown === null ? null : { lines: shown, token: token(shown), abridged: part } });
       }
       const refused = refusal;
       refusal = null;
@@ -102,8 +103,9 @@ export function rigAnswers(): AnswerRig {
   return {
     calls,
     urls: () => calls.map((c) => c.url),
-    shows: (prompt) => {
+    shows: (prompt, abridged = false) => {
       shown = prompt;
+      part = abridged;
     },
     token,
     refuse: (status, body) => {

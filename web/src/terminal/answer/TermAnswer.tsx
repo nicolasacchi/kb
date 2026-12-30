@@ -4,7 +4,7 @@
 // the prompt as the screen shows it, which is all one sees of the terminal here, and no buttons for a session
 // the Dispatch board answers for, nor for one of which that is not known yet.
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { useDispatchHolds } from "../../hooks/useDispatch";
@@ -13,7 +13,7 @@ import { NEEDS_KIND_LABEL, deriveNeeds } from "../needs/needsYou";
 import type { ChoiceButton } from "../phone/choiceKeys";
 import { ignoreHeldPress } from "../pressGuards";
 import { askingOf, isDigit, type Asking } from "./answerModel";
-import { useAnswer } from "./useAnswer";
+import { LOOK_LABEL, useAnswer } from "./useAnswer";
 import "./answer.css";
 
 export interface TermAnswerProps {
@@ -37,9 +37,8 @@ function Unheld(props: TermAnswerProps & { asking: Asking }): ReactElement | nul
   return useDispatchHolds(props.asking.live.session_id) === false ? <AnswerPanel {...props} /> : null;
 }
 
-/** The keys. When they go with the keyboard on one of them, it goes on from the row's link, or from the composer under them. */
-function Keys({ children }: { children: ReactNode }): ReactElement {
-  const box = useRef<HTMLDivElement>(null);
+/** When `box` goes with the keyboard in it, it goes on from the row's link, or from the composer under them. */
+function useFocusAfter(box: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const el = box.current;
     return () => {
@@ -50,11 +49,28 @@ function Keys({ children }: { children: ReactNode }): ReactElement {
         if (document.activeElement === null || document.activeElement === document.body) link?.focus({ preventScroll: true });
       });
     };
-  }, []);
+  }, [box]);
+}
+
+/** The keys. */
+function Keys({ children }: { children: ReactNode }): ReactElement {
+  const box = useRef<HTMLDivElement>(null);
+  useFocusAfter(box);
   return (
     <div ref={box} className="kb-answer__keys" data-testid="answer-keys" onKeyDownCapture={ignoreHeldPress}>
       {children}
     </div>
+  );
+}
+
+/** Reads the screen once more; it types nothing. */
+function LookAgain({ of, tabIndex, onLook }: { of: string; tabIndex: number | undefined; onLook: () => void }): ReactElement {
+  const box = useRef<HTMLButtonElement>(null);
+  useFocusAfter(box);
+  return (
+    <button ref={box} type="button" tabIndex={tabIndex} className="kb-answer__key kb-answer__look" data-testid="answer-look" aria-label={`${LOOK_LABEL}, ${of}`} onClick={onLook}>
+      {LOOK_LABEL}
+    </button>
   );
 }
 
@@ -64,7 +80,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
   const { id, harness } = row.term;
   const confirm = useConfirmOptional();
   const answer = useAnswer({ termId: id, harness, viewer: null, confirm: confirm ?? (async () => false) }, asking);
-  const { plan, keys, lines, off } = answer;
+  const { keys, lines, off } = answer;
   const [more, setMore] = useState(false);
   const askId = useId();
   const screenId = useId();
@@ -122,14 +138,19 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
           <span dir="auto">{needs.text}</span>
         </p>
       ) : null}
-      {plan.options.length > 0 ? (
+      {answer.options.length > 0 ? (
         <ol className="kb-answer__options" data-testid="answer-options" aria-label="Options">
-          {plan.options.map((o, i) => (
+          {answer.options.map((o, i) => (
             <li key={`${i}-${o}`} dir="auto">
               {o}
             </li>
           ))}
         </ol>
+      ) : null}
+      {answer.how !== "" ? (
+        <p className="kb-answer__how" data-testid="answer-how">
+          {answer.how}
+        </p>
       ) : null}
       {/* Read out when another prompt takes its place: the focus may be on a key of the old one. The end of a
           screen without a prompt is not. */}
@@ -170,6 +191,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
         {/* Every row that asks says it: not worth reading out. */}
         {answer.reading ? "Reading the screen\u2026" : null}
       </p>
+      {answer.look !== null ? <LookAgain of={row.title} tabIndex={tabIndex} onLook={answer.look} /> : null}
     </div>
   );
 }

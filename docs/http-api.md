@@ -4270,9 +4270,16 @@ GET    /api/terms/{id}/read                 Relay the runner read.
                                             `null` when nobody asks or no whole
                                             prompt is found on the screen (only the
                                             prompts of claude and omp are known).
+                                            omp's form with several questions is
+                                            one prompt per step: its lines keep
+                                            the title `Ask · 1 of 2 answered`, so
+                                            each step has its own token (the seconds
+                                            of a time limit are left out of it).
                                             `prompt_cut` is true when one is there
                                             and not all of it: its top border or its
-                                            first options are off the screen, or it
+                                            first options are off the screen, a form
+                                            of omp's is scrolled past the question
+                                            that was reported, or it
                                             has more than 40 lines, or more than 500
                                             characters in one.
 GET    /api/terms/{id}/history              Relay the runner history.

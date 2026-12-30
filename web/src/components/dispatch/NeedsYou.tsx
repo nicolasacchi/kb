@@ -62,7 +62,7 @@ export interface CardProps {
 /**
  * DISP42 - a Claude permission request: which session wants which tool with which argument, and one tap for ONE call.
  * Allow once and Deny go to the compare-and-set route with the tool and argument hash this card shows; a bare approve
- * does not exist for these. A deny may carry a short message the model reads.
+ * does not exist for these. A deny may carry a short message the model reads, on every harness.
  * An omp plan review rides the same request: its argument is the plan title, Allow reads "Approve plan" (omp runs the
  * plan as written) and Deny reads "Keep planning" (omp stays in plan mode, and the message is the feedback it reads).
  */
@@ -82,7 +82,8 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
   const denyLabel = planReview ? "Keep planning" : "Deny";
   const decide = (decision: "allow" | "deny") => {
     if (!ans) return;
-    void actions.run(key, () => decidePerm(a.id, decision, ans.tool, ans.args_sha, message.trim() || undefined));
+    const words = decision === "deny" ? message.trim() || undefined : undefined;
+    void actions.run(key, () => decidePerm(a.id, decision, ans.tool, ans.args_sha, words));
   };
   const prefill = ruleFormFromPerm(a);
   // DISPRULEUI: the reason a disabled "Always allow" gives sits directly under it, tied by aria-describedby.
@@ -157,21 +158,19 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
           ? "The plan title as stored. The plan itself stays in the terminal. Approve plan runs it as written. Keep planning sends it back."
           : "Scrubbed argument as stored. Allow once covers this one call only; the native dialog stays on the session until you answer."}
       </p>
-      {(planReview || a.to?.harness !== "omp") && (
-        <label className="kb-dispatch__hint">
-          {planReview ? "Feedback for the model (optional, with Keep planning)" : "Message to the model (optional, with Deny)"}
-          <input
-            type="text"
-            className="kb-dispatch__edit-text"
-            data-testid="dispatch-perm-message"
-            aria-label={`Message to the model for ${a.id}`}
-            maxLength={200}
-            value={message}
-            disabled={off}
-            onChange={(e) => setMessage(e.target.value)}
-          />
-        </label>
-      )}
+      <label className="kb-dispatch__hint">
+        {planReview ? "Feedback for the model (optional, with Keep planning)" : "Message to the model (optional, with Deny)"}
+        <input
+          type="text"
+          className="kb-dispatch__edit-text"
+          data-testid="dispatch-perm-message"
+          aria-label={`Message to the model for ${a.id}`}
+          maxLength={200}
+          value={message}
+          disabled={off}
+          onChange={(e) => setMessage(e.target.value)}
+        />
+      </label>
       <div className="kb-dispatch__btns">
         <button
           type="button"

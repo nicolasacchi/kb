@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
-import { READONLY_HINT, choiceKeysFor, requestKey, type ChoicePlan } from "./choiceKeys";
+import { OMP_QUESTION_HOW, READONLY_HINT, choiceKeysFor, requestKey, type ChoicePlan } from "./choiceKeys";
 import { CHOICE_ACTIONS, CHOICE_DIGITS_MORE, CHOICE_DIGITS_PRIMARY, KEY_NAMES } from "./keys";
 
 const perm: BlockedRequest = { kind: "permission", tool: "bash" };
@@ -47,6 +47,15 @@ describe("omp: only observed keys", () => {
     const p = choiceKeysFor("omp", ask);
     expect(flat(p)).toEqual(["Up:Up", "Down:Down", "Enter:Enter"]);
     expect(p.mode === "keys" && p.options).toEqual(["Alpha", "Beta"]);
+  });
+  it("only the question says how it is answered: elsewhere the buttons do", () => {
+    const how = (h: string, req: BlockedRequest): string | undefined => {
+      const p = choiceKeysFor(h, req);
+      return p.mode === "keys" ? p.how : undefined;
+    };
+    expect(how("omp", ask)).toBe(OMP_QUESTION_HOW);
+    expect(how("omp", perm)).toBeUndefined();
+    expect(how("claude", ask)).toBeUndefined();
   });
   it("plan review, an absent request: read-only with the hint", () => {
     expect(choiceKeysFor("omp", plan)).toEqual({ mode: "readonly", options: [], hint: READONLY_HINT });

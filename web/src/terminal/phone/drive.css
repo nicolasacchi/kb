@@ -240,6 +240,15 @@
   min-width: 0;
 }
 
+/* A line of its own under the keys and the options. */
+.kb-drive__choice-how {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 0 var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--drv-fs-sub);
+}
+
 .kb-drive__choice-hint {
   margin: 0;
   color: var(--ink-mute);
@@ -642,7 +651,7 @@
   }
 
   /* The terminal lists the options. */
-  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice-options {
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) :is(.kb-drive__choice-options, .kb-drive__choice-how) {
     display: none;
   }
 
