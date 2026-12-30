@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use kb_core::config::CorpusKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,6 +22,10 @@ pub struct KbSummary {
     /// `None` for ordinary artifact corpora. Lets the SPA render the
     /// `/memory` view distinct from kb-docs/research.
     pub memory_scope: Option<String>,
+    /// What this corpus holds: `"documents"` | `"memory"` | `"sessions"` |
+    /// `"files"`. For display only: it decides which list or page shows the
+    /// corpus, never access, recall or ranking.
+    pub kind: CorpusKind,
     /// R0-opt-in — `[kb.foo] default_search_category` (e.g.
     /// `"memory-session"` on a sessions corpus). `None` when this kb has no
     /// configured default. Lets the SPA offer a one-click "make searchable
@@ -66,6 +71,8 @@ pub struct KbConfigSummary {
     pub name: String,
     pub path: String,
     pub memory_scope: Option<String>,
+    /// See [`KbSummary::kind`].
+    pub kind: CorpusKind,
     pub default_search_category: Option<String>,
     pub code_url: Option<String>,
     /// CONVREADER — see [`KbSummary::code_repos`]; omitted when empty.
@@ -111,6 +118,7 @@ pub(crate) fn config_summaries(state: &KbHandles) -> Vec<KbConfigSummary> {
             name: name.to_string(),
             path: ctx.source_path.to_string_lossy().to_string(),
             memory_scope: ctx.memory_scope.clone(),
+            kind: ctx.kind,
             default_search_category: ctx.default_search_category.clone(),
             code_url: ctx.code_url.clone(),
             code_repos: declared_repos(ctx),
@@ -154,6 +162,7 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                 doc_count,
                 last_index_at,
                 memory_scope: ctx.memory_scope.clone(),
+                kind: ctx.kind,
                 default_search_category: ctx.default_search_category.clone(),
                 code_url: ctx.code_url.clone(),
                 code_repos: declared_repos(ctx),

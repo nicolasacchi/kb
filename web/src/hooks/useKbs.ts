@@ -3,7 +3,7 @@ import { fetchKbs } from "../api/client";
 
 // Shared kb-list query. One cached ["kbs"] entry across the whole app —
 // dedupes the formerly ad-hoc fetchKbs() callers and, crucially, gives every
-// "active kb" derivation a STABLE order: the kbs[0] fallback no longer shifts
+// "active kb" derivation a STABLE order: the default corpus no longer shifts
 // when an independent fetch happens to resolve in a different order
 // mid-session. The kb set is fixed at daemon start (adding a kb is a config
 // edit + restart, invariant #13), so the staleTime: Infinity default in

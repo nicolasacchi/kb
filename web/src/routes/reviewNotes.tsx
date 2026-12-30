@@ -5,6 +5,7 @@ import { useKbs } from "../hooks/useKbs";
 import { useReviewNotes } from "../hooks/useReviewNotes";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { anchorLabel } from "../lib/commentFmt";
+import { groupByKind } from "../lib/corpora";
 import { plainMarkdown } from "../lib/plainMarkdown";
 import { buildCiteUrl } from "../lib/quote";
 import { relativeAge } from "../lib/time";
@@ -156,10 +157,15 @@ export default function ReviewNotesRoute() {
             onChange={(e) => write({ kb: e.target.value })}
           >
             <option value="">every corpus</option>
-            {kbs.map((k) => (
-              <option key={k.name} value={k.name}>
-                {k.name}
-              </option>
+            {/* All of them: a note can sit on a memory too. */}
+            {groupByKind(kbs).map((g) => (
+              <optgroup key={g.kind} label={g.title}>
+                {g.rows.map((k) => (
+                  <option key={k.name} value={k.name}>
+                    {k.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>

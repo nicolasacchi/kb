@@ -14,7 +14,7 @@ const st = vi.hoisted(() => ({
   inbox: 0,
   phase: "idle" as string,
 }));
-vi.mock("../../hooks/useActiveKb", () => ({ useExplicitKb: () => null }));
+vi.mock("../../hooks/useDocumentKb", () => ({ useNavKb: () => null }));
 vi.mock("../../hooks/useNavState", () => {
   const state = () => ({ terminalAdmitted: st.admitted, blockedTerms: st.blocked });
   return {

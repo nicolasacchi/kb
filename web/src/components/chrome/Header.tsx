@@ -6,6 +6,7 @@ import { useIdentity } from "../../hooks/useArtifactHost";
 import { useInbox } from "../../hooks/useInbox";
 import { useKbs } from "../../hooks/useKbs";
 import { useActiveKb, useExplicitKb } from "../../hooks/useActiveKb";
+import { useNavKb } from "../../hooks/useDocumentKb";
 import { useSavedQueries } from "../../hooks/useSavedQueries";
 import { useUrl } from "../../hooks/useUrl";
 import { cycleTheme, loadPrefs, PREFS_CHANGED_EVENT } from "../../api/prefs";
@@ -71,11 +72,12 @@ export default function Header({
   const siblingChip = useSiblingChip();
 
   const { data: kbs = [] } = useKbs();
-  // Resolved kb drives the workspace pill (never blank once kbs load); the
-  // explicit kb (no first-kb fallback) is what the nav links carry, so an
-  // unscoped view stays kb-less.
+  // Resolved kb drives the workspace pill (never blank once kbs load) and the
+  // explicit kb says whether it is in force. The doors carry `navKb`: a corpus
+  // of documents only, null on an unscoped view.
   const activeKb = useActiveKb() || "";
   const explicitKb = useExplicitKb();
+  const navKb = useNavKb();
   const navItems = useNavItems();
   // The reader (/a/:kb/*) and list detail (/lists/:kb/:id) own their kb in
   // the path, so switching the workspace there must LEAVE to the gallery —
@@ -143,7 +145,7 @@ export default function Header({
             <DoorStrip
               items={navItems}
               pathname={loc.pathname}
-              kb={explicitKb}
+              kb={navKb}
             />
           </>
         }
@@ -249,7 +251,7 @@ function AnchorPill() {
   const { count } = useAnchors();
   // Carry the active space so the corkboard keeps the workspace pill put,
   // even though /anchors itself renders the cross-kb count.
-  const kb = useExplicitKb();
+  const kb = useNavKb();
   if (count === 0) return null;
   const text = `${count} anchored artifact${count === 1 ? "" : "s"}`;
   return (

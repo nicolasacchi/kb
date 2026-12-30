@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { currentDaemonBase } from "../../api/base";
 import { fetchKbs, type KbSummary } from "../../api/client";
+import { groupByKind } from "../../lib/corpora";
 import ConfirmModal from "./ConfirmModal";
 import { Icon } from "@kb/ui/icons";
 
@@ -23,6 +24,7 @@ type Pending =
 
 export default function Admin() {
   const [kbs, setKbs] = useState<KbSummary[]>([]);
+  const groups = groupByKind(kbs);
   const [pending, setPending] = useState<Pending>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,30 +110,41 @@ export default function Admin() {
               </tr>
             </thead>
             <tbody>
-              {kbs.map((k) => (
-                <tr key={k.name}>
-                  <td>
-                    <code>{k.name}</code>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="settings__btn settings__btn--sm settings__btn--danger"
-                      onClick={() => setPending({ kind: "drop", kb: k.name })}
-                    >
-                      <Icon.Trash aria-hidden="true" /> drop kb
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="settings__btn settings__btn--sm settings__btn--danger"
-                      onClick={() => setPending({ kind: "purge", kb: k.name })}
-                    >
-                      <Icon.Trash aria-hidden="true" /> purge history
-                    </button>
-                  </td>
-                </tr>
+              {groups.map((g) => (
+                <Fragment key={g.kind}>
+                  {groups.length > 1 && (
+                    <tr>
+                      <th scope="colgroup" colSpan={3}>
+                        {g.title}
+                      </th>
+                    </tr>
+                  )}
+                  {g.rows.map((k) => (
+                    <tr key={k.name}>
+                      <td>
+                        <code>{k.name}</code>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="settings__btn settings__btn--sm settings__btn--danger"
+                          onClick={() => setPending({ kind: "drop", kb: k.name })}
+                        >
+                          <Icon.Trash aria-hidden="true" /> drop kb
+                        </button>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="settings__btn settings__btn--sm settings__btn--danger"
+                          onClick={() => setPending({ kind: "purge", kb: k.name })}
+                        >
+                          <Icon.Trash aria-hidden="true" /> purge history
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </Fragment>
               ))}
             </tbody>
           </table>

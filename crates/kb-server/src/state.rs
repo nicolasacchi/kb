@@ -315,6 +315,10 @@ pub struct KbContext {
     /// memory corpora without re-reading config. `None` → not a memory
     /// corpus.
     pub memory_scope: Option<String>,
+    /// What this corpus holds, for display ([`KbConfig::corpus_kind`]),
+    /// decided once at bring-up. A config edit restarts the daemon in
+    /// process (#13), so it cannot go stale. Never an access decision.
+    pub kind: kb_core::config::CorpusKind,
     /// R0-opt-in — `[kb.foo] default_search_category`, threaded from the
     /// `KbSection` so `routes/search.rs`'s single-kb (`scope=one`) path can
     /// default a `?category`-less request to it (e.g. `"memory-session"` on

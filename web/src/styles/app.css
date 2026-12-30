@@ -2482,6 +2482,13 @@ select:focus-visible,
   font-weight: 600;
   color: var(--ink);
 }
+/* What the corpora below hold (Documents, Files, Memories, Sessions). */
+.settings__group {
+  margin: var(--pad-2) 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-mute);
+}
 .settings__coming {
   display: flex;
   flex-direction: column;

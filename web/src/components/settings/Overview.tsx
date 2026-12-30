@@ -5,7 +5,10 @@ import {
   type KbStats,
 } from "../../api/client";
 import { useMetrics } from "../../hooks/useMetrics";
+import { useKbs } from "../../hooks/useKbs";
+import { withKinds } from "../../lib/corpora";
 import ClientErrorsLine from "./ClientErrorsLine";
+import KbGroups from "./KbGroups";
 
 // Overview tab. Fleet-level KPI tiles at the top from /api/stats
 // (doc + open-errors totals) and live signals from `metrics.tick`
@@ -28,6 +31,8 @@ export function storageQueueTone(
 
 export default function Overview() {
   const [stats, setStats] = useState<CrossStats | null>(null);
+  // The stats name each corpus; the kb list says what it holds.
+  const { data: kbs } = useKbs();
   const [error, setError] = useState<string | null>(null);
   const metrics = useMetrics(true);
 
@@ -107,14 +112,12 @@ export default function Overview() {
 
       <section aria-label="kb cards">
         <h3 className="settings__h3">kbs on this daemon</h3>
-        <div className="dash__cards">
-          {stats?.kbs.map((k) => (
-            <KbCard key={k.name} kb={k} />
-          ))}
-          {stats && stats.kbs.length === 0 && (
-            <div className="settings__hint">no kbs configured</div>
-          )}
-        </div>
+        <KbGroups rows={withKinds(stats?.kbs ?? [], kbs)} rowsClass="dash__cards">
+          {(k) => <KbCard key={k.name} kb={k} />}
+        </KbGroups>
+        {stats && stats.kbs.length === 0 && (
+          <div className="settings__hint">no kbs configured</div>
+        )}
       </section>
     </div>
   );

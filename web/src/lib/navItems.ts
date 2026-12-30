@@ -15,8 +15,8 @@ import { Icon } from "@kb/ui/icons";
 
 export type NavId = "library" | "search" | "memory" | "worklog" | "terminals" | "lists";
 
-// Context handed to every href builder: the EXPLICIT active kb — the
-// path/query kb with no first-kb fallback (see useExplicitKb). A non-null kb
+// Context handed to every href builder: the document corpus the page is about,
+// with no first-kb fallback (see useNavKb). A non-null kb
 // is carried into the destination so navigating between sections keeps the
 // user's space; a null kb leaves the URL kb-less so an unscoped view stays
 // clean.
@@ -111,7 +111,9 @@ export const NAV_ITEMS: NavItem[] = [
     id: "memory",
     label: "Memory",
     Glyph: Icon.Brain,
-    href: ({ kb }) => withKb("/memory", kb),
+    // No kb: `/memory?kb=X` means "only the memories visible to X", and a door
+    // must not narrow the page without saying so.
+    href: () => "/memory",
     isActive: (p) => p === "/memory",
   },
   {

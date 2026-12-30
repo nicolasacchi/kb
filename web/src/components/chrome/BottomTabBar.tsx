@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
 import { StateMark } from "@kb/ui/StateMark";
-import { useExplicitKb } from "../../hooks/useActiveKb";
+import { useNavKb } from "../../hooks/useDocumentKb";
 import { useDaemonStatus } from "../../hooks/useDaemonStatus";
 import { useInbox } from "../../hooks/useInbox";
 import { useNavItems, useNavState } from "../../hooks/useNavState";
@@ -31,7 +31,7 @@ export default function BottomTabBar({
   warnings?: string[];
 }) {
   const loc = useLocation();
-  const kb = useExplicitKb();
+  const kb = useNavKb();
   const state = useNavState();
   const navItems = useNavItems();
   const { totalOpen } = useInbox();
@@ -110,7 +110,7 @@ export default function BottomTabBar({
                 ) : null,
             });
           case "memory":
-            return tab(id, { to: withKb("/memory", kb), label: "Memory", Glyph: Icon.Brain, active: p === "/memory" });
+            return tab(id, { to: "/memory", label: "Memory", Glyph: Icon.Brain, active: p === "/memory" });
           case "inbox":
             return tab(id, {
               to: "/inbox",

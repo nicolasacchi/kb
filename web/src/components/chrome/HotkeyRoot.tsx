@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { KeyboardHelp } from "@kb/ui/keys/KeyboardHelp";
 import { WhichKey } from "@kb/ui/keys/WhichKey";
-import { useExplicitKb } from "../../hooks/useActiveKb";
+import { useNavKb } from "../../hooks/useDocumentKb";
 import { useArtifactHostSuffix } from "../../hooks/useArtifactHost";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { useModalLayer } from "../../hooks/useModalLayer";
@@ -104,13 +104,14 @@ export default function HotkeyRoot() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
-  // The chord targets carry the active space forward (a `g m` from a reader
-  // lands on /memory scoped to that artifact's kb, not the first kb). Read
+  // The chord targets carry the active space forward (a `g l` from a reader
+  // lands on /lists scoped to that artifact's kb, not the first kb), a corpus of
+  // documents only. Memory takes none: `?kb=` narrows it. Read
   // through a ref so the keydown listener sees the latest kb without
   // re-subscribing on every navigation. Settings stays global (no kb).
-  const explicitKb = useExplicitKb();
-  const kbRef = useRef(explicitKb);
-  kbRef.current = explicitKb;
+  const navKb = useNavKb();
+  const kbRef = useRef(navKb);
+  kbRef.current = navKb;
   // W2.6b — marks needs the CURRENT route's kb + source-relative path (to
   // know what "here" means for `m <letter>`), which `useLocation()` alone
   // can't give the effect below without re-subscribing its listener on
@@ -218,7 +219,7 @@ export default function HotkeyRoot() {
           navigate(withKb("/?view=atlas", kbRef.current));
           return;
         case "nav.memory":
-          navigate(withKb("/memory", kbRef.current));
+          navigate("/memory");
           return;
         case "nav.lists":
           navigate(withKb("/lists", kbRef.current));

@@ -727,6 +727,25 @@
   color: var(--ink);
 }
 
+/* The way on to memories and sessions, under the results. */
+.kb-search__elsewhere {
+  margin: var(--pad-3) 0 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-search__elsewhere a {
+  color: var(--accent-soft);
+}
+@media (max-width: 860px) {
+  .kb-search__elsewhere a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
 /* F5 — the Cmd+K popup's "escalate to full search" footer affordance. */
 .cmdk__seeall {
   flex: none;

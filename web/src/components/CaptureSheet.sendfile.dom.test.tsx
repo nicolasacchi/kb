@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 const m = vi.hoisted(() => ({ identity: { terminal_admitted: true } as { terminal_admitted: boolean } | null }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => m.identity }));
 vi.mock("../hooks/useKbs", () => ({ useKbs: () => ({ data: [{ name: "docs" }] }) }));
-vi.mock("../hooks/useActiveKb", () => ({ useActiveKb: () => "docs" }));
+vi.mock("../hooks/useDocumentKb", () => ({ useDocumentKb: () => "docs" }));
 
 import CaptureSheet from "./CaptureSheet";
 

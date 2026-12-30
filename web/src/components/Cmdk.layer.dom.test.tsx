@@ -3,15 +3,16 @@
 // named to assistive tech, and closing gives the keyboard back to what opened it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, createEvent } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { useState } from "react";
 import Cmdk from "./Cmdk";
+import { fetchSessions } from "../api/sessions";
 
 const search = vi.hoisted(() => ({
   state: { hits: [] as unknown[], ms: 0, embedMs: 0, cacheHit: false, loading: false, error: null as string | null },
 }));
 vi.mock("../hooks/useSearch", () => ({ useSearch: () => search.state }));
-vi.mock("../hooks/useActiveKb", () => ({ useExplicitKb: () => "docs" }));
+vi.mock("../hooks/useDocumentKb", () => ({ useNavKb: () => "docs" }));
 vi.mock("../hooks/useCodeUrlForKb", () => ({ useCodeUrlForKb: () => null }));
 vi.mock("../hooks/useNavState", () => ({ useNavItems: () => [] }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
@@ -109,6 +110,34 @@ describe("the command palette as a layer", () => {
     render(<App at="/a/docs/plan.html" />);
     openIt();
     expect(screen.getByRole("option", { name: /reading list…/ })).toBeTruthy();
+  });
+
+  describe("a session row", () => {
+    const Where = () => <output data-testid="where">{useLocation().pathname + useLocation().search}</output>;
+    const openSession = async () => {
+      vi.mocked(fetchSessions).mockResolvedValueOnce([
+        { session_id: "s 1", title: "zebra crossing", message_count: 3, memory_count: 0 },
+      ] as never);
+      render(
+        <MemoryRouter>
+          <Cmdk kb="docs" onClose={() => {}} />
+          <Where />
+        </MemoryRouter>,
+      );
+      fireEvent.change(input(), { target: { value: "zebra" } });
+      return screen.findByRole("option", { name: /zebra crossing/ });
+    };
+
+    it("opens the session itself on a click", async () => {
+      fireEvent.click(await openSession());
+      expect(screen.getByTestId("where").textContent).toBe("/sessions/s%201");
+    });
+
+    it("opens the session itself on Enter", async () => {
+      await openSession();
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(screen.getByTestId("where").textContent).toBe("/sessions/s%201");
+    });
   });
 
   it("a search the kb cannot run offers the one it can", () => {

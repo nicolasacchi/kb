@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchKbs, promoteMemory, type KbSummary } from "../api/client";
+import { useDocumentKb } from "../hooks/useDocumentKb";
+import { offeredKb, onlyDocumentCorpora } from "../lib/corpora";
 
-// v0.13 D7 — confirm modal for promoting a memory to a non-memory kb.
+// v0.13 D7 — confirm modal for promoting a memory to a document corpus.
 // The design called for a confirm-before-destructive dialog: this
-// surfaces the destination picker (non-memory kbs only) + the plain-
+// surfaces the destination picker (document corpora only) + the plain-
 // language description of what promotion does ("becomes a permanent
 // HTML file in the workspace") + a primary action that fires the
 // daemon route.
@@ -22,7 +24,9 @@ export default function MemoryPromoteModal({
 }) {
   const dlgRef = useRef<HTMLDialogElement | null>(null);
   const [kbs, setKbs] = useState<KbSummary[]>([]);
-  const [destKb, setDestKb] = useState<string>("");
+  const [chosenKb, setDestKb] = useState<string>("");
+  const documentKb = useDocumentKb();
+  const destKb = offeredKb(kbs, chosenKb || documentKb);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,12 +35,9 @@ export default function MemoryPromoteModal({
     if (dlg && !dlg.open) dlg.showModal();
     fetchKbs()
       .then((all) => {
-        // Non-memory kbs only — the daemon also refuses sideways promotion
-        // (memory → memory) with a 400, so filtering client-side is just
-        // a nicer UX.
-        const eligible = all.filter((k) => !k.memory_scope);
-        setKbs(eligible);
-        if (eligible.length > 0) setDestKb(eligible[0].name);
+        // Document corpora only, and none when there are none: the daemon
+        // refuses sideways promotion (memory to memory) with a 400.
+        setKbs(onlyDocumentCorpora(all));
       })
       .catch((e) => setError(String(e)));
   }, []);
@@ -84,7 +85,7 @@ export default function MemoryPromoteModal({
             disabled={busy || kbs.length === 0}
           >
             {kbs.length === 0 ? (
-              <option value="">no eligible kb</option>
+              <option value="">No document corpus configured.</option>
             ) : (
               kbs.map((k) => (
                 <option key={k.name} value={k.name}>

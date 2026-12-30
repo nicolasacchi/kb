@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import Memory from "./memory";
 import ConfirmProvider from "../components/ConfirmProvider";
-import { fetchMemoryList, type RecallHit } from "../api/client";
+import { fetchKbs, fetchMemoryList, type RecallHit } from "../api/client";
 import { installMemStorage } from "../lib/memStorage.testutil";
 
 vi.mock("../hooks/useIsMobile", async (importOriginal) => {
@@ -49,11 +49,11 @@ const ALL: RecallHit[] = Array.from({ length: TOTAL }, (_, i) => ({
 }));
 
 const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-const page = (client = newClient()) =>
+const page = (client = newClient(), at = "/memory") =>
   render(
     <QueryClientProvider client={client}>
       <ConfirmProvider>
-        <MemoryRouter initialEntries={["/memory"]}>
+        <MemoryRouter initialEntries={[at]}>
           <Memory />
         </MemoryRouter>
       </ConfirmProvider>
@@ -97,6 +97,22 @@ afterEach(() => {
 });
 
 describe("Memory: page after page", () => {
+  it("every page asks for the chosen project", async () => {
+    vi.mocked(fetchKbs).mockResolvedValueOnce([
+      { name: "memory-alpha", kind: "memory", memory_scope: "project" },
+      { name: "memory-beta", kind: "memory", memory_scope: "project" },
+    ] as never);
+    page(newClient(), "/memory?scope=project&project=memory-beta");
+    await loaded(50);
+    scrollTo(32 * ROW);
+    await loaded(100);
+    const calls = vi.mocked(fetchMemoryList).mock.calls.map(([o]) => [o.scope, o.project, o.cursor]);
+    expect(calls).toEqual([
+      ["project", "memory-beta", null],
+      ["project", "memory-beta", "50"],
+    ]);
+  });
+
   it("asks for the next page near the end and not before, and draws only the rows near the window", async () => {
     page();
     await loaded(50);

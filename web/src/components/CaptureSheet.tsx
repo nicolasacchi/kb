@@ -3,8 +3,9 @@ import type { ClipboardEvent as RClipboardEvent, DragEvent as RDragEvent } from 
 import { useNavigate } from "react-router-dom";
 import { captureUpload } from "../api/capture";
 import { useKbs } from "../hooks/useKbs";
-import { useActiveKb } from "../hooks/useActiveKb";
+import { useDocumentKb } from "../hooks/useDocumentKb";
 import { artifactHref } from "../lib/artifactHref";
+import { documentCorpora, offeredKb } from "../lib/corpora";
 import { DRAFT_TAG } from "../lib/draft";
 import { buildPastedFile, type PasteFormat } from "../lib/pasteFile";
 import { toast } from "../lib/toast";
@@ -28,9 +29,9 @@ import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 // box (C1) stages nothing itself — its contents are only synthesized into a
 // `File` (`buildPastedFile`) and joined onto the batch at submit time.
 //
-// Deliberately does NOT filter memory-scope kbs out of the picker (unlike
-// MemoryPromoteModal) — the capture endpoint has no such server-side
-// restriction, so showing every configured kb matches what actually works.
+// The picker offers places for DOCUMENTS (lib/corpora.ts) and starts on the
+// one the user is in or was in last. The capture route still accepts any
+// configured kb: `kb capture` can write anywhere.
 
 const ACCEPT = ".md,.markdown,.html,.htm,.txt";
 
@@ -40,9 +41,13 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
-  const { data: kbs = [] } = useKbs();
-  const defaultKb = useActiveKb();
-  const [kb, setKb] = useState("");
+  const { data: allKbs } = useKbs();
+  const kbs = documentCorpora(allKbs ?? []);
+  // Derived, never seeded into state: the first render can come before the kb
+  // list, when a memory on screen cannot be told from a document yet.
+  const documentKb = useDocumentKb();
+  const [chosenKb, setKb] = useState("");
+  const kb = offeredKb(kbs, chosenKb || documentKb);
   const [picked, setPicked] = useState<PickedFile[]>([]);
   const [pasteText, setPasteText] = useState("");
   const [pasteFormat, setPasteFormat] = useState<PasteFormat>("md");
@@ -67,13 +72,6 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
   const pasteRef = useRef<HTMLTextAreaElement | null>(null);
   const [detent, setDetent] = useState<Detent>("peek");
   const [optionsOpen, setOptionsOpen] = useState(false);
-
-  // Seed the kb picker from the active kb once it's known; leaves the
-  // user's own pick alone thereafter.
-  useEffect(() => {
-    if (kb || !defaultKb) return;
-    setKb(defaultKb);
-  }, [defaultKb, kb]);
 
   useEffect(() => {
     if (isMobile) return; // the Sheet owns focus + restore on phone

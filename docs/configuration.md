@@ -1526,6 +1526,29 @@ link below it is not followed out of the folder: a file it leads to outside
 | `code_repos` | table | empty | CONVREADER — operator-declared map from an ABSOLUTE repo root, as it appears in captured session paths, to the kb-code repo name: `code_repos = { "/work/example" = "example" }`. Used only by the SPA's Conversation view (with this kb's `code_url`) to open a file chip at its line and a commit chip at its commit page in the kb-code reader; a path under no declared root stays a copy chip, a worktree root misses unless declared, and the longest root wins on a `/` boundary. A declared CLAIM, never a trust class: kb makes no call to kb-code and persists nothing, and kb-code validates the path when the reader opens. Keys must be normalised absolute paths (no trailing slash, no `//`, no `.`/`..` segment, not `/`); names match `[A-Za-z0-9][A-Za-z0-9._-]*`; a bad entry is a hard config error. Exposed on `GET /api/kbs` (omitted when empty) beside `path`, to the same callers. |
 | `id_patterns` | [string] | `[]` | Dated-slug regexes for the lookup ticket arm (`GET /api/kb/{kb}/lookup`). Empty: that arm does not run and lookup is unchanged. A non-empty list also enables bare-digit and `#<digit>` tokens. Each entry is compiled once; an invalid regex is ignored with a validation warning, never a route 500. |
 
+### What a corpus holds
+
+The web UI calls a corpus a place of documents. Memories and sessions have
+their own pages, so their corpora are not mixed into its lists of corpora. The
+daemon decides what each corpus holds and sends it as `kind` in
+`GET /api/kbs`. There is no key for it. The first rule that fits wins:
+
+1. `files`: the corpus is the `[terminal.files] kb`.
+2. `sessions`: `default_search_category = "memory-session"`, or the corpus is
+   named exactly `sessions`.
+3. `memory`: `memory_scope` is set.
+4. `documents`: everything else.
+
+A corpus with a `memory_scope` counts as `memory` even when it also holds
+documents: give the documents their own corpus to see them in the lists. When
+no corpus is `documents`, the lists show all of them. `kind` only says where a
+corpus is shown. It changes no name, address, search, recall or permission,
+and the reader and guest hosts keep their own, stricter rules.
+
+What you share from a phone's share sheet goes to `[server.capture]
+default_kb`, or to the first corpus by name. When that first corpus holds
+memories, set `default_kb`.
+
 ### `[kb.<name>.ui]`
 
 Same keys as the top-level `[ui]` (`theme`, `accent`, `density`),

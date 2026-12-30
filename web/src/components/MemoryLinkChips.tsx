@@ -5,6 +5,7 @@ import {
   type KbSummary,
   type RecallHit,
 } from "../api/client";
+import { onlyDocumentCorpora } from "../lib/corpora";
 import { Icon } from "@kb/ui/icons";
 
 /// L9 — chip strip + popover editor for one memory's link set.
@@ -12,7 +13,7 @@ import { Icon } from "@kb/ui/icons";
 /// Renders a ★ pill when the memory is `global`, and one chip per
 /// linked kb. Clicking the cell opens a popover with:
 ///  - a "Global" toggle (★)
-///  - one checkbox per non-memory kb in the daemon
+///  - one checkbox per document corpus in the daemon
 ///  - Save / Cancel buttons
 ///
 /// `onChanged` is fired after a successful PUT so the parent can clear
@@ -81,12 +82,14 @@ export default function MemoryLinkChips({
     return () => document.removeEventListener("mousedown", onDoc, true);
   }, [open]);
 
-  // Non-memory kbs only — linking to another memory corpus doesn't
-  // make sense (and the recall fan-out already covers memory corpora).
-  const targetKbs = useMemo(
-    () => (kbs ?? []).filter((k) => !k.memory_scope),
-    [kbs],
-  );
+  // Document corpora only: linking to another memory corpus doesn't make
+  // sense (and the recall fan-out already covers memory corpora). A corpus the
+  // memory is linked to already is listed whatever it holds, or nobody could
+  // take that link away.
+  const targetKbs = useMemo(() => {
+    const documents = new Set(onlyDocumentCorpora(kbs ?? []).map((k) => k.name));
+    return (kbs ?? []).filter((k) => documents.has(k.name) || (hit.linked_kbs ?? []).includes(k.name));
+  }, [kbs, hit.linked_kbs]);
 
   const toggle = (name: string) => {
     setDraftLinks((prev) =>
@@ -185,7 +188,7 @@ export default function MemoryLinkChips({
             <div className="kb-mem__links-loading">loading kbs…</div>
           ) : targetKbs.length === 0 ? (
             <div className="kb-mem__links-empty">
-              No non-memory kbs configured.
+              No document corpus configured.
             </div>
           ) : (
             <div className="kb-mem__links-list">

@@ -621,7 +621,52 @@ pub fn session_root_problem(root: &str) -> Option<&'static str> {
     None
 }
 
+/// What a corpus holds, for DISPLAY: the web UI lists `Documents` as corpora
+/// and gives memories and sessions their own pages. Decided by
+/// [`KbConfig::corpus_kind`].
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CorpusKind {
+    Documents,
+    Memory,
+    Sessions,
+    Files,
+}
+
 impl KbConfig {
+    /// What the corpus `name` holds. First match wins:
+    ///
+    /// 1. `Files`: it is the `[terminal.files] kb`.
+    /// 2. `Sessions`: [`crate::sessions::is_sessions_corpus`]. Before memory,
+    ///    because a sessions corpus often has a `memory_scope` too.
+    /// 3. `Memory`: `memory_scope` is set.
+    /// 4. `Documents`: everything else, an unknown name included.
+    ///
+    /// DISPLAY ONLY, never an access decision: what the reader and guest
+    /// surfaces may serve is decided by [`Self::reader_refusal`] and
+    /// [`Self::guest_refusal`], which are stricter (they also refuse by name
+    /// prefix, so `memory-notes` without a scope is `Documents` here and
+    /// refused there). Nothing about recall, ranking or grants reads this.
+    pub fn corpus_kind(&self, name: &str) -> CorpusKind {
+        if self.terminal.files_kb() == Some(name) {
+            return CorpusKind::Files;
+        }
+        let section = self
+            .kb
+            .iter()
+            .find(|(k, _)| k.as_str() == name)
+            .map(|(_, v)| v);
+        let category = section.and_then(|s| s.default_search_category.as_deref());
+        if crate::sessions::is_sessions_corpus(name, category) {
+            return CorpusKind::Sessions;
+        }
+        if section.is_some_and(|s| s.memory_scope.is_some()) {
+            return CorpusKind::Memory;
+        }
+        CorpusKind::Documents
+    }
+
     /// The kb that `POST /capture` (the Web Share Target) writes to:
     /// `[server.capture] default_kb` WHEN IT NAMES A CONFIGURED kb, else the
     /// first configured kb. This mirrors the runtime rule in
@@ -5120,6 +5165,73 @@ mod tests {
         let c = KbConfig::from_toml_str(toml_str).unwrap();
         let kb = c.kb.get(&KbName::new("mem").unwrap()).unwrap();
         assert_eq!(kb.memory_scope.as_deref(), Some("project"));
+    }
+
+    #[test]
+    fn corpus_kind_table() {
+        let cfg = KbConfig::from_toml_str(
+            r#"
+            [kb.notes]
+            path = "/srv/notes"
+            [kb.memory]
+            path = "/srv/memory"
+            memory_scope = "global"
+            [kb.memory-alpha]
+            path = "/srv/memory-alpha"
+            memory_scope = "project"
+            [kb.memory-notes]
+            path = "/srv/memory-notes"
+            [kb.sessions]
+            path = "/srv/sessions"
+            memory_scope = "global"
+            [kb.transcripts]
+            path = "/srv/transcripts"
+            default_search_category = "memory-session"
+            [kb.uploads]
+            path = "/srv/uploads"
+            [terminal.files]
+            kb = "uploads"
+            "#,
+        )
+        .unwrap();
+        for (name, want) in [
+            ("notes", CorpusKind::Documents),
+            ("memory", CorpusKind::Memory),
+            ("memory-alpha", CorpusKind::Memory),
+            // A name alone never makes a memory corpus.
+            ("memory-notes", CorpusKind::Documents),
+            // Sessions is tested before the scope.
+            ("sessions", CorpusKind::Sessions),
+            ("transcripts", CorpusKind::Sessions),
+            ("uploads", CorpusKind::Files),
+            ("no-such-kb", CorpusKind::Documents),
+        ] {
+            assert_eq!(cfg.corpus_kind(name), want, "{name}");
+        }
+        // The display kind does not relax the exposure floor.
+        assert!(cfg.reader_refusal("memory-notes").is_some());
+        assert!(cfg.guest_refusal("memory-notes").is_some());
+
+        // The shape the setup command writes (no scope at all), and no
+        // [terminal.files]: the same name is then an ordinary corpus.
+        let bare = KbConfig::from_toml_str(
+            "[kb.sessions]\npath = \"/srv/sessions\"\n[kb.uploads]\npath = \"/srv/uploads\"\n",
+        )
+        .unwrap();
+        assert_eq!(bare.corpus_kind("sessions"), CorpusKind::Sessions);
+        assert_eq!(bare.corpus_kind("uploads"), CorpusKind::Documents);
+    }
+
+    #[test]
+    fn corpus_kind_is_lowercase_on_the_wire() {
+        for (kind, want) in [
+            (CorpusKind::Documents, "\"documents\""),
+            (CorpusKind::Memory, "\"memory\""),
+            (CorpusKind::Sessions, "\"sessions\""),
+            (CorpusKind::Files, "\"files\""),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), want);
+        }
     }
 
     #[test]

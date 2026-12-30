@@ -11,6 +11,7 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { KbSummary } from "../../../api/generated/KbSummary";
+import { documentCorpora, type CorpusRow } from "../../../lib/corpora";
 import { sessionTurnUrl } from "../../../lib/sessionsUrl";
 import { parseWikilink } from "../../../lib/wikilink";
 
@@ -153,11 +154,11 @@ export function tagList(typed: string): string[] {
 
 // ----- the corpus -----
 
-type Corpus = Pick<KbSummary, "name" | "memory_scope" | "project_slugs">;
+type Corpus = CorpusRow & Pick<KbSummary, "project_slugs">;
 
-/** The corpora a note is offered for: every one but the memory corpora, which hold what agents remember. */
+/** The corpora a note is offered for: the ones that hold documents, not what agents remember or said. */
 export function noteCorpora<T extends Corpus>(kbs: readonly T[]): T[] {
-  return kbs.filter((k) => !k.memory_scope);
+  return documentCorpora(kbs);
 }
 
 const CORPUS_KEY = "kb-save-answer-corpus";

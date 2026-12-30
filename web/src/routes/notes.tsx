@@ -3,7 +3,7 @@ import { ListsTabs } from "../components/nav/SectionTabs";
 import { useSearchParams } from "react-router-dom";
 import { useNotes } from "../hooks/useNotes";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { useIdentity } from "../hooks/useArtifactHost";
+import { useDocumentKb } from "../hooks/useDocumentKb";
 import NoteEditor from "../components/NoteEditor";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -32,11 +32,12 @@ function sortedScopes(folders: Map<string, NoteSummary[]>): [string, NoteSummary
 export default function NotesRoute() {
   useDocumentTitle("Notes");
   const { notes, statuses, loading, error, create, whenReadable, refresh } = useNotes();
-  const identity = useIdentity();
+  const documentKb = useDocumentKb();
   const [params, setParams] = useSearchParams();
 
   const focus = params.get("focus"); // "<kb>:<id>"
-  const activeKb = params.get("kb") || identity?.kbs?.[0] || null;
+  // Where a new note goes. The list below still shows every note.
+  const activeKb = params.get("kb") || documentKb;
   const activeFolder = params.get("folder");
 
   const [statusFilter, setStatusFilter] = useState<string | null>(null);

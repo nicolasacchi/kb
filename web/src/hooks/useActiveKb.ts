@@ -1,4 +1,5 @@
 import { matchPath, useLocation, useSearchParams } from "react-router-dom";
+import { defaultKb } from "../lib/corpora";
 import { useKbs } from "./useKbs";
 
 // Single source of truth for "which kb is the user in?".
@@ -19,20 +20,21 @@ function pathKbOf(pathname: string): string | null {
   return null;
 }
 
-// Explicit selection: path kb > ?kb=, with NO first-kb fallback. Use this to
-// BUILD links — a section with no kb selected stays kb-less (clean URLs),
-// while leaving the reader carries the artifact's kb forward.
+// Explicit selection: path kb > ?kb=, with NO first-kb fallback. What the page
+// is about. Links are built from it through `useNavKb` (useDocumentKb.ts).
 export function useExplicitKb(): string | null {
   const loc = useLocation();
   const [params] = useSearchParams();
   return pathKbOf(loc.pathname) || params.get("kb") || null;
 }
 
-// Resolved active kb: the explicit selection, else the first configured kb.
-// Use this for DISPLAY (workspace pill, context-line scope) and as the
-// default search scope — non-null once kbs have loaded.
+// Resolved active kb: the explicit selection, else the first DOCUMENT corpus
+// (lib/corpora.ts). Use this for DISPLAY (workspace pill, context-line scope)
+// and as the default search scope, non-null once kbs have loaded. An explicit
+// memory or sessions corpus is honoured. To build a link that leaves for the
+// documents, see hooks/useDocumentKb.ts.
 export function useActiveKb(): string | null {
   const explicit = useExplicitKb();
   const { data: kbs } = useKbs();
-  return explicit || kbs?.[0]?.name || null;
+  return explicit || defaultKb(kbs);
 }

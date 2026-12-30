@@ -114,7 +114,7 @@ GET  /api/kbs[?counts=false]                list configured kbs. Default: with
                                             doc_count + last_index_at (one
                                             storage-actor read per corpus).
                                             counts=false: config fields only
-                                            (name, path, memory_scope,
+                                            (name, path, memory_scope, kind,
                                             default_search_category,
                                             code_url, code_repos [omitted when
                                             empty], embedding_model,
@@ -130,6 +130,14 @@ GET  /api/kbs[?counts=false]                list configured kbs. Default: with
                                             (bool, read from memory): nothing
                                             is indexed until resume. An older
                                             daemon sends no `paused`.
+                                            Both forms carry `kind`: what the
+                                            corpus holds, one of `documents`,
+                                            `memory`, `sessions`, `files`. For
+                                            display only (which list or page
+                                            shows it): never access, recall or
+                                            ranking. How it is decided:
+                                            docs/configuration.md,
+                                            "What a corpus holds".
 GET  /api/kb/{kb}/sources                   sources in a kb
 GET  /api/kb/{kb}/docs[?offset=N&limit=N&projection=slim|default|atlas
    &folder=PATH&folder_exact=1&tags=CSV&caps=CSV&since=7d|30d|all&index=1

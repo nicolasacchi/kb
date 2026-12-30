@@ -3992,6 +3992,16 @@ a.kb-idschip:hover {
   font-size: var(--fs-sm);
   cursor: pointer;
 }
+.kb-mem__project {
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
 .kb-mem__scope button:hover,
 .kb-mem__sortbtn:hover {
   background: var(--bg-card-hi);

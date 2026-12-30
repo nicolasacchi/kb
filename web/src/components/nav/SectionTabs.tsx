@@ -1,5 +1,5 @@
 import { Link, useLocation } from "react-router-dom";
-import { useExplicitKb } from "../../hooks/useActiveKb";
+import { useNavKb } from "../../hooks/useDocumentKb";
 import { LISTS_TABS, WORKLOG_TABS, type SectionTab } from "../../lib/navItems";
 
 // OL-L2 — a labelled sub-nav row for a door that owns more than one page
@@ -13,7 +13,7 @@ export function SectionTabs({
   tabs: SectionTab[];
 }) {
   const { pathname } = useLocation();
-  const kb = useExplicitKb();
+  const kb = useNavKb();
   return (
     <nav className="kb-sectiontabs" aria-label={label}>
       {tabs.map((tab) => {

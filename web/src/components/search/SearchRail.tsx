@@ -55,7 +55,7 @@ export type SearchRailProps = {
   // R0-opt-in — the active kb's configured `[kb.foo] default_search_category`
   // (architecture invariant #11), e.g. `"memory-session"` on a sessions
   // corpus. `undefined`/`null` when the kb has none configured. Drives the
-  // "include session transcripts" toggle's checked state below.
+  // "only session transcripts" toggle's checked state below.
   defaultSearchCategory?: string | null;
   // Generic URL writers from the route's useUrl — leaf facets map straight
   // to params (single value via `set`, related pairs via `setMany`).
@@ -64,7 +64,7 @@ export type SearchRailProps = {
 };
 
 // R0-opt-in checked-state derivation (architecture invariant #11): the
-// "include session transcripts" toggle reflects the EFFECTIVE outcome, not
+// "only session transcripts" toggle reflects the EFFECTIVE outcome, not
 // merely "is `category` literally present" — true when the SPA explicitly
 // asked for it (`category === "memory-session"`), OR when the request is
 // single-kb, `category` is genuinely absent, and the active kb is
@@ -196,11 +196,11 @@ export default function SearchRail({
       <FilterSection id="category" title="Category" count={category ? 1 : 0}>
         <RailToggleGroup
           options={[
-            { value: "memory-session", label: "include session transcripts" },
+            { value: "memory-session", label: "only session transcripts" },
           ]}
           active={sessionsChecked ? new Set(["memory-session"]) : new Set()}
           onToggle={onSessionsToggle}
-          ariaLabel="include session transcripts"
+          ariaLabel="only session transcripts"
         />
         <RailTextInput
           value={category}

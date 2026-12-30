@@ -17,7 +17,10 @@ import {
   type DaemonConfig,
   type FieldError,
 } from "../../api/config";
+import { useKbs } from "../../hooks/useKbs";
+import { withKinds } from "../../lib/corpora";
 import ConfirmModal from "./ConfirmModal";
+import KbGroups from "./KbGroups";
 import {
   DefaultsEditor,
   type Errors,
@@ -56,6 +59,7 @@ function newOriginFor(addr: string): string | null {
 }
 
 export default function DaemonConfig() {
+  const { data: kbs } = useKbs();
   const [phase, setPhase] = useState<Phase>("loading");
   const [rawConfig, setRawConfig] = useState<DaemonConfig | null>(null);
   const [draft, setDraft] = useState<DaemonConfig | null>(null);
@@ -277,18 +281,20 @@ export default function DaemonConfig() {
               <code>kb add &lt;path&gt;</code>).
             </p>
           )}
-          {kbNames.map((name) => (
-            <PerKbEditor
-              key={name}
-              name={name}
-              value={draft.kb[name]}
-              errors={fieldErrors}
-              models={models}
-              onChange={(kbSection) =>
-                setDraft({ ...draft, kb: { ...draft.kb, [name]: kbSection } })
-              }
-            />
-          ))}
+          <KbGroups rows={withKinds(kbNames.map((name) => ({ name })), kbs)} level="h3">
+            {({ name }) => (
+              <PerKbEditor
+                key={name}
+                name={name}
+                value={draft.kb[name]}
+                errors={fieldErrors}
+                models={models}
+                onChange={(kbSection) =>
+                  setDraft({ ...draft, kb: { ...draft.kb, [name]: kbSection } })
+                }
+              />
+            )}
+          </KbGroups>
           <NewKbCard
             existingNames={kbNames}
             onAdd={(name, path) =>

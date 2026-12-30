@@ -40,7 +40,7 @@ const PAGE = {
 let paths: string[] = [];
 const kbReads = (): number => paths.filter((p) => p.endsWith("/api/kbs")).length;
 
-function stubDaemon(kbsStatus = 200, docs: () => { body: unknown; status?: number } = () => ({ body: PAGE })): void {
+function stubDaemon(kbsStatus = 200, docs: () => { body: unknown; status?: number } = () => ({ body: PAGE }), kbs: unknown[] = KBS): void {
   paths = [];
   vi.stubGlobal(
     "fetch",
@@ -49,7 +49,7 @@ function stubDaemon(kbsStatus = 200, docs: () => { body: unknown; status?: numbe
       paths.push(path);
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-      if (path.endsWith("/api/kbs")) return json(kbsStatus === 200 ? KBS : {}, kbsStatus);
+      if (path.endsWith("/api/kbs")) return json(kbsStatus === 200 ? kbs : {}, kbsStatus);
       if (path.endsWith("/docs")) {
         const { body, status } = docs();
         return json(body, status);
@@ -120,6 +120,27 @@ describe("the Library's kb list", () => {
     stubDaemon(500);
     render(tree(client(), true));
     expect((await screen.findByRole("alert")).textContent).toContain("500");
+  });
+});
+
+describe("the Library's default corpus", () => {
+  it("is the first one that holds documents, and nothing is asked of the memories", async () => {
+    stubDaemon(200, undefined, [
+      { name: "memory", path: "/srv/memory", doc_count: 1, project_slugs: [], kind: "memory", memory_scope: "global" },
+      { name: "notes", path: "/srv/notes", doc_count: 1, project_slugs: [], kind: "documents", memory_scope: null },
+    ]);
+    render(tree(client(), true));
+    expect((await screen.findByTestId("grid")).textContent).toBe("notes:1");
+    expect(paths.filter((p) => p.includes("/kb/memory/"))).toEqual([]);
+  });
+
+  it("an address that names a memory corpus is still honoured", async () => {
+    stubDaemon(200, undefined, [
+      { name: "memory", path: "/srv/memory", doc_count: 1, project_slugs: [], kind: "memory", memory_scope: "global" },
+      { name: "notes", path: "/srv/notes", doc_count: 1, project_slugs: [], kind: "documents", memory_scope: null },
+    ]);
+    render(tree(client(), true, "/?kb=memory"));
+    expect((await screen.findByTestId("grid")).textContent).toBe("memory:1");
   });
 });
 

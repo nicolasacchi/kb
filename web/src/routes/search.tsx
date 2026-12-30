@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useUrl } from "../hooks/useUrl";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useSearchResults } from "../hooks/useSearchResults";
 import { useReadingProgress } from "../hooks/useReadingProgress";
 import { useRovingCursor } from "../hooks/useRovingCursor";
-import { type SearchHit, type SearchMode } from "../api/client";
+import { type KbSummary, type SearchHit, type SearchMode } from "../api/client";
 import { recordSearch } from "../api/history";
 import { artifactHref } from "../lib/artifactHref";
+import { defaultKb, kindOf, type CorpusRow } from "../lib/corpora";
 import { followCursor } from "../lib/cursorFocus";
 import { useKbs } from "../hooks/useKbs";
 import SearchResultCard, { type SearchResultCardProps } from "../components/search/SearchResultCard";
@@ -20,6 +21,7 @@ import {
   kbHasNoEmbeddingModel,
   searchMode,
 } from "../lib/searchControls";
+import { groupByKb, hitKb, MEMORIES_KEY, searchSections } from "../lib/searchSections";
 import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import SearchViewBar from "../components/search/SearchViewBar";
@@ -40,25 +42,11 @@ import {
 } from "../lib/searchSort";
 
 const DEFAULT_LIMIT = 50;
+const NO_KBS: KbSummary[] = [];
 
 function clampLimit(n: number): number {
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIMIT;
   return Math.min(200, Math.max(20, Math.round(n)));
-}
-
-// Group federated (scope=all) hits by their originating corpus,
-// most-hits-first so the most relevant corpus leads.
-function groupByKb(hits: SearchHit[]): { kb: string; hits: SearchHit[] }[] {
-  const m = new Map<string, SearchHit[]>();
-  for (const h of hits) {
-    const k = h.kb ?? "(unknown)";
-    const arr = m.get(k);
-    if (arr) arr.push(h);
-    else m.set(k, [h]);
-  }
-  return [...m.entries()]
-    .map(([kb, hs]) => ({ kb, hits: hs }))
-    .sort((a, b) => b.hits.length - a.hits.length);
 }
 
 // Track F — the full search page. A deeper, URL-driven companion to the
@@ -121,18 +109,18 @@ export default function SearchRoute() {
         ? "desc"
         : defaultSearchDir(sort);
 
-  // kb resolution: explicit ?kb wins; else the first configured corpus.
+  // kb resolution: explicit ?kb wins; else the first document corpus.
   // `scope=all` ignores kb on the wire (federated fan-out). K1 — the shared
-  // ["kbs"] query (not a private fetch) so the kbs[0] default matches the
+  // ["kbs"] query (not a private fetch) so the default matches the
   // header pill's resolution and never shifts on a racing fetch order (#23).
-  const { data: kbs = [], isPending: kbsPending } = useKbs();
-  const activeKb = params.get("kb") || kbs[0]?.name || undefined;
+  const { data: kbs = NO_KBS, isPending: kbsPending } = useKbs();
+  const activeKb = params.get("kb") || defaultKb(kbs) || undefined;
   const mode: SearchMode = searchMode(askedMode, kbHasNoEmbeddingModel(kbs, scope, activeKb));
   // Which mode is the default depends on the kb's model: with no mode in the
   // address the search waits for the kb list instead of asking twice.
   const wireKb = scope === "all" || (kbsPending && !askedMode) ? undefined : activeKb;
   // R0-opt-in (architecture invariant #11) — looked up so the rail's
-  // "include session transcripts" toggle can reflect the server's silent
+  // "only session transcripts" toggle can reflect the server's silent
   // default for the active kb, not just the literal `category` param.
   const activeKbMeta = kbs.find((k) => k.name === activeKb);
 
@@ -178,18 +166,25 @@ export default function SearchRoute() {
       ),
     [res.hits],
   );
-  const groups = useMemo(
-    () => (scope === "all" ? groupByKb(res.hits) : null),
-    [scope, res.hits],
-  );
+  // The sections of a search in all corpora: documents by corpus, then the
+  // memories together (lib/searchSections.ts). What a corpus holds is known only
+  // once the kb list is here; until then the hits are grouped by corpus alone,
+  // and rows the reader already moved into (`held`) keep that order.
+  const [held, setHeld] = useState<SearchHit[] | null>(null);
+  const split = kbs !== NO_KBS && held !== res.hits;
+  const transcripts = category === "memory-session";
+  const groups = useMemo(() => {
+    if (scope !== "all") return null;
+    return split ? searchSections(res.hits, kbs, transcripts) : groupByKb(res.hits);
+  }, [scope, split, res.hits, kbs, transcripts]);
 
   // W2.6a — the roving cursor over the flat results list. `groups` (the
-  // federated scope=all view) renders per-kb sections, so the cursor's flat
+  // federated scope=all view) renders sections, so the cursor's flat
   // index needs a running per-group offset; ungrouped is just `res.hits`
   // directly. Both branches mirror exactly what's rendered below (a card
   // only counts here if it's actually on screen).
   const flatResults = useMemo(() => {
-    if (groups) return groups.flatMap((g) => g.hits.map((hit) => ({ hit, kb: g.kb })));
+    if (groups) return groups.flatMap((g) => g.hits.map((hit) => ({ hit, kb: hitKb(hit) })));
     return activeKb ? res.hits.map((hit) => ({ hit, kb: activeKb })) : [];
   }, [groups, res.hits, activeKb]);
   const groupOffsets = useMemo(() => {
@@ -197,7 +192,7 @@ export default function SearchRoute() {
     const offsets = new Map<string, number>();
     let acc = 0;
     for (const g of groups) {
-      offsets.set(g.kb, acc);
+      offsets.set(g.key, acc);
       acc += g.hits.length;
     }
     return offsets;
@@ -231,6 +226,10 @@ export default function SearchRoute() {
     scrollToIndex: scrollCursorIntoView,
     enabled: flatResults.length > 0,
   });
+  const movedIn = cursor.focusedIndex >= 0;
+  useEffect(() => {
+    if (movedIn && kbs === NO_KBS) setHeld(res.hits);
+  }, [movedIn, kbs, res.hits]);
   // The results are one tab stop, and the focus follows the cursor inside them.
   const resultsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -665,16 +664,16 @@ export default function SearchRoute() {
               </>
             ) : groups ? (
               groups.map((g) => {
-                const base = groupOffsets?.get(g.kb) ?? 0;
+                const base = groupOffsets?.get(g.key) ?? 0;
                 return (
-                  <section key={g.kb} className="kb-search-group">
+                  <section key={g.key} className="kb-search-group">
                     <header className="kb-search-group__h">
-                      <h2 className="kb-search-group__name">{g.kb}</h2>
+                      <h2 className="kb-search-group__name">{g.title}</h2>
                       <span className="kb-search-group__ct">{g.hits.length}</span>
                     </header>
-                    <div className="kb-search__cards" role="list" aria-label={`Results in ${g.kb}`}>
+                    <div className="kb-search__cards" role="list" aria-label={`Results in ${g.title}`}>
                       {g.hits.map((h, i) =>
-                        card(h, g.kb, base + i, { showCorpus: true, rank: i + 1, total: g.hits.length }),
+                        card(h, hitKb(h), base + i, { showCorpus: true, rank: i + 1, total: g.hits.length }),
                       )}
                     </div>
                   </section>
@@ -708,6 +707,9 @@ export default function SearchRoute() {
             )}
           </div>
         )}
+        {q.trim() !== "" && !res.pending && (
+          <SearchElsewhere q={q.trim()} kbs={kbs} memoriesShown={groups?.some((g) => g.key === MEMORIES_KEY) ?? false} />
+        )}
       </div>
       {isMobile && (
         <Sheet
@@ -725,6 +727,38 @@ export default function SearchRoute() {
         </Sheet>
       )}
     </div>
+  );
+}
+
+/// The way on from the documents: memories and sessions have their own pages, and
+/// the words go along. One quiet line without counts, so nothing more is asked.
+/// A page this install has nothing for is left out, and so is Memory when its
+/// hits are already on this page.
+export function SearchElsewhere({
+  q,
+  kbs,
+  memoriesShown,
+}: {
+  q: string;
+  kbs: readonly CorpusRow[];
+  memoriesShown: boolean;
+}) {
+  const words = encodeURIComponent(q);
+  const links = [
+    { kind: "memory", label: "Memory", to: `/memory?q=${words}`, show: !memoriesShown },
+    { kind: "sessions", label: "Sessions", to: `/sessions?q=${words}`, show: true },
+  ].filter((l) => l.show && kbs.some((k) => kindOf(k) === l.kind));
+  if (links.length === 0) return null;
+  return (
+    <p className="kb-search__elsewhere" data-testid="search-elsewhere">
+      Search this in:{" "}
+      {links.map((l, i) => (
+        <span key={l.kind}>
+          {i > 0 ? ", " : ""}
+          <Link to={l.to}>{l.label}</Link>
+        </span>
+      ))}
+    </p>
   );
 }
 

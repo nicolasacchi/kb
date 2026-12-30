@@ -62,7 +62,8 @@ function missingIn(degraded: DegradedLane[] | undefined): string[] {
 ///   in that Claude Code conversation.
 /// The last two come whole and in their own order; the caller sorts them.
 /// `forKb` narrows the first two to memories whose V0010 link set contains `*`
-/// (global) or `forKb`.
+/// (global) or `forKb`. `project` narrows the first two to the memories STORED
+/// in that one project's memory corpus (with `scope: "project"`).
 ///
 /// A refetch re-reads every loaded page, each with the cursor of the fresh page
 /// before it, so the pages always belong to one another.
@@ -72,6 +73,7 @@ export function useMemories(
   sessionId: string | null,
   forKb: string | null,
   sort: MemorySort,
+  project: string | null = null,
 ): UseMemories {
   const queryClient = useQueryClient();
   const query = useInfiniteQuery({
@@ -82,6 +84,7 @@ export function useMemories(
         q: q || undefined,
         sessionId: sessionId ?? undefined,
         forKb: forKb ?? undefined,
+        project: project ?? undefined,
         sort: q || sessionId ? undefined : sort,
       },
     ] as const,
@@ -121,7 +124,7 @@ export function useMemories(
       }
       if (!q) {
         const r = await fetchMemoryList(
-          { scope, sort, forKb: forKb ?? undefined, cursor: pageParam, limit: RECALL_CAP },
+          { scope, sort, project: project ?? undefined, forKb: forKb ?? undefined, cursor: pageParam, limit: RECALL_CAP },
           signal,
         );
         return { hits: r.hits, total: r.total, next: r.next_cursor ?? null, missing: missingIn(r.degraded) };
@@ -130,6 +133,7 @@ export function useMemories(
         {
           q,
           scope,
+          project: project ?? undefined,
           limit: RECALL_CAP,
           forKb: forKb ?? undefined,
           // MI-W4.2a — the /memory view is the ONE caller that wants the

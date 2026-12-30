@@ -4746,16 +4746,29 @@ and is never written to shared storage** (that would make them fight).
 Load-bearing:
 
 - The Header pill is honest: scoped (explicit path / `?kb=`) shows the kb;
-  unscoped section views show the `kbs[0]` fallback **dimmed + "click to pin"**
+  unscoped section views show the fallback **dimmed + "click to pin"**
   (`kb-ws--unscoped`), with the `.kb-ws-name` text byte-identical (e2e asserts
   it by value).
+- **The fallback is the first DOCUMENT corpus** (`defaultKb` in
+  `web/src/lib/corpora.ts`), not `kbs[0]`: for the person a corpus is a place
+  of documents, and memories and sessions have their own pages. The server
+  states what a corpus holds (`kind` on `/api/kbs`, `KbConfig::corpus_kind`,
+  display only); the web reads it through `kindOf`, and `documentCorpora` is
+  the one list (all rows when none are documents). An explicit memory or
+  sessions corpus in the URL is still honoured.
+- **A door built on a memory or sessions page may point at the last document
+  corpus** (`useNavKb`: this tab's last gallery, then `lastKb`, both checked
+  against `documentCorpora`; the default corpus adds no `?kb=`, so a bare
+  `/sessions` stays bare). That only builds an explicit link. It never
+  selects: the active kb stays a pure function of the URL. The Memory door
+  carries no kb, because `/memory?kb=X` means "memories visible to X".
 - **`lastKb` (in the `prefs.ts` blob) is read ONCE on a cold bare-"/" entry**
   (ref-guarded, validated against the live kb list — ghost-kb guard #13, skipped
   when it equals `kbs[0]`) and `navigate(replace)`d to; written on every
   active-kb change. It is deliberately **OUT of the `patchSettings` allow-list**
   (browser-local nav preference, not daemon UI state) — no new query/SSE (#23),
   no BroadcastChannel (#24). `search.tsx` uses the shared `useKbs()` (not a
-  private `fetchKbs`) so its `kbs[0]` default matches the pill's.
+  private `fetchKbs`) so its default matches the pill's.
 - **Connection-loss surfacing (E1)** — `DaemonDownBanner` (also subscribe-only on
   `useDaemonStatus`, never a new connection #24) shows a slim banner when the SSE
   link drops. Gate it on a **per-daemon** connected signal
@@ -4976,7 +4989,7 @@ together, with goldens.
 | Reader chrome action-model (v0.20) | `web/src/components/chrome/ContextBar.tsx` (artifact verbs + fullscreen) + `web/src/routes/detail.tsx` (ReaderDock `dock-*` pills, `o`/immersive) + `web/src/components/PreviewInspector.tsx` (`.kb-pinsp__icons` rail) + `web/src/hooks/useInspectorTab.ts` (semantics: invariant #30) |
 | Resilience: confirm/toast/error-boundary (v0.20) | `web/src/components/ConfirmProvider.tsx` (`useConfirm`) + `web/src/components/settings/ConfirmModal.tsx` (optional `expectedToken`) + `web/src/lib/toast.ts` + `web/src/components/{Toasts,ErrorBoundary}.tsx` (semantics: invariant #32) |
 | Scroll restoration (v0.20) | `web/src/hooks/useScrollRestoration.ts` + `web/src/lib/lastGalleryUrl.ts` (gallery records, ContextBar back replays) + `history.scrollRestoration="manual"` in `web/src/main.tsx` (semantics: invariant #31) |
-| kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `loadLastKb`/`saveLastKb`) + `web/src/app.tsx` (cold-seed) + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
+| kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `loadLastKb`/`saveLastKb`) + `web/src/app.tsx` (cold-seed) + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/hooks/useDocumentKb.ts` + `web/src/lib/corpora.ts` + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
 | Lazy CodeMirror at composer mount (v0.20) | `web/src/components/LazyMarkdownEditor.tsx` (React.lazy wrapper, forwardRef-preserving) — imported by `CommentsPanel`/`CommentModal`/`NoteEditor`; `editor.css` ships in the `MarkdownEditor` lazy chunk (was eager in `main.tsx`) |
 | Permalink OpenGraph meta (v0.20) | `crates/kb-server/src/routes/spa.rs` (`serve_artifact_shell`/`artifact_meta_tags`/`inject_head_meta`/`escape_html_attr`) (semantics: invariant #34) |
 | Quick capture — engine (staged uploads, provenance stamping, opt-in sanitize) | `crates/kb-core/src/capture.rs` (filename policy + collision loop, md front-matter / html head-splice stamping, `ammonia` sanitize profile, url/text stub builder, id derivation shared with the indexer — #27) + `[server.capture]`/`capture_dir` in `crates/kb-core/src/config.rs` |

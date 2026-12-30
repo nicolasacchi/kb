@@ -28,9 +28,13 @@ vi.mock("../hooks/useNotes", () => ({
   }),
   useScopeNotes: () => ({ notepad: null, adhoc: [], loading: false }),
 }));
-vi.mock("../hooks/useArtifactHost", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../hooks/useArtifactHost")>()),
-  useIdentity: () => ({ kbs: ["docs"] }),
+vi.mock("../hooks/useKbs", () => ({
+  useKbs: () => ({
+    data: [
+      { name: "agent-notes", kind: "memory", memory_scope: "global" },
+      { name: "docs", kind: "documents", memory_scope: null },
+    ],
+  }),
 }));
 vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
 vi.mock("../components/NoteEditor", () => ({

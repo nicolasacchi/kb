@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { ListsTabs, WorklogTabs } from "./SectionTabs";
+
+vi.mock("../../hooks/useKbs", () => ({ useKbs: () => ({ data: [{ name: "canon" }, { name: "mem" }] }) }));
 
 afterEach(cleanup);
 

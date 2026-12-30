@@ -6,6 +6,7 @@
 
 import type { DocSummary, EchoOut, ResurfaceItem } from "../api/client";
 import { scoreDoc, type ScoreExplain } from "./broadsheet";
+import { documentCorpora, type CorpusRow } from "./corpora";
 import { isIndexPage } from "./derive";
 import { relativeAge } from "./time";
 
@@ -51,13 +52,11 @@ export function showsFrontPage(g: FrontPageGate): boolean {
 /// the client never walks more kbs than a single federated request would.
 export const FLEET_KB_CAP = 8;
 
-/// The kbs a fleet-wide band reads, in the list's own (stable) order. Memory
-/// corpora are not artifact shelves, so they never contribute stories.
-export function fleetKbs(
-  kbs: ReadonlyArray<{ name: string; memory_scope?: string | null }>,
-): string[] {
-  return kbs
-    .filter((k) => !k.memory_scope)
+/// The kbs a fleet-wide band reads, in the list's own (stable) order: the ones
+/// that hold documents. Memories, sessions and stored files are not shelves, so
+/// they never contribute stories.
+export function fleetKbs(kbs: readonly CorpusRow[]): string[] {
+  return documentCorpora(kbs)
     .slice(0, FLEET_KB_CAP)
     .map((k) => k.name);
 }

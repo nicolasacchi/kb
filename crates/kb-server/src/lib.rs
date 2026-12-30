@@ -3163,6 +3163,7 @@ async fn bring_up_kb(
             last_reconcile,
             reconcile_secs,
             memory_scope: kb_section.memory_scope.clone(),
+            kind: config.corpus_kind(kb_name.as_str()),
             default_search_category: kb_section.default_search_category.clone(),
             // CT-F5 — an absent `[kb.*.slo]` resolves to the all-`None`
             // default, which still yields a full report (measured, unjudged).

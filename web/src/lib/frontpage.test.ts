@@ -90,9 +90,11 @@ describe("showsFrontPage (the unfiltered-Library predicate)", () => {
 });
 
 describe("fleetKbs", () => {
-  it("caps at the daemon fan-out and skips memory corpora", () => {
+  it("caps at the daemon fan-out and keeps to the corpora that hold documents", () => {
     const kbs = [
       { name: "mem", memory_scope: "global" },
+      { name: "sessions", kind: "sessions" as const, memory_scope: null },
+      { name: "uploads", kind: "files" as const, memory_scope: null },
       ...Array.from({ length: 12 }, (_, i) => ({ name: `k${i}`, memory_scope: null })),
     ];
     const out = fleetKbs(kbs);

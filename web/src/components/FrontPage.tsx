@@ -13,6 +13,7 @@ import { fetchInbox, type InboxResponse } from "../api/inbox";
 import { useDesk } from "../hooks/useDesk";
 import { useSlateBoard, useSlates } from "../hooks/useSlates";
 import { artifactHref } from "../lib/artifactHref";
+import { documentCorpora } from "../lib/corpora";
 import { dedupeDocRows } from "../lib/dedupeDocs";
 import { dekOf } from "../lib/dek";
 import { censusBump } from "../lib/census";
@@ -128,7 +129,7 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
   }, []);
 
   const scopeKbs = useMemo(() => (kb ? [kb] : fleetKbs(kbs)), [kb, kbs]);
-  const allShelfKbs = useMemo(() => kbs.filter((k) => !k.memory_scope).length, [kbs]);
+  const allShelfKbs = useMemo(() => documentCorpora(kbs).length, [kbs]);
 
   // Fleet: each kb's newest page, through the SAME ["docs", kb] prefix the
   // bridge invalidates. Explicit kb reuses the Library's own rows.

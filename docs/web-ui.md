@@ -103,6 +103,18 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   stays one click apart. The Library's views are not doors; they are picked with
   the View control. On a phone the Spine's menu button opens a sheet with the
   same doors plus the filters.
+- **A corpus is a place of documents.** Memories and sessions have their own
+  pages, so their corpora are not listed among the corpora: a page whose
+  address names none opens the first corpus of documents, and Capture, a new
+  list, a new note, saving an answer and promoting a memory offer only those.
+  With a memory or a session open, the doors lead back to the document corpus
+  used last, and Memory always opens on every memory. A search in all corpora
+  shows the documents first and the memories in one section; a line under the
+  results leads to Memory and Sessions with the same words. On the Memory page
+  the scope "project" has a select for one project. Settings list every corpus,
+  grouped by what it holds. Addresses that name a memory or sessions corpus
+  (`/?kb=`, `/a/`, `/search?kb=`, `/memory?kb=`) open as before. How the daemon
+  tells them apart: "What a corpus holds" in [configuration.md](configuration.md).
 - **Library ViewBar.** The Library has one control row at the top of its body:
   the scope and the count ("M matches", or "showing N of M" while pages
   are still loading), a labelled **View as** control (Front page ·
@@ -179,7 +191,7 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   (strongest, newest, last recalled, least recalled or unverified first), and a
   memory you open brings you back to its row. The filter searches all memories,
   not only the loaded ones, and answers with the 50 best. Each number says what
-  it counts: all corpora, this list, or the rows loaded so far. The tools under
+  it counts: the total, this list, or the rows loaded so far. The tools under
   the list are one press away in the statistics column (on a phone, in the bar);
   after that jump the list waits for its button before it loads more. Worklog
   uses one control row (View · Filters · Find) with
@@ -563,7 +575,7 @@ It is attribution, never a read receipt, and it is never a rank term.
   /api/slates/{slug}/cursor`); a read never writes one, the author is
   excluded, and the chip is hidden at zero rather than flashing `seen by 0`.
 - **Groundedness captions** (v0.42, D29; SL7f amendment) on `found` and
-  `tried` cards: when the active kb (`?kb=`, else the first corpus — the
+  `tried` cards: when the active kb (`?kb=`, else the first document corpus — the
   SPA's usual active-kb rule) has a `code_url`, each `path:` chip is
   captioned `grounded` / `ungrounded` / `unknown` from kb-code's
   `GET /api/doc-lens/path` (`path_state` + `line_state`: a bare present path

@@ -46,7 +46,7 @@ export default function HygieneQueue() {
       {q.isSuccess && q.data.items.length > 0 && (
         <>
           <p className="kb-mem__hygiene-scanned">
-            {q.data.items.length} of the {groupedNumber(q.data.scanned)} memories in all corpora, whatever the list
+            {q.data.items.length} of the {groupedNumber(q.data.scanned)} memories in total, whatever the list
             above shows
           </p>
           <ul className="kb-mem__hygiene-list" data-testid="hygiene-queue-list">

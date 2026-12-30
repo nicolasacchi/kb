@@ -41,6 +41,7 @@ import { useDegradedHosts } from "./lib/degradedHosts";
 import { isSafeMode } from "./lib/safeMode";
 import { useIdentity } from "./hooks/useArtifactHost";
 import { useActiveKb, useExplicitKb } from "./hooks/useActiveKb";
+import { useDocumentKb } from "./hooks/useDocumentKb";
 import { useKbs } from "./hooks/useKbs";
 import {
   loadLastKb,
@@ -124,10 +125,13 @@ export default function App() {
   const [navPanel, setNavPanel] = useState<NavPanel | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [params] = useSearchParams();
-  // Resolved active kb (path kb on a reader, else ?kb=, else first kb) so the
-  // command palette defaults its search scope to the space the user is in —
-  // not just the query param, which is empty while reading an artifact.
+  // Resolved active kb (path kb on a reader, else ?kb=, else the first document
+  // corpus).
   const activeKb = useActiveKb() ?? undefined;
+  // The command palette searches the documents: the corpus the user is in, or,
+  // with a memory or a session open, the document corpus used last. Memories
+  // and sessions have their own groups there.
+  const documentKb = useDocumentKb() ?? undefined;
   const loc = useLocation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
@@ -596,7 +600,7 @@ export default function App() {
       </HostBoundary>
       {cmdkOpen && (
         <HostBoundary label="cmdk">
-          <Cmdk kb={activeKb} onClose={() => setCmdkOpen(false)} />
+          <Cmdk kb={documentKb} onClose={() => setCmdkOpen(false)} />
         </HostBoundary>
       )}
       {captureOpen && (

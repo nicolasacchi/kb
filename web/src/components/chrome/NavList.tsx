@@ -6,7 +6,7 @@ import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { needsAttentionText, withKb } from "../../lib/navItems";
 import { useNavItems } from "../../hooks/useNavState";
-import { useExplicitKb } from "../../hooks/useActiveKb";
+import { useNavKb } from "../../hooks/useDocumentKb";
 import { useAnchors } from "../../hooks/useAnchors";
 import { useInbox } from "../../hooks/useInbox";
 import { useSlatesAttention } from "../../hooks/useSlates";
@@ -68,7 +68,7 @@ export default function NavList({
   warnings?: string[];
 }) {
   const loc = useLocation();
-  const kb = useExplicitKb();
+  const kb = useNavKb();
   const navItems = useNavItems();
   const onInbox = loc.pathname === "/inbox";
   const onAnchors = loc.pathname === "/anchors";

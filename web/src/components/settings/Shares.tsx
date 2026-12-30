@@ -9,6 +9,7 @@ import {
 import ShareModal from "../ShareModal";
 import ConfirmModal from "./ConfirmModal";
 import { Icon } from "@kb/ui/icons";
+import KbGroups from "./KbGroups";
 
 // Shares tab. Per-kb published-shares table, with row Revoke and a
 // kb-level Create button. Create opens the existing `ShareModal` so
@@ -44,9 +45,9 @@ export default function Shares() {
   return (
     <div className="dash">
       {error && <div className="settings__error">kbs unreachable: {error}</div>}
-      {kbs.map((k) => (
-        <KbSharesCard key={k.name} kb={k.name} />
-      ))}
+      <KbGroups rows={kbs} level="h3">
+        {(k) => <KbSharesCard key={k.name} kb={k.name} />}
+      </KbGroups>
       {kbs.length === 0 && !error && (
         <div className="settings__hint">no kbs configured</div>
       )}

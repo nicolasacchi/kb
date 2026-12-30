@@ -9,6 +9,7 @@ import {
 } from "../../api/client";
 import { sse } from "../../api/sse";
 import { Icon } from "@kb/ui/icons";
+import KbGroups from "./KbGroups";
 
 // Errors tab. Per-kb open-error list with row-level Dismiss +
 // Apply-fix buttons. Reacts to `error*` SSE events so a newly-raised
@@ -42,9 +43,9 @@ export default function Errors() {
   return (
     <div className="dash">
       {error && <div className="settings__error">kbs unreachable: {error}</div>}
-      {kbs.map((k) => (
-        <KbErrorsCard key={k.name} kb={k.name} />
-      ))}
+      <KbGroups rows={kbs} level="h3">
+        {(k) => <KbErrorsCard key={k.name} kb={k.name} />}
+      </KbGroups>
       {kbs.length === 0 && !error && (
         <div className="settings__hint">no kbs configured</div>
       )}

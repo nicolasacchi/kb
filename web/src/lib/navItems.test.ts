@@ -61,14 +61,14 @@ describe("NAV_ITEMS (OL-L2 + HUBDOOR: six doors)", () => {
     }
   });
 
-  it("carries the active kb into every door; the Library drops view and filters", () => {
+  it("carries the active kb into the doors, not into Memory (it would narrow it); the Library drops view and filters", () => {
     const hrefs = Object.fromEntries(
       NAV_ITEMS.map((i) => [i.id, i.href({ kb: "mem" })]),
     );
     expect(hrefs).toEqual({
       library: "/?kb=mem",
       search: "/search?kb=mem",
-      memory: "/memory?kb=mem",
+      memory: "/memory",
       worklog: "/sessions?kb=mem",
       terminals: "/terminals",
       lists: "/lists?kb=mem",

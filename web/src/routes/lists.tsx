@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ListsTabs } from "../components/nav/SectionTabs";
-import { useQuery } from "@tanstack/react-query";
-import { fetchKbs, type ListSummary } from "../api/client";
+import type { ListSummary } from "../api/client";
+import { useDocumentKb } from "../hooks/useDocumentKb";
+import { useKbs } from "../hooks/useKbs";
 import { useLists } from "../hooks/useLists";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import ListCard from "../components/lists/ListCard";
@@ -10,6 +11,7 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { documentCorpora, offeredKb } from "../lib/corpora";
 import { toast } from "../lib/toast";
 
 // RL-track (v0.18) — /lists index: every reading list across the fleet's
@@ -28,14 +30,12 @@ function NewListForm({
   const [kb, setKb] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The kb selector only renders for multi-kb daemons; single-kb picks
-  // it automatically.
-  const kbsQuery = useQuery({
-    queryKey: ["kbs"] as const,
-    queryFn: ({ signal }) => fetchKbs(signal),
-  });
-  const kbs = kbsQuery.data ?? [];
-  const effectiveKb = kb || kbs[0]?.name || "";
+  // The kb selector offers the corpora that hold documents, and only renders
+  // when there is more than one; a single one is picked automatically.
+  const { data: allKbs } = useKbs();
+  const documentKb = useDocumentKb();
+  const kbs = documentCorpora(allKbs ?? []);
+  const effectiveKb = offeredKb(kbs, kb || documentKb);
 
   const submit = async () => {
     const t = title.trim();

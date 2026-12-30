@@ -19,6 +19,7 @@ import { RECALL_CAP } from "../lib/memoryCount";
 import type { MemorySort } from "../lib/memorySort";
 import { installMemStorage } from "../lib/memStorage.testutil";
 import {
+  fetchKbs,
   fetchMemoryLineage,
   fetchMemoryTriage,
   forgetMemory,
@@ -541,7 +542,7 @@ describe("Memory route: how many there are", () => {
     renderMemory();
     expect(screen.getByTestId("memory-count").textContent).toBe("50 of 1,034 memories");
     const rail = screen.getByLabelText("memory stats");
-    await waitFor(() => expect(rail.textContent).toContain("in all corpora1,209"));
+    await waitFor(() => expect(rail.textContent).toContain("in total1,209"));
     expect(rail.textContent).toContain("in this list1,034");
     expect(rail.textContent).toContain("loaded so far50");
     const basis = "From the 50 memories loaded so far, of 1,034.";
@@ -614,6 +615,69 @@ describe("Memory route: loading, filtering and coming back", () => {
     renderMemory(["/memory?q=tabs&scope=global"]);
     expect((screen.getByLabelText("filter memories") as HTMLInputElement).value).toBe("tabs");
     expect(vi.mocked(useMemories).mock.lastCall?.slice(0, 2)).toEqual(["global", "tabs"]);
+  });
+
+  describe("one project's memories", () => {
+    const corpora = (...names: string[]) =>
+      vi.mocked(fetchKbs).mockResolvedValue([
+        { name: "memory", kind: "memory", memory_scope: "global" },
+        { name: "notes", kind: "documents", memory_scope: null },
+        { name: "sessions", kind: "sessions", memory_scope: "project" },
+        ...names.map((name) => ({ name, kind: "memory", memory_scope: "project" })),
+      ] as never);
+    const project = () => vi.mocked(useMemories).mock.lastCall?.[5];
+    const where = () => screen.getByTestId("where").textContent;
+    afterEach(() => void vi.mocked(fetchKbs).mockResolvedValue([]));
+
+    it("are chosen beside the scope, only when it is 'project'; leaving it forgets the choice", async () => {
+      corpora("memory-alpha", "memory-beta");
+      answer();
+      renderMemory();
+      expect(screen.queryByLabelText("project")).toBeNull();
+      fireEvent.click(screen.getByTestId("memory-scope-project"));
+      const select = (await screen.findByLabelText("project")) as HTMLSelectElement;
+      expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+        ["", "Every project"],
+        ["memory-alpha", "alpha"],
+        ["memory-beta", "beta"],
+      ]);
+      expect(project()).toBeNull();
+      fireEvent.change(select, { target: { value: "memory-beta" } });
+      expect(where()).toBe("/memory?scope=project&project=memory-beta");
+      expect(project()).toBe("memory-beta");
+      fireEvent.click(screen.getByTestId("memory-scope-global"));
+      expect(where()).toBe("/memory?scope=global");
+      expect(project()).toBeNull();
+    });
+
+    it("are read back from the address, and an unknown name is every project", async () => {
+      corpora("memory-alpha", "memory-beta");
+      answer();
+      renderMemory(["/memory?scope=project&project=memory-alpha"]);
+      expect(((await screen.findByLabelText("project")) as HTMLSelectElement).value).toBe("memory-alpha");
+      expect(project()).toBe("memory-alpha");
+      cleanup();
+      renderMemory(["/memory?scope=project&project=notes"]);
+      expect(((await screen.findByLabelText("project")) as HTMLSelectElement).value).toBe("");
+      expect(project()).toBeNull();
+    });
+
+    it("need no choice when there is one project", async () => {
+      corpora("memory-alpha");
+      answer();
+      renderMemory(["/memory?scope=project&project=memory-alpha"]);
+      await waitFor(() => expect(fetchKbs).toHaveBeenCalled());
+      expect(screen.queryByLabelText("project")).toBeNull();
+      expect(project()).toBe("memory-alpha");
+    });
+  });
+
+  it("the chip of a corpus says whose memories these are", () => {
+    answer();
+    renderMemory(["/memory?kb=notes"]);
+    expect(screen.getByTestId("memory-kb-lens").textContent).toContain("Only memories for");
+    expect(screen.getByTestId("memory-kb-lens").textContent).toContain("notes");
+    expect(vi.mocked(useMemories).mock.lastCall?.slice(3)).toEqual(["notes", "strongest", null]);
   });
 
   it("nothing found under a filter offers the way back to all of them", () => {

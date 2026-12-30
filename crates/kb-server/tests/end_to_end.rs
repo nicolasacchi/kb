@@ -922,6 +922,7 @@ async fn kbs_route_counts_false_returns_config_fields_only() {
     ] {
         assert!(kb.contains_key(k), "config field {k} missing: {kb:?}");
     }
+    assert_eq!(kb["kind"], "documents");
     for k in ["doc_count", "last_index_at"] {
         assert!(
             !kb.contains_key(k),
@@ -945,6 +946,7 @@ async fn kbs_route_counts_false_returns_config_fields_only() {
             .await
             .unwrap();
         assert!(full[0].get("doc_count").is_some(), "{q} lost doc_count");
+        assert_eq!(full[0]["kind"], "documents", "{q}");
         // CONVREADER — a config without `code_repos` omits the key entirely
         // (byte-identical response for existing configs).
         assert!(

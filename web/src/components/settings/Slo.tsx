@@ -9,6 +9,7 @@ import {
 import { useKbs } from "../../hooks/useKbs";
 import { toast } from "../../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import KbGroups from "./KbGroups";
 
 // CT-F5 — corpus-health SLOs, one card per kb.
 //
@@ -50,9 +51,9 @@ export default function Slo() {
           {error instanceof Error ? error.message : String(error)}
         </div>
       )}
-      {kbs.map((k) => (
-        <KbSloCard key={k.name} kb={k.name} />
-      ))}
+      <KbGroups rows={kbs} level="h3">
+        {(k) => <KbSloCard key={k.name} kb={k.name} />}
+      </KbGroups>
       {kbs.length === 0 && error == null && (
         <div className="settings__hint">no kbs configured</div>
       )}

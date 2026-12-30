@@ -108,6 +108,18 @@ describe("the corpus", () => {
     expect(defaultCorpus([], "widgets")).toBe("");
   });
 
+  it("is offered among the corpora that hold documents, and a remembered one that is not offered counts as no choice", () => {
+    const rows = noteCorpora([
+      { ...kb("memory", "global"), kind: "memory" as const },
+      { ...kb("notes"), kind: "documents" as const },
+      { ...kb("sessions"), kind: "sessions" as const },
+      { ...kb("uploads"), kind: "files" as const },
+    ]);
+    expect(rows.map((k) => k.name)).toEqual(["notes"]);
+    rememberCorpus("widgets", "sessions");
+    expect(defaultCorpus(rows, "widgets")).toBe("notes");
+  });
+
   it("a corpus that is gone, and a storage nobody can read, count as no choice", () => {
     rememberCorpus("widgets", "gone");
     expect(defaultCorpus(kbs, "widgets")).toBe("widgets");

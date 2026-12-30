@@ -12,6 +12,7 @@ vi.mock("../../hooks/useNavState", () => ({
   useNavItems: () =>
     resolveNavItems(NAV_ITEMS, { terminalAdmitted: st.admitted, blockedTerms: st.n }),
 }));
+vi.mock("../../hooks/useDocumentKb", () => ({ useNavKb: () => null }));
 vi.mock("../../hooks/useInbox", () => ({ useInbox: () => ({ totalOpen: 0 }) }));
 vi.mock("../../hooks/useAnchors", () => ({ useAnchors: () => ({ count: 0 }) }));
 vi.mock("../../hooks/useSlates", () => ({ useSlatesAttention: () => 0 }));

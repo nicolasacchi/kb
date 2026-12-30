@@ -49,6 +49,7 @@ import { useSemanticZoom } from "../hooks/useSemanticZoom";
 import { viewToParam } from "../lib/galleryControls";
 import { ZOOM_LABEL, type ZoomView } from "../lib/semanticZoom";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
+import { defaultKb } from "../lib/corpora";
 import { setLastGalleryUrl } from "../lib/lastGalleryUrl";
 import { useReadingProgress } from "../hooks/useReadingProgress";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -226,7 +227,9 @@ export default function Gallery() {
   // the client-side filter useMemo below is left as a defense-in-depth
   // for the cases where the URL state hasn't fully synced with the
   // hook's last fetch.
-  const activeKb = kbFilter || kbs[0]?.name || null;
+  // The one place this page decides its corpus (the live updates, the atlas and
+  // the day views below follow it): the address, else the first document corpus.
+  const activeKb = kbFilter || defaultKb(kbs);
   // X1 — remember this filtered gallery URL (+ its kb) so Detail's "back to
   // recent" returns here instead of the bare grid, restoring filters + scroll.
   //
@@ -412,7 +415,7 @@ export default function Gallery() {
 
   // Live filesystem updates — when an artifact is (re)indexed or
   // removed in the displayed kb, bump `recomputeTick` to re-run the
-  // docs (and atlas-edges) fetch. Subscribed on [kbs, kbFilter] only —
+  // docs (and atlas-edges) fetch. Subscribed on [kbs, activeKb] only —
   // not view/recomputeTick — so toggling the view doesn't tear the
   // subscription down.
   //
@@ -426,8 +429,8 @@ export default function Gallery() {
   const fsRefetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fsRefetchPending = useRef(false);
   useEffect(() => {
-    if (kbs.length === 0) return;
-    const target = kbFilter || kbs[0].name;
+    if (kbs.length === 0 || !activeKb) return;
+    const target = activeKb;
     const COOLDOWN_MS = 1500;
     const schedule = (payload: Record<string, unknown>) => {
       if (payload.kb !== target) return;
@@ -465,21 +468,20 @@ export default function Gallery() {
       fsRefetchTimer.current = null;
       fsRefetchPending.current = false;
     };
-  }, [kbs, kbFilter]);
+  }, [kbs, activeKb]);
 
   // Atlas edges — only the atlas view needs them; fetched in parallel
   // with docs and re-fetched after a recompute. Failures are non-fatal:
   // the atlas still renders dots + labels without the edge layer.
   useEffect(() => {
-    if (view !== "atlas" || kbs.length === 0) {
+    if (view !== "atlas" || kbs.length === 0 || !activeKb) {
       setEdges([]);
       return;
     }
-    const target = kbFilter || kbs[0].name;
-    fetchAtlasEdges(target)
+    fetchAtlasEdges(activeKb)
       .then(setEdges)
       .catch(() => setEdges([]));
-  }, [kbs, kbFilter, view, recomputeTick]);
+  }, [kbs, activeKb, view, recomputeTick]);
 
   // Defense-in-depth client-side filter — the server filters every
   // axis identically (S2), but during a URL→hook→fetch transition the
@@ -965,9 +967,9 @@ export default function Gallery() {
       )}
       {view === "history" && (() => {
         // History view doesn't depend on docs being loaded — derive the
-        // kb directly from the filter / first configured kb so the view
+        // kb directly from the active one so the view
         // renders immediately on a cold load.
-        const kbForHistory = docsKb ?? kbFilter ?? kbs[0]?.name ?? null;
+        const kbForHistory = docsKb ?? activeKb;
         return kbForHistory ? (
           <>
             {/* W3.C-b — the canvas is the density read of the SAME days this
@@ -989,7 +991,7 @@ export default function Gallery() {
         // the canvas reads /timeline directly and never waits on a docs page
         // (its own brush→gallery pivot is what needs docs, and that happens
         // AFTER a navigation).
-        const kbForCanvas = docsKb ?? kbFilter ?? kbs[0]?.name ?? null;
+        const kbForCanvas = docsKb ?? activeKb;
         return kbForCanvas ? (
           <>
             <ReflectionCanvas kb={kbForCanvas} />

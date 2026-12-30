@@ -159,6 +159,14 @@ const PROMPT_PREVIEW_MAX_CHARS: usize = 200;
 /// reachable only via `/api/sessions` and `kb recollect`.
 pub const MEMORY_SESSION_CATEGORY: &str = "memory-session";
 
+/// Does this corpus hold captured sessions? Its `default_search_category` is
+/// [`MEMORY_SESSION_CATEGORY`], or it is the kb named exactly `sessions`.
+/// The one test for "is this A sessions corpus". The recall and turn routes
+/// answer another question (WHICH one is the ledger, by category first).
+pub fn is_sessions_corpus(name: &str, default_category: Option<&str>) -> bool {
+    default_category == Some(MEMORY_SESSION_CATEGORY) || name == "sessions"
+}
+
 /// Parsed enrichment for one memory-session artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionFacts {

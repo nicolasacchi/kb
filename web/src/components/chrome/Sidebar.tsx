@@ -9,6 +9,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { useKbs } from "../../hooks/useKbs";
 import { useTagsState } from "../../hooks/useTags";
 import { useUrl } from "../../hooks/useUrl";
+import { kindOf } from "../../lib/corpora";
 import { DRAFT_TAG } from "../../lib/draft";
 import { galleryUrl } from "../../lib/galleryUrl";
 import FolderTree from "../FolderTree";
@@ -324,11 +325,10 @@ export default function Sidebar() {
       )}
 
       {/* L9 — quick jump to a per-kb memory view. Only shown when the
-       * active kb is NOT itself a memory corpus (a memory corpus IS
-       * the memory view's data source; linking to itself is
-       * meaningless). The /memory page reads `?kb=` and filters via
+       * active kb holds documents (a memory corpus IS the memory view's
+       * data source; linking to itself is meaningless). The /memory page reads `?kb=` and filters via
        * the new `for_kb` recall param. */}
-      {activeKbSummary && !activeKbSummary.memory_scope && (
+      {activeKbSummary && kindOf(activeKbSummary) === "documents" && (
         <Section phone={phone} id="memory" title="Memory">
           <a
             className="kb-side__memlink"

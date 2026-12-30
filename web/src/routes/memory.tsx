@@ -59,6 +59,8 @@ import {
 } from "../lib/decayProjection";
 import { isAgentHotHumanCold, tensionLabel } from "../lib/attention";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useKbs } from "../hooks/useKbs";
+import { kindOf, type CorpusRow } from "../lib/corpora";
 import { groupedNumber } from "../lib/numberText";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
@@ -141,7 +143,38 @@ export default function Memory() {
     patchParams((next) => {
       if (s === "all") next.delete("scope");
       else next.set("scope", s);
+      if (s !== "project") next.delete("project");
     });
+  // One project's memories: `?scope=project&project=<memory corpus>`. Not the
+  // `?kb=` lens below, which asks what a corpus of documents may SEE. A name
+  // that is no project's memory corpus counts as "every project"; before the
+  // list is here a name cannot be judged and is sent as it is.
+  const { data: kbs } = useKbs();
+  const projects = useMemo(() => projectMemories(kbs ?? []), [kbs]);
+  const askedProject = scope === "project" ? params.get("project") : null;
+  const project = askedProject && (!kbs || projects.includes(askedProject)) ? askedProject : null;
+  const setProject = (name: string) =>
+    patchParams((next) => {
+      if (name) next.set("project", name);
+      else next.delete("project");
+    });
+  const projectSelect =
+    scope === "project" && projects.length > 1 ? (
+      <select
+        className="kb-mem__project"
+        aria-label="project"
+        data-testid="memory-project"
+        value={project ?? ""}
+        onChange={(e) => setProject(e.target.value)}
+      >
+        <option value="">Every project</option>
+        {projects.map((name) => (
+          <option key={name} value={name}>
+            {name.replace(/^memory-(?=.)/, "")}
+          </option>
+        ))}
+      </select>
+    ) : null;
   // `q` is what is typed; the URL (and the recall) follow 250 ms after the
   // last key, so a word is one request and not one per letter.
   const urlQ = params.get("q") ?? "";
@@ -191,7 +224,7 @@ export default function Memory() {
     setSearchOpen(false);
     writtenQ.current = "";
     patchParams((next) => {
-      for (const p of ["q", "scope", "session", "kb"]) next.delete(p);
+      for (const p of ["q", "scope", "project", "session", "kb"]) next.delete(p);
     });
   };
   const sort = memorySortOf(params.get("sort"));
@@ -212,7 +245,7 @@ export default function Memory() {
     moreError,
     loadMore,
     missing,
-  } = useMemories(scope, urlQ, sessionId, forKb, sort);
+  } = useMemories(scope, urlQ, sessionId, forKb, sort, project);
   const { pathname, search } = useLocation();
   const address = pathname + search;
   // A phone scrolls the page, a desktop the list's own column. State and not a
@@ -420,7 +453,7 @@ export default function Memory() {
             data-testid="memory-kb-lens"
             role="status"
           >
-            <span className="kb-mem__lens-label">visible to kb:</span>
+            <span className="kb-mem__lens-label">Only memories for</span>
             <code className="kb-mem__lens-id">{forKb}</code>
             <button
               type="button"
@@ -460,6 +493,8 @@ export default function Memory() {
                 onClick={() => jump(document.getElementById("mem-quadrant") ? "mem-quadrant" : "mem-hygiene")}
               />
             </div>
+            {/* On its own line: the bar has no room for it at 390 px. */}
+            {projectSelect}
             {filterShown && (
               <input
                 className="kb-mem__search"
@@ -474,6 +509,7 @@ export default function Memory() {
         ) : (
           <div className="kb-mem__controls">
             <ScopeButtons scope={scope} onPick={setScope} />
+            {projectSelect}
             <input
               className="kb-mem__search"
               placeholder="filter memories…"
@@ -875,6 +911,11 @@ function SortMenu({
       }
     />
   );
+}
+
+/** The memory corpora that belong to one project each, in the server's order. */
+function projectMemories(kbs: readonly CorpusRow[]): string[] {
+  return kbs.filter((k) => kindOf(k) === "memory" && k.memory_scope === "project").map((k) => k.name);
 }
 
 function ScopeButtons({ scope, onPick }: { scope: MemoryScope; onPick: (s: MemoryScope) => void }) {
@@ -1390,12 +1431,12 @@ function DecayRail({
     <aside className="kb-mem__rail" id="kb-mem-rail" aria-label="memory stats">
       <section className="kb-mem__panel">
         <h2>How many</h2>
-        <KV label="in all corpora">{everyMemory === null ? "\u2026" : groupedNumber(everyMemory)}</KV>
+        <KV label="in total">{everyMemory === null ? "\u2026" : groupedNumber(everyMemory)}</KV>
         <KV label="in this list">{loading ? "\u2026" : groupedNumber(listed)}</KV>
         <KV label="loaded so far">{loading ? "\u2026" : groupedNumber(hits.length)}</KV>
         <KV label="pinned, of the loaded">{loading ? "\u2026" : groupedNumber(pinned)}</KV>
         <p className="kb-mem__basis">
-          All corpora counts forgotten, replaced and faint memories too. Agents do not get those, and this list leaves
+          The total counts forgotten, replaced and faint memories too. Agents do not get those, and this list leaves
           them out.
         </p>
       </section>

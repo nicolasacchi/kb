@@ -104,6 +104,13 @@
     min-height: var(--touch-min);
     padding: 0 var(--pad-3);
   }
+  :root:root .kb-mem__project {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--touch-min);
+    margin-bottom: var(--pad-2);
+    font-size: var(--fs-input);
+  }
   :root:root .kb-mem__search {
     box-sizing: border-box;
     width: 100%;

@@ -17,6 +17,7 @@ vi.mock("../../api/client", () => ({
   fetchKbs: async () => [
     { name: "canon", doc_count: 3, memory_scope: false },
     { name: "other", doc_count: 1, memory_scope: false },
+    { name: "sessions", doc_count: 1, memory_scope: null, kind: "sessions" },
   ],
   fetchTags: async (kb: string) => {
     api.tagCalls.push(kb);
@@ -68,6 +69,17 @@ const head = (title: string) =>
   Array.from(document.querySelectorAll<HTMLButtonElement>(".kb-disclosure__head")).find(
     (b) => b.querySelector(".kb-disclosure__title")?.textContent === title,
   )!;
+
+describe("Sidebar's way to the memories of a corpus", () => {
+  it("is offered for a corpus of documents, not for one that holds sessions", async () => {
+    mount();
+    await waitFor(() => expect(document.querySelector(".kb-side__memlink")?.getAttribute("href")).toBe("/memory?kb=canon"));
+    cleanup();
+    mount("/?kb=sessions");
+    await waitFor(() => expect(document.querySelector(".kb-side__foot")?.textContent).toContain("1 artifacts"));
+    expect(document.querySelector(".kb-side__memlink")).toBeNull();
+  });
+});
 
 describe("Sidebar before its lists are here", () => {
   it("keeps their room instead of claiming there are none", async () => {

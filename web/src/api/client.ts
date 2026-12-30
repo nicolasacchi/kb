@@ -834,7 +834,15 @@ export function fetchRecall(
 /// One page of every memory recall may return, in one of the daemon's orders.
 /// `cursor` is the `next_cursor` of the page before; null asks for the first.
 export function fetchMemoryList(
-  opts: { scope: MemoryScope; sort: MemorySort; forKb?: string; cursor: string | null; limit: number },
+  opts: {
+    scope: MemoryScope;
+    sort: MemorySort;
+    /// One project's memory corpus, by its full name. Only with `scope: "project"`.
+    project?: string;
+    forKb?: string;
+    cursor: string | null;
+    limit: number;
+  },
   signal?: AbortSignal,
 ): Promise<MemoryListResponse> {
   const p = new URLSearchParams({
@@ -843,6 +851,7 @@ export function fetchMemoryList(
     limit: String(opts.limit),
     with_weekly: "true",
   });
+  if (opts.project) p.set("project", opts.project);
   if (opts.forKb) p.set("for_kb", opts.forKb);
   if (opts.cursor) p.set("cursor", opts.cursor);
   return get<MemoryListResponse>(`/api/memory/recall?${p.toString()}`, signal);

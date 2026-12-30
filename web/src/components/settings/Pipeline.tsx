@@ -17,6 +17,7 @@ import {
 } from "../../api/client";
 import { sse } from "../../api/sse";
 import { Icon } from "@kb/ui/icons";
+import KbGroups from "./KbGroups";
 
 // Pipeline tab. Sources / runs / queries for each kb on the daemon.
 // Read-only in S2 — pause/resume + reindex buttons land in S4 (they
@@ -48,9 +49,9 @@ export default function Pipeline() {
   return (
     <div className="dash">
       {error && <div className="settings__error">kbs unreachable: {error}</div>}
-      {kbs.map((k) => (
-        <KbPipelineCard key={k.name} kb={k.name} />
-      ))}
+      <KbGroups rows={kbs} level="h3">
+        {(k) => <KbPipelineCard key={k.name} kb={k.name} />}
+      </KbGroups>
       {kbs.length === 0 && !error && (
         <div className="settings__hint">no kbs configured</div>
       )}

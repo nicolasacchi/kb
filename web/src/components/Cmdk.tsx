@@ -16,7 +16,7 @@ import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useModalLayer } from "../hooks/useModalLayer";
 import { useSearch } from "../hooks/useSearch";
-import { useExplicitKb } from "../hooks/useActiveKb";
+import { useNavKb } from "../hooks/useDocumentKb";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { codeSearchHref } from "../lib/codeSearchHref";
 import { isNoEmbeddingModelError } from "../lib/searchControls";
@@ -43,6 +43,7 @@ import {
   type CmdkCounts,
 } from "./cmdkRows";
 import { artifactHref } from "../lib/artifactHref";
+import { defaultKb } from "../lib/corpora";
 import { withKb } from "../lib/navItems";
 import { useNavItems } from "../hooks/useNavState";
 import { navCommands } from "../lib/navCommands";
@@ -143,8 +144,8 @@ type Command = {
   needsArtifact?: boolean;
   run: (deps: CommandDeps) => void;
 };
-// `kb` is the EXPLICIT active kb (path/query, no first-kb fallback) so the
-// go-to commands carry the user's current space — matching the top-button
+// `kb` is the document corpus the page is about (`useNavKb`, no first-kb
+// fallback) so the go-to commands carry the user's current space — matching the top-button
 // strip. Settings stays global (no kb).
 type CommandDeps = {
   navigate: ReturnType<typeof useNavigate>;
@@ -177,12 +178,12 @@ const COMMANDS: Command[] = [
   },
   {
     id: "go-memory",
-    label: "Memory — agent recall corpus",
+    label: "Memory: what agents remember",
     hint: "/memory",
     kbd: "g m",
     glyph: Icon.Brain,
-    run: ({ navigate, onClose, kb }) => {
-      navigate(withKb("/memory", kb));
+    run: ({ navigate, onClose }) => {
+      navigate("/memory");
       onClose();
     },
   },
@@ -352,10 +353,10 @@ export default function Cmdk({
   const listId = useId();
   const navigate = useNavigate();
   const kb = kbProp ?? fallbackKb;
-  // Explicit active kb (no first-kb fallback) for the go-to commands, so a
+  // The corpus the doors carry (no first-kb fallback) for the go-to commands, so a
   // jump from a reader keeps that artifact's space and an unscoped view
   // stays kb-less. `kb` above (resolved) still scopes search + result links.
-  const explicitKb = useExplicitKb();
+  const navKb = useNavKb();
   const navItems = useNavItems();
   const result = useSearch(q, mode, kb);
   // OL S1 — ONE "Search code" row when the active kb links a kb-code
@@ -470,13 +471,13 @@ export default function Cmdk({
   }, [q, kb]);
 
   useEffect(() => {
-    // When the App-level URL has no ?kb=, pick the first configured kb
+    // When the App-level URL has no ?kb=, pick the first document corpus
     // so Enter on a result still routes to /a/{kb}/{id}. This fetch is
     // cheap (and cached by the browser between modal opens via etag).
     if (!kbProp) {
       fetchKbs()
         .then((ks) => {
-          if (ks.length > 0) setFallbackKb(ks[0].name);
+          setFallbackKb(defaultKb(ks) ?? undefined);
         })
         .catch(() => {
           // The error is surfaced via the search hook below; here we
@@ -655,7 +656,7 @@ export default function Cmdk({
             return;
           }
           case "command":
-            visibleCommands[at.idx]?.run({ navigate, onClose, kb: explicitKb });
+            visibleCommands[at.idx]?.run({ navigate, onClose, kb: navKb });
             return;
           case "hit": {
             const hit =
@@ -692,7 +693,7 @@ export default function Cmdk({
             const s = visibleSessions[at.idx];
             if (s) {
               onClose();
-              navigate(`/memory?session=${encodeURIComponent(s.session_id)}`);
+              navigate(`/sessions/${encodeURIComponent(s.session_id)}`);
             }
             return;
           }
@@ -711,7 +712,7 @@ export default function Cmdk({
       counts,
       cursor,
       cycleMode,
-      explicitKb,
+      navKb,
       goToFullSearch,
       kb,
       memories,
@@ -857,7 +858,7 @@ export default function Cmdk({
                     type="button"
                     {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--cmd ${rowIdx === cursor ? "is-active" : ""}`}
-                    onClick={() => c.run({ navigate, onClose, kb: explicitKb })}
+                    onClick={() => c.run({ navigate, onClose, kb: navKb })}
                   >
                     <span className="cmdk__hit-title">
                       <Glyph aria-hidden="true" /> {c.label}
@@ -1036,7 +1037,7 @@ export default function Cmdk({
                 return (
                   <Link
                     key={`sess-${s.session_id}`}
-                    to={`/memory?session=${encodeURIComponent(s.session_id)}`}
+                    to={`/sessions/${encodeURIComponent(s.session_id)}`}
                     {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--session ${rowIdx === cursor ? "is-active" : ""}`}
                     onClick={(e) => {

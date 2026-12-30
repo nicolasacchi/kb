@@ -12,6 +12,7 @@ import {
   type Theme,
 } from "../../api/prefs";
 import { useKbs } from "../../hooks/useKbs";
+import KbGroups from "./KbGroups";
 import { useSingleKeysPref } from "../../lib/singleKeys";
 import DaemonsManager from "../DaemonsManager";
 
@@ -159,8 +160,8 @@ export default function Preferences() {
           <>
             <fieldset className="settings__field settings__fieldset">
               <legend className="settings__label">Open artifacts in reading mode</legend>
-              <span className="settings__hint settings__checks">
-                {kbs.map((k) => (
+              <KbGroups rows={kbs} rowsClass="settings__hint settings__checks">
+                {(k) => (
                   <label key={k.name}>
                     <input
                       type="checkbox"
@@ -175,8 +176,8 @@ export default function Preferences() {
                     />{" "}
                     {k.name}
                   </label>
-                ))}
-              </span>
+                )}
+              </KbGroups>
             </fieldset>
             <p className="settings__hint">
               Artifacts opened from a ticked corpus start in kb&apos;s reading

@@ -9,6 +9,7 @@ import {
 } from "../../api/client";
 import { sse } from "../../api/sse";
 import { Icon } from "@kb/ui/icons";
+import KbGroups from "./KbGroups";
 
 // Quarantine tab. Per-kb list of artifacts the indexer gave up on
 // after QUARANTINE_THRESHOLD (3) consecutive failures, with row-level
@@ -43,9 +44,9 @@ export default function Quarantine() {
       {error && (
         <div className="settings__error">kbs unreachable: {error}</div>
       )}
-      {kbs.map((k) => (
-        <KbQuarantineCard key={k.name} kb={k.name} />
-      ))}
+      <KbGroups rows={kbs} level="h3">
+        {(k) => <KbQuarantineCard key={k.name} kb={k.name} />}
+      </KbGroups>
       {kbs.length === 0 && !error && (
         <div className="settings__hint">no kbs configured</div>
       )}

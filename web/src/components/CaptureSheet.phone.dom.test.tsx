@@ -9,7 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 const m = vi.hoisted(() => ({ mobile: true }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: false }) }));
 vi.mock("../hooks/useKbs", () => ({ useKbs: () => ({ data: [{ name: "docs" }] }) }));
-vi.mock("../hooks/useActiveKb", () => ({ useActiveKb: () => "docs" }));
+vi.mock("../hooks/useDocumentKb", () => ({ useDocumentKb: () => "docs" }));
 vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => m.mobile }));
 
 import CaptureSheet from "./CaptureSheet";
