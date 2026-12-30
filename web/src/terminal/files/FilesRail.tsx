@@ -144,7 +144,7 @@ function useRailUpload(): (files: File[], index: boolean) => void {
   return (files, index) => {
     // The computer: the keyboard goes to the prompt at once. The phone has its sheet over the terminal until then.
     if (onPasted === undefined) askFocus(termId);
-    void attachFiles(termId, files, { harness, index, keepPictures: true, qc }).then(({ written }) => {
+    void attachFiles(termId, files, { harness, index, qc }).then(({ written }) => {
       if (written.length === 0) return;
       toast.ok(writtenSentence(harness, written));
       onPasted?.();

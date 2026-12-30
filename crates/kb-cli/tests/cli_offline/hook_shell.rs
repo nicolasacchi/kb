@@ -244,6 +244,12 @@ fn wake_hook_tells_agents_in_a_terminal_how_to_tell_the_operator() {
     run("test-wake-tell.sh");
 }
 
+/// And the one on `kb desk`, for Claude Code and omp alike.
+#[test]
+fn wake_hook_tells_agents_in_a_terminal_how_to_show_the_operator_a_page() {
+    run("test-wake-desk.sh");
+}
+
 /// The three distill nudges (which since SLATE2 post nothing to the slate);
 /// these run each end to end.
 #[test]

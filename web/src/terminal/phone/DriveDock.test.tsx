@@ -28,7 +28,7 @@ vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMo
 const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 
-const UPLOAD = "/api/terms/abcd1234/files?name=p.png&keep=0";
+const UPLOAD = "/api/terms/abcd1234/files?name=p.png";
 const PASTE = "/api/terms/abcd1234/paste";
 const picture = (): File => new File([new Uint8Array(16)], "p.png", { type: "image/png" });
 /** Hand a file to one of the dock's file inputs. */
@@ -543,7 +543,7 @@ describe("DriveDock ATTACH: files and the clipboard while typing goes straight i
     dock(row(), () => MEASURE, { direct: mkDirect() });
     pasteKey();
     await until(() => expect(rig.urls()).toHaveLength(2));
-    expect(rig.urls()[0]).toMatch(/\/files\?name=screenshot-\d{6}\.png&keep=0$/);
+    expect(rig.urls()[0]).toMatch(/\/files\?name=screenshot-\d{6}\.png$/);
     expect(rig.calls[1].json?.text).toBe("/up/p.png ");
   });
 

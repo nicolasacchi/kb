@@ -485,11 +485,13 @@ fn stub_meta(html: &str, name: &str) -> Option<String> {
     )
 }
 
-/// The single sibling `<stem>.<ext>.kbblob` (ext: 1-8 of `[a-z0-9]`) among
-/// `names`, the file names of the stub's directory. `None` when there is none
-/// or more than one (an ambiguous original is no original).
-fn sibling_blob_name<'a>(names: &'a [String], stem: &str) -> Option<&'a str> {
-    let mut found: Option<&str> = None;
+/// The sibling `<stem>.<ext>.kbblob` (ext: 1-8 of `[a-z0-9]`) among `names`,
+/// the file names of the stub's directory. A single one is taken. Of several
+/// (the same bytes kept under another ending), the one with the ending of
+/// `page_name` (the stub's `kb-upload-name`), as the store works it out.
+/// `None` when there is none, or several and that does not choose.
+fn sibling_blob_name<'a>(names: &'a [String], stem: &str, page_name: &str) -> Option<&'a str> {
+    let mut found: Vec<(&str, &str)> = Vec::new();
     for fname in names {
         let Some(ext) = fname
             .strip_prefix(stem)
@@ -505,12 +507,19 @@ fn sibling_blob_name<'a>(names: &'a [String], stem: &str) -> Option<&'a str> {
         if !ext_ok {
             continue;
         }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(fname.as_str());
+        found.push((fname.as_str(), ext));
     }
-    found
+    match found[..] {
+        [(only, _)] => Some(only),
+        _ if page_name.is_empty() => None,
+        _ => {
+            let (_, _, want) = kb_core::filestore::name_parts(page_name);
+            found
+                .iter()
+                .find(|(_, ext)| *ext == want)
+                .map(|(fname, _)| *fname)
+        }
+    }
 }
 
 /// The names in `dir` that are valid UTF-8 (the only ones a blob can have).
@@ -524,11 +533,11 @@ fn dir_names(dir: &std::path::Path) -> Option<Vec<String>> {
     )
 }
 
-/// The path of the stub's one intact sibling blob (see
-/// [`sibling_blob_name`]); `None` otherwise. Not read, not hashed.
-fn sibling_blob(dir: &std::path::Path, stem: &str) -> Option<std::path::PathBuf> {
+/// The path of the stub's sibling blob (see [`sibling_blob_name`]); `None`
+/// otherwise. Not read, not hashed.
+fn sibling_blob(dir: &std::path::Path, stem: &str, page_name: &str) -> Option<std::path::PathBuf> {
     let names = dir_names(dir)?;
-    Some(dir.join(sibling_blob_name(&names, stem)?))
+    Some(dir.join(sibling_blob_name(&names, stem, page_name)?))
 }
 
 /// Locate and read the kept original for the stub at `row_path` (the
@@ -572,7 +581,7 @@ fn read_kept(
     if !stem.starts_with(&sha[..12]) {
         return None;
     }
-    let blob = sibling_blob(stub.parent()?, &stem)?;
+    let blob = sibling_blob(stub.parent()?, &stem, &name)?;
     let meta = std::fs::symlink_metadata(&blob).ok()?;
     if !meta.is_file() || meta.len() > FILE_MAX_BYTES {
         return None;
@@ -668,8 +677,8 @@ const KEPT_LIST_MAX: usize = 200;
 pub const KEPT_ROWS_CAP: usize = 1000;
 
 // One kept file, read from its stub artifact's own `<meta>` head. No blob
-// byte is read or hashed to build it. The stub records the terminal id
-// only, so there is no session or project here.
+// byte is read or hashed to build it. The stub records the terminal id and,
+// when one was verified at the time, the session; there is no project here.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct KeptFile {
@@ -680,6 +689,11 @@ pub struct KeptFile {
     // Unix seconds: the stub's indexed mtime.
     pub kept_at: i64,
     pub term_id: Option<String>,
+    // The session verified in that terminal when the file was kept. Absent
+    // when there was none, and on files kept before it was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub session_id: Option<String>,
     pub mime: Option<String>,
     pub sha256: String,
     // The stub's path relative to the files corpus (the permalink tail).
@@ -771,11 +785,13 @@ fn read_kept_row(
         .entry(dir.to_path_buf())
         .or_insert_with(|| dir_names(dir))
         .as_deref()?;
-    let blob = dir.join(sibling_blob_name(names, stem)?);
+    let blob = dir.join(sibling_blob_name(names, stem, &name)?);
     if !std::fs::symlink_metadata(&blob).ok()?.is_file() {
         return None;
     }
     let term_id = stub_meta(&html, "kb-upload-term").filter(|t| is_valid_term_id(t));
+    let session_id = stub_meta(&html, "kb-upload-session")
+        .filter(|s| kb_core::filestore::valid_upload_session(s));
     let mime = stub_meta(&html, "kb-upload-mime").filter(|m| !m.is_empty());
     let body = &html[html.find("</head>")?..];
     let indexed = body.contains("<pre id=\"content\">");
@@ -792,6 +808,7 @@ fn read_kept_row(
         size,
         kept_at: mtime,
         term_id,
+        session_id,
         mime,
         sha256,
         stub_rel,
@@ -1083,12 +1100,31 @@ mod tests {
     fn sibling_blob_needs_exactly_one_well_formed_blob_for_the_stem() {
         // One intact blob.
         let n = names(&["aa.html", "aa.txt.kbblob", "bb.txt.kbblob"]);
-        assert_eq!(sibling_blob_name(&n, "aa"), Some("aa.txt.kbblob"));
+        assert_eq!(sibling_blob_name(&n, "aa", "aa.txt"), Some("aa.txt.kbblob"));
         // None at all (the ghost row).
-        assert_eq!(sibling_blob_name(&names(&["aa.html"]), "aa"), None);
-        // Two blobs for one stem are ambiguous.
+        assert_eq!(
+            sibling_blob_name(&names(&["aa.html"]), "aa", "aa.txt"),
+            None
+        );
+        // One blob is taken whatever the name says.
+        assert_eq!(sibling_blob_name(&n, "aa", "aa.pdf"), Some("aa.txt.kbblob"));
+        // Of two, the one with the page name's ending, by the store's rule.
         let two = names(&["aa.txt.kbblob", "aa.pdf.kbblob"]);
-        assert_eq!(sibling_blob_name(&two, "aa"), None);
+        assert_eq!(
+            sibling_blob_name(&two, "aa", "Aa.PDF"),
+            Some("aa.pdf.kbblob")
+        );
+        assert_eq!(
+            sibling_blob_name(&two, "aa", "aa.txt"),
+            Some("aa.txt.kbblob")
+        );
+        // Neither ending, or no name: still ambiguous.
+        for name in ["aa.zip", "aa", ""] {
+            assert_eq!(sibling_blob_name(&two, "aa", name), None, "{name:?}");
+        }
+        // A name without an ending is stored as `.bin`.
+        let bin = names(&["aa.bin.kbblob", "aa.txt.kbblob"]);
+        assert_eq!(sibling_blob_name(&bin, "aa", "aa"), Some("aa.bin.kbblob"));
         // Malformed extensions never count: empty, too long, upper case, dotted.
         for bad in [
             "aa..kbblob",
@@ -1096,13 +1132,23 @@ mod tests {
             "aa.TXT.kbblob",
             "aa.t.x.kbblob",
         ] {
-            assert_eq!(sibling_blob_name(&names(&[bad]), "aa"), None, "{bad}");
+            assert_eq!(
+                sibling_blob_name(&names(&[bad]), "aa", "aa.txt"),
+                None,
+                "{bad}"
+            );
         }
         // A malformed sibling does not make a good one ambiguous.
         let mixed = names(&["aa.TXT.kbblob", "aa.txt.kbblob"]);
-        assert_eq!(sibling_blob_name(&mixed, "aa"), Some("aa.txt.kbblob"));
+        assert_eq!(
+            sibling_blob_name(&mixed, "aa", "aa.txt"),
+            Some("aa.txt.kbblob")
+        );
         // A longer stem sharing the prefix is not this stem's blob.
-        assert_eq!(sibling_blob_name(&names(&["aab.txt.kbblob"]), "aa"), None);
+        assert_eq!(
+            sibling_blob_name(&names(&["aab.txt.kbblob"]), "aa", "aa.txt"),
+            None
+        );
     }
 
     #[test]

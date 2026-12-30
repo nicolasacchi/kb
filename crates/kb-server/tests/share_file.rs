@@ -313,6 +313,11 @@ async fn a_png_and_a_pdf_share_lands_in_the_files_corpus_and_the_kept_list() {
     for id in &ids {
         assert!(listed.contains(id), "{id} not in {listed:?}");
     }
+    // A share comes from no terminal, so from no session.
+    for row in list["items"].as_array().unwrap() {
+        assert_eq!(row["term_id"], "share", "{row}");
+        assert!(row.get("session_id").is_none(), "{row}");
+    }
     // The spool is gone.
     let spool = st.cache.join("term-upload-spool");
     if spool.exists() {

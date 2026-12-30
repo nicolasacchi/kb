@@ -3672,9 +3672,9 @@ text** (below) and **Recent** (this browser session's uploads).
   original plus a small stub artifact (with content indexing on, an `.eml` is indexed as its
   From, To, Cc, Subject and Date headers plus the first decoded `text/plain` part; an
   unparseable one falls back to the raw text). Without that key the upload still succeeds
-  and says the kb copy was skipped. A picture that is pasted, dropped or
-  attached in the terminal itself is uploaded the same way, but kb keeps no copy of
-  it; one uploaded in this tab is kept. The uploads of a paused terminal stay for
+  and says the kb copy was skipped. A file that is pasted, dropped or
+  attached in the terminal itself is uploaded and kept the same way, pictures too, so
+  that another session can use it. The uploads of a paused terminal stay for
   its resume.
 - **Paste path** writes the file on the prompt once more, a space after it and
   without Enter: an upload as its reference, a file of the working tree as its

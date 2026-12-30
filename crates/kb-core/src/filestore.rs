@@ -88,6 +88,9 @@ pub struct StoreInput<'a> {
     pub source_root: &'a Path,
     /// Terminal id, `^[a-z0-9]{1,32}$`.
     pub term_id: &'a str,
+    /// The session verified to run in that terminal when the file was kept.
+    /// Recorded in the stub only when [`valid_upload_session`] holds.
+    pub session_id: Option<&'a str>,
     /// The name the file had on the sender's side. Untrusted.
     pub original_name: &'a str,
     pub bytes: &'a [u8],
@@ -124,9 +127,17 @@ pub fn valid_term_id(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// A session id a stub may record: 1 to 128 of `[A-Za-z0-9._-]`. The writer
+/// and every reader of `kb-upload-session` use this one rule.
+pub fn valid_upload_session(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Split an untrusted name into `(display, slug, ext)`. Path separators,
 /// `..`, NUL/control characters and leading dots can never survive.
-fn name_parts(original: &str) -> (String, String, String) {
+pub fn name_parts(original: &str) -> (String, String, String) {
     let base = original.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
     let display: String = cleaned.chars().take(NAME_DISPLAY_MAX).collect();
@@ -251,6 +262,7 @@ fn render_stub(
     mime: &str,
     size: u64,
     term_id: &str,
+    session_id: Option<&str>,
     blob_rel: &str,
     inline: Option<&str>,
 ) -> String {
@@ -285,6 +297,14 @@ fn render_stub(
         "<meta name=\"kb-upload-term\" content=\"{}\">\n",
         esc(term_id)
     ));
+    // Not `kb-session`: that name would count the upload as a document the
+    // session wrote.
+    if let Some(s) = session_id.filter(|s| valid_upload_session(s)) {
+        h.push_str(&format!(
+            "<meta name=\"kb-upload-session\" content=\"{}\">\n",
+            esc(s)
+        ));
+    }
     h.push_str(&format!(
         "<meta name=\"kb-upload-name\" content=\"{}\">\n",
         esc(shown)
@@ -393,6 +413,7 @@ pub fn store_file(input: StoreInput<'_>) -> Result<StoredFile, FileStoreError> {
             mime,
             size,
             input.term_id,
+            input.session_id,
             &blob_rel,
             inline_text.as_deref(),
         );
@@ -440,6 +461,7 @@ mod tests {
         store_file(StoreInput {
             source_root: root,
             term_id: "ab12",
+            session_id: None,
             original_name: name,
             bytes,
             tags: &[],
@@ -527,6 +549,7 @@ mod tests {
             let r = store_file(StoreInput {
                 source_root: t.path(),
                 term_id: id,
+                session_id: None,
                 original_name: "f.txt",
                 bytes: b"x",
                 tags: &[],
@@ -629,6 +652,7 @@ mod tests {
         let r = store_file(StoreInput {
             source_root: t.path(),
             term_id: "t1",
+            session_id: None,
             original_name: "\"><script>x</script>.txt",
             bytes: b"hi",
             tags: &tags,
@@ -698,6 +722,7 @@ mod tests {
         let r = store_file(StoreInput {
             source_root: t.path(),
             term_id: "t1",
+            session_id: None,
             original_name: "k.txt",
             bytes: b"token SECRET here",
             tags: &[],
@@ -728,6 +753,7 @@ mod tests {
             store_file(StoreInput {
                 source_root: root,
                 term_id: "t1",
+                session_id: None,
                 original_name: name,
                 bytes: b,
                 tags: &[],
@@ -872,6 +898,7 @@ mod tests {
         store_file(StoreInput {
             source_root: t.path(),
             term_id: "t1",
+            session_id: None,
             original_name: "k.eml",
             bytes: EML,
             tags: &[],
@@ -885,5 +912,87 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert!(seen[0].starts_with("From: a@example.com\n"));
         assert!(seen[0].contains("zebra café body"));
+    }
+
+    fn put_as(root: &Path, session: Option<&str>) -> StoredFile {
+        store_file(StoreInput {
+            source_root: root,
+            term_id: "ab12",
+            session_id: session,
+            original_name: "a.txt",
+            bytes: b"same bytes",
+            tags: &[],
+            index_content: false,
+            scrub: None,
+            now_unix: NOW,
+            quota_bytes: BIG,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_session_is_one_meta_after_the_terminal_and_changes_nothing_else() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let plain = put_as(a.path(), None);
+        let with = put_as(b.path(), Some("0a1b2c3d-4e.F_9"));
+        assert_eq!(plain.id, with.id);
+        assert_eq!(plain.stub_rel, with.stub_rel);
+        assert_eq!(plain.blob_rel, with.blob_rel);
+        let old = read(a.path(), &plain.stub_rel);
+        let new = read(b.path(), &with.stub_rel);
+        let meta = "<meta name=\"kb-upload-session\" content=\"0a1b2c3d-4e.F_9\">\n";
+        assert_eq!(new.matches("kb-upload-session").count(), 1, "{new}");
+        assert!(
+            new.contains(&format!(
+                "<meta name=\"kb-upload-term\" content=\"ab12\">\n{meta}"
+            )),
+            "{new}"
+        );
+        // Without that one line it is the page of before, and the session is
+        // not in the visible list.
+        assert_eq!(new.replace(meta, ""), old);
+        assert!(!new.contains("\"kb-session\""));
+    }
+
+    #[test]
+    fn an_invalid_session_leaves_the_page_as_without_one() {
+        let base = tempfile::tempdir().unwrap();
+        let plain = put_as(base.path(), None);
+        let old = read(base.path(), &plain.stub_rel);
+        let long = "a".repeat(129);
+        for bad in ["", "a b", "a\"b", "a<b", "a/b", "caff\u{e8}", long.as_str()] {
+            assert!(!valid_upload_session(bad), "{bad:?}");
+            let t = tempfile::tempdir().unwrap();
+            let r = put_as(t.path(), Some(bad));
+            assert_eq!(read(t.path(), &r.stub_rel), old, "{bad:?}");
+        }
+        assert!(valid_upload_session(&"a".repeat(128)));
+    }
+
+    #[test]
+    fn keeping_the_same_file_from_another_session_keeps_the_first() {
+        let t = tempfile::tempdir().unwrap();
+        let a = put_as(t.path(), Some("first-session"));
+        let page = read(t.path(), &a.stub_rel);
+        for again in [Some("second-session"), None] {
+            let b = put_as(t.path(), again);
+            assert!(!b.created);
+            assert_eq!(read(t.path(), &b.stub_rel), page);
+        }
+        assert!(page.contains("content=\"first-session\""), "{page}");
+    }
+
+    #[test]
+    fn a_page_written_again_takes_the_session_of_that_call() {
+        let t = tempfile::tempdir().unwrap();
+        let a = put_as(t.path(), Some("first-session"));
+        // The original was lost and is kept again: the page is written anew.
+        std::fs::remove_file(t.path().join(&a.blob_rel)).unwrap();
+        let b = put_as(t.path(), Some("second-session"));
+        assert!(b.created);
+        assert_eq!(a.id, b.id);
+        let page = read(t.path(), &b.stub_rel);
+        assert!(page.contains("content=\"second-session\""), "{page}");
+        assert!(!page.contains("first-session"), "{page}");
     }
 }

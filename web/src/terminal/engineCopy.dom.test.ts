@@ -62,6 +62,7 @@ vi.mock("@xterm/xterm", () => ({
     }
     open(host: HTMLElement): void {
       const el = document.createElement("div");
+      el.tabIndex = -1;
       const screen = document.createElement("div");
       screen.className = "xterm-screen";
       el.appendChild(screen);
@@ -97,6 +98,9 @@ vi.mock("@xterm/xterm", () => ({
     onBell(): void {}
     onTitleChange(): void {}
     write(): void {}
+    focus(): void {
+      this.element?.focus();
+    }
     blur(): void {}
     dispose(): void {
       this.element?.remove();
@@ -293,6 +297,25 @@ describe("a program's copy that the browser refused", () => {
     await settle();
     expect(writeText.mock.calls).toEqual([["from the program"]]);
     expect(peekToasts().filter((t) => t.kind === "err")).toEqual([]);
+  });
+
+  it("the press gives the keyboard back to the terminal that had it, and to no other place", async () => {
+    engine.sendInput("y");
+    allowed = false;
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    term.element.focus();
+    says("one");
+    await settle();
+    button.focus();
+    peekToasts()[0].action!.onClick();
+    expect(document.activeElement).toBe(term.element);
+    button.focus();
+    says("two");
+    await settle();
+    peekToasts().filter((t) => t.action).at(-1)!.action!.onClick();
+    expect(document.activeElement).toBe(button);
+    button.remove();
   });
 
   it("a press that fails too says so", async () => {

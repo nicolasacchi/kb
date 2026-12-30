@@ -3701,7 +3701,7 @@ describe("a mouse press leaves the keyboard in the terminal", () => {
   it("on every verb of the title bar; More and Close are left as they were", async () => {
     const { input } = await typing();
     const verbs = Array.from(host!.querySelectorAll<HTMLButtonElement>(".kb-term__bar button[data-bar-verb]")).filter(
-      (b) => !b.disabled && !["more", "commands", "terminals"].includes(b.dataset.barVerb!),
+      (b) => !b.disabled && !["more", "commands", "terminals", "close"].includes(b.dataset.barVerb!),
     );
     expect(verbs.map((b) => b.dataset.barVerb)).toEqual(expect.arrayContaining(["find", "fullscreen"]));
     for (const b of verbs) expect(mouse(b, "mousedown"), b.dataset.barVerb).toBe(false);

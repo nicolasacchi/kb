@@ -3,7 +3,7 @@
 /** The picture types an agent shows as a chip. */
 export const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 
-/** One of those pictures. kb keeps no copy of one that is pasted, dropped or attached. */
+/** One of those pictures. */
 export function isPicture(file: { type: string }): boolean {
   return (UPLOAD_TYPES as readonly string[]).includes(file.type);
 }

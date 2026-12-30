@@ -2996,7 +2996,12 @@ POST   /api/terms/{id}/files                Upload ANY file into the
                                             reasons `not-configured`,
                                             `not-asked` (`keep=0`) and
                                             `quota`; a kb-side failure
-                                            never fails the upload).
+                                            never fails the upload). The
+                                            kb copy records the session
+                                            verified in the terminal at
+                                            that moment, never a
+                                            working-folder guess or a
+                                            value the client sent.
 POST   /api/terms/{id}/files/keep           Keep a file of the working
                                             area in the files corpus
                                             (`[terminal.files] kb`; unset
@@ -3024,6 +3029,9 @@ POST   /api/terms/{id}/files/keep           Keep a file of the working
                                             scrubbed. Answer `{"name",
                                             "bytes","sha256","kb":{...}}`
                                             with `kb.id` the artifact id.
+                                            The kept page records the
+                                            session verified in the
+                                            terminal, never a guess.
                                             Terminal-tier POST gate.
 GET    /api/terms/files/kept                List the files kept in the files
                                             corpus, newest first. Query
@@ -3031,8 +3039,9 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             and an opaque `?cursor=`.
                                             `gate_read`. Answer `{"items":
                                             [{"id","name","size","kept_at",
-                                            "term_id","mime","sha256",
-                                            "stub_rel","indexed"}],
+                                            "term_id","session_id","mime",
+                                            "sha256","stub_rel",
+                                            "indexed"}],
                                             "next_cursor","kb"}`
                                             plus `"truncated": true` (absent
                                             otherwise) on every page when
@@ -3040,7 +3049,11 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             walked
                                             (`next_cursor` is `null` on
                                             the last page; `term_id` and
-                                            `mime` may be `null`). Rows
+                                            `mime` may be `null`;
+                                            `session_id` is absent when no
+                                            session was verified at the
+                                            time or the file is older than
+                                            this field). Rows
                                             are the files corpus's
                                             `upload` stubs, ordered by
                                             the stub's mtime (`kept_at`)
@@ -3049,6 +3062,13 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             is skipped, never a 500, and
                                             so is one whose original
                                             `.kbblob` is gone or
+                                            ambiguous. The same bytes kept
+                                            under another ending make two
+                                            originals for one stub: the one
+                                            with the ending of the stub's
+                                            own name is
+                                            taken, here and by the
+                                            download; if neither fits it is
                                             ambiguous. No
                                             blob byte is read or hashed
                                             for the list. A `limit`

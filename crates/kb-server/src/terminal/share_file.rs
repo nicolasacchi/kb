@@ -28,7 +28,7 @@ use crate::middleware::Identity;
 use crate::routes::capture::percent_encode_component;
 use crate::state::KbHandles;
 use crate::terminal::gate::gate_navigation;
-use crate::terminal::upload::{files_target, keep_in_kb, open_spool};
+use crate::terminal::upload::{files_target, keep_in_kb, open_spool, KeepOrigin};
 
 /// The term id every shared file is stored under.
 const SHARE_TERM_ID: &str = "share";
@@ -132,7 +132,11 @@ pub(crate) async fn handle(
         let kb = keep_in_kb(
             Some(target.clone()),
             spool,
-            SHARE_TERM_ID,
+            // A share comes from no terminal, so from no session.
+            KeepOrigin {
+                term_id: SHARE_TERM_ID,
+                session_id: None,
+            },
             &name,
             false,
             false,

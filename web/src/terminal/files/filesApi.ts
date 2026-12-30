@@ -114,18 +114,16 @@ export function uploadMessage(e: unknown): string {
 export interface UploadOptions {
   /** `&index=1`: inline text content into the kb stub. */
   index?: boolean;
-  /** False (`&keep=0`): kb keeps no copy. Absent or true: the server's rule. */
-  keep?: boolean;
   signal?: AbortSignal;
   onProgress?: (loaded: number, total: number) => void;
   transport?: UploadTransport;
 }
 
-/** `POST …/files?name=…[&index=1][&keep=0]` with the raw file as the body. */
+/** `POST …/files?name=…[&index=1]` with the raw file as the body. */
 export async function uploadFile(termId: string, file: File, opts: UploadOptions = {}): Promise<FileUploadAnswer> {
   const refusal = fileRefusal(file);
   if (refusal !== null) throw new DriveError(0, null, refusal);
-  const q = `name=${encodeURIComponent(file.name === "" ? "file" : file.name)}${opts.index ? "&index=1" : ""}${opts.keep === false ? "&keep=0" : ""}`;
+  const q = `name=${encodeURIComponent(file.name === "" ? "file" : file.name)}${opts.index ? "&index=1" : ""}`;
   const res = await (opts.transport ?? xhrTransport)({
     url: `${url(termId, "files")}?${q}`,
     body: file,

@@ -192,6 +192,7 @@ export function InputProxy(props: InputProxyProps) {
       log: (e) => logRef.current?.push(e),
       setValue: put,
       getValue: () => el.value,
+      bracketed: () => termRef.current.modes?.bracketedPasteMode === true,
       hasSelection: () => termRef.current.hasSelection?.() === true,
       copy: () => {
         const text = termRef.current.getSelection?.() ?? "";

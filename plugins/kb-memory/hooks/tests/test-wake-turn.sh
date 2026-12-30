@@ -17,6 +17,10 @@ WAKE="$(cd "$SCRIPT_DIR/.." && pwd)/kb-wake.sh"
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/kb-wake-turn-test.XXXXXX")"
 trap 'rm -rf "$TMPROOT"' EXIT
+. "$SCRIPT_DIR/lib-sandbox.sh" || exit 1
+# Not the state of who runs this: with KB_SESSIONS_DIR set the hook would start
+# a sweep of the real captures, with the fake kb below.
+kb_test_sandbox "$TMPROOT" || exit 1
 
 PASS=0
 FAIL=0
@@ -31,8 +35,9 @@ done)"
 export PATH
 unset KB_TERM_ID
 
-# This kb has no `tell`: that sentence has its own test (test-wake-tell.sh).
-printf '#!/usr/bin/env bash\n[ "$1" = version ] && echo 1\n[ "$1" = tell ] && exit 2\nexit 0\n' >"$TMPROOT/bin/kb"
+# This kb has no `tell` and no `desk`: those sentences have their own tests
+# (test-wake-tell.sh, test-wake-desk.sh).
+printf '#!/usr/bin/env bash\n[ "$1" = version ] && echo 1\ncase "$1" in tell | desk) exit 2 ;; esac\nexit 0\n' >"$TMPROOT/bin/kb"
 # Answers `turn --help` as told: 0 knows the verb, 2 is an older one.
 printf '#!/usr/bin/env bash\n[ "$*" = "turn --help" ] || exit 9\nexit "${FAKE_TURN_RC:-0}"\n' >"$TMPROOT/term/kb-term"
 chmod +x "$TMPROOT/bin/kb" "$TMPROOT/term/kb-term"

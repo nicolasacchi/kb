@@ -395,7 +395,7 @@ describe("Composer", () => {
       m = mount(<Host drive={mkDrive()} />);
       choose(picture());
       await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("p.png"));
-      expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`, PASTE]);
+      expect(rig.urls()).toEqual([`${FILES}p.png`, PASTE]);
       expect(rig.calls[1].json).toMatchObject({ text: "/up/p.png " });
       expect(caption()).toBe("p.png is on the prompt. Type your message, then send.");
       expect(maybeById(m.host, "kb-drive-chip-x")).toBeNull();
@@ -415,7 +415,7 @@ describe("Composer", () => {
         m = mount(<Host drive={mkDrive()} />);
         expect(pasteInto(["Files"], [picture()]).defaultPrevented).toBe(true);
         await until(() => expect(texts()).toEqual(["/up/p.png "]));
-        expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`, PASTE]);
+        expect(rig.urls()).toEqual([`${FILES}p.png`, PASTE]);
       });
 
       it("leaves a text paste alone (negative control)", async () => {
@@ -433,7 +433,7 @@ describe("Composer", () => {
       choose(picture());
       await until(() => expect(err).toHaveBeenCalledWith("p.png: not a picture"));
       await settle();
-      expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`]);
+      expect(rig.urls()).toEqual([`${FILES}p.png`]);
       expect(maybeById(m.host, "kb-drive-chip")).toBeNull();
     });
   });
@@ -775,7 +775,7 @@ describe("FUMINPHONE: picture paste hardening", () => {
     rig.reply(200, answered("x.png", "image"));
     m = mount(<Host drive={mkDrive()} />);
     pasteInto(["Files"], [picture("image.png")]);
-    await until(() => expect(rig.urls()[0]).toMatch(/files\?name=screenshot-\d{6}\.png&keep=0$/));
+    await until(() => expect(rig.urls()[0]).toMatch(/files\?name=screenshot-\d{6}\.png$/));
   });
 });
 
@@ -1034,7 +1034,7 @@ describe("files that are no pictures", () => {
     const h = held();
     act(() => h.attachFiles([picture(), txt()]));
     await until(() => expect(texts()).toEqual(["/up/p.png ", "@/up/n.txt "]));
-    expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`, `${FILES}n.txt`, PASTE, PASTE]);
+    expect(rig.urls()).toEqual([`${FILES}p.png`, `${FILES}n.txt`, PASTE, PASTE]);
     await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("2 files"));
   });
 

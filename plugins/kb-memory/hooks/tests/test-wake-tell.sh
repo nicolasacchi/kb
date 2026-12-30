@@ -16,6 +16,10 @@ WAKE="$(cd "$SCRIPT_DIR/.." && pwd)/kb-wake.sh"
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/kb-wake-tell-test.XXXXXX")"
 trap 'rm -rf "$TMPROOT"' EXIT
+. "$SCRIPT_DIR/lib-sandbox.sh" || exit 1
+# Not the state of who runs this: with KB_SESSIONS_DIR set the hook would start
+# a sweep of the real captures, with the fake kb below.
+kb_test_sandbox "$TMPROOT" || exit 1
 
 PASS=0
 FAIL=0
@@ -35,6 +39,8 @@ unset KB_TERM_ID
 cat >"$TMPROOT/bin/kb" <<EOF
 #!/usr/bin/env bash
 [ "\$1" = version ] && echo 1
+# No \`desk\`: that sentence has its own test (test-wake-desk.sh).
+[ "\$1" = desk ] && exit 2
 if [ "\$1" = tell ]; then
   [ "\$*" = "tell --help" ] || touch "$TMPROOT/sent"
   exit "\${FAKE_TELL_RC:-0}"

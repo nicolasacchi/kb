@@ -359,6 +359,13 @@ if [ -n "${KB_TERM_ID:-}" ] && command -v kb >/dev/null 2>&1 \
   tell_block='When he asked to be told, or what he waits for is ready (a deploy is live, a long build is done): `kb tell "<one line>"` sends it to his phone. Once for each thing, never for progress.'
 fi
 
+# And how to put a page in front of the operator: the same two conditions.
+desk_block=""
+if [ -n "${KB_TERM_ID:-}" ] && command -v kb >/dev/null 2>&1 \
+  && run_to 1 kb desk --help </dev/null >/dev/null 2>&1; then
+  desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
+fi
+
 # WAKEBUDGET: Claude Code replaces an additionalContext of more than 10,000
 # characters with a file path and a preview of 2,000 (the "JSON output" section
 # of https://code.claude.com/docs/en/hooks), and the memories are not in the
@@ -374,11 +381,11 @@ ctx_max=0
 [ "$is_claude" = "1" ] && [ -n "${HOOK_FIT_JQ:-}" ] && ctx_max=9500
 
 jq -n --argjson max "$ctx_max" --arg protocol "$protocol" --arg turn "$turn_block" \
-  --arg tell "$tell_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
+  --arg tell "$tell_block" --arg desk "$desk_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
   --arg slate "${slate_text:-}" --arg skew "${skew_block:-}" --arg chores "${chores_block:-}" \
   "${HOOK_FIT_JQ:-def units: 0; def lines_within(\$n): .; def fit_posts(\$room; \$intro): .;}"'
   def text($index; $slate):
-    $protocol + ([$turn, $tell, $index, $pending, $slate, $skew, $chores]
+    $protocol + ([$turn, $tell, $desk, $index, $pending, $slate, $skew, $chores]
       | map(select(. != "") | "\n\n" + .) | add // "");
   text($index; $slate) as $all
   | (if $max == 0 or ($all | units) <= $max then $all

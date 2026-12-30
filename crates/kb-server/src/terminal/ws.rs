@@ -925,6 +925,8 @@ pub(crate) async fn run_relay<S, U, F>(
     // browser frame could have arrived).
     ping.tick().await;
 
+    // A paste of the browser that is still open: it may come in several frames.
+    let mut pasting = false;
     loop {
         tokio::select! {
             biased;
@@ -938,7 +940,7 @@ pub(crate) async fn run_relay<S, U, F>(
             frame = next_browser_frame(&mut stream, &browser_tx, timers.tap_stuck_after) => {
                 let Some((room, frame)) = frame else { break };
                 last_seen = tokio::time::Instant::now();
-                queue_browser_frame(room, frame, &*on_event);
+                queue_browser_frame(room, frame, &mut pasting, &*on_event);
             }
             // (c) mpsc -> sink (upstream items verbatim, in order).
             // A data/text frame is handed to the sink or the socket is
@@ -1001,7 +1003,7 @@ pub(crate) async fn run_relay<S, U, F>(
                             } => {
                                 let Some((room, frame)) = frame else { break Handoff::Ended };
                                 last_seen = tokio::time::Instant::now();
-                                queue_browser_frame(room, frame, &*on_event);
+                                queue_browser_frame(room, frame, &mut pasting, &*on_event);
                             }
                         }
                     }
@@ -1117,12 +1119,13 @@ where
 fn queue_browser_frame<F: Fn(RelayEvent)>(
     room: Option<mpsc::Permit<'_, StreamItem>>,
     frame: Message,
+    pasting: &mut bool,
     on_event: &F,
 ) {
     let item = match frame {
         Message::Binary(bytes) => StreamItem::Binary(bytes.to_vec()),
         Message::Text(text) if text.len() <= MAX_BROWSER_TEXT => {
-            if let Some(what) = typed_in(&text) {
+            if let Some(what) = typed_in(&text, pasting) {
                 on_event(RelayEvent::OperatorInput(what));
             }
             StreamItem::Text(text.to_string())
@@ -1156,8 +1159,9 @@ where
 
 /// DRAFTQ: what a browser text frame whose `t` is `input` (the keystroke
 /// frame) leaves in the input line; `None` for any other frame. The `data` is
-/// sorted ([`Typed::of`]) and dropped.
-fn typed_in(text: &str) -> Option<Typed> {
+/// sorted ([`Typed::of_part`]) and dropped; `pasting` is the state of a paste
+/// that comes in several frames.
+fn typed_in(text: &str, pasting: &mut bool) -> Option<Typed> {
     #[derive(serde::Deserialize)]
     struct Frame<'a> {
         #[serde(borrow)]
@@ -1166,8 +1170,12 @@ fn typed_in(text: &str) -> Option<Typed> {
         data: serde_json::Value,
     }
     let frame = serde_json::from_str::<Frame<'_>>(text).ok()?;
-    (frame.t.as_deref() == Some("input"))
-        .then(|| frame.data.as_str().map_or(Typed::Nothing, Typed::of))
+    (frame.t.as_deref() == Some("input")).then(|| {
+        frame
+            .data
+            .as_str()
+            .map_or(Typed::Nothing, |data| Typed::of_part(data, pasting))
+    })
 }
 
 fn parse_exit(text: &str) -> Option<Option<i32>> {
@@ -2165,7 +2173,7 @@ mod relay_tests {
             ("not json", None),
             (r#"{"data":"input"}"#, None),
         ] {
-            assert_eq!(typed_in(frame), want, "{frame}");
+            assert_eq!(typed_in(frame, &mut false), want, "{frame}");
         }
     }
 

@@ -10,8 +10,6 @@ export interface QueueItem {
   file: File;
   /** Whether "Index content in kb" was ticked when this file was added. */
   index: boolean;
-  /** False: kb keeps no copy of this one. Absent: the server's rule. */
-  keep?: boolean;
   status: UploadStatus;
   loaded: number;
   total: number;
@@ -30,23 +28,19 @@ export interface QueueState {
 
 export const emptyQueue: QueueState = { items: [], nextId: 1 };
 
-export function enqueue(s: QueueState, files: File[], index: boolean, keepOf?: (file: File) => boolean | undefined): QueueState {
+export function enqueue(s: QueueState, files: File[], index: boolean): QueueState {
   let id = s.nextId;
-  const added: QueueItem[] = files.map((file) => {
-    const keep = keepOf?.(file);
-    return {
-      id: id++,
-      file,
-      index,
-      ...(keep === undefined ? {} : { keep }),
-      status: "queued",
-      loaded: 0,
-      total: file.size,
-      error: null,
-      result: null,
-      late: false,
-    };
-  });
+  const added: QueueItem[] = files.map((file) => ({
+    id: id++,
+    file,
+    index,
+    status: "queued",
+    loaded: 0,
+    total: file.size,
+    error: null,
+    result: null,
+    late: false,
+  }));
   return { items: [...s.items, ...added], nextId: id };
 }
 

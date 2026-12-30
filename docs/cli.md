@@ -2474,7 +2474,9 @@ kb dispatch watch [--session SID] [--timeout S] [--json]
 kb desk {offer,update,ls,wait,expire,promote}
                                     ephemeral LLM↔human handoff. Offer a
                                     draft, wait for comments, re-push, or
-                                    graduate it out of handoff/.
+                                    graduate it out of handoff/. A draft
+                                    offered from a kb terminal appears in
+                                    that terminal's Files tab.
                                     offer <FILE|-> --as SLUG [--kb NAME]
                                     [--title T] [--tags T,T] [--ttl DUR]
                                     [--sanitize] [--open] [--json]

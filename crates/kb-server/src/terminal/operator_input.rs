@@ -43,16 +43,22 @@ impl Typed {
     /// mouse and focus reports and what the terminal answers by itself print
     /// nothing, and the line breaks of a paste are no Enter.
     pub fn of(data: &str) -> Self {
+        Self::of_part(data, &mut false)
+    }
+
+    /// [`Self::of`] for one frame of several: a long paste comes in parts, and
+    /// `pasting` says from one to the next whether it is still open.
+    pub fn of_part(data: &str, pasting: &mut bool) -> Self {
         let mut chars = data.chars();
-        let (mut prints, mut entered, mut pasting) = (0usize, false, false);
+        let (mut prints, mut entered) = (0usize, false);
         while let Some(c) = chars.next() {
             match c {
                 '\u{1b}' => {
                     if let Some(begins) = skip_escape(&mut chars) {
-                        pasting = begins;
+                        *pasting = begins;
                     }
                 }
-                '\r' if !pasting => {
+                '\r' if !*pasting => {
                     entered = true;
                     prints = 0;
                 }
@@ -349,6 +355,16 @@ mod tests {
         assert_eq!(keys(&["Down", "Enter"]), Typed::Enter);
         assert_eq!(keys(&["y"]), Typed::One);
         assert_eq!(keys(&["Slash", "y"]), Typed::Text);
+    }
+
+    #[test]
+    fn a_paste_in_parts_has_no_enter_of_its_own() {
+        let mut pasting = false;
+        let mut part = |data: &str| Typed::of_part(data, &mut pasting);
+        assert_eq!(part("\u{1b}[200~one\rtwo"), Typed::Text);
+        assert_eq!(part("three\r"), Typed::Text);
+        assert_eq!(part("\r\u{1b}[201~"), Typed::Nothing);
+        assert_eq!(part("\r"), Typed::Enter);
     }
 
     #[test]

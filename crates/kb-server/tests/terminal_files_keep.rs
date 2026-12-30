@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const TERM_ID: &str = "abcd1234";
+/// The terminal's working folder and pane process, as `list` tells them.
+const CWD: &str = "/work/proj";
+const PANE_PID: i64 = 4242;
+const SID: &str = "0a1b2c3d-0000-4000-8000-000000000000";
 const MIB: usize = 1024 * 1024;
 /// The caps spelled out on purpose: a change to either constant must fail
 /// this file, not silently follow.
@@ -82,6 +86,8 @@ struct Script {
     files: HashMap<String, FileSpec>,
     /// path -> runner error code.
     errs: HashMap<String, String>,
+    /// `list` answers the one terminal, running this harness.
+    list_harness: Option<String>,
 }
 
 struct Fake {
@@ -167,7 +173,11 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                 }
                 let (head, body): (String, Vec<u8>) = {
                     let sc = s.lock().unwrap();
-                    if let Some(code) = sc.errs.get(&path) {
+                    if let Some(h) = sc.list_harness.as_ref().filter(|_| parsed["op"] == "list") {
+                        let entry = common::fake_runner::term_entry(TERM_ID, CWD, PANE_PID, h);
+                        let line = serde_json::json!({ "status": "ok", "data": [entry] });
+                        (format!("{line}\n"), Vec::new())
+                    } else if let Some(code) = sc.errs.get(&path) {
                         (err_line(code), Vec::new())
                     } else if let Some(f) = sc.files.get(&path) {
                         if f.fail_from_offset.is_some_and(|o| offset >= o) {
@@ -1182,9 +1192,11 @@ async fn a_stub_whose_blob_is_gone_or_ambiguous_is_skipped_and_the_page_still_fi
                 1_700_000_000 + i,
             );
         }
-        // Newest two are ghosts: s5 lost its blob, s4 has two blobs.
+        // Newest two are ghosts: s5 lost its blob, s4 has two blobs and
+        // neither has the ending of its name.
         std::fs::remove_file(root.join("u/s5.txt.kbblob")).unwrap();
         std::fs::write(root.join("u/s4.pdf.kbblob"), b"y").unwrap();
+        std::fs::rename(root.join("u/s4.txt.kbblob"), root.join("u/s4.md.kbblob")).unwrap();
         // s3: the blob name is not a regular file (a directory).
         std::fs::remove_file(root.join("u/s3.txt.kbblob")).unwrap();
         std::fs::create_dir(root.join("u/s3.txt.kbblob")).unwrap();
@@ -1462,4 +1474,133 @@ async fn the_kept_list_reads_only_upload_rows_among_mixed_categories() {
         .await
         .unwrap();
     assert_eq!(p2["items"].as_array().unwrap().len(), 4);
+}
+
+// ------------------------------------------------- the session of a kept file
+
+/// One `start` beat of `SID`. With `claim` it names the terminal and carries
+/// the pane's pid (a verified binding); without, only the folder matches.
+async fn beat(addr: std::net::SocketAddr, harness: &str, claim: bool) {
+    // The daemon learns the pane's pid from the runner's `list`.
+    let listed = reqwest::Client::new()
+        .get(format!("http://{addr}/api/terms"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listed.status().as_u16(), 200);
+    let mut body = serde_json::json!({
+        "v": 1, "session_id": SID, "harness": harness, "event": "start",
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": CWD, "detail": {},
+    });
+    if claim {
+        body["pid"] = serde_json::json!(PANE_PID);
+        body["term"] = serde_json::json!(TERM_ID);
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+}
+
+#[tokio::test]
+async fn keep_in_kb_records_the_verified_session_and_never_a_guess() {
+    for (harness, claim) in [("claude", true), ("omp", true), ("claude", false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path());
+        fake.script.lock().unwrap().list_harness = Some(harness.to_string());
+        fake.add_file("note.txt", b"a kept note".to_vec());
+        let st = boot(&fake, true).await;
+        beat(st.addr, harness, claim).await;
+        keep_ok(st.addr, r#"{"path":"note.txt"}"#).await;
+        let v = list_ready(st.addr, 1).await;
+        let row = &v["items"][0];
+        if claim {
+            assert_eq!(row["session_id"], SID, "{harness}: {row}");
+        } else {
+            assert!(row.get("session_id").is_none(), "{row}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn keep_in_kb_with_no_session_records_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    fake.add_file("note.txt", b"a kept note".to_vec());
+    let st = boot(&fake, true).await;
+    keep_ok(st.addr, r#"{"path":"note.txt"}"#).await;
+    let v = list_ready(st.addr, 1).await;
+    assert!(v["items"][0].get("session_id").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn a_damaged_session_value_is_left_out_and_the_row_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot_with(&fake.socket, true, |root, _| {
+        for (file, value, mtime) in [
+            ("good", "s-1", 1_700_000_300),
+            ("damaged", "not a session", 1_700_000_200),
+            ("without", "", 1_700_000_100),
+        ] {
+            let rel = format!("u/{file}.html");
+            write_stub(
+                root,
+                &rel,
+                "upload",
+                &format!("{file}.txt"),
+                "1",
+                TERM_ID,
+                false,
+                mtime,
+            );
+            if value.is_empty() {
+                continue;
+            }
+            let path = root.join(rel);
+            let page = std::fs::read_to_string(&path).unwrap().replace(
+                "</head>",
+                &format!("<meta name=\"kb-upload-session\" content=\"{value}\">\n</head>"),
+            );
+            std::fs::write(&path, page).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime.unsigned_abs()),
+            )
+            .unwrap();
+        }
+    })
+    .await;
+    let v = list_ready(st.addr, 3).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items[0]["session_id"], "s-1", "{v}");
+    assert_eq!(items[1]["name"], "damaged.txt");
+    assert!(items[1].get("session_id").is_none(), "{v}");
+    assert!(items[2].get("session_id").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn the_same_bytes_under_another_ending_stay_one_listed_and_downloadable_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let bytes = b"the same text twice\n".to_vec();
+    fake.add_file("report.txt", bytes.clone());
+    fake.add_file("report.md", bytes.clone());
+    let st = boot(&fake, true).await;
+    let first = keep_ok(st.addr, r#"{"path":"report.txt"}"#).await;
+    let second = keep_ok(st.addr, r#"{"path":"report.md"}"#).await;
+    let id = first["kb"]["id"].as_str().unwrap().to_string();
+    assert_eq!(second["kb"]["id"], id.as_str(), "one page");
+    let v = list_ready(st.addr, 1).await;
+    assert_eq!(v["items"][0]["name"], "report.md", "the later name");
+    assert_eq!(v["items"][0]["sha256"], sha_hex(&bytes));
+    let resp = kept_ready(st.addr, &id).await;
+    assert!(hdr(&resp, "content-disposition").contains("report.md"));
+    assert_eq!(resp.bytes().await.unwrap().to_vec(), bytes);
 }

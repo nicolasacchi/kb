@@ -119,7 +119,7 @@ describe("a paste with files", () => {
     const ev = await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png("image.png")] }));
     await until(() => expect(pasted).toHaveLength(1));
     expect(seen).toHaveLength(1);
-    expect(seen[0].url).toMatch(/^\/api\/terms\/one\/files\?name=screenshot-\d{6}\.png&keep=0$/);
+    expect(seen[0].url).toMatch(/^\/api\/terms\/one\/files\?name=screenshot-\d{6}\.png$/);
     expect(seen[0].headers["X-Kb-Intent"]).toBe("terminal");
     expect(pasted[0]).toMatch(/^one:\/up\/screenshot-\d{6}\.png $/);
     expect(ev.defaultPrevented).toBe(true);

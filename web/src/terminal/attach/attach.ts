@@ -15,7 +15,6 @@ import { singleLine } from "../files/filesApi";
 import { enqueueFiles } from "../files/uploadRunner";
 import { harnessCaps } from "../harnessCaps";
 import { DriveError, sendText } from "../phone/driveApi";
-import { isPicture } from "../upload";
 import { canPaste, planPastes } from "./promptRef";
 
 export interface AttachOptions {
@@ -23,8 +22,6 @@ export interface AttachOptions {
   viewer?: string | null;
   /** Index the text of what kb keeps. */
   index?: boolean;
-  /** Pictures are kept in kb too, as every other file is. */
-  keepPictures?: boolean;
   qc?: QueryClient;
 }
 
@@ -144,8 +141,7 @@ export function useFilesOnTheWay(termId: string): boolean {
 /** Upload `files` into the terminal and write their references on its prompt. Never rejects. */
 export function attachFiles(termId: string, files: readonly File[], opts: AttachOptions): Promise<AttachResult> {
   if (files.length === 0) return Promise.resolve({ written: [], uploaded: [], failed: 0 });
-  const keepOf = opts.keepPictures === true ? undefined : (f: File) => (isPicture(f) ? false : undefined);
-  const batch = enqueueFiles(termId, files, opts.index === true, opts.qc, keepOf);
+  const batch = enqueueFiles(termId, files, opts.index === true, opts.qc);
   const before = writing.get(termId) ?? Promise.resolve();
   const mine = before.then(async (): Promise<AttachResult> => {
     const { done, failed } = await batch;

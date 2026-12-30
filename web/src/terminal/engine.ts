@@ -705,6 +705,9 @@ export class TermEngine implements PooledEngine {
     const nth = this.programCopies;
     void tryWriteClipboardText(text).then((ok) => {
       if (ok || this.view === null || nth !== this.programCopies) return;
+      // The press takes the keyboard from the terminal, and the button is gone right after it: the next keys would be
+      // the page's shortcuts.
+      const typing = this.terminal?.element?.contains(document.activeElement) === true;
       // The program says "copied". The browser wants a press for it, so the toast has one.
       this.copyOffer = toast.info("The program copied text, but the browser did not allow it.", {
         label: "Copy",
@@ -713,6 +716,7 @@ export class TermEngine implements PooledEngine {
           void tryWriteClipboardText(text).then((done) => {
             if (!done) toast.err("Could not copy to the clipboard");
           });
+          if (typing && this.view !== null) this.terminal?.focus();
         },
       });
     });

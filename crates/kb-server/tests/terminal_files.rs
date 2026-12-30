@@ -23,6 +23,10 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 const TERM_ID: &str = "abcd1234";
+/// The terminal's working folder and pane process, as `list` tells them.
+const CWD: &str = "/work/proj";
+const PANE_PID: i64 = 4242;
+const SID: &str = "0a1b2c3d-0000-4000-8000-000000000000";
 const MIB: usize = 1024 * 1024;
 /// The caps spelled out here on purpose: a change to either constant must
 /// fail this file, not silently follow.
@@ -88,6 +92,8 @@ struct Script {
     appends: usize,
     /// The `kind` the commit reports.
     kind: String,
+    /// `list` answers the one terminal, running this harness.
+    list_harness: Option<String>,
 }
 
 struct Fake {
@@ -226,6 +232,15 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                                 sc.kind,
                                 &sha[..12]
                             )
+                        }
+                        "list" if sc.list_harness.is_some() => {
+                            let entry = common::fake_runner::term_entry(
+                                TERM_ID,
+                                CWD,
+                                PANE_PID,
+                                sc.list_harness.as_deref().unwrap_or_default(),
+                            );
+                            serde_json::json!({ "status": "ok", "data": [entry] }).to_string()
                         }
                         _ => "{\"status\":\"ok\",\"data\":{}}".to_string(),
                     }
@@ -997,4 +1012,113 @@ async fn the_spool_is_empty_after_success_a_runner_error_and_a_client_disconnect
     }
     wait_for_op(&fake, "upload_abort").await;
     assert_spool_empty(&st.cache, "after a client disconnect").await;
+}
+
+// ------------------------------------------------- the session of a kept file
+
+async fn terminal_get(addr: std::net::SocketAddr, path: &str) -> Option<serde_json::Value> {
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}{path}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .ok()?;
+    if resp.status().as_u16() != 200 {
+        return None;
+    }
+    resp.json().await.ok()
+}
+
+/// One `start` beat of `SID`. With `claim` it names the terminal and carries
+/// the pane's pid (a verified binding); without, only the folder matches.
+async fn beat(addr: std::net::SocketAddr, harness: &str, claim: bool) {
+    // The daemon learns the pane's pid from the runner's `list`.
+    assert!(terminal_get(addr, "/api/terms").await.is_some());
+    let mut body = serde_json::json!({
+        "v": 1, "session_id": SID, "harness": harness, "event": "start",
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": CWD, "detail": {},
+    });
+    if claim {
+        body["pid"] = serde_json::json!(PANE_PID);
+        body["term"] = serde_json::json!(TERM_ID);
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+}
+
+/// Upload one file into the terminal and answer its row of the kept list.
+async fn upload_and_list(st: &Stack) -> serde_json::Value {
+    let resp = files_req(st.addr, "?name=note.txt", b"a kept note".to_vec())
+        .send()
+        .await
+        .unwrap();
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["kb"]["status"], "stored", "{v}");
+    let addr = st.addr;
+    common::poll_until("the upload in the kept list", || async move {
+        let v = terminal_get(addr, "/api/terms/files/kept").await?;
+        v["items"].as_array()?.first().cloned()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_upload_records_the_verified_session_of_claude_and_of_omp() {
+    for harness in ["claude", "omp"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path());
+        fake.script.lock().unwrap().list_harness = Some(harness.to_string());
+        let st = boot(&fake, true, |_| {}).await;
+        beat(st.addr, harness, true).await;
+        let row = upload_and_list(&st).await;
+        assert_eq!(row["session_id"], SID, "{harness}: {row}");
+        assert_eq!(row["term_id"], TERM_ID);
+    }
+}
+
+#[tokio::test]
+async fn a_working_folder_guess_or_no_session_records_none() {
+    for guessed in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path());
+        fake.script.lock().unwrap().list_harness = Some("claude".to_string());
+        let st = boot(&fake, true, |_| {}).await;
+        if guessed {
+            beat(st.addr, "claude", false).await;
+            // The guess is there to be taken, and is not.
+            let terms = terminal_get(st.addr, "/api/terms").await.unwrap();
+            assert!(
+                terms.to_string().contains("session_hint") && terms.to_string().contains(SID),
+                "{terms}"
+            );
+        }
+        let row = upload_and_list(&st).await;
+        assert!(row.get("session_id").is_none(), "{guessed}: {row}");
+    }
+}
+
+#[tokio::test]
+async fn keep_0_stores_nothing_even_with_a_verified_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    fake.script.lock().unwrap().list_harness = Some("claude".to_string());
+    let st = boot(&fake, true, |_| {}).await;
+    beat(st.addr, "claude", true).await;
+    let resp = files_req(st.addr, "?name=note.txt&keep=0", b"not kept".to_vec())
+        .send()
+        .await
+        .unwrap();
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["kb"]["reason"], "not-asked", "{v}");
+    let root = st.files_root.as_ref().unwrap();
+    // A kept file would lie under its year and month.
+    let year = chrono::Utc::now().format("%Y").to_string();
+    assert!(!root.join(year).exists(), "nothing was stored");
 }

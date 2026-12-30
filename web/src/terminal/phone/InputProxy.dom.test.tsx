@@ -224,6 +224,15 @@ describe("the proxy element", () => {
     expect(b.send.mock.calls).toEqual([["\x1b[200~z\x1b[201~"]]);
   });
 
+  it("several lines from the keyboard's clipboard strip go as one paste where the terminal takes one", () => {
+    const { el, send } = mount(DEFAULT_VARIANT, vi.fn(() => true), fakeTerm({ bracketed: true }));
+    act(() => {
+      el.value += "one\ntwo";
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "one\ntwo" }));
+    });
+    expect(send.mock.calls).toEqual([["\x1b[200~one\rtwo\x1b[201~"]]);
+  });
+
   it("the handle focuses and blurs the element", () => {
     const { el, handleRef } = mount(DEFAULT_VARIANT);
     act(() => handleRef.current!.focus());

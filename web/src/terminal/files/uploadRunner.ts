@@ -104,7 +104,6 @@ async function pump(termId: string, qc: QueryClient | undefined): Promise<void> 
       try {
         const res = await uploadFile(termId, item.file, {
           index: item.index,
-          keep: item.keep,
           signal: ac.signal,
           transport: transportOverride,
           onProgress: (loaded, total) => set(termId, Q.progress(entry(termId).state, item.id, loaded, total)),
@@ -141,15 +140,13 @@ async function pump(termId: string, qc: QueryClient | undefined): Promise<void> 
 
 /**
  * Queue files for upload (oversize and empty ones are refused here with a toast, no request). Resolves once each of
- * them is stored, failed or cancelled; a call made meanwhile waits behind this one. `keepOf`: false for a file kb is
- * to keep no copy of.
+ * them is stored, failed or cancelled; a call made meanwhile waits behind this one.
  */
 export function enqueueFiles(
   termId: string,
   files: readonly File[],
   index: boolean,
   qc?: QueryClient,
-  keepOf?: (file: File) => boolean | undefined,
 ): Promise<BatchResult> {
   const ok: File[] = [];
   for (const f of files) {
@@ -161,7 +158,7 @@ export function enqueueFiles(
   if (ok.length === 0) return Promise.resolve({ done: [], failed });
   const e = entry(termId);
   const first = e.state.nextId;
-  set(termId, Q.enqueue(e.state, ok, index, keepOf));
+  set(termId, Q.enqueue(e.state, ok, index));
   const order = ok.map((_, i) => first + i);
   const all = new Promise<BatchResult>((resolve) => {
     e.batches.push({ order, left: new Set(order), done: new Map(), failed, resolve });

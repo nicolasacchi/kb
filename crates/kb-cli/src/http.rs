@@ -319,9 +319,29 @@ pub async fn resolve_default_kb(
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("kb without `name`"))?
             .to_string()),
-        n => anyhow::bail!("{n} kbs configured — pass --kb to pick one"),
+        n => anyhow::bail!(
+            "{n} kbs configured ({}): pass --kb to pick one",
+            kb_name_list(kbs)
+        ),
     }
 }
+
+/// The names in a `/api/kbs` answer, for a message: at most
+/// [`KB_NAMES_SHOWN`], then how many more there are.
+fn kb_name_list(kbs: &[serde_json::Value]) -> String {
+    let shown: Vec<&str> = kbs
+        .iter()
+        .take(KB_NAMES_SHOWN)
+        .filter_map(|k| k["name"].as_str())
+        .collect();
+    let mut list = shown.join(", ");
+    if kbs.len() > KB_NAMES_SHOWN {
+        list.push_str(&format!(" and {} more", kbs.len() - KB_NAMES_SHOWN));
+    }
+    list
+}
+
+const KB_NAMES_SHOWN: usize = 20;
 
 /// GC-B5 — record an agent-driven read (`kb cat`/`kb get`/`kb read`) into the same
 /// `history` "open" row the SPA writes on artifact view (`POST
@@ -650,6 +670,37 @@ pub(crate) mod tests {
         assert_eq!(line, "GET /api/kbs?counts=false HTTP/1.1");
     }
     use super::*;
+
+    async fn refusal_for(names: &[String]) -> String {
+        let rows: Vec<serde_json::Value> = names
+            .iter()
+            .map(|n| serde_json::json!({ "name": n }))
+            .collect();
+        let body = serde_json::Value::Array(rows).to_string().into_boxed_str();
+        let body: &'static str = Box::leak(body);
+        let (url, _rx) = recording_stub(body);
+        resolve_default_kb(None, Some(&url), None)
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn several_kbs_are_named_in_the_refusal() {
+        let names: Vec<String> = ["alpha", "beta", "gamma"].map(String::from).to_vec();
+        assert_eq!(
+            refusal_for(&names).await,
+            "3 kbs configured (alpha, beta, gamma): pass --kb to pick one"
+        );
+        let many: Vec<String> = (0..25).map(|i| format!("k{i:02}")).collect();
+        assert_eq!(
+            refusal_for(&many).await,
+            format!(
+                "25 kbs configured ({} and 5 more): pass --kb to pick one",
+                many[..20].join(", ")
+            )
+        );
+    }
 
     #[test]
     fn encode_path_segment_passes_unreserved() {

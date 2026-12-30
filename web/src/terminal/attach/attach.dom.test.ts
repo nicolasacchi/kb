@@ -57,10 +57,10 @@ describe("attachFiles", () => {
     expect(says()).toEqual([]);
   });
 
-  it("keep=0 for pictures only, and not where pictures are kept too", async () => {
+  it("every file is kept in kb, a pasted picture too", async () => {
     await attachFiles(T, [png(), file("n.txt")], { harness: "claude" });
-    await attachFiles(T, [png("q.png")], { harness: "claude", index: true, keepPictures: true });
-    expect(urls.map((u) => u.split("?")[1])).toEqual(["name=p.png&keep=0", "name=n.txt", "name=q.png&index=1"]);
+    await attachFiles(T, [png("q.png")], { harness: "claude", index: true });
+    expect(urls.map((u) => u.split("?")[1])).toEqual(["name=p.png", "name=n.txt", "name=q.png&index=1"]);
     expect(urls.every((u) => u.includes("/files?"))).toBe(true);
     expect(texts()).toEqual(["/up/p.png ", "@/up/n.txt ", "/up/q.png "]);
   });

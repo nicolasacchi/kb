@@ -522,11 +522,28 @@ async fn relay_and_commit(
     }
 }
 
+/// Where a kept file comes from.
+pub(crate) struct KeepOrigin<'a> {
+    pub term_id: &'a str,
+    /// See [`verified_session`].
+    pub session_id: Option<String>,
+}
+
+/// The session verified to run in terminal `id` now: the live registry's
+/// binding, never the working-folder guess and never a value a client sent.
+fn verified_session(state: &KbHandles, id: &str) -> Option<String> {
+    let now = chrono::Utc::now().timestamp();
+    state
+        .live_registry
+        .session_for_term(id, now)
+        .map(|(row, _, _)| row.session_id)
+}
+
 /// Store the spooled bytes into the files corpus. Never fails the upload.
 pub(crate) async fn keep_in_kb(
     target: Option<std::path::PathBuf>,
     spool: Option<Spool>,
-    id: &str,
+    origin: KeepOrigin<'_>,
     name: &str,
     index: bool,
     scrub: bool,
@@ -546,7 +563,8 @@ pub(crate) async fn keep_in_kb(
     let Ok(_permit) = KEEP_PERMITS.acquire().await else {
         return KbKeep::failed("io");
     };
-    let (id, name) = (id.to_string(), name.to_string());
+    let (id, name) = (origin.term_id.to_string(), name.to_string());
+    let session_id = origin.session_id;
     let now_unix = chrono::Utc::now().timestamp();
     let joined = tokio::task::spawn_blocking(move || {
         // Session files may hold secrets: the keep door scrubs the text it
@@ -570,6 +588,7 @@ pub(crate) async fn keep_in_kb(
         kb_core::filestore::store_file(kb_core::filestore::StoreInput {
             source_root: &source_root,
             term_id: &id,
+            session_id: session_id.as_deref(),
             original_name: &name,
             bytes: &bytes,
             tags: &[],
@@ -701,7 +720,11 @@ pub async fn terms_files(
     };
 
     let kb = if keep {
-        keep_in_kb(target, spool, &id, &name, index, false, file.bytes).await
+        let origin = KeepOrigin {
+            term_id: &id,
+            session_id: verified_session(&state, &id),
+        };
+        keep_in_kb(target, spool, origin, &name, index, false, file.bytes).await
     } else {
         KbKeep::skipped("not-asked")
     };
@@ -899,10 +922,14 @@ pub async fn terms_files_keep(
     } else {
         head.name.clone()
     };
+    let origin = KeepOrigin {
+        term_id: &id,
+        session_id: verified_session(&state, &id),
+    };
     let kb = keep_in_kb(
         Some(target),
         Some(spool),
-        &id,
+        origin,
         &name,
         index,
         true,

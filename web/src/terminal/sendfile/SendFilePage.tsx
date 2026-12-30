@@ -186,7 +186,7 @@ function SendFileBody(): ReactElement {
     const t = terms.find((x) => x.id === to);
     const harness = t === undefined ? "" : termHarness(t);
     setSaid(null);
-    void attachFiles(to, list, { harness, keepPictures: true, qc }).then(({ written }) => {
+    void attachFiles(to, list, { harness, qc }).then(({ written }) => {
       if (written.length > 0) setSaid(writtenSentence(harness, written));
     });
   };

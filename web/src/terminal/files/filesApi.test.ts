@@ -35,18 +35,6 @@ describe("uploadFile", () => {
     expect(seen[0].headers["X-Kb-Intent"]).toBe("terminal");
   });
 
-  it("says keep=0 only for a file kb is to keep no copy of", async () => {
-    const urls: string[] = [];
-    const transport = async (r: TransportRequest) => {
-      urls.push(r.url);
-      return { status: 200, statusText: "OK", text: JSON.stringify(ANSWER) };
-    };
-    await uploadFile("t1", file("p.png"), { transport, keep: false });
-    await uploadFile("t1", file("p.png"), { transport, keep: true });
-    await uploadFile("t1", file("p.png"), { transport, keep: false, index: true });
-    expect(urls.map((u) => u.split("?")[1])).toEqual(["name=p.png&keep=0", "name=p.png", "name=p.png&index=1&keep=0"]);
-  });
-
   it("refuses 32 MiB + 1 and empty files with no request", async () => {
     const transport = vi.fn();
     await expect(uploadFile("t1", { size: FILE_MAX_BYTES + 1 } as File, { transport })).rejects.toThrow(/32 MiB/);
