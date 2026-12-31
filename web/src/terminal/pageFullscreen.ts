@@ -34,6 +34,8 @@ function theControl(): FsControl {
     root: document.documentElement as unknown as FsRoot,
     doc: document as unknown as FsDoc,
     nav: navigator as unknown as FsNav,
+    // Of a document of its own: a refusal there does not use up the press that this one's request needs.
+    probe: document.implementation.createHTMLDocument("").documentElement as unknown as FsRoot,
     onChange: (s) => {
       // Only a test replaces it (below).
       if (control !== made) return;

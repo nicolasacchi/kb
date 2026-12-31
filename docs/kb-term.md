@@ -4964,12 +4964,17 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     the page, the whole dynamic viewport, with safe-area padding). A panel
     outside the terminal page (a session's page) covers it itself, and its full
     screen ends with it.
-  - **The browser's own full screen** comes on top only where Esc can stay with the terminal: a browser with the
-    Keyboard Lock API (Chromium) shows the whole page full screen with navigation UI
-    hidden, so messages and dialogs are on screen too, then `navigator.keyboard.lock(["Escape"])` (best effort). A short Esc
+  - **The browser's own full screen** comes on top only where Esc can stay with the terminal. It shows the whole
+    page full screen with navigation UI hidden, so messages and dialogs are on screen too, and the browser's tabs
+    and address bar do not come back when the pointer reaches the edge of the screen, as they do in Firefox's
+    own F11. A browser with the Keyboard Lock API (Chromium) is asked for it with
+    `navigator.keyboard.lock(["Escape"])` (best effort) once it is full screen; Firefox 151 and later take it in the request
+    itself (`keyboardLock: "browser"`). No browser says that it knows that option, so kb asks with an element that can never
+    be shown and looks whether the option was read (`readsKeyboardLock`). A short Esc
     reaches the agent (Claude's "esc to interrupt" keeps working); holding Esc
-    exits natively.
-    Everywhere else (Firefox, desktop Safari, a missing
+    exits natively. The press that is held reaches the agent too, once, so the button and the key are the ways out
+    that do not interrupt it.
+    Everywhere else (an older Firefox, a missing
     API, a refused request) the cover is all there is. It binds no Escape key and
     uses no platform close request, so Esc always reaches the agent; the exit is
     the visible button or the key.
@@ -6222,8 +6227,10 @@ and a real handoff.
   with the transcript; not measured at long-session sizes.
 - **Phone:** see [Phone](#phone). Real devices are not verified.
 - **Full screen.** CI drives the cover alone (Keyboard Lock removed) and a
-  best-effort native path in Chromium. **Not verified:** a real Esc key (short
-  press reaches the agent, hold exits) in native fullscreen, desktop Firefox and
+  best-effort native path in Chromium. Desktop Firefox is not in CI: with 162 on
+  Linux, headless, this module was driven by hand once (the bars stay away at the
+  edges, a short Esc reaches the page, a held one exits). **Not verified:** a
+  real Esc key in native fullscreen with an agent behind it, desktop
   Safari, Android Back leaving fullscreen first, and any real phone. The
   Keyboard Lock call is best effort and its outcome is not observable in CI.
 - **WebGL.** The pixel probes run on a software GL implementation in CI; real GPU

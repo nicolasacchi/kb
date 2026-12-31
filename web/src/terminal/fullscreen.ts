@@ -6,19 +6,26 @@
 // is asked for on the ROOT element, whatever covers: so a view that is swapped, or a pane that is mounted anew,
 // does not end it, and what the app draws beside the cover (messages, dialogs, Ctrl+K) is on screen.
 //
-// On the desktop the browser's own is used only where Esc can stay with the terminal: when
-// `navigator.keyboard.lock` exists (Chromium) Escape is locked, so a short Esc reaches the agent and holding it
-// exits. Everywhere else (Firefox, desktop Safari, a missing API, a rejected promise) the cover is all there
-// is. It binds no Escape and never uses CloseWatcher: Esc always reaches the agent. The cover begins before the
-// browser is asked, so the page never flashes in between. On the phone it is the browser's own or nothing: the
-// 100dvh sheet is the maximum already, and there is no Esc to hold.
+// On the desktop the browser's own is used only where Esc can stay with the terminal, so that a short Esc reaches
+// the agent and holding it exits. There are two ways to that: `navigator.keyboard.lock` (Chromium), and the
+// `keyboardLock` option of the request itself (Firefox 151 and later). Everywhere else (an older Firefox, a
+// missing API, a rejected promise) the cover is all there is. It binds no Escape and never uses CloseWatcher:
+// Esc always reaches the agent. The cover begins before the browser is asked, so the page never flashes in
+// between. On the phone it is the browser's own or nothing: the 100dvh sheet is the maximum already, and there is
+// no Esc to hold.
 //
 // The state follows the browser: when it says that nothing is full screen any more (Esc held, Android's Back),
 // the cover ends with it. This module sends nothing: the panel fits its grid by itself (`GridControls.tsx`).
 
+export interface FsRequest {
+  navigationUI?: "hide" | "show" | "auto";
+  /** "browser": a short Escape goes to the page, and holding it exits. */
+  keyboardLock?: "browser" | "none";
+}
+
 /** The element the browser is asked to show full screen. */
 export interface FsRoot {
-  requestFullscreen?: (options?: { navigationUI?: "hide" | "show" | "auto" }) => Promise<void>;
+  requestFullscreen?: (options?: FsRequest) => Promise<void>;
 }
 
 export interface FsDoc {
@@ -37,9 +44,40 @@ export interface FsNav {
   keyboard?: FsKeyboard;
 }
 
-/** Native full screen is wanted only when Escape can be locked (Esc stays with the terminal). */
-export function nativeUsable(nav: FsNav | undefined, doc: Pick<FsDoc, "fullscreenEnabled">, root: FsRoot): boolean {
-  return typeof nav?.keyboard?.lock === "function" && doc.fullscreenEnabled !== false && typeof root.requestFullscreen === "function";
+/**
+ * Whether the browser knows the `keyboardLock` option. It does not say, and one that does not know it shows the
+ * page full screen without holding Escape. But one that knows it reads it, before anything else: so `probe`, an
+ * element that can never be shown, is asked, and the read is noticed. Nothing is shown, whatever the answer.
+ */
+export function readsKeyboardLock(probe: FsRoot | undefined): boolean {
+  let read = false;
+  const options: FsRequest = {
+    get keyboardLock() {
+      read = true;
+      return "none" as const;
+    },
+  };
+  try {
+    probe?.requestFullscreen?.(options)?.catch(() => {});
+  } catch {
+    // A refusal is the expected answer.
+  }
+  return read;
+}
+
+/** How Escape stays with the terminal: the Keyboard Lock API, the request's own option, or not at all. */
+export type EscapeHold = "api" | "option" | null;
+
+/** Native full screen is wanted only when Escape can be held (Esc stays with the terminal). */
+export function nativeHold(
+  nav: FsNav | undefined,
+  doc: Pick<FsDoc, "fullscreenEnabled">,
+  root: FsRoot,
+  probe?: FsRoot,
+): EscapeHold {
+  if (doc.fullscreenEnabled === false || typeof root.requestFullscreen !== "function") return null;
+  if (typeof nav?.keyboard?.lock === "function") return "api";
+  return readsKeyboardLock(probe) ? "option" : null;
 }
 
 /**
@@ -66,6 +104,8 @@ export interface FsOptions {
   root: FsRoot;
   doc: FsDoc;
   nav?: FsNav;
+  /** An element of a document that no window shows, for `readsKeyboardLock`. */
+  probe?: FsRoot;
   /** Called after every change of the state. */
   onChange: (state: FsState) => void;
 }
@@ -79,7 +119,7 @@ export interface FsControl {
 }
 
 export function createFullscreen(o: FsOptions): FsControl {
-  const { root, doc, nav } = o;
+  const { root, doc, nav, probe } = o;
   let last = FS_OFF;
   let cover = false;
   let native = false;
@@ -144,15 +184,16 @@ export function createFullscreen(o: FsOptions): FsControl {
   const control: FsControl = {
     async enter(phone) {
       if (last.on || entering) return;
-      const usable = phone ? doc.fullscreenEnabled !== false && typeof root.requestFullscreen === "function" : nativeUsable(nav, doc, root);
-      holdEscape = !phone;
+      const hold = phone ? null : nativeHold(nav, doc, root, probe);
+      const usable = phone ? doc.fullscreenEnabled !== false && typeof root.requestFullscreen === "function" : hold !== null;
+      holdEscape = hold === "api";
       cover = !phone;
       if (!usable) return publish();
       entering = true;
       dropped = false;
       publish();
       try {
-        await root.requestFullscreen!({ navigationUI: "hide" });
+        await root.requestFullscreen!(hold === "option" ? { navigationUI: "hide", keyboardLock: "browser" } : { navigationUI: "hide" });
         // The change event drives the state; a browser that resolves without firing one still gets it.
         if (doc.fullscreenElement === root) follow();
       } catch {
