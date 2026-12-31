@@ -29,6 +29,7 @@ export type MoreVerbId =
   | "attach"
   | "expand"
   | "fullscreen"
+  | "fullscreenWhole"
   | "hideBar"
   | "fromEarlier"
   | "toEarlier"
@@ -215,6 +216,10 @@ export const TO_EARLIER_VERB: MoreVerb = { id: "toEarlier", label: SWITCH, icon:
 /** Menu only, before Open beside, and only for a daemon that has groups: where the terminal stands in the lists. */
 export const MOVE_GROUP_VERB: MoreVerb = { id: "moveGroup", label: "Move to group\u2026", icon: "Group" };
 
+/** Menu only, after Full screen: the whole page, with the side panels. Only where the browser can hold Escape. */
+export const WHOLE_FULLSCREEN_VERB: MoreVerb = { id: "fullscreenWhole", label: "Full screen with the panels", icon: "PanelLeft" };
+export const WHOLE_FULLSCREEN_OFF = "Exit full screen";
+
 /** A setting, menu only, and only in full screen: the bar is out of the way until it is asked for (`barHide.ts`). */
 export const HIDE_BAR_VERB: MoreVerb = { id: "hideBar", label: "Hide bar", icon: "EyeOff" };
 
@@ -234,7 +239,7 @@ const FOLLOWS: Partial<Record<MoreVerbId, readonly MoreVerb[]>> = {
   conversation: [CONVERSATION_ONLY_VERB],
   fontUp: [FONT_RESET_VERB],
   commands: [MODEL_VERB],
-  fullscreen: [HIDE_BAR_VERB],
+  fullscreen: [WHOLE_FULLSCREEN_VERB, HIDE_BAR_VERB],
   find: [ATTACH_VERB, FROM_EARLIER_VERB, TO_EARLIER_VERB],
 };
 

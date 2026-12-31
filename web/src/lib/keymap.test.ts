@@ -322,6 +322,7 @@ describe("terminals scope (HUBSWITCH)", () => {
       ["F6", "terminals.leavePane"],
       ["Shift+F6", "terminals.otherPane"],
       ["Shift+F11", "terminals.fullscreen"],
+      ["Ctrl+Shift+F11", "terminals.fullscreenWhole"],
       ["← / →", "terminals.compareStep"],
       ["Escape", "terminals.compareBack"],
       ["n / p", "terminals.reviewFile"],
@@ -335,7 +336,7 @@ describe("terminals scope (HUBSWITCH)", () => {
       expect(b.group).toBe("Terminals");
       // The switcher's bare keys stay out of the pane; its Alt chords work in it; F6 is the one key the pane
       // itself answers.
-      if (b.keys.startsWith("Alt+") || b.actionId === "terminals.otherPane" || b.actionId === "terminals.fullscreen") expect(b.when).toMatch(/also with the terminal focused/);
+      if (b.keys.startsWith("Alt+") || b.actionId === "terminals.otherPane" || b.actionId.startsWith("terminals.fullscreen")) expect(b.when).toMatch(/also with the terminal focused/);
       else if (b.actionId === "terminals.leavePane") expect(b.when).toMatch(/never sent to the program/);
       else expect(b.when).toMatch(/never while the pane or a text field has focus/);
     }

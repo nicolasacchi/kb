@@ -50,7 +50,7 @@ import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
 import { MoveGroupContext } from "../groups/context";
 import { ModelSwitchContext } from "../model/context";
-import { ATTACH_VERB, CLOSE_VERB, END_VERB, FROM_EARLIER_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, TO_EARLIER_VERB, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
+import { ATTACH_VERB, CLOSE_VERB, END_VERB, FROM_EARLIER_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, TO_EARLIER_VERB, VERBS_GROUP, VIEW_GROUP, WHOLE_FULLSCREEN_OFF, WHOLE_FULLSCREEN_VERB, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { UNSURE_WORDS, askFacts, rowAsks, surelyAsks } from "../needs/askFacts";
 import { asksPermission } from "../needs/needsYou";
 import { asksNow, foundAnswered, liveRowOf } from "../needs/stillAsking";
@@ -65,7 +65,7 @@ import { TermHeader, type BarAct } from "../TermHeader";
 import { useTermRestart } from "../TermRestartContext";
 import { exitText } from "../TermStateOverlay";
 import { useTermFont } from "../termFont";
-import { FULLSCREEN_FAILED, useFullscreen, useToggleOrSay } from "../useFullscreen";
+import { FULLSCREEN_FAILED, useFullscreen, useToggleOrSay, useToggleWholeOrSay } from "../useFullscreen";
 import { useTouchGuard } from "../useScrollPin";
 import { CommandSheet } from "../phone/CommandSheet";
 import { Composer, type ComposerHandle } from "../phone/Composer";
@@ -362,6 +362,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const fs = useFullscreen(panelEl, phone);
   const hideBar = useHideBar();
   const phoneFullscreen = useToggleOrSay(fs, () => toast.info(FULLSCREEN_FAILED));
+  const toggleWhole = useToggleWholeOrSay(fs, () => toast.info(FULLSCREEN_FAILED));
 
   const [moreActions] = useState(createMoreActions);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -548,6 +549,15 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     ...(waysMenu ? [item(FROM_EARLIER_VERB, "kb-term-more-from-earlier", { onSelect: waysMenu.openList })] : []),
     ...(waysMenu?.toEarlier ? [item(TO_EARLIER_VERB, "kb-term-more-to-earlier", { onSelect: waysMenu.toEarlier })] : []),
     item(verb(VERBS_GROUP, "fullscreen"), "kb-term-more-fullscreen", { label: fs.on ? "Exit full screen" : "Full screen", onSelect: fs.toggle }),
+    ...(fs.whole
+      ? [
+          item(WHOLE_FULLSCREEN_VERB, "kb-term-more-fullscreen-whole", {
+            ...(fs.whole.on ? { label: WHOLE_FULLSCREEN_OFF } : {}),
+            onSelect: toggleWhole,
+            attrs: { title: fs.whole.keys },
+          }),
+        ]
+      : []),
     ...(fs.on
       ? [
           item(HIDE_BAR_VERB, "kb-term-more-hide-bar", {

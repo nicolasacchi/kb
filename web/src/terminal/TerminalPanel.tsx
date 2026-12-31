@@ -76,7 +76,7 @@ import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
 import { MoveGroupContext } from "./groups/context";
 import { ModelSwitchContext } from "./model/context";
-import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, FROM_EARLIER_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, TO_EARLIER_VERB, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
+import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, FROM_EARLIER_VERB, HIDE_BAR_VERB, MODEL_VERB, MOVE_GROUP_VERB, SPLIT_GROUP, TO_EARLIER_VERB, VERBS_GROUP, VIEW_GROUP, WHOLE_FULLSCREEN_OFF, WHOLE_FULLSCREEN_VERB, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -85,7 +85,7 @@ import { Lightbox } from "./Lightbox";
 import { FullscreenPortal } from "./FullscreenPortal";
 import { beforeMoved, countHits, findNext, FIND_START, type FindHit } from "./find";
 import { shortCountNote, useWholeHistory } from "./shortHistory";
-import { useFullscreen } from "./useFullscreen";
+import { FULLSCREEN_FAILED, useFullscreen, useToggleWholeOrSay } from "./useFullscreen";
 import { setHideBar, useHideBar } from "./barHide";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { AttachStatus, DropHint } from "./attach/AttachStatus";
@@ -935,6 +935,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     const G = Icon[v.icon];
     return <G aria-hidden="true" />;
   };
+  const toggleWhole = useToggleWholeOrSay(fs, () => say(FULLSCREEN_FAILED));
   const row = (
     v: MoreVerb,
     extra: { onSelect: () => void; attrs?: Record<string, string>; label?: string; disabled?: boolean; reason?: string; className?: string },
@@ -1020,6 +1021,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
       onSelect: fs.toggle,
       attrs: { "data-testid": "kb-term-more-fullscreen" },
     }),
+    ...(fs.whole
+      ? [
+          row(WHOLE_FULLSCREEN_VERB, {
+            ...(fs.whole.on ? { label: WHOLE_FULLSCREEN_OFF } : {}),
+            onSelect: toggleWhole,
+            attrs: { "data-testid": "kb-term-more-fullscreen-whole", title: fs.whole.keys },
+          }),
+        ]
+      : []),
     ...(fs.on
       ? [
           row(HIDE_BAR_VERB, {
@@ -1402,6 +1412,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           <p className="kb-term__guide-keys" data-testid="kb-term-icon-guide-keys">
             {LEAVE_HINT}
             {fs.keys ? ` ${fs.keys} is full screen, and back.` : null}
+            {fs.whole ? ` ${fs.whole.keys} is full screen with the panels, and back.` : null}
           </p>
         </div>
       ) : null}

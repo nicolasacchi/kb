@@ -135,6 +135,33 @@ test.describe("Room for the terminal beside its side panels", () => {
     await expectShown(page, "mini", "mini");
   });
 
+  test("the whole page in full screen keeps both side panels; the terminal comes over it and gives it back", async ({ page }) => {
+    // Escape can be held here, whatever this Chromium's own Keyboard Lock says.
+    await page.addInitScript(() => Object.defineProperty(navigator, "keyboard", { value: { lock: async () => {}, unlock: () => {} }, configurable: true }));
+    const stats = await open(page, 1600);
+    await goto(page, stats);
+    const cover = page.locator("[data-kb-cover]");
+    const browserFull = (): Promise<boolean> => page.evaluate(() => document.fullscreenElement === document.documentElement);
+
+    await pressTermMoreRow(page, "kb-term-more-fullscreen-whole");
+    await expect.poll(browserFull).toBe(true);
+    await expect(cover).toHaveCount(0);
+    await expectShown(page, "open", "open");
+    await expect(page.locator('[data-testid="hub-frame"]')).toBeInViewport();
+    await atRest(page, stats);
+
+    await page.keyboard.press("Shift+F11");
+    await expect(cover).toHaveCount(1);
+    await page.keyboard.press("Shift+F11");
+    await expect(cover).toHaveCount(0);
+    expect(await browserFull()).toBe(true);
+    await expectShown(page, "open", "open");
+
+    await page.keyboard.press("Control+Shift+F11");
+    await expect.poll(browserFull).toBe(false);
+    await expectShown(page, "open", "open");
+  });
+
   test("an answer being written on the Board keeps the panel open; it shrinks at the next resize after that, and the text is back with it", async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-tab", "board"));
     const stats = await open(page, 1600, { project: "demo" });

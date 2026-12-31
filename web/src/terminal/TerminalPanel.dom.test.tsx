@@ -1716,6 +1716,61 @@ describe("full screen", () => {
       act(() => __resetPageFullscreen());
     }
   });
+
+  it("the whole page's full screen is a row of More: the bar stays the page's, and the terminal's own can come over it", async () => {
+    let shown: Element | null = null;
+    const show = (el: Element | null): void => {
+      shown = el;
+      document.dispatchEvent(new Event("fullscreenchange"));
+    };
+    // What the browser can do is asked once: the tests before this one had none.
+    act(() => __resetPageFullscreen());
+    const html = document.documentElement as unknown as Record<string, unknown>;
+    html.requestFullscreen = async () => show(document.documentElement);
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => shown });
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: async () => show(null) });
+    Object.defineProperty(navigator, "keyboard", { configurable: true, value: { lock: async () => {}, unlock: () => {} } });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const row = (): HTMLElement => q("kb-term-more-fullscreen-whole")!;
+    try {
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <FramedContext.Provider value={true}>
+              <TerminalPanel termId="abcd1234" sid="s1" harness="omp" />
+            </FramedContext.Provider>
+          </QueryClientProvider>,
+        ),
+      );
+      await settle(4);
+      openMore();
+      expect(row().textContent).toContain("Full screen with the panels");
+      expect(row().title).toBe("Ctrl+Shift+F11");
+      await act(async () => row().click());
+      await settle(2);
+      expect(pageFullscreen()).toMatchObject({ on: false, whole: true });
+      expect(q("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(false);
+      expect(q("kb-term-bar")!.hasAttribute("data-slim")).toBe(false);
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await settle(2);
+      expect(q("kb-term-bar")!.hasAttribute("data-slim")).toBe(true);
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await settle(2);
+      expect(pageFullscreen()).toMatchObject({ on: false, whole: true });
+      openMore();
+      expect(row().textContent).toContain("Exit full screen");
+      await act(async () => row().click());
+      await settle(2);
+      expect(pageFullscreen()).toMatchObject({ on: false, whole: false });
+    } finally {
+      act(() => __resetPageFullscreen());
+      delete html.requestFullscreen;
+      for (const k of ["fullscreenElement", "exitFullscreen"]) Reflect.deleteProperty(document, k);
+      Reflect.deleteProperty(navigator, "keyboard");
+    }
+  });
 });
 
 // ------------------------------------------------------- FUTERMPOLISH

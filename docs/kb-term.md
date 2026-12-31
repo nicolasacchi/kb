@@ -2127,7 +2127,7 @@ session page only has a door to it (**Open terminal**).
     keys](#keys-an-agent-binds) stand under Expand output), then **Open beside** and, with two
     terminals on the page, **Swap sides** (not in full screen), **Change model** (Claude and omp), plus the View rows: Open agents as a
     conversation (see [Conversation first](#conversation-first)), Screen reader mode (a
-    browser-local switch), Readouts, in full screen also **Hide bar** and **Close**, and the **Icon guide**, which lists every
+    browser-local switch), Readouts, **Full screen with the panels** under Full screen where the browser can do it, in full screen also **Hide bar** and **Close**, and the **Icon guide**, which lists every
     icon the bar can show (its head stays in view while the list scrolls). The
     bar, the menu and the guide are derived from one
     list, so nothing is reachable only through an icon.
@@ -3960,6 +3960,7 @@ or switched off.
   | Alt+Q | a terminal or its Conversation view, while text in it is selected (or its program has just copied some) | put that text on the prompt, quoted; else the program gets the key |
   | Shift+F6 | two terminals on the page | the keyboard goes to the other terminal (in a window that shows one of them, the side changes; in full screen the other terminal covers the window); with one terminal the key goes to the program |
   | Shift+F11 | desktop terminal page, wherever the keyboard is (the terminal, the reader, the conversation, the card of an ended terminal); not in a dialog | full screen, and back, with the title bar hidden too; the program never gets the key |
+  | Ctrl+Shift+F11 | the same places, in a browser where Esc can stay with the terminal (Chromium, Firefox 151 and later) | [full screen with the panels](#full-screen-with-the-panels), and back; in another browser the program gets the key |
   | Shift+Enter | the open switcher popover | open the chosen terminal beside this one |
   | Left, Right, Home, End | the focused divider between two terminals | move it; to the narrowest and the widest left pane |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
@@ -4964,6 +4965,13 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     the page, the whole dynamic viewport, with safe-area padding). A panel
     outside the terminal page (a session's page) covers it itself, and its full
     screen ends with it.
+  - <a id="full-screen-with-the-panels"></a>**Full screen with the panels** is a second one, of the whole page: the row under
+    Full screen in More, or **Ctrl+Shift+F11**. The browser's tabs and address bar go; the terminals list, the side
+    panels and the title bar stay as they are, and the grid follows the window as it does for any new size of it. It is
+    the browser's own full screen or nothing, so the row is there only in a browser where Esc can stay with the
+    terminal (below); in any other one the key goes to the program. Full screen (Shift+F11) works in it too: the terminal
+    covers the page, and leaving that brings the panels back. It ends with its row ("Exit full screen") or its
+    key, with the browser's own exit, when the last terminal is closed, and when you leave the terminal pages.
   - **The browser's own full screen** comes on top only where Esc can stay with the terminal. It shows the whole
     page full screen with navigation UI hidden, so messages and dialogs are on screen too, and the browser's tabs
     and address bar do not come back when the pointer reaches the edge of the screen, as they do in Firefox's

@@ -14,6 +14,11 @@
 // between. On the phone it is the browser's own or nothing: the 100dvh sheet is the maximum already, and there is
 // no Esc to hold.
 //
+// There is a second full screen, of the whole PAGE (`whole`): the browser's own with nothing over the page, so the
+// side panels and the title bar stay where they are. It is the browser's own or nothing. The two share what the
+// browser granted: the cover over a page that is full screen already is only the cover, and taking it off leaves
+// the page as it was.
+//
 // The state follows the browser: when it says that nothing is full screen any more (Esc held, Android's Back),
 // the cover ends with it. This module sends nothing: the panel fits its grid by itself (`GridControls.tsx`).
 
@@ -90,15 +95,17 @@ export function phoneFullscreenAvailable(
 }
 
 export interface FsState {
-  /** Full screen: the browser's own, or the cover alone. */
+  /** The terminal is full screen: the browser's own, or the cover alone. */
   readonly on: boolean;
+  /** The whole page is, in the browser's own. With `on` too, the terminal covers it for now. */
+  readonly whole: boolean;
   /** The browser's own. */
   readonly native: boolean;
   /** The browser was asked and has not answered: the window's size is not the final one yet. */
   readonly entering: boolean;
 }
 
-export const FS_OFF: FsState = { on: false, native: false, entering: false };
+export const FS_OFF: FsState = { on: false, whole: false, native: false, entering: false };
 
 export interface FsOptions {
   root: FsRoot;
@@ -113,9 +120,16 @@ export interface FsOptions {
 export interface FsControl {
   /** `phone`: the browser's own or nothing, and no hold on Escape. */
   enter(phone: boolean): Promise<void>;
+  /** Off the terminal: a page that was full screen before it still is. */
   exit(): Promise<void>;
   /** The other one of the two; nothing while the browser has not answered. */
   toggle(phone: boolean): void;
+  /** Whether the whole page can be shown full screen: where Escape can be held, never on the phone. */
+  canWhole(): boolean;
+  /** The whole page, and back; from the terminal's full screen it takes the cover off. */
+  toggleWhole(): void;
+  /** Both of them. */
+  end(): Promise<void>;
 }
 
 export function createFullscreen(o: FsOptions): FsControl {
@@ -126,12 +140,13 @@ export function createFullscreen(o: FsOptions): FsControl {
   let entering = false;
   /** Left before the browser answered: what it still grants is given back at once. */
   let dropped = false;
+  let whole = false;
   let holdEscape = false;
   let locked = false;
 
   const publish = (): void => {
-    const next: FsState = { on: native || cover, native, entering };
-    if (next.on === last.on && next.native === last.native && next.entering === last.entering) return;
+    const next: FsState = { on: cover || (native && !whole), whole: native && whole, native, entering };
+    if (next.on === last.on && next.whole === last.whole && next.native === last.native && next.entering === last.entering) return;
     last = next;
     o.onChange(next);
   };
@@ -175,36 +190,51 @@ export function createFullscreen(o: FsOptions): FsControl {
       if (!native) return;
       native = false;
       cover = false;
+      whole = false;
       unlock();
     } else return;
     publish();
   };
   doc.addEventListener("fullscreenchange", follow);
 
+  /** The change event drives the state; a browser that resolves without firing one still gets it. */
+  const ask = async (hold: EscapeHold): Promise<void> => {
+    holdEscape = hold === "api";
+    entering = true;
+    dropped = false;
+    publish();
+    try {
+      await root.requestFullscreen!(hold === "option" ? { navigationUI: "hide", keyboardLock: "browser" } : { navigationUI: "hide" });
+      if (doc.fullscreenElement === root) follow();
+    } catch {
+      // Refused: on the desktop the terminal's cover is there already, and there is none for the page.
+      whole = false;
+    } finally {
+      entering = false;
+      dropped = false;
+      publish();
+    }
+  };
+
   const control: FsControl = {
     async enter(phone) {
       if (last.on || entering) return;
+      if (last.whole) {
+        cover = true;
+        return publish();
+      }
       const hold = phone ? null : nativeHold(nav, doc, root, probe);
       const usable = phone ? doc.fullscreenEnabled !== false && typeof root.requestFullscreen === "function" : hold !== null;
-      holdEscape = hold === "api";
       cover = !phone;
       if (!usable) return publish();
-      entering = true;
-      dropped = false;
-      publish();
-      try {
-        await root.requestFullscreen!(hold === "option" ? { navigationUI: "hide", keyboardLock: "browser" } : { navigationUI: "hide" });
-        // The change event drives the state; a browser that resolves without firing one still gets it.
-        if (doc.fullscreenElement === root) follow();
-      } catch {
-        // Refused: on the desktop the cover is there already.
-      } finally {
-        entering = false;
-        dropped = false;
-        publish();
-      }
+      await ask(hold);
     },
     async exit() {
+      if (!last.whole) return control.end();
+      cover = false;
+      publish();
+    },
+    async end() {
       if (entering) dropped = true;
       if (native) {
         await giveBack();
@@ -213,11 +243,25 @@ export function createFullscreen(o: FsOptions): FsControl {
         return;
       }
       cover = false;
+      whole = false;
       publish();
     },
     toggle(phone) {
       if (entering) return;
+      // The phone has one full screen: a page that a desktop window brought into it ends here.
+      if (phone && last.whole) return void control.end();
       void (last.on ? control.exit() : control.enter(phone));
+    },
+    canWhole: () => nativeHold(nav, doc, root, probe) !== null,
+    toggleWhole() {
+      if (entering) return;
+      if (last.whole && !last.on) return void control.end();
+      const hold = native ? null : nativeHold(nav, doc, root, probe);
+      if (!native && hold === null) return;
+      whole = true;
+      cover = false;
+      if (native) return publish();
+      void ask(hold);
     },
   };
   return control;

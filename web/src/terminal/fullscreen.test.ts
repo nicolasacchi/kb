@@ -65,12 +65,12 @@ describe("the browser's own full screen (Keyboard Lock present)", () => {
   it("covers before the browser is asked, asks it for the root, and holds Escape once it is granted", async () => {
     const r = rig({ request: "held" });
     const done = r.ctl.enter(false);
-    expect(r.now()).toEqual({ on: true, native: false, entering: true });
+    expect(r.now()).toEqual({ on: true, whole: false, native: false, entering: true });
     expect(r.root.requestFullscreen).toHaveBeenCalledWith({ navigationUI: "hide" });
     expect(r.lock).not.toHaveBeenCalled();
     r.grant();
     await done;
-    expect(r.now()).toEqual({ on: true, native: true, entering: false });
+    expect(r.now()).toEqual({ on: true, whole: false, native: true, entering: false });
     expect(r.lock).toHaveBeenCalledTimes(1);
     expect(r.lock).toHaveBeenCalledWith(["Escape"]);
     await r.ctl.exit();
@@ -121,7 +121,7 @@ describe("the browser's own full screen (Keyboard Lock present)", () => {
     await r.ctl.enter(false);
     r.show({});
     r.show(null);
-    expect(r.now()).toEqual({ on: true, native: false, entering: false });
+    expect(r.now()).toEqual({ on: true, whole: false, native: false, entering: false });
   });
 });
 
@@ -131,7 +131,7 @@ describe("the browser's own full screen (the keyboardLock option, no Keyboard Lo
     await r.ctl.enter(false);
     expect(r.root.requestFullscreen).toHaveBeenCalledTimes(1);
     expect(r.root.requestFullscreen).toHaveBeenCalledWith({ navigationUI: "hide", keyboardLock: "browser" });
-    expect(r.now()).toEqual({ on: true, native: true, entering: false });
+    expect(r.now()).toEqual({ on: true, whole: false, native: true, entering: false });
     r.show(null);
     expect(r.now()).toEqual(FS_OFF);
   });
@@ -139,7 +139,7 @@ describe("the browser's own full screen (the keyboardLock option, no Keyboard Lo
   it("refused: the cover stays", async () => {
     const r = rig({ lock: false, option: true, request: "reject" });
     await r.ctl.enter(false);
-    expect(r.now()).toEqual({ on: true, native: false, entering: false });
+    expect(r.now()).toEqual({ on: true, whole: false, native: false, entering: false });
   });
 
   it("is not looked for where Keyboard Lock exists, nor on the phone, which holds nothing", async () => {
@@ -163,7 +163,7 @@ describe("the cover alone", () => {
   ] as const)("%s", async (_why, opts) => {
     const r = rig(opts);
     await r.ctl.enter(false);
-    expect(r.now()).toEqual({ on: true, native: false, entering: false });
+    expect(r.now()).toEqual({ on: true, whole: false, native: false, entering: false });
     expect(r.lock).not.toHaveBeenCalled();
     if ("lock" in opts) expect(r.root.requestFullscreen).not.toHaveBeenCalled();
     await r.ctl.exit();
@@ -172,11 +172,115 @@ describe("the cover alone", () => {
   });
 });
 
+describe("the whole page", () => {
+  const WHOLE = { on: false, whole: true, native: true, entering: false };
+  const BOTH = { on: true, whole: true, native: true, entering: false };
+
+  it("is the browser's own with nothing over it, Escape held, and the same press ends it", async () => {
+    for (const opts of [{}, { lock: false, option: true }]) {
+      const r = rig(opts);
+      expect(r.ctl.canWhole()).toBe(true);
+      r.ctl.toggleWhole();
+      expect(r.states[0]).toEqual({ on: false, whole: false, native: false, entering: true });
+      await tick();
+      expect(r.now()).toEqual(WHOLE);
+      expect(r.states.some((s) => s.on)).toBe(false);
+      expect(r.root.requestFullscreen).toHaveBeenCalledWith("lock" in opts ? { navigationUI: "hide", keyboardLock: "browser" } : { navigationUI: "hide" });
+      expect(r.lock).toHaveBeenCalledTimes("lock" in opts ? 0 : 1);
+      r.ctl.toggleWhole();
+      await tick();
+      expect(r.now()).toEqual(FS_OFF);
+    }
+  });
+
+  it("the terminal comes over it and gives it back, and the browser is asked once", async () => {
+    const r = rig();
+    r.ctl.toggleWhole();
+    await tick();
+    r.ctl.toggle(false);
+    expect(r.now()).toEqual(BOTH);
+    r.ctl.toggle(false);
+    expect(r.now()).toEqual(WHOLE);
+    r.ctl.toggle(false);
+    await r.ctl.exit();
+    expect(r.now()).toEqual(WHOLE);
+    expect(r.root.requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(r.doc.exitFullscreen).not.toHaveBeenCalled();
+  });
+
+  it("from the terminal's full screen it takes the cover off and stays; from a cover alone it asks the browser", async () => {
+    const r = rig();
+    await r.ctl.enter(false);
+    r.ctl.toggleWhole();
+    expect(r.now()).toEqual(WHOLE);
+    expect(r.root.requestFullscreen).toHaveBeenCalledTimes(1);
+    const over = rig();
+    over.root.requestFullscreen!.mockRejectedValueOnce(new Error("denied"));
+    await over.ctl.enter(false);
+    expect(over.now()).toEqual({ on: true, whole: false, native: false, entering: false });
+    over.ctl.toggleWhole();
+    await tick();
+    expect(over.now()).toEqual(WHOLE);
+  });
+
+  it("the browser's own exit ends both, and so does `end`; the terminal's next full screen is its own again", async () => {
+    const r = rig();
+    for (const leave of [() => r.show(null), () => void r.ctl.end()]) {
+      r.ctl.toggleWhole();
+      await tick();
+      r.ctl.toggle(false);
+      expect(r.now()).toEqual(BOTH);
+      leave();
+      await tick();
+      expect(r.now()).toEqual(FS_OFF);
+    }
+    await r.ctl.enter(false);
+    expect(r.now()).toEqual({ on: true, whole: false, native: true, entering: false });
+    await r.ctl.exit();
+    expect(r.now()).toEqual(FS_OFF);
+  });
+
+  it("refused, or ended before the browser answered: nothing is full screen, and nothing ever was", async () => {
+    const no = rig({ request: "reject" });
+    no.ctl.toggleWhole();
+    await tick();
+    expect(no.now()).toEqual(FS_OFF);
+    const late = rig({ request: "held" });
+    late.ctl.toggleWhole();
+    await late.ctl.end();
+    late.grant();
+    await tick();
+    expect(late.doc.fullscreenElement).toBeNull();
+    expect(late.now()).toEqual(FS_OFF);
+    for (const r of [no, late]) expect(r.states.some((s) => s.on || s.whole || s.native)).toBe(false);
+  });
+
+  it("where Escape cannot be held there is none: the browser is not asked", async () => {
+    for (const opts of [{ lock: false }, { enabled: false }, { request: "none" }] as const) {
+      const r = rig(opts);
+      expect(r.ctl.canWhole()).toBe(false);
+      r.ctl.toggleWhole();
+      await tick();
+      expect(r.states).toEqual([]);
+      if (r.root.requestFullscreen) expect(r.root.requestFullscreen).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a window that became a phone's has one full screen: its button ends it", async () => {
+    const r = rig();
+    r.ctl.toggleWhole();
+    await tick();
+    r.ctl.toggle(true);
+    await tick();
+    expect(r.now()).toEqual(FS_OFF);
+  });
+});
+
 describe("the phone", () => {
   it("is the browser's own with no hold on Escape, and needs no Keyboard Lock", async () => {
     const r = rig({ lock: true });
     await r.ctl.enter(true);
-    expect(r.now()).toEqual({ on: true, native: true, entering: false });
+    expect(r.now()).toEqual({ on: true, whole: false, native: true, entering: false });
     expect(r.lock).not.toHaveBeenCalled();
     const none = rig({ lock: false });
     await none.ctl.enter(true);

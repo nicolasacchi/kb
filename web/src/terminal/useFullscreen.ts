@@ -7,7 +7,18 @@
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { coverPage } from "./coverPage";
-import { FULLSCREEN_KEYS, FramedContext, exitPageFullscreen, pageFullscreen, togglePageFullscreen, useNoCoverOnPhone, usePageFullscreen } from "./pageFullscreen";
+import {
+  FULLSCREEN_KEYS,
+  FramedContext,
+  WHOLE_FULLSCREEN_KEYS,
+  exitPageFullscreen,
+  pageFullscreen,
+  togglePageFullscreen,
+  toggleWholeFullscreen,
+  useNoCoverOnPhone,
+  usePageFullscreen,
+  wholeFullscreenAvailable,
+} from "./pageFullscreen";
 import { useIsActivePane } from "./split/paneContext";
 
 /** How long a tap waits for the browser to enter full screen before saying it did not. */
@@ -29,6 +40,15 @@ export interface UseFullscreen {
   keys: string | undefined;
   toggle: () => void;
   exit: () => void;
+  /** The whole page with its side panels; null where there is none (the phone, a panel on its own, a browser that cannot). */
+  whole: WholeFullscreen | null;
+}
+
+export interface WholeFullscreen {
+  /** The page is full screen and no terminal covers it. */
+  on: boolean;
+  keys: string;
+  toggle: () => void;
 }
 
 /** `el`: the panel element, for one that may have to be its own cover. `phone`: the phone layout. */
@@ -64,11 +84,22 @@ export function useFullscreen(el: HTMLElement | null, phone: boolean): UseFullsc
     keys: framed && !phone ? FULLSCREEN_KEYS : undefined,
     toggle,
     exit,
+    whole:
+      framed && !phone && wholeFullscreenAvailable()
+        ? { on: page.whole && !page.on, keys: WHOLE_FULLSCREEN_KEYS, toggle: toggleWholeFullscreen }
+        : null,
   };
 }
 
-/** The phone's tap: a browser that refuses changes nothing at all, so `failed` runs after a short grace. */
-export function useToggleOrSay(fs: UseFullscreen, failed: () => void): () => void {
+const NO_WHOLE = { on: false, toggle: (): void => undefined };
+
+/** `useToggleOrSay` for the whole page's row of More. */
+export function useToggleWholeOrSay(fs: UseFullscreen, failed: () => void): () => void {
+  return useToggleOrSay(fs.whole ?? NO_WHOLE, failed);
+}
+
+/** Where a browser that refuses changes nothing at all (the phone, the whole page), `failed` runs after a short grace. */
+export function useToggleOrSay(fs: Pick<UseFullscreen, "on" | "toggle">, failed: () => void): () => void {
   const latest = useRef({ on: fs.on, failed });
   latest.current = { on: fs.on, failed };
   const timer = useRef<number | null>(null);

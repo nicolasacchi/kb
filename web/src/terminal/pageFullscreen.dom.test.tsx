@@ -9,9 +9,11 @@ import {
   __resetPageFullscreen,
   exitPageFullscreen,
   isFullscreenKey,
+  isWholeFullscreenKey,
   onPageFullscreen,
   pageFullscreen,
   togglePageFullscreen,
+  toggleWholeFullscreen,
   useFullscreenKey,
   usePageFullscreenOwner,
 } from "./pageFullscreen";
@@ -111,6 +113,21 @@ describe("the route owns it", () => {
     r.rerender(<Route shows phone />);
     expect(pageFullscreen()).toMatchObject({ on: true, native: true });
   });
+
+  it("the whole page ends with the route, and when the route has nothing to show", async () => {
+    browser();
+    const r = render(<Route shows />);
+    await act(async () => toggleWholeFullscreen());
+    r.rerender(<Route shows phone />);
+    expect(pageFullscreen()).toMatchObject({ on: false, whole: true });
+    await act(async () => r.rerender(<Route shows={false} />));
+    expect(pageFullscreen().whole).toBe(false);
+    r.rerender(<Route shows />);
+    await act(async () => toggleWholeFullscreen());
+    expect(pageFullscreen().whole).toBe(true);
+    await act(async () => r.unmount());
+    expect(pageFullscreen()).toMatchObject({ whole: false, native: false });
+  });
 });
 
 describe("what a panel sees", () => {
@@ -143,6 +160,41 @@ describe("what a panel sees", () => {
     expect(pageFullscreen().on).toBe(true);
     act(() => seen.b.exit());
     expect(pageFullscreen().on).toBe(false);
+  });
+
+  it("the whole page: no panel is full screen in it, and one can come over it and give it back", async () => {
+    browser();
+    render(
+      <FramedContext.Provider value={true}>
+        <Panel id="a" />
+      </FramedContext.Provider>,
+    );
+    expect(seen.a.whole).toMatchObject({ on: false, keys: "Ctrl+Shift+F11" });
+    await act(async () => seen.a.whole!.toggle());
+    expect(seen.a).toMatchObject({ on: false, pageOn: false, covered: false, whole: { on: true } });
+    await act(async () => seen.a.toggle());
+    expect(seen.a).toMatchObject({ on: true, settled: true, whole: { on: false } });
+    act(() => seen.a.exit());
+    expect(seen.a).toMatchObject({ on: false, whole: { on: true } });
+    await act(async () => seen.a.whole!.toggle());
+    expect(pageFullscreen()).toMatchObject({ on: false, whole: false, native: false });
+  });
+
+  it("the whole page is offered on the terminal page only, and only by a browser that can hold Escape", () => {
+    const framed = (
+      <FramedContext.Provider value={true}>
+        <Panel id="a" />
+      </FramedContext.Provider>
+    );
+    render(framed);
+    expect(seen.a.whole).toBeNull();
+    cleanup();
+    __resetPageFullscreen();
+    browser();
+    render(<Panel id="a" />);
+    expect(seen.a.whole).toBeNull();
+    render(framed);
+    expect(seen.a.whole).not.toBeNull();
   });
 
   it("the box is said to be final only once the browser has answered", async () => {
@@ -179,7 +231,7 @@ describe("what a panel sees", () => {
   });
 });
 
-describe("Shift+F11", () => {
+describe("the keys", () => {
   function Keys({ on = true }: { on?: boolean }) {
     useFullscreenKey(on);
     return (
@@ -198,6 +250,27 @@ describe("Shift+F11", () => {
     const e = { key: "F11", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
     expect(isFullscreenKey(e)).toBe(true);
     for (const over of [{ shiftKey: false }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { key: "F6" }]) expect(isFullscreenKey({ ...e, ...over })).toBe(false);
+    const w = { ...e, ctrlKey: true };
+    expect(isWholeFullscreenKey(w)).toBe(true);
+    for (const over of [{ shiftKey: false }, { ctrlKey: false }, { altKey: true }, { metaKey: true }, { key: "F6" }]) expect(isWholeFullscreenKey({ ...w, ...over })).toBe(false);
+  });
+
+  it("with Ctrl it is the whole page, and back; a browser that cannot leaves the key to the program", async () => {
+    heard.mockClear();
+    const r = render(<Keys />);
+    const program = r.getByLabelText("program");
+    await act(async () => void expect(press(program, { ctrlKey: true })).toBe(true));
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(pageFullscreen()).toMatchObject({ on: false, whole: false });
+    __resetPageFullscreen();
+    browser();
+    await act(async () => void expect(press(program, { ctrlKey: true })).toBe(false));
+    expect(pageFullscreen()).toMatchObject({ on: false, whole: true });
+    await act(async () => void expect(press(program, { ctrlKey: true, repeat: true })).toBe(false));
+    expect(pageFullscreen().whole).toBe(true);
+    await act(async () => void press(program, { ctrlKey: true }));
+    expect(pageFullscreen().whole).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(1);
   });
 
   it("enters and leaves before the program sees it; a key held down counts once; not in a dialog; not while it is off", async () => {
