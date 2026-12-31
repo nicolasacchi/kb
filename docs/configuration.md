@@ -467,6 +467,7 @@ copy of the file instead.
 | `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. `exec` waits for the command's own time limit plus 15 s. |
 | `exec` | bool | `false` | Whether the operator may run one command line on the terminal's host from the web app (`POST /api/terms/{id}/exec`). The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes with no control, invisible or text-direction characters, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
 | `move_in` | bool | `false` | Whether the page of an idle Claude Code or omp session that runs outside kb has the button **Move here** (`/api/terms/move/{sid}`). **Off by default**, for each machine. With it on, kb asks a program that it did not start to end, after a yes in the page, and goes on with its session in a terminal. Off, the routes answer a typed 404 and the runner is never asked. It needs a `kb-termd` that lists `outside_end`; without one the button is not shown. See [Move here](kb-term.md#move-here). |
+| `browser` | bool | `false` | Whether the page may show the hidden browser of an agent and let the operator take it over. **Off by default**, needs `enabled`, and the runner has a switch of its own (`KB_TERM_BROWSER`). `GET /api/identity` reports it as `terminal.browser`. Without a runner that has the browser too, the key shows nothing. See [The shared browser](kb-term.md#the-shared-browser). |
 
 The `[terminal]` section, `[terminal.files]` included, is locked against the
 callers it keeps out: a `PUT /api/config` from such a caller that changes any
@@ -483,6 +484,7 @@ enabled = true
 # max_terms = 8            # default; 0 refuses every launch
 # exec = false             # default; true lets the operator run commands on the host
 # move_in = false          # default; true lets a page end an idle session outside kb and go on with it here
+# browser = false          # default; true shows the browser of an agent
 ```
 
 Limits that are not `kb.toml` keys: the runner's own settings (the quiet
@@ -493,7 +495,10 @@ built-in defaults, and so are the two of the plan limits: `--usage-limits`
 and `--omp-bin` (`KB_TERM_OMP_BIN`, default: `omp` on the runner's `PATH`, then
 `~/.local/bin`). Whether a program in a terminal may open a window on the desk
 of that machine is `--desktop-windows` (`KB_TERM_DESKTOP_WINDOWS`, default
-`true`; see [Windows on the desk](kb-term.md#windows-on-the-desk)). How many heavy jobs run at once (`kb-term turn`, one by
+`true`; see [Windows on the desk](kb-term.md#windows-on-the-desk)). The shared browser
+has `--browser` (`KB_TERM_BROWSER`, default `false`), `--browser-bin`
+(`KB_TERM_BROWSER_BIN`) and `--browser-max` (`KB_TERM_BROWSER_MAX`, default `4`);
+`kb-term doctor` says which one was found or what is missing. How many heavy jobs run at once (`kb-term turn`, one by
 default) is `KB_TERM_TURNS`, or a number in `~/.local/share/kb-term/turns`.
 These are fixed constants: the 48-socket cap, the
 32 KiB paste cap, the 8 MiB picture cap (`/upload`), the 32 MiB per-file

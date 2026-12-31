@@ -616,6 +616,35 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             post(routes::terms::viewer_close),
         )
         .route("/terms/{id}/ws", get(terminal::ws::upgrade))
+        // BROWSER: the hidden browser of the agent, watched, taken over and
+        // given back (terminal tier; the gate runs in each handler, then
+        // `[terminal] browser`).
+        .route("/terms/{id}/browser", get(terminal::browser_routes::status))
+        .route(
+            "/terms/{id}/browser/take",
+            post(terminal::browser_routes::take),
+        )
+        .route(
+            "/terms/{id}/browser/give",
+            post(terminal::browser_routes::give),
+        )
+        .route(
+            "/terms/{id}/browser/input",
+            post(terminal::browser_routes::input),
+        )
+        .route(
+            "/terms/{id}/browser/keep",
+            post(terminal::browser_routes::keep),
+        )
+        .route(
+            "/terms/{id}/browser/forget",
+            post(terminal::browser_routes::forget),
+        )
+        .route(
+            "/terms/{id}/browser/ticket",
+            post(terminal::browser_routes::ticket),
+        )
+        .route("/terms/{id}/browser/ws", get(terminal::browser_ws::upgrade))
         // kbt2 PQSTORE — the per-project prompt queue (terminal tier; the
         // gate runs in each handler). Outside `/terms/` so no `{id}` route
         // can shadow it.
@@ -643,6 +672,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-starts", get(terminal::starts::list))
         // The folder of a new project, made by the runner (same tier, same gate).
         .route("/term-folders", post(terminal::folders::make))
+        // A separate copy of a project for a new session (same tier, same gate).
+        .route("/term-copies", get(terminal::own_copies::plan))
+        .route("/term-copies", post(terminal::own_copies::make))
         // When each session was last looked at (same tier, same gate).
         .route("/term-looked", get(terminal::looked::list))
         .route("/term-looked", post(terminal::looked::write))

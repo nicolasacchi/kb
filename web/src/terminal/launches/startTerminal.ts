@@ -33,6 +33,8 @@ export interface LaunchTarget {
   model?: string;
   /** Its folder is new: the tool may ask about it first, so the first prompt waits until the tool is ready. */
   fresh?: true;
+  /** The folder to offer the next time, when `cwd` is a copy made for this session alone. */
+  offerAgain?: string;
   /** The id of the named group it starts in, as chosen. Absent: where its session stands, else by its project. */
   group?: string;
 }
@@ -89,7 +91,7 @@ export async function startTerminal(
   if (signal.aborted) return null;
   afterStart(id, target.group, answer);
   saveLastTermHarness(target.harness);
-  saveRecentTermCwd(target.cwd);
+  saveRecentTermCwd(target.offerAgain ?? target.cwd);
   forgetGoneTermCwd(target.cwd);
   // Only where there was a choice: one that could not be made is not "no". A session that goes on has none.
   if (target.sid === undefined && getFullscreenHarnesses().includes(target.harness)) {

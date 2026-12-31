@@ -50,6 +50,7 @@ import {
 } from "../../api/prefs";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useNowTick } from "../../hooks/useNowTick";
+import { toast } from "../../lib/toast";
 import {
   LAUNCH_HARNESSES,
   cwdSuggestions,
@@ -83,6 +84,9 @@ import { useTermLaunches } from "../launches/useLaunches";
 import { isModelName, modelChoices, startsOnModel, usedModels } from "../model/models";
 import { groupOfSession } from "../groups/groupPlace";
 import { useGroups } from "../groups/useGroups";
+import { copyRefusal, MAKING, MAKING_LONG, withNote, worksIn } from "../owncopy/ownCopy";
+import { copyLine, OwnCopyTick } from "../owncopy/OwnCopyTick";
+import { useOwnCopy } from "../owncopy/useOwnCopy";
 import { ignoreHeldPress } from "../pressGuards";
 import { LaunchRules } from "../rules/LaunchRules";
 import { folderRefusal, makeFolder, placeRefused, type TermFolder } from "../starts/foldersApi";
@@ -314,8 +318,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const listed: StartRow[] = [];
   if (shownRows !== null && page === "all") listed.push(...shownRows.all);
   else if (shownRows !== null) listed.push(...(shownRows.door === null ? [] : [shownRows.door]), ...shownRows.short);
+  // A separate copy is offered where the form is for one new session: not for a saved launch.
+  const formPage = page === "change" || page === "path" || (page === "start" && shownRows === null);
+  const own = useOwnCopy(formPage && editing === null && prefill === undefined && validateCwd(cwd.trim()) === null ? cwd.trim() : "");
   // The line of the groups stands above the rows: when it comes, they have moved.
-  const counts = useSettledClick([{ id: fresh.done === null ? page : `${page} ${fresh.done.path}` }, { id: openGroups.length > 0 ? "groups" : "" }, ...listed.map((r) => ({ id: rowKey(r) }))]);
+  const counts = useSettledClick([{ id: fresh.done === null ? page : `${page} ${fresh.done.path}` }, { id: openGroups.length > 0 ? "groups" : "" }, { id: own.offered ? "copy" : "" }, ...listed.map((r) => ({ id: rowKey(r) }))]);
 
   const usually = usualModel(starts.data, harness);
   const models = useMemo(() => modelChoices(harness, usedModels(harness), [], sessionsQ.data?.sessions ?? []), [harness, sessionsQ.data]);
@@ -412,7 +419,14 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     inflight.current?.abort();
     inflight.current = null;
   };
+  /** The host goes on with a copy that nobody waits for any more. */
+  const leaveCopy = () => {
+    if (own.making === "no") return;
+    toast.info("kb still makes the copy. No session starts in it.");
+    abort();
+  };
   const close = () => {
+    leaveCopy();
     abort();
     onClose();
   };
@@ -487,6 +501,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     setGoneStart(null);
     setWentOn(false);
     setError(null);
+    leaveCopy();
+    own.reset();
   };
   // No text field takes the focus on a phone: its keyboard would cover the view.
   const showAll = (all: boolean) => {
@@ -535,6 +551,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   };
 
   const back = () => {
+    leaveCopy();
     abort();
     setGoneStart(null);
     if (page === "new" && fresh.done?.created === false) want.current = byId(phone ? "launch-form-back" : "launch-name");
@@ -585,6 +602,25 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     return loadMadeProjects().some((m) => m.cwd === dir) && !(starts.data?.projects ?? []).some((p) => p.cwd === dir);
   };
 
+  /** The copy first, then the session in it. Without the copy nothing starts, and all that was written stays. */
+  const startInCopy = (t: LaunchTarget, press: Press) => {
+    setError(null);
+    setGoneStart(null);
+    const ctl = new AbortController();
+    inflight.current = ctl;
+    whileUnderWay(ctl.signal, own.make(ctl.signal)).then(
+      (copy) => {
+        if (ctl.signal.aborted) return;
+        // A new folder: the tool may ask about it, so the first message waits.
+        const there: LaunchTarget = { ...t, cwd: copy.cwd, offerAgain: t.cwd, fresh: true };
+        start(there, withNote(firstPromptText(prompt), copy), press, true, `The copy ${copy.branch ?? ""} was made, and the session did not start in it. `);
+      },
+      (e: unknown) => {
+        if (!ctl.signal.aborted) setError(copyRefusal(e));
+      },
+    );
+  };
+
   const launch = (e: ReactMouseEvent) => {
     if (launchUnderWay()) return;
     const press = pressOf(e);
@@ -592,6 +628,10 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     const t = target;
     if (!t || validateCwd(t.cwd) !== null || (t.sid !== undefined && !isPlainResumeToken(t.sid))) {
       setView("form");
+      return;
+    }
+    if (own.on && t.sid === undefined) {
+      startInCopy(withRules ? t : { ...t, rules: false }, press);
       return;
     }
     const to: LaunchTarget = t.sid === undefined && unseen(t.cwd) ? { ...t, fresh: true } : t;
@@ -765,8 +805,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const notes = (
     <>
       {launching && (
-        <p role="status" className="kb-launch__lead">
-          Launching…
+        <p role="status" className="kb-launch__lead" data-testid="launch-status">
+          {own.making === "no" ? "Launching…" : own.making === "yes" ? MAKING : MAKING_LONG}
         </p>
       )}
       {error !== null && (
@@ -785,7 +825,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const cwdLabel = !isNew ? "Directory" : done === null ? "New folder" : "Folder";
   // What the one main button of the check does.
   let goLabel = "Launch";
-  if (launching) goLabel = isNew && done === null ? "Creating…" : "Launching…";
+  if (own.making !== "no") goLabel = MAKING;
+  else if (launching) goLabel = isNew && done === null ? "Creating…" : "Launching…";
   else if (found) goLabel = "Start there";
   else if (isNew && done !== null) goLabel = error === null ? "Start" : "Start again";
   else if (isNew) goLabel = "Create and start";
@@ -824,6 +865,15 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
             <dd data-testid="launch-confirm-git">
               <span className="kb-launch__sr">History of the changes: </span>
               {fresh.git && done?.git !== "failed" ? "Kept, with git" : "Not kept"}
+            </dd>
+          </div>
+        )}
+        {own.on && target.sid === undefined && (
+          <div>
+            <dt>Separate copy</dt>
+            <dd data-testid="launch-confirm-copy">
+              <span className="kb-launch__sr">Separate copy: </span>
+              {copyLine(own)}
             </dd>
           </div>
         )}
@@ -903,7 +953,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
           />
         </span>
         <small>
-          {isNew
+          {isNew || own.on
             ? "Written into the terminal when the tool is ready. Not sent: you press Enter."
             : "Pasted into the terminal when it opens. Not sent: you press Enter."}
         </small>
@@ -919,6 +969,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
         </p>
       )}
       {isNew && !launching && <FolderNote of={fresh} />}
+      {own.making === "long" && (
+        <p role="status" className="kb-launch__lead" data-testid="launch-status">
+          {MAKING_LONG}
+        </p>
+      )}
       {error && (
         <p ref={errorRef} role="alert" className="kb-launch__err" data-testid="launch-error">
           {error}
@@ -942,9 +997,10 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
         <button type="button" className="kb-launch__btn" data-testid="launch-back" onClick={back}>
           {found ? "Choose another name" : "Back"}
         </button>
-        {/* A resumed session is one conversation, not a launch to repeat, and a new folder is made once. */}
+        {/* A resumed session is one conversation, not a launch to repeat; a new folder and a copy are made once. */}
         {target.sid === undefined &&
           !isNew &&
+          !own.on &&
           (naming ? (
             <button
               key="save"
@@ -1211,6 +1267,12 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
           </small>
         </div>
       )}
+      <OwnCopyTick
+        of={own}
+        busy={own.plan?.main !== undefined && worksIn(own.plan.main, terms)}
+        // Where Claude Code has worked before, the operator has answered already.
+        mayAsk={harness === "claude" && !(latest?.projects ?? []).some((p) => p.cwd === own.plan?.main && p.last.harness === "claude")}
+      />
       {page !== "start" && notes}
       <div className={`kb-launch__actions${page === "change" ? " kb-start__form" : ""}`}>
         {page !== "start" ? (

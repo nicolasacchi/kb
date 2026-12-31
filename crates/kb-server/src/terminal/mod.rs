@@ -11,6 +11,7 @@
 //! unix-socket client built from the live config; [`wire`] is the
 //! serde mirror of the runner JSON types.
 
+pub(crate) mod after_start;
 pub mod agents;
 pub mod agents_about;
 pub(crate) mod agents_facts;
@@ -18,6 +19,9 @@ pub mod agents_read;
 pub(crate) mod ask;
 pub(crate) mod asks;
 pub mod binding;
+pub mod browser;
+pub mod browser_routes;
+pub mod browser_ws;
 pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
@@ -52,6 +56,7 @@ pub mod media;
 pub(crate) mod move_in;
 pub(crate) mod open_terms;
 pub mod operator_input;
+pub mod own_copies;
 pub mod pause;
 pub mod pause_rows;
 pub mod pause_tick;
@@ -105,11 +110,17 @@ pub struct TerminalState {
     /// The sessions that move here from outside kb, and how the last moves went.
     /// In memory only; see [`move_in`].
     pub(crate) moves: move_in::MovesBook,
+    /// What the sessions said of themselves since this daemon began. In memory
+    /// only; see [`after_start`].
+    pub(crate) after_start: after_start::AfterStartState,
     /// T12 — live WebSocket socket count (`ws::MAX_TERM_SOCKETS`) and
     /// the `term.ended` id dedup set (`events::EndedSet`). In memory
     /// only (LF-7).
     pub(crate) sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) ended: events::EndedSet,
+    /// BROWSER: the open views of the browsers of the agents
+    /// (`browser::MAX_BROWSER_SOCKETS`).
+    pub(crate) browser_sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// kbt2 PQSTORE — the ONE daemon-wide lock around every prompt-queue
     /// load-modify-write (`prompts::mutate`). Held across nothing but the
     /// synchronous file work and the event emit.

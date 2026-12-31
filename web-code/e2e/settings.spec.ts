@@ -28,6 +28,28 @@ test.describe("Settings page", () => {
     expect(changed).toBe(true);
   });
 
+  /// THEMES - an imported theme: found by name, loaded when chosen, and kept for the next start.
+  test("a theme found by name is worn, and the next start needs no request for it", async ({ page }) => {
+    await page.goto(`${BASE}/~settings`);
+    const section = page.locator("[data-kbc-settings-section=appearance]");
+    await section.locator("[data-kbc-theme-search]").fill("dracula");
+    await expect(section.locator("[data-kbc-theme-family]")).toHaveCount(1);
+    await section.locator('[data-kbc-theme-family="dracula"]').click();
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-kbc-theme", "dracula-dark");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(40, 42, 54)");
+
+    let asked = 0;
+    await page.route(/\/assets\/dracula[^/]*\.js/, (route) => {
+      asked += 1;
+      return route.abort();
+    });
+    await page.reload();
+    await expect(html).toHaveAttribute("data-kbc-theme", "dracula-dark");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(40, 42, 54)");
+    expect(asked).toBe(0);
+  });
+
   test("the review-store section shows the remote-mutations line and the per-repo store", async ({
     page,
   }) => {

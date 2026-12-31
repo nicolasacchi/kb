@@ -8,6 +8,7 @@ import { after, test } from "node:test";
 import { LiveTail } from "./conversation.mjs";
 import { MockDaemon } from "./daemon.mjs";
 import { startLink } from "./link.mjs";
+import { installProbe } from "./probe.mjs";
 import { render, stat, verdict } from "./report.mjs";
 import { GROUPS, conditions } from "./scenarios.mjs";
 import { longestChain } from "./session.mjs";
@@ -196,8 +197,70 @@ test("a group runs over what it names, and only over that", () => {
   const all = { only: Object.keys(GROUPS), device: ["desktop", "phone"], history: ["small", "large"], rtts: [0, 40, 150] };
   const count = {};
   for (const { group } of conditions(all)) count[group] = (count[group] ?? 0) + 1;
-  assert.deepEqual(count, { switch: 12, "deep-link": 6, "deep-link-conversation": 6, "key-echo": 3, stream: 1, conversation: 1, tail: 1 });
+  assert.deepEqual(count, { switch: 12, "switch-many": 2, "deep-link": 6, "deep-link-conversation": 6, "key-echo": 3, stream: 1, conversation: 1, tail: 1 });
   assert.deepEqual(conditions({ ...all, only: ["key-echo"], rtts: [40] }), [{ group: "key-echo", device: "desktop", history: "small", rtt: 40 }]);
+});
+
+test("there are as many terminals as asked for, each with its own session, and three without a word", () =>
+  withDaemon({ terminals: 20 }, async (daemon, origin) => {
+    const { terms } = await (await fetch(`${origin}/api/terms`)).json();
+    assert.equal(terms.length, 20);
+    assert.equal(new Set(terms.map((t) => t.session_id)).size, 20);
+    assert.deepEqual(terms.slice(0, 4).map((t) => [t.id, t.harness]), [["t1", "omp"], ["t2", "claude"], ["t3", "codex"], ["t4", "omp"]]);
+    assert.deepEqual([...new MockDaemon({ dist, lines: 200 }).terminals.keys()], ["t1", "t2", "t3"]);
+  }));
+
+test("the probe tells an unpark before the new pane from one after it, and leaves new connections out", async () => {
+  const kept = ["window", "document", "WebSocket", "requestAnimationFrame"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const put = (k, value) => Object.defineProperty(globalThis, k, { configurable: true, writable: true, value });
+  const sent = [];
+  class Socket {
+    constructor(id) {
+      this.url = `ws://x/api/terms/${id}/ws?ticket=1`;
+    }
+    send(data) {
+      sent.push(data);
+    }
+  }
+  let shown = "t1";
+  let frame = null;
+  try {
+    put("window", { addEventListener() {} });
+    put("document", { querySelector: (q) => (q.includes("term-shell") && q.includes(`"${shown}"`) ? {} : null) });
+    put("WebSocket", Socket);
+    put("requestAnimationFrame", (fn) => {
+      frame = fn;
+    });
+    installProbe();
+    const P = globalThis.window.__kbPerf;
+    /** One switch: what happens in it, then the watch that gives up at once says what it counted. */
+    const during = async (body) => {
+      P.watch({ what: "terminal", marker: "never", own: "never", from: "now", restMs: 0, timeoutMs: -1 });
+      body();
+      frame();
+      const { unparks, unparksEarly } = await P.result;
+      return [unparks, unparksEarly];
+    };
+    const [t2, t3] = [new Socket("t2"), new Socket("t3")];
+    assert.deepEqual(await during(() => t2.send('{"t":"park"}')), [0, 0]);
+    assert.deepEqual(await during(() => t2.send('{"t":"unpark"}')), [1, 1]);
+    assert.deepEqual(await during(() => t2.send('{"t":"park"}')), [0, 0]);
+    assert.deepEqual(
+      await during(() => {
+        shown = "t2";
+        t2.send('{"t":"unpark"}');
+      }),
+      [1, 0],
+    );
+    // Asked to be silent at its hello, within the same switch: a connection that was not open before.
+    assert.deepEqual(await during(() => ["park", "unpark"].forEach((t) => t3.send(JSON.stringify({ t })))), [0, 0]);
+    assert.equal(sent.length, 6, "every frame still goes out");
+  } finally {
+    for (const [k, d] of kept) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+  }
 });
 
 test("the line costs a round trip per request", () =>

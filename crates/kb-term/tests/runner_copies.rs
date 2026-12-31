@@ -137,6 +137,7 @@ fn a_copy_is_read_by_its_id_from_another_folder() {
         commits: Some(1),
         default_branch: false,
         compare_with: Some("main".to_string()),
+        own_copy: None,
     };
     assert_eq!(place(head), want);
     assert_eq!(place(branch), want);

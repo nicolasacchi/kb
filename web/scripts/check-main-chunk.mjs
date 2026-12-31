@@ -40,6 +40,8 @@ const DIST = process.argv[2] ?? "dist";
 const LAZY_ONLY = [
   { name: "mermaid", marker: "mermaidAPI", hint: "did its export name change?" },
   { name: "KaTeX", marker: "KaTeX parse error: ", hint: "did its parse-error message change?" },
+  // THEMES: the names and samples of all the themes are for the picker; a page needs only `themes/index.gen.ts`.
+  { name: "the theme catalogue", marker: "omp classic", hint: "did that theme leave the registry?" },
   { name: "Markdown", marker: "attentionMarkers", hint: "did micromark rename that construct list?" },
   // `apart`: text of our own code that must not be in the same chunk (terminal/engine.ts, its parking box).
   { name: "xterm", marker: "xterm-accessibility-tree", hint: "did that class name change?", apart: "data-kb-term-parking" },

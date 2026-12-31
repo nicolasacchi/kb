@@ -7,7 +7,9 @@ export class FakeEngine implements PooledEngine {
   live = true;
   over = false;
   size = 0;
+  /** The tap stopped sending. As with a real one, only then does a press change anything (`setComing`). */
   quiet = false;
+  private early = false;
   disposed = false;
 
   constructor(
@@ -29,6 +31,12 @@ export class FakeEngine implements PooledEngine {
   }
   setParked(parked: boolean): void {
     this.log.push(parked ? "park" : "unpark");
+  }
+  setComing(coming: boolean): void {
+    if (coming ? !this.quiet : !this.early) return;
+    this.early = coming;
+    this.quiet = !coming;
+    this.log.push(coming ? "unpark early" : "park again");
   }
   setHidden(hidden: boolean): void {
     this.log.push(hidden ? "hidden" : "visible");

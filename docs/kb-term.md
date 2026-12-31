@@ -151,7 +151,9 @@ Two cases add one: a paste that starts with `/` or `@` records the paste-only
 flag, and the next key clears it; and the first input after a restart of the runner
 reads that flag back. A local `kb-term attach` also reads the grid owner on every
 input. Only the terminals list and the session attestation describe every terminal,
-with one process each.
+with one process each, four at a time and listed in the order of their ids. A terminal
+that does not answer is given up after 2 s; up to three after it in the list are asked
+meanwhile, and the rest wait for it.
 
 Input through an open viewer does not ask the terminal whether it is alive. The
 viewer's hidden client is attached to that terminal's own tmux server, so it ends when
@@ -1684,7 +1686,8 @@ moves it up the order and puts a pin beside its name.
   - **What is left out**: sessions with fewer than two messages of yours (one-shot runs
     are such), those another agent started with `kb dispatch`, and those in temporary
     folders or in worktrees of agents (a folder named `tmp`, `temp`, `scratch` or
-    `worktrees` anywhere in the path). A project that kb never saw a session of is there after
+    `worktrees` anywhere in the path). A [separate copy](#a-separate-copy) that kb made
+    counts to its project, and **Go on** goes on in it. A project that kb never saw a session of is there after
     its first capture; one made with **New project** is there at once, in the browser
     that made it. A project that a saved launch starts just the same is only in
     **All projects**.
@@ -1711,6 +1714,40 @@ moves it up the order and puts a pin beside its name.
     **Write it now** does not wait. The same holds for a folder that kb made and
     saw no session in yet. A tool that never names its session needs that
     button. The message is in the page's memory only: a reload loses it.
+  - <a id="a-separate-copy"></a>**Work in a separate copy** is a tick in the form (**Change**, or a folder that
+    is there), off by default, for every tool. Ticked, the session does not start in
+    the project's own folder: the host makes a copy of it first (a git worktree on a new
+    branch) and the session starts there, so two sessions do not write over each other.
+    - **What it says.** The real name and where it comes from ("New copy login-page,
+      from main as it is now."), how many changed files stay behind, and that the copy
+      stays until you ask a session to clear it. Above the tick it says when another
+      terminal works in the project. The name is what you type, else the day
+      (`copy-12-30`); a taken name gets the next free one (`-2`).
+    - **Where.** `.worktrees/<project>/<name>` beside the project's folder. It is made
+      from the commit the MAIN folder is on, also when the form names a folder in another
+      copy. A folder inside the project starts in the same folder of the copy.
+    - **What goes along.** What is committed, and `CLAUDE.local.md` when git ignores it.
+      No other ignored file: no `.env`, no installed packages. The first message ends with
+      a note that tells the agent so, that uncommitted changes of the main folder are not
+      there, and that ports and databases are shared. It waits until the tool asks nothing,
+      and you send it.
+    - **While it is made** the sheet says so. A slow disk has ten minutes. A repeated
+      press, or one whose answer was lost, is the same copy. When it cannot be made, the
+      sheet stays with everything you wrote and says why, and nothing starts in the main
+      folder instead. What was half made is named and left. A terminal service that is
+      stopped meanwhile does not wait for the copy, and says so when it is asked again.
+    - **kb only adds.** It removes no copy and no branch, and it does not commit, merge or
+      push. **No hook of the project runs** when the copy is made (`post-checkout` for
+      one): a project that sets itself up with one needs that done in the session.
+      Filters such as LFS do run, as with any checkout.
+    - **Trust.** kb marks no folder as trusted. Claude Code keeps its answer for the
+      main folder (tried with 2.1.358): a copy of a project it knows starts without a question, and one of
+      a project it never worked in asks once, which the form says. omp asks nothing.
+    - **Not offered** without git or a commit, for a bare repository, for one with
+      submodules, and for one whose `.git` is kept elsewhere. A terminal service from
+      before this says that it must be updated. A saved launch has no such tick.
+    - **Afterwards** it is a folder as any other: Duplicate, Restart, a resumed session
+      and a move keep working in it, and its project is the main folder's.
   - No row moves while the dialog is open, and a tap on a row that appeared or changed
     less than 0.7 s ago starts nothing. When kb has no project to offer, or the
     daemon does not know the route, the launcher is the form.
@@ -2396,7 +2433,10 @@ program can know it (see [Light or dark](#light-or-dark)).
   as the setting says, without the line above. The list does not say that a program
   is on its own theme: a browser with the switch on still shows the line for it.
 - **Style**, one for light terminals and one for dark ones: the same as the app, or
-  kb Classic, GitHub, Catppuccin, Solarized, Flexoki, Gruvbox or Modus. "The same as
+  kb Classic, GitHub, Catppuccin, Solarized, Flexoki, Gruvbox or Modus, or any other
+  theme of kb with a look of that kind (**Another theme**). An omp theme brings its own
+  16 terminal colours; one that a program's text could not be read in is moved in
+  lightness only. Where the theme has no look of that kind, kb Classic is used. "The same as
   the app" in a terminal of the other kind is the other half of the app's own theme.
 - **Where it applies.** The screen, the state card and the Conversation view of that
   terminal, on desktop, in each of two terminals side by side and on a phone. The
@@ -2411,11 +2451,13 @@ program can know it (see [Light or dark](#light-or-dark)).
   lines that were printed before a change.
 - **With an older runner** no program is told anything: the choice changes only what
   this browser draws, and the line above is not shown.
-- **What is checked.** For every style, on its own ground: text at 6:1 or better,
+- **What is checked.** For every style shown with a sample, on its own ground: text at 6:1 or better,
   every ANSI colour but black at 4.5:1, the cursor and selected text at 4.5:1, six
   hues that are told apart, and the colours omp and Claude Code bring along
   (`harnessColours.fixture.json`, with the versions they were read from). A test
-  sheet is pictured in every style in CI.
+  sheet is pictured in every one of these styles in CI. In any other theme the
+  terminal's own colours are held to 4.5:1 too; the colours a program brings along
+  are only what xterm makes readable.
 
 ### Two terminals side by side
 
@@ -2737,13 +2779,19 @@ terminals, `unknown` when it cannot tell). It works however long the program has
 been silent and after any restart, because it reads what is there now. It stops
 nothing, writes nothing, and never reads a command line or an environment.
 kb-server asks it when a page reads where the sessions run (one answer is shared for
-5 seconds) and anew before every start with the id of a session. A page gets only the
+5 seconds) and anew before every start with the id of a session. After its own start
+it asks for some minutes how the sessions stand
+([live-sessions.md](live-sessions.md#after-a-restart-of-the-daemon)). A page gets only the
 place, never a pid or a file name. No `kb` verb uses it.
 
 - **Claude**: its own record for the pid is a readable regular file, was written
   by the process that runs now (same start time), says `interactive`, and the
   process has a terminal. The folder is not compared: there is no terminal of kb
-  to compare it with.
+  to compare it with. The same record says how the program stands, and the answer has
+  it as `stand`: `status` (`busy`, `idle`, `shell`, `waiting`, else `other`), for one
+  that waits `waits_for` (`permission`, `question`, `dialog` for one the person
+  opened, else `other`), and `since_ms`. No text. A Claude that writes no status has
+  none.
 - **omp**: the program holds exactly one session file open in omp's `sessions`
   folder and has a terminal. The record of the terminal device is a second
   witness: when it was written since the program started and names another
@@ -2897,6 +2945,14 @@ know. The choice lasts until the page is loaded again. What is on screen does no
 by itself: the button **Read again** says when the files changed. It is the same for
 Claude Code and omp, since only the folder is asked. A terminal service from before this
 lists no copies, and the tab is as it was.
+
+**Changes: the work of a separate copy.** In a session that runs in a copy kb made
+([Work in a separate copy](#a-separate-copy)) and has something to bring, one button is
+there: **Ask for a pull request**, or, when the project has no remote, **Ask to bring it
+into main** (the branch the main folder is on). It writes the request into the message box
+and does not send it. The second request tells the agent to stop when the main folder has
+changes that are not committed, is on another branch, or another session works there. Both
+ask it to keep the copy. When kb cannot tell whether there is a remote, no button is shown.
 
 **Changes: Open in kb-code.** When the place that is shown is on a branch with commits of
 its own, and a corpus declares the project's main folder in
@@ -5727,7 +5783,7 @@ record (no socket) is listed as a stale row that carries its `ended` block.
   The same answer says [who loads the machine](#who-loads-the-machine).
 - `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}` is
   the guarded graceful stop. Under the terminal's lock it checks the guards
-  twice, one sample gap apart (default 5 s): no viewer or stream attached, no
+  twice, one sample gap apart (default 5 s): no viewer or stream attached, its browser neither watched nor held, no
   client input for `input_quiet_secs` (default 300), CPU over the gap under
   `cpu_max_permille` (default 20, 2% of a core), the foreground command is the
   harness or its runtime and there is one pane, and
@@ -6053,6 +6109,7 @@ any check FAILs, and with `--strict` also on any WARN; a SKIP never fails. Check
 | `runner_env_sessions_dir` | `KB_SESSIONS_DIR` is set in the RUNNER's environment (read from the running `kb-termd` process); FAIL when unset or empty, because the capture and beat hooks silently do nothing in SPA-launched sessions |
 | `runner_env_kb`, `runner_env_harness_<bin>` | `kb` and each harness binary resolve on the RUNNER's `PATH`, not your shell's; a harness your shell finds but the runner's `PATH` lacks WARNs (launching it would exit 127; a WARN rather than a FAIL because doctor cannot know which harnesses you launch and the runner itself works), `kb` missing WARNs; SKIP for all when `kb-termd` is not running. The runner is the process the unit's `MainPID` names; only when `systemctl --user` cannot be asked does doctor scan `/proc` for your own `kb-termd`, and it reads nothing if that is ambiguous. Limit: that fallback matches by process name and uid only, so a single `kb-termd` you started by hand with a different runtime directory is read as if it were the unit's runner |
 | `desktop` | whether a desk was found and where, with the names (never the values) a new terminal gets; SKIP on a host without a desk, or when `KB_TERM_DESKTOP_WINDOWS` in the runner's environment switches it off (doctor does not see the `--desktop-windows` flag). See [Windows on the desk](#windows-on-the-desk) |
+| `browser` | which Chromium the agent of a new terminal gets, with its version and path, or what is missing (none found, no sandbox). WARN when something is missing and `KB_TERM_BROWSER` in the runner's environment switches it on; SKIP, with the same words, while it is off (doctor does not see the `--browser` flag). See [The shared browser](#the-shared-browser) |
 
 **Panes inherit the runner's environment.** Panes get an allowlisted copy of
 the environment of `kb-termd`, which under systemd is the user manager's: a
@@ -6169,6 +6226,333 @@ restart `kb-termd`. Terminals started from then on know of no desk.
 - The sockets of single compositors (`SWAYSOCK` and the like) are not handed on:
   no window needs them.
 - Not tried on a real desk yet; CI checks it with sockets of its own.
+
+## The shared browser
+
+`crates/kb-term/src/wire/browser.rs` and `crates/kb-server/src/terminal/browser.rs`
+hold the shapes, and `crates/kb-term/tests/golden-browser` keeps both in step. The runner's
+part is `crates/kb-term/src/runner/browser/`, the routes are in
+`crates/kb-server/src/terminal/browser_routes.rs` and `browser_ws.rs`, the page in
+`web/src/terminal/browser/`. A runner that has the ops lists the capability `browser`,
+switched on or not. One that does not list it answers as an older one: the page then shows
+no door, and the view says that kb-term is too old.
+
+An agent uses a hidden browser, as always. At any moment the person opens a view
+in kb, on the computer or on the phone, sees the page, can **take over** (to log in,
+for example) and **give back**. The agent goes on from there. With no view open no
+picture is made.
+
+### Which way, and why
+
+Compared on 2026-12-31 with the documentation of that day, and tried with Chromium
+161 on a page of text and on a moving one.
+
+| question | taken | not taken, and why |
+|---|---|---|
+| who holds the browser | a door in `kb-termd`, in Rust. Chromium is reached over an inherited pipe (`--remote-debugging-pipe`), so it has no port and the agent can really be cut off | **agent-browser** 0.45.1 (Apache-2.0): its stream takes input from everybody at once and has no way to cut the agent off; a second program of 26 MB with a socket that needs no secret. **Playwright's dashboard** (`playwright-cli show`): its pages describe a view and remote input, and no login, no lock on the agent and nothing about a browser of the MCP server |
+| how Rust speaks to it | a small codec of our own: JSON messages with a zero byte between them, passed on without reading more than the method | **chromiumoxide** 0.9.1 (February 2026): its changelog names no pipe, and typed commands are of no use to a door that passes on what it does not know |
+| which browser | the full Chromium of the system, `--headless` (the new mode), with its sandbox | **chrome-headless-shell**: about half the memory (206 against 449 MB for one page) and the same pictures, but it is the old, separate implementation, and no distribution keeps it up to date with the system. It can still be named with `KB_TERM_BROWSER_BIN` |
+| the pictures | JPEG, quality 70 | **WebP** is a third smaller at full size (100 against 150 kB) but costs 7 to 12 points more of a processor, and the protocol does not list it for the screencast (it worked). The header of a picture says its kind, so it can come later |
+
+Both Chromiums leave the open list of a `<select>` out of every picture. So the
+list is told as text and the page of kb shows it (`field.kind = "choice"`).
+With `--window-size=1280,720` the full Chromium gives a page of 1280 by 577: the size
+must be set on the page, not on the window.
+
+No crate is needed for the pipe. The agent's side of the door is `tokio-tungstenite`,
+in the version kb-server's tests use.
+
+### The parts
+
+```
+agent ── ws, 127.0.0.1:PORT/SECRET ──▶ door in kb-termd ── pipe ──▶ Chromium
+page  ── /api/terms/{id}/browser… ──▶ kb-server ── runner.sock ──▶ door
+```
+
+- **The door** is one listener for all terminals, on 127.0.0.1 only. A terminal has
+  its own secret of 32 hex characters, in the path. A request with an `Origin` is
+  refused, and so is any path without a secret that is known and any other user of the
+  machine (`/proc/net/tcp` says whose the other end is): an empty 404. The
+  port and the secrets are kept in the runner's folder (0600, in memory), so a
+  restart of `kb-termd` opens the same door again.
+- **The agent is told at the start of the terminal**: Claude Code by
+  `PLAYWRIGHT_MCP_CDP_ENDPOINT=http://127.0.0.1:PORT/SECRET`, omp by `browser.cdpUrl`
+  in its overlay. A terminal that is older than the switch has no door
+  (`old-terminal`). A terminal that starts while no browser can run here gets no door
+  either, so its agent keeps the browser it had without kb.
+- **What the door does not pass on**: `Target.exposeDevToolsProtocol` (what it puts into a
+  page is still there after a take and a new load), `Target.sendMessageToTarget`,
+  `Target.attachToBrowserTarget`, `Tethering.*` and `Extensions.*`. `Browser.close` ends
+  only the connection of the agent. An agent reaches only sessions of its own.
+- **Chromium starts at the first call of the agent**, never because somebody looks.
+  It runs in a scope of its own with a memory limit. It ends with its terminal (end,
+  pause, restart), and with `kb-termd`, because the pipe closes. A terminal that ended by
+  itself is seen within a minute. When only its program has ended, the browser goes as soon
+  as no view shows it. kb does not pause a terminal by itself while its browser is watched
+  or the person drives it.
+- **Which tab is shown**: the one that last got a navigation or an input of the
+  agent. While the person drives: the one he is in. A window it opens is followed, and
+  when it closes the one that opened it is shown again. If the last one closes while the
+  person drives, an empty one opens, so that he can go on or give back.
+
+### The states
+
+| state | what it means | the sentence in the view |
+|---|---|---|
+| `none` | no browser runs | The agent has no page open. |
+| `idle` | open, no call of the agent for 10 seconds | The agent is not using it now. |
+| `agent` | the agent drives | The agent is using it. |
+| `person` | the person drives, the agent is cut off | You are using it. The agent waits. |
+| `gone` | it ended without being asked to: `crashed`, `memory`, `not-started` | The browser stopped. |
+
+In `person`, a view that is not the one that took over says: *You are using it in
+another place.*
+
+| from | to | who, and how |
+|---|---|---|
+| `none`, `gone` | `agent` | the agent, by a call |
+| `none` | `gone` | nobody: it did not start |
+| `idle` | `agent` | the agent, by a call |
+| `agent` | `idle` | time: 10 seconds without a call |
+| `agent`, `idle` | `person` | the person: take over |
+| `person` | `person` | the person takes over in another view; the earlier hold is over, and `person_since_unix` is another one |
+| `person` | `idle` | the person: give back. **Nothing else does**: no time limit, no closed view, no agent |
+| `idle` | `none` | time: an hour without a call, a view or a hold, and only if the person never drove it |
+| any but `none` | `none` | the person: forget; the terminal ends; `kb-termd` restarts |
+| `agent`, `idle`, `person` | `gone` | nobody: it crashed or took too much memory |
+
+**Take over**, in this order: the hold is set, so new calls are refused; the
+connections of the agent are closed, so running calls end at once; the shown page is
+loaded anew, so that what the agent left listening in it is gone. The last step is
+left out when it could lose something (the page came from a form, or a field of it
+is filled); then `reloaded` is `false` and the view offers **Reload page**. A call
+of the agent gets `BROWSER_HELD_WORDS` on the socket, as the error of the call, and
+after it the target of the page, because omp has to open it again by that name.
+`/json/version` answers 200 all the while and starts nothing: with an error there
+Playwright shows its agent a number and not the sentence (tried with its MCP server on
+2026-12-31), and omp takes the browser for dead. `/json/list` answers 423.
+
+**Give back**, in this order: password and one-time-code fields are emptied in all
+tabs and in all frames, also those of other sites, and also those that were a
+password before *show password* was pressed; it is checked; only then the hold ends
+and the door opens. If one cannot be emptied, nothing changes (`browser-not-emptied`).
+
+**The logins.** Every browser has a new folder (0700) that is deleted when it closes.
+*Remember on this project* only changes what happens then: the folder is moved to the
+project's place. So it can be pressed after the login. The next browser of the
+project starts there, unless another terminal has it (`elsewhere`). *Forget* closes
+the browser and deletes both. Neither folder is ever in a backup.
+
+### Ops of the runner
+
+One JSON line each, as the other ops; the types are in `wire/browser.rs`.
+
+| op | fields | answer |
+|---|---|---|
+| `browser_status` | `id` | `BrowserStatus` |
+| `browser_take` | `id`, `view` | `BrowserTakeData` |
+| `browser_give` | `id`, `hold` | `BrowserGiveData` |
+| `browser_input` | `id`, `hold`, `seq`, `page`, `events` | `BrowserInputData` |
+| `browser_keep` | `id`, `keep` | `BrowserStatus` |
+| `browser_forget` | `id` | `BrowserStatus` |
+| `browser_view` | `id`, `w`, `h` | `BrowserViewData`, then the connection is the view |
+
+After its ok line `browser_view` speaks the envelopes of `stream` (length, kind,
+body), without a viewer id in the body: text is a `BrowserServerFrame` or a
+`BrowserClientFrame`, binary is a picture. A row of `list` carries `browser` while one
+runs, so the page needs no question of its own to show that there is one.
+
+### Routes
+
+All below `/api/terms/{id}/browser`. Each begins with the terminal gate, then `[terminal]
+browser`, then the id, then the size and the shape of the body; only then the runner is
+asked. Every answer is `no-store`.
+
+| route | gate | body | 200 |
+|---|---|---|---|
+| `GET`, the path itself | `gate_read` | | `TermBrowserStatus` |
+| `POST /take` | `gate` | `TermBrowserTake` | `TermBrowserTaken` |
+| `POST /give` | `gate` | `TermBrowserGive` | `TermBrowserGiven` |
+| `POST /input` | `gate` | `TermBrowserInput` | `TermBrowserDone` |
+| `POST /keep` | `gate` | `TermBrowserKeep` | `TermBrowserStatus` |
+| `POST /forget` | `gate` | none | `TermBrowserStatus` |
+| `POST /ticket` | `gate` | none | `{"ticket"}` as for the terminal |
+| `GET /ws?ticket=&w=&h=` | as the terminal socket | | the view |
+
+The ticket is of the table there is, with what it is for: one for a browser never opens
+a terminal, nor the other way round.
+
+**Input.** One request at a time. What happens meanwhile is put together and goes with
+the next, wheel steps added up. `seq` counts from 1 at each take. When an answer gets lost
+the same batch is sent again with the same number: it is done once. A batch that the runner
+refuses with `browser-page-changed` or `browser-out-of-order` has used its number as well: the
+next one has the next, and is taken. Sent again it is refused again. `x` and `y` are parts
+of the picture (0 to 65535), so neither the zoom nor the size of a picture matters. `page`
+names the page the person saw: an input for another one is refused, and what is left of
+a batch when a new page comes up is dropped (`done`). The runner drops nothing else.
+
+### The socket
+
+Page and daemon, and unchanged between daemon and runner. Text frames are JSON, binary
+frames are pictures.
+
+| direction | frame | when |
+|---|---|---|
+| to the page | `{"t":"state","view","here","status"}` | the first frame, and at each change |
+| to the page | a picture | when something on the page changed, and the first at once |
+| to the runner | `{"t":"size","w","h"}` | the room for the picture changed or a zoom ended, at most twice a second |
+| to the runner | `{"t":"got","frame"}` | that picture is on the screen |
+
+- **A picture**: 16 bytes, then the JPEG. Big-endian: version `1`, kind (`1` is
+  JPEG), two zero bytes, `frame` u32, `page` u32, `css_w` u16, `css_h` u16. A page skips a
+  kind it does not know, and says `got` for it.
+- **Order**: a `state` with a new `page.n` comes before the first picture of that
+  page. A picture whose `page` is not the one of the last `state` is not shown.
+- **Pace**: at most 6 pictures a second for a terminal, one at a time for each view. While
+  a view has not said `got` the runner keeps the newest one only.
+- **The socket stays open in every state**, `none` too: the view waits for the agent.
+- Keepalive is the ping of the terminal socket, every 25 seconds.
+
+| close code | why | what the page does |
+|---|---|---|
+| 1000 | the terminal ended | says so, stays |
+| 1001 | no life sign for 75 seconds | connects again with a new ticket |
+| 1008 | a text frame that is none of the two, or too long | shows an error; a bug |
+| 1011 | the runner is gone | connects again, slower each time |
+| 1012 | the daemon restarts | connects again |
+| 1013 | no `got` for 30 seconds | connects again when it is visible |
+
+Before the upgrade the answers are those of the terminal socket: 404, 403, 400, 503 when 12
+browser sockets are open, then what the runner refuses. A lost socket changes nothing about
+who drives. The page keeps the hold in memory; after a reload it has none, and the person
+presses **Take over** again.
+
+### When it is refused
+
+The runner's sentence is what the person reads. The problem type is
+`urn:kb:errors:terminal-` and the code.
+
+| code | status | sentence |
+|---|---|---|
+| `browser-off` | 409 | The browser is switched off on this machine. |
+| `browser-missing` | 409 | No Chromium was found on this machine. |
+| `browser-no-sandbox` | 409 | Chromium cannot protect itself on this machine, so kb does not start it. |
+| `browser-old-terminal` | 409 | This terminal was started before the browser was switched on. Restart it. |
+| `browser-not-open` | 409 | The agent has no page open now. |
+| `browser-not-driving` | 409 | You are not driving any more. Press Take over. |
+| `browser-page-changed` | 409 | Another page came up. Look at it, then go on. |
+| `browser-out-of-order` | 409 | Something you typed got lost. Check the field. |
+| `browser-not-emptied` | 409 | A password is still in the page. Reload the page, then give back. |
+| `browser-in-use` | 409 | Another terminal is using these logins now. |
+| `browser-too-many-views` | 409 | The browser is open in too many places. Close one. |
+| `browser-no-answer` | 503 | The browser does not answer. |
+| `browser-disabled` | 404 | The browser is switched off in kb. |
+| `runner-too-old` | 409 | kb-term on this machine is too old for the browser. Update it. |
+
+`GET` is never refused for the first four: they are the word `setup` of a 200. A daemon
+that is too old has no `terminal.browser` on `GET /api/identity`; the page then offers no
+browser.
+
+### Limits
+
+| what | how much |
+|---|---|
+| pictures | 6 a second, 1,000,000 bytes each; one that is larger is made again with less quality |
+| size of a view | 160 to 2560 device pixels each way, never more than the page has |
+| views | 3 for a terminal, 12 for the daemon |
+| browsers | 4 at a time (`KB_TERM_BROWSER_MAX`); one more is refused to the agent in words |
+| memory | 2 GiB for one browser; then it is `gone`, `memory` |
+| one input | 32 events, 16 KiB of text, a body of 112 KiB; a wheel step 4000 pixels |
+| other bodies | 1 KiB |
+| a text frame of the page | 256 bytes |
+| the address that is shown | 512 characters: scheme, host in ASCII and path, never the query |
+| a list to choose from | 200 entries of 100 characters |
+| waiting for the runner | 20 seconds for take, give, input and forget |
+
+### The settings
+
+| where | setting | default |
+|---|---|---|
+| daemon | `[terminal] browser` | `false` |
+| runner | `KB_TERM_BROWSER`, `--browser` | `false` |
+| runner | `KB_TERM_BROWSER_BIN`, `--browser-bin` | the first of `chromium`, `chromium-browser`, `google-chrome-stable`, `google-chrome` that is one; where AppArmor limits sandboxes, one that surely has its own comes first |
+| runner | `KB_TERM_BROWSER_MAX`, `--browser-max` | `4` |
+
+Both switches must be on. kb never downloads a browser and never starts one with
+`--no-sandbox`. `kb-term doctor` has one row, `browser`: which one was found and its
+version, or what is missing. When a Chromium itself says that it has no sandbox here, the
+runner takes the next one of the list and believes the first until it is restarted. Without a browser it looks again after a minute.
+A Chromium from a snap cannot use the folder (`~/.cache/kb-term/browser`, or below
+`XDG_CACHE_HOME`); take the package of the system.
+
+### What stays private, and what is no wall
+
+Pictures, addresses and what is typed pass through and are kept nowhere: no log line, event,
+index, capture or file has them, and no error repeats them (an error of the JSON reader
+quotes its input, so it is not passed on). Of a take and a give back one log line says the
+terminal and the time. The words of the page are untrusted text and are shown as text. The text
+field of kb is a password field when the page's is one, and keeps no draft and no history.
+Chromium itself writes into its folder what any browser does (cookies, history and cache of
+the sites): that folder is what is deleted or remembered.
+
+- **A wall for the agent's own tools**: while the person drives, the browser cannot be
+  reached with them.
+- **No wall**: the agent has the same user on the machine. It can start another browser
+  and it can read a folder with kept logins. With intent it can also do what kb does: speak
+  to the socket of `kb-termd` or to kb itself as the page does, use the door of another
+  terminal, or read the memory of a program, also while the person drives. The door keeps
+  out an agent that works with its tools, not one that wants to get around it.
+- **No wall**: after the give back the agent can do on that site what the person can.
+  Beside the button at a login the view says: *After this the agent can act here in your
+  name.*
+
+### What it cannot do
+
+- A field in a **closed** shadow root is not seen: its kind is not told, and it is not
+  emptied. Its page still gets what is typed.
+- While the person drives, a window of the page that asks something is answered for him:
+  a notice with OK, a question with Cancel. No picture shows it.
+- No dragging, no right button, no upload of a file, no sound.
+- A kept login loses its session cookies, as in any browser that is closed: a site that
+  uses only those asks again.
+- The new load at a take ends what the agent left in the page. A service worker of the
+  site, or another tab of the same site, is not looked at: only the shown page is loaded anew.
+- A one-time code is known by the name of its field. A field with a name that says nothing
+  is a text field: it is shown in letters and not emptied.
+
+### The view
+
+It lies over the page of its terminal, which stays connected under it.
+
+| what | how |
+|---|---|
+| the ways to it | **Open** in the Now tab while a browser is open; **Open the browser** at a question that says *kb browser*, over the terminal and in the lists; the address |
+| always there | the sentence who drives, **Take over** or **Give back**, **Close**, the address of the page as plain text (never a link), **Logins** |
+| typing | one text field of kb. On a computer it has the keyboard as soon as the person drives, and after every click. A phone opens its keyboard when the field is tapped, and has keys for the page before, the next field, Backspace and Enter |
+| when text goes | at once. An accent or a word that is still being put together goes when it is whole, or before anything else is done. A correction goes as Backspace and text |
+| keys | while the field has the focus Tab, Esc, Enter, the arrows up and down and Alt+Left go to the page; Backspace and the other arrows only while the field is empty. **F6** goes to the buttons and back. Esc on a button closes the view |
+| dots | when the field of the page is a password or a code; and on a page with a login from a tap, Tab or Enter until the page says which field has the focus. What was typed under dots is never shown in letters |
+| fingers | a tap taps; one finger moves the zoomed picture and, at its edge, scrolls the page; two fingers zoom; a button zooms with one finger |
+| logins | *Remember on this project* and **Forget**, which asks first |
+
+- **Closing gives nothing back.** The person drives until he gives back; the Now tab goes on
+  saying so. Opened again without a reload the view still has the hold.
+- **A hidden page has no connection**, so nothing is made for it.
+- News of the socket that are older than a take are told apart by time: for 3 seconds after
+  it, a `state` that does not know it yet is kept back.
+- An input without an answer is sent again after 0.3, 1, 2, 4 and 8 seconds, then given up with a
+  sentence. **Give back** first waits, 10 seconds at most, for what was typed.
+- The field asks the browser and password managers not to remember. A browser can still offer
+  to save a password: that is its own question, and kb cannot stop it.
+
+### When the agent needs the person
+
+It asks as it asks everything else, with its question tool, and says **kb browser** in the
+question: *Please log in to the shop in the kb browser.* A question with these words, in a
+terminal whose browser is open, gets a button that opens the view. The view has an address of
+its own, `/terminals/<id>?browser=1` (`browser=<id>` for the second of two on the page). The
+skill `kb-browser` (plugin `kb-memory`, for Claude Code and omp) says when to ask, and that
+omp then opens the page again with `browser.open({target})`.
 
 ## Alternate-screen programs
 

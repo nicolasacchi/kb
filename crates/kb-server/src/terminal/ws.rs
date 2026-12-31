@@ -67,7 +67,7 @@ use super::gate::{
 use super::grid_browser::watch_leaving;
 use super::operator_input::Typed;
 use super::runner_client::{StreamError, StreamItem, StreamResume, TermStream, UnixRunner};
-use super::ticket::consume_ticket;
+use super::ticket::{consume_ticket, TicketFor};
 use super::wire::StreamProfile;
 use crate::middleware::Identity;
 use crate::state::KbHandles;
@@ -287,7 +287,7 @@ impl Upstream for TermStream {
 
 /// The one 403 body for every ticket failure (no oracle: unknown,
 /// wrong session, wrong identity, expired, replayed are identical).
-fn ticket_forbidden() -> Response<axum::body::Body> {
+pub(super) fn ticket_forbidden() -> Response<axum::body::Body> {
     Problem::response(
         "urn:kb:errors:terminal-ticket-invalid",
         StatusCode::FORBIDDEN,
@@ -297,7 +297,7 @@ fn ticket_forbidden() -> Response<axum::body::Body> {
 }
 
 /// The one 503 body for the socket cap.
-fn socket_cap() -> Response<axum::body::Body> {
+pub(super) fn socket_cap() -> Response<axum::body::Body> {
     Problem::response(
         "urn:kb:errors:terminal-too-many-sockets",
         StatusCode::SERVICE_UNAVAILABLE,
@@ -379,12 +379,12 @@ pub(crate) async fn upgrade(
     // rejection must not consume the ticket, and any later failure
     // releases the reservation (the guard is dropped when the socket
     // closes).
-    let guard = match reserve_slot(&state.terminals.sockets) {
+    let guard = match reserve_slot(&state.terminals.sockets, MAX_TERM_SOCKETS) {
         Some(g) => g,
         None => return socket_cap(),
     };
     let browser = state.terminals.tickets.browser(&q.ticket);
-    if !consume_ticket(&state, &q.ticket, &id, &identity.user) {
+    if !consume_ticket(&state, TicketFor::Terminal, &q.ticket, &id, &identity.user) {
         return ticket_forbidden();
     }
     // Open the upstream stream BEFORE upgrading.
@@ -497,12 +497,15 @@ pub(crate) fn on_relay_event(state: &KbHandles, id: &str, event: RelayEvent) {
     }
 }
 
-/// Reserve one socket slot, or `None` when at the cap. The returned
+/// Reserve one socket slot, or `None` when `most` are taken. The returned
 /// guard releases on drop.
-fn reserve_slot(counter: &std::sync::Arc<AtomicUsize>) -> Option<SlotGuard> {
+pub(super) fn reserve_slot(
+    counter: &std::sync::Arc<AtomicUsize>,
+    most: usize,
+) -> Option<SlotGuard> {
     let mut current = counter.load(Ordering::SeqCst);
     loop {
-        if current >= MAX_TERM_SOCKETS {
+        if current >= most {
             return None;
         }
         match counter.compare_exchange_weak(
@@ -522,7 +525,7 @@ fn reserve_slot(counter: &std::sync::Arc<AtomicUsize>) -> Option<SlotGuard> {
 }
 
 /// RAII socket-slot guard: the increment is undone on drop.
-struct SlotGuard {
+pub(super) struct SlotGuard {
     counter: std::sync::Arc<AtomicUsize>,
 }
 
@@ -1079,7 +1082,7 @@ enum Handoff {
 /// Resolves once the daemon shuts down (or already has), or its sender is
 /// gone. Cancel-safe, as `changed()` is. The `watch::Ref` is dropped
 /// before the await, so the relay's future stays `Send`.
-async fn shutdown_fired(shutdown: &mut watch::Receiver<bool>) {
+pub(super) async fn shutdown_fired(shutdown: &mut watch::Receiver<bool>) {
     let already = *shutdown.borrow();
     if !already {
         let _ = shutdown.changed().await;
@@ -1139,8 +1142,11 @@ fn queue_browser_frame<F: Fn(RelayEvent)>(
 
 /// Send one close frame, bounded so a silent peer cannot stall the
 /// relay's teardown.
-async fn send_close<S>(sink: &mut S, code: axum::extract::ws::CloseCode, reason: &'static str)
-where
+pub(super) async fn send_close<S>(
+    sink: &mut S,
+    code: axum::extract::ws::CloseCode,
+    reason: &'static str,
+) where
     S: SinkExt<Message> + Unpin,
     <S as Sink<Message>>::Error: std::fmt::Debug,
 {

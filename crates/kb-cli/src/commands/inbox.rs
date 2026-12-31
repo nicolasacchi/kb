@@ -207,7 +207,16 @@ fn blocked_lane(body: &Value, base: &str) -> Result<Found, Miss> {
             }
         })
         .collect();
-    Ok(found(items))
+    let mut f = found(items);
+    // After a restart of kb. An older daemon does not say it.
+    let after = &body["after_start"];
+    f.partial = match (after["looked"].as_bool(), after["not_known"].as_u64()) {
+        (Some(false), _) => Some("kb has just started and does not know yet".to_string()),
+        (_, Some(n)) if n > 0 => Some(format!("{n} not known since kb started")),
+        _ => None,
+    };
+    f.at_least = f.partial.is_some();
+    Ok(f)
 }
 
 fn dispatch_lane(body: &Value, base: &str, at_daemon: &str, now: i64) -> Result<Found, Miss> {
@@ -648,6 +657,21 @@ mod tests {
         let f = comments_lane(&body, "").unwrap();
         assert_eq!(f.items[0].what, "t[31m: one two");
         assert_eq!(f.items[0].next, "kb comments show 'a b' abc");
+    }
+
+    #[test]
+    fn what_a_restarted_daemon_cannot_know_is_said() {
+        let lane = |after: Value| {
+            let body = json!({ "sessions": [], "after_start": after });
+            blocked_lane(&body, "http://kb").unwrap()
+        };
+        for after in [Value::Null, json!({ "looked": true, "not_known": 0 })] {
+            assert_eq!(lane(after).partial, None);
+        }
+        let f = lane(json!({ "looked": true, "not_known": 2 }));
+        assert_eq!(f.partial.as_deref(), Some("2 not known since kb started"));
+        assert!(f.at_least);
+        assert!(lane(json!({ "looked": false, "not_known": 0 })).at_least);
     }
 
     #[test]

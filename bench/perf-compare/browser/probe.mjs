@@ -21,6 +21,23 @@ export function installProbe() {
       true,
     );
   }
+  // When the page asks a tap that kept silent to go on (`unpark`): before or after the pane of that terminal is
+  // in the document. Counted for a connection that was silent before the watch began: one that had to be made
+  // again has no output to ask for earlier.
+  const silentSince = new WeakMap();
+  let watches = 0;
+  let current = null;
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (data === '{"t":"park"}') silentSince.set(this, watches);
+    else if (data === '{"t":"unpark"}' && current !== null && silentSince.get(this) < watches) {
+      const id = /\/api\/terms\/([^/]+)\/ws/.exec(this.url)?.[1];
+      current.unparks += 1;
+      if (!document.querySelector(`[data-testid="term-shell"][data-term="${id}"]`)) current.unparksEarly += 1;
+    }
+    return send.call(this, data);
+  };
+
   // Page loads of the same files must all be told, and a load asks for more than the 250 a page keeps by default.
   performance.setResourceTimingBufferSize(5000);
 
@@ -99,7 +116,9 @@ export function installProbe() {
     P.startsAt = from;
     P.clickAt = from === "now" ? performance.now() : from === "load" ? 0 : null;
     const armed = performance.now();
-    const at = { ownMs: null, rightMs: null, settledMs: null };
+    const at = { ownMs: null, rightMs: null, settledMs: null, unparks: 0, unparksEarly: 0 };
+    watches += 1;
+    current = at;
     let sawOwn = false;
     let sawRight = false;
     let rest = null;

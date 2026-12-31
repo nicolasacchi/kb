@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChecksSection } from "../../../components/sessions/ChecksSection";
 import { ChangesRail } from "./ChangesRail";
 import { chooseCopy } from "../../changesview/copies";
+import { composeHere } from "../../composeHere";
 import { TermRailContext } from "../context";
 import { fileDiffOptions } from "./useFileDiff";
 
@@ -494,6 +495,52 @@ describe("the place that is shown", () => {
     choose("login-page");
     await waitFor(() => expect(line()).toBe("This copy cannot be read now"));
     expect(screen.queryByTestId("place-files")).toBeNull();
+  });
+
+  describe("a copy that kb made", () => {
+    const written = vi.fn();
+    let end = (): void => {};
+    const at = (over: object = {}) => {
+      world.copies = { state: "listed", copies: [copyRow(COPY, "login-page", { own: true }), copyRow(MAIN, "garden", { main: true, branch: "main" })], more: 0 };
+      const own = place({ folder: "/w/login-page", name: "login-page", main: false, branch: "login-page", commits: 3, default_branch: false, ...over });
+      world.changes = () => ({ status: 200, body: listed(own) });
+    };
+    beforeEach(() => {
+      written.mockReset();
+      end = composeHere("t1", { insert: written, send: written, openTerminal: () => {}, refuses: () => null, attached: () => {} });
+    });
+    afterEach(() => end());
+
+    it.each([
+      [{ remote: true, main_branch: "main" }, "Ask for a pull request", /open a pull request for the work on the branch login-page.*Do not merge it/],
+      [{ remote: false, main_branch: "main" }, "Ask to bring it into main", /stop and tell me if it has changes that are not committed.*another session works there.*Do not push/],
+    ])("has one button that writes the request and sends nothing: %o", async (own_copy, label, text) => {
+      at({ own_copy });
+      mount(SID);
+      const button = await screen.findByTestId("changes-way-out");
+      expect(button.textContent).toBe(label);
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.getByTestId("changes-way-out-note").textContent).toContain("not sent"));
+      expect(written.mock.calls).toEqual([[expect.stringMatching(text)]]);
+    });
+
+    it("has none with nothing to bring, for a copy made by hand, and for another copy that is looked at", async () => {
+      at({ own_copy: { remote: true }, commits: 0 });
+      mount(SID);
+      await waitFor(() => expect(line()).toContain("No changes here."));
+      expect(screen.queryByTestId("changes-way-out")).toBeNull();
+      cleanup();
+      at();
+      mount(SID);
+      await waitFor(() => expect(line()).toContain("3 commits"));
+      expect(screen.queryByTestId("changes-way-out")).toBeNull();
+      cleanup();
+      at({ own_copy: { remote: true } });
+      mount(SID);
+      await screen.findByTestId("changes-way-out");
+      choose("main folder");
+      await waitFor(() => expect(screen.queryByTestId("changes-way-out")).toBeNull());
+    });
   });
 
   it("a list of copies that failed is not known, not empty", async () => {

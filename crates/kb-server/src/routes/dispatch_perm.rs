@@ -1132,6 +1132,7 @@ pub(crate) async fn expire_on_boot(state: &Arc<KbHandles>) -> usize {
         .await
         {
             n += 1;
+            state.terminals.after_start.hook_waited(&perm.from.id);
             AuditCtx::from_row(perm).emit("perm-expired-restart");
         }
         close_proposals(state, &ledger, &rows, &perm.id, now).await;
@@ -1139,7 +1140,8 @@ pub(crate) async fn expire_on_boot(state: &Arc<KbHandles>) -> usize {
     n
 }
 
-/// The boot task (joined with the daemon's other tasks).
+/// The boot task (joined with the daemon's other tasks): permission requests and
+/// the questions of `dispatch_question`.
 pub(crate) fn spawn_boot_expiry(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let n = expire_on_boot(&state).await;
@@ -1148,6 +1150,10 @@ pub(crate) fn spawn_boot_expiry(state: Arc<KbHandles>) -> tokio::task::JoinHandl
                 count = n,
                 "permission requests left by a restart were ended"
             );
+        }
+        let n = super::dispatch_question::expire_on_boot(&state).await;
+        if n > 0 {
+            tracing::info!(count = n, "questions left by a restart were ended");
         }
     })
 }

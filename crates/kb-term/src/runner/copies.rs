@@ -176,12 +176,25 @@ struct Entry {
     head: Option<String>,
 }
 
-fn entries(ctx: &Ctx) -> Result<Vec<Entry>, RunnerError> {
+/// The main folder's branch, when it is on one, and every folder that git counts
+/// as a copy, those that are gone too.
+pub(super) fn registered(ctx: &Ctx) -> Result<(Option<String>, Vec<String>), RunnerError> {
+    let all = parse(&list(ctx)?);
+    let main = all.iter().find(|e| e.copy.main);
+    let branch = main.and_then(|e| e.copy.branch.clone());
+    Ok((branch, all.into_iter().map(|e| e.copy.folder).collect()))
+}
+
+fn list(ctx: &Ctx) -> Result<Vec<u8>, RunnerError> {
     let out = ctx.ask_list(&["worktree", "list", "--porcelain", "-z"], LIST_MAX_BYTES)?;
     if out.code != Some(0) || out.capped {
         return Err(RunnerError::Io("git worktree list failed".to_string()));
     }
-    let mut all = parse(&out.stdout);
+    Ok(out.stdout)
+}
+
+fn entries(ctx: &Ctx) -> Result<Vec<Entry>, RunnerError> {
+    let mut all = parse(&list(ctx)?);
     // Git keeps a folder that was deleted by hand in its list. Only one that is
     // surely gone is left out: another that cannot be read says so when asked.
     all.retain(|e| {

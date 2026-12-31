@@ -22,8 +22,9 @@
 //! what the beats say, and they count only while the session is not silent for
 //! hours. "Cannot tell" is never read as "nobody".
 //!
-//! Nothing here stops a program. A pid never gets here, the answer goes to no
-//! page, no log and no file, and the place is shown, never ranked.
+//! Nothing here stops a program. No pid and no list of sessions goes to a page, a
+//! log or a file, and the place is shown, never ranked. What the same answer says
+//! of a program that waits is read by [`super::after_start`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -39,7 +40,9 @@ use crate::routes::terms::no_store;
 use crate::state::KbHandles;
 use crate::terminal::gate::Problem;
 use crate::terminal::pause::{self, RunnerFail};
-use crate::terminal::wire::{HolderPlace, RunnerRequest, SessionHolders, UnclearHolder};
+use crate::terminal::wire::{
+    HolderPlace, RunnerRequest, SessionHolder, SessionHolders, UnclearHolder,
+};
 
 /// How long the pages share one answer, and the least time between two asks
 /// after one that failed.
@@ -126,6 +129,34 @@ pub(crate) struct Look {
 }
 
 impl Look {
+    #[cfg(test)]
+    pub(crate) fn of(at: i64, data: SessionHolders) -> Self {
+        Look { at, data }
+    }
+
+    /// The second it was asked for.
+    pub(crate) fn at(&self) -> i64 {
+        self.at
+    }
+
+    pub(crate) fn holders(&self) -> &[SessionHolder] {
+        &self.data.holders
+    }
+
+    pub(crate) fn unclear(&self) -> &[UnclearHolder] {
+        &self.data.unclear
+    }
+
+    /// Nothing of `harness` could be looked at.
+    pub(crate) fn unread(&self, harness: &str) -> bool {
+        self.data.unread.iter().any(|h| h == harness)
+    }
+
+    /// No program holds `sid`, for certain.
+    pub(crate) fn nobody(&self, harness: &str, sid: &str) -> bool {
+        self.word(harness, sid) == Word::Nobody
+    }
+
     fn word(&self, harness: &str, sid: &str) -> Word {
         let certain = self.data.holders.iter();
         let certain = certain.filter(|h| h.harness == harness && h.session_id == sid);
@@ -289,6 +320,11 @@ pub(crate) async fn recent(state: &Arc<KbHandles>) -> Option<Arc<Look>> {
     }
     let look = ask(state, PAGE_WAIT).await;
     look.or_else(|| holders.last().kept())
+}
+
+/// Whether the runner that answered last is from before this question.
+pub(crate) fn too_old(state: &KbHandles) -> bool {
+    state.terminals.holders.last().old_runner
 }
 
 /// Whether a session in `state` has been heard of lately enough for its beats to

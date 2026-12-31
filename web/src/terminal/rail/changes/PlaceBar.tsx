@@ -13,6 +13,7 @@ import { CopyChoice } from "../../changesview/CopyChoice";
 import { chooseCopy, placeName, placeWords } from "../../changesview/copies";
 import { changesKey, changesOptions, useChanges } from "../../changesview/useChanges";
 import { useSwitchRows } from "../../hub/useSwitchRows";
+import { AskWayOut } from "../../owncopy/AskWayOut";
 import type { ChangesBase } from "./diffApi";
 import { CodeDoor } from "./CodeDoor";
 import { DiffBody } from "./DiffBody";
@@ -123,6 +124,7 @@ export function PlaceBar({ termId, copies, chosen, onRefresh, children }: PlaceB
         <button type="button" className="kb-chgrail__btn" data-testid="changes-place-refresh" disabled={query.isFetching} onClick={again}>
           {newer ? "The files changed: read them again" : "Read again"}
         </button>
+        {copy === null && listed !== undefined ? <AskWayOut changes={listed} /> : null}
       </section>
       {children}
       <CodeDoor copies={copies} changes={listed} />

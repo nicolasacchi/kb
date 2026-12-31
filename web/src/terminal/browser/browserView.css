@@ -1,0 +1,197 @@
+/* The browser of an agent, over the whole window. Tokens only. */
+.kb-brws {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  /* The room above the keyboard of a phone (`useVisualHeight`). */
+  height: var(--kb-term-vvh, 100%);
+  min-width: 0;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+.kb-brws:focus {
+  outline: none;
+}
+.kb-brws__bar,
+.kb-brws__line,
+.kb-brws__say,
+.kb-brws__logins,
+.kb-brws__type {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-1) var(--pad-3);
+}
+.kb-brws__bar {
+  background: var(--bg-panel);
+}
+.kb-brws__who {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.kb-brws__line {
+  min-height: var(--touch-min);
+  padding-block: 0;
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+.kb-brws__address {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-mute);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.kb-brws__btn,
+.kb-brws__quiet {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-brws__quiet {
+  padding: 0 var(--pad-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+}
+.kb-brws__btn:hover:not([aria-disabled="true"]) {
+  border-color: var(--accent);
+}
+.kb-brws__btn--main {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+.kb-brws__btn[aria-disabled="true"] {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+:is(.kb-brws__btn, .kb-brws__quiet, .kb-brws__field):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kb-brws__note,
+.kb-brws__say p,
+.kb-brws__hint {
+  margin: 0;
+}
+.kb-brws__note {
+  flex: none;
+  padding: var(--pad-1) var(--pad-3);
+  background: var(--accent-bg);
+}
+.kb-brws__say {
+  justify-content: space-between;
+  background: var(--bg-card);
+}
+.kb-brws__logins {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--rule);
+}
+.kb-brws__keep {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: var(--touch-min);
+}
+.kb-brws__keepsay {
+  flex: 1 1 auto;
+  color: var(--ink-mute);
+}
+.kb-brws__main {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.kb-brws__stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* The fingers are the picture's: no scrolling and no zoom of kb's own page. */
+  touch-action: none;
+  user-select: none;
+}
+.kb-brws__stage[data-driving="1"] {
+  cursor: pointer;
+}
+.kb-brws__picture {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+.kb-brws__picture[hidden] {
+  display: none;
+}
+.kb-brws__card {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  background: var(--bg);
+}
+.kb-brws__type {
+  border-top: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+.kb-brws__field {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 560px;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-md);
+}
+.kb-brws__hint {
+  color: var(--ink-mute);
+}
+@media (max-width: 860px), (pointer: coarse) {
+  .kb-brws__btn,
+  .kb-brws__quiet,
+  .kb-brws__field,
+  .kb-brws__bar button,
+  .kb-brws__line button,
+  .kb-brws__key {
+    min-height: var(--touch-min);
+  }
+  .kb-brws__key,
+  .kb-brws__close,
+  .kb-brws__zoom {
+    min-width: var(--touch-min);
+  }
+  /* Below this size a phone zooms into the field. */
+  .kb-brws__field {
+    font-size: max(1rem, var(--fs-md));
+  }
+}

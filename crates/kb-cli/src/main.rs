@@ -3347,8 +3347,9 @@ enum SessionsAction {
     },
     /// One status line for a bar, a prompt or a script: how many sessions wait
     /// for you, how many work, and since when the longest one waits. Exit 0
-    /// nobody waits, 3 somebody waits, 1 kb does not answer, 2 usage. Never a
-    /// title, a question or a path; project names only with --projects.
+    /// nobody waits, 3 somebody waits, 1 nobody can say (kb does not answer, or
+    /// has just started and cannot know it yet), 2 usage. Never a title, a
+    /// question or a path; project names only with --projects.
     Needs {
         /// Also name the projects where somebody waits, the longest wait first.
         #[arg(long)]

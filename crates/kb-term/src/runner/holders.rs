@@ -10,7 +10,10 @@
 //! The program is a holder when the record is a readable regular file for this
 //! pid, its `procStart` equals the start time in `/proc` (which guards a reused
 //! pid and a record left by a crash), its `kind` is `interactive` and the
-//! program has a terminal.
+//! program has a terminal. The same record says how the program stands: busy,
+//! idle, or waiting at a dialog and of what kind (the words of `claude agents
+//! --json`). It is the program's word of now, so kb asks for it after a restart
+//! instead of keeping a state of its own. Nothing of what is asked is in it.
 //!
 //! **omp** holds the file of its session open, `<agent dir>/sessions/<bucket>/
 //! <stamp>_<session id>.jsonl`. The program is a holder when its name is `omp`,
@@ -49,7 +52,9 @@ use crate::runner::term_sessions::{
     older_than, omp_file_session, process_start, pts_number, read_claude_record, read_omp_record,
     start_ticks, tty_nr, ClaudeLook,
 };
-use crate::wire::{Harness, HolderPlace, SessionHolder, SessionHoldersData, UnclearProgram};
+use crate::wire::{
+    Harness, HolderPlace, HolderStand, SessionHolder, SessionHoldersData, UnclearProgram,
+};
 
 /// How far up a program's parents are followed.
 const MAX_PARENTS: usize = 64;
@@ -129,7 +134,7 @@ impl Program {
 /// What one program turned out to be.
 enum Found {
     Nothing,
-    Holds(String),
+    Holds(String, Option<HolderStand>),
     /// Not clear; the sessions it may hold, none named = any.
     Unclear(BTreeSet<String>),
 }
@@ -363,7 +368,7 @@ impl Host {
         }
         match found {
             Found::Nothing => {}
-            Found::Holds(session_id) => out.holders.push(SessionHolder {
+            Found::Holds(session_id, stand) => out.holders.push(SessionHolder {
                 harness,
                 session_id,
                 pid,
@@ -371,6 +376,7 @@ impl Host {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .and_then(|d| i64::try_from(d.as_secs()).ok()),
                 place,
+                stand,
             }),
             Found::Unclear(sessions) => out.unclear.push(UnclearProgram {
                 harness,
@@ -422,7 +428,7 @@ impl Host {
             Some(_) if record.kind.as_deref() != Some("interactive") || !p.has_terminal() => {
                 Found::unclear([record.session_id])
             }
-            Some(_) => Found::Holds(record.session_id),
+            Some(_) => Found::Holds(record.session_id, record.stand),
         }
     }
 
@@ -451,7 +457,9 @@ impl Host {
                 (_, None) => true,
             };
             if agrees && p.has_terminal() {
-                return sessions.pop_first().map_or(Found::Nothing, Found::Holds);
+                return sessions
+                    .pop_first()
+                    .map_or(Found::Nothing, |sid| Found::Holds(sid, None));
             }
             sessions.extend(named);
             return Found::Unclear(sessions);
@@ -786,6 +794,7 @@ mod tests {
             pid,
             started_unix: Some((BOOT + START) as i64),
             place: HolderPlace::Outside,
+            stand: None,
         }
     }
 
@@ -813,6 +822,87 @@ mod tests {
             lab.hold(h, 101, A);
             assert_eq!(lab.look(), answer(vec![holder(h, 101, A)], vec![]), "{h:?}");
         }
+    }
+
+    /// The words of Claude's own record, and never anything else of it.
+    #[test]
+    fn a_claude_says_how_it_stands_in_closed_words() {
+        use crate::wire::{HolderStatus as S, HolderWait as W};
+        let lab = Lab::new();
+        lab.hold(Harness::Claude, 101, A);
+        let record = std::fs::read_to_string(lab.claude_record(101)).unwrap();
+        let look = |more: &str| {
+            let with = record.replace('}', &format!("{more}}}"));
+            std::fs::write(lab.claude_record(101), with).unwrap();
+            lab.look().holders.remove(0).stand
+        };
+        let at = r#","statusUpdatedAt":1767000000123"#;
+        let stands = |status, waits_for| {
+            Some(HolderStand {
+                status,
+                waits_for,
+                since_ms: 1_767_000_000_123,
+            })
+        };
+        for (status, waits, want) in [
+            ("busy", "", stands(S::Busy, None)),
+            ("idle", "", stands(S::Idle, None)),
+            ("shell", "", stands(S::Shell, None)),
+            ("resting", "", stands(S::Other, None)),
+            (
+                "waiting",
+                "permission prompt",
+                stands(S::Waiting, Some(W::Permission)),
+            ),
+            (
+                "waiting",
+                "sandbox request",
+                stands(S::Waiting, Some(W::Permission)),
+            ),
+            (
+                "waiting",
+                "worker request",
+                stands(S::Waiting, Some(W::Permission)),
+            ),
+            (
+                "waiting",
+                "input needed",
+                stands(S::Waiting, Some(W::Question)),
+            ),
+            (
+                "waiting",
+                "dialog open",
+                stands(S::Waiting, Some(W::Dialog)),
+            ),
+            (
+                "waiting",
+                "SECRET words",
+                stands(S::Waiting, Some(W::Other)),
+            ),
+            ("waiting", "", stands(S::Waiting, Some(W::Other))),
+        ] {
+            let mut more = format!(r#"{at},"status":"{status}""#);
+            if !waits.is_empty() {
+                more.push_str(&format!(r#","waitingFor":"{waits}""#));
+            }
+            assert_eq!(look(&more), want, "{status} {waits}");
+        }
+        // Without the time or the word nothing is said, and it still holds.
+        assert_eq!(look(r#","status":"waiting""#), None);
+        assert_eq!(look(at), None);
+        assert_eq!(lab.look().holders[0].session_id, A);
+    }
+
+    /// A record that a program before this one left says nothing of it.
+    #[test]
+    fn the_stand_of_an_earlier_program_is_not_said() {
+        let lab = Lab::new();
+        lab.program(101, at_terminal("claude"));
+        lab.write_claude(101, A, "interactive", START - 50);
+        let record = std::fs::read_to_string(lab.claude_record(101)).unwrap();
+        let more = r#","status":"waiting","waitingFor":"input needed","statusUpdatedAt":5}"#;
+        std::fs::write(lab.claude_record(101), record.replace('}', more)).unwrap();
+        assert!(lab.look().holders.is_empty());
     }
 
     #[test]

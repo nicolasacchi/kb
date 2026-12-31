@@ -15,6 +15,7 @@ import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { AgentLargeContext, useAgentLarge } from "../terminal/agents/agentLarge";
 import { changesOf, closeChanges, copyOf, openChanges, showCopy } from "../terminal/changesview/changesUrl";
+import { browserOf, closeBrowser } from "../terminal/browser/browserUrl";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
 import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
@@ -33,6 +34,7 @@ import { activePane, otherPane, panesOf, splitUrl, swapPanes, type ActivePane, t
 import { paneOfState, publishSplit } from "../terminal/split/splitPage";
 import { useOtherPaneKey } from "../terminal/split/useOtherPaneKey";
 
+const BrowserView = lazy(() => import("../terminal/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
 const ChangesView = lazy(() => import("../terminal/changesview/ChangesView").then((m) => ({ default: m.ChangesView })));
 
 /** A just-launched term whose row may not be listed yet (navigation state). */
@@ -268,6 +270,7 @@ export default function TermPageRoute(): ReactElement {
   };
   const rewrite = (to: PaneIds): void => agentLarge.move({ url: splitUrl(to), ids: to, state: keptState });
   const reviewed = changesOf(location.search);
+  const browsed = browserOf(location.search, ids[0]);
 
   const page = (
     <HubFrame termId={active} panes={both ? 2 : 1}>
@@ -332,6 +335,10 @@ export default function TermPageRoute(): ReactElement {
             onCopy={(copy) => showCopy(navigate, here.current, copy)}
             onClose={() => closeChanges(navigate, here.current)}
           />
+        </Suspense>
+      ) : browsed !== null && (ids as readonly string[]).includes(browsed) ? (
+        <Suspense fallback={null}>
+          <BrowserView key={browsed} termId={browsed} onClose={() => closeBrowser(navigate, here.current)} />
         </Suspense>
       ) : null}
     </>

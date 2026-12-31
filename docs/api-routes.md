@@ -327,6 +327,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/slates/{slug}/rotate` | `routes::slates::rotate` |
 | GET | `/api/stats` | `routes::stats::cross` |
 | POST | `/api/tell` | `terminal::tell::tell` |
+| GET | `/api/term-copies` | `terminal::own_copies::plan` |
+| POST | `/api/term-copies` | `terminal::own_copies::make` |
 | POST | `/api/term-folders` | `terminal::folders::make` |
 | GET | `/api/term-launches` | `terminal::launches::list` |
 | POST | `/api/term-launches` | `terminal::launches::add` |
@@ -372,6 +374,14 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/agents/{agent}/asked` | `terminal::agents_about::asked` |
 | GET | `/api/terms/{id}/agents/{agent}/steps` | `terminal::agents_about::steps` |
 | GET | `/api/terms/{id}/agents/{agent}/tail` | `terminal::agents_read::agent_tail` |
+| GET | `/api/terms/{id}/browser` | `terminal::browser_routes::status` |
+| POST | `/api/terms/{id}/browser/forget` | `terminal::browser_routes::forget` |
+| POST | `/api/terms/{id}/browser/give` | `terminal::browser_routes::give` |
+| POST | `/api/terms/{id}/browser/input` | `terminal::browser_routes::input` |
+| POST | `/api/terms/{id}/browser/keep` | `terminal::browser_routes::keep` |
+| POST | `/api/terms/{id}/browser/take` | `terminal::browser_routes::take` |
+| POST | `/api/terms/{id}/browser/ticket` | `terminal::browser_routes::ticket` |
+| GET | `/api/terms/{id}/browser/ws` | `terminal::browser_ws::upgrade` |
 | GET | `/api/terms/{id}/changes` | `terminal::files_diff::changes` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/copies` | `terminal::files_diff::copies` |

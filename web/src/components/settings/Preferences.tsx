@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ThemePicker, { type ThemePickerController } from "@kb/ui/ThemePicker";
-import { applyTheme } from "@kb/ui/themes/apply";
+import { previewTheme } from "@kb/ui/themes/preview";
 import {
   applyPrefs,
   loadPrefs,
@@ -49,7 +49,7 @@ export default function Preferences() {
       family: () => prefsRef.current.themeFamily,
       setAppearance: (theme) => setPrefs((p) => ({ ...p, theme })),
       setFamily: (themeFamily) => setPrefs((p) => ({ ...p, themeFamily })),
-      preview: (family, appearance) => applyTheme(appearance, family),
+      preview: (family, appearance) => previewTheme(appearance, family),
       revert: () => applyPrefs(loadPrefs()),
     }),
     [],
@@ -85,12 +85,12 @@ export default function Preferences() {
 
         {/* OL F2 — the shared theme picker replaces the old accent swatches:
             palette FAMILY (kb-classic first) + appearance. Browser-local; the
-            daemon copy still carries theme/density only. Re-keyed on the
-            appearance select above so both always show the same value. */}
+            daemon copy still carries theme/density only. It reads the
+            appearance on every render, so it and the select above always show
+            the same value. */}
         <div className="settings__field" style={{ alignItems: "flex-start" }}>
           <span className="settings__label">palette</span>
           <ThemePicker
-            key={prefs.theme}
             inline
             leadFirst
             controller={controller}

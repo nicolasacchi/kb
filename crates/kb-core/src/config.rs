@@ -1043,6 +1043,13 @@ pub struct TerminalSection {
     #[serde(default)]
     pub move_in: Option<bool>,
 
+    /// BROWSER — whether the page shows the hidden browser of an agent and lets
+    /// the operator take it over. `None` (the default) = off. The runner has a
+    /// switch of its own (`KB_TERM_BROWSER`); both must be on. Read live per
+    /// request.
+    #[serde(default)]
+    pub browser: Option<bool>,
+
     /// BPH-S2 — `[terminal.pause]`: pausing idle terminals to free memory.
     /// Absent = every key at its default, and the default `mode` is `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1462,6 +1469,12 @@ impl TerminalSection {
     /// sit behind the terminal gate.
     pub fn move_in(&self) -> bool {
         self.move_in.unwrap_or(false)
+    }
+
+    /// `browser`, with `None` meaning off. Like `exec` it opens nothing by
+    /// itself: its routes sit behind the terminal gate.
+    pub fn browser(&self) -> bool {
+        self.browser.unwrap_or(false)
     }
 
     /// `runner_socket`, tilde-expanded; the default socket when unset.
@@ -7455,6 +7468,15 @@ mod tests {
         assert_eq!(back.ticket_ttl_secs(), 45);
         assert_eq!(back.runner_timeout_secs(), 9);
         assert!(!back.refuse_token_callers());
+    }
+
+    #[test]
+    fn the_shared_browser_is_off_unless_it_is_switched_on() {
+        assert!(!TerminalSection::default().browser());
+        let absent: KbConfig = toml::from_str("[terminal]\nenabled = true\n").unwrap();
+        assert!(!absent.terminal.browser());
+        let on: KbConfig = toml::from_str("[terminal]\nbrowser = true\n").unwrap();
+        assert!(on.terminal.browser() && !on.terminal.enabled());
     }
 
     #[test]

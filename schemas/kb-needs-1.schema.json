@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nicolasacchi/kb/schemas/kb-needs/1",
   "title": "kb-needs/1 one status line",
-  "description": "`kb sessions needs --json`: how many sessions wait for the person, how many work, and since when the longest one waits (crates/kb-cli/src/commands/sessions_needs.rs). Read by status bars and scripts outside kb. The numbers are null when kb was not reached. Structural lint; the CLI is the authority.",
+  "description": "`kb sessions needs --json`: how many sessions wait for the person, how many work, and since when the longest one waits (crates/kb-cli/src/commands/sessions_needs.rs). Read by status bars and scripts outside kb. The numbers are null when kb was not reached; `waiting` is null too when kb knows of nobody and cannot be sure yet (`not_known`, `just_started`). Structural lint; the CLI is the authority.",
   "type": "object",
   "required": [
     "schema",
@@ -41,6 +41,13 @@
     },
     "just_started": {
       "type": "boolean"
+    },
+    "not_known": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
     },
     "projects": {
       "type": "array",
@@ -81,12 +88,24 @@
   },
   "then": {
     "properties": {
-      "waiting": {
-        "type": "integer"
-      },
       "working": {
         "type": "integer"
       }
+    },
+    "not": {
+      "properties": {
+        "waiting": {
+          "const": 0
+        },
+        "not_known": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "waiting",
+        "not_known"
+      ]
     }
   },
   "else": {

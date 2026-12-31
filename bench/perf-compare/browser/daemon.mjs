@@ -23,6 +23,7 @@ const TYPES = {
 };
 const TICKET_TTL_MS = 30_000;
 const PROJECT_DIR = "/work/example";
+const HARNESSES = ["omp", "claude", "codex"];
 
 /** Files are read once per run: a disk read is not part of what is compared. */
 const files = new Map();
@@ -44,11 +45,11 @@ const diff = (now, then) => Object.fromEntries(Object.keys(now).map((k) => [k, n
 
 export class MockDaemon {
   /**
-   * `lines`: the history of each of the three terminals. `turns` and `tailHeld` add a terminal
+   * `lines`: the history of each terminal. `terminals`: how many there are, `t1` and on. `turns` and `tailHeld` add a terminal
    * `c1` with a captured conversation (and a live tail behind it, which makes its session a
    * working one). `park: false` is a tap that cannot park a viewer.
    */
-  constructor({ dist, lines, park = true, turns = 0, tailHeld = 0 }) {
+  constructor({ dist, lines, terminals = 3, park = true, turns = 0, tailHeld = 0 }) {
     this.dist = dist;
     this.park = park;
     this.net = { requests: 0, httpBytes: 0, wsBytes: 0, tailBytes: 0, tailPolls: 0, sockets: 0, tickets: 0, takes: 0 };
@@ -60,7 +61,9 @@ export class MockDaemon {
     this.connections = new Set();
     this.startedUnix = Math.floor(Date.now() / 1000);
     this.terminals = new Map();
-    for (const [id, harness] of [["t1", "omp"], ["t2", "claude"], ["t3", "codex"]]) {
+    for (let n = 1; n <= terminals; n += 1) {
+      const id = `t${n}`;
+      const harness = HARNESSES[(n - 1) % HARNESSES.length];
       this.terminals.set(id, new Terminal(id, { harness, sid: `session-${id}`, lines }));
     }
     this.capture = null;

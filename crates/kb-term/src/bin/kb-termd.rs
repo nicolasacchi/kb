@@ -14,14 +14,31 @@ use kb_term::runner::server::{bind_runner_socket, serve};
 use kb_term::runner::{adopt_anchors, check_tmux_version, ensure_layout, Runner, RunnerError};
 
 fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::from_default_env();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(kb_term::runner::browser::quiet(filter))
         .with_writer(std::io::stderr)
         .init();
 }
 
-#[tokio::main]
-async fn main() {
+/// Longest the end waits for work that is off the async workers. A separate copy
+/// may take ten minutes there, and a runner that is told to stop does not wait for
+/// it: the next one says that it was stopped (`runner::own_copy`).
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn main() {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("kb-termd: {e}");
+            std::process::exit(1);
+        }
+    };
+    runtime.block_on(start());
+    runtime.shutdown_timeout(STOP_WAIT);
+}
+
+async fn start() {
     // Stamp from compile-time env (the lib must not link kb-buildstamp).
     let version = kb_term::version::stamped_version(option_env!("KB_BUILD_VERSION"));
     kb_term::version::set_own_version(version);

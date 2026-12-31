@@ -125,6 +125,7 @@ async fn kill_inner<S: Supervisor>(
             // both units' failed state, so nothing outlives the entry. Runs
             // whether or not files were left (the units can outlive them).
             runner.supervisor.forget(id).await;
+            runner.browsers.end(id).await;
             return if reaped {
                 Ok(KillOutcome {
                     exit_code: None,
@@ -253,6 +254,7 @@ pub(crate) async fn stop_holder<S: Supervisor>(
         }
         Err(e) => return Err(e),
     };
+    runner.browsers.end(id).await;
     if remove_files {
         crate::runner::launch::remove_session_files(runner, id).await;
     } else {

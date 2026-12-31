@@ -139,6 +139,46 @@ for (const vp of [
       expect(posted).toEqual([{ harness: "omp", cwd: "/synthetic/my-garden" }]);
     });
 
+    test("a separate copy: ticked, it is made first, and the session starts in it", async ({ page }) => {
+      const posted = await mock(page);
+      const folder = "/synthetic/.worktrees/garden/login-page";
+      const asked: Record<string, unknown>[] = [];
+      await page.route("**/api/term-copies**", (route) => {
+        const json = (status: number, body: unknown) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+        if (route.request().method() !== "POST") {
+          const name = new URL(route.request().url()).searchParams.get("name") ?? "copy-12-30";
+          return json(200, { state: "ready", main: "/synthetic/garden", name, from: "main", changed: 4 });
+        }
+        asked.push(route.request().postDataJSON() as Record<string, unknown>);
+        // The disk is slow: the first answer is that it is being made.
+        if (asked.length === 1) return json(202, { state: "making", local_notes: false });
+        return json(201, { state: "made", folder, cwd: folder, branch: "login-page", from: "main", local_notes: false });
+      });
+      await open(page);
+      await page.locator(id("launch-start-change")).first().click();
+      const tick = page.locator(id("launch-copy-on"));
+      await expect(tick).not.toBeChecked();
+      await tick.check();
+      await page.locator(id("launch-copy-name")).fill("Login page");
+      await expect(page.locator(id("launch-copy-line"))).toHaveText("New copy login-page, from main as it is now.");
+      await expect(page.locator(id("launch-copy-note"))).toContainText("The copy stays until you ask a session to clear it.");
+      expect(await page.locator(id("launch-dialog")).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+      if (vp.phone) {
+        const label = page.locator(id("launch-copy")).locator("label").first();
+        expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+      }
+      expect([asked, posted]).toEqual([[], []]);
+      await page.waitForTimeout(1_000);
+      await page.locator(id("launch-start-go")).click();
+      await expect(page.locator(id("launch-status"))).toContainText("On a slow disk this can take some minutes");
+      expect(posted).toEqual([]);
+      await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`), { timeout: 15_000 });
+      expect(asked).toHaveLength(2);
+      expect(asked[0]).toEqual({ cwd: "/synthetic/garden", name: "login-page", key: expect.any(String) });
+      expect(asked[1]).toEqual(asked[0]);
+      expect(posted).toEqual([{ harness: "omp", cwd: folder }]);
+    });
+
     test("nothing is wider than the window, and on a phone every button is big enough", async ({ page }) => {
       await mock(page);
       await open(page);

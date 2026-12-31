@@ -3,7 +3,8 @@
 // generated CSS selects on, for a host with no builtin family (kb) and one
 // with a builtin (kb-code).
 import { beforeEach, describe, expect, it } from "vitest";
-import { THEME_APPLIED_EVENT, applyTheme, setThemeAttributes } from "./apply";
+import { THEME_APPLIED_EVENT, applyTheme } from "./apply";
+import { previewTheme } from "./preview";
 
 const root = () => document.documentElement;
 
@@ -47,9 +48,9 @@ describe("applyTheme", () => {
   });
 });
 
-describe("setThemeAttributes", () => {
-  it("is the preview half: attributes only", () => {
-    setThemeAttributes("light", "kb-classic");
+describe("previewTheme", () => {
+  it("paints a theme as applyTheme does", () => {
+    previewTheme("light", "kb-classic");
     expect(root().getAttribute("data-kbc-theme")).toBe("kb-classic-light");
   });
 });
@@ -60,7 +61,7 @@ describe("THEME_APPLIED_EVENT (OL READ2)", () => {
     const on = () => seen.push(root().getAttribute("data-theme"));
     window.addEventListener(THEME_APPLIED_EVENT, on);
     applyTheme("light", "kb-classic");
-    setThemeAttributes("dark", "kb-classic");
+    previewTheme("dark", "kb-classic");
     window.removeEventListener(THEME_APPLIED_EVENT, on);
     expect(seen).toEqual(["light", "dark"]);
   });

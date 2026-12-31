@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { contrastRatio, parseHex, toOklch } from "@kb/ui/themes/derive";
+import { contrastRatio, lookTokens, parseHex, toOklch, type Registry } from "@kb/ui/themes/derive";
 import { KBC_THEMES } from "@kb/ui/themes/registry.gen";
 import { deriveAnsi } from "./ansi";
-import type { TokenSource } from "./theme";
+import { readTheme, type TokenSource } from "./theme";
 
 const tokens = (map: Record<string, string>): TokenSource => ({ getPropertyValue: (n: string) => map[n] ?? "" });
 
@@ -49,6 +49,9 @@ function themeBlocks(): Map<string, Record<string, string>> {
     for (const d of m[2].matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) vars[d[1]] = d[2].trim();
     out.set(m[1], vars);
   }
+  // The looks that are not in the sheet: what their modules hold.
+  const registry = JSON.parse(fs.readFileSync(new URL("../../../crates/kb-code-server/themes/registry.json", import.meta.url), "utf8")) as Registry;
+  for (const t of registry.themes) if (t.pack) out.set(t.id, lookTokens(t));
   return out;
 }
 
@@ -62,6 +65,24 @@ describe("deriveAnsi", () => {
       if (!v) continue;
       check(t.id, tokens(v), v["--bg"], v["--ink"]);
     }
+  });
+
+  it("the palette a terminal gets in every theme is legible, a theme's own colours included", () => {
+    for (const [id, v] of themeBlocks()) {
+      const t = readTheme(null, tokens(v));
+      for (const k of KEYS) {
+        if (v[`--term-${k}`]) expect(t[k], `${id} ${k}`).toBe(v[`--term-${k}`]);
+        if (k !== "black") expect(contrastRatio(parseHex(t[k]!), parseHex(v["--bg"])), `${id} ${k}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("on a Profile's own ground a theme's colour that cannot be read there gives way", () => {
+    const v = { "--bg": "#101014", "--ink": "#eeeeee", "--red": "#e06060", "--term-red": "#ffd0d0", "--term-black": "#000000" };
+    expect(readTheme(null, tokens(v)).red).toBe("#ffd0d0");
+    const onWhite = readTheme({ background: "#ffffff", foreground: "#111111" }, tokens(v));
+    expect(contrastRatio(parseHex(onWhite.red!), parseHex("#ffffff"))).toBeGreaterThanOrEqual(4.5);
+    expect(onWhite.black).toBe("#000000");
   });
 
   it("covers the built-in dark and light values", () => {

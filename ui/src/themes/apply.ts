@@ -1,7 +1,7 @@
 // kbc-theme/1 — the DOM half of the theme engine, shared by both SPAs.
 //
-// `derive.ts` is pure math and `registry.gen.ts` / `themes.gen.css` are its
-// checked-in output; this module is the one place that turns a (family,
+// `derive.ts` is pure math and `index.gen.ts` / `themes.gen.css` / `looks/` are
+// its checked-in output; this module is the one place that turns a (family,
 // appearance) choice into the attributes that CSS selects on:
 //
 //   <html data-theme="dark|light|system">   the APPEARANCE axis (structural
@@ -23,15 +23,17 @@
 // (a fresh browser's DOM stays byte-identical to before themes existed); kb
 // has no hand-written palette any more, so it passes `null` and every family,
 // `kb-classic` included, resolves to an attribute.
-import { KBC_THEMES } from "./registry.gen";
-import { fromOklch, parseHex, toHex, toOklch } from "./derive";
+//
+// A look of an imported set is not in the stylesheet (`looks.ts`). It goes on
+// <html> once its rule is in the page: at once when this browser kept it, else
+// when it has loaded, and meanwhile the page stays as it is.
+import { THEME_INDEX } from "./index.gen";
+import { keepLook, loadLook, lookReady, themeRef } from "./looks";
+
+/// Fired on `window` after the theme attributes change, and when a look a part of the page waits for came.
+export const THEME_APPLIED_EVENT = "kb:theme-applied";
 
 export type ThemeAppearance = "light" | "dark" | "system";
-
-export const CONTRAST_MIN = -2;
-export const CONTRAST_MAX = 2;
-/// One contrast step is this much OKLCH lightness on the background roles.
-export const CONTRAST_STEP_L = 0.018;
 
 export interface ThemeHostOptions {
   /// A family the host paints from its own CSS: resolving it yields no
@@ -57,12 +59,17 @@ export function coerceFamily(
 ): string {
   if (!family) return fallback;
   if (host.builtinFamily != null && family === host.builtinFamily) return family;
-  return KBC_THEMES.some((t) => t.family === family) ? family : fallback;
+  return THEME_INDEX.some((t) => t.family === family) ? family : fallback;
 }
+
+/// The family that stands in for one without a look for the wanted appearance.
+export const DEFAULT_FAMILY = "kb-classic";
 
 /// Resolve (family, appearance) to a `data-kbc-theme` value, or `null` for
 /// "leave the attribute off and let the host's own CSS paint". PURE except
 /// for the injected `light` flag, so it is unit-testable without a DOM.
+/// A family with only a dark or only a light look is not worn against its kind
+/// (dark text rules on a light page): the host's own default stands in.
 export function resolveThemeId(
   family: string,
   appearance: ThemeAppearance,
@@ -70,37 +77,17 @@ export function resolveThemeId(
   host: ThemeHostOptions = {},
 ): string | null {
   if (host.builtinFamily != null && family === host.builtinFamily) return null;
-  const members = KBC_THEMES.filter((t) => t.family === family);
+  const members = THEME_INDEX.filter((t) => t.family === family);
   if (members.length === 0) return null;
-  const want = appearance === "system" ? (light ? "light" : "dark") : appearance;
-  return (members.find((t) => t.appearance === want) ?? members[0]).id;
+  const want = wantedKind(appearance, light);
+  return members.find((t) => t.appearance === want)?.id ?? standIn(want, host);
 }
 
-const CONTRAST_BG_ROLES = ["bg", "bg-panel", "bg-panel-2", "bg-card", "bg-card-hi"];
+const wantedKind = (appearance: ThemeAppearance, light: boolean): "light" | "dark" =>
+  appearance === "system" ? (light ? "light" : "dark") : appearance;
 
-/// Apply the contrast slider as inline OKLCH lightness deltas on the five
-/// background roles. The inline properties are REMOVED first so the read
-/// back sees the theme's own value, never a previous delta compounding on
-/// itself. The arithmetic is done in JS (not `oklch(from …)` in CSS) so the
-/// result is a plain hex a browser without relative-colour support still
-/// paints, and so the value is the same one `theme lint` would measure.
-export function applyContrast(delta: number): void {
-  const root = document.documentElement;
-  for (const role of CONTRAST_BG_ROLES) root.style.removeProperty(`--${role}`);
-  if (!delta) return;
-  const cs = getComputedStyle(root);
-  for (const role of CONTRAST_BG_ROLES) {
-    const raw = cs.getPropertyValue(`--${role}`).trim();
-    if (!/^#[0-9a-fA-F]{6}$/.test(raw)) continue;
-    const lch = toOklch(parseHex(raw));
-    // Positive contrast pushes surfaces AWAY from the ink: darker on a dark
-    // theme, lighter on a light one. `lch.l < 0.5` is the cheap, stable test
-    // for which side of the ramp this palette sits on.
-    const dir = lch.l < 0.5 ? -1 : 1;
-    const l = Math.max(0, Math.min(1, lch.l + dir * delta * CONTRAST_STEP_L));
-    root.style.setProperty(`--${role}`, toHex(fromOklch({ l, c: lch.c, h: lch.h })));
-  }
-}
+const standIn = (want: "light" | "dark", host: ThemeHostOptions): string | null =>
+  host.builtinFamily != null ? null : `${DEFAULT_FAMILY}-${want}`;
 
 /// Keep the `theme-color` meta on the theme the user actually chose.
 /// `index.html` may key two of these to `prefers-color-scheme`, so picking
@@ -120,37 +107,61 @@ export function applyThemeColorMeta(): void {
   if (!meta.parentNode) head.appendChild(meta);
 }
 
-/// Fired on `window` after the theme attributes change (`setThemeAttributes`,
-/// hence `applyTheme` and the picker previews).
-export const THEME_APPLIED_EVENT = "kb:theme-applied";
+/// Counts the wishes, so that a look which arrives late never replaces a newer choice.
+let turn = 0;
 
-/// Set the three attributes WITHOUT touching contrast, the theme-color meta
-/// or the OS listener: the cheap half, used directly by picker previews.
-export function setThemeAttributes(
-  appearance: ThemeAppearance,
-  family: string,
-  host: ThemeHostOptions = {},
-): void {
+function put(appearance: ThemeAppearance, family: string, id: string | null): void {
   const root = document.documentElement;
   root.setAttribute("data-theme", appearance);
   root.style.colorScheme = appearance === "system" ? "light dark" : appearance;
-  const id = resolveThemeId(family, appearance, prefersLight(), host);
   if (id) root.setAttribute("data-kbc-theme", id);
   else root.removeAttribute("data-kbc-theme");
+  // Another family's look is shown for the chosen one: said, for whoever wants the chosen one's other half.
+  if (id && themeRef(id)?.family !== family) root.setAttribute("data-kbc-family", family);
+  else root.removeAttribute("data-kbc-family");
   // Every theme change funnels through here, so this is the one place a
   // listener (kb's reader re-sending the colour scheme to the artifact
   // iframe) can hear it without watching the attribute.
   if (typeof window !== "undefined") window.dispatchEvent(new Event(THEME_APPLIED_EVENT));
 }
 
+/// Wear the look of (family, appearance), now or when it has loaded, and run `then` after it. `settle`: the appearance
+/// holds at once all the same, in the look the page wears if that is of the right kind, else in the stand-in.
+export function wear(
+  appearance: ThemeAppearance,
+  family: string,
+  host: ThemeHostOptions,
+  settle: boolean,
+  then: (id: string | null) => void,
+): void {
+  const id = resolveThemeId(family, appearance, prefersLight(), host);
+  const mine = ++turn;
+  const show = (look: string | null): void => {
+    put(appearance, family, look);
+    then(look);
+  };
+  if (id === null || lookReady(id)) {
+    show(id);
+    return;
+  }
+  if (settle) {
+    const want = wantedKind(appearance, prefersLight());
+    const worn = document.documentElement.getAttribute("data-kbc-theme");
+    show(themeRef(worn)?.appearance === want ? worn : standIn(want, host));
+  }
+  void loadLook(id).then((ok) => {
+    if (ok && mine === turn) show(id);
+  });
+}
+
 export interface ApplyThemeOptions extends ThemeHostOptions {
-  /// Contrast delta in [CONTRAST_MIN, CONTRAST_MAX]; 0 / omitted = none.
-  readonly contrast?: number;
+  /// The host's own change to the colours a look has just brought (kb-code's contrast), after every look.
+  readonly adjust?: () => void;
 }
 
 let osSchemeListener: (() => void) | null = null;
 
-/// Full apply: attributes, contrast, the `theme-color` meta, and (for
+/// Full apply: attributes, the host's adjustment, the `theme-color` meta, and (for
 /// `system` with an attribute-driven family) an OS-flip listener, because
 /// such a family is resolved in JS rather than by a media query. One listener
 /// at a time; re-registered on every apply.
@@ -159,7 +170,11 @@ export function applyTheme(
   family: string,
   opts: ApplyThemeOptions = {},
 ): void {
-  setThemeAttributes(appearance, family, opts);
+  wear(appearance, family, opts, true, (id) => {
+    if (id) keepLook(id);
+    opts.adjust?.();
+    applyThemeColorMeta();
+  });
 
   const mq =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -172,7 +187,4 @@ export function applyTheme(
     osSchemeListener = () => applyTheme(appearance, family, opts);
     mq.addEventListener("change", osSchemeListener);
   }
-
-  applyContrast(opts.contrast ?? 0);
-  applyThemeColorMeta();
 }

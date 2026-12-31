@@ -2,7 +2,7 @@
 // Compare two built SPA bundles against one mock daemon. See ../README.md.
 //
 //   node bench/perf-compare/browser/run.mjs --base <dist> --head <dist> --out <dir>
-//        [--runs 5] [--only switch,deep-link,deep-link-conversation,key-echo,stream,conversation,tail]
+//        [--runs 5] [--only switch,switch-many,deep-link,deep-link-conversation,key-echo,stream,conversation,tail]
 //        [--device desktop,phone]
 //        [--history small,large] [--rtt 0,40,150] [--tap current|older] [--phone-cpu 4]
 //        [--timeout 60] [--base-label main] [--head-label my-branch]

@@ -9,6 +9,7 @@ const premint = vi.hoisted(() => vi.fn<(id: string) => void>());
 vi.mock("./ticketStash", () => ({ premintTicket: premint }));
 
 import {
+  COMING_MS,
   POOL_LIMITS,
   acquireEngine,
   clearPool,
@@ -310,6 +311,49 @@ describe("prepareTerminal", () => {
     prepareTerminal("a");
     vi.advanceTimersByTime(D.sleepAfterMs);
     expect(engine.log).toEqual(["park", "sleep", "wake", "sleep"]);
+  });
+
+  it("a silent one goes on at the press; when that leads nowhere it is silent again and keeps its half hour", () => {
+    const engine = visit("a", { quiet: true });
+    prepareTerminal("a");
+    expect(engine.log).toEqual(["park", "unpark early", "wake"]);
+    expect(engine.quietSocket()).toBe(false);
+    vi.advanceTimersByTime(COMING_MS - 1);
+    expect(engine.log).toEqual(["park", "unpark early", "wake"]);
+    vi.advanceTimersByTime(1);
+    expect(engine.log).toEqual(["park", "unpark early", "wake", "park again"]);
+    expect(engine.quietSocket()).toBe(true);
+    vi.advanceTimersByTime(D.dropAfterMs - COMING_MS - 1);
+    expect(engine.log).not.toContain("sleep");
+    expect(engine.disposed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(engine.disposed).toBe(true);
+  });
+
+  it("shown in time it is not silenced; when another one was opened instead it is; a second press counts anew", () => {
+    const a = visit("a", { quiet: true });
+    const b = visit("b", { quiet: true });
+    prepareTerminal("a");
+    show("a");
+    vi.advanceTimersByTime(COMING_MS * 2);
+    expect(a.log).toEqual(["park", "unpark early", "wake"]);
+    prepareTerminal("b");
+    show("c");
+    vi.advanceTimersByTime(COMING_MS - 1);
+    prepareTerminal("b");
+    vi.advanceTimersByTime(COMING_MS - 1);
+    expect(b.log).toEqual(["park", "unpark early", "wake", "wake"]);
+    vi.advanceTimersByTime(1);
+    expect(b.log).toEqual(["park", "unpark early", "wake", "wake", "park again"]);
+  });
+
+  it("a silent one that opens as its conversation stays silent", () => {
+    noteTerms([mkTerm("a", { harness: "omp" })]);
+    chooseView("a", "conversation");
+    const engine = visit("a", { quiet: true });
+    prepareTerminal("a");
+    expect(engine.log).toEqual(["park"]);
+    resetOpenAsForTest();
   });
 
   it("a switch back puts one parked terminal to sleep, not two: the old panel leaves before the new one shows", () => {

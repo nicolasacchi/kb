@@ -9,7 +9,7 @@
 // It is a page of the past. What runs now is on the Terminals page; here it is one line that leads there. A caller
 // without terminals has no such page, so the list of what runs stands at the top of this one.
 
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Icon } from "@kb/ui/icons";
@@ -173,14 +173,21 @@ function Worklog(): ReactElement {
     },
     [days, last, project, today, kb],
   );
+  // The day the last step went to. The address changes before the page is drawn again: a second key pressed in
+  // between has to start from where the first one went, or it is lost.
+  const at = useRef(last);
+  useLayoutEffect(() => {
+    at.current = last;
+  }, [last, loc.key]);
   const step = useCallback(
     (by: 1 | -1) => {
-      const day = shiftDay(last, by * days);
       // There is nothing after today: the last step is a shorter one.
-      if (by === 1 && last >= today) return;
-      navigate(to({ d: day > today ? today : day }));
+      if (by === 1 && at.current >= today) return;
+      const day = shiftDay(at.current, by * days);
+      at.current = day > today ? today : day;
+      navigate(to({ d: at.current }));
     },
-    [last, days, today, navigate, to],
+    [days, today, navigate, to],
   );
   // `[` and `]`, as `lib/keymap.ts` says (scope "sessions"). On the window, so the switch for single keys covers them.
   useEffect(() => {

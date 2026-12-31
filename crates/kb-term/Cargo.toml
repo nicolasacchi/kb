@@ -21,6 +21,7 @@ path = "src/bin/kb-term.rs"
 
 [dependencies]
 tokio = { workspace = true }
+futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 clap = { workspace = true, features = ["env"] }
@@ -32,6 +33,9 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 libc = "0.2"
+# The agent's side of the browser door (`src/runner/browser/door.rs`), in the
+# version kb-server's tests have. The handshake answer only: no client, no TLS.
+tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

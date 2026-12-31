@@ -45,14 +45,40 @@ the file.
 
 `crates/kb-code-server/themes/registry.json` is the single source (26 OKLCH
 anchors per theme). `node ui/scripts/gen-themes.mjs` writes
-`ui/src/themes/registry.gen.ts` + `themes.gen.css` + `terminal.gen.ts` (what the
-web terminal needs of each theme), all committed and pinned byte-for-byte by
-`registry.gen.test.ts` (run under both apps). `derive.ts` is the pure
+`ui/src/themes/registry.gen.ts` (names and samples, for the picker) +
+`index.gen.ts` (which looks there are) + `themes.gen.css` + `terminal.gen.ts` (what
+the web terminal needs of each theme) + `looks/<family>.gen.ts`, all committed and
+pinned byte-for-byte by `registry.gen.test.ts` (run under both apps). `derive.ts` is the pure
 derivation, `apply.ts` the DOM half (`applyTheme(appearance, family,
 { builtinFamily })` sets `data-theme`, `data-kbc-theme`, `color-scheme`), and
 `ThemePicker.tsx` the shared picker (storage is the host's, via a controller).
 kb's default family is `kb-classic` (registry `lead` flag); kb-code keeps its
 built-in `kbc` family painted from its own tokens.css.
+
+**What a page loads.** kb's own 29 looks are in `themes.gen.css`. A look with
+`pack` in the registry is not: `looks.ts` loads its family's module when it is
+chosen, writes the rule into the page before `<html>` gets the attribute, and keeps
+up to four families in `localStorage` (`kb:looks`), so the next start needs no
+request (`looksLoad.ts` does both, itself loaded on demand). Code every page loads imports `index.gen.ts`, never `registry.gen.ts`:
+`web/scripts/check-main-chunk.mjs` holds it for kb and
+`web-code/src/lib/themesEager.test.ts` for kb-code.
+`previewTheme` (`preview.ts`) paints without keeping; `applyTheme` keeps.
+
+**A family with one look** is not worn on a page of the other kind: the host's
+default stands in, and `data-kbc-family` on `<html>` names the family that was
+chosen.
+
+**The omp set** (`packs.omp`): 89 looks in 77 families, written by
+`node ui/scripts/import-omp-themes.mjs <tern>/app/tern/themes/omp.json --via <commit>`
+(by hand, never in a build; `--report` lists what moved away from the original and
+which looks come out nearly the same). It leaves out what kb has already
+(Catppuccin, GitHub, Gruvbox, Nord, One, Solarized, Tokyo Night). The licence is in
+`about.hbs` and `THIRD-PARTY-LICENSES.md`.
+
+In an imported look the tints (diff lines, a selected row, a selection) are mixed
+straight and their lightness goes in steps of L*: a red tint of a green page stays
+red, and a line on a black page can be seen. kb's own looks keep the mix by hue
+(`mixOklch`), since none of their colours may change.
 
 ## Primitives
 

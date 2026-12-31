@@ -11,6 +11,7 @@ import { useConfirmOptional } from "../../components/ConfirmProvider";
 import type { DispatchAct } from "../../api/dispatch";
 import { useBoardPermission, useDispatchHolds } from "../../hooks/useDispatch";
 import { UNSURE_COPY, askFacts } from "../asks";
+import { AskBrowserButton } from "../browser/BrowserDoor";
 import type { HubRow } from "../hub/termHub";
 import { NEEDS_KIND_LABEL, asksPermission, deriveNeeds } from "../needs/needsYou";
 import type { ChoiceButton } from "../phone/choiceKeys";
@@ -163,7 +164,8 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
   };
 
   const permission = asksPermission(asking.live);
-  const needs = permission || place === "card" ? null : deriveNeeds(asking.live, undefined);
+  const asked = permission ? null : deriveNeeds(asking.live, undefined);
+  const needs = place === "card" ? null : asked;
   return (
     <div
       className={`kb-answer kb-answer--${place}`}
@@ -263,6 +265,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
         {/* Every row that asks says it: not worth reading out. */}
         {answer.reading ? "Reading the screen\u2026" : null}
       </p>
+      <AskBrowserButton termId={id} text={asked?.text} className="kb-answer__key" tabIndex={tabIndex} of={row.title} />
       {answer.look !== null ? <LookAgain of={row.title} tabIndex={tabIndex} onLook={answer.look} /> : null}
     </div>
   );

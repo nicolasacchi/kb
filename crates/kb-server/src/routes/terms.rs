@@ -55,6 +55,7 @@ use crate::terminal::launch_guard::{
     renderer_unsupported, runner_predates_model, runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
+use crate::terminal::ticket::TicketFor;
 use crate::terminal::way;
 use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{
@@ -359,6 +360,17 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) group_alone: Option<bool>,
+    // Who has its browser (`terminal::browser`); absent when none runs.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, type = "\"idle\" | \"agent\" | \"person\"")
+    )]
+    pub(crate) browser: Option<String>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -1700,27 +1712,40 @@ pub async fn ticket(
     {
         return bad_request("ticket route accepts an empty object body");
     }
+    mint_ticket(&state, &identity, &headers, &id, TicketFor::Terminal).await
+}
+
+/// The answer of a ticket route that let the caller in. `what` is what the
+/// ticket opens.
+pub(crate) async fn mint_ticket(
+    state: &Arc<KbHandles>,
+    identity: &Identity,
+    headers: &axum::http::HeaderMap,
+    id: &str,
+    what: TicketFor,
+) -> Response<Body> {
     // Presence is proven relay-first: the runner is the authority on
     // whether `id` exists.
-    match terminal_exists(&state, &id).await {
+    match terminal_exists(state, id).await {
         Err(e) => e,
         Ok(false) => not_found("no such terminal"),
         Ok(true) => {
             let ttl_secs = state.config.read().await.terminal.ticket_ttl_secs();
-            match state.terminals.tickets.mint(
-                &id,
+            match state.terminals.tickets.mint_for(
+                what,
+                id,
                 &identity.user,
                 Duration::from_secs(ttl_secs),
                 Instant::now(),
             ) {
                 Ok(token) => {
-                    let browser = browser_of(&headers);
+                    let browser = browser_of(headers);
                     state.terminals.tickets.name_browser(&token, browser);
                     no_store(
                         axum::Json(TicketResponse {
                             ticket: token,
                             expires_in: ttl_secs,
-                            term: id.clone(),
+                            term: id.to_string(),
                         })
                         .into_response(),
                     )

@@ -121,6 +121,9 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::Swap { .. } | RunnerRequest::Swapped { .. } => Duration::from_secs(30),
         // The runner gives git 10 s, and the disk may be slow.
         RunnerRequest::MakeFolder { .. } | RunnerRequest::Place { .. } => Duration::from_secs(30),
+        // OWNCOPY — git has 10 s and the count of changed files 5 s; the runner
+        // answers a copy that takes longer than 3 s with `making`.
+        RunnerRequest::CopyPlan { .. } | RunnerRequest::MakeCopy { .. } => Duration::from_secs(30),
         // SEARCH — the runner stops by itself after 2 s.
         RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
@@ -151,6 +154,11 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::OutsideCheck { .. } | RunnerRequest::OutsideEnd { .. } => {
             Duration::from_secs(30)
         }
+        // BROWSER — Chromium may be slow to load a page anew or to close.
+        RunnerRequest::BrowserTake { .. }
+        | RunnerRequest::BrowserGive { .. }
+        | RunnerRequest::BrowserInput { .. }
+        | RunnerRequest::BrowserForget { .. } => Duration::from_secs(20),
         // The runner gives omp 20 s.
         RunnerRequest::UsageLimits {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
@@ -535,7 +543,7 @@ pub(crate) const MAX_ENVELOPE_LEN: usize = 1_048_576 + 512;
 /// complete envelope found to `out`. Returns `Err` on a malformed
 /// envelope (zero/oversize length, bad kind); a trailing partial
 /// envelope stays buffered.
-fn decode_envelopes(
+pub(super) fn decode_envelopes(
     buf: &mut std::collections::VecDeque<u8>,
     out: &mut Vec<(u8, Vec<u8>)>,
 ) -> Result<(), String> {
@@ -799,6 +807,31 @@ impl UnixRunner {
             read_buf,
             viewer,
         })
+    }
+}
+
+impl UnixRunner {
+    /// BROWSER: dial an op whose connection goes on after its reply: the
+    /// reply, the bytes that came with it and the connection.
+    pub(crate) async fn splice(
+        &self,
+        req: &RunnerRequest,
+    ) -> Result<(RunnerReply, Vec<u8>, tokio::net::UnixStream), RunnerError> {
+        let mut line = serde_json::to_vec(req).map_err(|_| RunnerError::BadReply)?;
+        line.push(b'\n');
+        let mut stream = tokio::net::UnixStream::connect(&self.path)
+            .await
+            .map_err(|_| RunnerError::Unavailable)?;
+        stream
+            .write_all(&line)
+            .await
+            .map_err(|_| RunnerError::Unavailable)?;
+        let (reply, rest) = read_reply_line(&mut stream).await.map_err(|e| match e {
+            StreamError::Unavailable => RunnerError::Unavailable,
+            _ => RunnerError::BadReply,
+        })?;
+        let reply = serde_json::from_slice(&reply).map_err(|_| RunnerError::BadReply)?;
+        Ok((reply, rest, stream))
     }
 }
 
@@ -1200,6 +1233,11 @@ mod tests {
             git: true,
         };
         assert_eq!(op_budget(&folder, base), Duration::from_secs(30));
+        let plan = RunnerRequest::CopyPlan {
+            cwd: "/w/garden".to_string(),
+            name: None,
+        };
+        assert_eq!(op_budget(&plan, base), Duration::from_secs(30));
         // The runner stops a copy after 90 s.
         let copy = RunnerRequest::Copy {
             sid: "a".into(),

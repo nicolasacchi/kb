@@ -278,14 +278,15 @@ itself as unstamped instead of passing for a release.
    breaking.
 
 7. **`kbc-theme/1` follows the identical one-source-of-truth shape as
-   cmd/1** — `crates/kb-code-server/themes/registry.json` (29 themes, kb-classic included, × 26
+   cmd/1** — `crates/kb-code-server/themes/registry.json` (118 looks, 29 of kb's own and 89 with `pack: "omp"`, × 26
    OKLCH-shaped anchors, Rosé-Pine role vocabulary) served verbatim via
    `include_str!` at `GET /api/themes`, an ordinary `auth_bearer` read;
    `ui/scripts/gen-themes.mjs` generates the checked-in
-   `ui/src/themes/registry.gen.ts` + `themes.gen.css` + `terminal.gen.ts`, pinned by
+   `ui/src/themes/registry.gen.ts` + `index.gen.ts` + `themes.gen.css` + `terminal.gen.ts` + `looks/`, pinned by
    `registry.gen.test.ts` the same byte-equality way commands are. Add or
    edit a theme by editing `registry.json` and regenerating — never by
-   hand-editing the generated TS/CSS.
+   hand-editing the generated TS/CSS; a `pack` entry comes from
+   `ui/scripts/import-omp-themes.mjs` and is not edited by hand either.
 
 8. **`GET /api/schemas` is a curated STARTER set, never a corpus-wide
    schema dump, and its mirrors are hand-maintained** (`api_schemas.rs`,

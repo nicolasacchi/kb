@@ -475,6 +475,47 @@ async fn expire_if_open(state: &Arc<KbHandles>, id: &str) {
     }
 }
 
+/// Boot: the daemon that held a question is gone, and with it the timer that
+/// would have ended it. Whoever answered in the terminal meanwhile told nobody. So
+/// every question still open is ended `expired / restart` now, not when the ledger
+/// is used next: a hook that still waits then leaves, and its dialog opens.
+pub(crate) async fn expire_on_boot(state: &Arc<KbHandles>) -> usize {
+    if !state.config.read().await.dispatch.enabled() {
+        return 0;
+    }
+    let Ok(ledger) = open_ledger(state).await else {
+        return 0;
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    // A route was here first and has ended them; what is open is new.
+    if state.dispatch_start.current().is_some() {
+        return 0;
+    }
+    let Ok(rows) = read_rows(&ledger).await else {
+        return 0;
+    };
+    let now = chrono::Utc::now().timestamp();
+    let mut n = 0;
+    for q in rows.iter().filter(|r| is_question(r)) {
+        if !matches!(status(&rows, q), Status::Pending | Status::Answered { .. }) {
+            continue;
+        }
+        state.terminals.after_start.hook_waited(&q.from.id);
+        close_question(
+            state,
+            &ledger,
+            &rows,
+            q,
+            OutcomeState::Expired,
+            "restart",
+            now,
+        )
+        .await;
+        n += 1;
+    }
+    n
+}
+
 // ---------------------------------------------------------------------------
 // Record
 // ---------------------------------------------------------------------------

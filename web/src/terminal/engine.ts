@@ -8,7 +8,8 @@
 // xterm does not draw.
 //
 // While no panel shows it the engine has no effect on the page: no clipboard write, no bell, no
-// caption, no fit, no list read, and it refuses input. Only the pool disposes an engine it holds.
+// caption, no fit, no list read, and it refuses input. What the output of a press that comes before the
+// panel (`setComing`) would have said or read waits for the panel. Only the pool disposes an engine it holds.
 //
 // This module is in the lazy panel chunk: nothing outside `TerminalPanel.tsx` and its hook may
 // import a value from it.
@@ -249,6 +250,11 @@ export class TermEngine implements PooledEngine {
   private readonly listeners = new Set<() => void>();
   private disposed = false;
   private parked = false;
+  /**
+   * What output that a press brought in early (`setComing`) has to do in the panel: done when the panel is
+   * here, the newest of each kind. Null while no such output comes: a parked terminal says nothing.
+   */
+  private early: Map<string, () => void> | null = null;
 
   /** The newest stream state, `applied` included. */
   private stream: SessionState = IDLE_FACTS.state;
@@ -340,7 +346,8 @@ export class TermEngine implements PooledEngine {
           if (history === "whole") this.wantsHistory = false;
           else if (history === "short") this.fetchHistorySoon();
         },
-        onSizeChanged: (cols, rows, by) => this.caption(`grid ${cols}x${rows} by ${by}`, TRANSIENT_MS),
+        onSizeChanged: (cols, rows, by) =>
+          this.inPanel("caption", () => this.caption(`grid ${cols}x${rows} by ${by}`, TRANSIENT_MS)),
         onClipboard: (dataB64) => this.writeClipboard(`c;${dataB64}`),
         onViewer: (viewer) => this.patch({ viewer }),
       },
@@ -397,6 +404,8 @@ export class TermEngine implements PooledEngine {
 
   /** Show it in `view`: the kept screen is there at once, then the missed output. */
   attach(view: EngineView): void {
+    // Before anything is laid out: what was missed comes in meanwhile. After a press it is on its way already.
+    if (this.parked) this.setComing(true);
     this.view = view;
     const term = this.terminal;
     if (term) {
@@ -416,6 +425,9 @@ export class TermEngine implements PooledEngine {
     else this.beQuiet();
     this.setParked(false);
     this.wake();
+    const early = this.early;
+    this.early = null;
+    for (const run of early?.values() ?? []) run();
   }
 
   /** The panel leaves. Only its own: a late cleanup does not take the terminal from a newer panel. */
@@ -543,6 +555,17 @@ export class TermEngine implements PooledEngine {
     this.session.setParked(parked);
   }
 
+  setComing(coming: boolean): void {
+    // Kept after a press that led nowhere: that output will not come again when the terminal is shown.
+    if (coming && this.session.isQuiet()) this.early ??= new Map();
+    this.session.setComing(coming);
+  }
+
+  private inPanel(kind: "caption" | "terms", run: () => void): void {
+    if (this.view !== null) run();
+    else this.early?.set(kind, run);
+  }
+
   setHidden(hidden: boolean): void {
     this.session.setHidden(hidden);
   }
@@ -581,6 +604,7 @@ export class TermEngine implements PooledEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.early = null;
     this.dropCopyOffer();
     this.stopTimers();
     this.forgetSocket();
@@ -681,7 +705,7 @@ export class TermEngine implements PooledEngine {
     if (this.grid === null || this.grid.cols !== cols || this.grid.rows !== rows) this.grid = { cols, rows };
     this.patch({ grid: this.grid });
     // The list row's size/owner may now be behind: one debounced refetch.
-    this.view?.refreshTerms();
+    this.inPanel("terms", () => this.view?.refreshTerms());
     this.view?.refit();
   }
 
@@ -883,11 +907,13 @@ export class TermEngine implements PooledEngine {
     // ALTSCREEN1: parser-derived alt/mouse state (module-local, never TanStack); the hint says how
     // to select once a full-screen program has taken the mouse (desktop only, once per terminal).
     this.alt = attachAltState(term, (s) => {
-      if (!s.alt || s.mouse === "none" || this.kind === "phone" || this.mouseHinted || this.view === null) return;
-      this.mouseHinted = true;
+      if (!s.alt || s.mouse === "none" || this.kind === "phone" || this.mouseHinted) return;
       // The header's caption slot says it, not the status sentence: that one is a chip over the
       // grid's top right corner, where the full-screen program has just started to draw.
-      this.caption(MOUSE_HINT, MOUSE_HINT_MS);
+      this.inPanel("caption", () => {
+        this.mouseHinted = true;
+        this.caption(MOUSE_HINT, MOUSE_HINT_MS);
+      });
     });
   }
 

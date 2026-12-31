@@ -33,12 +33,24 @@ pub(crate) enum TicketError {
     WrongSession,
     /// Consume: the token was minted for a different user.
     WrongUser,
+    /// Consume: the token opens something else of that terminal.
+    WrongPurpose,
+}
+
+/// What a ticket opens. One for the one never opens the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TicketFor {
+    /// The terminal itself (`super::ws`).
+    Terminal,
+    /// The view of its browser (`super::browser_ws`).
+    Browser,
 }
 
 #[derive(Debug, Clone)]
 struct TicketEntry {
     term_id: String,
     user: String,
+    what: TicketFor,
     expires: Instant,
     /// The browser that asked for it (`super::grid_browser`): no part of any check.
     browser: Option<String>,
@@ -59,12 +71,25 @@ impl TicketStore {
         Self::default()
     }
 
+    /// [`Self::mint_for`] a terminal.
+    #[cfg(test)]
+    pub(crate) fn mint(
+        &self,
+        term_id: &str,
+        user: &str,
+        ttl: Duration,
+        now: Instant,
+    ) -> Result<String, TicketError> {
+        self.mint_for(TicketFor::Terminal, term_id, user, ttl, now)
+    }
+
     /// Insert an entry, first sweeping expired ones. Returns the
     /// 32-lowercase-hex-char token. Never falls back to a
     /// clock-derived value when the CSPRNG fails — low ticket entropy
     /// would let an attacker forge the upgrade gate.
-    pub(crate) fn mint(
+    pub(crate) fn mint_for(
         &self,
+        what: TicketFor,
         term_id: &str,
         user: &str,
         ttl: Duration,
@@ -87,6 +112,7 @@ impl TicketStore {
             TicketEntry {
                 term_id: term_id.to_string(),
                 user: user.to_string(),
+                what,
                 expires,
                 browser: None,
             },
@@ -108,12 +134,24 @@ impl TicketStore {
         guard.get(token)?.browser.clone()
     }
 
-    /// Take the entry out FIRST (single use even when a later check
-    /// fails), then check expiry, then `term_id`, then `user`. T12's
-    /// WebSocket handler calls this at the upgrade.
-    #[allow(dead_code)]
+    /// [`Self::consume_for`] a terminal.
+    #[cfg(test)]
     pub(crate) fn consume(
         &self,
+        token: &str,
+        term_id: &str,
+        user: &str,
+        now: Instant,
+    ) -> Result<(), TicketError> {
+        self.consume_for(TicketFor::Terminal, token, term_id, user, now)
+    }
+
+    /// Take the entry out FIRST (single use even when a later check
+    /// fails), then check expiry, then `term_id`, then `user`, then what
+    /// it opens. The WebSocket handlers call this at the upgrade.
+    pub(crate) fn consume_for(
+        &self,
+        what: TicketFor,
         token: &str,
         term_id: &str,
         user: &str,
@@ -132,13 +170,17 @@ impl TicketStore {
         if entry.user != user {
             return Err(TicketError::WrongUser);
         }
+        if entry.what != what {
+            return Err(TicketError::WrongPurpose);
+        }
         Ok(())
     }
 
     /// [`consume_ticket`]'s rule, on the store alone: `true` iff the
     /// consume succeeds, `false` for every failure (unknown, expired,
-    /// wrong terminal, wrong user). `consume_ticket` delegates here so
-    /// this pin needs no `KbHandles`.
+    /// wrong terminal, wrong user), without a `KbHandles`: the tests of
+    /// this pin need no `KbHandles`.
+    #[cfg(test)]
     pub(crate) fn consume_collapsed(
         &self,
         token: &str,
@@ -150,11 +192,11 @@ impl TicketStore {
     }
 }
 
-/// Consume a ticket and collapse every failure to `false`. The future
-/// WS handler (T12) returns one 403 for all four consume failures.
-#[allow(dead_code)]
+/// Consume a ticket and collapse every failure to `false`: a WebSocket
+/// handler returns one 403 for all of them.
 pub(crate) fn consume_ticket(
     state: &crate::state::KbHandles,
+    what: TicketFor,
     token: &str,
     term_id: &str,
     user: &str,
@@ -162,7 +204,8 @@ pub(crate) fn consume_ticket(
     state
         .terminals
         .tickets
-        .consume_collapsed(token, term_id, user, Instant::now())
+        .consume_for(what, token, term_id, user, Instant::now())
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -239,6 +282,33 @@ mod tests {
         );
     }
 
+    /// BROWSER: a ticket for the browser opens no terminal, one for a terminal
+    /// no browser, and a try burns either.
+    #[test]
+    fn a_ticket_opens_only_what_it_was_minted_for() {
+        let store = TicketStore::new();
+        let at = now();
+        let ttl = Duration::from_secs(30);
+        let all = [TicketFor::Terminal, TicketFor::Browser];
+        for minted in all {
+            for used in all {
+                let tok = store
+                    .mint_for(minted, "abcd1234", "operator", ttl, at)
+                    .unwrap();
+                let first = store.consume_for(used, &tok, "abcd1234", "operator", at);
+                if minted == used {
+                    assert_eq!(first, Ok(()));
+                } else {
+                    assert_eq!(first, Err(TicketError::WrongPurpose));
+                }
+                assert_eq!(
+                    store.consume_for(minted, &tok, "abcd1234", "operator", at),
+                    Err(TicketError::Unknown)
+                );
+            }
+        }
+    }
+
     #[test]
     fn full_table_refuses_then_sweeps() {
         let store = TicketStore::new();
@@ -280,7 +350,7 @@ mod tests {
     fn consume_ticket_collapses_every_failure_to_false() {
         // Every `consume_ticket` failure collapses to `false` and a
         // valid ticket is `true`. `consume_ticket` delegates to
-        // `consume_collapsed`, so this pins the collapse rule without
+        // the same `consume_for`, so this pins the collapse rule without
         // constructing `KbHandles`.
         let store = TicketStore::new();
         let at = now();

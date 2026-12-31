@@ -32,10 +32,12 @@ use std::path::Path;
 use crate::runner::copies::{self, base_name};
 use crate::runner::diff::{diff_argv, is_binary, Ctx, Out, DIFF_MAX_BYTES, HEAD, NO_COMMIT};
 use crate::runner::files;
+use crate::runner::own_copy;
 use crate::runner::place::place_in;
 use crate::runner::RunnerError;
 use crate::wire::{
     FsBase, FsChangeStatus, FsChangedFile, FsChangesData, FsChangesPlace, FsChangesState, FsCopy,
+    FsOwnCopy, PlaceData,
 };
 
 /// Most entries one answer holds.
@@ -105,11 +107,13 @@ fn read(
 
 /// What is said of the folder that was read. `None`: git did not say where it is.
 fn place(ctx: &Ctx, copy: Option<FsCopy>) -> Option<FsChangesPlace> {
+    let mut own_copy = None;
     let (folder, name, main, branch) = match copy {
         Some(c) => (c.folder, c.name, c.main, c.branch),
         None => {
             let at = place_in(ctx).ok()?;
             let main = at.copy.is_none();
+            own_copy = ways_out(ctx, &at);
             let name = at.copy.or_else(|| base_name(at.main.as_deref()?))?;
             (at.root?, name, main, at.branch)
         }
@@ -123,6 +127,21 @@ fn place(ctx: &Ctx, copy: Option<FsCopy>) -> Option<FsChangesPlace> {
         commits: own.count,
         default_branch: own.on_default,
         compare_with: own.compare_with,
+        own_copy,
+    })
+}
+
+/// Where the work of a copy that kb made can go; `None` for every other folder,
+/// and when git did not say.
+fn ways_out(ctx: &Ctx, at: &PlaceData) -> Option<FsOwnCopy> {
+    if !own_copy::is_own(at.main.as_deref()?, at.root.as_deref()?) {
+        return None;
+    }
+    let remotes = ctx.ask(&["remote"]).ok().filter(|o| o.code == Some(0))?;
+    let (main_branch, _) = copies::registered(ctx).ok()?;
+    Some(FsOwnCopy {
+        main_branch,
+        remote: !remotes.stdout.trim_ascii().is_empty(),
     })
 }
 

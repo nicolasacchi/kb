@@ -34,7 +34,7 @@ $ kb sessions needs
 |---|---|
 | 0 | Nobody waits |
 | 3 | Somebody waits |
-| 1 | kb does not answer, so nobody knows |
+| 1 | Nobody can say: kb does not answer, or it has just started and cannot know it yet |
 | 2 | A wrong flag |
 
 So a script can ask before the laptop goes to sleep:
@@ -47,13 +47,17 @@ nobody reads its output any more.
 The JSON (`kb-needs/1`, [protocols.md](protocols.md)):
 
 ```json
-{"schema":"kb-needs/1","reached":true,"waiting":2,"working":3,"waiting_since":1767189900,"just_started":false}
+{"schema":"kb-needs/1","reached":true,"waiting":2,"working":3,"waiting_since":1767189900,"just_started":false,"not_known":0}
 ```
 
 - `waiting`, `working` and `waiting_since` (Unix seconds) are `null` when
   `reached` is false. That is not zero: show it as "unknown".
-- `just_started` is true for five minutes after kb started. The number can be too
-  low then.
+- `waiting` is also `null` when kb knows of nobody who waits but cannot be sure.
+  It is never 0 then.
+- `not_known` is how many more sessions may wait, after a restart of kb. `null`:
+  nobody can say, or an older kb.
+- `just_started` is true while kb has not asked the sessions yet, some seconds after
+  its start. With an older kb: for five minutes. The number can be too low then.
 - With `--projects` there is also `projects`: `[{"project", "waiting",
   "waiting_since"}]`, the longest wait first. `project` is `null` for a session
   that runs in no project.
@@ -67,8 +71,8 @@ What it counts:
   neither number.
 - Claude Code and omp count alike, in a kb terminal or outside. A terminal you
   snoozed on the page still counts.
-- After a restart of kb, a Claude Code session that waits is missing until
-  something happens in it ([live-sessions.md](live-sessions.md#after-a-restart-of-the-daemon)).
+- After a restart kb asks the sessions again. What it cannot find out is in
+  `not_known` ([live-sessions.md](live-sessions.md#after-a-restart-of-the-daemon)).
 
 It never prints a title, a question or a path, so nothing private shows on a
 shared screen. Project names come only with `--projects`.
@@ -90,7 +94,7 @@ Hyprland 0.57.
 
 ### A number on the bar
 
-You see nothing, or `2 waiting`, or `kb ?` when kb does not answer.
+You see nothing, or `2 waiting`, or `kb ?` when nobody can say.
 
 | Bar | Files |
 |---|---|

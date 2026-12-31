@@ -73,6 +73,11 @@
 //     Input is refused, a kick does nothing, and a lost connection is not
 //     replaced: the session goes to "sleeping" and resumes when it is shown.
 //     A tap that said `park` on hello is told to stop sending meanwhile.
+//   * COMING (`setComing`): still parked, but a press says it is about to be shown.
+//     The tap is told to go on at once, so what was missed is on its way while the
+//     page changes. Nothing else of a parked session changes, and a press that led
+//     nowhere parks it again, never in the middle of a seed: the kept screen would
+//     stay half written.
 //   * A seed names the newest marker it covers (`mseq`), so the first resume
 //     after it does not replay every old grid size. A tap that does not say so
 //     replays them, each at its own offset: one below the seed's offset is in
@@ -315,6 +320,8 @@ export class TermSession {
   private hidden = false;
   /** Nobody looks at this terminal (set by setParked). */
   private parked = false;
+  /** Parked, and told to go on because it is about to be shown (set by setComing). */
+  private coming = false;
   /** The tap advertised `park` on this connection's hello, and was asked to stop sending. */
   private parkCapable = false;
   private parkSent = false;
@@ -497,6 +504,7 @@ export class TermSession {
   setParked(parked: boolean): void {
     if (this.disposed || this.parked === parked) return;
     this.parked = parked;
+    this.coming = false;
     if (!parked) {
       this.quickAgain();
       if (this.parkSent && this.phase === "live") this.socket?.send(encodeUnpark());
@@ -507,6 +515,28 @@ export class TermSession {
     this.clearProbe();
     if (this.phase === "reconnecting") this.release();
     else this.sendPark();
+  }
+
+  /**
+   * A parked terminal is about to be shown: a tap that stopped sending goes on now, not
+   * when the page has changed. `false`: it was not shown after all, so silence again.
+   * Only for a live connection that was asked to be silent; any other stays as it is.
+   */
+  setComing(coming: boolean): void {
+    if (this.disposed || !this.parked) return;
+    if (coming) {
+      if (this.phase !== "live" || this.socket === null || !this.parkCapable) return;
+      this.coming = true;
+      if (!this.parkSent) return;
+      this.parkSent = false;
+      this.socket.send(encodeUnpark());
+      return;
+    }
+    if (!this.coming) return;
+    this.coming = false;
+    this.clearProbe();
+    // A seed on its way is let in first (`seedArrived`).
+    if (!this.seeding) this.sendPark();
   }
 
   private sendPark(): void {
@@ -558,6 +588,7 @@ export class TermSession {
     const s = this.socket;
     this.socket = null;
     this.seeding = false;
+    this.coming = false;
     this.phase = "sleeping";
     this.reconnectReason = null;
     this.emit();
@@ -736,6 +767,7 @@ export class TermSession {
     this.pongAwaited = null;
     this.parkCapable = false;
     this.parkSent = false;
+    this.coming = false;
     this.clearProbe();
     const handlers: SocketHandlers = {
       onMessageBinary: (frame) => {
@@ -1141,6 +1173,8 @@ export class TermSession {
       this.setHistory(partial ? "short" : "whole");
     });
     this.markLive();
+    // The silence that waited for the end of this seed (`setComing`). Asked for already in every other case.
+    if (this.parked && !this.coming) this.sendPark();
   }
 
   /** A marker from before the seed was taken: its effect is on the terminal already. */

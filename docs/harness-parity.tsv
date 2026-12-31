@@ -47,6 +47,7 @@ claude-only	crates/kb-term/src/runner/term_sessions.rs :: != Some("claude")	same
 claude-only	crates/kb-term/src/wire.rs :: handoff && harness == Harness::Claude	same	-	A handoff into Claude stays classic; one into omp may be full screen.
 claude-only	web/src/components/MoveHere.tsx :: {harness === "claude" ? <p>Text you typed there	same	-	Only Claude Code loses the text of its prompt when it is asked to end; in the trials omp had it again when the session was opened. The move is the same for both.
 claude-only	web/src/components/HandoffPanel.tsx :: if (harness === "claude") return	same	-	The next line offers Continue in Claude Code for an omp session.
+claude-only	web/src/terminal/hub/LaunchDialog.tsx :: mayAsk={harness === "claude"	same	-	The form says that Claude Code may ask whether the project is trusted before a session in a new copy starts. omp asks nothing there (tried with 19.9.0), so there is nothing to say.
 claude-only	web/src/terminal/model/ModelDialog.tsx :: enabled: harness !== "claude"	same	-	The model list adds the names omp sessions have used; Claude gets its fixed families.
 claude-only	web/src/terminal/model/ModelDialog.tsx :: const may = harness === "claude"	same	-	The sentence says Claude may ask to confirm a model change in the terminal; omp's message has no such sentence.
 claude-only	web/src/terminal/model/models.ts :: if (harness === "claude") return out;	same	-	omp's list also holds the full names its sessions have used.

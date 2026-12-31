@@ -19,4 +19,10 @@ files: TerminalFilesIdentity | null,
  * whenever the tier is off. A config flag, NOT a grant: the terminal gate still applies.
  * A daemon from before this field omits it.
  */
-exec: boolean, };
+exec: boolean, 
+/**
+ * Whether the browser of an agent may be watched and taken over:
+ * `[terminal] enabled` AND `[terminal] browser`. A config flag, NOT a grant. A daemon
+ * from before this field omits it.
+ */
+browser: boolean, };

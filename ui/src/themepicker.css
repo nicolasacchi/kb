@@ -73,8 +73,40 @@
 .kbc-themepicker__list {
   margin: 0 0 var(--pad-2);
   padding: 0;
-  max-height: 220px;
+  max-height: 260px;
   overflow-y: auto;
+  scroll-padding-block: 28px 4px;
+}
+.kbc-themepicker__search {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 var(--pad-1);
+  padding: 6px var(--pad-2);
+  background: var(--bg-card);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-md);
+}
+.kbc-themepicker__search::placeholder {
+  color: var(--ink-dim);
+  opacity: 1;
+}
+.kbc-themepicker__group {
+  position: sticky;
+  top: 0;
+  padding: 6px var(--pad-1) 2px;
+  background: var(--bg-panel);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kbc-themepicker__none {
+  margin: 0 0 var(--pad-2);
+  padding: 0 var(--pad-1);
+  font-size: var(--fs-md);
+  color: var(--ink-mute);
 }
 .kbc-themepicker__row {
   display: flex;
@@ -93,17 +125,29 @@
 .kbc-themepicker__row[aria-selected="true"] {
   background: var(--bg-card-hi);
 }
-.kbc-themepicker__swatches {
+/* A little page: letters in the ink, a block of the accent, dots in colours of code. */
+.kbc-themepicker__sample {
   display: inline-flex;
   flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
   border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
-  overflow: hidden;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
 }
-.kbc-themepicker__swatches i {
+.kbc-themepicker__sample i {
   display: block;
-  width: 12px;
-  height: 16px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.kbc-themepicker__sample .kbc-themepicker__accent {
+  width: 10px;
+  height: 10px;
+  margin-inline: 2px 1px;
+  border-radius: 2px;
 }
 .kbc-themepicker__name {
   flex: 1 1 auto;
@@ -125,6 +169,10 @@
   padding: 0 var(--pad-1);
   font-size: var(--fs-xs);
   color: var(--ink-mute);
+}
+
+.kbc-themepicker__note {
+  display: block;
 }
 
 .kbc-themepicker__sliders {
@@ -190,6 +238,11 @@
   .kbc-themepicker__close {
     min-width: var(--touch-min);
     min-height: var(--touch-min);
+  }
+  /* 16px: below it a phone zooms the page into the field. */
+  .kbc-themepicker__search {
+    min-height: var(--touch-min);
+    font-size: 16px;
   }
 }
 

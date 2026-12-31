@@ -981,6 +981,7 @@ async fn boot_terminal(
             files: None,
             max_terms: None,
             exec: None,
+            browser: None,
             pause: None,
             move_in: None,
         },

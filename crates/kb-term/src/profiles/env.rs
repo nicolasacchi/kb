@@ -80,6 +80,10 @@ pub const NEVER_FORWARD: &[&str] = &[
     crate::profiles::AUTO_THEME_ENV,
 ];
 
+/// Where the browser of the terminal is (BROWSER). Playwright's MCP server reads
+/// it by itself.
+pub const BROWSER_ENV: &str = "PLAYWRIGHT_MCP_CDP_ENDPOINT";
+
 /// Per-harness profile-env names owned by `profiles::plan` (verified
 /// knobs in `profiles/table.rs`). Callers may never name them via
 /// `extra_passthrough` or caller env: the profile value is authoritative.
@@ -90,6 +94,7 @@ pub const PROFILE_OWNED: &[&str] = &[
     "PI_IMAGE_PROTOCOL",
     "PI_FORCE_IMAGE_PROTOCOL",
     "PI_CONFIG_FILES",
+    BROWSER_ENV,
 ];
 
 /// Whether `name` is a profile-owned env name.

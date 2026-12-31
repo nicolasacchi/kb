@@ -10,3 +10,5 @@ mod file_logging;
 mod log_level;
 #[cfg(unix)]
 mod slow_model;
+#[cfg(unix)]
+mod waits_restart;

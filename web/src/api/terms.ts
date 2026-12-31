@@ -278,6 +278,7 @@ function nonNegInt(v: unknown): v is number {
 
 const LOOKS: readonly Look[] = ["light", "dark"];
 const GROUP_BY: readonly GroupBy[] = ["you", "command", "inherited"];
+const BROWSER_USERS = ["idle", "agent", "person"] as const;
 const LIVE_STATES: readonly LiveState[] = ["working", "stalled", "waiting", "cold", "finished", "presumed_ended"];
 
 /**
@@ -341,6 +342,9 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   if (isRecord(by) && browser !== null && typeof by.here === "boolean") row.grid_browser = { id: browser, here: by.here };
   // How many messages wait for it, or did not go: absent for none.
   if (nonNegInt(raw.when_done) && raw.when_done > 0) row.when_done = raw.when_done;
+  // Who has the browser of its agent: absent while none is open.
+  const browserUser = oneOf(raw.browser, BROWSER_USERS);
+  if (browserUser !== null) row.browser = browserUser;
   // Whether it goes on by itself after a turn that failed, and how the last one did.
   const goOn = decodeGoOn(raw.go_on);
   if (goOn !== null) row.go_on = goOn;

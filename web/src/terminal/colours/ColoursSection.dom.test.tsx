@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The Colours choices of Settings > Terminal: what they start as, what a pick stores, and that a sample shows it.
 
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { forgetLooksForTest } from "@kb/ui/themes/looks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { COLOURS_KEY, TERMINAL_STYLES, resetTermStylesForTest, terminalColours } from "../termStyles";
 import ColoursSection from "./ColoursSection";
@@ -9,6 +10,7 @@ import ColoursSection from "./ColoursSection";
 beforeEach(() => {
   localStorage.clear();
   resetTermStylesForTest();
+  forgetLooksForTest();
   document.documentElement.setAttribute("data-kbc-theme", "kb-classic-dark");
 });
 afterEach(() => {
@@ -35,6 +37,23 @@ describe("ColoursSection", () => {
     expect(terminalColours()).toEqual({ mode: "light", light: "catppuccin", dark: "modus" });
     expect((screen.getByRole("radio", { name: /Catppuccin Latte/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByTestId("settings-term-kind") as HTMLSelectElement).value).toBe("light");
+  });
+
+  it("any other theme with a look of the kind can be named, and its sample shows it once it is loaded", async () => {
+    render(<ColoursSection />);
+    const light = [...(screen.getByTestId("settings-term-light-more") as HTMLSelectElement).options].map((o) => o.value);
+    const dark = [...(screen.getByTestId("settings-term-dark-more") as HTMLSelectElement).options].map((o) => o.value);
+    expect(light).toContain("paper");
+    expect(light).not.toContain("dracula");
+    expect(dark).toContain("dracula");
+    expect(dark).toContain("nord");
+    for (const shown of TERMINAL_STYLES) expect(dark).not.toContain(shown);
+
+    fireEvent.change(screen.getByTestId("settings-term-dark-more"), { target: { value: "dracula" } });
+    expect(terminalColours()).toEqual({ mode: "app", light: "app", dark: "dracula" });
+    const sample = () => screen.getByTestId("settings-term-dark-other").querySelector<HTMLElement>(".kb-colours__sample")!.style.background;
+    await waitFor(() => expect(sample()).toBe("rgb(40, 42, 54)"));
+    expect(within(screen.getByTestId("settings-term-dark")).queryAllByRole("radio").some((r) => (r as HTMLInputElement).checked)).toBe(false);
   });
 
   it("kb chooses light or dark for Claude and omp until that is switched off here", () => {

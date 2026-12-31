@@ -57,6 +57,7 @@ fresh() { rm -f "$LOG" "$LOG".*; }
 nobody='{"schema":"kb-needs/1","reached":true,"waiting":0,"working":2,"waiting_since":null,"just_started":false}'
 two='{"schema":"kb-needs/1","reached":true,"waiting":2,"working":3,"waiting_since":200,"just_started":false}'
 fresh_kb="${nobody/\"just_started\":false/\"just_started\":true}"
+unsure='{"schema":"kb-needs/1","reached":true,"waiting":null,"working":2,"waiting_since":null,"just_started":false,"not_known":1}'
 lost='{"schema":"kb-needs/1","reached":false,"waiting":null,"working":null,"waiting_since":null,"just_started":false}'
 waits_in() { # the document with one project where somebody waits
   jq -cn --argjson doc "$two" --argjson name "$1" \
@@ -68,6 +69,9 @@ bar() { NEEDS="$1" CODE="$2" sh "$recipes/kb-bar.sh"; }
 same "bar, nobody waits" "$(bar "$nobody" 0)" ""
 same "bar, two wait" "$(bar "$two" 3)" '{"text":"2 waiting","tooltip":"3 working","class":"active"}'
 same "bar, kb does not answer" "$(bar "$lost" 1 | jq -r .text)" "kb ?"
+same "bar, kb cannot be sure" "$(bar "$unsure" 1 | jq -r .text)" "kb ?"
+same "bar, kb was not told yet" "$(bar "${unsure/\"not_known\":1/\"not_known\":null}" 1 | jq -r .text)" "kb ?"
+same "bar, two wait and one is not known" "$(bar "${two/\}/,\"not_known\":1\}}" 3 | jq -r .tooltip)" "3 working, 1 not known"
 same "bar, no kb or one without the verb" "$(bar "" 127 | jq -r .text)" "kb ?"
 same "bar, kb has just started" "$(bar "$fresh_kb" 0 | jq -r .text)" "kb …"
 same "bar, one JSON line" "$(bar "$two" 3 | wc -l | tr -d ' ')" 1
@@ -85,7 +89,7 @@ for wm in sway hyprland; do
   fresh; NEEDS="$nobody" CODE=0 sh "$key" || fail "$wm: nobody waits is no error"
   [ ! -e "$LOG" ] && [ ! -e "$LOG.sway" ] && [ ! -e "$LOG.hypr" ] || fail "$wm: nobody waits, and something happened"
   fresh; if NEEDS="$lost" CODE=1 sh "$key"; then fail "$wm: kb does not answer, exit 0"; fi
-  same "$wm: kb does not answer" "$(cat "$LOG")" $'notify-send\nkb does not answer'
+  same "$wm: kb does not answer" "$(cat "$LOG")" $'notify-send\nkb cannot say who waits'
   fresh; NEEDS="$(waits_in null)" CODE=3 sh "$key"
   same "$wm: no project" "$(tail -n 1 "$LOG" | sed 's/^--app=//')" "http://localhost:4000/terminals?needs=1"
 done

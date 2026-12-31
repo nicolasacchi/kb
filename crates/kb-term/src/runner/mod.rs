@@ -17,6 +17,7 @@
 
 pub mod agents;
 pub mod anchor;
+pub mod browser;
 pub mod changes;
 pub mod composer;
 pub mod config;
@@ -40,6 +41,7 @@ pub mod media;
 pub mod memory;
 pub mod meta;
 pub mod outside;
+pub mod own_copy;
 pub mod paste;
 pub mod pause;
 pub mod persist;
@@ -153,6 +155,8 @@ pub enum RunnerError {
     /// (BPH-S1): the typed refusal the browser turns into "your text is
     /// kept".
     Pausing(String),
+    /// Something the shared browser refuses (BROWSER).
+    Browser(crate::wire::BrowserRefusal),
 }
 
 /// The guard that stopped a pause (BPH-S1). Every variant has its own wire
@@ -226,6 +230,7 @@ impl RunnerError {
             RunnerError::Way(code, _) => code,
             RunnerError::Outside(no) => no.code(),
             RunnerError::Pausing(_) => "pausing",
+            RunnerError::Browser(why) => why.code(),
         }
     }
 
@@ -235,6 +240,7 @@ impl RunnerError {
             RunnerError::InvalidId => "invalid session id".to_string(),
             RunnerError::InvalidHarness(h) => format!("unknown harness {h}"),
             RunnerError::Outside(no) => no.message().to_string(),
+            RunnerError::Browser(why) => why.sentence().to_string(),
             RunnerError::BadRequest(m)
             | RunnerError::NotFound(m)
             | RunnerError::TapTimeout(m)
@@ -431,6 +437,8 @@ pub struct Runner<S: Supervisor> {
     pub(crate) usage_limits: usage_limits::UsageLimits,
     /// Where the folders of the terminals stand in git.
     pub(crate) places: std::sync::Arc<place::Places>,
+    /// The separate copies that are made now, and what became of the last ones.
+    pub(crate) own_copies: std::sync::Arc<own_copy::OwnCopies>,
     /// The last reading of who loads the host: the next one makes rates of it.
     pub(crate) load: load::LoadState,
     /// Peer-uid accepted by the runner socket (this process's uid).
@@ -442,6 +450,8 @@ pub struct Runner<S: Supervisor> {
     /// Terminals in which the runner itself types right now ([`way::swap`]): the
     /// keys of everybody else wait for it.
     held: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The shared browsers of the terminals (BROWSER).
+    pub browsers: std::sync::Arc<browser::Browsers>,
 }
 
 impl Runner<DirectSupervisor> {
@@ -455,6 +465,7 @@ impl Runner<DirectSupervisor> {
             cfg.tap_bin.clone(),
         );
         Runner {
+            browsers: browser::Browsers::new(&cfg),
             cfg,
             tmux,
             supervisor,
@@ -469,6 +480,7 @@ impl Runner<DirectSupervisor> {
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
             places: std::sync::Arc::default(),
+            own_copies: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -482,6 +494,7 @@ impl Runner<SystemdSupervisor> {
     pub fn systemd(cfg: RunnerConfig) -> Self {
         let tmux = RealTmux::new(cfg.tmux_bin.clone());
         Runner {
+            browsers: browser::Browsers::new(&cfg),
             cfg,
             tmux,
             supervisor: SystemdSupervisor,
@@ -496,6 +509,7 @@ impl Runner<SystemdSupervisor> {
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
             places: std::sync::Arc::default(),
+            own_copies: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -511,6 +525,7 @@ impl<S: Supervisor> Runner<S> {
     pub(crate) fn with_supervisor(cfg: RunnerConfig, supervisor: S) -> Self {
         let tmux = RealTmux::new(cfg.tmux_bin.clone());
         Runner {
+            browsers: browser::Browsers::new(&cfg),
             cfg,
             tmux,
             supervisor,
@@ -525,6 +540,7 @@ impl<S: Supervisor> Runner<S> {
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
             places: std::sync::Arc::default(),
+            own_copies: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),

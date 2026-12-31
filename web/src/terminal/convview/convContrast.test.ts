@@ -6,6 +6,7 @@
 // not assumed.
 
 import { describe, expect, it } from "vitest";
+import { lookTokens, type Registry } from "@kb/ui/themes/derive";
 import { readTheme } from "../theme";
 import { contrastRatio, convThemeVars, mixSrgb, parseColor } from "./convTheme";
 
@@ -15,11 +16,15 @@ const css = nodeFs.readFileSync(here + "convview.css", "utf8");
 const sheet = (file: string): string => nodeFs.readFileSync(here + file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const themes = nodeFs.readFileSync(decodeURIComponent(new URL("../../../../ui/src/themes/themes.gen.css", import.meta.url).pathname), "utf8");
 
-const ids = [...themes.matchAll(/html:root\[data-kbc-theme="([^"]+)"\] \{/g)].map((m) => m[1]);
-const registry = JSON.parse(nodeFs.readFileSync(decodeURIComponent(new URL("../../../../crates/kb-code-server/themes/registry.json", import.meta.url).pathname), "utf8")) as { themes: { id: string }[] };
+const registry = JSON.parse(nodeFs.readFileSync(decodeURIComponent(new URL("../../../../crates/kb-code-server/themes/registry.json", import.meta.url).pathname), "utf8")) as Registry;
+/** The looks a page loads when they are chosen; the others are in the sheet. */
+const packed = new Map(registry.themes.filter((t) => t.pack).map((t) => [t.id, lookTokens(t)]));
+const ids = [...[...themes.matchAll(/html:root\[data-kbc-theme="([^"]+)"\] \{/g)].map((m) => m[1]), ...packed.keys()];
 
 /** What the view's root wears inline in this theme: the colours the terminal gets. */
 function varsOf(id: string): Record<string, string> {
+  const own = packed.get(id);
+  if (own) return convThemeVars(readTheme(null, { getPropertyValue: (name) => own[name] ?? "" }));
   const block = new RegExp(`html:root\\[data-kbc-theme="${id}"\\] \\{([\\s\\S]*?)\\n\\}`).exec(themes);
   expect(block, id).not.toBeNull();
   const token = (name: string): string => new RegExp(`\\s${name}:\\s*([^;]+);`).exec(block![1])?.[1] ?? "";

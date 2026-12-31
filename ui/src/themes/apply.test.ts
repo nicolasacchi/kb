@@ -27,6 +27,14 @@ describe("resolveThemeId", () => {
     expect(resolveThemeId("kb-classic", "system", false)).toBe("kb-classic-dark");
   });
 
+  it("a family with one look gets the host's default for the other kind, never a look of the wrong kind", () => {
+    expect(resolveThemeId("dracula", "dark", false)).toBe("dracula-dark");
+    expect(resolveThemeId("dracula", "light", false)).toBe("kb-classic-light");
+    expect(resolveThemeId("dracula", "system", true)).toBe("kb-classic-light");
+    expect(resolveThemeId("paper", "dark", false)).toBe("kb-classic-dark");
+    expect(resolveThemeId("dracula", "light", false, { builtinFamily: "kbc" })).toBeNull();
+  });
+
   it("picks the member matching an explicit appearance, and system from the injected OS flag", () => {
     expect(resolveThemeId("catppuccin", "dark", false)).toBe("catppuccin-mocha");
     expect(resolveThemeId("catppuccin", "light", false)).toBe("catppuccin-latte");

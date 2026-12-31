@@ -11,7 +11,8 @@
 //! design has already ruled that out; don't reach for a file here. What brings
 //! a row back is a living process that says it again: the runner's attestation
 //! ([`LiveRegistry::bind_attested`]) or an extension that resends its last
-//! beat ([`LiveRegistry::record_resent`]).
+//! beat ([`LiveRegistry::record_resent`]), or the program's own record of how it
+//! stands, asked for anew ([`LiveRegistry::record_stand`]).
 //!
 //! Bounded two ways so a fleet that runs for months never leaks:
 //! [`REGISTRY_CAP`] entries total (LRU-by-touch eviction on overflow) and
@@ -25,7 +26,7 @@
 //! the operator sees is computed, and can therefore be recomputed,
 //! explained, and corrected" principle (§5) demands.
 
-use crate::live_asks::{AskWhich, Asks, AsksMark};
+use crate::live_asks::{AskWhich, Asks, AsksMark, Recorded};
 use kb_core::sessions::live::{
     derive_state, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveState,
     LiveStatusInfo, RunPlace, ToldLine,
@@ -374,6 +375,22 @@ fn derived(r: &LiveRow, now_unix: i64) -> (LiveState, Confidence) {
     )
 }
 
+/// How sure the state of `sid` is: `observed` only when a beat told of it.
+fn said_by(
+    guessed: &HashSet<String>,
+    recorded: &HashSet<String>,
+    sid: &str,
+    beats: Confidence,
+) -> Confidence {
+    if guessed.contains(sid) {
+        Confidence::Presumed
+    } else if recorded.contains(sid) {
+        Confidence::Inferred
+    } else {
+        beats
+    }
+}
+
 /// What a beat does to the open questions when it does not say it itself
 /// (`Asks::of_beat`): `blocked` raises or confirms one, a `tool` heartbeat
 /// keeps them, every other event closes them all.
@@ -433,6 +450,10 @@ pub struct LiveRegistry {
     /// Sessions whose row [`Self::bind_attested`] made: nobody said how they
     /// stand. The first beat takes them out. Lock order: `inner` before this.
     guessed: Mutex<HashSet<String>>,
+    /// Sessions of which only the program's own record said how they stand
+    /// ([`Self::record_stand`]). The first beat takes them out. Locked after
+    /// `guessed`.
+    recorded: Mutex<HashSet<String>>,
 }
 
 /// DISPREBIND — why [`LiveRegistry::bind_attested`] bound nothing. Typed so a
@@ -599,6 +620,7 @@ impl LiveRegistry {
             }
         }
         guessed.remove(&row.session_id);
+        self.recorded().remove(&row.session_id);
         let mut out = Self::apply_beat(&mut g, row, now_unix, effect, false, Some(claimed));
         if is_guess {
             // The pages heard a guess, with the time of the guess.
@@ -607,6 +629,120 @@ impl LiveRegistry {
             out.previous_asks = None;
         }
         Some(out)
+    }
+
+    fn recorded(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.recorded.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How a session stands by its program's own record, for one that no beat
+    /// has told of since this daemon began: `row.last_activity_unix` is since
+    /// when, `asks` what it waits for. The raw facts of a beat and no more, so
+    /// [`derive_state`] decides here too. A terminal the runner attested stays.
+    ///
+    /// `None`, and nothing changes, when a beat was heard, the row ended or is
+    /// another harness's, the same was said before, or it is so old that the
+    /// session would be presumed ended.
+    pub fn record_stand(
+        &self,
+        row: LiveRow,
+        asks: Option<(BlockedRequest, Recorded)>,
+        now_ms: i64,
+    ) -> Option<RecordOutcome> {
+        let now_unix = now_ms / 1000;
+        if matches!(
+            derived(&row, now_unix).0,
+            LiveState::Finished | LiveState::PresumedEnded
+        ) {
+            return None;
+        }
+        let sid = row.session_id.clone();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut recorded = self.recorded();
+        if let Some(old) = g.get(&sid) {
+            // One that works says so with a new time at each look: news only
+            // when the old time makes it stand otherwise.
+            let works = row.holder == Holder::Agent
+                && asks.is_none()
+                && derived(old, now_unix).0 == derived(&row, now_unix).0;
+            let same = old.holder == row.holder
+                && (works || old.last_activity_unix == row.last_activity_unix)
+                && old.asks.open().is_empty() == asks.is_none();
+            let silent = guessed.contains(&sid) || recorded.contains(&sid);
+            if !silent || old.holder == Holder::Ended || old.harness != row.harness {
+                return None;
+            }
+            if same && !guessed.contains(&sid) {
+                return None;
+            }
+        }
+        let mut out =
+            Self::apply_beat(&mut g, row, now_unix, BlockEffect::Clear, false, Some(None));
+        if let (Some(row), Some((request, r))) = (g.get_mut(&sid), asks) {
+            Asks::recall(row, request, r, now_ms);
+            out.row = row.clone();
+        }
+        recorded.retain(|s| g.contains_key(s));
+        guessed.remove(&sid);
+        recorded.insert(sid);
+        out.confidence = Confidence::Inferred;
+        // The pages heard a guess, or nothing.
+        out.previous_state = None;
+        out.previous_blocked = None;
+        out.previous_asks = None;
+        Some(out)
+    }
+
+    /// The same for a session that beats told of, but not of this question: it
+    /// was asked before this daemon began. Its holder and its time stay.
+    pub fn recall_question(
+        &self,
+        sid: &str,
+        request: BlockedRequest,
+        recorded: Recorded,
+        now_ms: i64,
+    ) -> Option<RecordOutcome> {
+        let mut done = false;
+        let out = self.with_asks(sid, now_ms / 1000, |row| {
+            done = Asks::recall(row, request, recorded, now_ms);
+        });
+        out.filter(|_| done)
+    }
+
+    /// The program of `sid` still said at `seen_ms` that it waits. The outcome
+    /// only when kb was not sure of it any more.
+    pub fn confirm_question(
+        &self,
+        sid: &str,
+        seen_ms: i64,
+        now_unix: i64,
+    ) -> Option<RecordOutcome> {
+        let out = self.with_asks(sid, now_unix, |row| Asks::confirm(row, seen_ms))?;
+        (out.previous_asks != Some(out.row.asks.mark())).then_some(out)
+    }
+
+    /// Whether a beat of this daemon's run told of `sid`: a row that only the
+    /// runner or the program's record made has none.
+    pub fn was_heard(&self, sid: &str) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        g.contains_key(sid) && !guessed.contains(sid) && !self.recorded().contains(sid)
+    }
+
+    /// Whether anything but the attestation of the runner tells of `sid`.
+    pub fn is_known(&self, sid: &str) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        g.contains_key(sid) && !guessed.contains(sid)
+    }
+
+    /// The sessions the runner attested and nobody has told of.
+    pub fn guessed_ids(&self) -> HashSet<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        let known = |sid: &&String| g.get(*sid).is_some_and(|r| r.holder != Holder::Ended);
+        guessed.iter().filter(known).cloned().collect()
     }
 
     fn record_beat_inner(
@@ -622,6 +758,7 @@ impl LiveRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&row.session_id);
+        self.recorded().remove(&row.session_id);
         Self::apply_beat(&mut g, row, now_unix, effect, is_start, carry)
     }
 
@@ -874,7 +1011,10 @@ impl LiveRegistry {
         let row = g.get_mut(sid).filter(|r| r.holder != Holder::Ended)?;
         let before = Before::of(Some(&*row), now_unix);
         change(row);
-        Some(before.outcome(row, now_unix))
+        let mut out = before.outcome(row, now_unix);
+        let guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        out.confidence = said_by(&guessed, &self.recorded(), sid, out.confidence);
+        Some(out)
     }
 
     /// The row of `sid` as it is stored.
@@ -1000,10 +1140,14 @@ impl LiveRegistry {
     /// Every row, each with a freshly-derived `(state, confidence)` against
     /// `now_unix`. Order is whatever `HashMap` iteration gives — the caller
     /// (the `live-status` route) owns filtering/sorting, matching the
-    /// existing `sessions::list` fan-out's "collect then sort" shape.
+    /// existing `sessions::list` fan-out's "collect then sort" shape. A row that
+    /// only an attestation made is `presumed`: nobody said how it stands. One that
+    /// only the program's record made is `inferred`.
     pub fn snapshot(&self, now_unix: i64) -> Vec<(LiveRow, LiveState, Confidence)> {
         let policy = LivePolicy::default();
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        let recorded = self.recorded();
         g.values()
             .map(|r| {
                 let (state, confidence) = derive_state(
@@ -1013,6 +1157,7 @@ impl LiveRegistry {
                     kb_core::sessions::live::StateSource::Hook,
                     &policy,
                 );
+                let confidence = said_by(&guessed, &recorded, &r.session_id, confidence);
                 (r.clone().without_dead_claim(state), state, confidence)
             })
             .collect()
@@ -1094,6 +1239,8 @@ impl LiveRegistry {
     ) -> Option<(LiveRow, LiveState, Confidence)> {
         let policy = LivePolicy::default();
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let guessed = self.guessed.lock().unwrap_or_else(|e| e.into_inner());
+        let recorded = self.recorded();
         g.values()
             .filter(|r| r.term.as_deref() == Some(term) && r.term_bound_unix.is_some())
             .filter(|r| holds_term(r, now_unix, &policy))
@@ -1111,6 +1258,7 @@ impl LiveRegistry {
                     kb_core::sessions::live::StateSource::Hook,
                     &policy,
                 );
+                let confidence = said_by(&guessed, &recorded, &r.session_id, confidence);
                 (r.clone(), state, confidence)
             })
     }
@@ -1996,6 +2144,113 @@ pub(crate) mod tests {
         let out = reg.record_beat(row("a", Holder::Human, now + 5, now + 5), now + 5);
         assert_eq!(out.row.touches.len(), 1);
         assert_eq!(rels(&reg, now + 5), vec!["x.rs"]);
+    }
+
+    fn asked(since_ms: i64, seen_ms: i64) -> Option<(BlockedRequest, Recorded)> {
+        let request = serde_json::json!({"kind": "question"});
+        let request = BlockedRequest::from_wire(&request).unwrap();
+        Some((request, Recorded { since_ms, seen_ms }))
+    }
+
+    #[test]
+    fn what_a_program_says_of_itself_is_taken_only_while_no_beat_told_of_it() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let ms = now * 1000;
+        reg.bind_attested("term0001", 7, "a", "claude", None, now)
+            .unwrap();
+        assert!(!reg.is_known("a"), "an attestation is a guess");
+        assert_eq!(reg.snapshot(now)[0].2, Confidence::Presumed);
+
+        let mut waits = row("a", Holder::Agent, now - 600, now);
+        waits.pid = Some(7);
+        let at = asked(ms - 600_000, ms);
+        let out = reg.record_stand(waits.clone(), at.clone(), ms).unwrap();
+        assert!(out.row.blocked);
+        assert_eq!(out.row.blocked_since_unix, Some(now - 600));
+        assert_eq!(out.row.term.as_deref(), Some("term0001"));
+        assert_eq!(out.confidence, Confidence::Inferred, "as the list says");
+        assert_eq!(out.previous_state, None, "the pages heard a guess");
+        assert!(reg.is_known("a") && !reg.was_heard("a"));
+        assert_eq!(reg.snapshot(now)[0].2, Confidence::Inferred);
+        // The same again is no news.
+        assert!(reg.record_stand(waits.clone(), at, ms).is_none());
+
+        // It rests now.
+        let mut rests = row("a", Holder::Human, now + 5, now + 5);
+        rests.pid = Some(7);
+        let out = reg.record_stand(rests, None, ms + 5_000).unwrap();
+        assert!(!out.row.blocked);
+        assert_eq!(out.state, LiveState::Waiting);
+
+        // From the first beat on, only beats tell who holds it.
+        reg.record_beat(row("a", Holder::Agent, now + 9, now + 9), now + 9);
+        assert!(reg.was_heard("a"));
+        assert_eq!(reg.snapshot(now + 9)[0].2, Confidence::Observed);
+        let at = asked(ms, ms + 10_000);
+        assert!(reg.record_stand(waits, at, ms + 10_000).is_none());
+
+        // One that waits for longer than a silence counts is not brought back.
+        let old = row("b", Holder::Agent, now - 9 * 3600, now);
+        let at = asked(ms - 9 * 3_600_000, ms);
+        assert!(reg.record_stand(old, at, ms).is_none());
+        assert!(reg.row_of("b").is_none());
+    }
+
+    /// It waited for longer than a working turn may be silent.
+    #[test]
+    fn a_program_that_goes_on_after_a_long_wait_works() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let ms = now * 1000;
+        let since = now - 2 * 3600;
+        let waits = row("a", Holder::Agent, since, now);
+        let out = reg.record_stand(waits, asked(since * 1000, ms), ms);
+        let (id, _) = out.unwrap().row.asks.recorded().unwrap();
+        let which = AskWhich::Ids(vec![id]);
+        let out = reg.close_questions("a", &which, ms + 5_000, ms + 5_100);
+        assert_eq!(out.unwrap().confidence, Confidence::Inferred);
+        let works = |at| reg.record_stand(row("a", Holder::Agent, at, at), None, at * 1000);
+        assert_eq!(works(now + 5).unwrap().state, LiveState::Working);
+        assert_eq!(reg.snapshot(now + 5)[0].1, LiveState::Working);
+        assert!(works(now + 10).is_none(), "the same again is no news");
+    }
+
+    #[test]
+    fn a_question_from_before_the_start_is_added_to_a_session_that_was_heard() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let ms = now * 1000;
+        reg.record_beat(row("a", Holder::Human, now, now), now);
+        let (request, at) = asked(ms - 60_000, ms).unwrap();
+        let out = reg
+            .recall_question("a", request.clone(), at, ms + 100)
+            .unwrap();
+        assert!(out.row.blocked);
+        assert_eq!(out.row.holder, Holder::Agent);
+        // One question is not two.
+        let again = reg.recall_question("a", request.clone(), at, ms + 200);
+        assert!(again.is_none());
+        // The program says that it is over: the turn stands as it stood.
+        let (id, _) = out.row.asks.recorded().unwrap();
+        let which = AskWhich::Ids(vec![id]);
+        let out = reg
+            .close_questions("a", &which, ms + 5_000, ms + 5_100)
+            .unwrap();
+        assert!(!out.row.blocked);
+        assert_eq!(out.row.holder, Holder::Human);
+        assert_eq!(out.row.last_activity_unix, now);
+        // An end that was heard a moment ago is newer than a record.
+        let mut asks = row("a", Holder::Agent, now + 6, now + 6);
+        asks.blocked = true;
+        reg.record_beat(asks, now + 6);
+        reg.record_beat(row("a", Holder::Agent, now + 8, now + 8), now + 8);
+        let behind = Recorded {
+            since_ms: ms + 6_000,
+            seen_ms: ms + 9_000,
+        };
+        let out = reg.recall_question("a", request, behind, ms + 9_100);
+        assert!(out.is_none());
     }
 
     #[test]

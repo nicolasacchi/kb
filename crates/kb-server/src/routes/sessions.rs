@@ -20,6 +20,7 @@ use crate::middleware::error_to_problem_json;
 use crate::replay_cache::CacheKey;
 use crate::session_names::GivenNames;
 use crate::state::KbHandles;
+use crate::terminal::after_start::AfterStart;
 use axum::{
     extract::{ConnectInfo, Path, Query, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -11005,6 +11006,18 @@ pub(crate) fn emit_asks(state: &KbHandles, outcome: Option<&crate::live_registry
     }
 }
 
+/// The same of what was so before this daemon began: `resent`, so that no device
+/// is told of it once more.
+pub(crate) fn emit_resent(
+    state: &KbHandles,
+    outcome: Option<&crate::live_registry::RecordOutcome>,
+) {
+    if let Some(mut payload) = outcome.and_then(|o| session_state_event(state, o)) {
+        payload["resent"] = true.into();
+        state.bus.emit("session.state", payload);
+    }
+}
+
 /// Parse the beat's `at` field: RFC 3339 (`kb-beat.sh` emits `date -u
 /// +%Y-%m-%dT%H:%M:%SZ`), falling back to a bare unix-seconds integer
 /// (forward-compat for an adapter that skips the ISO round-trip). `None` on
@@ -11326,10 +11339,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         if let Some(term) = holds {
             crate::terminal::groups::follow(&state, &session_id, &term);
         }
-        if let Some(mut payload) = outcome.and_then(|o| session_state_event(&state, &o)) {
-            payload["resent"] = true.into();
-            state.bus.emit("session.state", payload);
-        }
+        emit_resent(&state, outcome.as_ref());
         state.terminals.asks.wake();
         return Json(ResendBeatResponse {
             ok: true,
@@ -11670,6 +11680,9 @@ pub struct LiveStatusRow {
 #[derive(Debug, Serialize)]
 pub struct LiveStatusResponse {
     pub sessions: Vec<LiveStatusRow>,
+    // What kb cannot know yet after its start: a count of the rows that ask is
+    // only complete without it.
+    pub after_start: AfterStart,
 }
 
 /// Query for `GET /api/sessions/live-status`.
@@ -12058,6 +12071,50 @@ async fn with_held(
     list
 }
 
+/// By session, the newest part of its capture: of those in `held`, and with
+/// `since` of all that were active since then.
+pub(crate) async fn captures(
+    state: &KbHandles,
+    since: Option<i64>,
+    held: &[String],
+) -> HashMap<String, kb_core::storage::sqlite::SessionRow> {
+    if since.is_none() && held.is_empty() {
+        return HashMap::new();
+    }
+    let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionRow>>> = Vec::new();
+    for (kb_name, ctx) in state.session_kbs() {
+        futs.push(Box::pin(async move {
+            let mut list = Vec::new();
+            if let Some(since) = since {
+                match ctx
+                    .storage
+                    .sessions_active_since(since, TIER0_SCAN_LIMIT)
+                    .await
+                {
+                    Ok(rows) => list = rows,
+                    Err(e) => {
+                        tracing::warn!(kb = %kb_name, error = %e, "sessions_active_since failed")
+                    }
+                }
+            }
+            tier0_rows(with_held(ctx, list, held).await)
+        }));
+    }
+    let mut out = HashMap::new();
+    for row in super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+    {
+        let sid = row
+            .segment_of
+            .clone()
+            .unwrap_or_else(|| row.session_id.clone());
+        out.entry(sid).or_insert(row);
+    }
+    out
+}
+
 /// `GET /api/sessions/live-status?state=&harness=&project=&limit=` —
 /// LSC-2's merged cockpit read (design §6 "Routes"): every registry entry
 /// (`source: "hook"`, `confidence: "observed"`) PLUS a Tier-0 degraded
@@ -12099,6 +12156,7 @@ pub async fn live_status(
         Some(Err(resp)) => return resp,
         None => Vec::new(),
     };
+    let after_start = crate::terminal::after_start::view(&state).await;
     let rows = live_rows(
         &state,
         &LiveRowsOpts {
@@ -12119,7 +12177,11 @@ pub async fn live_status(
         }
     }
 
-    let mut resp = Json(LiveStatusResponse { sessions: rows }).into_response();
+    let mut resp = Json(LiveStatusResponse {
+        sessions: rows,
+        after_start,
+    })
+    .into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp

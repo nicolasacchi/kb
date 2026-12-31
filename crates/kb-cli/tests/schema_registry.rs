@@ -546,6 +546,7 @@ fn sibling_hello_from_kb_identity_validates() {
             enabled: false,
             files: None,
             exec: false,
+            browser: false,
         },
         share: kb_server::routes::identity::ShareIdentity {
             configured: false,

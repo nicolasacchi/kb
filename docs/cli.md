@@ -1692,7 +1692,9 @@ kb sessions needs [--projects] [--follow] [--json] [--daemon URL]
                                     and prints a new line only on a change, also
                                     through a restart of kb. Never a title, a
                                     question or a path. Exit 0 nobody waits, 3
-                                    somebody waits, 1 kb does not answer, 2 usage.
+                                    somebody waits, 1 nobody can say (no answer, or
+                                    kb has just started and cannot know it yet:
+                                    `not_known`), 2 usage.
                                     Counted from live-status, no route of its own.
                                     Recipes for a desktop: docs/desktop.md
 kb sessions show <id> [--json] [--section a,b,..]

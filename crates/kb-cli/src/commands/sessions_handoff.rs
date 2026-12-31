@@ -915,8 +915,8 @@ struct Heard {
     term: Option<String>,
 }
 
-/// What kb knows of the session from its hooks. A row built from a capture says
-/// nothing about a process.
+/// What kb knows of the session from its hooks, or after a restart from the program
+/// itself. A row built from a capture says nothing about a process.
 async fn heard_from(own: &OwnSession, lk: &SourceLookup<'_>) -> Option<Heard> {
     let tool = own.harness.as_str();
     let path = format!("/api/sessions/live-status?harness={tool}");
@@ -925,8 +925,9 @@ async fn heard_from(own: &OwnSession, lk: &SourceLookup<'_>) -> Option<Heard> {
         .as_array()?
         .iter()
         .find(|row| row["session_id"].as_str() == Some(own.session_id.as_str()))?;
-    let goes_on = row["confidence"].as_str() == Some("observed")
-        && matches!(row["holder"].as_str(), Some("agent" | "human"));
+    let of_process =
+        row["confidence"].as_str() == Some("observed") || row["source"].as_str() == Some("hook");
+    let goes_on = of_process && matches!(row["holder"].as_str(), Some("agent" | "human"));
     goes_on.then(|| Heard {
         term: row["term"].as_str().map(str::to_string),
     })
@@ -2421,6 +2422,29 @@ mod tests {
             lk.daemon = fake_daemon(vec![live_row(holder, confidence, None)]).await;
             assert_eq!(in_use(Some(false), &hit, &own, &lk).await, None);
         }
+    }
+
+    /// kb has restarted: the runner told it of the session, and no beat yet.
+    #[tokio::test]
+    async fn a_session_a_restarted_kb_knows_from_its_program_runs_too() {
+        let (home, hit, own, proc_root) = free_omp_session();
+        let mut lk = lookup(home.path(), None);
+        lk.proc_root = proc_root.clone();
+        let (path, body) = live_row("human", "presumed", Some("t1"));
+        let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        body["sessions"][0]["source"] = "hook".into();
+        lk.daemon = fake_daemon(vec![(path, body.to_string())]).await;
+        fake::process(
+            &proc_root,
+            fake::PID,
+            &["omp"],
+            Path::new(&own.cwd),
+            Some("t1"),
+        );
+        assert_eq!(
+            in_use(Some(false), &hit, &own, &lk).await.as_deref(),
+            Some("the session is still running in the terminal t1")
+        );
     }
 
     #[tokio::test]

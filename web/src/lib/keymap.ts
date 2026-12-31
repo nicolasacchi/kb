@@ -274,6 +274,8 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "c", scope: "terminals", group: "Terminals", label: "Review changes: comment on the line, or on the file", actionId: "terminals.reviewComment", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
   { keys: "x", scope: "terminals", group: "Terminals", label: "Review changes: mark the file as seen", actionId: "terminals.reviewSeen", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
   { keys: "Escape", scope: "terminals", group: "Terminals", label: "Close the agent that is open, large or in the Agents tab", actionId: "terminals.agentClose", when: "terminal/agents/AgentLarge.tsx, ?agent=, and terminal/rail/agents/AgentsRail.tsx, never while the pane or a text field has focus" },
+  { keys: "F6", scope: "terminals", group: "Terminals", label: "Browser: between the page and the buttons, while you use it", actionId: "terminals.browserLeave", when: "terminal/browser/TypeBar.tsx and BrowserView.tsx, ?browser=" },
+  { keys: "Escape", scope: "terminals", group: "Terminals", label: "Browser: close it (goes to the page while you type there)", actionId: "terminals.browserClose", when: "terminal/browser/BrowserView.tsx, ?browser=, never while the pane or a text field has focus" },
   { keys: "Escape", scope: "terminals", group: "Terminals", label: "Review changes: close what is on top", actionId: "terminals.reviewClose", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not

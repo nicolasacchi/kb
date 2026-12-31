@@ -9,6 +9,9 @@ const TAIL_HELD = 200;
 /** One minute of the page's three-second poll. */
 const TAIL_POLLS = 20;
 const AWAY_MS = 10_000;
+/** The long list, and how many of it are visited. */
+const MANY_TERMINALS = 20;
+const TOUR = 9;
 /** Typed one after the other on an empty line. The first letter is in no other line of the terminal. */
 const KEYS = "qwertyuiopasdfghjklzxcvbnm";
 const STREAM = { seconds: 10, perSecond: 50, lines: 60 };
@@ -20,6 +23,17 @@ const median = (xs) => {
   return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
 };
 const sum = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
+
+/** Several switches as one result: times and costs per switch, traffic for all of them. */
+const tour = (trips) => ({
+  ownMs: median(trips.map((t) => t.ownMs)),
+  rightMs: median(trips.map((t) => t.rightMs)),
+  worstMs: Math.max(...trips.map((t) => t.rightMs)),
+  settledMs: median(trips.map((t) => t.settledMs)),
+  ...Object.fromEntries(["scriptMs", "layoutMs", "styleMs", "taskMs"].map((k) => [k, sum(trips, k) / trips.length])),
+  ...Object.fromEntries(["kib", "requests", "sockets", "tickets", "takes", "unparks", "unparksEarly"].map((k) => [k, sum(trips, k)])),
+  trips: trips.map((t) => t.rightMs),
+});
 
 /**
  * One sitting with three terminals: open one from the hub, switch to one never opened, go back to
@@ -47,20 +61,23 @@ async function switches(s) {
     await s.calm();
     trips.push(await s.switchTo(id));
   }
-  out.push({
-    scenario: "ten-switches",
-    values: {
-      ownMs: median(trips.map((t) => t.ownMs)),
-      rightMs: median(trips.map((t) => t.rightMs)),
-      worstMs: Math.max(...trips.map((t) => t.rightMs)),
-      settledMs: median(trips.map((t) => t.settledMs)),
-      ...Object.fromEntries(["scriptMs", "layoutMs", "styleMs", "taskMs"].map((k) => [k, sum(trips, k) / trips.length])),
-      ...Object.fromEntries(["kib", "requests", "sockets", "tickets", "takes"].map((k) => [k, sum(trips, k)])),
-      ...(await s.memory()),
-      trips: trips.map((t) => t.rightMs),
-    },
-  });
+  out.push({ scenario: "ten-switches", values: { ...tour(trips), ...(await s.memory()) } });
   return out;
+}
+
+/** A long list: nine of twenty terminals one after the other, and back to the first the same way. */
+async function switchMany(s) {
+  await s.load("/terminals", '[data-testid="hub-row"][data-term="t1"]');
+  await s.openFromHub("t1");
+  const there = Array.from({ length: TOUR - 1 }, (_, i) => `t${i + 2}`);
+  const back = Array.from({ length: TOUR - 1 }, (_, i) => `t${TOUR - 1 - i}`);
+  const trips = [];
+  for (const id of [...there, ...back]) {
+    s.terminal(id).mark();
+    await s.calm();
+    trips.push(await s.switchTo(id));
+  }
+  return [{ scenario: "switch-many", values: { ...tour(trips), ...(await s.memory()) } }];
 }
 
 /** Ten seconds of output with the conversation closed. */
@@ -235,6 +252,7 @@ async function tail(s) {
  */
 export const GROUPS = {
   switch: { run: switches, daemon: () => ({}), over: ["device", "history", "rtt"] },
+  "switch-many": { run: switchMany, daemon: () => ({ terminals: MANY_TERMINALS }), over: ["device"] },
   "deep-link": { run: (s) => link(s, "link-terminal", "t1", s.screenOf("t1")), daemon: () => ({}), over: ["device", "rtt"] },
   "deep-link-conversation": {
     run: (s) => link(s, "link-conversation", "c1", { what: "conversation", marker: turnMarker(s.daemon.capture.newest) }),

@@ -37,6 +37,11 @@ export interface PooledEngine {
   bytes(): number;
   /** Not on screen, socket open or closed. Refuses input and page effects. */
   setParked(parked: boolean): void;
+  /**
+   * Parked, and about to be shown: a tap that stopped sending goes on now. False: it was not shown,
+   * so the tap stops again. Everything else of a parked engine stays, and nothing happens without such a tap.
+   */
+  setComing(coming: boolean): void;
   /** The browser tab hid or showed (a shown engine releases its socket after three minutes hidden). */
   setHidden(hidden: boolean): void;
   /** The open socket carries nothing while parked: the tap stopped sending. It may stay open. */
@@ -62,6 +67,9 @@ export const POOL_LIMITS = {
   phone: { kept: 3, openSockets: 1, sleepAfterMs: 20_000, dropAfterMs: 10 * 60_000, bytes: 64 * 1024 * 1024 },
 } as const;
 
+/** A press that has not led to its terminal by now does not: the tap is told to be silent again. */
+export const COMING_MS = 3000;
+
 interface Entry {
   readonly termId: string;
   readonly engine: PooledEngine;
@@ -73,6 +81,8 @@ interface Entry {
   shownAt: number;
   usedAt: number;
   timer: ReturnType<typeof setTimeout> | null;
+  /** Runs from a press until the terminal is shown, COMING_MS at most. */
+  comingTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /** The kept engines. Insertion order is the opening order, and never changes while one is held. */
@@ -142,6 +152,21 @@ function disarm(e: Entry): void {
   e.timer = null;
 }
 
+/** Its output may come from now on; unless it is shown soon, it stops again and the socket costs nothing as before. */
+function startComing(e: Entry): void {
+  stopComing(e);
+  e.engine.setComing(true);
+  e.comingTimer = setTimeout(() => {
+    e.comingTimer = null;
+    e.engine.setComing(false);
+  }, COMING_MS);
+}
+
+function stopComing(e: Entry): void {
+  if (e.comingTimer !== null) clearTimeout(e.comingTimer);
+  e.comingTimer = null;
+}
+
 /** Parked with its socket open: it sleeps after a while, or, when the socket costs nothing, stays until it is dropped. */
 function armParked(e: Entry): void {
   const { sleepAfterMs, dropAfterMs } = POOL_LIMITS[e.engine.kind];
@@ -164,6 +189,7 @@ function putToSleep(e: Entry): void {
 
 function drop(e: Entry): void {
   disarm(e);
+  stopComing(e);
   if (coming === e) coming = null;
   privates.delete(e);
   if (pool.get(e.termId) === e) pool.delete(e.termId);
@@ -229,6 +255,7 @@ export function acquireEngine<E extends PooledEngine>(
   coming = null;
   if (held !== undefined && reusable(held, kind)) {
     disarm(held);
+    stopComing(held);
     held.token = token;
     held.shown = true;
     held.asleep = false;
@@ -239,7 +266,17 @@ export function acquireEngine<E extends PooledEngine>(
     return { engine: held.engine as E, token, reused: true, listed: true };
   }
   const engine = make();
-  const entry: Entry = { termId, engine, token, shown: true, asleep: false, shownAt: token, usedAt: token, timer: null };
+  const entry: Entry = {
+    termId,
+    engine,
+    token,
+    shown: true,
+    asleep: false,
+    shownAt: token,
+    usedAt: token,
+    timer: null,
+    comingTimer: null,
+  };
   const listed = held?.shown !== true;
   bindPage();
   if (listed) {
@@ -300,8 +337,8 @@ export function clearPool(): void {
 }
 
 /**
- * The reader is about to open this terminal (press, Enter, a key): wake a sleeping engine, else pre-mint a
- * ticket. Nothing for one that opens as its conversation: it is not connected before the reader asks for it.
+ * The reader is about to open this terminal (press, Enter, a key): wake a sleeping engine, let a silent one
+ * go on, else pre-mint a ticket. Nothing for one that opens as its conversation: it is not connected before the reader asks for it.
  */
 export function prepareTerminal(termId: string): void {
   if (opensAsConversation(termId)) return;
@@ -316,6 +353,7 @@ export function prepareTerminal(termId: string): void {
   e.usedAt = ++stamp;
   coming = e;
   armParked(e);
+  startComing(e);
   e.engine.wake();
   trim(e.engine.kind);
   changed();

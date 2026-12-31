@@ -28405,6 +28405,7 @@ async fn boot_with_terminal(fake: &FakeRunner) -> (tempfile::TempDir, std::net::
         files: None,
         max_terms: None,
         exec: None,
+        browser: None,
         pause: None,
         move_in: None,
     };
@@ -29822,6 +29823,7 @@ async fn hint_boot(fake: &FakeRunner) -> (tempfile::TempDir, std::net::SocketAdd
         files: None,
         max_terms: None,
         exec: None,
+        browser: None,
         pause: None,
         move_in: None,
     };

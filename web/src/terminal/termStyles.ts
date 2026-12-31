@@ -13,8 +13,10 @@
 // program that does not follow a change can be drawn against it, and only when the reader says so here.
 
 import type { ITheme } from "@xterm/xterm";
-import { THEME_APPLIED_EVENT, prefersLight } from "@kb/ui/themes/apply";
-import { KBC_THEMES } from "@kb/ui/themes/registry.gen";
+import { DEFAULT_FAMILY, THEME_APPLIED_EVENT, prefersLight } from "@kb/ui/themes/apply";
+import { THEME_INDEX } from "@kb/ui/themes/index.gen";
+import { lookTokens } from "@kb/ui/themes/lookTokens";
+import { keepLook, loadLook, lookReady, themeRef } from "@kb/ui/themes/looks";
 import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 import { readTheme } from "./theme";
 import { isTelling, subscribeLooks, toldLook, type Told } from "./toldLook";
@@ -22,10 +24,10 @@ import { isTelling, subscribeLooks, toldLook, type Told } from "./toldLook";
 export type TerminalKind = "light" | "dark";
 export type KindMode = "app" | TerminalKind | "system";
 
-/** The styles on offer: families of the theme registry, each with a light and a dark half. */
+/** The styles shown first: families of the theme registry, each with a light and a dark half. Every other family can be named too. */
 export const TERMINAL_STYLES = ["kb-classic", "github", "catppuccin", "solarized", "flexoki", "gruvbox", "modus"] as const;
-/** "app" is the app's own theme, or its other half when the terminal is of the other kind. */
-export type TerminalStyle = "app" | (typeof TERMINAL_STYLES)[number];
+/** A family of the registry, or "app": the app's own theme, or its other half when the terminal is of the other kind. */
+export type TerminalStyle = string;
 
 export interface TerminalColours {
   mode: KindMode;
@@ -46,7 +48,7 @@ export const MAX_LOOKS = 64;
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export const isKindMode = (v: unknown): v is KindMode => v === "app" || v === "light" || v === "dark" || v === "system";
-const isStyle = (v: unknown): v is TerminalStyle => v === "app" || (TERMINAL_STYLES as readonly unknown[]).includes(v);
+const isStyle = (v: unknown): v is TerminalStyle => v === "app" || THEME_INDEX.some((t) => t.family === v);
 
 // ------------------------------------------------------------------ the stores
 
@@ -119,6 +121,11 @@ export function setTerminalColours(next: Partial<TerminalColours>): void {
   const v = { ...terminalColours(), ...next };
   colours = v;
   writeJson(COLOURS_KEY, v.mode === "app" && v.light === "app" && v.dark === "app" && !v.ownTheme ? null : v);
+  // One this page has already, since it was tried as the app's theme, is not loaded below, so it is kept here.
+  for (const kind of ["light", "dark"] as const) {
+    const id = lookId(v[kind], kind);
+    if (id !== undefined && lookReady(id)) keepLook(id);
+  }
   changed();
 }
 
@@ -160,8 +167,10 @@ function dropOverruled(): void {
 function pageTheme(): { id: string | null; family: string | null; kind: TerminalKind } {
   const root = document.documentElement;
   const id = root.getAttribute("data-kbc-theme");
-  const theme = KBC_THEMES.find((t) => t.id === id);
-  if (theme) return { id: theme.id, family: theme.family, kind: theme.appearance };
+  const theme = themeRef(id);
+  // A family without a look for the page's kind has another's stand in for it (`apply.ts`); its own is still the one
+  // for a terminal of the other kind.
+  if (theme) return { id: theme.id, family: root.getAttribute("data-kbc-family") ?? theme.family, kind: theme.appearance };
   const said = root.getAttribute("data-theme");
   return { id: null, family: null, kind: said === "light" || (said === "system" && prefersLight()) ? "light" : "dark" };
 }
@@ -252,8 +261,30 @@ export function setTerminalKind(termId: string, kind: TerminalKind): void {
 
 // ------------------------------------------------------------------ the style
 
-const half = (family: string, kind: TerminalKind): string | null =>
-  KBC_THEMES.find((t) => t.family === family && t.appearance === kind)?.id ?? null;
+const lookId = (family: string, kind: TerminalKind): string | undefined => THEME_INDEX.find((t) => t.family === family && t.appearance === kind)?.id;
+
+/** Looks being loaded for a terminal: every part of a page that draws one asks, and one answer goes to all of them. */
+const awaited = new Set<string>();
+
+/**
+ * The look of a family for this kind; the app's default one where the family has none. A look that has to be loaded is
+ * the default's too until it is here, and everything that draws a terminal asks again then.
+ */
+function half(family: string, kind: TerminalKind): string | null {
+  const byDefault = `${DEFAULT_FAMILY}-${kind}`;
+  const id = lookId(family, kind);
+  if (id === undefined) return byDefault;
+  if (lookReady(id)) return id;
+  if (awaited.has(id)) return byDefault;
+  awaited.add(id);
+  void loadLook(id).then((ok) => {
+    awaited.delete(id);
+    if (!ok) return;
+    keepLook(id);
+    changed();
+  });
+  return byDefault;
+}
 
 /** The theme a style stands for in terminals of this kind; null where the page wears none of ours. */
 export function styleThemeId(style: TerminalStyle, kind: TerminalKind): string | null {
@@ -261,7 +292,7 @@ export function styleThemeId(style: TerminalStyle, kind: TerminalKind): string |
   const page = pageTheme();
   // The page's very theme, not the first of its family and kind: a family may hold two dark ones.
   if (page.kind === kind) return page.id;
-  return half(page.family ?? "kb-classic", kind);
+  return half(page.family ?? DEFAULT_FAMILY, kind);
 }
 
 /** The theme terminal `termId` wears, and whether that is another one than the page's. */
@@ -273,7 +304,7 @@ export function terminalThemeId(termId: string): { id: string | null; other: boo
 
 /** xterm's palette for a theme of the registry; null (or an id it does not hold) reads the page's own tokens. */
 export function xtermTheme(themeId: string | null, profileTheme: unknown = null): ITheme {
-  const tokens = themeId === null ? undefined : TERMINAL_TOKENS[themeId];
+  const tokens = themeId === null ? undefined : (TERMINAL_TOKENS[themeId] ?? lookTokens(themeId));
   return tokens ? readTheme(profileTheme, { getPropertyValue: (name) => tokens[name] ?? "" }) : readTheme(profileTheme);
 }
 

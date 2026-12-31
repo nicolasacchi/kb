@@ -24,6 +24,7 @@ export class FakeTermSession implements Pick<TermSession, keyof TermSession> {
   nudge(): void {}
   setHidden(_hidden: boolean): void {}
   setParked(_parked: boolean): void {}
+  setComing(_coming: boolean): void {}
   isQuiet(): boolean {
     return false;
   }

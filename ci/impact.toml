@@ -184,6 +184,12 @@ kind = "cfg-test"
 reason = "include_str! inside `#[cfg(test)] mod tests`: cargo build does not compile it into the kb-server binary"
 
 [[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/browser.rs"
+path = "crates/kb-term/tests/golden-browser/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
 file = "crates/kb-server/src/terminal/runner_client.rs"
 path = "crates/kb-term/tests/golden/"
 kind = "cfg-test"
@@ -523,6 +529,8 @@ reads = [
   # ui/src/{marks,notice}.contrast.test.ts, ui/src/themes/{kbClassic,registry.gen}.test.ts,
   # ui/scripts/{gen-themes,theme-lint}.mjs
   "crates/kb-code-server/themes/registry.json",
+  # ui/src/themes/registry.gen.test.ts: the licence of the imported themes
+  "THIRD-PARTY-LICENSES.md",
   # ui/src/tokens.test.ts parses this one file (it follows no @import)
   "web-code/src/styles/tokens.css",
 ]

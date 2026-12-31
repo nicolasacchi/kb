@@ -23,6 +23,8 @@ const M = {
   sockets: ["Sockets opened", "less"],
   tickets: ["Tickets", "less"],
   openSockets: ["Sockets open after", null],
+  unparks: ["Silent connections told to go on", null],
+  unparksEarly: ["of them before the page changed", "more"],
   heapMib: ["Heap, MiB", "less"],
   buffersMib: ["Buffers, MiB", null],
   heapGrowthMib: ["Heap growth, MiB", "less"],
@@ -42,6 +44,7 @@ const M = {
 };
 
 const COST = ["scriptMs", "layoutMs", "styleMs"];
+const TRAFFIC = ["kib", "requests", "tickets", "sockets"];
 const LINK = ["paintMs", "rightMs", "settledMs", "requests", "chain", "kib", "tickets", "sockets"];
 const SCENARIOS = {
   "link-terminal-empty": ["A terminal's address, nothing in the browser's cache", LINK],
@@ -50,10 +53,14 @@ const SCENARIOS = {
   "link-conversation-filled": ["The address of a terminal that opens as its conversation, cache filled", LINK],
   "first-open": ["First open of a terminal, from the hub", ["rightMs", "settledMs", ...COST, "kib", "sockets", "heapMib", "buffersMib"]],
   "switch-new": ["Switch to a terminal never opened", ["rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets"]],
-  "switch-back": ["Switch back to a terminal seen ten seconds ago", ["ownMs", "rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets"]],
+  "switch-back": ["Switch back to a terminal seen ten seconds ago", ["ownMs", "rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets", "unparks", "unparksEarly"]],
   "ten-switches": [
     "Ten switches between three terminals (times and costs per switch, traffic for all ten)",
-    ["ownMs", "rightMs", "worstMs", "settledMs", ...COST, "kib", "sockets", "openSockets", "heapMib", "buffersMib"],
+    ["ownMs", "rightMs", "worstMs", "settledMs", ...COST, ...TRAFFIC, "openSockets", "unparks", "unparksEarly", "heapMib", "buffersMib"],
+  ],
+  "switch-many": [
+    "Nine of twenty terminals and back, sixteen switches (times per switch, traffic for all of them)",
+    [...TRAFFIC, "openSockets", "unparks", "unparksEarly", "ownMs", "rightMs", "settledMs", ...COST, "heapMib", "buffersMib"],
   ],
   "key-echo": ["One key at a time, typed and shown (26 keys)", ["echoMs", "worstEchoMs", "scriptMs", "taskMs"]],
   stream: ["Ten seconds of output, conversation closed", ["lagMs", "behindLines", ...COST, "taskMs", "fps", "over50", "longestMs", "heapGrowthMib"]],

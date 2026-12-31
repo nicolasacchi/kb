@@ -27,6 +27,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod browser;
+pub use browser::*;
+
 /// The wire protocol name for this contract.
 pub const PROTO: &str = "kb-term/1";
 
@@ -1007,6 +1010,32 @@ pub enum Request {
         /// The folder, absolute.
         cwd: String,
     },
+    /// What a separate copy of the project `cwd` is in would be: whether one can
+    /// be made, its name and what stays behind (see `runner::own_copy`).
+    /// READ-ONLY; the runner answers [`CopyPlanData`]. An older runner answers
+    /// `bad-request` (unknown variant `copy_plan`).
+    CopyPlan {
+        /// The folder a session was to start in, absolute.
+        cwd: String,
+        /// What the copy is called after; absent for the day.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Make a separate copy of the project `cwd` is in, on a new branch (see
+    /// `runner::own_copy`). It only adds. The runner answers [`OwnCopyData`]
+    /// after some seconds at most: `making` means ask again with the same words.
+    /// The same `key` never makes a second copy. An older runner answers
+    /// `bad-request` (unknown variant `make_copy`).
+    MakeCopy {
+        /// The folder a session was to start in, absolute.
+        cwd: String,
+        /// What the copy is called after; absent for the day.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The caller's own word for this one copy: 8 to 64 letters, digits
+        /// and hyphens.
+        key: String,
+    },
     /// Search one text in the screen and the scroll-back of every session,
     /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
     /// [`SearchData`], which says how many sessions it did not get to. An
@@ -1374,6 +1403,72 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<Profile>,
     },
+    /// How the browser of a terminal is (BROWSER). READ-ONLY; it starts none.
+    /// This op, `browser_take`, `browser_give`, `browser_input`, `browser_keep`
+    /// and `browser_forget` answer the types of the same name; a refusal is a
+    /// [`BrowserRefusal`]. An older runner answers `bad-request` (unknown
+    /// variant) and does not list the capability [`BROWSER_CAPABILITY`].
+    BrowserStatus {
+        /// Session id.
+        id: String,
+    },
+    /// The person drives from now on: the agent's calls end and new ones are
+    /// refused. Answers [`BrowserTakeData`]. It ends an earlier hold.
+    BrowserTake {
+        /// Session id.
+        id: String,
+        /// The view that asked ([`BrowserViewData`]), so that it knows itself.
+        view: String,
+    },
+    /// Empty the password fields and let the agent in again. Answers
+    /// [`BrowserGiveData`].
+    BrowserGive {
+        /// Session id.
+        id: String,
+        /// The hold of the take.
+        hold: Hidden,
+    },
+    /// What the person did, in order. Answers [`BrowserInputData`].
+    BrowserInput {
+        /// Session id.
+        id: String,
+        /// The hold of the take.
+        hold: Hidden,
+        /// Number of the batch, from 1 at each take. The number of the batch
+        /// before is answered again and done only once.
+        seq: u64,
+        /// The page the person saw ([`BrowserPage::n`]).
+        page: u32,
+        /// 1 to [`BROWSER_EVENTS_MAX`] events.
+        events: Vec<BrowserEvent>,
+    },
+    /// Keep the logins of this browser for its project, or not. Answers
+    /// [`BrowserStatus`].
+    BrowserKeep {
+        /// Session id.
+        id: String,
+        /// Whether they stay when the browser closes.
+        keep: bool,
+    },
+    /// Close the browser and delete its logins, the kept ones of the project
+    /// too. Answers [`BrowserStatus`].
+    BrowserForget {
+        /// Session id.
+        id: String,
+    },
+    /// Watch: like `stream` the last request of its connection. After the ok
+    /// envelope with [`BrowserViewData`] both sides send envelopes of
+    /// [`ENV_TEXT`] ([`BrowserServerFrame`], [`BrowserClientFrame`]) and, runner
+    /// to page, of [`ENV_BINARY`] (a picture, see [`encode_browser_frame`]). The
+    /// bodies carry no viewer id. Pictures are made only while one is open.
+    BrowserView {
+        /// Session id.
+        id: String,
+        /// The room for the picture ([`BROWSER_VIEW_PX`]).
+        w: u16,
+        /// Its height.
+        h: u16,
+    },
 }
 
 /// Every runner RPC op name (the snake_case serde tags of [`Request`]), in
@@ -1407,6 +1502,8 @@ pub const RUNNER_OPS: &[&str] = &[
     "swapped",
     "make_folder",
     "place",
+    "copy_plan",
+    "make_copy",
     "search",
     "viewer_open",
     "viewer_close",
@@ -1435,6 +1532,13 @@ pub const RUNNER_OPS: &[&str] = &[
     "exec",
     "typed",
     "stream",
+    "browser_status",
+    "browser_take",
+    "browser_give",
+    "browser_input",
+    "browser_keep",
+    "browser_forget",
+    "browser_view",
 ];
 
 /// What a newer runner can do beyond the base op set, listed on the `ping`
@@ -1447,7 +1551,8 @@ pub const RUNNER_OPS: &[&str] = &[
 /// and `fs_tail` may carry `side`), and `holders` (`session_holders`), and `ways`
 /// (`copy`, `swap` and `swapped`; the host's `kb` may still be too old, which
 /// `copy` says as `copy:too_old`), and `outside_end` (`outside_check` and
-/// `outside_end`; not listed on a kernel without pidfd). An older runner answers `ping` without the key,
+/// `outside_end`; not listed on a kernel without pidfd), and `browser` (the
+/// `browser_*` ops). An older runner answers `ping` without the key,
 /// which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
@@ -1461,6 +1566,7 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
     "holders",
     "ways",
     "outside_end",
+    BROWSER_CAPABILITY,
 ];
 
 /// Longest `rules` of a launch.
@@ -1616,6 +1722,102 @@ pub struct FolderData {
     pub created: bool,
     /// The git repository in it.
     pub git: FolderGit,
+}
+
+/// Whether a separate copy of a project can be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyPlanState {
+    /// It can.
+    Ready,
+    /// This host has no git.
+    NoGit,
+    /// The folder is in no repository, or in a bare one.
+    NotARepo,
+    /// The repository has no commit yet.
+    NoCommit,
+    /// It has other repositories in it (submodules).
+    Submodules,
+    /// It has no main folder with its `.git` in it.
+    NoMain,
+}
+
+/// `Request::CopyPlan` answer. Only `ready` has the other facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyPlanData {
+    /// Whether one can be made.
+    pub state: CopyPlanState,
+    /// The main folder of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
+    /// The name the copy and its branch would have now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The branch the main folder is on; absent when it is on none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Changed files in the main folder that no commit has. Absent when they
+    /// could not be counted in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<u32>,
+}
+
+/// How far a separate copy is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OwnCopyState {
+    /// Not ready yet: ask again.
+    Making,
+    /// It is there.
+    Made,
+    /// It will not be: `why` says the reason, `folder` what was left.
+    Failed,
+}
+
+/// Why a separate copy was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OwnCopyWhy {
+    /// None can be made of this project (any more).
+    NotPossible,
+    /// Where the copies go is a link or a file.
+    Blocked,
+    /// There is no permission to write there.
+    Denied,
+    /// The disk is full.
+    Full,
+    /// It took too long.
+    Slow,
+    /// The runner stopped while it was made.
+    Stopped,
+    /// Git or the disk failed.
+    Failed,
+}
+
+/// `Request::MakeCopy` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnCopyData {
+    /// How far it is.
+    pub state: OwnCopyState,
+    /// The folder of the copy. With `failed`: what was made of it and left as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Where a session starts in it: the same folder of the project as was asked
+    /// for, when the copy has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Its new branch, which is its name too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The branch it was made from; absent when the main folder was on none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The project's `CLAUDE.local.md` went along.
+    #[serde(default)]
+    pub local_notes: bool,
+    /// Only with `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<OwnCopyWhy>,
 }
 
 /// Success payload for `search`.
@@ -1896,6 +2098,54 @@ pub struct SessionHolder {
     pub started_unix: Option<i64>,
     /// Where it runs.
     pub place: HolderPlace,
+    /// How the program itself says it stands, right now. Absent for omp, for a
+    /// Claude that writes no status, and from an older runner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<HolderStand>,
+}
+
+/// How a program says it stands, in its own record. Closed words only: nothing
+/// of what it asks or shows is in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HolderStand {
+    /// What it does.
+    pub status: HolderStatus,
+    /// What it waits for; only with `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<HolderWait>,
+    /// Since when (unix milliseconds).
+    pub since_ms: i64,
+}
+
+/// What a program does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HolderStatus {
+    /// A turn runs.
+    Busy,
+    /// Its turn is over, or none began.
+    Idle,
+    /// No dialog is open and a shell command of it runs. Claude 2.1.358 writes
+    /// it and documents it nowhere, so whose turn it is stays open.
+    Shell,
+    /// A dialog is open.
+    Waiting,
+    /// A word this runner does not know.
+    Other,
+}
+
+/// What the open dialog of a program is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HolderWait {
+    /// An approval, its own or of a helper or the sandbox.
+    Permission,
+    /// A question to the person.
+    Question,
+    /// A dialog the person opened: nobody asks anything.
+    Dialog,
+    /// A word this runner does not know, or none.
+    Other,
 }
 
 /// A live program of which the runner cannot tell which session it holds, or
@@ -2256,6 +2506,20 @@ pub struct FsChangesPlace {
     /// `origin/main` where the local one is behind. Only with commits of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare_with: Option<String>,
+    /// Only for the session's own folder, and only when that is a copy in the
+    /// place where kb makes them: where its work can go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_copy: Option<FsOwnCopy>,
+}
+
+/// Where the work of a copy that kb made can go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsOwnCopy {
+    /// The branch the main folder is on now; absent when it is on none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_branch: Option<String>,
+    /// The project has a remote.
+    pub remote: bool,
 }
 
 /// One copy of an `fs_copies` reply.
@@ -2459,6 +2723,9 @@ pub struct SessionInfo {
     /// Where `cwd` stands in git; absent while nobody could say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<PlaceData>,
+    /// Who has its browser (BROWSER); absent when none runs or ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserState>,
     /// Label, pin and title: three more fields of the row, all there or all
     /// absent.
     #[serde(flatten)]
@@ -3406,6 +3673,7 @@ mod bph_s1_wire_tests {
             "agents",
             "holders",
             "outside_end",
+            "browser",
         ] {
             assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
         }

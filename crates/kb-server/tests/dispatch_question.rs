@@ -78,6 +78,11 @@ struct Stack {
 }
 
 async fn boot(opts: Opts) -> Stack {
+    boot_with(opts, |_| ()).await
+}
+
+/// `seed` runs on the folder before the daemon starts.
+async fn boot_with(opts: Opts, seed: impl FnOnce(&KbPaths)) -> Stack {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
@@ -113,6 +118,7 @@ async fn boot(opts: Opts) -> Stack {
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     std::fs::create_dir_all(&paths.config).unwrap();
     std::fs::write(paths.token_file(), TOKEN).unwrap();
+    seed(&paths);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
         .await
         .expect("serve");
@@ -729,4 +735,44 @@ async fn an_answer_that_is_handed_over_ends_the_question_of_the_session() {
     let (_, p) = poll(s.addr, &id, "sess-1").await;
     assert_eq!(p["state"], "answered", "{p}");
     assert_eq!(blocked().await, false);
+}
+
+/// The daemon that held the question is gone, and the person may have answered in
+/// the terminal since: it is not offered any more, before anybody touches it.
+#[tokio::test]
+async fn a_question_left_by_a_restart_is_ended_at_boot() {
+    let seeded = std::sync::Mutex::new(String::new());
+    let s = boot_with(on(), |paths| {
+        let actor = kb_core::dispatch::Actor {
+            kind: kb_core::dispatch::FromKind::Session,
+            id: "claude-left".into(),
+            harness: "claude".into(),
+            strength: kb_core::dispatch::Strength::Claimed,
+        };
+        let mut row =
+            kb_core::dispatch::NewRow::new(chrono::Utc::now().timestamp(), Kind::Ask, actor);
+        let args = r#"[{"header":"Colour","question":"Which colour?","options":["red","blue"]}]"#;
+        row.answers = Some(kb_core::dispatch::NewAnswers {
+            tool: "AskUserQuestion",
+            args_raw: args,
+            question: Some("Which colour?"),
+        });
+        row.consent = kb_core::dispatch::Consent::Free;
+        let ledger = DispatchLedger::open(paths).unwrap();
+        *seeded.lock().unwrap() = ledger.append(row).unwrap().id;
+    })
+    .await;
+    let id = seeded.into_inner().unwrap();
+    for _ in 0..200 {
+        if state_of(&s.paths, &id) == "expired" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(state_of(&s.paths, &id), "expired");
+    // A new one is not touched.
+    let (status, new) = record(s.addr, "claude-left", &one_question()).await;
+    assert_eq!(status, 200, "{new}");
+    let new = new["id"].as_str().unwrap();
+    assert_eq!(poll(s.addr, new, "claude-left").await.1["state"], "pending");
 }

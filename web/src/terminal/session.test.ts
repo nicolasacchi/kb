@@ -1586,6 +1586,100 @@ describe("a parked session", () => {
   });
 });
 
+describe("a parked session that is about to be shown", () => {
+  const PARK = '{"t":"park"}';
+  const UNPARK = '{"t":"unpark"}';
+  const HELLO = { t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null, pong: true, park: true };
+  /** Live over a tap that can park and answers a ping, then parked. */
+  async function parked(): Promise<{ h: ReturnType<typeof setup>; s: FakeSocket }> {
+    const h = setup();
+    const s = await goLivePark(h);
+    s.pushText(HELLO);
+    h.session.setParked(true);
+    expect(s.sent).toEqual([PARK]);
+    return { h, s };
+  }
+
+  it("goes on at the press, once, and is otherwise parked until it is shown", async () => {
+    const { h, s } = await parked();
+    h.session.setComing(true);
+    h.session.setComing(true);
+    expect(s.sent).toEqual([PARK, UNPARK]);
+    expect(h.session.isQuiet()).toBe(false);
+    expect(h.session.sendInput("x")).toBe(false);
+    s.pushBinary(105, "missed");
+    expect(h.session.getState().applied).toBe(111);
+    h.session.setParked(false);
+    expect(s.sent).toEqual([PARK, UNPARK]);
+    expect(h.session.sendInput("x")).toBe(true);
+    // Shown: a late "not after all" is nothing.
+    h.session.setComing(false);
+    h.session.setParked(true);
+    expect(s.sent.slice(3)).toEqual([PARK]);
+    expect(h.mintedTickets).toHaveLength(1);
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("a press that led nowhere: silent again, and the probe it sent is given up", async () => {
+    const { h, s } = await parked();
+    h.advance(12_000);
+    h.session.setComing(true);
+    h.session.kick(true);
+    expect(s.sent).toEqual([PARK, UNPARK, '{"t":"ping"}']);
+    expect(h.pendingTimer(2500)).toBeDefined();
+    h.session.setComing(false);
+    h.session.setComing(false);
+    expect(h.pendingTimer(2500)).toBeUndefined();
+    expect(s.sent).toEqual([PARK, UNPARK, '{"t":"ping"}', PARK]);
+    expect(h.session.isQuiet()).toBe(true);
+    expect(s.closeCodes).toEqual([]);
+  });
+
+  it("is not silenced in the middle of a seed: at its end, and not at all when it is shown or pressed again", async () => {
+    for (const then of ["nothing", "shown", "pressed"] as const) {
+      const { h, s } = await parked();
+      h.session.setComing(true);
+      s.pushText({ t: "seed", offset: 900, len: 5, mseq: 9, partial: true });
+      s.pushBinary(900, "he");
+      h.session.setComing(false);
+      expect(s.sent).toEqual([PARK, UNPARK]);
+      if (then === "shown") h.session.setParked(false);
+      if (then === "pressed") h.session.setComing(true);
+      s.pushBinary(900, "llo");
+      expect(s.sent).toEqual(then === "nothing" ? [PARK, UNPARK, PARK] : [PARK, UNPARK]);
+      expect(h.session.isQuiet()).toBe(then === "nothing");
+      expect(h.session.getState().applied).toBe(900);
+    }
+  });
+
+  it("still sleeps when the connection is lost, and one that wakes is asked at its hello as before", async () => {
+    const { h, s } = await parked();
+    h.session.setComing(true);
+    s.closeFromServer(1012, "service restart");
+    await flush();
+    expect(h.session.getState().phase).toBe("sleeping");
+    expect(waiting(h)).toEqual([]);
+    expect(h.mintedTickets).toHaveLength(1);
+    h.session.setComing(true);
+    h.session.kick(true);
+    await flush();
+    h.sockets[1].pushText(HELLO);
+    expect(h.sockets[1].sent).toEqual([PARK]);
+    h.session.setComing(false);
+    expect(h.sockets[1].sent).toEqual([PARK]);
+  });
+
+  it("an older tap is told nothing", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    h.session.setParked(true);
+    h.session.setComing(true);
+    h.session.setComing(false);
+    h.session.setParked(false);
+    expect(s.sent).toEqual([]);
+  });
+});
+
 describe("markers a resume repeats", () => {
   it("the seed's marker cursor rides the first resume", async () => {
     const h = setup();

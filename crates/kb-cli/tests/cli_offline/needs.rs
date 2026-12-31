@@ -205,7 +205,7 @@ fn claude_and_omp_count_alike_and_no_word_of_a_session_gets_out() {
     assert_eq!(
         line,
         "{\"schema\":\"kb-needs/1\",\"reached\":true,\"waiting\":2,\"working\":1,\
-         \"waiting_since\":200,\"just_started\":false,\"projects\":[\
+         \"waiting_since\":200,\"just_started\":false,\"not_known\":null,\"projects\":[\
          {\"project\":\"shop\",\"waiting\":1,\"waiting_since\":200},\
          {\"project\":\"kb\",\"waiting\":1,\"waiting_since\":300}]}\n"
     );
@@ -268,6 +268,43 @@ fn a_kb_that_has_just_started_says_so() {
         .assert()
         .code(0)
         .stdout(contains("\"just_started\":true"));
+}
+
+/// A kb that says what it cannot know yet: never "nobody", and with a number the
+/// rest is told beside it.
+#[test]
+fn a_kb_that_cannot_know_yet_does_not_say_nobody() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::new(json!([]));
+    let page = |rows: Value, looked: bool, not_known: u64| {
+        let after = json!({ "looked": looked, "not_known": not_known });
+        json!({ "sessions": rows, "after_start": after }).to_string()
+    };
+    let asks = asks("claude", "shop", 200);
+    for (page, code, says) in [
+        (page(json!([]), false, 0), 1, r#""waiting":null"#),
+        (page(json!([]), true, 1), 1, r#""waiting":null"#),
+        (page(json!([]), true, 0), 0, r#""waiting":0"#),
+        (page(json!([asks]), true, 1), 3, r#""waiting":1"#),
+    ] {
+        stub.with(|kb| kb.page = Some(page.clone()));
+        let out = needs(tmp.path(), &stub.url)
+            .arg("--json")
+            .assert()
+            .code(code)
+            .stdout(contains(r#""reached":true"#).and(contains(says)))
+            .get_output()
+            .stdout
+            .clone();
+        let file = tmp.path().join("line.json");
+        std::fs::write(&file, &out).unwrap();
+        Command::cargo_bin("kb")
+            .unwrap()
+            .arg("validate")
+            .arg(&file)
+            .assert()
+            .success();
+    }
 }
 
 struct Follower {

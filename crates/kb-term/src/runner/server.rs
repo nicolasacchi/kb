@@ -115,6 +115,8 @@ pub async fn serve<S: Supervisor + 'static>(
     shutdown: broadcast::Receiver<()>,
 ) -> std::io::Result<()> {
     let mut shutdown = shutdown;
+    let live = crate::runner::discovery::session_ids(&runner);
+    runner.browsers.start(&live).await;
     let idle_close = tokio::spawn(close_idle_viewers_forever(Arc::downgrade(&runner)));
     loop {
         tokio::select! {
@@ -125,6 +127,7 @@ pub async fn serve<S: Supervisor + 'static>(
                 // could record the emptied set as the durable one.
                 idle_close.abort();
                 let _ = idle_close.await;
+                runner.browsers.close_all().await;
                 runner.close_all_anchors().await;
                 runner.close_viewers_for_all().await;
                 drop(listener);
@@ -149,8 +152,9 @@ pub async fn serve<S: Supervisor + 'static>(
     }
 }
 
-/// Close the hidden clients that nobody has typed through for a while and finish
-/// the pauses whose stop gave no answer, once per
+/// Close the hidden clients that nobody has typed through for a while, finish
+/// the pauses whose stop gave no answer and close the browsers whose terminal
+/// ended by itself, once per
 /// [`IDLE_CHECK_EVERY`](crate::viewer::IDLE_CHECK_EVERY). Holds the runner only
 /// during a pass, so a dropped runner ends the task.
 async fn close_idle_viewers_forever<S: Supervisor + 'static>(runner: std::sync::Weak<Runner<S>>) {
@@ -161,6 +165,7 @@ async fn close_idle_viewers_forever<S: Supervisor + 'static>(runner: std::sync::
         };
         runner.close_idle_viewers().await;
         crate::runner::pause::finish_lost(&runner).await;
+        crate::runner::browser::end_lost(&runner).await;
     }
 }
 
@@ -302,6 +307,43 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             input.close().await;
             if let Err(e) = ended {
                 tracing::debug!(%id, %viewer, error = %e, "stream splice ended with an error");
+            }
+            return;
+        }
+        // `browser_view` is such a last request, too.
+        if let Ok(crate::wire::Request::BrowserView { id, w, h }) =
+            rpc::parse_request(line.as_bytes())
+        {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let opened = async {
+                if !crate::runner::browser::view::is_size(w, h) {
+                    return Err(crate::runner::RunnerError::BadRequest(
+                        "a view has 160 to 2560 pixels each way".to_string(),
+                    ));
+                }
+                let term = rpc::browser_term(&runner, &id).await?;
+                let view = term.view((w, h), tx).await;
+                let view = view.map_err(crate::runner::RunnerError::Browser)?;
+                Ok((term, view))
+            };
+            match opened.await {
+                Ok((term, view)) => {
+                    let ok = crate::wire::Response::Ok {
+                        data: json!({ "view": view }),
+                    };
+                    if respond(&mut write_half, req_id, ok).await.is_err() {
+                        term.view_left(&view);
+                        return;
+                    }
+                    crate::runner::browser::view::splice(term, view, rx, reader, write_half).await;
+                }
+                Err(e) => {
+                    let err = crate::wire::Response::Err {
+                        code: e.code().to_string(),
+                        message: e.message(),
+                    };
+                    let _ = respond(&mut write_half, req_id, err).await;
+                }
             }
             return;
         }

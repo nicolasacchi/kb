@@ -629,6 +629,25 @@ does nothing. The command text and its output are operator content of the
 same tier as PTY bytes: never logged, never on an event, never persisted,
 never indexed. A runner that predates the op is a 200 `runner-too-old`.
 
+*BROWSER addendum (2026-12-31): the browser of an agent, watched and taken over.* The
+contract is in [kb-term.md](kb-term.md#the-shared-browser), the runner's part in
+`crates/kb-term/src/runner/browser/`, the routes in
+`crates/kb-server/src/terminal/browser_routes.rs` and `browser_ws.rs`. The agent's door is a
+loopback port with a secret for each terminal in the path; a request with an `Origin`, of
+another user or without a known secret gets an empty 404, and nothing of the agent reaches
+the browser through it while the person drives (`tests/runner_browser.rs`).
+Its rules: `gate` is the first statement of take, give, input, keep, forget and the
+ticket, `gate_read` of the status, and the pictures ride a WebSocket with a one-use
+ticket that opens nothing else; loopback does not bypass, token callers are refused, every
+answer is `no-store`, the socket closes 1012 on a restart, and a refused request never
+dials the runner. It has two switches, both off by default (`[terminal] browser`, and the
+runner's own). Only the person ends his hold: no time limit, closed view or agent does.
+Pictures, addresses and typed text reach no log, event, index, capture or error; the types
+that carry them format as `Hidden` (canaries: `crates/kb-term/tests/runner_browser_canary.rs`,
+`crates/kb-server/tests/terms_browser.rs`). The page keeps the hold in memory only, and
+closing its view gives nothing back. A policy pause passes over a terminal whose browser is
+watched or held.
+
 *ROAM addendum (2026-12-23): a terminal's label and pin.* `PATCH
 /api/terms/{id}` (runner op `set_meta`) writes the label and the pin of one
 terminal. It is a terminal mutation like the others: `gate` is the handler's
@@ -954,6 +973,22 @@ there is never written in, emptied or replaced: `created: false` is an answer, s
 repeat is harmless. Git is a fixed argv without a shell, with a time limit, and its
 failure leaves the folder. It is a mutation behind `gate` like the launch, needs
 launching to be on, and neither the name nor the path is logged or on an event.
+
+*Addendum (2026-12-31): a separate copy for a new session.* `POST /api/term-copies` lets
+the runner make a git worktree on a new branch (`kb-term` `runner/own_copy.rs`), `GET`
+says what it would be. The first is a mutation behind `gate` and needs launching to be on,
+the second is behind `gate_read`; no CLI verb, no agent. **It only adds**: nothing is
+removed, reset, committed, merged or pushed, a taken name gets the next free one, and what
+is half made is told and left. The caller's `key` stands for one copy, written down before
+the work starts, so a repeat or a restarted runner makes no second one. Git has a fixed
+argv, a cleared environment and a limit of ten minutes; a name becomes `[a-z0-9-]` before
+it is a folder or a branch, and a link where the copies go is refused. **Hooks of the
+repository do not run** (`core.hooksPath` and the configured ones are off for the calls
+that write); a filter that the user's or the repository's configuration names does, as in
+any checkout. Of the ignored files only a plain `CLAUDE.local.md` goes along, never a
+`.env`. The daemon never starts in the main folder when the copy fails, trusts no folder
+for a tool, and logs no path, name or branch. The requests for a pull request or a merge are text in the
+message box: the operator sends them.
 
 *Addendum (2026-12-31): where a folder stands in git.* The runner answers the main
 folder, the copy and the branch of a terminal's folder (`kb-term` `runner/place.rs`: the
@@ -3089,6 +3124,25 @@ interrupt, an error, an older hook) is unknown, so it is not moved. The pause po
 Claude as before. When the runner saw the program gone, the row ends as after an `end` beat,
 unless something newer was heard of it.
 
+*WAITRESTART amendment (2026-12-31): after a restart the source is asked again, and
+what stays open is said.* The registry stays memory only: no question, holder or time
+is stored, because a stored question that was answered while kb was down would come
+back as open. omp resends its last state (`record_resent`). Claude's own per-process
+record says `busy`, `idle` or `waiting`, for what and since when; the runner passes it
+on in `session_holders` as closed words (`stand`) and `terminal::after_start` turns it
+into the raw facts of a beat, which only `derive_state` judges. It is taken for a
+session no beat of this run told of (`record_stand`), and for a heard one only a
+question that is older than the start (`recall_question`), also when a beat of the main
+thread closed it and the record still tells of it ten seconds later (no terminal of kb,
+so no screen to ask). A program that says it rests
+is an observation, not silence. "Cannot tell" ends nothing and raises nothing. Such a
+row is `inferred`, an attested one that nobody has told of `presumed`: neither is
+`observed`, so neither is ever paused. The event carries `resent`, so no device is told
+again. **A false zero is the worst answer:** `live-status` carries
+`after_start {looked, not_known}`, and a reader that counts who waits must show it as
+unknown. A question or permission of the dispatch ledger that a restart left open is
+ended at boot, not at the next use of the ledger.
+
 *KBT2 amendment (2026-11): status, stats and the conversation view are derived,
 surfaced, never scored.* (1) A beat of event `status` carries an optional
 closed-field status object (model, context %, cost, permission mode, branch)
@@ -4232,6 +4286,10 @@ day, finite-stale, for admitted callers only. What runs now is not in it: the pa
 reads the shared `["sessions","live"]` and `["terms"]` for one line. The words of its
 search and what they found stay in module memory, never in the cache.
 
+*Separate copy addendum (2026-12-31).* `["term","copy-plan",cwd,name]` (what a separate copy
+of a project would be) has no event either: it is read while the form of New session has a
+folder, and for each name typed there (`terminal/owncopy/useOwnCopy.ts`).
+
 *Copies addendum (2026-12-31).* `["term","copyroots",termId,filesAt]` (which folders are
 copies of the terminal's repository, and what is not committed in those the session
 touched, for the links of its conversation) is read once for each file list of the
@@ -4263,6 +4321,11 @@ going back the turns both ways have are DRAWN from the earlier way's key
 (`convview/useWentBack.ts`), never written into the key of the new session: what is
 stored for a session is only what its own capture says. The text of a message put back on
 the prompt is held in memory only; the browser keeps ids (`kb:term.ways-pressed`).
+
+*BROWSER (2026-12-31).* `["term","browser",id]` is who has the browser of a terminal's
+agent, one word: never the address of the page. A finite-stale poll of 10 s with no SSE tie,
+only while a door to the view is on screen, and one read when the view closes. What the view
+itself shows and sends never enters the cache.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET
@@ -4491,7 +4554,9 @@ stream says.
 one-SSE-connection-per-browser rule governs `/api/events`. A terminal
 WebSocket belongs to one browser tab and one terminal (one ticket per
 connection), never goes through the SharedWorker, and never carries SSE
-frames. It does not change the connection budget for events.
+frames. It does not change the connection budget for events. *BROWSER (2026-12-31):* the view
+of an agent's browser has one such socket while it is open and its page is visible, and none
+otherwise; its doors read one word (`["term","browser",id]`, #23) and open no socket.
 
 *KEPT OPEN (2026-12): one connection per terminal the tab holds, bounded.*
 The xterm Terminal and its connection (`terminal/engine.ts`) outlive the panel

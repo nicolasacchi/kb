@@ -86,6 +86,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_swapped.json",
         "req_make_folder.json",
         "req_place.json",
+        "req_copy_plan.json",
+        "req_make_copy.json",
         "req_launch_look.json",
         "req_search.json",
         "req_viewer_open.json",
@@ -225,6 +227,10 @@ fn rpc_wire_goldens() {
         r#"{"op":"make_folder","parent":"/w","name":"a","recursive":true}"#,
         r#"{"op":"place"}"#,
         r#"{"op":"place","cwd":"/w","id":"abcd1234"}"#,
+        r#"{"op":"copy_plan"}"#,
+        r#"{"op":"copy_plan","cwd":"/w","branch":"main"}"#,
+        r#"{"op":"make_copy","cwd":"/w"}"#,
+        r#"{"op":"make_copy","cwd":"/w","key":"0f2ced58","folder":"/w/x"}"#,
         r#"{"op":"search","text":"ab","regex":true}"#,
         r#"{"op":"search"}"#,
     ] {
@@ -494,6 +500,10 @@ fn golden_files_are_complete() {
             "folder_data.json",
             "place_data.json",
             "place_data_no_git.json",
+            "copy_plan_data.json",
+            "copy_plan_data_not_a_repo.json",
+            "own_copy_data.json",
+            "own_copy_data_failed.json",
             "meta_data.json",
             "upload_data.json",
             "file_data.json",
@@ -502,6 +512,7 @@ fn golden_files_are_complete() {
             "fs_diff_data.json",
             "fs_changes_data.json",
             "fs_changes_data_place.json",
+            "fs_changes_data_own_copy.json",
             "fs_copies_data.json",
             "fs_recent_data.json",
             "term_sessions_data.json",
@@ -1185,6 +1196,65 @@ fn place_goldens_match() {
     let req: Request = serde_json::from_slice(&read_golden("req_place.json")).unwrap();
     let cwd = "/w/copies/login-page".to_string();
     assert_eq!(req, Request::Place { cwd });
+}
+
+#[test]
+fn separate_copy_goldens_match() {
+    use kb_term::wire::{CopyPlanData, CopyPlanState, OwnCopyData, OwnCopyState, OwnCopyWhy};
+    let some = |s: &str| Some(s.to_string());
+    let ready = CopyPlanData {
+        state: CopyPlanState::Ready,
+        main: some("/w/garden"),
+        name: some("login-page"),
+        from: some("main"),
+        changed: Some(4),
+    };
+    let none = CopyPlanData {
+        state: CopyPlanState::NotARepo,
+        main: None,
+        name: None,
+        from: None,
+        changed: None,
+    };
+    for (file, want) in [
+        ("copy_plan_data.json", ready),
+        ("copy_plan_data_not_a_repo.json", none),
+    ] {
+        let bytes = read_golden(file);
+        let data: CopyPlanData = serde_json::from_slice(&bytes).expect(file);
+        assert_eq!(data, want);
+        assert_eq!(serde_json::to_vec(&data).unwrap(), bytes, "{file}");
+    }
+    let made = OwnCopyData {
+        state: OwnCopyState::Made,
+        folder: some("/w/.worktrees/garden/login-page"),
+        cwd: some("/w/.worktrees/garden/login-page/site"),
+        branch: some("login-page"),
+        from: some("main"),
+        local_notes: true,
+        why: None,
+    };
+    let failed = OwnCopyData {
+        state: OwnCopyState::Failed,
+        cwd: None,
+        local_notes: false,
+        why: Some(OwnCopyWhy::Slow),
+        ..made.clone()
+    };
+    for (file, want) in [
+        ("own_copy_data.json", made),
+        ("own_copy_data_failed.json", failed),
+    ] {
+        let bytes = read_golden(file);
+        let data: OwnCopyData = serde_json::from_slice(&bytes).expect(file);
+        assert_eq!(data, want);
+        assert_eq!(serde_json::to_vec(&data).unwrap(), bytes, "{file}");
+    }
+    let bytes = read_golden("fs_changes_data_own_copy.json");
+    let data: FsChangesData = serde_json::from_slice(&bytes).expect("own copy");
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+    let own = data.place.unwrap().own_copy.unwrap();
+    assert_eq!((own.main_branch, own.remote), (some("main"), true));
 }
 
 #[test]

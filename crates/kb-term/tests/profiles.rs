@@ -87,6 +87,7 @@ fn profiles_extra_passthrough_rejects_forbidden_names() {
         "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
         "CLAUDE_CODE_NO_FLICKER",
         "CLAUDE_CODE_TMUX_TRUECOLOR",
+        "PLAYWRIGHT_MCP_CDP_ENDPOINT",
         "KB_TERM_AUTO_THEME",
     ] {
         let mut req = request("claude", dir.path(), &env);

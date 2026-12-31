@@ -100,8 +100,12 @@ export const ANCHOR_KEYS: readonly (keyof ThemeAnchors)[] = [
   "scrim",
 ];
 
-/// The terminal colours a theme may state itself (`ThemeDef.terminal`).
-export const TERMINAL_SLOTS = ["cyan", "brightCyan", "selectionBackground"] as const;
+/// The terminal colours a theme may state itself (`ThemeDef.terminal`), by xterm's names.
+export const TERMINAL_SLOTS = [
+  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+  "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+  "selectionBackground",
+] as const;
 export type TerminalSlot = (typeof TERMINAL_SLOTS)[number];
 
 export interface ThemeDef {
@@ -122,6 +126,13 @@ export interface ThemeDef {
   /// derived for it, by xterm's own names. Nothing else reads them: they are
   /// not roles and never reach the generated CSS.
   terminal?: Partial<Record<TerminalSlot, string>>;
+  /// A theme that names its own code colours: syntax class (`SYNTAX_ROLES`) ->
+  /// hex. Such a class draws from this value instead of its hue of the wheel
+  /// (`SYNTAX_SOURCE`); it is repaired and recorded like every other role.
+  syntax?: Record<string, string>;
+  /// The set the theme was imported with (`Registry.packs`). A look of a set is
+  /// not in `themes.gen.css`: its colours are loaded when it is chosen.
+  pack?: string;
   notes?: string;
   /// Ordering flag, read per FAMILY (any member carrying it marks the family):
   /// a host app that opts in (`leadFirst` on the shared ThemePicker) lists
@@ -130,8 +141,21 @@ export interface ThemeDef {
   lead?: boolean;
 }
 
+/// Where a set of imported themes comes from. The licence text itself is in
+/// THIRD-PARTY-LICENSES.md.
+export interface ThemePack {
+  name: string;
+  license: string;
+  copyright: string[];
+  source_url: string;
+  source_commit: string;
+  via: string;
+  via_commit: string;
+}
+
 export interface Registry {
   schema: string;
+  packs?: Record<string, ThemePack>;
   themes: ThemeDef[];
   skipped?: { family: string; reason: string }[];
 }
@@ -310,6 +334,31 @@ export function mixOklch(a: Rgb, b: Rgb, t: number): Rgb {
     c: A.c + (B.c - A.c) * t,
     h: ha + dh * t,
   });
+}
+
+/// CIE L* (0 to 100): lightness in even steps, down to black, where OKLab's are too small to see.
+export function lstar(c: Rgb): number {
+  const y = luminance(c);
+  return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : (y * 24389) / 27;
+}
+
+/// `a` some way to `b`, straight: the hue is that of the two colours together and never a third one between them, as on
+/// the way round the wheel (`mixOklch`), where a red tint of a blue page comes out purple and of a mint page green. The
+/// lightness goes in steps of L*, so a tint of a black page can be seen.
+export function mixStraight(a: Rgb, b: Rgb, t: number): Rgb {
+  const [A, B] = [toOklab(a), toOklab(b)];
+  const x = A[1] + (B[1] - A[1]) * t;
+  const y = A[2] + (B[2] - A[2]) * t;
+  const c = Math.hypot(x, y);
+  const h = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  const target = lstar(a) + (lstar(b) - lstar(a)) * t;
+  let [lo, hi] = [0, 1];
+  for (let i = 0; i < 32; i++) {
+    const mid = (lo + hi) / 2;
+    if (lstar(fromOklch({ l: mid, c, h })) < target) lo = mid;
+    else hi = mid;
+  }
+  return fromOklch({ l: (lo + hi) / 2, c, h });
 }
 
 /// WCAG 2.x relative luminance.
@@ -757,13 +806,17 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   const appearance = def.appearance;
   const dark = appearance === "dark";
 
+  // An imported look is mixed straight. kb's own keep the way they were made with: not one of their colours may change.
+  const mix = def.pack ? mixStraight : mixOklch;
   // Every ground is taken as it is painted, so what is measured is what shows.
-  const tint = (over: Rgb, hue: Rgb, t: number): Rgb => paint(mixOklch(over, hue, t));
+  const tint = (over: Rgb, hue: Rgb, t: number): Rgb => paint(mix(over, hue, t));
 
   const base = px("base");
-  const surface = paint(clampElevation(px("surface"), base));
-  const sunken = paint(clampElevation(px("sunken"), base));
-  const overlay = paint(clampElevation(px("overlay"), base));
+  // An imported look's surfaces are even steps already; the cap would flatten them on a black page.
+  const raised = (c: Rgb): Rgb => paint(def.pack ? c : clampElevation(c, base));
+  const surface = raised(px("surface"));
+  const sunken = raised(px("sunken"));
+  const overlay = raised(px("overlay"));
 
   const diffAdd = px("diffAdd");
   const diffDel = px("diffDel");
@@ -886,10 +939,10 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   const inkMute = fix("ink-mute", px("subtle"), FLOOR_INK_MUTE, textBgs);
   put("ink", ink);
   put("ink-mute", inkMute);
-  put("ink-dim", fix("ink-dim", mixOklch(inkMute, base, 0.25), FLOOR_TEXT, textBgs));
+  put("ink-dim", fix("ink-dim", mix(inkMute, base, 0.25), FLOOR_TEXT, textBgs));
   // `--ink-faint` is exempt by its own contract (decorative rules / disabled
   // glyphs, never text) — derived, never repaired, never linted.
-  put("ink-faint", mixOklch(inkMute, base, 0.45));
+  put("ink-faint", mix(inkMute, base, 0.45));
 
   // The lightness window `hueInk` clamps a tag's or a session's own colour into.
   const hueLimit = hueInkLimit(textBgs, appearance);
@@ -907,7 +960,7 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   // `--accent-soft` is the ink of a chosen chip or row, on `--accent-bg`.
   put("accent-soft", fix("accent-soft", softRaw, FLOOR_TEXT, [...surfaceBgs, ...selectedBgs]));
   put("accent-bg", accentBg);
-  put("accent-bor", mixOklch(base, accent, 0.32));
+  put("accent-bor", mix(base, accent, 0.32));
   // R12 — `--accent-fg` was a theme-invariant white; on a light accent that
   // is white-on-light. Pick by measurement, preferring the authored value.
   const accentFgAuthored = px("accentFg");
@@ -957,6 +1010,11 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
     ink,
   };
   for (const cls of SYNTAX_ROLES) {
+    const own = def.syntax?.[cls];
+    if (own !== undefined) {
+      put(`syn-${cls}`, fix(`syn-${cls}`, parseHex(own), FLOOR_TEXT, codeBgs));
+      continue;
+    }
     const src = SYNTAX_SOURCE[cls];
     const raw = hueFor[src];
     // `ink` / `ink-mute` sources are already repaired — re-running `fix`
@@ -974,12 +1032,12 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   put("diff-add-bg", diffAddBg);
   put("diff-del-bg", diffDelBg);
   put("diff-mod-bg", diffModBg);
-  put("diff-add-bg-strong", mixOklch(base, diffAdd, 0.22));
-  put("diff-del-bg-strong", mixOklch(base, diffDel, 0.22));
-  put("diff-mod-bg-strong", mixOklch(base, diffMod, 0.22));
-  put("diff-add-gutter", mixOklch(base, diffAdd, 0.34));
-  put("diff-del-gutter", mixOklch(base, diffDel, 0.34));
-  put("diff-mod-gutter", mixOklch(base, diffMod, 0.34));
+  put("diff-add-bg-strong", mix(base, diffAdd, 0.22));
+  put("diff-del-bg-strong", mix(base, diffDel, 0.22));
+  put("diff-mod-bg-strong", mix(base, diffMod, 0.22));
+  put("diff-add-gutter", mix(base, diffAdd, 0.34));
+  put("diff-del-gutter", mix(base, diffDel, 0.34));
+  put("diff-mod-gutter", mix(base, diffMod, 0.34));
   put("diff-add-fg", fix("diff-add-fg", diffAdd, FLOOR_TEXT, surfaceBgs));
   put("diff-del-fg", fix("diff-del-fg", diffDel, FLOOR_TEXT, surfaceBgs));
   put("diff-mod-fg", fix("diff-mod-fg", diffMod, FLOOR_TEXT, surfaceBgs));
@@ -1016,6 +1074,42 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   const surfaces = Object.fromEntries(SURFACE_BG_ROLES.map((role) => [role, colors[role]]));
   const accentGrounds = groundsOf(roles["accent-bg"], surfaces);
   return { id: def.id, appearance, roles, colors, accentGrounds, repairs, overridden };
+}
+
+/// The colours the theme states for the terminal, moved where a program's text
+/// would not read on the theme's page: every one but `black` (a program paints
+/// it as a ground) and the selection, which is one.
+export function terminalColours(def: ThemeDef, d: DerivedTheme): { slots: Partial<Record<TerminalSlot, string>>; repairs: Repair[] } {
+  const slots: Partial<Record<TerminalSlot, string>> = {};
+  const repairs: Repair[] = [];
+  for (const slot of TERMINAL_SLOTS) {
+    const from = def.terminal?.[slot];
+    if (from === undefined) continue;
+    slots[slot] = from;
+    if (slot === "black" || slot === "selectionBackground") continue;
+    const before = contrastRatio(parseHex(from), d.colors.bg);
+    if (before >= FLOOR_TEXT) continue;
+    const to = toHex(repairContrast(parseHex(from), [d.colors.bg], FLOOR_TEXT, def.appearance));
+    slots[slot] = to;
+    repairs.push({
+      role: `term-${slot}`,
+      from,
+      to,
+      floor: FLOOR_TEXT,
+      before: Math.round(before * 100) / 100,
+      after: Math.round(contrastRatio(parseHex(to), d.colors.bg) * 100) / 100,
+      against: d.roles.bg,
+    });
+  }
+  return { slots, repairs };
+}
+
+/// Everything a look says, as custom properties: its roles, then `--term-*`.
+export function lookTokens(def: ThemeDef, d: DerivedTheme = deriveTheme(def)): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const role of roleOrder(d.roles)) out[`--${role}`] = d.roles[role];
+  for (const [slot, value] of Object.entries(terminalColours(def, d).slots)) out[`--term-${slot}`] = value;
+  return out;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1067,6 +1161,7 @@ export function generateThemesCss(registry: Registry): string {
   );
   out.push("");
   for (const def of registry.themes) {
+    if (def.pack) continue;
     const d = deriveTheme(def);
     out.push(`/* ${def.name} — ${def.appearance} · ${def.license} · ${def.source_url} */`);
     if (def.notes) out.push(`/* ${def.notes.split("*/").join("*\\/")} */`);
@@ -1100,6 +1195,7 @@ export function generateTerminalTs(registry: Registry): string {
   lines.push("/// colour the registry states for the terminal alone (`ThemeDef.terminal`).");
   lines.push("export const TERMINAL_TOKENS: Readonly<Record<string, Readonly<Record<string, string>>>> = {");
   for (const t of registry.themes) {
+    if (t.pack) continue;
     const { roles } = deriveTheme(t);
     lines.push(`  ${JSON.stringify(t.id)}: {`);
     for (const role of TERMINAL_ROLES) lines.push(`    ${JSON.stringify("--" + role)}: ${JSON.stringify(roles[role])},`);
@@ -1112,6 +1208,128 @@ export function generateTerminalTs(registry: Registry): string {
   lines.push("};");
   lines.push("");
   return lines.join("\n");
+}
+
+/// The words of `index.gen.ts`: `family:dl` for looks named `<family>-dark` and `<family>-light`, in this order, and
+/// `family:d=id` for one with a name of its own.
+function indexWords(themes: readonly ThemeDef[]): string {
+  const out: string[] = [];
+  let open: string | null = null;
+  for (const t of themes) {
+    const letter = t.appearance[0];
+    if (t.id !== `${t.family}-${t.appearance}`) {
+      out.push(`${t.family}:${letter}=${t.id}`);
+      open = null;
+    } else if (open === t.family) out[out.length - 1] += letter;
+    else {
+      out.push(`${t.family}:${letter}`);
+      open = t.family;
+    }
+  }
+  return out.join(" ");
+}
+
+function packFamilies(registry: Registry): Map<string, ThemeDef[]> {
+  const out = new Map<string, ThemeDef[]>();
+  for (const t of registry.themes) {
+    if (!t.pack) continue;
+    if (!/^[a-z][a-z0-9-]*$/.test(t.family)) throw new Error(`${t.id}: a family name is a file name here`);
+    out.set(t.family, [...(out.get(t.family) ?? []), t]);
+  }
+  for (const t of registry.themes) if (!t.pack && out.has(t.family)) throw new Error(`${t.family}: in a set and outside it`);
+  if (new Set(registry.themes.map((t) => t.id)).size !== registry.themes.length) throw new Error("two looks with one id");
+  return out;
+}
+
+/// 32-bit FNV-1a as hex: tells one generation of the looks from another.
+function stampOf(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+
+/// The part every page loads: which looks there are, and nothing about their colours.
+export function generateIndexTs(registry: Registry): string {
+  const lines: string[] = [];
+  lines.push("// " + BANNER_LINES.join("\n// "));
+  lines.push("");
+  lines.push("/// A look by name. `pack`: its colours are not in themes.gen.css (`looks.ts` loads them).");
+  lines.push("export interface ThemeRef {");
+  lines.push("  readonly id: string;");
+  lines.push("  readonly family: string;");
+  lines.push('  readonly appearance: "light" | "dark";');
+  lines.push("  readonly pack: boolean;");
+  lines.push("}");
+  lines.push("");
+  lines.push("/// `family:dl`: its dark and its light look, `<family>-dark` and `<family>-light`; `family:d=id`: one with another name.");
+  lines.push("const refs = (words: string, pack: boolean): ThemeRef[] =>");
+  lines.push('  words.split(" ").flatMap((word) => {');
+  lines.push('    const [family, looks, own] = word.split(/[:=]/);');
+  lines.push("    return [...looks].map((l): ThemeRef => {");
+  lines.push('      const appearance = l === "d" ? "dark" : "light";');
+  lines.push("      return { id: own ?? `${family}-${appearance}`, family, appearance, pack };");
+  lines.push("    });");
+  lines.push("  });");
+  lines.push("");
+  lines.push("/// Changes with any colour of a packed look: a copy kept in the browser is as good as this says.");
+  const stamp = stampOf([...packFamilies(registry)].map(([, members]) => generateLookTs(members)).join(""));
+  lines.push(`export const LOOKS_STAMP = ${JSON.stringify(stamp)};`);
+  lines.push("");
+  const packed = registry.themes.filter((t) => t.pack);
+  lines.push("export const THEME_INDEX: readonly ThemeRef[] = [");
+  lines.push("  // In every page.");
+  lines.push(`  ...refs(${JSON.stringify(indexWords(registry.themes.filter((t) => !t.pack)))}, false),`);
+  if (packed.length > 0) {
+    lines.push("  // Loaded when chosen.");
+    lines.push(`  ...refs(${JSON.stringify(indexWords(packed))}, true),`);
+  }
+  lines.push("];");
+  lines.push("");
+  return lines.join("\n");
+}
+
+/// One imported family: a module of its own, so choosing it loads it and nothing else.
+export function generateLookTs(members: readonly ThemeDef[]): string {
+  const lines: string[] = [];
+  lines.push("// " + BANNER_LINES.join("\n// "));
+  lines.push("");
+  lines.push("/// Look id -> its custom properties, as `looks.ts` writes them into a rule.");
+  lines.push("const looks: Readonly<Record<string, string>> = {");
+  for (const def of members) {
+    const d = deriveTheme(def);
+    lines.push(`  // ${def.name} - ${def.appearance}, ${def.license}, ${def.source_url}`);
+    if (def.notes) lines.push(`  // ${def.notes}`);
+    for (const r of [...d.repairs, ...terminalColours(def, d).repairs]) {
+      lines.push(`  // repaired --${r.role}: ${r.from} to ${r.to} (${r.before}:1 to ${r.after}:1 vs ${r.against}, floor ${r.floor})`);
+    }
+    const css = Object.entries(lookTokens(def, d)).map(([k, v]) => `${k}:${v}`).join(";");
+    lines.push(`  ${JSON.stringify(def.id)}:`);
+    lines.push(`    ${JSON.stringify(css)},`);
+  }
+  lines.push("};");
+  lines.push("export default looks;");
+  lines.push("");
+  return lines.join("\n");
+}
+
+/// Family -> its module. Itself loaded on demand, so a page that wears a look it carries pays for no list of files.
+export function generateLoadersTs(registry: Registry): string {
+  const lines: string[] = [];
+  lines.push("// " + BANNER_LINES.join("\n// "));
+  lines.push("");
+  lines.push("const loaders: Readonly<Record<string, () => Promise<{ default: Readonly<Record<string, string>> }>>> = {");
+  for (const family of packFamilies(registry).keys()) lines.push(`  ${JSON.stringify(family)}: () => import("./${family}.gen"),`);
+  lines.push("};");
+  lines.push("export default loaders;");
+  lines.push("");
+  return lines.join("\n");
+}
+
+/// Every generated file of the looks directory: name -> text.
+export function generateLooks(registry: Registry): Map<string, string> {
+  const out = new Map([["index.gen.ts", generateLoadersTs(registry)]]);
+  for (const [family, members] of packFamilies(registry)) out.set(`${family}.gen.ts`, generateLookTs(members));
+  return out;
 }
 
 export function generateRegistryTs(registry: Registry): string {
@@ -1135,6 +1353,8 @@ export function generateRegistryTs(registry: Registry): string {
   lines.push("  readonly bg: string;");
   lines.push("  readonly accent: string;");
   lines.push("  readonly ink: string;");
+  lines.push("  /// A few colours of code (keyword, string, function, number), for a sample.");
+  lines.push("  readonly code: readonly string[];");
   lines.push("  /// How many roles the AA repair pass had to move off the vendor");
   lines.push("  /// value — surfaced in the picker as an honest receipt.");
   lines.push("  readonly repaired: number;");
@@ -1157,6 +1377,7 @@ export function generateRegistryTs(registry: Registry): string {
     lines.push(`    bg: ${JSON.stringify(d.roles["bg"])},`);
     lines.push(`    accent: ${JSON.stringify(d.roles["accent"])},`);
     lines.push(`    ink: ${JSON.stringify(d.roles["ink"])},`);
+    lines.push(`    code: ${JSON.stringify(["keyword", "string", "function", "number"].map((r) => d.roles[`syn-${r}`]))},`);
     lines.push(`    repaired: ${d.repairs.length},`);
     lines.push("  },");
   }

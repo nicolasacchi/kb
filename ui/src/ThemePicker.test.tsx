@@ -21,18 +21,18 @@ function rowOrder(html: string): string[] {
 }
 
 describe("ThemePicker", () => {
-  it("lists every registry family in registry order by default", () => {
-    const html = renderToString(<ThemePicker controller={controller()} />);
-    expect(rowOrder(html)).toEqual(KBC_THEME_FAMILIES.map((f) => f.family));
+  it("lists every registry family once: the current one, then registry order in each group", () => {
+    const order = rowOrder(renderToString(<ThemePicker controller={controller("nord")} />));
+    expect(order[0]).toBe("nord");
+    const rest = KBC_THEME_FAMILIES.filter((f) => f.family !== "nord");
+    const dark = rest.filter((f) => f.members.some((m) => m.appearance === "dark"));
+    expect(order.slice(1)).toEqual([...dark, ...rest.filter((f) => !dark.includes(f))].map((f) => f.family));
   });
 
-  it("leadFirst lists the lead family (kb-classic) first, the rest in registry order", () => {
-    const html = renderToString(<ThemePicker controller={controller()} leadFirst />);
-    const order = rowOrder(html);
-    expect(order[0]).toBe("kb-classic");
-    expect(order.slice(1)).toEqual(
-      KBC_THEME_FAMILIES.map((f) => f.family).filter((f) => f !== "kb-classic"),
-    );
+  it("leadFirst lists the lead family (kb-classic) first in its group", () => {
+    const order = rowOrder(renderToString(<ThemePicker controller={controller("nord")} leadFirst />));
+    expect(order.slice(0, 3)).toEqual(["nord", "kb-classic", "kbc"]);
+    expect(rowOrder(renderToString(<ThemePicker controller={controller("nord")} />)).slice(0, 2)).toEqual(["nord", "kbc"]);
   });
 
   it("marks the committed family selected and states the receipt for it", () => {

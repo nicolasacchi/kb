@@ -131,3 +131,25 @@ test("a non-kb-classic light family still paints the fills", async ({ page }) =>
     expect(v, `${k}: ${JSON.stringify(seen)}`).not.toBe("missing");
   }
 });
+
+// THEMES - the colours of an imported theme are not in the stylesheet: they are loaded once, and the next start has
+// them from this browser, here with the file refused as it would be offline.
+test("a theme that is loaded when chosen paints the page, and the next start needs no request for it", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark", themeFamily: "dracula" }));
+  });
+  const html = page.locator("html");
+  await page.goto(`${BASE}/a/canon/kitchen-sink.html`);
+  await expect(html).toHaveAttribute("data-kbc-theme", "dracula-dark");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(40, 42, 54)");
+
+  let asked = 0;
+  await page.route(/\/assets\/dracula[^/]*\.js/, (route) => {
+    asked += 1;
+    return route.abort();
+  });
+  await page.reload();
+  await expect(html).toHaveAttribute("data-kbc-theme", "dracula-dark");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(40, 42, 54)");
+  expect(asked).toBe(0);
+});

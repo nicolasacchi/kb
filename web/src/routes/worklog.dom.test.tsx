@@ -391,6 +391,25 @@ describe("other days", () => {
     expect(screen.getByTestId("worklog-later").getAttribute("aria-disabled")).toBe("true");
   });
 
+  it("loses no key pressed before the page is drawn again", () => {
+    mount();
+    act(() => {
+      press("[");
+      press("]");
+    });
+    expect(where()).toBe("/sessions");
+    act(() => {
+      press("[");
+      press("[");
+    });
+    expect(where()).toBe("/sessions?d=2026-04-25");
+    // The browser's own way back is where the next step starts from.
+    fireEvent.click(screen.getByText("browser back"));
+    expect(where()).toBe("/sessions?d=2026-05-02");
+    press("]");
+    expect(where()).toBe("/sessions");
+  });
+
   it("goes one day where one day is shown, and never further than today", () => {
     mount("/sessions?days=1&d=2026-05-08");
     press("[");

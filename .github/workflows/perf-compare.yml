@@ -145,6 +145,7 @@ jobs:
           { "leg": "desktop-large", "args": "--only switch --device desktop --history large" },
           { "leg": "phone-small", "args": "--only switch --device phone --history small" },
           { "leg": "phone-large", "args": "--only switch --device phone --history large" },
+          { "leg": "many-terminals", "args": "--only switch-many" },
           { "leg": "links-and-keys", "args": "--only deep-link,deep-link-conversation,key-echo" },
           { "leg": "output-and-conversation", "args": "--only stream,conversation,tail" }
           ]') }}

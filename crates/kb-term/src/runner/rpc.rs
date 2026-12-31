@@ -39,6 +39,7 @@ use crate::runner::launch;
 use crate::runner::look;
 use crate::runner::meta;
 use crate::runner::outside;
+use crate::runner::own_copy;
 use crate::runner::recent;
 use crate::runner::search;
 use crate::runner::supervisor::Supervisor;
@@ -77,7 +78,19 @@ pub fn parse_request(line: &[u8]) -> Result<Request, RunnerError> {
     if !obj.get("id").is_some_and(Value::is_string) {
         obj.remove("id");
     }
-    serde_json::from_value(v).map_err(|e| RunnerError::BadRequest(format!("bad request: {e}")))
+    // An error of serde quotes its input, and here that can be a password. Only
+    // the name of an op nobody knows is told: kb-server reads "too old" in it.
+    let hush = obj
+        .get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| op.starts_with("browser_") && crate::wire::RUNNER_OPS.contains(&op));
+    serde_json::from_value(v).map_err(|e| {
+        RunnerError::BadRequest(if hush {
+            "bad request: a field of it is missing, unknown or of another kind".to_string()
+        } else {
+            format!("bad request: {e}")
+        })
+    })
 }
 
 /// Run blocking file work off the async workers.
@@ -299,6 +312,7 @@ async fn dispatch_inner<S: Supervisor>(
             for info in &mut infos {
                 let cwd = info.cwd.as_deref();
                 info.place = cwd.and_then(|cwd| runner.places.get(cwd));
+                info.browser = runner.browsers.state(&info.id);
             }
             Ok(serde_json::to_value(infos).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
@@ -622,6 +636,21 @@ async fn dispatch_inner<S: Supervisor>(
             let data = data.ok_or_else(|| {
                 RunnerError::NotFound("where the folder stands is not known".to_string())
             })?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // Neither the folder nor the name is logged.
+        Request::CopyPlan { cwd, name } => {
+            let (cwd, name) = (cwd.clone(), name.clone());
+            let data = blocking(move || own_copy::plan(&cwd, name.as_deref())).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        Request::MakeCopy { cwd, name, key } => {
+            let ask = own_copy::Ask {
+                cwd: cwd.clone(),
+                name: name.clone(),
+            };
+            let dir = runner.cfg.run_dir.join("own-copies");
+            let data = runner.own_copies.answer(dir, key, ask).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // SEARCH: one text in every terminal. Only its length and the counts
@@ -955,7 +984,76 @@ async fn dispatch_inner<S: Supervisor>(
         Request::Stream { .. } => Err(RunnerError::BadRequest(
             "stream is a connection splice, not an RPC".to_string(),
         )),
+        Request::BrowserStatus { id } => {
+            browser_terminal(runner, id)?;
+            browser_answer(Ok(runner.browsers.status(id).await))
+        }
+        Request::BrowserTake { id, view } => {
+            if !(8..=16).contains(&view.len()) || !view.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(RunnerError::BadRequest("not the id of a view".to_string()));
+            }
+            let term = browser_term(runner, id).await?;
+            browser_answer(term.take(view.clone()).await)
+        }
+        Request::BrowserGive { id, hold } => {
+            let term = browser_term(runner, id).await?;
+            browser_answer(term.give(hold.clone()).await)
+        }
+        Request::BrowserInput {
+            id,
+            hold,
+            seq,
+            page,
+            events,
+        } => {
+            if !crate::runner::browser::is_input(*seq, events) {
+                return Err(RunnerError::BadRequest(
+                    "the input is empty or too much at once".to_string(),
+                ));
+            }
+            let term = browser_term(runner, id).await?;
+            browser_answer(term.input(hold.clone(), *seq, *page, events.clone()).await)
+        }
+        Request::BrowserKeep { id, keep } => {
+            let term = browser_term(runner, id).await?;
+            browser_answer(term.keep(*keep).await)
+        }
+        Request::BrowserForget { id } => {
+            let term = browser_term(runner, id).await?;
+            browser_answer(term.forget().await)
+        }
+        // Like `stream`: the connection becomes the view (`server.rs`).
+        Request::BrowserView { .. } => Err(RunnerError::BadRequest(
+            "browser_view is a connection splice, not an RPC".to_string(),
+        )),
     }
+}
+
+/// Refuse an id that is none, and one of no terminal.
+fn browser_terminal<S: Supervisor>(runner: &Runner<S>, id: &str) -> Result<(), RunnerError> {
+    if !valid_id(id) {
+        return Err(RunnerError::InvalidId);
+    }
+    if runner.browsers.knows(id) || runner.holder_socket(id).exists() {
+        return Ok(());
+    }
+    Err(RunnerError::NoSession(format!("no terminal {id}")))
+}
+
+/// The browser of terminal `id`, or why it has none.
+pub(crate) async fn browser_term<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+) -> Result<std::sync::Arc<crate::runner::browser::term::Term>, RunnerError> {
+    browser_terminal(runner, id)?;
+    runner.browsers.term(id).await.map_err(RunnerError::Browser)
+}
+
+fn browser_answer<T: serde::Serialize>(
+    answer: Result<T, crate::wire::BrowserRefusal>,
+) -> Result<Value, RunnerError> {
+    let data = answer.map_err(RunnerError::Browser)?;
+    serde_json::to_value(data).map_err(|_| RunnerError::Internal("no answer".to_string()))
 }
 
 /// The queue `kb-term turn` uses on this host.
@@ -1192,11 +1290,76 @@ mod ping_tests {
                         "holders",
                         "ways",
                         "outside_end",
+                        "browser",
                     ],
                 })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
         }
+    }
+}
+
+/// The shared browser on a runner that has it switched off, and what an error
+/// says. The rest is `tests/runner_browser.rs`.
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_runner_with_the_browser_off_says_so_and_knows_its_terminals() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("s")).unwrap();
+        std::fs::write(root.path().join("s/abcd1234.sock"), "").unwrap();
+        let cfg = crate::runner::config::RunnerConfig::test_config(
+            root.path().to_path_buf(),
+            "/pinned/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        let runner = crate::runner::Runner::direct(cfg);
+        let ask =
+            async |line: &str| dispatch(&runner, &parse_request(line.as_bytes()).unwrap()).await;
+        match ask(r#"{"op":"browser_status","id":"abcd1234"}"#).await {
+            Response::Ok { data } => {
+                assert_eq!(data["setup"], "off");
+                assert_eq!(data["state"], "none");
+            }
+            Response::Err { code, .. } => panic!("a status is never refused: {code}"),
+        }
+        for (line, want) in [
+            (
+                r#"{"op":"browser_take","id":"abcd1234","view":"view12345"}"#,
+                "browser-off",
+            ),
+            (
+                r#"{"op":"browser_take","id":"abcd1234","view":"../x"}"#,
+                "bad-request",
+            ),
+            (r#"{"op":"browser_status","id":"zzzz1234"}"#, "no-session"),
+            (r#"{"op":"browser_status","id":"../../x"}"#, "invalid-id"),
+            (
+                r#"{"op":"browser_input","id":"abcd1234","hold":"h","seq":1,"page":1,"events":[]}"#,
+                "bad-request",
+            ),
+        ] {
+            match ask(line).await {
+                Response::Err { code, .. } => assert_eq!(code, want, "{line}"),
+                Response::Ok { .. } => panic!("not refused: {line}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_about_input_never_repeats_it_and_an_unknown_op_is_named() {
+        for line in [
+            r#"{"op":"browser_input","id":"a","hold":"h","seq":1,"page":1,"events":"typed-canary"}"#,
+            r#"{"op":"browser_input","id":"a","hold":"h","seq":1,"page":1,"events":[{"kind":"typed-canary"}]}"#,
+            r#"{"op":"browser_input","typed-canary":1}"#,
+        ] {
+            let said = parse_request(line.as_bytes()).unwrap_err().to_string();
+            assert!(!said.contains("canary"), "{said}");
+        }
+        let said = parse_request(br#"{"op":"browser_later"}"#).unwrap_err();
+        assert!(said.to_string().contains("unknown variant"), "{said}");
     }
 }
 

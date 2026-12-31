@@ -22,6 +22,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::browser::{Hidden, TermBrowserEvent};
+
 /// A harness known to the terminal substrate (closed set). Mirrors
 /// `kb_core::sessions::HARNESSES` (`sessions/constants.rs`, `["claude",
 /// "codex", "opencode", "grok", "omp"]`) without a dependency
@@ -455,6 +457,28 @@ pub enum RunnerRequest {
         /// The folder, absolute.
         cwd: String,
     },
+    /// What a separate copy of a project would be; the runner answers
+    /// [`TermCopyPlan`]. An older runner answers `bad-request` (unknown variant
+    /// `copy_plan`).
+    CopyPlan {
+        /// The folder a session was to start in, absolute.
+        cwd: String,
+        /// What the copy is called after.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Make a separate copy of a project, or say how far it is; the runner
+    /// answers [`TermOwnCopy`]. An older runner answers `bad-request` (unknown
+    /// variant `make_copy`).
+    MakeCopy {
+        /// The folder a session was to start in, absolute.
+        cwd: String,
+        /// What the copy is called after.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The caller's own word for this one copy.
+        key: String,
+    },
     /// Search one text in the screen and the scroll-back of every session
     /// (SEARCH); the runner answers [`TermSearchReply`]. An older
     /// runner answers `bad-request` (unknown variant `search`).
@@ -801,6 +825,61 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<StreamProfile>,
     },
+    /// How the browser of a terminal is (BROWSER). This op and the six below
+    /// answer the types of `terminal::browser`; an older runner answers
+    /// `bad-request` (unknown variant).
+    BrowserStatus {
+        /// Session id.
+        id: String,
+    },
+    /// The person drives from now on.
+    BrowserTake {
+        /// Session id.
+        id: String,
+        /// The view that asked.
+        view: String,
+    },
+    /// The agent may drive again.
+    BrowserGive {
+        /// Session id.
+        id: String,
+        /// The hold of the take.
+        hold: Hidden,
+    },
+    /// What the person did.
+    BrowserInput {
+        /// Session id.
+        id: String,
+        /// The hold of the take.
+        hold: Hidden,
+        /// Number of the batch.
+        seq: u64,
+        /// The page the person saw.
+        page: u32,
+        /// What was done, in order.
+        events: Vec<TermBrowserEvent>,
+    },
+    /// Keep its logins for the project, or not.
+    BrowserKeep {
+        /// Session id.
+        id: String,
+        /// Whether they stay.
+        keep: bool,
+    },
+    /// Close it and delete its logins.
+    BrowserForget {
+        /// Session id.
+        id: String,
+    },
+    /// Watch: a splice like `stream`, whose bodies carry no viewer id.
+    BrowserView {
+        /// Session id.
+        id: String,
+        /// Room for the picture, in device pixels.
+        w: u16,
+        /// Its height.
+        h: u16,
+    },
 }
 
 /// The `data` of a successful `exists` reply. Mirrors `kb-term`'s type.
@@ -851,6 +930,64 @@ pub struct TermPlace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub branch: Option<String>,
+}
+
+// What a separate copy of a project would be: `GET /api/term-copies`. Mirrors
+// `kb-term`'s `CopyPlanData`; "runner-too-old" is the daemon's own word. Only "ready"
+// has the other facts. `name`: the copy's and its branch's. `from`: the branch the
+// main folder is on, absent when it is on none. `changed`: files there that no commit
+// has, absent when they were not counted. (Plain comments: ts-rs would copy doc
+// comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermCopyPlan {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(
+            type = "\"ready\" | \"no-git\" | \"not-a-repo\" | \"no-commit\" | \"submodules\" | \"no-main\" | \"runner-too-old\""
+        )
+    )]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub main: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub changed: Option<u32>,
+}
+
+// How far a separate copy is: `POST /api/term-copies`. Mirrors `kb-term`'s
+// `OwnCopyData`. `folder`: the copy; with "failed" what was made of it and left.
+// `cwd`: where a session starts in it. `local_notes`: `CLAUDE.local.md` went along.
+// `why`: only with "failed".
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermOwnCopy {
+    #[cfg_attr(feature = "ts-export", ts(type = "\"making\" | \"made\" | \"failed\""))]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub local_notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub why: Option<String>,
 }
 
 /// The `data` of a successful `upload` reply, and the body kb-server
@@ -969,7 +1106,6 @@ pub(crate) struct OutsideEndData {
 
 /// The answer of `session_holders`: mirrors `kb-term`'s `SessionHoldersData`.
 /// Internal to the daemon: a pid or a list of sessions never goes to a page.
-/// The pids it also carries are not read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct SessionHolders {
     /// One row per program: two on one session are two rows.
@@ -988,7 +1124,48 @@ pub(crate) struct SessionHolder {
     pub(crate) harness: String,
     pub(crate) session_id: String,
     #[serde(default)]
+    pub(crate) pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) started_unix: Option<i64>,
+    #[serde(default)]
     pub(crate) place: HolderPlace,
+    /// What the program says of itself now. `None`: omp, a Claude that writes
+    /// no status, an older runner.
+    #[serde(default)]
+    pub(crate) stand: Option<HolderStand>,
+}
+
+/// Mirrors `kb-term`'s type of this name: closed words, no text of the session.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct HolderStand {
+    pub(crate) status: HolderStatus,
+    #[serde(default)]
+    pub(crate) waits_for: Option<HolderWait>,
+    pub(crate) since_ms: i64,
+}
+
+/// What a program does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HolderStatus {
+    Busy,
+    Idle,
+    Shell,
+    Waiting,
+    #[serde(other)]
+    Other,
+}
+
+/// What its open dialog is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HolderWait {
+    Permission,
+    Question,
+    /// One the person opened.
+    Dialog,
+    #[serde(other)]
+    Other,
 }
 
 /// A program that may hold one of `may_hold`; an empty list is any session of
@@ -1136,6 +1313,21 @@ pub struct TermChangesPlace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub compare_with: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub own_copy: Option<TermWaysOut>,
+}
+
+// Where the work of a copy that kb made can go: `kb-term`'s `FsOwnCopy`, only for the
+// terminal's own folder. `main_branch`: the branch the main folder is on now, absent
+// when it is on none. `remote`: the project has one.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermWaysOut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub main_branch: Option<String>,
+    pub remote: bool,
 }
 
 // One copy (git worktree) of a terminal's repository, or its main folder:
@@ -1677,6 +1869,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_separate_copy_matches_the_goldens() {
+        for golden in [
+            include_str!("../../../kb-term/tests/golden/copy_plan_data.json"),
+            include_str!("../../../kb-term/tests/golden/copy_plan_data_not_a_repo.json"),
+        ] {
+            let data: TermCopyPlan = serde_json::from_str(golden).unwrap();
+            assert_eq!(data.state == "ready", data.name.is_some());
+            assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        }
+        for golden in [
+            include_str!("../../../kb-term/tests/golden/own_copy_data.json"),
+            include_str!("../../../kb-term/tests/golden/own_copy_data_failed.json"),
+        ] {
+            let data: TermOwnCopy = serde_json::from_str(golden).unwrap();
+            assert_eq!(data.state == "failed", data.why.is_some());
+            assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        }
+        let golden = include_str!("../../../kb-term/tests/golden/fs_changes_data_own_copy.json");
+        let data: TermChangesAnswer = serde_json::from_str(golden).unwrap();
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert!(data.place.unwrap().own_copy.unwrap().remote);
+    }
+
     /// The upstream T1 goldens, read from `crates/kb-term/tests/golden/`
     /// with `include_str!` so a drift in the merged contract
     /// (`crates/kb-term/src/wire.rs` / the golden files) fails this
@@ -1795,6 +2011,14 @@ mod tests {
             (
                 "req_place",
                 include_str!("../../../kb-term/tests/golden/req_place.json"),
+            ),
+            (
+                "req_copy_plan",
+                include_str!("../../../kb-term/tests/golden/req_copy_plan.json"),
+            ),
+            (
+                "req_make_copy",
+                include_str!("../../../kb-term/tests/golden/req_make_copy.json"),
             ),
             (
                 "req_launch_look",
@@ -2016,6 +2240,17 @@ mod tests {
         let places: Vec<_> = data.holders.iter().map(|h| h.place).collect();
         assert_eq!(places, [HolderPlace::Outside, HolderPlace::Inside]);
         assert_eq!(data.holders[0].harness, "claude");
+        assert_eq!(data.holders[0].pid, Some(4242));
+        let stand = data.holders[0].stand.clone().expect("a stand");
+        assert_eq!(
+            (stand.status, stand.waits_for, stand.since_ms),
+            (
+                HolderStatus::Waiting,
+                Some(HolderWait::Question),
+                1_700_000_100_123
+            )
+        );
+        assert_eq!(data.holders[1].stand, None);
         assert_eq!(data.unclear[0].place, HolderPlace::Unknown);
         assert_eq!(
             data.unclear[0].may_hold,
@@ -2027,6 +2262,10 @@ mod tests {
         let newer = r#"{"harness":"omp","session_id":"s","pid":1,"place":"elsewhere"}"#;
         let newer: SessionHolder = serde_json::from_str(newer).unwrap();
         assert_eq!(newer.place, HolderPlace::Unknown);
+        let newer = r#"{"status":"dreaming","waits_for":"rain","since_ms":1,"more":2}"#;
+        let newer: HolderStand = serde_json::from_str(newer).unwrap();
+        assert_eq!(newer.status, HolderStatus::Other);
+        assert_eq!(newer.waits_for, Some(HolderWait::Other));
     }
 
     #[test]

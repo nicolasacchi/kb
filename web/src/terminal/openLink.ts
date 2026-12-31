@@ -1,11 +1,15 @@
 // A page load at a terminal's own address (/terminals/<id>), the most common way in: a bookmark, a
 // notification, a restored tab. What the page is going to need is asked for before the first render, all at
-// once: the route's code, the terminals list, and the code of the view that opens first. Left to the page,
-// each waits for the one before it.
+// once: the route's code, the terminals list, the code of the view that opens first, and, where that is the
+// terminal, the ticket of its first connection. Left to the page, each waits for the one before it.
 //
 // It only warms: the route, the list's readers and the view ask for the same things by themselves and find
-// them on their way, or ask again when one failed here. So a failure is silent. No ticket and no connection
-// starts here: whether there is a terminal to connect is the page's to say (`convfirst/useOpenView.ts`).
+// them on their way, or ask again when one failed here. So a failure is silent.
+//
+// A ticket may be asked for early, a connection may not: whether there is a terminal to connect is the page's to
+// say (`convfirst/useOpenView.ts`). The ticket waits in the stash (`ticketStash.ts`), whose rules on its life and
+// its single use are the same here. For a terminal that is gone the daemon answers 404 and nothing is stashed.
+// None is asked for where agents open as conversations: only the list says which view this one has.
 //
 // Every import is dynamic: this module is in the entry chunk (no-static-xterm.test.ts).
 
@@ -17,6 +21,7 @@ import { parseHubUrl } from "./hub/termHub";
 import { getOpenAs, viewOf } from "./openAs";
 import { BESIDE_PARAM } from "./split/splitModel";
 import { termPageCode, termPanelCode } from "./termCode";
+import { premintTicket } from "./ticketStash";
 import { termsQueryOptions } from "./useTerms";
 
 const silent = (): void => undefined;
@@ -57,6 +62,8 @@ export function startTerminalLink(
   const list = client.fetchQuery(termsQueryOptions);
   if (getOpenAs() === "terminal") {
     list.catch(silent);
+    // Only for the terminal the address names: the one beside it asks when its pane is drawn.
+    premintTicket(id);
     return orAfter(Promise.all([route, warmTerminal(code)]).then(silent), FIRST_RENDER_WAIT_MS);
   }
   // Agents open as conversations here. Which terminals are agents with one is in the list, so the terminal's

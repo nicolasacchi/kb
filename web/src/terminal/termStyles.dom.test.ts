@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
+import { KEPT_KEY, forgetLooksForTest, loadLook } from "@kb/ui/themes/looks";
 import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 import {
   COLOURS_KEY,
@@ -17,6 +18,7 @@ import {
   terminalKind,
   terminalTheme,
   terminalThemeId,
+  xtermTheme,
 } from "./termStyles";
 
 const page = (id: string): void => document.documentElement.setAttribute("data-kbc-theme", id);
@@ -107,6 +109,45 @@ describe("the setting", () => {
       resetTermStylesForTest();
       expect(terminalColours()).toEqual(DEFAULT_COLOURS);
     }
+  });
+});
+
+describe("a look that is not in the page's stylesheet", () => {
+  it("the app's default is worn until it is loaded, then the terminals are told once", async () => {
+    forgetLooksForTest();
+    setTerminalColours({ dark: "dracula" });
+    raised = 0;
+    expect(terminalThemeId("a").id).toBe("kb-classic-dark");
+    expect(terminalThemeId("b").id).toBe("kb-classic-dark");
+    await vi.waitFor(() => expect(raised).toBe(1));
+    expect(terminalThemeId("a")).toEqual({ id: "dracula-dark", other: true });
+    expect(xtermTheme("dracula-dark").background).toBe("#282a36");
+    // The next page of this browser has it at once.
+    forgetLooksForTest();
+    expect(terminalThemeId("a").id).toBe("dracula-dark");
+  });
+
+  it("one the page had loaded before it was chosen here is kept for the next page all the same", async () => {
+    forgetLooksForTest();
+    localStorage.removeItem(KEPT_KEY);
+    await loadLook("dracula-dark");
+    expect(localStorage.getItem(KEPT_KEY)).toBeNull();
+    setTerminalColours({ dark: "dracula" });
+    await vi.waitFor(() => expect(localStorage.getItem(KEPT_KEY)).toContain('"dracula-dark"'));
+  });
+
+  it("a family without a look of this kind has the app's default stand in", () => {
+    setTerminalColours({ mode: "light", light: "dracula" });
+    expect(terminalThemeId("a").id).toBe("kb-classic-light");
+  });
+
+  it("the page wears the default for a family without a light look: a dark terminal has that family's own", async () => {
+    await loadLook("dracula-dark");
+    page("kb-classic-light");
+    document.documentElement.setAttribute("data-kbc-family", "dracula");
+    expect(styleThemeId("app", "light")).toBe("kb-classic-light");
+    expect(styleThemeId("app", "dark")).toBe("dracula-dark");
+    document.documentElement.removeAttribute("data-kbc-family");
   });
 });
 

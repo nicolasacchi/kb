@@ -1339,6 +1339,63 @@ pub fn desktop_check(host: &dyn HostProbe) -> Check {
     }
 }
 
+/// Whether the agent of a new terminal can have a browser: which one was found,
+/// or what is missing. `proc` is `/proc`.
+pub fn browser_check(host: &dyn HostProbe, proc: &Path) -> Check {
+    use crate::runner::browser::find;
+    let id = "browser";
+    let env = probe_runner_env_with(host).unwrap_or_else(current_env);
+    let var = |name: &str| {
+        env.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
+    let on = var("KB_TERM_BROWSER").is_some_and(|v| !crate::runner::desktop::switched_off(v));
+    let named = var("KB_TERM_BROWSER_BIN").map(Path::new);
+    let path = var("PATH").unwrap_or_default();
+    let say = |good: bool, words: String| match (on, good) {
+        (true, true) => Check::pass(id, words),
+        (true, false) => Check::warn(id, words),
+        (false, _) => Check::skip(id, format!("switched off (KB_TERM_BROWSER); {words}")),
+    };
+    match find::look(named, path, proc, &[]) {
+        None => say(
+            false,
+            match named {
+                Some(named) => format!(
+                    "no browser: {} (KB_TERM_BROWSER_BIN) does not start or is no Chromium",
+                    named.display()
+                ),
+                None => format!(
+                    "no browser: none of {} is on the PATH of the runner; install Chromium or name one with KB_TERM_BROWSER_BIN",
+                    find::NAMES.join(", ")
+                ),
+            },
+        ),
+        Some(found) if found.sandbox == find::Sandbox::No => say(
+            false,
+            format!(
+                "{} at {}, but it cannot use its sandbox on this machine (user namespaces are off, or this is root), and kb never starts it without",
+                found.program,
+                found.path.display()
+            ),
+        ),
+        Some(found) if found.sandbox == find::Sandbox::Unsure => say(
+            false,
+            format!(
+                "{} at {}, but AppArmor on this machine lets only the programs it knows use a sandbox: if no browser starts, take the package of the system or of Google",
+                found.program,
+                found.path.display()
+            ),
+        ),
+        Some(found) => say(
+            true,
+            format!("{} at {}", found.program, found.path.display()),
+        ),
+    }
+}
+
 /// Where the OOM daemon looks for prekill hooks (systemd-oomd, varlink hook
 /// directory). Reported only; installing a hook is a separate, optional step.
 pub const OOMD_PREKILL_HOOK_DIR: &str = "/run/systemd/oomd.prekill.hook";
@@ -1844,6 +1901,7 @@ pub fn run_checks() -> Vec<Check> {
     // boot enablement + the runner's own environment
     checks.extend(host_state_checks(&RealHost, &local_harness_bins()));
     checks.push(desktop_check(&RealHost));
+    checks.push(browser_check(&RealHost, Path::new("/proc")));
     // memory substrate (BPH-S1)
     checks.extend(decide_memory_substrate(&probe_memory_substrate(
         &crate::runner::memory::Roots::system(),

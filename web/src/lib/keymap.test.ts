@@ -330,6 +330,8 @@ describe("terminals scope (HUBSWITCH)", () => {
       ["c", "terminals.reviewComment"],
       ["x", "terminals.reviewSeen"],
       ["Escape", "terminals.agentClose"],
+      ["F6", "terminals.browserLeave"],
+      ["Escape", "terminals.browserClose"],
       ["Escape", "terminals.reviewClose"],
     ]);
     for (const b of rows) {
@@ -338,6 +340,7 @@ describe("terminals scope (HUBSWITCH)", () => {
       // itself answers.
       if (b.keys.startsWith("Alt+") || b.actionId === "terminals.otherPane" || b.actionId.startsWith("terminals.fullscreen")) expect(b.when).toMatch(/also with the terminal focused/);
       else if (b.actionId === "terminals.leavePane") expect(b.when).toMatch(/never sent to the program/);
+      else if (b.actionId === "terminals.browserLeave") expect(b.when).toMatch(/\?browser=/);
       else expect(b.when).toMatch(/never while the pane or a text field has focus/);
     }
   });

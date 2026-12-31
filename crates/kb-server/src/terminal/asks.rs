@@ -17,7 +17,8 @@
 //! **What cannot be read closes nothing.** A screen that could not be read, or
 //! shows neither for [`UNSURE_AFTER`], makes the row say that kb is not sure
 //! (`asks_unsure`). So does a question of a session without a readable screen,
-//! after [`UNSEEN_MS`]. A prompt that is cut is still a question. omp tells of
+//! after [`UNSEEN_MS`], unless the program's own record still says that it waits
+//! (`terminal::after_start`). A prompt that is cut is still a question. omp tells of
 //! every answer itself and is never read here.
 //!
 //! **While the daemon holds a question** (`routes::dispatch_question`) its hook
@@ -292,6 +293,13 @@ fn over_in(state: &KbHandles, term: &str, row: &LiveRow, sight: &Sight, began_ms
     gone
 }
 
+/// Whether the program's own record said a moment ago that it waits: that is as
+/// good as a screen.
+fn on_record(row: &LiveRow, now_ms: i64) -> bool {
+    let recorded = row.asks.shown().and_then(|q| q.recorded);
+    recorded.is_some_and(|r| now_ms - r.seen_ms < UNSEEN_MS)
+}
+
 /// The session in `term` if its questions can be read there.
 fn readable(state: &KbHandles, term: &str) -> Option<LiveRow> {
     let (row, _, _) = state
@@ -346,7 +354,9 @@ async fn look_at(state: &Arc<KbHandles>, term: &str, began_ms: i64, screen: Opti
             registry.screen_said(sid, Some(said), Some(false), began_ms / 1000)
         }
         Sight::Cut => registry.screen_said(sid, None, Some(false), began_ms / 1000),
-        Sight::Vague if vague => registry.screen_said(sid, None, Some(true), began_ms / 1000),
+        Sight::Vague if vague && !on_record(&row, began_ms) => {
+            registry.screen_said(sid, None, Some(true), began_ms / 1000)
+        }
         Sight::Vague | Sight::InputBox => None,
     };
     emit_asks(state, said.as_ref());
@@ -437,7 +447,8 @@ fn plan(state: &KbHandles, busy: &HashSet<String>) -> (Vec<String>, Option<Durat
             if !tells_no_answer(&row.harness) || row.asks.unsure() {
                 continue;
             }
-            let age = ms - shown.heard_ms;
+            let seen_ms = shown.recorded.map_or(0, |r| r.seen_ms);
+            let age = ms - shown.heard_ms.max(seen_ms);
             if hold == Hold::Held {
                 later(SELDOM);
             } else if age >= UNSEEN_MS {
@@ -548,6 +559,7 @@ mod tests {
             at_ms: heard_ms,
             heard_ms,
             seen_on_screen,
+            recorded: None,
         }
     }
 

@@ -34,6 +34,7 @@ import { asksPermission } from "../../needs/needsYou";
 import { PermissionCard } from "../../../components/permission/PermissionCard";
 import { factsOfRow, type PermissionFacts } from "../../../lib/permissionWords";
 import { useTermRail } from "../context";
+import { BrowserLine } from "../../browser/BrowserDoor";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection } from "./nowModel";
 import { NowPulse } from "./NowPulse";
@@ -294,6 +295,7 @@ export function NowRail(): ReactElement {
         <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
       {sid && !presumed ? <NowPulse sid={sid} row={row} card={card} nowUnix={nowUnix} /> : null}
+      <BrowserLine termId={termId} />
       {model.sections.map((s) => (
         <Fragment key={s.id}>
           {s.id === "activity" && harness === "omp" && sid && !presumed ? <OmpChecklist termId={termId} sid={sid} row={row} /> : null}

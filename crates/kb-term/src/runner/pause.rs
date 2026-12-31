@@ -404,6 +404,13 @@ async fn guard_pass<S: Supervisor>(
     guards: &PauseGuards,
     cpu: CpuReading,
 ) -> Result<(), RunnerError> {
+    // A pause closes the browser, and a login in it would be lost.
+    if guards.check_viewers && runner.browsers.in_use(id) {
+        return Err(RunnerError::PauseAborted(
+            PauseAbort::Viewer,
+            "its browser is in use".to_string(),
+        ));
+    }
     let viewers = runner.viewer_slots(id).await;
     let needs_tmux = guards.check_input || guards.check_foreground || guards.check_composer;
     let tmux = if needs_tmux {
@@ -1029,6 +1036,27 @@ exit 0
         pause_session(&host.runner, "abcd1234", args(manual))
             .await
             .expect("manual pause may proceed with a viewer");
+    }
+
+    /// He may log in there while the terminal itself is quiet.
+    #[tokio::test]
+    async fn a_browser_the_person_uses_vetoes_the_pause() {
+        let host = Host::new(&quiet_facts());
+        host.runner.browsers.hold_for_tests("abcd1234");
+        let err = pause_session(&host.runner, "abcd1234", args(guards()))
+            .await
+            .expect_err("he drives its browser");
+        assert_eq!(err.code(), "aborted:viewer");
+        assert!(!host.keys_were_sent());
+        assert!(host.runner.browsers.knows("abcd1234"));
+        let manual = PauseGuards {
+            check_viewers: false,
+            ..guards()
+        };
+        pause_session(&host.runner, "abcd1234", args(manual))
+            .await
+            .expect("he may pause it himself");
+        assert!(!host.runner.browsers.knows("abcd1234"));
     }
 
     /// The web relay's own viewer vetoes a pause only while it is in use: the

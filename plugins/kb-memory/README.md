@@ -58,6 +58,10 @@ Claude Code memory via the kb daemon. Three surfaces:
   candidates (never `kb remember`); the slate and memory triage are reported,
   not changed. `--dry-run` supported. It can run
   [on a timer](#running-upkeep-on-a-timer).
+- **`/kb-browser`** (`skills/kb-browser/SKILL.md`) — for an agent that uses a
+  browser in a kb terminal: when to let the person log in there, what to write in
+  the question so that it gets its button, and what to do after they gave it back
+  (see [The shared browser](../../docs/kb-term.md#the-shared-browser)).
 - **`/kb-setup`** (`commands/kb-setup.md`) — a guided first-run bootstrap. It
   checks `kb` on PATH (offering [`scripts/install.sh`](../../scripts/install.sh)
   if missing), checks a daemon with `kb status`, and — after your approval —

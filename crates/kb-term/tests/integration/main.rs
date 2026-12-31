@@ -1492,6 +1492,87 @@ async fn term_int_runner_rejects_wrong_tmux_version() {
     );
 }
 
+// 14b. A runner that is told to stop does not wait for a separate copy that is being
+//      made: that may take ten minutes, and no terminal is answered meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_a_stop_does_not_wait_for_a_slow_copy() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let dir = tempfile::TempDir::new_in("/tmp").unwrap();
+    let run_dir = dir.path().join("run");
+    let main = dir.path().join("garden");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|g| g.is_file())
+        .unwrap();
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", "init"];
+    for args in [&["init", "-q", "-b", "main"][..], &commit[..]] {
+        let mut git = std::process::Command::new(&real);
+        git.arg("-C").arg(&main).args(who).args(args);
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        assert!(git.status().unwrap().success(), "{args:?}");
+    }
+    let slow = format!(
+        "#!/bin/sh\ncase \"$*\" in *read-tree*) sleep 60;; esac\nexec {} \"$@\"\n",
+        real.display()
+    );
+    let fake = bin.join("git");
+    write_script(&fake, slow).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dirs = std::iter::once(bin).chain(std::env::split_paths(&path));
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kb-termd"))
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .arg("--tmux-bin")
+        .arg(&tmux_bin)
+        .arg("--conf")
+        .arg(common::conf_path())
+        .arg("--supervisor")
+        .arg("direct")
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("HOME", dir.path())
+        .spawn()
+        .unwrap();
+    let sock = run_dir.join("runner").join("runner.sock");
+    let up = poll_until(Duration::from_secs(15), || {
+        std::future::ready(sock.exists())
+    })
+    .await;
+    assert!(up, "the runner is up");
+    let mut client = kb_term::runner_client::RunnerClient::connect(&sock)
+        .await
+        .unwrap();
+    let ask = Request::MakeCopy {
+        cwd: main.to_string_lossy().into_owned(),
+        name: Some("one".to_string()),
+        key: "0f2ced58-12fa".to_string(),
+    };
+    let said = client.call(&ask).await.unwrap();
+    assert_eq!(said["state"], "making");
+
+    // SAFETY: a plain signal to the child this test started.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let mut end = None;
+    let ended = std::time::Instant::now() + Duration::from_secs(30);
+    while end.is_none() && std::time::Instant::now() < ended {
+        end = child.try_wait().unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if end.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    assert!(end.is_some_and(|s| s.success()), "it stopped by itself");
+}
+
 // 15. Kill after a runner restart still reaps the pane and the server
 //     (the second runner's holders map is empty; stop() must signal from
 //     StopCtx without a held Child).

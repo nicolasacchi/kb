@@ -228,13 +228,26 @@ messages left behind and changes nothing; `--apply` captures those again.
 
 Who holds the ball is kept in memory only, so a daemon that restarts knows no
 session until it hears from it, and a session that waits for you says nothing.
-Three things bring one back:
+Nothing is stored for that: a stored question could have been answered while kb was
+down. The source is asked again:
 
 - **A session in a kb terminal** (Claude Code or omp): the runner says which
   session each terminal holds, and the daemon asks it a few seconds after its
   start ([kb-term.md](kb-term.md)). That tells that the session is there, not how
-  it stands: the row reads waiting, since the restart. Until then the page of such
-  a session, and a dispatch from it or to it, ask the runner themselves.
+  it stands: until something says so the row reads waiting, since the restart, with
+  `confidence: "presumed"`. Until then the page of such a session, and a dispatch
+  from it or to it, ask the runner themselves.
+- **Claude Code, in a kb terminal or outside:** each Claude writes down for itself
+  whether it works, rests or waits for you, for what, and since when. The runner
+  reads that with [who holds a session](kb-term.md#who-holds-a-session), and the
+  daemon asks a few seconds after its start. An open question is there again with
+  the time it had and its kind (a permission or a question); its text comes with
+  the next one. It ends when Claude's own record says so (within about 5 seconds)
+  or as every question ends. Outside a kb terminal the end of the main turn also ends
+  the question of a background agent; when the record still tells of it, it is back
+  some seconds later. One that was answered while kb was down is not in the
+  record, so it does not come back. The first hook of the session replaces all of
+  it. The row says `confidence: "inferred"` until then.
 - **omp, anywhere:** its extension stays connected to the daemon (the
   `kb slate watch` child). When it connects to a new run of the daemon it sends
   the session's last state again, working, waiting or blocked on you, with the
@@ -242,15 +255,31 @@ Three things bring one back:
   device, and a state that is older than something the daemon has already heard
   is dropped. It takes the place of what the terminal's runner said. Subagents
   send nothing of their own.
-- **Every other session** comes back with its next action. Claude Code outside a
-  kb terminal runs a hook only when something happens and keeps no process that
-  could notice the restart, so a session that waits is missing until you type
-  into it. Its last capture still shows it, as presumed.
+- **Every other session** comes back with its next action. Its last capture still
+  shows it, as presumed.
+- **A question or a permission that kb itself held** for its card (`[dispatch]`)
+  ends with the restart. The hook that waited leaves, and the agent asks in its own
+  dialog.
 
-Limits: an omp session needs its slate child, so not with `KB_SLATE_PUSH=0`,
+**What kb cannot know yet it says.** `GET /api/sessions/live-status` has
+`after_start: {looked, not_known}`: whether the programs were asked yet, and how
+many sessions from before the start may wait without kb knowing it.
+[`kb sessions needs`](desktop.md#the-status-line) then never says that nobody waits,
+and `kb inbox` names it beside the blocked sessions. It counts a session until it is
+known, and nothing any more 8 hours after the start.
+
+Limits for Claude Code: the runner of the terminals has to run, in a version that
+reads the record (restart it after an update; kb asks it once a minute). Without one kb counts as `not_known`
+every session that was saved in the 8 hours before the start and has said nothing
+since. One that has ended looks the same, and one that asks in its very first turn
+was never saved, so it is missing there. The runner sees its own machine only. A plan
+that waits for your approval shows as a permission.
+
+Limits for omp: a session needs its slate child, so not with `KB_SLATE_PUSH=0`,
 without a git repository, or after the child was given up (20 restarts in a row
 without a new run of the daemon, about a quarter of an hour without one). The
-state arrives within about a minute after the daemon is back. Model, title and
+state arrives within about a minute after the daemon is back, and until then the
+session counts as `not_known`. Model, title and
 context share come back with the next status beat. A turn that was silent for 8
 hours is not brought back, why a turn failed is not said again, and background
 agents are no longer counted once the turn ended an hour or more ago. An open page
@@ -600,8 +629,8 @@ own interrupt stopped the turn.
 - A prompt you answer within about 6 seconds may never notify, so it may never
   show.
 - Files changed through a shell command are invisible on every harness.
-- A daemon restart loses the flag until the next prompt (the registry is in
-  memory; Tier-0 rows are never blocked). omp says it again by itself, see
+- A daemon restart loses the flag for some seconds (the registry is in
+  memory; Tier-0 rows are never blocked), then the programs are asked, see
   [After a restart of the daemon](#after-a-restart-of-the-daemon).
 - Eight hours of silence ends the claim: the row becomes `presumed_ended`
   and leaves the lane. In a kb terminal it does not take that long: the row

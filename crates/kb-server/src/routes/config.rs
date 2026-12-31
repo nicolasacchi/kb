@@ -518,9 +518,10 @@ mod tests {
     }
 
     /// The `[terminal]` keys the lock tests change, one at a time.
-    const TERMINAL_KEYS: [&str; 5] = [
+    const TERMINAL_KEYS: [&str; 6] = [
         "exec",
         "move_in",
+        "browser",
         "refuse_token_callers",
         "enabled",
         "max_terms",
@@ -531,6 +532,7 @@ mod tests {
         match key {
             "exec" => c.terminal.exec = Some(true),
             "move_in" => c.terminal.move_in = Some(true),
+            "browser" => c.terminal.browser = Some(true),
             "refuse_token_callers" => c.terminal.refuse_token_callers = Some(false),
             "enabled" => c.terminal.enabled = Some(false),
             "max_terms" => c.terminal.max_terms = Some(64),

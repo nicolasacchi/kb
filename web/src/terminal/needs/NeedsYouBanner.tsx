@@ -29,6 +29,7 @@ import { PermissionCard } from "../../components/permission/PermissionCard";
 import { rowRequest } from "../../lib/liveRowWire";
 import { HARD_ACT_WORDS } from "../../lib/permissionActs";
 import { factsOfRow, type PermissionFacts } from "../../lib/permissionWords";
+import { AskBrowserButton } from "../browser/BrowserDoor";
 import { askFocus } from "../focusIntent";
 import { useTermRail } from "../rail/context";
 import { UNSURE_WORDS, moreWords, rowAsks } from "./askFacts";
@@ -287,6 +288,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
           actions={
             <Buttons onLost={onLost}>
               <More needs={needs} />
+              <AskBrowserButton termId={termId} text={needs.text} className="kb-needs__dbtn" />
               {captured ? toTurn("kb-needs__dbtn") : null}
               {onBoard ? (
                 toBoard("kb-needs__dbtn kb-needs__dbtn--go")
@@ -346,6 +348,7 @@ function Asking({ row, sid, termId, phone, offline, onJump, onTerminal, onLost }
           <Icon.X aria-hidden="true" />
         </button>
       </div>
+      <AskBrowserButton termId={termId} text={needs.text} className="kb-needs__jump" />
       {expanded ? (
         <>
           <Body needs={needs} permission={permission} />

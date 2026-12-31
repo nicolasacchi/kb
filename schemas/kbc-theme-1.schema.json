@@ -205,6 +205,59 @@
               "type": "string",
               "pattern": "^#[0-9a-fA-F]{6}$"
             }
+          },
+          "pack": {
+            "type": "string",
+            "description": "The set the theme was imported with. Its colours are loaded when it is chosen, not with every page."
+          },
+          "syntax": {
+            "type": "object",
+            "description": "Code colours the theme names itself, by syntax class, in place of a hue of the wheel.",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            }
+          }
+        }
+      }
+    },
+    "packs": {
+      "type": "object",
+      "description": "Sets of imported themes: where each comes from. The licence text is in THIRD-PARTY-LICENSES.md.",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "name",
+          "license",
+          "copyright",
+          "source_url",
+          "source_commit"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "copyright": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "source_commit": {
+            "type": "string"
+          },
+          "via": {
+            "type": "string"
+          },
+          "via_commit": {
+            "type": "string"
           }
         }
       }

@@ -290,6 +290,12 @@ export const queryClient = new QueryClient({
 //                                   is hidden), every 2 s while a job is being
 //                                   ended, none at all on a host without the queue.
 //                                   Go first and Stop put their answer in.
+//   ["term", "copy-plan", cwd, name]  what a separate copy of a project would be
+//                                   (`GET /api/term-copies`,
+//                                   `terminal/owncopy/useOwnCopy.ts`). Read
+//                                   when the form of New session has a folder,
+//                                   and for each name typed there. No event
+//                                   ties to it.
 //   ["term", "copies", id]         the copies (git worktrees) of a terminal's
 //                                   repository (`GET /api/terms/{id}/copies`,
 //                                   `terminal/changesview/copies.ts`). No event
@@ -314,6 +320,15 @@ export const queryClient = new QueryClient({
 //                                   read again at most every 30 s, only to say
 //                                   that it changed; that answer is compared
 //                                   and never put into the cache.
+//   ["term", "browser", id]        who has the browser of a terminal's agent, one
+//                                   word (`GET /api/terms/{id}/browser`,
+//                                   `terminal/browser/useTermBrowser.ts`): never
+//                                   the address of the page. No event says that a
+//                                   page was opened: finite staleTime and a poll
+//                                   of 10 s, ONLY while a door to the browser is
+//                                   on screen, and one read when its view closes.
+//                                   The view itself is a socket of its own and
+//                                   puts nothing here.
 //   ["terms", "way", id]            how the last change of a terminal's
 //                                   conversation stands (`GET /api/terms/{id}/
 //                                   way`, `terminal/ways/useWayStep.ts`): asked

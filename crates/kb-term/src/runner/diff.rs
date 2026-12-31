@@ -489,6 +489,8 @@ pub(super) struct Ctx {
     path_env: std::ffi::OsString,
     /// The one deadline shared by every git invocation of the request.
     deadline: Instant,
+    /// The home folder whose git configuration counts; `None`: nobody's.
+    config_home: Option<PathBuf>,
 }
 
 pub(super) struct Out {
@@ -515,7 +517,18 @@ impl Ctx {
             root: root.to_path_buf(),
             path_env: path_env.to_os_string(),
             deadline: Instant::now() + GIT_TIMEOUT,
+            config_home: None,
         })
+    }
+
+    /// The same git with the configuration of the user whose home is `home` and
+    /// a deadline of its own, for the calls that write (`runner::own_copy`).
+    pub(super) fn for_user(self, home: Option<&Path>, deadline: Instant) -> Ctx {
+        Ctx {
+            deadline,
+            config_home: home.map(Path::to_path_buf),
+            ..self
+        }
     }
 
     /// Whether `root` is in a git work tree this user may read.
@@ -691,6 +704,14 @@ impl Ctx {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(home) = &self.config_home {
+            cmd.env("HOME", home)
+                .env_remove("GIT_CONFIG_NOSYSTEM")
+                .env_remove("GIT_CONFIG_GLOBAL");
+            if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+                cmd.env("XDG_CONFIG_HOME", config);
+            }
+        }
         {
             use std::os::unix::process::CommandExt;
             // Its own process group, so a kill reaches anything it spawned.

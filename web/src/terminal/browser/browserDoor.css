@@ -1,0 +1,35 @@
+/* The line of the Now tab that leads to the browser view. Tokens only. */
+.kb-brwdoor {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-brwdoor__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-brwdoor__who {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.kb-brwdoor__btn {
+  flex: none;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-brwdoor__btn:hover {
+  border-color: var(--accent);
+}
+.kb-brwdoor__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

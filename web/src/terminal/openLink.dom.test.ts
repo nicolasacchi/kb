@@ -12,6 +12,7 @@ import { SAFE_KEY } from "../lib/safeMode";
 import { mkTerm } from "./hub/switchTestKit";
 import { resetOpenAsForTest, setOpenAs } from "./openAs";
 import { FIRST_RENDER_WAIT_MS, startTerminalLink, type LinkCode } from "./openLink";
+import { __resetTicketStash, mintAhead, takeTicket } from "./ticketStash";
 import { termsQueryOptions } from "./useTerms";
 
 const AGENT = mkTerm("t1", { harness: "omp", session_id: "sid-1" });
@@ -22,6 +23,12 @@ let rows: TermRow[];
 let asked: string[];
 let loads: string[];
 let broken: boolean;
+/** The list is answered only once this is done. */
+let listHeld: Promise<void>;
+let ticketStatus: number;
+
+const LIST = "GET /api/terms";
+const TICKET = "POST /api/terms/t1/ticket";
 
 const chunk = (name: string) => (): Promise<unknown> => {
   loads.push(name);
@@ -47,13 +54,20 @@ beforeEach(() => {
   asked = [];
   loads = [];
   broken = false;
+  listHeld = Promise.resolve();
+  ticketStatus = 200;
+  __resetTicketStash();
   fonts.asked = 0;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      asked.push(`${init?.method ?? "GET"} ${new URL(String(input), "http://kb.test").pathname}`);
+      const { pathname } = new URL(String(input), "http://kb.test");
+      asked.push(`${init?.method ?? "GET"} ${pathname}`);
       if (broken) throw new TypeError("offline");
-      return new Response(JSON.stringify({ terms: rows }), { status: 200, headers: { "Content-Type": "application/json" } });
+      const isTicket = pathname.endsWith("/ticket");
+      if (!isTicket) await listHeld;
+      const body = isTicket ? { ticket: "early", expires_in: 30, term: "t1" } : { terms: rows };
+      return new Response(JSON.stringify(body), { status: isTicket ? ticketStatus : 200, headers: { "Content-Type": "application/json" } });
     }),
   );
 });
@@ -63,13 +77,41 @@ afterEach(() => {
 });
 
 describe("a load at a terminal's address", () => {
-  it("asks for the route, the list, the terminal's code and its fonts at once", async () => {
+  it("asks for the route, the list, the ticket, the terminal's code and its fonts at once", async () => {
     start("/terminals/t1");
     expect(loads).toEqual(["route", "terminal"]);
     expect(fonts.asked).toBe(1);
     await answered();
-    expect(asked).toEqual(["GET /api/terms"]);
+    expect([...asked].sort()).toEqual([LIST, TICKET]);
     expect(loads).toEqual(["route", "terminal"]);
+  });
+
+  it("the ticket does not wait for the list, and the panel spends that one instead of asking again", async () => {
+    let answer: () => void = () => {};
+    listHeld = new Promise((r) => (answer = r));
+    const tickets = (): number => asked.filter((a) => a === TICKET).length;
+    start("/terminals/t1");
+    await tick();
+    expect(client.getQueryState(["terms"])?.fetchStatus).toBe("fetching");
+    expect(tickets()).toBe(1);
+    answer();
+    await answered();
+    await expect(mintAhead("t1")()).resolves.toMatchObject({ ticket: "early" });
+    expect(tickets()).toBe(1);
+  });
+
+  it("only the terminal the address names gets a ticket, not the one beside it", async () => {
+    start("/terminals/t1?beside=t2");
+    await answered();
+    expect(asked.filter((a) => a.endsWith("/ticket"))).toEqual([TICKET]);
+  });
+
+  it("a terminal that is gone leaves no ticket and no error", async () => {
+    ticketStatus = 404;
+    start("/terminals/t1");
+    await answered();
+    expect(asked).toContain(TICKET);
+    expect(takeTicket("t1")).toBeNull();
   });
 
   it("the page's own read of the list is that one", async () => {
@@ -77,7 +119,7 @@ describe("a load at a terminal's address", () => {
     const read = await client.fetchQuery(termsQueryOptions);
     expect(read.map((r) => r.id)).toEqual(["t1", "t2"]);
     await client.fetchQuery(termsQueryOptions);
-    expect(asked).toEqual(["GET /api/terms"]);
+    expect(asked.filter((a) => a === LIST)).toHaveLength(1);
   });
 
   it("a failure is silent, and the page asks again", async () => {
@@ -86,7 +128,8 @@ describe("a load at a terminal's address", () => {
     await answered();
     broken = false;
     await expect(client.fetchQuery(termsQueryOptions)).resolves.toHaveLength(2);
-    expect(asked).toHaveLength(2);
+    expect(asked.filter((a) => a === LIST)).toHaveLength(2);
+    expect(takeTicket("t1")).toBeNull();
   });
 
   it.each(["/", "/terminals", "/terminals/_review", "/terminals/t1/more", "/terminals/NOT%20ONE", "/sessions/t1"])("%s starts nothing", async (url) => {
@@ -152,12 +195,13 @@ describe("where agents open as conversations", () => {
     await answered();
     expect(loads).toEqual(["route", "conversation"]);
     expect(fonts.asked).toBe(0);
-    expect(asked).toEqual(["GET /api/terms"]);
+    expect(asked).toEqual([LIST]);
   });
 
-  it.each(["/terminals/t2", "/terminals/t1?beside=t2"])("%s shows a terminal too: its code follows as soon as the list says so", async (url) => {
+  it.each(["/terminals/t2", "/terminals/t1?beside=t2"])("%s shows a terminal too: its code follows as soon as the list says so, and its pane asks for the ticket", async (url) => {
     start(url);
     await answered();
+    expect(asked).toEqual([LIST]);
     expect(loads).toEqual(["route", "conversation", "terminal"]);
     expect(fonts.asked).toBe(1);
   });

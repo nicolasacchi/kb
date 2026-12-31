@@ -37,13 +37,25 @@ function selectionColors(background: string, ink: string, accent: string): { gro
     // From the ground's own lightness, with the accent's full colour at every step: near white or
     // black no colour fits, and one that is lost there would not come back.
     let ground = bg;
+    let before = bg;
     for (let l = base.l; contrastRatio(ground, bg) < stands && l >= 0 && l <= 1; ) {
       l += appearance === "light" ? -LIGHTNESS_STEP : LIGHTNESS_STEP;
+      before = ground;
       ground = fromOklch({ l, c, h });
     }
+    // One step too many leaves no text that reads on it.
+    if (contrastRatio(extreme, ground) < FLOOR_TEXT) ground = before;
     return { ground: toHex(ground), text: toHex(repairContrast(parseHex(ink), [ground], text, appearance)) };
   } catch {
     return null;
+  }
+}
+
+function readsOn(colour: string, ground: string): boolean {
+  try {
+    return contrastRatio(parseHex(colour), parseHex(ground)) >= FLOOR_TEXT;
+  } catch {
+    return false;
   }
 }
 
@@ -78,8 +90,13 @@ export function readTheme(profileTheme: unknown, css: TokenSource = getComputedS
   if (out.background && out.foreground) {
     const ansi = deriveAnsi(css, out.background, out.foreground);
     if (ansi) Object.assign(out, ansi);
-    // What the theme states for the terminal alone.
-    for (const slot of TERMINAL_SLOTS) set(slot, token(css, `--term-${slot}`));
+    // What the theme states for the terminal alone. It was made for the theme's own page: on another ground, a
+    // Profile's, one that does not read there gives way to the derived colour.
+    const ground = out.background === token(css, "--bg") ? null : out.background;
+    for (const slot of TERMINAL_SLOTS) {
+      const value = token(css, `--term-${slot}`);
+      if (ground === null || slot === "black" || slot === "selectionBackground" || readsOn(value, ground)) set(slot, value);
+    }
     const selection = selectionColors(out.background, out.foreground, token(css, "--accent"));
     if (selection) {
       out.selectionInactiveBackground = selection.ground;

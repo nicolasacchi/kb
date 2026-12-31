@@ -14,11 +14,15 @@
 //! Starting a tmux client costs hundreds of ms on a loaded host, so one
 //! session is described by ONE process (a `;` chain, `description_argv`),
 //! and a question about one session describes that session alone
-//! (`describe_session`), never the whole listing.
+//! (`describe_session`), never the whole listing. The listing asks
+//! [`DESCRIBED_AT_ONCE`] holders at a time, so one that does not answer does
+//! not add its whole 2 s to the wait for the others.
 
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
+use futures::stream::{self, StreamExt};
 use serde::Serialize;
 
 use crate::runner::grid::OWNER_OPTION;
@@ -175,6 +179,7 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         memory: entry.memory.clone(),
         // The listing alone knows it (`runner::place`).
         place: None,
+        browser: None,
         meta: entry.meta.clone(),
     }
 }
@@ -193,6 +198,19 @@ pub(crate) fn session_ids<S: Supervisor>(runner: &Runner<S>) -> Vec<String> {
         .collect();
     ids.sort();
     ids
+}
+
+/// How many holders a listing asks at the same time: each is a tmux process,
+/// and starting those is what costs on a loaded host.
+const DESCRIBED_AT_ONCE: usize = 4;
+
+/// Await `questions`, at most [`DESCRIBED_AT_ONCE`] at a time. The answers
+/// come back in the order of the questions, whichever was ready first.
+async fn side_by_side<F: Future>(questions: Vec<F>) -> Vec<F::Output> {
+    stream::iter(questions)
+        .buffered(DESCRIBED_AT_ONCE)
+        .collect()
+        .await
 }
 
 /// Glob `<run-dir>/s/*.sock` and describe every holder, then add the
@@ -226,15 +244,18 @@ pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntr
         .cloned()
         .collect();
     recorded.sort();
-    let roots = runner.roots();
-    let mut out = Vec::new();
-    for id in ids {
-        let mut entry = describe(runner, &id).await.entry;
-        if !entry.stale {
-            entry.memory = memory::row_facts(&roots, &id, entry.pane_pid);
-        }
-        out.push(entry);
-    }
+    let roots = &runner.roots();
+    let rows: Vec<_> = ids
+        .into_iter()
+        .map(|id| async move {
+            let mut entry = describe(runner, &id).await.entry;
+            if !entry.stale {
+                entry.memory = memory::row_facts(roots, &id, entry.pane_pid);
+            }
+            entry
+        })
+        .collect();
+    let mut out = side_by_side(rows).await;
     for id in recorded {
         out.push(gone_entry(&dir, &id));
     }
@@ -732,11 +753,22 @@ pub(crate) mod fake_host {
     /// an attached client draws one byte once its pty is raw, as tmux does,
     /// then records its raw input in `typed.bin`. While the
     /// file `down` exists no holder answers, and while `no-pane` exists a
-    /// holder answers for its options but fails on its pane.
+    /// holder answers for its options but fails on its pane. A holder with a
+    /// file `silent-<id>` never answers, and while `together` exists a holder
+    /// answers only once every holder has been asked.
     const SCRIPT: &str = r##"#!/bin/sh
 printf '%s\n' "$*" >> '__DIR__/calls.log'
 if [ -e '__DIR__/down' ]; then exit 1; fi
 if [ -e '__DIR__/gone' ]; then echo 'error connecting to x (Connection refused)' >&2; exit 1; fi
+id=${2##*/}
+id=${id%.sock}
+if [ -e "__DIR__/silent-$id" ]; then exec sleep 30; fi
+if [ -e '__DIR__/together' ]; then
+  : > "__DIR__/asked-$id"
+  for other in __IDS__; do
+    while [ ! -e "__DIR__/asked-$other" ]; do sleep 0.02; done
+  done
+fi
 case "$*" in
   *attach-session*) stty raw -echo; printf .; : > '__DIR__/ready'; exec cat >> '__DIR__/typed.bin' ;;
 esac
@@ -780,6 +812,7 @@ exit 0
                 .collect();
             let body = SCRIPT
                 .replace("__DIR__", &dir.path().display().to_string())
+                .replace("__IDS__", &IDS.join(" "))
                 .replace("__OPTIONS__", &answers.join("\n"))
                 .replace("__PINNED__", value("@kb_pinned").unwrap_or_default())
                 .replace("__LABEL__", value("@kb_label").unwrap_or_default())
@@ -820,6 +853,16 @@ exit 0
         /// From now on no holder answers.
         pub(crate) fn stop_answering(&self) {
             std::fs::write(self.dir.path().join("down"), b"").unwrap();
+        }
+
+        /// From now on holder `id` alone never answers.
+        pub(crate) fn silence(&self, id: &str) {
+            std::fs::write(self.dir.path().join(format!("silent-{id}")), b"").unwrap();
+        }
+
+        /// From now on a holder answers only once all of them were asked.
+        pub(crate) fn answer_together(&self) {
+            std::fs::write(self.dir.path().join("together"), b"").unwrap();
         }
 
         /// From now on tmux answers, for every holder, that no server is
@@ -1125,6 +1168,97 @@ mod tests {
             .collect();
         assert_eq!(ids, IDS);
         assert_eq!(host.calls().len(), IDS.len());
+    }
+
+    /// `side_by_side` over one answer per entry of `millis`: the virtual time
+    /// it took, and the most answers that were awaited at once.
+    async fn ask_side_by_side(millis: &[u64]) -> (u128, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        let (running, most) = (&running, &most);
+        let questions: Vec<_> = millis
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, ms)| async move {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                if ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+                running.fetch_sub(1, Ordering::SeqCst);
+                i
+            })
+            .collect();
+        let start = tokio::time::Instant::now();
+        let answers = side_by_side(questions).await;
+        let took = start.elapsed().as_millis();
+        assert_eq!(answers, (0..millis.len()).collect::<Vec<_>>(), "in order");
+        (took, most.load(Ordering::SeqCst))
+    }
+
+    /// Nine answers of 100 ms are three steps, not nine, and never more than
+    /// four are awaited at once.
+    #[tokio::test(start_paused = true)]
+    async fn nine_answers_take_three_steps_with_at_most_four_at_once() {
+        assert_eq!(ask_side_by_side(&[100; 9]).await, (300, 4));
+        // The first is the slowest of its step: the order holds all the same.
+        assert_eq!(ask_side_by_side(&[90, 60, 30, 10]).await, (90, 4));
+        assert_eq!(ask_side_by_side(&[]).await, (0, 0));
+    }
+
+    /// One answer that takes the whole limit costs that limit once, wherever
+    /// it stands, and four of them side by side cost it once too.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_one_costs_its_limit_once() {
+        let limit = DESCRIBE_TIMEOUT.as_millis();
+        for silent in 0..9 {
+            let mut millis = [0; 9];
+            millis[silent] = limit as u64;
+            assert_eq!(ask_side_by_side(&millis).await.0, limit, "at {silent}");
+        }
+        assert_eq!(ask_side_by_side(&[limit as u64; 4]).await, (limit, 4));
+    }
+
+    /// The listing itself asks side by side: these holders answer only once
+    /// all of them were asked, so asking one after the other loses every row
+    /// but the last.
+    #[tokio::test]
+    async fn a_listing_asks_its_holders_side_by_side() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        host.answer_together();
+        let listed = list_sessions(&host.runner).await;
+        let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, IDS);
+        assert!(listed.iter().all(|e| !e.stale), "{listed:?}");
+        assert_eq!(host.calls().len(), IDS.len(), "one process per holder");
+    }
+
+    /// A holder that never answers keeps its place, is `unresponsive` and
+    /// `stale`, and changes nothing in the rows around it.
+    #[tokio::test]
+    async fn a_silent_holder_changes_no_other_row_of_the_listing() {
+        let host = FakeHost::new(&[("@kb_harness", "omp"), ("@kb_cwd", "/work/proj")]);
+        write_records(
+            &host.runner.sessions_dir(),
+            "0000aaaa",
+            crate::wire::EndReason::Signal,
+        );
+        host.silence(IDS[1]);
+        let listed = list_sessions(&host.runner).await;
+        let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, [IDS[0], IDS[1], IDS[2], "0000aaaa"], "ended rows last");
+        assert_eq!(host.calls().len(), IDS.len(), "one process per holder");
+        let silent = &listed[1];
+        assert!(silent.stale && silent.unresponsive);
+        assert!(silent.ended.is_none() && silent.harness.is_none());
+        for live in [&listed[0], &listed[2]] {
+            assert!(!live.stale && !live.unresponsive && live.ended.is_none());
+            assert_eq!(live.harness.as_deref(), Some("omp"));
+            assert_eq!(live.cwd.as_deref(), Some("/work/proj"));
+        }
+        assert!(listed[3].stale && listed[3].ended.is_some());
     }
 
     /// FSR2: `describe()` surfaces `@kb_renderer=fullscreen` as the typed

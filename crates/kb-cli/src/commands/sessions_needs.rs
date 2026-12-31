@@ -5,7 +5,8 @@
 //! It counts the rows of `GET /api/sessions/live-status`, with that route's own
 //! login and scrub. There is no counting route in the daemon: the rows already
 //! say everything, `session.state` says when to read them again, and so an older
-//! daemon can be asked too. Of a row only the fields of [`Row`] are read, so no
+//! daemon can be asked too. What a daemon cannot know yet after its start is in the
+//! same answer (`after_start`): then this never says that nobody waits. Of a row only the fields of [`Row`] are read, so no
 //! title, question or path can get into the output.
 //!
 //! The document is `kb-needs/1` (`schemas/kb-needs-1.schema.json`). A reader
@@ -23,11 +24,12 @@ pub const SCHEMA: &str = "kb-needs/1";
 
 /// Somebody waits. 0 is "nobody waits", 2 is clap's usage error.
 pub const EXIT_WAITING: i32 = 3;
-/// kb was not reached, refused, or answered something else: nobody knows.
+/// kb was not reached, refused, answered something else, or cannot know it yet:
+/// nobody knows.
 pub const EXIT_NOT_REACHED: i32 = 1;
 
-/// How long after its start kb may not know every session again: it keeps who
-/// waits in memory only (docs/live-sessions.md, "After a restart of the daemon").
+/// How long after its start a kb that does not say `after_start` may not know every
+/// session again (docs/live-sessions.md, "After a restart of the daemon").
 const JUST_STARTED_SECS: i64 = 300;
 /// A question that is old enough ends without an event, so look anyway. It is
 /// also four of the stream's keep-alives.
@@ -57,10 +59,20 @@ struct Row {
 #[derive(Debug, Deserialize)]
 struct LiveStatus {
     sessions: Vec<Row>,
+    /// Missing in an older daemon.
+    #[serde(default)]
+    after_start: Option<AfterStart>,
 }
 
-/// `kb-needs/1`. The three numbers are null when kb was not reached: that is
-/// not zero.
+/// What the daemon says it cannot know yet.
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct AfterStart {
+    looked: bool,
+    not_known: u64,
+}
+
+/// `kb-needs/1`. The three numbers are null when kb was not reached, and
+/// `waiting` also when kb knows of nobody and cannot be sure: that is not zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Needs {
     schema: &'static str,
@@ -70,6 +82,8 @@ struct Needs {
     /// Unix seconds; null when nobody waits.
     waiting_since: Option<i64>,
     just_started: bool,
+    /// Sessions that may wait besides `waiting`; null when nobody can say.
+    not_known: Option<u64>,
     /// Only with `--projects`, and only those where somebody waits, the longest
     /// wait first.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,8 +107,27 @@ impl Needs {
             working: None,
             waiting_since: None,
             just_started: false,
+            not_known: None,
             projects: None,
         }
+    }
+
+    /// With what the daemon says it cannot know yet.
+    fn after_start(mut self, at: Option<AfterStart>) -> Self {
+        let Some(at) = at else {
+            return self;
+        };
+        self.just_started = !at.looked;
+        self.not_known = at.looked.then_some(at.not_known);
+        if self.waiting == Some(0) && self.not_known != Some(0) {
+            self.waiting = None;
+        }
+        self
+    }
+
+    /// kb said that somebody may wait whom it does not know.
+    fn unsure(&self) -> bool {
+        self.just_started || self.not_known.is_some_and(|n| n > 0)
     }
 
     fn exit_code(&self) -> i32 {
@@ -150,6 +183,7 @@ fn count(rows: &[Row], just_started: bool, with_projects: bool) -> Needs {
         working: Some(working),
         waiting_since: since,
         just_started,
+        not_known: None,
         projects: with_projects.then_some(projects),
     }
 }
@@ -171,16 +205,21 @@ fn text<Tz: TimeZone>(needs: &Needs, now: &DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    let (Some(waiting), Some(working)) = (needs.waiting, needs.working) else {
+    let Some(working) = needs.working else {
         return "kb does not answer".to_string();
     };
     let since = needs.waiting_since.and_then(|at| clock(at, now));
-    let mut line = match (waiting, since) {
-        (0, _) => "nobody waits for you".to_string(),
-        (1, None) => "1 waits for you".to_string(),
-        (1, Some(at)) => format!("1 waits for you since {at}"),
-        (n, None) => format!("{n} wait for you"),
-        (n, Some(at)) => format!("{n} wait for you, the longest since {at}"),
+    let mut line = match (needs.waiting, since) {
+        (None, _) => match needs.not_known {
+            None => "kb has just started and does not know yet who waits for you".to_string(),
+            Some(1) => "kb does not know of 1 session whether it waits for you".to_string(),
+            Some(n) => format!("kb does not know of {n} sessions whether they wait for you"),
+        },
+        (Some(0), _) => "nobody waits for you".to_string(),
+        (Some(1), None) => "1 waits for you".to_string(),
+        (Some(1), Some(at)) => format!("1 waits for you since {at}"),
+        (Some(n), None) => format!("{n} wait for you"),
+        (Some(n), Some(at)) => format!("{n} wait for you, the longest since {at}"),
     };
     let names: Vec<String> = needs
         .projects
@@ -204,6 +243,12 @@ where
     }
     if working > 0 {
         line.push_str(&format!(", {working} working"));
+    }
+    if needs.waiting.is_none() {
+        return line;
+    }
+    if let Some(n) = needs.not_known.filter(|n| *n > 0) {
+        line.push_str(&format!(", {n} not known"));
     }
     if needs.just_started {
         line.push_str(", kb has just started and may not know everyone yet");
@@ -232,13 +277,18 @@ struct Asker<'a> {
 impl Asker<'_> {
     /// One look, or one plain sentence on why there is none.
     async fn look(&self) -> Result<Needs, String> {
-        let (rows, started) = tokio::join!(self.rows(), self.started_unix());
+        let status = self.status().await?;
+        let started = match status.after_start {
+            Some(_) => None,
+            None => self.started_unix().await,
+        };
         let age = started.map(|at| chrono::Utc::now().timestamp() - at);
         let just_started = age.is_some_and(|secs| secs < JUST_STARTED_SECS);
-        Ok(count(&rows?, just_started, self.projects))
+        let needs = count(&status.sessions, just_started, self.projects);
+        Ok(needs.after_start(status.after_start))
     }
 
-    async fn rows(&self) -> Result<Vec<Row>, String> {
+    async fn status(&self) -> Result<LiveStatus, String> {
         let base = self.base;
         let answer = self
             .client
@@ -251,11 +301,10 @@ impl Asker<'_> {
             401 | 403 => return Err(format!("kb at {base} refused the token")),
             code => return Err(format!("kb at {base} answered HTTP {code}")),
         }
-        let body: LiveStatus = answer
+        answer
             .json()
             .await
-            .map_err(|_| format!("the answer at {base} is not kb's"))?;
-        Ok(body.sessions)
+            .map_err(|_| format!("the answer at {base} is not kb's"))
     }
 
     /// When this run of kb began. `None` only costs the "just started" note.
@@ -315,7 +364,13 @@ impl Asker<'_> {
                 sleep(wait).await;
                 continue;
             };
-            if !news(open, LOOK_ANYWAY).await {
+            // No event says that kb has found out that nobody waits.
+            let unsure = said.as_ref().is_some_and(Needs::unsure);
+            let goes_on = tokio::select! {
+                goes_on = news(open, LOOK_ANYWAY) => goes_on,
+                _ = sleep(POLL), if unsure => true,
+            };
+            if !goes_on {
                 stream = None;
                 short_streams = if opened.elapsed() < STABLE_STREAM {
                     short_streams + 1
@@ -423,20 +478,70 @@ mod tests {
         ];
         assert_eq!(
             golden(&count(&rows, false, false)),
-            r#"{"schema":"kb-needs/1","reached":true,"waiting":3,"working":1,"waiting_since":200,"just_started":false}"#
+            r#"{"schema":"kb-needs/1","reached":true,"waiting":3,"working":1,"waiting_since":200,"just_started":false,"not_known":null}"#
         );
         assert_eq!(
             golden(&count(&rows, true, true)),
-            r#"{"schema":"kb-needs/1","reached":true,"waiting":3,"working":1,"waiting_since":200,"just_started":true,"projects":[{"project":"shop","waiting":2,"waiting_since":200},{"project":"kb","waiting":1,"waiting_since":300}]}"#
+            r#"{"schema":"kb-needs/1","reached":true,"waiting":3,"working":1,"waiting_since":200,"just_started":true,"not_known":null,"projects":[{"project":"shop","waiting":2,"waiting_since":200},{"project":"kb","waiting":1,"waiting_since":300}]}"#
         );
         assert_eq!(
             golden(&count(&[], false, true)),
-            r#"{"schema":"kb-needs/1","reached":true,"waiting":0,"working":0,"waiting_since":null,"just_started":false,"projects":[]}"#
+            r#"{"schema":"kb-needs/1","reached":true,"waiting":0,"working":0,"waiting_since":null,"just_started":false,"not_known":null,"projects":[]}"#
         );
         assert_eq!(
             golden(&Needs::not_reached()),
-            r#"{"schema":"kb-needs/1","reached":false,"waiting":null,"working":null,"waiting_since":null,"just_started":false}"#
+            r#"{"schema":"kb-needs/1","reached":false,"waiting":null,"working":null,"waiting_since":null,"just_started":false,"not_known":null}"#
         );
+        let at = |looked, not_known| Some(AfterStart { looked, not_known });
+        assert_eq!(
+            golden(&count(&rows, false, false).after_start(at(true, 1))),
+            r#"{"schema":"kb-needs/1","reached":true,"waiting":3,"working":1,"waiting_since":200,"just_started":false,"not_known":1}"#
+        );
+        assert_eq!(
+            golden(&count(&[], false, false).after_start(at(true, 2))),
+            r#"{"schema":"kb-needs/1","reached":true,"waiting":null,"working":0,"waiting_since":null,"just_started":false,"not_known":2}"#
+        );
+        assert_eq!(
+            golden(&count(&[], false, false).after_start(at(false, 0))),
+            r#"{"schema":"kb-needs/1","reached":true,"waiting":null,"working":0,"waiting_since":null,"just_started":true,"not_known":null}"#
+        );
+    }
+
+    #[test]
+    fn what_kb_cannot_know_yet_is_never_zero() {
+        let now = at("2026-03-02T15:00:00Z");
+        let asks = [row("working", Some(5), None)];
+        let after = |rows: &[Row], looked, not_known| {
+            let needs = count(rows, false, false);
+            let needs = needs.after_start(Some(AfterStart { looked, not_known }));
+            (needs.exit_code(), text(&needs, &now))
+        };
+        assert_eq!(after(&[], true, 0), (0, "nobody waits for you".to_string()));
+        for (looked, not_known, says) in [
+            (
+                false,
+                0,
+                "kb has just started and does not know yet who waits for you",
+            ),
+            (
+                true,
+                1,
+                "kb does not know of 1 session whether it waits for you",
+            ),
+            (
+                true,
+                2,
+                "kb does not know of 2 sessions whether they wait for you",
+            ),
+        ] {
+            assert_eq!(after(&[], looked, not_known), (1, says.to_string()));
+        }
+        let (code, says) = after(&asks, true, 2);
+        assert!(says.ends_with(", 2 not known"), "{says}");
+        assert_eq!(code, 3);
+        let (code, says) = after(&asks, false, 0);
+        assert!(says.ends_with("may not know everyone yet"), "{says}");
+        assert_eq!(code, 3);
     }
 
     #[test]

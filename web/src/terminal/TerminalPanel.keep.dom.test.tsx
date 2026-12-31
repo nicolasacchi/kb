@@ -21,8 +21,8 @@ interface FakeTerm {
   /** What the rows read, from the top; none = empty rows. */
   lines: string[];
   select: ReturnType<typeof vi.fn>;
-  /** The program sent a control sequence with this final byte. */
-  sequence(final: string, params: number[]): void;
+  /** The program sent a control sequence with this final byte (and prefix). */
+  sequence(final: string, params: number[], prefix?: string): void;
   typed(data: string): void;
   scrolled(): void;
   resize: ReturnType<typeof vi.fn>;
@@ -73,8 +73,8 @@ vi.mock("@xterm/xterm", () => ({
         normal: { length: this.buf.baseY + this.rows },
       };
     }
-    sequence(final: string, params: number[]): void {
-      for (const h of this.hooks) if (h.final === final && h.prefix === undefined) h.run(params);
+    sequence(final: string, params: number[], prefix?: string): void {
+      for (const h of this.hooks) if (h.final === final && h.prefix === prefix) h.run(params);
     }
     typed(data: string): void {
       this.dataCb(data);
@@ -178,7 +178,7 @@ vi.mock("./ticketStash", () => {
 });
 
 import { TermEngine, type EngineView } from "./engine";
-import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
+import { COMING_MS, POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
 import { askFocus, dropFocusIntent } from "./focusIntent";
 import { tap } from "./focusTestKit";
 import { toast } from "../lib/toast";
@@ -530,6 +530,139 @@ describe("away and back", () => {
     full.says({ ...HELLO, park: true }, PROFILE, { t: "seed", offset: 900, len: 0, mseq: 6 });
     await settle();
     expect(term.scrollToLine).toHaveBeenCalledWith(7_000);
+  });
+});
+
+describe("the press that opens a terminal whose tap is silent", () => {
+  const PARK = '{"t":"park"}';
+  const UNPARK = '{"t":"unpark"}';
+  async function openQuiet(id: string): Promise<FakeWs> {
+    await look(id);
+    const ws = FakeWs.all[FakeWs.all.length - 1];
+    ws.says({ ...HELLO, park: true }, PROFILE, { t: "seed", offset: 100, len: 0, mseq: 4 });
+    await settle();
+    return ws;
+  }
+
+  it("asks for the missed output before the page changes, and a whole switch asks once", async () => {
+    const a = await openQuiet("aaaa");
+    const b = await openQuiet("bbbb");
+    expect(a.sent).toEqual([PARK]);
+    act(() => prepareTerminal("aaaa"));
+    // Nothing has rendered yet: the other terminal is still the one in the page.
+    expect(box().contains(terms[1].element)).toBe(true);
+    expect(a.sent).toEqual([PARK, UNPARK]);
+    await look("aaaa");
+    await pass(COMING_MS * 2);
+    expect(a.sent).toEqual([PARK, UNPARK]);
+    expect(b.sent).toEqual([PARK]);
+    expect(tickets.minted).toEqual(["aaaa", "bbbb"]);
+    expect(FakeWs.all).toHaveLength(2);
+  });
+
+  it("without a switch it is silent again soon, and its socket stays open as long as before", async () => {
+    const a = await openQuiet("aaaa");
+    await openQuiet("bbbb");
+    act(() => prepareTerminal("aaaa"));
+    await pass(COMING_MS);
+    expect(a.sent).toEqual([PARK, UNPARK, PARK]);
+    await pass(POOL_LIMITS.desktop.sleepAfterMs * 5);
+    expect(a.closed).toEqual([]);
+    expect(openTerminals()[0]).toEqual({ id: "aaaa", shown: false, asleep: false });
+  });
+
+  function viewIn(more: Partial<EngineView>): EngineView {
+    const el = document.createElement("div");
+    return {
+      host: () => el,
+      refit: () => {},
+      refitPending: () => {},
+      offset: () => {},
+      refreshTerms: () => {},
+      openPicture: () => {},
+      bell: () => {},
+      idLinks: () => ({ dispatchEnabled: false, boundSid: undefined }),
+      agentKeys: () => ({}),
+      covered: () => false,
+      coveredTo: () => null,
+      moveReader: () => {},
+      pickedInReader: () => false,
+      ...more,
+    };
+  }
+  /** Seen once over this tap, then left. */
+  async function left(view: EngineView, hello: Record<string, unknown>): Promise<TermEngine> {
+    const engine = new TermEngine("aaaa", "desktop");
+    engine.attach(view);
+    await settle();
+    FakeWs.all[FakeWs.all.length - 1].says(hello, PROFILE, { t: "seed", offset: 100, len: 0 });
+    await settle();
+    engine.detach(view);
+    engine.setParked(true);
+    return engine;
+  }
+
+  it("shown without a press, it asks before the terminal is fitted", async () => {
+    const sentAtRefit: string[][] = [];
+    const view = viewIn({ refit: () => void sentAtRefit.push([...FakeWs.all[0].sent]) });
+    const engine = await left(view, { ...HELLO, park: true });
+    try {
+      sentAtRefit.length = 0;
+      engine.attach(view);
+      expect(sentAtRefit).toEqual([[PARK, UNPARK]]);
+      expect(FakeWs.all[0].sent).toEqual([PARK, UNPARK]);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it("a size changed meanwhile is told, and the list read again, once the panel is here, however late", async () => {
+    for (const switched of [true, false]) {
+      const refreshTerms = vi.fn();
+      const view = viewIn({ refreshTerms });
+      const engine = await left(view, { ...HELLO, park: true });
+      try {
+        engine.setComing(true);
+        FakeWs.all[FakeWs.all.length - 1].says(
+          { t: "resize", seq: 1, cols: 120, rows: 40, offset: 100 },
+          { t: "sizechanged", seq: 2, cols: 120, rows: 40, by: "desk-1", offset: 100 },
+        );
+        await settle();
+        if (!switched) engine.setComing(false);
+        expect(engine.size).toEqual({ cols: 120, rows: 40 });
+        expect(refreshTerms).not.toHaveBeenCalled();
+        expect(engine.getState().transient).toBeNull();
+        engine.attach(view);
+        expect(refreshTerms).toHaveBeenCalledTimes(1);
+        expect(engine.getState().transient).toBe("grid 120x40 by desk-1");
+        // Once: the next return has nothing to say.
+        engine.detach(view);
+        engine.setParked(true);
+        engine.attach(view);
+        expect(refreshTerms).toHaveBeenCalledTimes(1);
+        expect(engine.getState().transient).toBeNull();
+      } finally {
+        engine.dispose();
+      }
+    }
+  });
+
+  it("a program that took the mouse meanwhile still gets its hint; over an older tap nothing waits, as before", async () => {
+    for (const park of [true, false]) {
+      const view = viewIn({});
+      const engine = await left(view, { ...HELLO, park });
+      try {
+        engine.setComing(true);
+        const term = terms[terms.length - 1];
+        term.buf.type = "alternate";
+        term.sequence("h", [1049, 1000], "?");
+        expect(engine.getState().transient).toBeNull();
+        engine.attach(view);
+        expect(engine.getState().transient).toBe(park ? "Shift-drag to select (Option-drag on Mac)" : null);
+      } finally {
+        engine.dispose();
+      }
+    }
   });
 });
 

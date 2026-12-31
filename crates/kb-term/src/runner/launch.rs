@@ -521,6 +521,7 @@ pub async fn launch_session_as<S: Supervisor>(
             runner.take_anchor(&id).await;
             let ctx = teardown_stop_ctx(runner, &id).await;
             let _ = runner.supervisor.stop(&id, ctx).await;
+            runner.browsers.end(&id).await;
             if prior.as_ref().is_some_and(PriorRecords::was_paused) {
                 remove_session_files_but_uploads(runner, &id).await;
             } else {
@@ -646,7 +647,8 @@ async fn launch_locked<S: Supervisor>(
     // The desk is looked up anew each time: a terminal that comes back after a
     // new login gets the display of that one.
     let desk = desktop::for_launch(&runner.cfg).await;
-    let plan = build_launch_plan(runner, id, spec, desk)?;
+    let door = runner.browsers.register(id, &spec.cwd).await;
+    let plan = build_launch_plan(runner, id, spec, desk, door.as_deref())?;
     let plan_env: BTreeMap<String, String> = plan.env.iter().cloned().collect();
     let script = build_gate_script(&plan.unset_after_login)
         .map_err(|bad| RunnerError::Internal(format!("bad env name in unset prelude: {bad}")))?;
@@ -907,6 +909,7 @@ fn build_launch_plan<S: Supervisor>(
     id: &str,
     spec: &ValidatedLaunch,
     desk: Option<desktop::Desk>,
+    door: Option<&str>,
 ) -> Result<profiles::LaunchPlan, RunnerError> {
     let base_env: Vec<(String, String)> = std::env::vars().collect();
     let run_dir = runner.sessions_dir().join(id);
@@ -931,6 +934,8 @@ fn build_launch_plan<S: Supervisor>(
         other => RunnerError::BadRequest(format!("launch profile: {other}")),
     })?;
     desktop::add_to(&mut plan, desk);
+    crate::runner::browser::add_to(&mut plan, door)
+        .map_err(|e| RunnerError::Internal(format!("launch profile: {e}")))?;
     let mut plan = merge_caller_env(plan, &spec.env)?;
     desktop::drop_the_rest(&mut plan);
     Ok(plan)

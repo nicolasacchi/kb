@@ -1,0 +1,1 @@
+{"op":"browser_input","id":"abcd1234","hold":"5f0c2a9be4d1478f8d0b6c1e2f3a4b5c","seq":3,"page":2,"events":[{"kind":"tap","x":32768,"y":9000},{"kind":"wheel","x":100,"y":65535,"dx":0,"dy":-240},{"kind":"text","text":"perché ü€"},{"kind":"key","key":"back_tab"},{"kind":"choose","index":1}]}

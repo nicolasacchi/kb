@@ -5,7 +5,7 @@ import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { chooseKind, showsTerminal } from "./liveLook";
 import { coloursLabel } from "./moreVerbs";
 import type { MoreItem } from "./phone/moreItem";
-import { terminalColours, terminalKind, terminalThemeId, type TerminalColours, type TerminalKind } from "./termStyles";
+import { styleThemeId, terminalColours, terminalKind, terminalThemeId, type TerminalColours, type TerminalKind, type TerminalStyle } from "./termStyles";
 import "./termLook.css";
 
 // The app's theme and the terminal's own settings raise the same event (termStyles.ts).
@@ -54,4 +54,9 @@ export function useTerminalColours(): TerminalColours {
 /** The page's theme as it stands, live: for a sample of "Same as the app". */
 export function usePageTheme(): string {
   return useSyncExternalStore(subscribe, () => document.documentElement.getAttribute("data-kbc-theme") ?? "");
+}
+
+/** The theme a style stands for, live: a look that had to be loaded shows when it is here. */
+export function useStyleTheme(style: TerminalStyle, kind: TerminalKind): string | null {
+  return useSyncExternalStore(subscribe, () => styleThemeId(style, kind));
 }

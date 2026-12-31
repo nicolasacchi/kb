@@ -1056,3 +1056,46 @@ fn doctor_says_where_the_desk_was_found_and_never_a_value() {
     assert_eq!(off.status, CheckStatus::Skip);
     assert!(off.detail.contains("switched off"));
 }
+
+/// The row names the browser that was found, or what is missing, whether the
+/// switch is on or off.
+#[test]
+fn doctor_says_which_browser_there_is_or_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let proc = dir.path().join("proc");
+    std::fs::create_dir_all(proc.join("sys/user")).unwrap();
+    std::fs::create_dir(&bin).unwrap();
+    let row = |more: &str| {
+        let environ = format!("PATH={}\0{more}", bin.display());
+        let host = FakeHost {
+            main_pid: Some((true, "7\n".into())),
+            environ: [(7, environ.into_bytes())].into(),
+            ..FakeHost::default()
+        };
+        doctor::browser_check(&host, &proc)
+    };
+    let on = "KB_TERM_BROWSER=true\0";
+
+    let missing = row(on);
+    assert_eq!(missing.status, CheckStatus::Warn);
+    assert!(missing.detail.contains("chromium"), "{}", missing.detail);
+    assert_eq!(row("").status, CheckStatus::Skip, "off by default");
+
+    let says = "#!/bin/sh\necho 'Google Chrome 161.0.1.2 '\n";
+    fake_exe(&bin, "google-chrome-stable", says);
+    let found = row(on);
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(found.status, CheckStatus::Pass, "{}", found.detail);
+    }
+    assert!(found.detail.contains("Google Chrome 161.0.1.2"));
+    let off = row("KB_TERM_BROWSER=off\0");
+    assert_eq!(off.status, CheckStatus::Skip);
+    assert!(off.detail.contains("switched off") && off.detail.contains("161"));
+
+    std::fs::write(proc.join("sys/user/max_user_namespaces"), "0\n").unwrap();
+    let bare = row(on);
+    assert_eq!(bare.status, CheckStatus::Warn);
+    assert!(bare.detail.contains("sandbox"), "{}", bare.detail);
+}

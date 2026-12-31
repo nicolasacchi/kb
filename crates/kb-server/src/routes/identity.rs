@@ -176,6 +176,10 @@ pub struct TerminalIdentity {
     /// whenever the tier is off. A config flag, NOT a grant: the terminal gate still applies.
     /// A daemon from before this field omits it.
     pub exec: bool,
+    /// Whether the browser of an agent may be watched and taken over:
+    /// `[terminal] enabled` AND `[terminal] browser`. A config flag, NOT a grant. A daemon
+    /// from before this field omits it.
+    pub browser: bool,
 }
 
 /// TERMDOC — the configured files corpus: its name and the federation flag, nothing else.
@@ -195,6 +199,7 @@ pub(crate) fn terminal_identity(t: &kb_core::config::TerminalSection) -> Termina
             federated: t.files_kb_federated(),
         }),
         exec: t.enabled() && t.exec(),
+        browser: t.enabled() && t.browser(),
     }
 }
 
@@ -332,7 +337,7 @@ mod tests {
             serde_json::to_value(terminal_identity(&term_cfg(serde_json::json!({})))).unwrap();
         assert_eq!(
             off,
-            serde_json::json!({"enabled": false, "files": null, "exec": false})
+            serde_json::json!({"enabled": false, "files": null, "exec": false, "browser": false})
         );
 
         let on = serde_json::to_value(terminal_identity(&term_cfg(serde_json::json!({
@@ -345,7 +350,8 @@ mod tests {
             serde_json::json!({
                 "enabled": true,
                 "files": {"kb": "files", "federated": true},
-                "exec": false
+                "exec": false,
+                "browser": false
             })
         );
         assert!(
@@ -359,7 +365,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             no_files,
-            serde_json::json!({"enabled": true, "files": null, "exec": false})
+            serde_json::json!({"enabled": true, "files": null, "exec": false, "browser": false})
         );
     }
 
@@ -380,6 +386,15 @@ mod tests {
             serde_json::json!({"enabled": false, "exec": true})
         ));
         assert!(exec_of(serde_json::json!({"enabled": true, "exec": true})));
+    }
+
+    /// BROWSER: true only with the tier AND `[terminal] browser` on.
+    #[test]
+    fn terminal_identity_browser_needs_the_tier_and_the_key() {
+        let of = |json: serde_json::Value| terminal_identity(&term_cfg(json)).browser;
+        assert!(!of(serde_json::json!({"browser": true})));
+        assert!(!of(serde_json::json!({"enabled": true})));
+        assert!(of(serde_json::json!({"enabled": true, "browser": true})));
     }
 
     /// EXEC: the same cells through the handler, so the flag is on the wire

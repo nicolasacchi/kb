@@ -33,22 +33,32 @@ async function holdTheRoute(page: Page): Promise<{ urls: readonly string[]; aske
   return { urls, asked: (file) => urls.some((u) => file.test(u)), release: () => release() };
 }
 
-test("the terminal's code and the list do not wait for the page's code; one list read before the one ticket, one socket", async ({ page }) => {
+test("the terminal's code, the list and the ticket do not wait for the page's code; one list read, one ticket, one socket", async ({ page }) => {
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 300 })) as unknown as Stats;
   const route = await holdTheRoute(page);
+  const count = (what: RegExp): number => route.urls.filter((u) => what.test(u)).length;
+  let answerTicket = (): void => undefined;
+  const ticketGate = new Promise<void>((r) => (answerTicket = r));
+  await page.route(TICKET, async (r) => {
+    await ticketGate;
+    await r.fallback();
+  });
   await page.goto(LINK, { waitUntil: "commit" });
   await expect.poll(() => route.asked(TERMINAL_CODE), { message: "the terminal's code", timeout: 15_000 }).toBe(true);
   await expect.poll(() => stats.listReads, { message: "the list" }).toBe(1);
-  expect(stats.tickets, "whether there is a terminal is not known yet").toBe(0);
+  await expect.poll(() => count(TICKET), { message: "the ticket, before the page is there" }).toBe(1);
 
   route.release();
+  await expect(page.locator("[data-kb-term]")).toBeVisible({ timeout: 30_000 });
+  // The page joins the early read. A read after that is another matter: a terminal that is live asks who holds its
+  // grid before it follows the window (GridControls), so this one is kept from connecting until here.
+  expect(count(LIST), "list reads before the connection").toBe(1);
+  expect(stats.sockets, "no connection without the page's word").toBe(0);
+
+  answerTicket();
   await expect(page.locator(LIVE)).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(500);
-  expect({ tickets: stats.tickets, sockets: stats.sockets }).toEqual({ tickets: 1, sockets: 1 });
-  // The page joins the early read. A read after that is another matter: a terminal that is live asks who holds its
-  // grid before it follows the window (GridControls).
-  const before = route.urls.slice(0, route.urls.findIndex((u) => TICKET.test(u)));
-  expect(before.filter((u) => LIST.test(u)), "list reads before the ticket").toHaveLength(1);
+  expect({ asked: count(TICKET), tickets: stats.tickets, sockets: stats.sockets }).toEqual({ asked: 1, tickets: 1, sockets: 1 });
 });
 
 test("a terminal that opens as its conversation loads that code only, and asks for no ticket and no socket", async ({ page }) => {

@@ -52,7 +52,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::runner::discovery::SessionEntry;
 use crate::runner::tail::valid_session_id;
-use crate::wire::{Harness, TermSessionEntry};
+use crate::wire::{Harness, HolderStand, HolderStatus, HolderWait, TermSessionEntry};
 
 /// The per-process record is a few hundred bytes; anything larger is not one.
 const RECORD_MAX_BYTES: u64 = 64 * 1024;
@@ -251,6 +251,8 @@ pub(super) struct ClaudeRecord {
     pub status: Option<String>,
     /// Since when, as written.
     pub status_since: Option<String>,
+    /// How it says it stands.
+    pub stand: Option<HolderStand>,
 }
 
 /// One look at `<sessions>/<pid>.json`.
@@ -343,6 +345,36 @@ fn parse_claude_record(bytes: &[u8], pid: u32) -> Result<ClaudeRecord, Option<St
         start,
         status: text("status"),
         status_since: v.get("statusUpdatedAt").map(ToString::to_string),
+        stand: parse_stand(&v),
+    })
+}
+
+/// `status`, `waitingFor` and `statusUpdatedAt` of a record: the words
+/// `claude agents --json` documents, made into closed ones. A record of a Claude
+/// without them has no stand.
+fn parse_stand(v: &serde_json::Value) -> Option<HolderStand> {
+    let word = |key: &str| v.get(key).and_then(serde_json::Value::as_str);
+    let since_ms = v
+        .get("statusUpdatedAt")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|ms| *ms > 0)?;
+    let status = match word("status")? {
+        "busy" => HolderStatus::Busy,
+        "idle" => HolderStatus::Idle,
+        "shell" => HolderStatus::Shell,
+        "waiting" => HolderStatus::Waiting,
+        _ => HolderStatus::Other,
+    };
+    let waits_for = (status == HolderStatus::Waiting).then(|| match word("waitingFor") {
+        Some("permission prompt" | "sandbox request" | "worker request") => HolderWait::Permission,
+        Some("input needed") => HolderWait::Question,
+        Some("dialog open") => HolderWait::Dialog,
+        _ => HolderWait::Other,
+    });
+    Some(HolderStand {
+        status,
+        waits_for,
+        since_ms,
     })
 }
 

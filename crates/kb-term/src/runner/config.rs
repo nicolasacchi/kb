@@ -97,6 +97,14 @@ pub struct RunnerConfig {
     pub desktop_windows: bool,
     /// The `systemctl` that is asked for the desk (tests give a script).
     pub systemctl_bin: PathBuf,
+    /// Whether a terminal gets a shared browser (BROWSER).
+    pub browser: bool,
+    /// The Chromium it runs; `None` looks for one on the host.
+    pub browser_bin: Option<PathBuf>,
+    /// Browsers at the same time.
+    pub browser_max: usize,
+    /// Where their folders are: below the user's cache, never in a backup.
+    pub browser_dir: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -181,6 +189,26 @@ struct Cli {
         default_value = "true"
     )]
     desktop_windows: bool,
+    /// Give the agent of each new terminal a hidden browser that the person can
+    /// watch and take over in kb.
+    #[arg(
+        long,
+        env = "KB_TERM_BROWSER",
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new(),
+        default_value = "false"
+    )]
+    browser: bool,
+    /// The Chromium that browser is (default: looked for; never downloaded).
+    #[arg(long, env = "KB_TERM_BROWSER_BIN")]
+    browser_bin: Option<PathBuf>,
+    /// How many of them may run at the same time.
+    #[arg(
+        long,
+        env = "KB_TERM_BROWSER_MAX",
+        default_value_t = crate::wire::BROWSERS_MAX_DEFAULT
+    )]
+    browser_max: usize,
     /// Print the runner RPC ops this binary answers, one per line, and exit.
     #[arg(long)]
     ops: bool,
@@ -188,6 +216,13 @@ struct Cli {
 
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
+}
+
+fn cache_home() -> PathBuf {
+    match std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => PathBuf::from(home()).join(".cache"),
+    }
 }
 
 fn default_tmux_bin() -> String {
@@ -246,12 +281,17 @@ impl RunnerConfig {
             omp_bin: cli.omp_bin,
             desktop_windows: cli.desktop_windows,
             systemctl_bin: PathBuf::from("systemctl"),
+            browser: cli.browser,
+            browser_bin: cli.browser_bin,
+            browser_max: cli.browser_max,
+            browser_dir: cache_home().join("kb-term").join("browser"),
         }
     }
 
     /// A config for tests / in-process use.
     pub fn test_config(run_dir: PathBuf, tmux_bin: String, conf: PathBuf) -> Self {
         RunnerConfig {
+            browser_dir: run_dir.join("browser"),
             run_dir,
             tmux_bin,
             conf,
@@ -282,6 +322,9 @@ impl RunnerConfig {
             // A test must not see the desk of the machine it runs on.
             desktop_windows: false,
             systemctl_bin: PathBuf::from("systemctl"),
+            browser: false,
+            browser_bin: None,
+            browser_max: crate::wire::BROWSERS_MAX_DEFAULT,
         }
     }
     /// The responder profile for the anchor and every hidden client.
@@ -351,6 +394,16 @@ mod tests {
         assert!(Cli::try_parse_from(["kb-termd", "--usage-limits", "maybe"]).is_err());
         let with = Cli::try_parse_from(["kb-termd", "--omp-bin", "/opt/omp"]).expect("path");
         assert_eq!(with.omp_bin, Some(PathBuf::from("/opt/omp")));
+    }
+
+    #[test]
+    fn the_shared_browser_is_off_until_somebody_switches_it_on() {
+        let plain = Cli::try_parse_from(["kb-termd"]).expect("bare parse");
+        assert!(!plain.browser && plain.browser_bin.is_none());
+        assert_eq!(plain.browser_max, 4);
+        let on = Cli::try_parse_from(["kb-termd", "--browser", "true"]).expect("on");
+        assert!(on.browser);
+        assert!(Cli::try_parse_from(["kb-termd", "--browser", "maybe"]).is_err());
     }
 
     #[test]

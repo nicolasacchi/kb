@@ -425,6 +425,10 @@ that way — a palette regression should fail on its own named step with the
 offending pairs listed, not surface as an unexplained vitest assertion three
 files away.
 
+A look with `pack` in the registry is NOT in `themes.gen.css`: `ui/src/themes/looks.ts`
+loads it when chosen and keeps it in `localStorage`. So eager code imports
+`themes/index.gen.ts`, never `registry.gen.ts` (`src/lib/themesEager.test.ts`).
+
 **Every `var(--name)` must resolve (V80-C1).** Three independent v8.0 review
 passes (R0 on `tours.css`, R4 on `--fg`/`--fg-dim` — ~65 references across
 five files, R5 on `branches.css` + a named list of six more) each found the

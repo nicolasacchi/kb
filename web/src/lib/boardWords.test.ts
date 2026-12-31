@@ -43,6 +43,8 @@ describe("one word on screen", () => {
         .filter((f) => /\.tsx?$/.test(f) && !/\.(test|testkit)\.tsx?$|^api\/generated\//.test(f))
         // What the daemon says is looked up here, by its own words.
         .filter((f) => f !== "lib/boardWords.ts")
+        // Slate, the colour, is also the name of a theme.
+        .filter((f) => f !== "themes/registry.gen.ts")
         .flatMap((f) => shown(fs.readFileSync(new URL(f, root), "utf8")).map((hit) => `${f}: ${hit}`)),
     );
     // The error a missing board is known by; `boardError` rewords it before it is drawn.

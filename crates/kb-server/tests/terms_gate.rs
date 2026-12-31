@@ -3941,6 +3941,201 @@ async fn a_folder_is_one_runner_request_and_its_answers_are_told_apart() {
 }
 
 // ---------------------------------------------------------------------------
+// A separate copy of a project, `/api/term-copies`. What is made is kb-term's
+// (`tests/runner_own_copy.rs`); these are the gate, what is refused before the
+// runner is asked, and what its answers become.
+// ---------------------------------------------------------------------------
+
+const COPY_BODY: &str = "{\"cwd\":\"/w/garden\",\"name\":\"login\",\"key\":\"0f2ced58-12fa\"}";
+
+fn copy_request(addr: std::net::SocketAddr, body: Option<&str>) -> reqwest::RequestBuilder {
+    let url = format!("{}/api/term-copies", base_url(addr));
+    match body {
+        Some(body) => client()
+            .post(url)
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        None => client().get(format!("{url}?cwd=%2Fw%2Fgarden&name=login")),
+    }
+}
+
+// invariant:4 the plan and the making of a copy are of the terminal tier
+#[tokio::test]
+async fn a_refused_copy_never_dials_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    for body in [None, Some(COPY_BODY)] {
+        let resp = copy_request(addr, body)
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 404);
+    }
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    let own = origin_header(addr);
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    // The body is no JSON: the gate answers before anything reads it.
+    for body in [None, Some("no json")] {
+        for (headers, refusal) in [
+            (vec![("Origin", own.as_str())], "terminal-intent-required"),
+            (
+                vec![
+                    ("Origin", "http://elsewhere.invalid"),
+                    ("x-kb-intent", "terminal"),
+                ],
+                // The check for every route may answer before the terminal's own.
+                "origin-refused",
+            ),
+            (
+                vec![
+                    ("Origin", own.as_str()),
+                    ("x-kb-intent", "terminal"),
+                    ("Authorization", token.as_str()),
+                ],
+                "terminal-token-refused",
+            ),
+        ] {
+            let mut req = copy_request(addr, body);
+            for (name, value) in headers {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status().as_u16(), 403, "{refusal}");
+            assert_problem(&body_text(resp).await.1, refusal);
+        }
+    }
+    // No Origin passes the check for every route: the terminal's own gate refuses it.
+    let resp = copy_request(addr, Some("no json"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_problem(&body_text(resp).await.1, "terminal-origin-refused");
+    for body in [
+        "{}",
+        "{\"cwd\":\"/w/garden\"}",
+        "{\"cwd\":\"w\",\"key\":\"0f2ced58-12fa\"}",
+        "{\"cwd\":\"/w\",\"key\":\"0f2ced58-12fa\",\"name\":\"a\\nb\"}",
+        "{\"cwd\":\"/w\",\"key\":\"0f2ced58-12fa\",\"branch\":\"main\"}",
+    ] {
+        let resp = copy_request(addr, Some(body))
+            .header("Origin", own.as_str())
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{body}");
+    }
+
+    // Where nothing may be started, no copy is made either.
+    let no_starts = TerminalSection {
+        max_terms: Some(0),
+        ..enabled_terminal()
+    };
+    let (_none, addr) = boot(no_starts, &fake, false).await;
+    let resp = copy_request(addr, Some(COPY_BODY))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 429);
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_copy_is_one_runner_request_and_its_answers_are_told_apart() {
+    let copy = |state: &str| {
+        let folder = "/w/.worktrees/garden/login";
+        serde_json::json!({"state": state, "folder": folder, "local_notes": false})
+    };
+    let old = |op: &str| format!("bad request: unknown variant `{op}`, expected one of `list`");
+    let plan =
+        serde_json::json!({"state": "ready", "main": "/w/garden", "name": "login", "from": "main"});
+    let too_old = serde_json::json!({"state": "runner-too-old"});
+    let asks = serde_json::json!({"op": "copy_plan", "cwd": "/w/garden", "name": "login"});
+    let makes = serde_json::json!(
+        {"op": "make_copy", "cwd": "/w/garden", "name": "login", "key": "0f2ced58-12fa"}
+    );
+    let urn = |tail: &str| serde_json::json!(format!("urn:kb:errors:terminal-{tail}"));
+    for (op, reply, status, want) in [
+        ("copy_plan", ok_reply(&plan.to_string()), 200, plan.clone()),
+        (
+            "copy_plan",
+            err_reply("bad-request", &old("copy_plan")),
+            200,
+            too_old,
+        ),
+        (
+            "copy_plan",
+            err_reply("not-found", "the folder is gone"),
+            404,
+            urn("not-found"),
+        ),
+        (
+            "make_copy",
+            ok_reply(&copy("made").to_string()),
+            201,
+            copy("made"),
+        ),
+        (
+            "make_copy",
+            ok_reply(&copy("making").to_string()),
+            202,
+            copy("making"),
+        ),
+        (
+            "make_copy",
+            ok_reply(&copy("failed").to_string()),
+            200,
+            copy("failed"),
+        ),
+        (
+            "make_copy",
+            ok_reply("{\"state\":1}"),
+            502,
+            urn("bad-reply"),
+        ),
+        (
+            "make_copy",
+            err_reply("bad-request", &old("make_copy")),
+            409,
+            urn("runner-too-old"),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), [(op.to_string(), reply)].into());
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let makes_one = op == "make_copy";
+        let resp = copy_request(addr, makes_one.then_some(COPY_BODY))
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{want}");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let answer: serde_json::Value = resp.json().await.unwrap();
+        let got = if status < 300 {
+            &answer
+        } else {
+            &answer["type"]
+        };
+        assert_eq!(*got, want);
+        let sent = if makes_one { &makes } else { &asks };
+        assert_eq!(
+            fake.reqs.lock().unwrap().as_slice(),
+            std::slice::from_ref(sent)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The projects the operator works on — `GET /api/term-starts`. What is in it is
 // unit-tested (`kb_core::sessions::starts`); these are the gate and one answer.
 // ---------------------------------------------------------------------------

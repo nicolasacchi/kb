@@ -9,7 +9,7 @@ out=$(kb sessions needs --json --projects --daemon "$url" 2>/dev/null)
 case $? in
   0) exit 0 ;;
   3) ;;
-  *) notify-send "kb does not answer"; exit 1 ;;
+  *) notify-send "kb cannot say who waits"; exit 1 ;;
 esac
 first() { printf '%s\n' "$out" | jq -r ".projects[0].project // empty | $1"; }
 

@@ -34,9 +34,9 @@
 //! again at 15 s and 60 s if the runner did not answer) and binds every
 //! attested session that holds no terminal, so a session that waits for the
 //! operator and never beats is known to the pages again. The row it creates
-//! is `waiting` (held by the human) whatever the session is doing: a session
-//! that is really working is corrected by its next beat, at most one tool
-//! heartbeat interval later.
+//! is `waiting` (held by the human) whatever the session is doing. How it really
+//! stands is asked next ([`super::after_start`]), or its next beat says it, at most
+//! one tool heartbeat interval later.
 //!
 //! **Cost discipline**: the hot path (a row that already holds a terminal)
 //! makes no runner call. Otherwise one single-flight `term_sessions` call,
@@ -414,7 +414,8 @@ const BOOT_TRIES: [Duration; 3] = [
 /// it watches the shutdown signal (so an in-process restart ends it, #13) and
 /// is joined in `teardown_tasks`. Stops at the first answer, when
 /// `[terminal]` is off, or after the last try; a runner that never answers
-/// costs three short calls and leaves the daemon as it was.
+/// costs three short calls and leaves the daemon as it was. Then the same task
+/// asks how the sessions stand ([`super::after_start`]).
 pub(crate) fn spawn_boot_sweep(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
     spawn_boot_sweep_at(state, BOOT_TRIES.to_vec())
 }
@@ -428,6 +429,7 @@ pub(crate) fn spawn_boot_sweep_at(
     tokio::spawn(async move {
         let mut shutdown = state.shutdown.subscribe();
         let booted = tokio::time::Instant::now();
+        let mut bound = false;
         for at in tries {
             tokio::select! {
                 _ = shutdown.wait_for(|&d| d) => return,
@@ -438,10 +440,14 @@ pub(crate) fn spawn_boot_sweep_at(
             }
             if let Some(n) = rebind_all(&state).await {
                 tracing::info!(count = n, "terminal sessions rebound after boot");
-                return;
+                bound = true;
+                break;
             }
         }
-        tracing::debug!("terminal sessions: the runner never answered after boot");
+        if !bound {
+            tracing::debug!("terminal sessions: the runner never answered after boot");
+        }
+        super::after_start::keep_looking(&state, bound).await;
     })
 }
 

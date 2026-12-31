@@ -100,6 +100,9 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             /api/terms/{id}/exec` is on); a
                                             config flag, never a grant, and
                                             absent on an older daemon.
+                                            `browser` is the same for
+                                            `[terminal] browser` (`GET
+                                            /api/terms/{id}/browser`).
                                             `share` is `{configured, token_present}`
                                             (two booleans): `[share.cloudflare]`
                                             or `[share.github]` is configured,
@@ -2895,7 +2898,20 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             out over `state.kbs` via
                                             `buffered_join` (#28) — so a
                                             freshly-restarted daemon is honest
-                                            rather than empty. A row's `project`
+                                            rather than empty. Beside the rows:
+                                            `after_start: {looked, not_known}`,
+                                            never filtered. `looked: false`: the
+                                            programs were not asked yet how they
+                                            stand, so nobody can say how many
+                                            wait. `not_known`: sessions from
+                                            before the daemon's start that may
+                                            wait without kb knowing it. A reader
+                                            that counts blocked rows must not
+                                            take either for zero. A session known
+                                            only from its program's own record
+                                            is `confidence:"inferred"`, one only
+                                            attested by the runner `presumed`.
+                                            A row's `project`
                                             is the slug its capture has, or a
                                             capture made in its cwd (a session
                                             that was never captured), else the
@@ -3921,7 +3937,7 @@ GET    /api/terms/{id}/changes              The files that changed in the
                                             `place`? says which folder was read:
                                             `{"folder","name","main","branch",
                                             "commits","default_branch",
-                                            "compare_with"?}`, where
+                                            "compare_with"?,"own_copy"?}`, where
                                             `commits` are those of the branch
                                             that no default branch has (local or
                                             the remote's), and for the default
@@ -3933,7 +3949,13 @@ GET    /api/terms/{id}/changes              The files that changed in the
                                             `commits` is above 0: the default
                                             branch to compare it with, `main` or
                                             the remote's (`origin/main`),
-                                            whichever is nearer. `place` is
+                                            whichever is nearer. `own_copy`,
+                                            `{"main_branch"?,"remote"}`, is there
+                                            for the terminal's own folder when that
+                                            is a copy in the place where kb makes
+                                            them: the branch the main folder is on
+                                            and whether there is a remote.
+                                            `place` is
                                             absent outside git, when git did not
                                             say, and from an older runner.
                                             `Cache-Control: no-store`.
@@ -4072,6 +4094,31 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             defended. `Cache-Control:
                                             no-store`; nothing persisted,
                                             no SSE event.
+GET    /api/terms/{id}/browser              The hidden browser of the
+                                            terminal's agent, watched and
+                                            taken over. With `POST
+                                            .../browser/{take,give,input,
+                                            keep,forget,ticket}` and the
+                                            WebSocket `.../browser/ws`.
+                                            Bodies, frames, close codes,
+                                            limits and refusals: kb-term.md
+                                            "The shared browser".
+                                            Order of checks: the terminal
+                                            gate (`gate`; the read gate for
+                                            this GET), then `[terminal]
+                                            browser`, which when off
+                                            answers 404
+                                            `urn:kb:errors:terminal-browser-disabled`,
+                                            then the id, the size and the
+                                            shape of the body; only then
+                                            the runner. A runner without
+                                            the browser is a 409
+                                            `terminal-runner-too-old`.
+                                            `Cache-Control: no-store`;
+                                            nothing persisted, no SSE
+                                            event, and no picture, address
+                                            or typed text in a log line or
+                                            an error.
 POST   /api/terms/{id}/exec                 Run ONE command line on the
                                             terminal's host, in the
                                             terminal's launch directory,
@@ -7396,6 +7443,14 @@ GET    /api/terms/{id}/file                 download one file, attachment only [
 GET    /api/terms/{id}/changes              the changed files of the launch cwd, or of a copy of its repository, vs HEAD or the branch's start, typed states [terminal]
 GET    /api/terms/{id}/copies               the copies (git worktrees) of the launch cwd's repository, newest commit first, typed states [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD (or the branch's start) in the launch cwd, typed states [terminal]
+GET    /api/terms/{id}/browser              who has the agent's browser, off unless `[terminal] browser` [terminal]
+POST   /api/terms/{id}/browser/take         the person takes it over [terminal]
+POST   /api/terms/{id}/browser/give         and gives it back [terminal]
+POST   /api/terms/{id}/browser/input        what the person does in it, numbered [terminal]
+POST   /api/terms/{id}/browser/keep         keep its logins for the project, or not [terminal]
+POST   /api/terms/{id}/browser/forget       close it and delete its logins [terminal]
+POST   /api/terms/{id}/browser/ticket       single-use ticket of its socket, and of no other [terminal]
+GET    /api/terms/{id}/browser/ws           the live view: states and pictures [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/agents               the agents of the session: state, open tool call, figures, kb-agents/1 [terminal]
 GET    /api/terms/{id}/agents/{agent}/about  one agent at a glance: asked, did, gave, kb-agent-about/1 [terminal]
@@ -7607,6 +7662,50 @@ GET    /api/term-starts                     the projects the operator works on, 
                                             session).
                                             500 when no sessions corpus could be
                                             read [terminal]
+GET    /api/term-copies?cwd=&name=          what a separate copy of the project
+                                            `cwd` is in would be, for a new session:
+                                            {state, main?, name?, from?, changed?}.
+                                            `state`: "ready", "no-git",
+                                            "not-a-repo" (a bare one too),
+                                            "no-commit", "submodules", "no-main"
+                                            (its `.git` is kept elsewhere) or
+                                            "runner-too-old"; only "ready" has the
+                                            rest. `name` is the next free name, made
+                                            plain from the one that was sent, else
+                                            `copy-MM-DD`; the branch has the same.
+                                            `from`: the branch the main folder is on,
+                                            absent on none. `changed`: files there
+                                            that are not committed, absent when they
+                                            were not counted within 5 s. Makes
+                                            nothing. 404 when `cwd` is not there
+                                            [terminal]
+POST   /api/term-copies                     {cwd, name?, key}: the runner makes a
+                                            copy (a git worktree) of the project in
+                                            `<beside its main folder>/.worktrees/
+                                            <project>/<name>`, on a new branch of
+                                            that name, from the commit the main
+                                            folder is on. It only adds, and runs no
+                                            hook of the project. `key` (8 to 64
+                                            letters, digits, hyphens) stands for ONE
+                                            copy: the same body again never makes a
+                                            second one. Answers {state, folder?,
+                                            cwd?, branch?, from?, local_notes, why?}
+                                            within some seconds: 202 "making" (send
+                                            the same body again), 201 "made", 200
+                                            "failed" with `why`: "not-possible",
+                                            "blocked" (a link or a file where the
+                                            copies go), "denied", "full", "slow"
+                                            (10 minutes), "stopped" (the runner was),
+                                            "failed". With "failed", `folder` is what
+                                            was left. `cwd` is where to start:
+                                            the same folder of the project when the
+                                            copy has it. `local_notes`:
+                                            `CLAUDE.local.md` went along; no other
+                                            ignored file does. It starts no terminal.
+                                            409 `terminal-runner-too-old`, 429
+                                            `terminal-cap` where `max_terms` is 0.
+                                            Not logged with a name or path, on no
+                                            event [terminal]
 POST   /api/term-folders                    {parent, name, git?}: the runner makes one
                                             new folder `name` in `parent`, for a new
                                             project, with an empty git repository

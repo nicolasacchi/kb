@@ -24,6 +24,8 @@ vi.mock("../../../hooks/useConversation", () => ({
 vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
 vi.mock("../../../hooks/useSlates", () => ({ useSlateBoard: () => ({ board: boardMock.board, loading: false, error: null }) }));
 vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: termsMock.terms, isLoading: false, isError: termsMock.isError }) }));
+// The browser of the agent has its own test (`../../browser/BrowserDoor.dom.test.tsx`).
+vi.mock("../../../hooks/useArtifactHost", () => ({ useIdentity: () => null, useArtifactHostSuffix: () => "" }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => false }));
 vi.mock("../../../components/ConfirmProvider", () => ({ useConfirm: () => async () => true }));
 vi.mock("../../prompts/usePrompts", () => ({

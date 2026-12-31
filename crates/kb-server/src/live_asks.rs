@@ -6,6 +6,12 @@
 //! of its thread's turn, the daemon's own decision, or the screen of a verified
 //! terminal ([`crate::terminal::asks`]). Silence never ends one.
 //!
+//! One exception to "an event only": after a restart of the daemon the event of a
+//! question that still waits is lost, and the program itself is asked
+//! ([`crate::terminal::after_start`]). A question known that way ([`Recorded`])
+//! has no name and no words. It stands for as long as the program says so, or
+//! until one of the three ends above.
+//!
 //! The row's `blocked`, `request`, `blocked_tool`, `detail_reason` and
 //! `blocked_since_unix` are copies of the question that is SHOWN: the one the
 //! prompt on the screen says, else the oldest. All of this lives in memory and
@@ -23,6 +29,25 @@ pub const OPEN_ASKS_CAP: usize = 8;
 /// answer overtook does not raise it again.
 const CLOSED_KEEP_MS: i64 = 10_000;
 const CLOSED_CAP: usize = 32;
+
+/// The agent of a question that only the program's own record tells of: it does
+/// not say which one asks. No hook sends this name.
+const SOME_AGENT: &str = "?";
+/// A report by its hook of a question already known from the record: the dialog
+/// opens at most this long after the hook.
+const SAME_ASK_MS: i64 = 5_000;
+/// The record may be this much behind an answer.
+const RECORD_LAG_MS: i64 = 2_000;
+
+/// What a question known from the program's own record stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recorded {
+    /// Since when the program waits, as it says. Another time is another
+    /// question.
+    pub since_ms: i64,
+    /// The last look at which it still said so.
+    pub seen_ms: i64,
+}
 
 /// One question that waits for the person.
 #[derive(Clone, PartialEq)]
@@ -43,6 +68,8 @@ pub struct OpenAsk {
     /// proves nothing about it.
     pub heard_ms: i64,
     pub seen_on_screen: bool,
+    /// Set when no event told of it, see [`Recorded`].
+    pub recorded: Option<Recorded>,
 }
 
 impl std::fmt::Debug for OpenAsk {
@@ -85,6 +112,11 @@ impl AskKey {
     /// one, else by the tool and what was reported of it. A report that says
     /// nothing can be about anything.
     pub fn is_of(&self, q: &OpenAsk) -> bool {
+        // What the daemon decides has no dialog, and only of one that is open
+        // does the record tell.
+        if q.recorded.is_some() {
+            return false;
+        }
         if let (Some(a), Some(b)) = (&self.call, &q.call) {
             return a == b;
         }
@@ -313,7 +345,8 @@ impl Asks {
 
     /// Remember that `over` were answered at `at_ms`.
     fn answered(&mut self, over: &[OpenAsk], at_ms: i64, now_ms: i64) {
-        for q in over {
+        // What no event told of has no late report to hold back.
+        for q in over.iter().filter(|q| q.recorded.is_none()) {
             let by = match &q.call {
                 Some(call) => ClosedBy::Call {
                     agent: q.agent.clone(),
@@ -358,6 +391,11 @@ impl Asks {
         // and two agents can ask in one second.
         while self.open.iter().any(|o| o.since_unix == q.since_unix) {
             q.since_unix += 1;
+        }
+        // The hook's own report of what the record told of: that one names it.
+        if q.recorded.is_none() {
+            let same = |r: Recorded| (r.since_ms - q.at_ms).abs() < SAME_ASK_MS;
+            self.open.retain(|o| !o.recorded.is_some_and(same));
         }
         // A bare notification was about a question that names itself now.
         if q.request.is_some() {
@@ -413,6 +451,7 @@ impl Asks {
                     at_ms: beat.at_ms,
                     heard_ms: beat.heard_ms,
                     seen_on_screen: false,
+                    recorded: None,
                 };
                 if asks.overtaken(&beat, &q) {
                     idle = !beat.agent.is_empty() || beat.act == AskAct::Confirm;
@@ -481,6 +520,61 @@ impl Asks {
         if !self.open.iter().any(|q| Some(q.id) == self.on_screen) {
             self.on_screen = None;
         }
+    }
+
+    /// The question that only the program's record tells of, if one is open.
+    pub fn recorded(&self) -> Option<(u64, Recorded)> {
+        let mut open = self.open.iter();
+        open.find_map(|q| Some((q.id, q.recorded?)))
+    }
+
+    /// The program still says at `seen_ms` that it waits.
+    pub(crate) fn confirm(row: &mut LiveRow, seen_ms: i64) {
+        for r in row.asks.open.iter_mut().filter_map(|q| q.recorded.as_mut()) {
+            r.seen_ms = r.seen_ms.max(seen_ms);
+        }
+        row.asks.unsure = false;
+    }
+
+    /// The program says that it waits for the person, and no event told of it.
+    /// False, and nothing changes, when a question is open already, or when one
+    /// was answered so late that this look may still have seen it.
+    pub(crate) fn recall(
+        row: &mut LiveRow,
+        request: BlockedRequest,
+        recorded: Recorded,
+        now_ms: i64,
+    ) -> bool {
+        let late = |c: &ClosedAsk| c.kept_ms + RECORD_LAG_MS >= recorded.seen_ms;
+        if !row.asks.open.is_empty() || row.asks.closed.iter().any(late) {
+            return false;
+        }
+        let mut asks = std::mem::take(&mut row.asks);
+        if row.holder == Holder::Human {
+            asks.rest = Some(Rest {
+                background: row.background.take(),
+                background_known: std::mem::take(&mut row.background_known),
+                since_unix: row.last_activity_unix,
+                stopped: asks.stopped,
+            });
+            row.holder = Holder::Agent;
+        }
+        asks.raise(OpenAsk {
+            id: 0,
+            agent: SOME_AGENT.to_string(),
+            call: None,
+            tool: None,
+            request: Some(request),
+            reason: None,
+            since_unix: recorded.since_ms / 1000,
+            at_ms: recorded.since_ms,
+            heard_ms: now_ms,
+            seen_on_screen: false,
+            recorded: Some(recorded),
+        });
+        asks.show_on(row);
+        row.asks = asks;
+        true
     }
 
     /// Close what `which` says of `row`, less what was raised at `before_ms` or
@@ -1040,6 +1134,7 @@ mod tests {
             at_ms: 0,
             heard_ms: 0,
             seen_on_screen: false,
+            recorded: None,
         };
         let is = |key: &AskKey, tool, words| key.is_of(&q(tool, words));
         assert!(is(&bash("cargo  test"), "Bash", "cargo test"));

@@ -310,10 +310,18 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   [kb-term.md](kb-term.md#the-terminals-hub)). A caller without terminals has the same list open at the top of the
   Worklog, under "Running now".
 - **Themes.** The theme family comes from the shared kbc-theme/1 generator: the
-  default **kb-classic** plus 13 other families (29 themes, each with dark and
-  light variants where the family has them). The choice is stored in this
-  browser and, when you change it, also sent to the daemon so kb-code can follow
-  it. A stored accent colour from earlier versions is ignored.
+  default **kb-classic**, 13 families of kb's own and 77 taken from
+  [omp](https://github.com/can1357/oh-my-pi) by way of
+  [Tern](https://github.com/stencil-hq/tern) (118 looks in all). The picker shows
+  the theme you have and the last ones you chose, then the themes for the light or
+  dark page you are on, then those that have only the other look; a field finds one
+  by name. The arrows try a theme live, Enter keeps it, Escape goes back. A theme
+  with one look says so: choosing it turns the page to that look, and when the page
+  is of the other kind kb-classic is shown (in kb-code its own palette). The choice
+  is stored in this browser and, when you change it, also sent to the daemon so
+  kb-code can follow it. The colours of an omp theme are loaded when it is chosen
+  and kept in this browser, so the next start has them at once, offline too. A
+  stored accent colour from earlier versions is ignored.
 
 ### Bundle & code-splitting
 

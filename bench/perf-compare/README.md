@@ -57,6 +57,7 @@ which takes hours. Close other programs first: a busy machine measures itself.
 | Switch to a new one | A click on a terminal this tab has not shown yet |
 | Switch back | Back to the first one after ten seconds, in which it printed new lines |
 | Ten switches | Round and round between three terminals, each with one new line to show |
+| Many terminals | Twenty terminals in the list: from the first to the ninth, one after the other, and back the same way |
 | A terminal's address | A page load of `/terminals/<id>`: with an empty browser cache, then with a filled one |
 | The same, as a conversation | The same two loads where the browser opens agents as their conversation |
 | Key echo | 26 keys, one at a time, each printed back by the terminal |
@@ -67,8 +68,8 @@ which takes hours. Close other programs first: a busy machine measures itself.
 The four switch scenarios run with 200 and 20,000 lines of history, on a desktop
 and as a phone (touch, small screen, processor slowed down four times), and with 0,
 40 and 150 ms per round trip. The two address scenarios run on both devices and with
-the three delays, key echo on a desktop with the three delays, all with 200 lines. The
-other three run once, on a desktop without delay.
+the three delays, key echo on a desktop with the three delays, many terminals on both
+devices without delay, all with 200 lines. The other three run once, on a desktop without delay.
 
 **The clock** starts at the click and stops at the first frame that shows the right
 screen: a line the harness knows, read from the terminal's own text. In the switch
@@ -81,6 +82,11 @@ load, and for key echo at the press.
 **One after the other** is the longest chain of requests, up to the right screen, in
 which each was asked for after the one before it had arrived. Each link costs at least
 one round trip. What the browser's cache answered is not counted.
+
+**Silent connections told to go on** counts the kept terminals whose connection was still
+open and silent when the switch began. *Before the page changed* is how many of them were
+asked for their missed output before the new terminal was in the page: the earlier, the
+sooner the newest line is there. A terminal that has to connect again is in neither.
 
 **The mock terminal** follows the protocol in [`docs/kb-term.md`](../../docs/kb-term.md):
 single-use tickets, the seed, resume by offset, park and unpark. `--tap older` runs

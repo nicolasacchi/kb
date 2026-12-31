@@ -6,6 +6,7 @@
 import type { TermChangedFile } from "../../api/generated/TermChangedFile";
 import type { TermChangesAnswer } from "../../api/generated/TermChangesAnswer";
 import type { TermChangesPlace } from "../../api/generated/TermChangesPlace";
+import type { TermWaysOut } from "../../api/generated/TermWaysOut";
 import { DriveError } from "../phone/driveApi";
 import { getTerm, type ChangesBase } from "../rail/changes/diffApi";
 import type { StateWords } from "../rail/changes/diffModel";
@@ -16,6 +17,7 @@ const STATES: readonly TermChangesAnswer["state"][] = ["listed", "not-a-repo", "
 function placeFrom(raw: unknown): TermChangesPlace | undefined {
   const p = raw as Partial<TermChangesPlace> | null | undefined;
   if (typeof p?.folder !== "string" || typeof p.name !== "string") return undefined;
+  const ways = p.own_copy as Partial<TermWaysOut> | null | undefined;
   return {
     folder: p.folder,
     name: p.name,
@@ -24,6 +26,7 @@ function placeFrom(raw: unknown): TermChangesPlace | undefined {
     commits: typeof p.commits === "number" ? p.commits : null,
     default_branch: p.default_branch === true,
     ...(typeof p.compare_with === "string" ? { compare_with: p.compare_with } : {}),
+    ...(typeof ways?.remote === "boolean" ? { own_copy: { remote: ways.remote, ...(typeof ways.main_branch === "string" ? { main_branch: ways.main_branch } : {}) } } : {}),
   };
 }
 

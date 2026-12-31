@@ -122,6 +122,34 @@ pub fn is_scratch(folder: &str) -> bool {
         })
 }
 
+/// The folder of a session as if it ran in the main folder of its project, when it
+/// ran in a separate copy that kb made: `/w/.worktrees/garden/login/web` is
+/// `/w/garden/web`, with `/w/garden` as the main folder. That a folder looks like
+/// one is not enough, since agents keep their copies in folders of that name too:
+/// the project the session was saved under is called like the folder.
+fn of_own_copy(row: &StartRow) -> Option<(String, String)> {
+    let (beside, rest) = row.root().split_once("/.worktrees/")?;
+    let mut parts = rest.split('/');
+    let (project, copy) = (parts.next()?, parts.next()?);
+    let known = same_folder_name(project, row.project_slug.as_deref()?);
+    // The repository's own folder ends there; without one, any folder in the copy.
+    let whole = parts.next().is_none() || row.repo_root.is_none();
+    if !known || copy.is_empty() || !whole {
+        return None;
+    }
+    let main = format!("{beside}/{project}");
+    let top = format!("{beside}/.worktrees/{project}/{copy}");
+    let inside = row.cwd.strip_prefix(&top)?;
+    let there = format!("{main}{inside}");
+    Some((main, there))
+}
+
+/// Somebody works there: no scratch folder, or a separate copy that kb made of one
+/// that is none.
+fn is_worked_in(row: &StartRow) -> bool {
+    !is_scratch(&row.cwd) || of_own_copy(row).is_some_and(|(_, there)| !is_scratch(&there))
+}
+
 fn trimmed(folder: &str) -> &str {
     match folder.trim_end_matches('/') {
         "" => "/",
@@ -200,15 +228,20 @@ impl Group<'_> {
 }
 
 /// The main folder of a project whose sessions are `newest_first`: that of the
-/// newest one that ran in no working copy, else where the newest one ran.
+/// newest one that ran in no working copy, else the one a separate copy of kb's was
+/// made of, else where the newest one ran.
 fn main_folder(rule: &ProjectRule, newest_first: &[&Session<'_>]) -> String {
     let mut roots = newest_first.iter().map(|s| s.newest);
     let main = roots.find(|r| rule.other_folder(r.facts()).is_none() && !is_scratch(r.root()));
-    let folder = match main {
-        Some(row) => row.root(),
-        None => newest_first.first().map_or("/", |s| trimmed(&s.newest.cwd)),
-    };
-    folder.to_string()
+    if let Some(row) = main {
+        return row.root().to_string();
+    }
+    let mut copies = newest_first.iter().filter_map(|s| of_own_copy(s.newest));
+    if let Some((main, _)) = copies.next() {
+        return main;
+    }
+    let newest = newest_first.first();
+    newest.map_or("/", |s| trimmed(&s.newest.cwd)).to_string()
 }
 
 /// Put the rows of every corpus together.
@@ -219,7 +252,7 @@ pub fn compose<'a>(
     rule: &ProjectRule,
 ) -> Starts {
     let mut by_id: BTreeMap<&str, Session<'a>> = BTreeMap::new();
-    for row in rows.filter(|r| r.cwd.starts_with('/') && !is_scratch(&r.cwd)) {
+    for row in rows.filter(|r| r.cwd.starts_with('/') && is_worked_in(r)) {
         by_id
             .entry(&row.session_id)
             .and_modify(|s| s.add(row))
@@ -464,6 +497,37 @@ mod tests {
         assert_eq!(p.last.cwd, "/copies/garden-fix");
         // Nothing else is known: the copy is what there is.
         assert_eq!(starts(&[copy]).projects[0].cwd, "/copies/garden-fix");
+    }
+
+    #[test]
+    fn a_separate_copy_that_kb_made_counts_to_its_project() {
+        let at = |id: &str, root: &str, cwd: &str, days: i64| StartRow {
+            cwd: cwd.into(),
+            repo_root: Some(root.into()),
+            project_key: Some(root.replace('/', "-")),
+            ..row(id, "garden", "omp", days)
+        };
+        let top = "/w/.worktrees/garden/login";
+        let copy = at("s-copy", top, "/w/.worktrees/garden/login/web", 1);
+        // The project is offered in its main folder, going on happens in the copy.
+        let got = starts(std::slice::from_ref(&copy));
+        assert_eq!(names(&got), ["garden"]);
+        assert_eq!(got.projects[0].cwd, "/w/garden");
+        assert_eq!(got.projects[0].last.cwd, copy.cwd);
+        let both = starts(&[copy, row("s-main", "garden", "omp", 9)]);
+        assert_eq!(names(&both), ["garden"]);
+        assert_eq!(both.projects[0].recent_starts, 2);
+        assert_eq!(both.projects[0].cwd, "/w/garden");
+        // The copies that agents keep stay out, and so does one of a scratch folder.
+        for (root, cwd) in [
+            ("/w/garden/.worktrees/a", "/w/garden/.worktrees/a/src"),
+            ("/w/.worktrees/login", "/w/.worktrees/login"),
+            ("/w/.worktrees/kitchen/a", "/w/.worktrees/kitchen/a"),
+            ("/tmp/.worktrees/garden/a", "/tmp/.worktrees/garden/a"),
+            (top, "/w/.worktrees/garden/login/tmp/x"),
+        ] {
+            assert_eq!(names(&starts(&[at("s", root, cwd, 1)])), [""; 0], "{cwd}");
+        }
     }
 
     #[test]

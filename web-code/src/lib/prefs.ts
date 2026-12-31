@@ -26,16 +26,12 @@
 // server noun, no CLI verb — exactly like `lastRepo` above it.
 import { KBC_DEFAULT_PRESET, KBC_PRESETS, type KbcPreset } from "../commands/registry.gen";
 import {
-  CONTRAST_MAX,
-  CONTRAST_MIN,
-  CONTRAST_STEP_L,
   applyTheme as applySharedTheme,
   coerceFamily,
   resolveThemeId as resolveSharedThemeId,
-  setThemeAttributes,
-  applyContrast,
-  applyThemeColorMeta,
 } from "@kb/ui/themes/apply";
+import { CONTRAST_MAX, CONTRAST_MIN, CONTRAST_STEP_L, applyContrast } from "@kb/ui/themes/contrast";
+import { previewTheme as previewSharedTheme } from "@kb/ui/themes/preview";
 import { COMMENT_GUTTER_MODES, type CommentGutterMode } from "./comments";
 
 export type Theme = "dark" | "light" | "system";
@@ -330,7 +326,7 @@ export function loadDensity(): Density {
 
 /// The shared engine's host knob: kb-code paints its built-in `kbc` family
 /// from its own tokens.css, so that family resolves to NO `data-kbc-theme`.
-const HOST = { builtinFamily: BUILTIN_FAMILY } as const;
+const HOST = { builtinFamily: BUILTIN_FAMILY, adjust: () => applyContrast(loadContrast()) } as const;
 
 /// Resolve (family, appearance) to a `data-kbc-theme` value, or `null` for
 /// "leave the attribute off and let tokens.css paint". Pure except for the
@@ -357,7 +353,7 @@ export function applyTheme(theme: Theme, family: string = loadThemeFamily()): vo
   if (density === "compact") root.setAttribute("data-density", density);
   else root.removeAttribute("data-density");
 
-  applySharedTheme(theme, family, { ...HOST, contrast: loadContrast() });
+  applySharedTheme(theme, family, HOST);
 }
 
 /// V70-A7 — persist + apply an appearance/family/contrast/density change and
@@ -387,9 +383,7 @@ export function setThemePrefs(next: {
 /// reason the theme is one attribute and not a stylesheet swap: previewing is
 /// free. `applyTheme()` (from the live prefs) is the revert.
 export function previewTheme(family: string, appearance: Appearance): void {
-  setThemeAttributes(appearance, family, HOST);
-  applyContrast(loadContrast());
-  applyThemeColorMeta();
+  previewSharedTheme(appearance, family, HOST);
 }
 
 // v0.10 D2 / V4.U2 — the mobile NavSheet row still cycles the APPEARANCE

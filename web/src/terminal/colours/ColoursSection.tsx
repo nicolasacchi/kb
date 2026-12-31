@@ -2,7 +2,7 @@
 // style of each is another (termStyles.ts says why), so both lists are always there, each with what it looks like.
 
 import { memo, useId, useMemo, type ReactElement } from "react";
-import { KBC_THEMES } from "@kb/ui/themes/registry.gen";
+import { KBC_THEMES, KBC_THEME_FAMILIES } from "@kb/ui/themes/registry.gen";
 import {
   TERMINAL_STYLES,
   isKindMode,
@@ -13,7 +13,7 @@ import {
   type TerminalKind,
   type TerminalStyle,
 } from "../termStyles";
-import { usePageTheme, useTerminalColours } from "../useTerminalLook";
+import { usePageTheme, useStyleTheme, useTerminalColours } from "../useTerminalLook";
 import "./colours.css";
 
 const MODES: readonly { value: KindMode; label: string }[] = [
@@ -23,6 +23,11 @@ const MODES: readonly { value: KindMode; label: string }[] = [
   { value: "system", label: "Follow the system" },
 ];
 const STYLES: readonly TerminalStyle[] = ["app", ...TERMINAL_STYLES];
+/** The families of the list under the samples: all the others with a look of this kind. */
+const others = (kind: TerminalKind) =>
+  KBC_THEME_FAMILIES.filter((f) => !STYLES.includes(f.family) && f.members.some((m) => m.appearance === kind)).sort((a, b) =>
+    a.familyName.localeCompare(b.familyName),
+  );
 const HUES = ["red", "yellow", "green", "cyan", "blue", "magenta"] as const;
 
 /** A few words of a terminal in a theme. `page` is only there to draw it again when the page's own theme changes. */
@@ -50,6 +55,10 @@ const Sample = memo(function Sample({ themeId, page }: { themeId: string | null;
 
 function Styles({ kind, value, page }: { kind: TerminalKind; value: TerminalStyle; page: string }): ReactElement {
   const name = useId();
+  const choose = (style: TerminalStyle): void => setTerminalColours(kind === "light" ? { light: style } : { dark: style });
+  const more = others(kind);
+  const other = more.find((f) => f.family === value);
+  const otherId = useStyleTheme(other ? other.family : "app", kind);
   return (
     <fieldset className="kb-colours__set" data-testid={`settings-term-${kind}`}>
       <legend>{kind === "light" ? "Light style" : "Dark style"}</legend>
@@ -65,14 +74,39 @@ function Styles({ kind, value, page }: { kind: TerminalKind; value: TerminalStyl
                   name={name}
                   value={style}
                   checked={value === style}
-                  onChange={() => setTerminalColours(kind === "light" ? { light: style } : { dark: style })}
+                  onChange={() => choose(style)}
                 />{" "}
                 {style === "app" ? "Same as the app" : KBC_THEMES.find((t) => t.id === themeId)?.name}
               </span>
             </label>
           );
         })}
+        {other && (
+          <span className="kb-colours__style" data-testid={`settings-term-${kind}-other`}>
+            <Sample themeId={otherId} page={page} />
+            <span>{other.familyName}</span>
+          </span>
+        )}
       </div>
+      <p>
+        <label>
+          Another theme{" "}
+          <select
+            data-testid={`settings-term-${kind}-more`}
+            value={other ? value : ""}
+            onChange={(e) => {
+              if (e.target.value !== "") choose(e.target.value);
+            }}
+          >
+            <option value="">Choose…</option>
+            {more.map((f) => (
+              <option key={f.family} value={f.family}>
+                {f.familyName}
+              </option>
+            ))}
+          </select>
+        </label>
+      </p>
     </fieldset>
   );
 }

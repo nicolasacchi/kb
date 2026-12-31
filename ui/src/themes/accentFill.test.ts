@@ -56,7 +56,8 @@ describe("the solid accent fill, every theme", () => {
     const inks = [WHITE, parseHex(roles["bg"]), parseHex(roles["ink"])];
     const best = Math.max(...inks.map((c) => contrastRatio(plain, c)));
     expect(contrastRatio(plain, ink), `${id}: the better ink`).toBeCloseTo(best, 2);
-    if (best >= FLOOR_TEXT) {
+    // Measured as it is painted: a mix just over the floor can round to just under it.
+    if (contrastRatio(parseHex(toHex(plain)), ink) >= FLOOR_TEXT) {
       expect(toHex(fill), `${id}: the ink alone was enough`).toBe(toHex(plain));
       return;
     }
