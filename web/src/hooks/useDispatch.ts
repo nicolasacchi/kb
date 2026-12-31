@@ -146,9 +146,10 @@ export function useDispatchPolicy(enabled: boolean): DispatchPolicy | null {
 /**
  * The acts addressed to `sid` that a banner lists (in flight, newest first).
  * The server's `session=` also matches senders and ancestry, so the result is
- * re-filtered here to the acts whose target IS this session.
+ * re-filtered here to the acts whose target IS this session. `nowMs` is the
+ * caller's clock: a line leaves by time too, with no event to say so.
  */
-export function useSessionActs(sid: string | undefined, enabled: boolean): DispatchAct[] {
+export function useSessionActs(sid: string | undefined, enabled: boolean, nowMs: number): DispatchAct[] {
   const q = useQuery({
     queryKey: dispatchSessionKey(sid ?? ""),
     queryFn: ({ signal }) => fetchDispatchList(sid ? { session: sid, limit: 50 } : { limit: 50 }, signal),
@@ -157,8 +158,8 @@ export function useSessionActs(sid: string | undefined, enabled: boolean): Dispa
   });
   const data = q.data;
   return useMemo(
-    () => (sid && data?.kind === "ok" ? bannerActs(data.data.items, sid) : []),
-    [data, sid],
+    () => (sid && data?.kind === "ok" ? bannerActs(data.data.items, sid, nowMs) : []),
+    [data, sid, nowMs],
   );
 }
 

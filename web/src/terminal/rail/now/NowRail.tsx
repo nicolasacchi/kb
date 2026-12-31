@@ -247,7 +247,7 @@ export function NowRail(): ReactElement {
   // The conversation is only needed to word a pending question: skip the read
   // unless the session is blocked (the Conversation tab shares the same key).
   const conv = useConversation(rowAsks(needsRow) && !presumed ? sid : undefined);
-  // BINDFIX: the project is the card's, or the terminal's own cwd (never a presumed session's).
+  // BINDFIX: the project is the folder's, a verified session's, or the cwd's name (never a presumed session's).
   const { project } = useTermProject();
   const { board } = useSlateBoard(project ?? "");
   const { terms, isError } = useTerms();

@@ -161,8 +161,9 @@ pub mod handoff;
 pub(crate) mod chain;
 
 pub use projects::{
-    project_registry, set_project_registry, CorpusProjects, ProjectDef, ProjectFacts,
-    ProjectFilter, ProjectIdentity, ProjectRow, ProjectRule,
+    folder_slug, project_registry, set_project_registry, CorpusProjects, FolderInGit,
+    FolderProject, ProjectDef, ProjectFacts, ProjectFilter, ProjectIdentity, ProjectRow,
+    ProjectRule,
 };
 
 use crate::sidecar_spool::SidecarSpool;

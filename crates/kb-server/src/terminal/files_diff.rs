@@ -1,7 +1,10 @@
 //! `GET /api/terms/{id}/diff?path=[&base=]` (CHGDIFF): the working-tree diff
 //! of ONE file of a terminal's launch working directory against HEAD, or
 //! against the base it names; and `GET /api/terms/{id}/changes?base=`: every
-//! changed file of that directory, without its text.
+//! changed file of that directory, without its text. Both take `&copy=`, the id
+//! of another copy (git worktree) of the same repository, and read that one
+//! instead; `GET /api/terms/{id}/copies` lists them. An id is no path: the runner
+//! looks it up in git's own list at each request.
 //!
 //! Like the sibling file routes these are pure relays. kb-server runs in a
 //! container that cannot see the host's working directories, so the runner
@@ -31,7 +34,8 @@
 //! `an_unknown_op_answers_bad_request_naming_the_variant`); the relay turns
 //! exactly that into a 200 `runner-too-old` so the SPA can say so. A runner
 //! that knows the diff and not its `base` names the unknown field in the same
-//! wording, which counts only for a request that carried one. Any other
+//! wording, which counts only for a request that carried one; the same holds for
+//! `copy`. Any other
 //! `bad-request` stays a 400.
 //!
 //! The answer is `Cache-Control: no-store`; nothing is persisted and no SSE
@@ -54,7 +58,7 @@ use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::files_read::{failure, PATH_MAX_BYTES};
 use crate::terminal::gate::gate_read;
 use crate::terminal::wire::{
-    ChangesBase, RunnerReply, RunnerRequest, TermChangesAnswer, TermDiffAnswer,
+    ChangesBase, RunnerReply, RunnerRequest, TermChangesAnswer, TermCopies, TermDiffAnswer,
 };
 
 /// The state the relay itself answers when the runner predates `fs_diff`.
@@ -68,27 +72,40 @@ const UNKNOWN_BASE_MARKER: &str = "unknown field `base`";
 /// The same for the list.
 const UNKNOWN_LIST_MARKER: &str = "unknown variant `fs_changes`";
 
-/// `?path=` and `?base=` only: there is no `root` (the diff is always of the
+/// The same of a runner that knows no copies.
+const UNKNOWN_COPY_MARKER: &str = "unknown field `copy`";
+/// The same for the list of copies.
+const UNKNOWN_COPIES_MARKER: &str = "unknown variant `fs_copies`";
+
+/// The ids the runner gives: 16 lowercase hex characters.
+fn is_copy_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `?path=`, `?base=` and `?copy=` only: there is no `root` (the diff is always of the
 /// launch cwd), and any other parameter is a 400.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiffQuery {
     path: Option<String>,
     base: Option<ChangesBase>,
+    copy: Option<String>,
 }
 
-/// `?base=` only; absent it is the last commit.
+/// `?base=` and `?copy=` only; without a base it is the last commit.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangesQuery {
     base: Option<ChangesBase>,
+    copy: Option<String>,
 }
 
 /// True iff a runner `bad-request` is the old-runner answer to a diff.
-fn is_unknown_op(code: &str, message: &str, with_base: bool) -> bool {
+fn is_unknown_op(code: &str, message: &str, with_base: bool, with_copy: bool) -> bool {
     code == "bad-request"
         && (message.contains(UNKNOWN_OP_MARKER)
-            || (with_base && message.contains(UNKNOWN_BASE_MARKER)))
+            || (with_base && message.contains(UNKNOWN_BASE_MARKER))
+            || (with_copy && message.contains(UNKNOWN_COPY_MARKER)))
 }
 
 /// `GET /api/terms/{id}/diff`.
@@ -118,12 +135,21 @@ pub async fn diff(
     if path.contains('\0') {
         return bad_request("path contains a NUL byte");
     }
-    let base = q.base;
-    let request = RunnerRequest::FsDiff { id, path, base };
+    let (base, copy) = (q.base, q.copy);
+    if copy.as_deref().is_some_and(|id| !is_copy_id(id)) {
+        return bad_request("invalid copy id");
+    }
+    let with_copy = copy.is_some();
+    let request = RunnerRequest::FsDiff {
+        id,
+        path,
+        base,
+        copy,
+    };
     match runner_for(&state).await.call(&request).await {
         Err(e) => failure(e),
         Ok(RunnerReply::Err { code, message }) => {
-            if is_unknown_op(&code, &message, base.is_some()) {
+            if is_unknown_op(&code, &message, base.is_some(), with_copy) {
                 no_store(
                     axum::Json(TermDiffAnswer {
                         state: STATE_RUNNER_TOO_OLD.to_string(),
@@ -162,11 +188,18 @@ pub async fn changes(
         return bad_request("invalid query");
     };
     let base = q.base.unwrap_or(ChangesBase::Head);
-    let request = RunnerRequest::FsChanges { id, base };
+    let copy = q.copy;
+    if copy.as_deref().is_some_and(|id| !is_copy_id(id)) {
+        return bad_request("invalid copy id");
+    }
+    let with_copy = copy.is_some();
+    let request = RunnerRequest::FsChanges { id, base, copy };
     let answer = match runner_for(&state).await.call(&request).await {
         Err(e) => return failure(e),
         Ok(RunnerReply::Err { code, message }) => {
-            if code != "bad-request" || !message.contains(UNKNOWN_LIST_MARKER) {
+            let too_old = message.contains(UNKNOWN_LIST_MARKER)
+                || (with_copy && message.contains(UNKNOWN_COPY_MARKER));
+            if code != "bad-request" || !too_old {
                 return runner_err(&code, &message);
             }
             TermChangesAnswer {
@@ -176,6 +209,42 @@ pub async fn changes(
                 more: 0,
                 unnamed: 0,
                 truncated: false,
+                place: None,
+            }
+        }
+        Ok(RunnerReply::Ok { data }) => match serde_json::from_value(data) {
+            Ok(answer) => answer,
+            Err(_) => return runner_bad_reply(),
+        },
+    };
+    no_store(axum::Json(answer).into_response())
+}
+
+/// `GET /api/terms/{id}/copies`.
+pub async fn copies(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response<Body> {
+    if let Err(e) = gate_read(&state, &headers, &identity).await {
+        return e;
+    }
+    if !is_valid_term_id(&id) {
+        return bad_request("invalid terminal id");
+    }
+    let request = RunnerRequest::FsCopies { id };
+    let answer = match runner_for(&state).await.call(&request).await {
+        Err(e) => return failure(e),
+        Ok(RunnerReply::Err { code, message }) => {
+            if code != "bad-request" || !message.contains(UNKNOWN_COPIES_MARKER) {
+                return runner_err(&code, &message);
+            }
+            TermCopies {
+                state: STATE_RUNNER_TOO_OLD.to_string(),
+                copies: Vec::new(),
+                more: 0,
+                sub: None,
             }
         }
         Ok(RunnerReply::Ok { data }) => match serde_json::from_value(data) {
@@ -194,17 +263,29 @@ mod tests {
     fn only_the_fs_diff_unknown_variant_is_runner_too_old() {
         let old = "bad request: unknown variant `fs_diff`, expected one of `list`, `launch`";
         for with_base in [false, true] {
-            assert!(is_unknown_op("bad-request", old, with_base));
+            assert!(is_unknown_op("bad-request", old, with_base, false));
             // Another op unknown, or another bad-request, stays a 400.
             let other = "bad request: unknown variant `other`, expected one of `list`";
-            assert!(!is_unknown_op("bad-request", other, with_base));
+            assert!(!is_unknown_op("bad-request", other, with_base, false));
             let nul = "path contains a NUL byte";
-            assert!(!is_unknown_op("bad-request", nul, with_base));
-            assert!(!is_unknown_op("not-found", old, with_base));
+            assert!(!is_unknown_op("bad-request", nul, with_base, false));
+            assert!(!is_unknown_op("not-found", old, with_base, false));
         }
         // The base is unknown only to a runner that was sent one.
         let older = "bad request: unknown field `base`, expected `id` or `path`";
-        assert!(is_unknown_op("bad-request", older, true));
-        assert!(!is_unknown_op("bad-request", older, false));
+        assert!(is_unknown_op("bad-request", older, true, false));
+        assert!(!is_unknown_op("bad-request", older, false, true));
+        // And a copy only to one that was asked for a copy.
+        let older = "bad request: unknown field `copy`, expected `id` or `path`";
+        assert!(is_unknown_op("bad-request", older, false, true));
+        assert!(!is_unknown_op("bad-request", older, true, false));
+    }
+
+    #[test]
+    fn a_copy_is_named_by_an_id_and_never_by_a_path() {
+        assert!(is_copy_id("0123456789abcdef"));
+        for bad in ["", "/w/kb", "..", "0123456789ABCDEF", "0123456789abcde/"] {
+            assert!(!is_copy_id(bad), "{bad}");
+        }
     }
 }

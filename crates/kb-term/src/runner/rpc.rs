@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use crate::runner::agents;
 use crate::runner::changes;
 use crate::runner::config::SupervisorKind;
+use crate::runner::copies;
 use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
@@ -37,6 +38,7 @@ use crate::runner::kill;
 use crate::runner::launch;
 use crate::runner::look;
 use crate::runner::meta;
+use crate::runner::outside;
 use crate::runner::recent;
 use crate::runner::search;
 use crate::runner::supervisor::Supervisor;
@@ -230,6 +232,31 @@ async fn note_paste_only<S: Supervisor>(runner: &Runner<S>, id: &str, value: boo
     }
 }
 
+/// What this runner can do on this host: without a pidfd there is no safe way to
+/// end a program outside kb, and the runner does not offer it.
+fn capabilities() -> Vec<&'static str> {
+    let all = crate::wire::RUNNER_CAPABILITIES.iter().copied();
+    all.filter(|name| *name != outside::CAPABILITY || outside::supported())
+        .collect()
+}
+
+/// Where to look for the programs that hold a session.
+async fn holders_host<S: Supervisor>(runner: &Runner<S>) -> holders::Host {
+    // A systemd host tells by the unit a program runs in. Only a runner that
+    // starts the holders itself has to ask them.
+    let terminals = match runner.cfg.supervisor {
+        SupervisorKind::Systemd => holders::Terminals::Units,
+        SupervisorKind::Direct => holders::Terminals::of(&discovery::list_sessions(runner).await),
+    };
+    holders::Host {
+        proc_root: runner.cfg.proc_root.clone(),
+        uid: runner.server_uid,
+        claude_sessions: term_sessions::sessions_dir(),
+        omp_agent: crate::runner::tail::omp_agent_dir(),
+        terminals,
+    }
+}
+
 /// Dispatch one parsed request against the runner.
 pub async fn dispatch<S: Supervisor>(runner: &Runner<S>, req: &Request) -> Response {
     match dispatch_inner(runner, req).await {
@@ -258,15 +285,21 @@ async fn dispatch_inner<S: Supervisor>(
                 crate::wire::Renderer::FULLSCREEN_HARNESSES.map(crate::wire::Harness::as_str),
             // BPH-S1: what a newer runner adds (see `RUNNER_CAPABILITIES`).
             // An older runner has no such key.
-            "capabilities": crate::wire::RUNNER_CAPABILITIES,
+            "capabilities": capabilities(),
         })),
         Request::List {} => {
             // The contract promises `SessionInfo`s (`Response::Ok` `data`
             // is an array of them); stale sockets are included with
             // null facts and `stale: true`.
             let entries = discovery::list_sessions(runner).await;
-            let infos: Vec<crate::wire::SessionInfo> =
+            let mut infos: Vec<crate::wire::SessionInfo> =
                 entries.iter().map(discovery::session_entry_info).collect();
+            let cwds = infos.iter().filter_map(|i| i.cwd.clone()).collect();
+            runner.places.refresh(cwds).await;
+            for info in &mut infos {
+                let cwd = info.cwd.as_deref();
+                info.place = cwd.and_then(|cwd| runner.places.get(cwd));
+            }
             Ok(serde_json::to_value(infos).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         Request::Launch { .. } => {
@@ -282,7 +315,10 @@ async fn dispatch_inner<S: Supervisor>(
                 Request::Launch { id, .. } => id.clone(),
                 _ => None,
             };
+            let cwd = spec.cwd.to_string_lossy().into_owned();
             let out = launch::launch_session_as(runner, spec, reuse).await?;
+            let places = std::sync::Arc::clone(&runner.places);
+            tokio::spawn(async move { places.look(cwd).await });
             Ok(json!({
                 "id": out.id,
                 "pane_pid": out.pane_pid,
@@ -580,6 +616,14 @@ async fn dispatch_inner<S: Supervisor>(
             let data = blocking(move || folder::make_folder(&parent, &name, git)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // The folder is the operator's and is never logged.
+        Request::Place { cwd } => {
+            let data = runner.places.look(cwd.clone()).await;
+            let data = data.ok_or_else(|| {
+                RunnerError::NotFound("where the folder stands is not known".to_string())
+            })?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // SEARCH: one text in every terminal. Only its length and the counts
         // may reach a log line, never the text or a hit.
         Request::Search { text } => {
@@ -684,17 +728,30 @@ async fn dispatch_inner<S: Supervisor>(
         // CHGDIFF: a read-only per-file diff against HEAD. Expected states
         // (not a repo, untracked, binary, ...) are `ok` replies; only a
         // refusal (outside the cwd, not a regular file) is an error.
-        Request::FsDiff { id, path, base } => {
+        Request::FsDiff {
+            id,
+            path,
+            base,
+            copy,
+        } => {
             let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
-            let (path, base) = (path.clone(), *base);
-            let data = blocking(move || diff::fs_diff(&root_dir, &path, base)).await?;
+            let (path, base, copy) = (path.clone(), *base, copy.clone());
+            let read = move || diff::fs_diff_of(&root_dir, copy.as_deref(), &path, base);
+            let data = blocking(read).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // The list those diffs belong to, under the same rules.
-        Request::FsChanges { id, base } => {
+        Request::FsChanges { id, base, copy } => {
             let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
-            let base = *base;
-            let data = blocking(move || changes::fs_changes(&root_dir, base)).await?;
+            let (base, copy) = (*base, copy.clone());
+            let read = move || changes::fs_changes_of(&root_dir, copy.as_deref(), base);
+            let data = blocking(read).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // The copies either of them can read instead. No folder is logged.
+        Request::FsCopies { id } => {
+            let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let data = blocking(move || copies::fs_copies(&root_dir)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // FILERECENT: files written in the launch cwd since the session
@@ -728,23 +785,30 @@ async fn dispatch_inner<S: Supervisor>(
         // Who holds which session, from what the two harnesses leave on the
         // host. Read-only; the look over `/proc` runs off the async workers.
         Request::SessionHolders {} => {
-            // A systemd host tells by the unit a program runs in. Only a runner
-            // that starts the holders itself has to ask them.
-            let terminals = match runner.cfg.supervisor {
-                SupervisorKind::Systemd => holders::Terminals::Units,
-                SupervisorKind::Direct => {
-                    holders::Terminals::of(&discovery::list_sessions(runner).await)
-                }
-            };
-            let host = holders::Host {
-                proc_root: runner.cfg.proc_root.clone(),
-                uid: runner.server_uid,
-                claude_sessions: term_sessions::sessions_dir(),
-                omp_agent: crate::runner::tail::omp_agent_dir(),
-                terminals,
-            };
+            let host = holders_host(runner).await;
             let out = blocking(move || Ok(holders::session_holders(&host))).await?;
             Ok(serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // Whether the program outside kb that holds a session could be ended,
+        // and ending it. The proof and the one signal are the module's.
+        Request::OutsideCheck {
+            harness,
+            session_id,
+        } => {
+            let host = holders_host(runner).await;
+            let times = outside::Times::default();
+            let out = outside::check(host, *harness, session_id, &times).await?;
+            serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))
+        }
+        Request::OutsideEnd {
+            harness,
+            session_id,
+            seen,
+        } => {
+            let host = holders_host(runner).await;
+            let times = outside::Times::default();
+            let out = outside::end(host, *harness, session_id, seen, &times).await?;
+            serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))
         }
         // How much of each plan is used. Every outcome is an `ok` reply with
         // a state; the command, its limits and its reuse are the module's.
@@ -1044,6 +1108,14 @@ mod parse_tests {
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
         assert!(parse_request(br#"{"op":"session_holders"}"#).is_ok());
+        assert!(
+            parse_request(br#"{"op":"outside_check","harness":"claude","session_id":"s1"}"#)
+                .is_ok()
+        );
+        assert!(parse_request(
+            br#"{"op":"outside_end","harness":"omp","session_id":"s1","seen":"m1"}"#
+        )
+        .is_ok());
         assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());
         assert!(parse_request(br#"{"op":"search","text":"needle"}"#).is_ok());
         assert!(parse_request(br#"{"op":"turns"}"#).is_ok());
@@ -1119,6 +1191,7 @@ mod ping_tests {
                         "agents",
                         "holders",
                         "ways",
+                        "outside_end",
                     ],
                 })
             ),
@@ -1127,7 +1200,8 @@ mod ping_tests {
     }
 }
 
-/// `session_holders` through `dispatch`, over a `/proc` made of files.
+/// `session_holders` and what builds on it through `dispatch`, over a `/proc`
+/// made of files.
 #[cfg(test)]
 mod holders_tests {
     use super::*;
@@ -1149,6 +1223,33 @@ mod holders_tests {
                 data: json!({"holders": [], "unclear": [], "unread": ["claude", "omp"]})
             }
         );
+        let ask = |harness, sid: &str| {
+            let session_id = sid.to_string();
+            let check = Request::OutsideCheck {
+                harness,
+                session_id: session_id.clone(),
+            };
+            let end = Request::OutsideEnd {
+                harness,
+                session_id,
+                seen: String::new(),
+            };
+            [check, end]
+        };
+        use crate::wire::Harness;
+        for (harness, sid, want) in [
+            (Harness::Claude, "s1", "outside:unclear"),
+            (Harness::Omp, "s1", "outside:unclear"),
+            (Harness::Codex, "s1", "bad-request"),
+            (Harness::Claude, "../s1", "bad-request"),
+        ] {
+            for req in ask(harness, sid) {
+                match dispatch(&runner, &req).await {
+                    Response::Err { code, .. } => assert_eq!(code, want, "{req:?}"),
+                    Response::Ok { data } => panic!("{req:?}: {data}"),
+                }
+            }
+        }
     }
 }
 

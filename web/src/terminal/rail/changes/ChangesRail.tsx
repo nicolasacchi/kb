@@ -4,6 +4,9 @@
 // the last capture", never live; invalidation rides the existing sessions SSE
 // bridge (no timer here fetches). All text is rendered as text nodes. Doors to
 // kb-code exist only when the kb carries a `code_url`. No xterm import.
+//
+// Where the project has other copies (git worktrees), `PlaceBar` stands on top: which one is shown, and what git says
+// there. Another copy than the terminal's own shows its files from git, and nothing of the session.
 
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -16,9 +19,12 @@ import { useCodeLane } from "../../../hooks/useCodeLane";
 import { useCodeUrlForKb } from "../../../hooks/useCodeUrlForKb";
 import { useSessionDetail } from "../../../hooks/useSessions";
 import { PresumedCaption } from "../../BindingChip";
+import { otherCopies, placeName, useChosenCopy, useCopies } from "../../changesview/copies";
 import { useTermRail } from "../context";
 import { ChecksLazy } from "./ChecksLazy";
+import { OwnCodeDoor } from "./CodeDoor";
 import { DiffBody } from "./DiffBody";
+import { PlaceBar } from "./PlaceBar";
 import {
   LIVE_CAPTURE_HINT,
   NOT_CAPTURED_REASON,
@@ -35,28 +41,6 @@ import {
 } from "./changesModel";
 import "./changesRail.css";
 
-function Wrap({ children }: { children: ReactElement }): ReactElement {
-  const { presumed, termId, openReview } = useTermRail();
-  return (
-    <div className="kb-chgrail" data-testid="changes-rail">
-      {/* It reads the folder, not the session, so it is there in every state of this tab. */}
-      {openReview === undefined ? null : (
-        <button
-          type="button"
-          className="kb-chgrail__btn"
-          data-testid="changes-review-all"
-          title="Look through every changed file in this terminal's folder, and comment on it"
-          onClick={() => openReview(termId)}
-        >
-          Review all
-        </button>
-      )}
-      {presumed ? <PresumedCaption className="kb-chgrail__hint" /> : null}
-      {children}
-    </div>
-  );
-}
-
 function PageDoor({ sid }: { sid: string }): ReactElement {
   return (
     <a
@@ -72,6 +56,53 @@ function PageDoor({ sid }: { sid: string }): ReactElement {
 }
 
 export function ChangesRail(): ReactElement {
+  const { presumed, termId, openReview } = useTermRail();
+  const q = useCopies(termId);
+  const chosen = useChosenCopy(termId);
+  const places = chosen !== null || otherCopies(q.data).length > 0;
+  // It reads the folder, not the session, so it is there in every state of this tab.
+  const all =
+    openReview === undefined ? null : (
+      <button
+        type="button"
+        className="kb-chgrail__btn"
+        data-testid="changes-review-all"
+        title={`Look through every changed file in ${chosen === null ? "this terminal's folder" : placeName(chosen)}, and comment on it`}
+        onClick={() => (chosen === null ? openReview(termId) : openReview(termId, chosen.id))}
+      >
+        Review all
+      </button>
+    );
+  return (
+    <div className="kb-chgrail" data-testid="changes-rail">
+      {places ? (
+        <PlaceBar termId={termId} copies={q.data} chosen={chosen} onRefresh={() => void q.refetch()}>
+          {all}
+        </PlaceBar>
+      ) : (
+        <>
+          {q.isError ? (
+            <p className="kb-chgrail__hint" data-testid="changes-copies-unknown">
+              Whether this project has other copies is not known now.
+            </p>
+          ) : null}
+          {all}
+          <OwnCodeDoor termId={termId} copies={q.data} />
+        </>
+      )}
+      {chosen !== null ? null : (
+        <>
+          {/* What follows is another source: not the folder as it is, but what the session saved. */}
+          {places ? <h3 className="kb-panel__title">Saved from this session</h3> : null}
+          {presumed ? <PresumedCaption className="kb-chgrail__hint" /> : null}
+          <SessionChanges />
+        </>
+      )}
+    </div>
+  );
+}
+
+function SessionChanges(): ReactElement {
   const { sid, termId } = useTermRail();
   const qc = useQueryClient();
   const { card, loading, error } = useSessionCard(sid ?? "");
@@ -100,26 +131,26 @@ export function ChangesRail(): ReactElement {
 
   if (!sid) {
     return (
-      <Wrap>
+      <>
         <StateCard
           kind="empty"
           size="inline"
           title="No session linked yet"
           reason="A session appears here once the harness reports in for this terminal."
         />
-      </Wrap>
+      </>
     );
   }
   if (loading || (!pending && detailLoading)) {
     return (
-      <Wrap>
+      <>
         <StateCard kind="loading" size="inline" title="Loading changes" />
-      </Wrap>
+      </>
     );
   }
   if (error || !card) {
     return (
-      <Wrap>
+      <>
         <StateCard
           kind="degraded"
           size="inline"
@@ -135,14 +166,14 @@ export function ChangesRail(): ReactElement {
             },
           ]}
         />
-      </Wrap>
+      </>
     );
   }
   if (pending) {
     return (
-      <Wrap>
+      <>
         <StateCard kind="empty" size="inline" title="Not captured yet" reason={NOT_CAPTURED_REASON} />
-      </Wrap>
+      </>
     );
   }
 
@@ -150,16 +181,16 @@ export function ChangesRail(): ReactElement {
   const hasEvidence = !!detail?.evidence;
   if (editedOnly.length === 0 && reads === 0 && commits.length === 0 && !hasEvidence) {
     return (
-      <Wrap>
+      <>
         <StateCard kind="empty" size="inline" title="No changes recorded" />
-      </Wrap>
+      </>
     );
   }
 
   const shownCommits = capCommits(commits, showAllCommits);
 
   return (
-    <Wrap>
+    <>
       <>
         <div className="kb-chgrail__bar">
           <p className="kb-chgrail__fresh" data-testid="changes-fresh">
@@ -292,6 +323,6 @@ export function ChangesRail(): ReactElement {
           <PageDoor sid={sid} />
         </div>
       </>
-    </Wrap>
+    </>
   );
 }

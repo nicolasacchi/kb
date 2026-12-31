@@ -156,7 +156,7 @@ export function formatBytes(n: number): string {
 }
 
 /** How a failed request reads, by HTTP status. */
-export function errorWords(status: number, detail: string): StateWords {
+export function errorWords(status: number, detail: string, copy?: string): StateWords {
   switch (status) {
     case 403:
       return {
@@ -173,6 +173,7 @@ export function errorWords(status: number, detail: string): StateWords {
         reason: "The host runner did not answer. Try again in a moment.",
       };
     case 404:
+      if (copy !== undefined) return { kind: "degraded", title: "This copy cannot be read now", reason: "The copy or the terminal is not there any more." };
       return { kind: "degraded", title: "Terminal not available", reason: "This terminal is gone or the terminal tier is off." };
     default:
       return { kind: "degraded", title: "Could not load the diff", reason: detail };

@@ -7,6 +7,9 @@
 //! launch of the operator: the form, a saved launch, one with a timer, a
 //! duplicate, a restart, a resume. The `dispatch` of an agent starts its session
 //! without them. Claude and omp take such a text; the others start as they are.
+//! A project's rules are kept under the name of its folder. A copy of it that lies
+//! elsewhere has them too: where the folder's own path has none, the main folder of
+//! its repository is looked up ([`places::main_of`]).
 //!
 //! Routes (`/api/term-rules`, beside `/api/term-launches` and like it outside
 //! `/api/terms/...`) are terminal-tier routes: every handler runs [`gate`] or
@@ -20,13 +23,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
-use axum::extract::State;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use kb_core::paths::KbPaths;
 use serde::{Deserialize, Serialize};
 
+use super::places;
 use super::prompts::{
     bad_request, no_store, parse_body, parse_if_match, problem, stale_problem, with_etag,
     write_private, IfMatch, ERR_PRECONDITION_REQUIRED,
@@ -81,7 +86,8 @@ impl fmt::Debug for TermProjectRules {
 
 // All of them. `everywhere` is empty when there is none; `projects` by name.
 // `runner_takes`: whether the terminal service hands them on; absent when it did
-// not answer.
+// not answer. `main`: the main folder of the repository `?cwd=` is in; absent
+// when it is in none and when nobody can say.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct TermRules {
@@ -92,6 +98,9 @@ pub struct TermRules {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub runner_takes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub main: Option<String>,
 }
 
 impl fmt::Debug for TermRules {
@@ -138,6 +147,7 @@ impl Doc {
                 .map(|(project, text)| TermProjectRules { project, text })
                 .collect(),
             runner_takes: None,
+            main: None,
         }
     }
 }
@@ -256,9 +266,10 @@ fn project_of<'a>(doc: &'a Doc, cwd: &str) -> Option<(&'a String, &'a String)> {
         .find_map(|name| doc.projects.get_key_value(name))
 }
 
-/// What a session in `cwd` gets to read, or `None` when no rule is for it.
-fn compose(doc: &Doc, cwd: &str) -> Option<String> {
-    let project = project_of(doc, cwd);
+/// What a session in `cwd` gets to read, or `None` when no rule is for it. `main`
+/// is the main folder of its repository, asked where its own path has no rules.
+fn compose(doc: &Doc, cwd: &str, main: Option<&str>) -> Option<String> {
+    let project = project_of(doc, cwd).or_else(|| project_of(doc, main?));
     if doc.everywhere.is_empty() && project.is_none() {
         return None;
     }
@@ -298,9 +309,14 @@ pub(crate) async fn for_launch(
         return None;
     }
     let paths = Arc::clone(&state.paths);
-    let cwd = cwd.to_string();
-    let read = tokio::task::spawn_blocking(move || load_doc(&paths).map(|doc| compose(&doc, &cwd)));
-    let rules = read.await.ok()?.ok()??;
+    let read = tokio::task::spawn_blocking(move || load_doc(&paths));
+    let doc = read.await.ok()?.ok()?;
+    let main = if doc.projects.is_empty() || project_of(&doc, cwd).is_some() {
+        None
+    } else {
+        places::main_of(state, cwd, places::LAUNCH_WAIT).await
+    };
+    let rules = compose(&doc, cwd, main.as_deref())?;
     if runner_takes(state, CAPABILITY).await == Some(true) {
         return Some(rules);
     }
@@ -345,14 +361,31 @@ fn refused(e: StoreError) -> Response<Body> {
     }
 }
 
-/// `GET /api/term-rules` — all of them, with their `ETag`.
+#[derive(Deserialize)]
+pub struct RulesQuery {
+    /// The folder a session is about to start in, absolute.
+    cwd: Option<String>,
+}
+
+/// `GET /api/term-rules` — all of them, with their `ETag`. With `?cwd=` also the
+/// main folder of the repository that folder is in, which says whose rules a
+/// session there gets.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
     headers: HeaderMap,
+    query: Result<Query<RulesQuery>, QueryRejection>,
 ) -> Response<Body> {
     if let Err(e) = gate_read(&state, &headers, &identity).await {
         return e;
+    }
+    let cwd = match query {
+        Ok(Query(q)) => q.cwd,
+        Err(_) => return bad_request("invalid query"),
+    };
+    let wanted = |cwd: &String| cwd.starts_with('/') && crate::routes::terms::free_text(cwd);
+    if cwd.as_ref().is_some_and(|cwd| !wanted(cwd)) {
+        return bad_request("`cwd` is an absolute path");
     }
     // A rename is atomic, so a reader never sees a torn file; no lock.
     let paths = Arc::clone(&state.paths);
@@ -360,6 +393,9 @@ pub async fn list(
     match read.await.unwrap_or(Err(StoreError::Io)) {
         Ok(mut rules) => {
             rules.runner_takes = runner_takes(&state, CAPABILITY).await;
+            if let Some(cwd) = cwd {
+                rules.main = places::main_of(&state, &cwd, places::FORM_WAIT).await;
+            }
             answer(&rules)
         }
         Err(e) => refused(e),
@@ -430,7 +466,7 @@ mod tests {
     #[test]
     fn a_session_reads_the_rules_of_everywhere_and_of_the_nearest_project() {
         let (_tmp, paths) = paths();
-        let read = |cwd: &str| compose(&load_doc(&paths).unwrap(), cwd);
+        let read = |cwd: &str| compose(&load_doc(&paths).unwrap(), cwd, None);
         assert_eq!(read("/work/demo"), None);
 
         apply(&paths, 0, put(Some("demo"), "Tests run in CI only.")).unwrap();
@@ -453,6 +489,22 @@ mod tests {
         let nested = read("/work/demo/web").unwrap();
         assert!(nested.contains("Answer in Italian.") && nested.contains("design tokens"));
         assert!(!nested.contains("CI only"));
+    }
+
+    /// A copy may lie anywhere: its own path is asked first, then the main folder.
+    #[test]
+    fn a_copy_reads_the_rules_of_its_main_folder() {
+        let (_tmp, paths) = paths();
+        // Rules keep the name as the folder spells it.
+        apply(&paths, 0, put(Some("My_App"), "Tests run in CI only.")).unwrap();
+        apply(&paths, 1, put(Some("copies"), "These are copies.")).unwrap();
+        let doc = load_doc(&paths).unwrap();
+        let read = |cwd: &str, main: &str| compose(&doc, cwd, Some(main)).unwrap_or_default();
+        let own = "In the project My_App:\n\nTests run in CI only.";
+        assert!(read("/tmp/login/web", "/work/My_App").ends_with(own));
+        assert!(read("/copies/login", "/work/My_App").ends_with("These are copies."));
+        assert_eq!(read("/tmp/login", "/work/my-app"), "");
+        assert_eq!(compose(&doc, "/tmp/login", None), None);
     }
 
     #[test]
@@ -506,7 +558,7 @@ mod tests {
         let long = "x".repeat(MAX_TEXT_BYTES);
         apply(&paths, 0, put(None, &long)).unwrap();
         apply(&paths, 1, put(Some("demo"), &long)).unwrap();
-        let text = compose(&load_doc(&paths).unwrap(), "/work/demo").unwrap();
+        let text = compose(&load_doc(&paths).unwrap(), "/work/demo", None).unwrap();
         assert!(text.len() < kb_term::wire::MAX_RULES_BYTES);
         assert!(kb_term::wire::RUNNER_CAPABILITIES.contains(&CAPABILITY));
     }

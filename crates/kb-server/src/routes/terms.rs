@@ -58,7 +58,7 @@ use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::way;
 use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{
-    takes_model, ExistsData, Harness, Look, Renderer, RunnerReply, RunnerRequest,
+    takes_model, ExistsData, Harness, Look, Renderer, RunnerReply, RunnerRequest, TermPlace,
 };
 use crate::terminal::{ask, asks};
 use axum::Extension;
@@ -258,9 +258,10 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) go_on: Option<TermGoOn>,
-    // The project of its folder, when a capture made there says it: a working
-    // copy counts to its repository. Absent: the folder is all that is known.
-    // Never taken from the runner's reply.
+    // The project of its folder: a declared one, else the main folder of the
+    // repository, so a copy counts to it; else what a capture made there says.
+    // Absent: the folder is all that is known. Never taken from the runner's
+    // reply.
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -268,6 +269,25 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) project: Option<String>,
+    // The name the board and the prompt queue of that project have; it differs
+    // from `project` for a declared one that is not called like its folder. Never
+    // taken from the runner's reply.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) project_slug: Option<String>,
+    // Where its folder stands in git, as the runner says it; absent while nobody
+    // could say, and from a runner that does not.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) place: Option<TermPlace>,
     // The named group it stands in, who put it there and when
     // (`terminal::groups`); absent when it stands under its project. Never taken
     // from the runner's reply.
@@ -450,6 +470,10 @@ struct LaunchRenderers {
     /// (TERMLOOK); absent for one that does not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     launch_look: bool,
+    /// An idle session that runs outside kb can be moved here: `[terminal]
+    /// move_in` is on and the runner can do it. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    move_in: bool,
 }
 
 async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
@@ -467,13 +491,17 @@ async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
                 .collect(),
         )
     };
+    let capable = |name: &str| {
+        let names = data.get("capabilities").and_then(|v| v.as_array());
+        names.is_some_and(|names| names.iter().any(|n| n == name))
+    };
     LaunchRenderers {
         launch_renderers: known("launch_renderers", |n| Renderer::parse(n).is_some()),
         fullscreen_harnesses: known("fullscreen_harnesses", |n| {
             parse_harness(n).is_some_and(Renderer::has_fullscreen)
         }),
-        launch_look: known("capabilities", |n| n == crate::terminal::look::CAPABILITY)
-            .is_some_and(|names| !names.is_empty()),
+        launch_look: capable(crate::terminal::look::CAPABILITY),
+        move_in: capable(crate::terminal::move_in::CAPABILITY),
     }
 }
 
@@ -841,10 +869,18 @@ fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
 
 /// The project of each terminal, by its folder alone. The ended rows too: they
 /// stand in the group they stood in while they ran.
-fn name_projects(items: &mut [TermItem], rule: &kb_core::sessions::ProjectRule) {
+/// A guessed session is never asked.
+fn name_projects(
+    items: &mut [TermItem],
+    rule: &kb_core::sessions::ProjectRule,
+    places: &crate::terminal::places::Places,
+) {
     for item in items {
-        let slug = item.cwd.as_deref().and_then(|cwd| rule.slug_of_cwd(cwd));
-        item.project = slug.map(str::to_string);
+        let cwd = item.cwd.as_deref();
+        item.place = item.place.take().or_else(|| places.of(cwd?));
+        let of = cwd.map(|cwd| places.project_of(rule, cwd));
+        let of = of.unwrap_or_default();
+        (item.project, item.project_slug) = (of.id, of.slug);
     }
 }
 
@@ -1042,7 +1078,8 @@ pub async fn list(
                     let mut items = crate::terminal::pause_rows::merge_for_list(
                         &state, items, &row_facts, &outside, now_unix,
                     );
-                    name_projects(&mut items, &super::sessions::project_rule(&state).await);
+                    let rule = super::sessions::project_rule(&state).await;
+                    name_projects(&mut items, &rule, &state.terminals.places);
                     crate::terminal::groups::name_rows(&state, &mut items).await;
                     session_links::name_rows(&state, &mut items).await;
                     show_given_names(&state, &mut items);
@@ -1050,7 +1087,8 @@ pub async fn list(
                 }
                 None => data,
             };
-            let renderers = runner_launch_renderers(&state).await;
+            let mut renderers = runner_launch_renderers(&state).await;
+            renderers.move_in &= state.config.read().await.terminal.move_in();
             no_store(
                 axum::Json(TermsList {
                     terms,
@@ -1171,12 +1209,42 @@ pub(crate) async fn launch_for(
         "renderer": launch.renderer,
         "model": launch.model,
     });
+    launch_as(state, &body.to_string(), by, true).await
+}
+
+/// [`launch_for`] for a session whose program ran outside kb and has ended: it
+/// goes on in `cwd`, the folder it had there. No line of the log names it.
+pub(crate) async fn launch_moved(
+    state: &Arc<KbHandles>,
+    harness: Harness,
+    sid: &str,
+    cwd: &str,
+    look: (Option<Look>, Option<bool>),
+    by: &str,
+) -> Result<String, String> {
+    let body = serde_json::json!({
+        "harness": harness,
+        "resume_sid": sid,
+        "cwd": cwd,
+        "look": look.0,
+        "own_theme": look.1,
+    });
+    launch_as(state, &body.to_string(), by, false).await
+}
+
+async fn launch_as(
+    state: &Arc<KbHandles>,
+    body: &str,
+    by: &str,
+    name_folder: bool,
+) -> Result<String, String> {
     let mut facts = LaunchFacts::default();
-    let (resp, outcome) = launch_admitted(state, &body.to_string().into(), &mut facts).await;
+    let body = axum::body::Bytes::copy_from_slice(body.as_bytes());
+    let (resp, outcome) = launch_admitted(state, &body, &mut facts).await;
     emit_audit(&audit_fields(
         facts.harness,
-        facts.cwd.as_deref(),
-        None,
+        facts.cwd.as_deref().filter(|_| name_folder),
+        facts.resume_sid.as_deref(),
         by,
         outcome,
     ));
@@ -2825,6 +2893,58 @@ mod tests {
             "started_unix": 1234567890,
             "pane_pid": 4242,
         })
+    }
+
+    /// The main folder names a terminal, a declared project before it; what the
+    /// runner calls a project is never taken.
+    #[test]
+    fn a_terminal_in_a_copy_is_named_by_its_main_folder() {
+        use kb_core::sessions::{ProjectDef, ProjectRule};
+        let place =
+            serde_json::json!({"main": "/w/My_App", "root": "/copies/login", "copy": "login"});
+        let row = |cwd: &str, place: serde_json::Value| -> TermItem {
+            let mut row = one_item();
+            row["cwd"] = cwd.into();
+            row["project"] = "from-the-runner".into();
+            row["project_slug"] = "from-the-runner".into();
+            row["place"] = place;
+            serde_json::from_value(row).unwrap()
+        };
+        let mut items = vec![
+            row("/copies/login", place),
+            // The ledger alone still has this one; a list said it before.
+            row("/copies/login", serde_json::Value::Null),
+            row("/tmp/notes", serde_json::json!({"main": null})),
+            // A runner that says nothing, and one that says something else.
+            row("/tmp/old", serde_json::Value::Null),
+            row("/tmp/odd", serde_json::json!("here")),
+        ];
+        let places = crate::terminal::places::Places::default();
+        places.note(&items);
+        let named = |items: &[TermItem]| -> Vec<(Option<String>, Option<String>)> {
+            let of = |i: &TermItem| (i.project.clone(), i.project_slug.clone());
+            items.iter().map(of).collect()
+        };
+        let both = |id: &str, slug: &str| (Some(id.to_string()), Some(slug.to_string()));
+
+        name_projects(&mut items, &ProjectRule::default(), &places);
+        let app = both("my-app", "my-app");
+        let none = (None, None);
+        let notes = both("notes", "notes");
+        let want = [app.clone(), app, notes, none.clone(), none];
+        assert_eq!(named(&items), want);
+        let copy = |i: &TermItem| i.place.as_ref().and_then(|p| p.copy.clone());
+        assert_eq!(copy(&items[1]).as_deref(), Some("login"));
+        assert!(items[4].place.is_none());
+
+        let declared = ProjectDef {
+            id: "shop".to_string(),
+            roots: vec!["/w/My_App".to_string()],
+            ..ProjectDef::default()
+        };
+        let rule = ProjectRule::new(vec![declared], Vec::new());
+        name_projects(&mut items, &rule, &places);
+        assert_eq!(named(&items)[..1], [both("shop", "my-app")]);
     }
 
     /// DRAFTQ: the composer's paste, Enter and keys all stamp the

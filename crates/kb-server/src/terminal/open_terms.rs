@@ -189,6 +189,7 @@ pub(crate) fn note_items(
     now: i64,
 ) {
     state.terminals.pause.open.keep(seen_in(items, facts, now));
+    state.terminals.places.note(items);
 }
 
 /// [`note_items`] for a raw `list` reply; a malformed one is no list.

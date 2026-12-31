@@ -9,7 +9,7 @@ import { StateCard } from "@kb/ui/StateCard";
 import { DriveError } from "../../phone/driveApi";
 import { DiffLine } from "./DiffLine";
 import { classifyDiff, diffStats, errorWords, stateWords, statsText } from "./diffModel";
-import { useFileDiff } from "./useFileDiff";
+import { useFileDiff, type ListedDiff } from "./useFileDiff";
 
 export interface DiffBodyProps {
   /** The terminal id; empty when there is no terminal to ask. */
@@ -18,10 +18,12 @@ export interface DiffBodyProps {
   path: string;
   /** DOM id, referenced by the toggle's `aria-controls`. */
   id: string;
+  /** The file as a list of changes has it. Absent: against the last commit, in the terminal's own folder. */
+  listed?: ListedDiff;
 }
 
-export function DiffBody({ termId, path, id }: DiffBodyProps): ReactElement {
-  const q = useFileDiff(termId, path, true);
+export function DiffBody({ termId, path, id, listed }: DiffBodyProps): ReactElement {
+  const q = useFileDiff(termId, path, true, listed);
   const text = q.data?.state === "diff" ? (q.data.diff ?? "") : "";
   const lines = useMemo(() => classifyDiff(text), [text]);
   const stats = useMemo(() => diffStats(lines), [lines]);
@@ -41,7 +43,7 @@ export function DiffBody({ termId, path, id }: DiffBodyProps): ReactElement {
   } else if (q.isError && !q.data) {
     const status = q.error instanceof DriveError ? q.error.status : 0;
     const detail = q.error instanceof Error ? q.error.message : "The request failed.";
-    const w = errorWords(status, detail);
+    const w = errorWords(status, detail, listed?.copy);
     content = (
       <StateCard
         kind={w.kind}

@@ -1,4 +1,5 @@
-// The list Review changes shows, and whether the folder has moved on since. Key ["term","changes",termId,base].
+// The list Review changes shows, and whether the folder has moved on since. Key ["term","changes",termId,base],
+// with the id of the copy when it is another one than the terminal's own folder.
 //
 // The list on screen changes only when the reader asks for it: a file that jumps while he reads or writes is worse
 // than an old one that says so. No event says that a file was written, so the list is asked for again behind the
@@ -7,7 +8,7 @@
 // nothing while the page is hidden.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryOptions, type UseQueryResult } from "@tanstack/react-query";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermChangesAnswer } from "../../api/generated/TermChangesAnswer";
 import { useNowTick } from "../../hooks/useNowTick";
@@ -36,17 +37,23 @@ export interface Changes {
   refresh: () => void;
 }
 
-export function useChanges(termId: string, base: ChangesBase, live: Moves | null | undefined): Changes {
-  const qc = useQueryClient();
-  const query = useQuery<TermChangesAnswer>({
-    queryKey: ["term", "changes", termId, base],
-    queryFn: ({ signal }) => fetchChanges(termId, base, signal),
+export const changesKey = (termId: string, base: ChangesBase, copy: string | null): readonly string[] => ["term", "changes", termId, base, ...(copy === null ? [] : [copy])];
+
+export function changesOptions(termId: string, base: ChangesBase, copy: string | null): UseQueryOptions<TermChangesAnswer> {
+  return {
+    queryKey: changesKey(termId, base, copy),
+    queryFn: ({ signal }) => fetchChanges(termId, base, copy, signal),
     staleTime: 0,
     gcTime: CHECK_MS,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-  });
+  };
+}
+
+export function useChanges(termId: string, base: ChangesBase, live: Moves | null | undefined, copy: string | null = null): Changes {
+  const qc = useQueryClient();
+  const query = useQuery<TermChangesAnswer>(changesOptions(termId, base, copy));
   const { data, dataUpdatedAt, isFetching, refetch } = query;
 
   // The answer that is newer than the one on screen says so only for that one.
@@ -61,7 +68,7 @@ export function useChanges(termId: string, base: ChangesBase, live: Moves | null
   const newer = data !== undefined && newerThan === data;
 
   const busy = useRef<AbortController | null>(null);
-  useEffect(() => () => busy.current?.abort(), [termId, base]);
+  useEffect(() => () => busy.current?.abort(), [termId, base, copy]);
   useEffect(() => {
     if (data === undefined || isFetching || newer || busy.current !== null || document.visibilityState === "hidden") return;
     const { at, move: before } = looked.current;
@@ -69,7 +76,7 @@ export function useChanges(termId: string, base: ChangesBase, live: Moves | null
     looked.current = { at: Date.now(), move };
     const mine = new AbortController();
     busy.current = mine;
-    fetchChanges(termId, base, mine.signal)
+    fetchChanges(termId, base, copy, mine.signal)
       .then(
         (next) => {
           if (!mine.signal.aborted && !sameChanges(data, next)) setNewerThan(data);
@@ -80,7 +87,7 @@ export function useChanges(termId: string, base: ChangesBase, live: Moves | null
       .finally(() => {
         if (busy.current === mine) busy.current = null;
       });
-  }, [termId, base, data, isFetching, newer, working, move, now]);
+  }, [termId, base, copy, data, isFetching, newer, working, move, now]);
 
   const refresh = useCallback((): void => {
     setNewerThan(null);

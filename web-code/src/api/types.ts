@@ -6091,6 +6091,8 @@ export interface BranchWorktree {
   path: string;
   /// The path's final component — the chip label.
   id: string;
+  /// kb-code cannot see the folder. Absent from an older daemon.
+  not_visible?: boolean;
 }
 
 export interface BranchStack {

@@ -40,6 +40,7 @@ import CommentBody from "../components/CommentBody";
 import { RENAME_LABEL, RenameSession } from "../components/RenameSession";
 import { SessionSnooze, useSnoozeMoreRows } from "../components/SnoozeControl";
 import { useSessionGroup, useSessionPlace } from "../components/SessionGroup";
+import { MoveHere } from "../components/MoveHere";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useGroups } from "../terminal/groups/useGroups";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
@@ -278,12 +279,23 @@ function PageHead({
   const busy = door?.kind === "busy" ? door : null;
   // `known` can be the terminal of its parent, which says nothing of a subagent.
   const runs = busy !== null || (door?.kind === "open" && known === undefined);
-  const go = busy ? (
+  const place = busy ? (
     <p className="kb-sp__busy" data-testid="running-elsewhere">
       {busy.where === "outside" ? "Running outside kb. Go on with it where it runs." : "Running inside one of your terminals."}
     </p>
   ) : (
     <ContinueInTerminal session={session} known={known} className="kb-sp__go" />
+  );
+  const go = (
+    <MoveHere
+      key={session.segment_of ?? sid}
+      sid={session.segment_of ?? sid}
+      harness={card.summary.harness ?? ""}
+      outside={busy?.where === "outside"}
+      open={door?.kind === "open"}
+    >
+      {place}
+    </MoveHere>
   );
   const rows: MoreRow[] = busy?.to
     ? [

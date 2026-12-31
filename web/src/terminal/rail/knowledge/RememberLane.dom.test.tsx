@@ -107,7 +107,7 @@ describe("RememberLane", () => {
     sessionSlug = "unknown";
     card = { schema: "kb-session-card/1", summary: { project_slug: sessionSlug } };
     mount("s1", { cwd: "/w/unknown" });
-    expect((await target()).textContent).toContain("global");
+    expect((await target()).textContent).toBe("Will save to memory (shared), tagged unknown");
   });
 
   it("submits once to the target corpus with session and links, then clears the draft", async () => {
@@ -336,10 +336,10 @@ describe("RememberLane", () => {
     expect(save().disabled).toBe(true);
   });
 
-  it("KNOWMIN: the every-project caption and ack appear exactly for a plain global target, and the wire body is visibilityFor(target)", async () => {
+  it("KNOWMIN: the shared caption and ack appear exactly for a plain global target, and the wire body is visibilityFor(target)", async () => {
     // [kbs, cwd, plainGlobal, wire global, wire linked_kbs]
     const cases: Array<[unknown[], string, boolean, boolean, string[]]> = [
-      // project corpus: wire global=true (CLI parity) but it is NOT recallable from every project
+      // project corpus: wire global=true (CLI parity) but other projects never get it
       [[kb("memory", "global"), kb("memory-proj", "project")], "/w/proj", false, true, []],
       [[kb("memory", "global"), kb("proj")], "/w/proj", false, false, ["proj"]],
       [[kb("memory", "global")], "/w/elsewhere", true, true, []],
@@ -349,7 +349,7 @@ describe("RememberLane", () => {
       calls = [];
       mount(undefined, { cwd });
       const cap = (await target()).textContent ?? "";
-      expect(cap.includes("visible in every project")).toBe(plainGlobal);
+      expect(cap.includes("(shared), tagged elsewhere")).toBe(plainGlobal);
       expect(screen.queryByTestId("kn-remember-global-ack") !== null).toBe(plainGlobal);
       if (plainGlobal) fireEvent.click(screen.getByTestId("kn-remember-global-ack"));
       fill("t", "s");
@@ -358,6 +358,7 @@ describe("RememberLane", () => {
       const body = JSON.parse(String(posts()[0].init?.body));
       expect(body.global).toBe(global);
       expect(body.linked_kbs).toEqual(linked);
+      expect(body.tags).toEqual(plainGlobal ? ["elsewhere"] : undefined);
       cleanup();
     }
   });

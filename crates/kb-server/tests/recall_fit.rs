@@ -392,10 +392,11 @@ async fn a_sessions_corpus_takes_no_part_in_recall() {
 }
 
 fn quokka(title: &str, linked: &str) -> String {
-    let metas = match linked {
+    let links = match linked {
         "" => String::new(),
         kbs => format!("<meta name=\"kb-linked-kbs\" content=\"{kbs}\">"),
     };
+    let metas = format!("<meta name=\"kb-tags\" content=\"quokka\">{links}");
     memory(title, "0.8", &metas, "a quokka eats leaves")
 }
 
@@ -483,7 +484,7 @@ async fn unusable_memories_do_not_crowd_out_the_usable_one() {
         memory(
             "Field log",
             "0.8",
-            "",
+            "<meta name=\"kb-tags\" content=\"numbat\">",
             "after a long wet winter the rangers finally wrote down where a numbat was seen",
         ),
     )];
@@ -507,4 +508,171 @@ async fn unusable_memories_do_not_crowd_out_the_usable_one() {
         .get("/api/memory/recall?q=&limit=5&visible_to=new,memory-new")
         .await;
     assert_eq!(titles(&got, "hits"), ["Field log"], "{got}");
+}
+
+/// A global corpus with one memory of each kind, all of them a text match for
+/// `button`, and the corpus of project `atlas`.
+fn shared_memories() -> Vec<Corpus> {
+    // As many buttons as the title has letters: the order in the corpus is
+    // the same in two requests.
+    let of = |title: &str, metas: &str| {
+        let body = "button ".repeat(title.len());
+        memory(title, "0.8", metas, &body)
+    };
+    let tags = |csv: &str| format!("<meta name=\"kb-tags\" content=\"{csv}\">");
+    let everywhere = "<meta name=\"kb-global\" content=\"true\">";
+    let linked = "<meta name=\"kb-linked-kbs\" content=\"atlas\">";
+    vec![
+        corpus(
+            "mem",
+            "global",
+            vec![
+                ("bakery.html", of("Bakery shop", &tags("bakery"))),
+                (
+                    "bakery-all.html",
+                    of("Bakery for all", &(tags("bakery") + everywhere)),
+                ),
+                // No tags of its own: the indexer stores the folder names.
+                ("plain.html", of("Plain", "")),
+                ("person.html", of("Person", &tags("preference,bakery"))),
+                ("maps.html", of("Maps", &tags("maps,atlas"))),
+                ("linked.html", of("Linked one", &(tags("bakery") + linked))),
+            ],
+        ),
+        corpus(
+            "memory-atlas",
+            "project",
+            vec![("own.html", of("Own", &tags("roads")))],
+        ),
+    ]
+}
+
+const ATLAS: &str = "project=memory-atlas&visible_to=atlas,memory-atlas";
+
+/// A memory saved for every project is shown to one only when it is for every
+/// project, about this one, or about what is asked. The answer says how many
+/// it left out, and what stays has the score it had.
+#[tokio::test]
+async fn a_shared_memory_about_something_else_is_left_out_and_counted() {
+    let d = boot(shared_memories(), None).await;
+    d.wait_links("button", 1).await;
+
+    let got = d.recall(&format!("q=button&{ATLAS}")).await;
+    assert_eq!(
+        titles(&got, "hits"),
+        ["Linked one", "Maps", "Own", "Person"],
+        "{got}"
+    );
+    assert_eq!(got["left_out"], 3, "{got}");
+    assert!(got.get("degraded").is_none(), "{got}");
+
+    // Asked for by name.
+    let asked = d.recall(&format!("q=button%20bakery&{ATLAS}")).await;
+    let shown = titles(&asked, "hits");
+    assert!(shown.contains(&"Bakery shop".to_string()), "{asked}");
+    assert!(shown.contains(&"Bakery for all".to_string()), "{asked}");
+    assert_eq!(asked["left_out"], 1, "{asked}");
+
+    // `mem` is the folder of "Plain", not a tag somebody gave it.
+    let folder = d.recall(&format!("q=button%20mem&{ATLAS}")).await;
+    assert_eq!(folder["left_out"], 3, "{folder}");
+
+    // The two other ways a session asks say the same.
+    let turn = d
+        .get(&format!("/api/turn?q=button&lanes=recall&{ATLAS}"))
+        .await;
+    assert_eq!(
+        titles(&turn, "recalled"),
+        ["Linked one", "Maps", "Own", "Person"],
+        "{turn}"
+    );
+    assert_eq!(turn["left_out"], 3, "{turn}");
+    let pack = d
+        .get("/api/context?q=button&memory_project=memory-atlas&memory_visible_to=atlas,memory-atlas")
+        .await;
+    assert_eq!(
+        titles(&pack, "memories"),
+        ["Linked one", "Maps", "Own", "Person"],
+        "{pack}"
+    );
+
+    // Nothing is filtered where the answer is meant to be whole.
+    for whole in [
+        "q=button".to_string(),
+        format!("q=button&no_floor=true&{ATLAS}"),
+        format!("q=&{ATLAS}"),
+    ] {
+        let all = d.recall(&whole).await;
+        assert_eq!(all["hits"].as_array().unwrap().len(), 7, "{whole}: {all}");
+        assert!(all.get("left_out").is_none(), "{whole}: {all}");
+    }
+
+    // A filter and no score: what stays keeps its place and its factors.
+    let all = d.recall("q=button").await;
+    let factors = |body: &Value, title: &str| {
+        let hits = body["hits"].as_array().unwrap();
+        let hit = hits.iter().find(|h| h["title"] == title).unwrap();
+        [
+            hit["rel"].clone(),
+            hit["salience"].clone(),
+            hit["decay"].clone(),
+        ]
+    };
+    for title in ["Linked one", "Maps", "Own", "Person"] {
+        assert_eq!(factors(&got, title), factors(&all, title), "{title}");
+    }
+}
+
+/// A pin says a memory is for all. Without one, nothing fitting is an empty
+/// answer, not a failure.
+#[tokio::test]
+async fn a_pinned_shared_memory_stays_and_an_empty_answer_is_allowed() {
+    let bakery = memory(
+        "Bakery",
+        "0.8",
+        "<meta name=\"kb-tags\" content=\"bakery\">",
+        "the button on the page is round",
+    );
+    let d = boot(
+        vec![corpus("mem", "global", vec![("bakery.html", bakery)])],
+        None,
+    )
+    .await;
+    let path = "q=button&visible_to=atlas,memory-atlas";
+    let none = d.recall(path).await;
+    assert_eq!(none["hits"], serde_json::json!([]), "{none}");
+    assert_eq!(none["left_out"], 1, "{none}");
+    assert!(none.get("degraded").is_none(), "{none}");
+
+    let id = d.recall("q=button").await["hits"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pin = format!("http://{}/api/kb/mem/memories/{id}/pin", d.addr);
+    let pinned = reqwest::Client::new().post(pin).send().await.unwrap();
+    assert!(pinned.status().is_success());
+    let got = d.recall(path).await;
+    assert_eq!(titles(&got, "hits"), ["Bakery"], "{got}");
+    assert!(got.get("left_out").is_none(), "{got}");
+}
+
+/// Links that cannot be read are no proof that a memory is about something
+/// else: nothing is left out then.
+#[tokio::test]
+async fn unreadable_links_leave_no_shared_memory_out() {
+    let d = boot(shared_memories(), None).await;
+    d.wait_links("button", 1).await;
+    let daemon_name = format!(
+        "fit-{}",
+        d._tmp.path().file_name().unwrap().to_string_lossy()
+    );
+    let paths = KbPaths::rooted_at(d._tmp.path(), daemon_name);
+    let db = rusqlite::Connection::open(paths.kb_sqlite(&KbName::new("mem").unwrap())).unwrap();
+    db.execute_batch("DROP TABLE memory_links").unwrap();
+    let got = d.recall(&format!("q=button&{ATLAS}")).await;
+    assert!(
+        titles(&got, "hits").contains(&"Linked one".to_string()),
+        "{got}"
+    );
+    assert!(got.get("left_out").is_none(), "{got}");
 }

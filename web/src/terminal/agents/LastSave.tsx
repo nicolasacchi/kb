@@ -12,9 +12,9 @@ import "../convview/convview.css";
 import "../convview/convphone.css";
 import "./agents.css";
 
-export function LastSave({ sid, harness, phone }: { sid: string; harness: string; phone: boolean }): ReactElement | null {
+export function LastSave({ termId, sid, harness, phone }: { termId: string; sid: string; harness: string; phone: boolean }): ReactElement | null {
   const { cards, reader, workflows } = useConvSubagents(sid, true);
-  const linkCtx = useConvLinkCtx(sid, true);
+  const linkCtx = useConvLinkCtx(termId, sid, true);
   if (cards.length === 0 && workflows === undefined) return null;
   return (
     <section className="kb-agents__saved" data-testid="agents-last-save" aria-label="From the last save">

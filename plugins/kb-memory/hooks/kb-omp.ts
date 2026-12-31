@@ -3482,7 +3482,10 @@ export default function kbMemoryOmp(pi: {
           .number()
           .optional()
           .describe("Importance 0..1 (clamped). Higher ranks higher in recall"),
-        tags: z.array(z.string()).optional().describe("Tags for the memory"),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe("The first names the subject; `preference` first means for every project"),
         source: z
           .string()
           .optional()

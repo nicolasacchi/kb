@@ -27,7 +27,7 @@ async function seedSession(
   },
 ): Promise<void> {
   const lines: string[] = [];
-  if (opts.parent !== undefined || opts.root !== undefined) {
+  if (opts.harness !== undefined || opts.parent !== undefined || opts.root !== undefined) {
     lines.push(
       JSON.stringify({
         type: "adapter-meta",
@@ -199,6 +199,66 @@ test.describe("A4 — session page", () => {
       }
       await go.click();
       await expect(page.locator('[data-testid="launch-dialog"]')).toBeVisible({ timeout: 15_000 });
+    });
+  }
+
+  // "Move here": one button in the place of "Go on", and nothing below it moves when it comes.
+  for (const [harness, size] of [
+    ["claude", { width: 1280, height: 720 }],
+    ["omp", { width: 390, height: 844 }],
+  ] as const) {
+    test(`a ${harness} session outside kb moves here at ${size.width}x${size.height}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const base = `http://127.0.0.1:${PORT}`;
+      const sid = `spec-move-${harness}-0001`;
+      const live = {
+        session_id: sid, harness, holder: "human", state: "waiting", source: "hook", confidence: "observed",
+        since_unix: 1_700_000_000, since_secs: 60, resume: "", blocked: false, place: "outside",
+      };
+      let stands: Record<string, unknown> = { state: "busy" };
+      const sent: unknown[] = [];
+      await page.route("**/api/identity*", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...(await response.json()), terminal_admitted: true } });
+      });
+      await page.route("**/api/terms", (route) => route.fulfill({ json: { terms: [], move_in: true } }));
+      await page.route("**/api/sessions/live-status", (route) => route.fulfill({ json: { sessions: [live] } }));
+      await page.route(`**/api/terms/move/${sid}`, (route) => {
+        if (route.request().method() !== "POST") return route.fulfill({ json: stands });
+        sent.push(route.request().postDataJSON());
+        stands = { state: "no", last: { no: 5, end: "moved", term: "abcd1234" } };
+        return route.fulfill({ status: 202, json: { state: "moving", no: 5 } });
+      });
+      await seedSession(page, base, sid, { prompt: "move walkthrough", closing: "Done.", harness });
+      await waitForList(page, base, (sessions) => sessions.some((s) => s.session_id === sid), "session must surface");
+      await page.goto(`${base}/sessions/${sid}`);
+
+      await expect(page.locator('[data-testid="move-busy"]')).toHaveText("Busy there. You can move it when it is done.", { timeout: 20_000 });
+      await expect(page.locator(".kb-sp__go")).toHaveCount(0);
+      const below = async () => (await boxesOf(page, { facts: '[data-testid="session-facts"]' })).facts.y;
+      await page.evaluate(() => document.fonts.ready);
+      const before = await below();
+      stands = { state: "ready", seen: "m1" };
+      const move = page.locator('[data-testid="move-here"]');
+      await expect(move).toBeInViewport({ timeout: 20_000 });
+      expect(Math.abs((await below()) - before)).toBeLessThan(1.5);
+      if (size.width < 860) {
+        const box = await boxesOf(page, { move: '[data-testid="move-here"]' });
+        expect(box.move.width).toBeGreaterThan(size.width * 0.85);
+        expect(box.move.height).toBeGreaterThanOrEqual(43.5);
+      }
+
+      await move.click();
+      const go = page.locator(".confirm__go");
+      await expect(go).toBeVisible();
+      await expect(page.getByText("It stops in the other window and goes on here.")).toBeVisible();
+      await expect(page.getByText("Text you typed there and did not send will be lost.")).toHaveCount(harness === "claude" ? 1 : 0);
+      expect(sent).toEqual([]);
+      await go.click();
+      await expect(page).toHaveURL(/\/terminals\/abcd1234/, { timeout: 15_000 });
+      await expect(page.getByText("Moved. You can close the other window.")).toBeVisible();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ seen: "m1" });
     });
   }
 

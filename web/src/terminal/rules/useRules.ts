@@ -4,7 +4,7 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TermsApiError } from "../../api/terms";
-import { TERM_RULES_KEY, fetchRules, putRules, type TermRules } from "./rulesApi";
+import { TERM_RULES_KEY, fetchMain, fetchRules, putRules, termMainKey, type TermRules } from "./rulesApi";
 
 export function useTermRules(enabled = true) {
   return useQuery({
@@ -15,6 +15,19 @@ export function useTermRules(enabled = true) {
     refetchOnMount: "always",
     refetchOnWindowFocus: true,
   });
+}
+
+/** The main folder `cwd` belongs to, while `enabled`; undefined until the host has answered. A failure is no answer: null. */
+export function useMainFolder(cwd: string, enabled: boolean): string | null | undefined {
+  const on = enabled && cwd.startsWith("/");
+  const { data, isLoading } = useQuery({
+    queryKey: termMainKey(cwd),
+    queryFn: ({ signal }) => fetchMain(cwd, signal),
+    enabled: on,
+    retry: false,
+    staleTime: 60_000,
+  });
+  return isLoading ? undefined : (data ?? null);
 }
 
 /** Save one text against the revision this page shows. One that was changed elsewhere is read again first. */

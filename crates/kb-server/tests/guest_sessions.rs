@@ -1421,6 +1421,34 @@ async fn the_list_names_a_terminal_without_a_session_only_under_a_root_and_never
     }
 }
 
+// invariant:4 the main folder of a copy is for the operator's own pages
+#[tokio::test]
+async fn a_key_does_not_learn_which_repository_a_copy_belongs_to() {
+    let place = json!({
+        "main": "/home/op/gamma/quagmire", "root": "/home/op/alpha/a", "copy": "a",
+        "branch": "canary-branch"
+    });
+    let mut held = term_entry("term0001", "/home/op/alpha/a", 5001, "claude");
+    held["place"] = place.clone();
+    let mut free = term_entry("term0002", "/home/op/alpha/b", 5002, "claude");
+    free["place"] = place;
+    let fake = spawn_fake_with(vec![held, free]);
+    let fx = term_fx(&fake).await;
+    let at = "/home/op/alpha/a";
+    in_terminal(&fx, "s-seen", at, "term0001", 5001, "claude").await;
+    let own = reqwest::get(format!("http://{}/api/sessions/live-status", fx.addr));
+    let own: Value = own.await.unwrap().json().await.unwrap();
+    assert_eq!(own["sessions"][0]["project"], "quagmire", "{own}");
+
+    let r = g(&fx, "/g/v1/sessions", &fx.with).await;
+    let v = r.json();
+    assert_eq!(v["sessions"][0]["project"], "alpha", "{v}");
+    assert_eq!(v["terminals"][0]["project"], "alpha", "{v}");
+    for hidden in ["quagmire", "gamma", "canary-branch", "/home/op"] {
+        assert!(!r.body.contains(hidden), "{hidden}: {}", r.body);
+    }
+}
+
 // invariant:11 a harness the tail does not read is served from its capture
 #[tokio::test]
 async fn a_session_of_a_harness_the_tail_does_not_support_reads_its_capture_only() {

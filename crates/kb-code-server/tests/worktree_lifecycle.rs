@@ -291,9 +291,10 @@ async fn delete_is_refused_for_non_daemon_created_and_allowed_with_preview() {
     )
     .await;
     assert_eq!(status, 200, "{preview}");
-    assert!(preview["uncommitted"].is_array());
-    assert!(preview["unpushed"].is_array());
-    assert!(preview["stashes"].is_array());
+    assert_eq!(preview["uncommitted"], serde_json::json!([]), "{preview}");
+    assert_eq!(preview["unpushed"], "unknown", "no upstream: {preview}");
+    assert_eq!(preview["stashes"], serde_json::json!([]), "{preview}");
+    assert_eq!(preview["ignored_files"], "not checked");
     assert_eq!(preview["created_by_daemon"], true);
 
     let resp = reqwest::Client::new()
@@ -315,27 +316,114 @@ async fn delete_is_refused_for_non_daemon_created_and_allowed_with_preview() {
     assert!(!created.exists());
 }
 
+/// One test for the whole of "a copy this daemon cannot see": it is made and
+/// taken away with git directly, after boot, so it also proves the list is
+/// read from git when asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn prune_dry_run_lists_and_apply_removes() {
+async fn a_copy_that_cannot_be_seen_is_said_so_and_never_pruned() {
     let _g = SERIAL.lock().await;
     let fx = fixture();
     let main = fx.path().join("main");
     let boot = boot_with_repos(&[("acme", &main)]).await;
     let ws_body = wait_for_rekey(&boot.base).await;
     let ws = workspace_id(&ws_body);
-    let created = fx.path().join("wt-prune");
-    let (status, body) = post(
+
+    let copy = fx.path().join("wt-hidden");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "hidden-branch",
+            copy.to_str().unwrap(),
+        ],
+    );
+    let row_of = |body: &serde_json::Value| {
+        body["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == "wt-hidden")
+            .cloned()
+    };
+    let (_, body) = get(&boot.base, "/api/worktrees").await;
+    let row = row_of(&body).expect("a copy made after boot is listed");
+    assert_eq!(row["not_visible"], false, "{row}");
+
+    std::fs::rename(&copy, fx.path().join("elsewhere")).unwrap();
+    let (_, body) = get(&boot.base, "/api/worktrees").await;
+    let row = row_of(&body).expect("still listed");
+    assert_eq!(row["not_visible"], true, "{row}");
+    assert_eq!(row["prunable"], false, "{row}");
+    assert_eq!(row["prunable_reason"], serde_json::Value::Null);
+
+    let (_, ready) = get(
         &boot.base,
-        "/api/worktrees",
-        serde_json::json!({
-            "workspace_id": ws,
-            "path": created.to_str().unwrap(),
-            "new_branch": "prune-branch",
-        }),
+        &format!("/api/worktrees/wt-hidden/readiness?workspace_id={ws}"),
     )
     .await;
-    assert_eq!(status, 201, "{body}");
-    std::fs::remove_dir_all(&created).unwrap();
+    assert_eq!(ready["ready"], false, "{ready}");
+    assert_eq!(ready["issues"][0]["message"], "not visible from here");
+    assert!(ready["issues"][0].get("command").is_none(), "{ready}");
+
+    let (_, preview) = get(
+        &boot.base,
+        &format!("/api/worktrees/wt-hidden/loss-preview?workspace_id={ws}"),
+    )
+    .await;
+    assert_eq!(preview["uncommitted"], "unknown", "{preview}");
+    assert_eq!(preview["unpushed"], "unknown", "{preview}");
+    assert_eq!(preview["stashes"], "unknown", "{preview}");
+    assert!(preview.get("manual_remove").is_none(), "{preview}");
+
+    let (_, inbox) = get(&boot.base, "/api/inbox").await;
+    let mine: Vec<_> = inbox["worktrees"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["worktree_id"] == "wt-hidden")
+        .collect();
+    assert_eq!(mine.len(), 1, "{inbox}");
+    assert_eq!(mine[0]["kind"], "not-visible");
+    assert_eq!(mine[0]["summary"], "not visible from here");
+    assert_eq!(mine[0]["command"], serde_json::Value::Null);
+
+    for dry in ["1", "0"] {
+        let (status, body) = post(
+            &boot.base,
+            &format!("/api/worktrees/prune?dry_run={dry}"),
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let swept = &body["workspaces"][0];
+        assert_eq!(swept["prunable"], serde_json::json!([]), "{body}");
+        assert_eq!(swept["not_visible"][0]["id"], "wt-hidden", "{body}");
+        assert!(
+            swept["output"]
+                .as_str()
+                .unwrap()
+                .contains("nothing was pruned"),
+            "{body}"
+        );
+    }
+    assert!(
+        main.join(".git/worktrees/wt-hidden").is_dir(),
+        "the copy's record is kept"
+    );
+}
+
+/// With every folder in sight, prune still runs and git's own word stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prune_still_runs_when_every_folder_is_seen() {
+    let _g = SERIAL.lock().await;
+    let fx = fixture();
+    let main = fx.path().join("main");
+    let boot = boot_with_repos(&[("acme", &main)]).await;
+    wait_for_rekey(&boot.base).await;
+    std::fs::remove_file(fx.path().join("wt-linked/.git")).unwrap();
 
     let (status, body) = post(
         &boot.base,
@@ -344,7 +432,7 @@ async fn prune_dry_run_lists_and_apply_removes() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["dry_run"], true);
+    assert_eq!(body["workspaces"][0]["prunable"][0]["id"], "wt-linked");
 
     let (status, body) = post(
         &boot.base,
@@ -353,7 +441,7 @@ async fn prune_dry_run_lists_and_apply_removes() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["dry_run"], false);
+    assert!(!main.join(".git/worktrees/wt-linked").exists(), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

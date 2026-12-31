@@ -39,7 +39,7 @@ export default function AgentEyeSimulator() {
       <h2>What would Claude and omp get?</h2>
       <p className="kb-mem__simulator-hint">
         Type a message to see the memories they get with it, at most {INJECTION_LIMIT}. All projects are asked here;
-        in a project they get its own memories and those for every project.
+        in a project they get its own memories, and shared ones only when they fit the project or the message.
       </p>
       <textarea
         className="kb-mem__simulator-input"

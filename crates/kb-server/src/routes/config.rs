@@ -518,12 +518,19 @@ mod tests {
     }
 
     /// The `[terminal]` keys the lock tests change, one at a time.
-    const TERMINAL_KEYS: [&str; 4] = ["exec", "refuse_token_callers", "enabled", "max_terms"];
+    const TERMINAL_KEYS: [&str; 5] = [
+        "exec",
+        "move_in",
+        "refuse_token_callers",
+        "enabled",
+        "max_terms",
+    ];
 
     /// One edit of the live config's `[terminal]` section.
     fn edit_terminal(c: &mut KbConfig, key: &str) {
         match key {
             "exec" => c.terminal.exec = Some(true),
+            "move_in" => c.terminal.move_in = Some(true),
             "refuse_token_callers" => c.terminal.refuse_token_callers = Some(false),
             "enabled" => c.terminal.enabled = Some(false),
             "max_terms" => c.terminal.max_terms = Some(64),

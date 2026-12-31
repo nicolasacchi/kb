@@ -274,11 +274,12 @@
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
-/* The folder, the model and the branch give way when the row is narrow. Each grows from nothing up to its own width,
+/* The folder, the copy, the model and the branch give way when the row is narrow. Each grows from nothing up to its own width,
  * so a short one stays whole and long ones share the room. */
 .kb-hub__fact[data-fact="group"],
 .kb-hub__fact[data-fact="project"],
 .kb-hub__fact[data-fact="folder"],
+.kb-hub__fact[data-fact="copy"],
 .kb-hub__fact[data-fact="model"],
 .kb-hub__fact[data-fact="branch"] {
   flex: 1 1 0;

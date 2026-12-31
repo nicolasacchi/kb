@@ -26,7 +26,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use kb_core::sessions::{resume_command, CorpusProjects, ProjectFacts, ProjectFilter, ProjectRule};
+use kb_core::sessions::{
+    resume_command, CorpusProjects, FolderProject, ProjectFacts, ProjectFilter, ProjectRule,
+};
 use kb_core::storage::sqlite::{ProjectStatsRow, SessionScope};
 // LSC-2 — the two-axis live-session vocabulary (LSC-1, reused verbatim: the
 // beat route/registry never re-derive state logic).
@@ -641,7 +643,7 @@ fn tier0_name_rungs(
 }
 
 /// GLANCE1 — the ladder's last rung.
-fn fallback_name(project: Option<&str>, session_id: &str) -> String {
+pub(crate) fn fallback_name(project: Option<&str>, session_id: &str) -> String {
     let short: String = session_id.chars().take(8).collect();
     match project.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => {
@@ -840,15 +842,27 @@ pub(crate) async fn project_rule(state: &KbHandles) -> ProjectRule {
     ProjectRule::installed(corpora.into_iter().flatten().collect())
 }
 
-/// The project of a session that runs, by its directory alone: the slug a
-/// capture made there has, else the name of the folder. For callers that
-/// cannot wait: it knows what the corpora said when they were last asked.
+/// The project of a session that runs, by its directory alone, as the terminal in
+/// it has it: a declared one, the main folder of its repository where a terminal is
+/// or was there, what a capture made there says, else the name of the folder. For
+/// callers that cannot wait: it knows what the corpora said when they were last
+/// asked.
 pub(crate) fn live_project(state: &KbHandles, cwd: Option<&str>) -> Option<String> {
+    let of = cwd.and_then(|cwd| live_folder(state, cwd).id);
+    of.or_else(|| derive_project(cwd))
+}
+
+/// The name the board of that project has.
+pub(crate) fn live_slug(state: &KbHandles, cwd: Option<&str>) -> Option<String> {
+    let of = cwd.and_then(|cwd| live_folder(state, cwd).slug);
+    of.or_else(|| derive_project(cwd))
+}
+
+fn live_folder(state: &KbHandles, cwd: &str) -> FolderProject {
     let seen = state.session_kbs().into_iter();
     let seen = seen.filter_map(|(_, ctx)| ctx.storage.session_projects_seen());
-    let rule = ProjectRule::new(Vec::new(), seen.collect());
-    let slug = cwd.and_then(|cwd| rule.slug_of_cwd(cwd));
-    slug.map(str::to_string).or_else(|| derive_project(cwd))
+    let rule = ProjectRule::installed(seen.collect());
+    state.terminals.places.project_of(&rule, cwd)
 }
 
 /// V0045/seg1 — fill the DERIVED `segment_count` (and part 1's derived
@@ -12223,11 +12237,13 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
         .filter_map(|(mut r, live_state, confidence)| {
             // A row that runs knows its directory only.
             let folder = derive_project(r.cwd.as_deref());
-            let slug = r.cwd.as_deref().and_then(|cwd| rule.slug_of_cwd(cwd));
-            let project = slug.map(str::to_string).or_else(|| folder.clone());
+            let places = &state.terminals.places;
+            let of = r.cwd.as_deref().map(|cwd| places.project_of(rule, cwd));
+            let of = of.unwrap_or_default();
+            let project = of.id.or_else(|| folder.clone());
             let facts = ProjectFacts {
                 cwd: r.cwd.as_deref(),
-                slug,
+                slug: of.slug.as_deref(),
                 ..Default::default()
             };
             if !wanted(facts, project.as_deref(), folder.as_deref()) {

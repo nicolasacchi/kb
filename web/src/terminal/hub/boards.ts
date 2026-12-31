@@ -11,6 +11,8 @@ export const questionsText = (n: number): string => (n === 1 ? "1 question for y
  * folder that happens to have the name of a board says nothing about it.
  */
 export function boardOf(group: Pick<HubGroup, "project" | "live" | "ended">, slates: readonly SlateSummary[]): SlateSummary | null {
-  if (![...group.live, ...group.ended].some((r) => r.term.project === group.project)) return null;
-  return slates.find((s) => !s.closed && s.slug === group.project) ?? null;
+  const known = [...group.live, ...group.ended].find((r) => r.term.project === group.project);
+  if (known === undefined) return null;
+  const slug = known.term.project_slug ?? group.project;
+  return slates.find((s) => !s.closed && s.slug === slug) ?? null;
 }

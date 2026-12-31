@@ -12,8 +12,10 @@ export interface TermRailContextValue {
   sid?: string;
   /** True when `sid` is only the server's cwd guess (`session_hint`): read-only, always captioned. */
   presumed?: boolean;
-  /** The terminal's own working directory: the project source when nothing is verified. */
+  /** The terminal's own working directory: the project source when the server names none and nothing is verified. */
   cwd?: string;
+  /** The project the server names by that directory (`TermBinding.project`). */
+  project?: string;
   /** Select a registered rail tab by id (TermShell owns selection and persists it). Absent outside a shell. */
   selectTab?: (id: RailTabId) => void;
   /**
@@ -32,8 +34,11 @@ export interface TermRailContextValue {
    * or the conversation view is open. `opener` gets the focus back when the panels close. Phone shell only.
    */
   openPanels?: (opener: HTMLElement | null) => void;
-  /** Open Review changes over the page for this terminal (`changesview/`). Absent where the page has no place for it. */
-  openReview?: (termId: string) => void;
+  /**
+   * Open Review changes over the page for this terminal (`changesview/`), of its own folder or of the copy with this
+   * id. Absent where the page has no place for it.
+   */
+  openReview?: (termId: string, copy?: string) => void;
   /** Open the Conversation tab on the pending request of terminal `termId` (the bar of a pane asks for its own). Absent outside a shell. */
   jumpToPending?: (termId?: string) => void;
   /**

@@ -18,15 +18,17 @@ export const DIFF_GC_MS = 30_000;
 export interface ListedDiff {
   base: ChangesBase;
   stamp: string;
+  /** The copy it is in; absent for the terminal's own folder. */
+  copy?: string;
 }
 
 export const diffKey = (termId: string, path: string, listed?: ListedDiff): readonly string[] =>
-  listed === undefined ? ["term", "diff", termId, path] : ["term", "diff", termId, path, listed.base, listed.stamp];
+  listed === undefined ? ["term", "diff", termId, path] : ["term", "diff", termId, path, listed.base, listed.stamp, ...(listed.copy === undefined ? [] : [listed.copy])];
 
 export function fileDiffOptions(termId: string, path: string, open: boolean, listed?: ListedDiff): UseQueryOptions<FileDiff> {
   return {
     queryKey: diffKey(termId, path, listed),
-    queryFn: ({ signal }) => fetchFileDiff(termId, path, signal, listed?.base),
+    queryFn: ({ signal }) => fetchFileDiff(termId, path, signal, listed?.base, listed?.copy),
     enabled: open && termId !== "" && path !== "",
     staleTime: listed === undefined ? DIFF_STALE_MS : Infinity,
     ...(listed === undefined ? {} : { placeholderData: keepPreviousData }),

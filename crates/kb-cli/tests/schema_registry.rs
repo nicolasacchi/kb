@@ -1389,6 +1389,11 @@ fn every_schema_const_in_code_has_a_registry_entry() {
             "kbc-github-export/1",
         ),
         (
+            "crates/kb-cli/src/commands/sessions_needs.rs",
+            "SCHEMA",
+            "kb-needs/1",
+        ),
+        (
             "crates/kb-code-server/src/unified_inbox.rs",
             "SCHEMA",
             "unified-inbox/1",

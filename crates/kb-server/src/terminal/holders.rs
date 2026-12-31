@@ -302,7 +302,7 @@ fn heard_lately(state: LiveState) -> bool {
 
 /// The runner answers for its own machine: `row` is of another one when kb
 /// knows the machine of its terminals and the row names a different one.
-fn of_another_machine(row: &LiveRow, ours: &HashSet<String>) -> bool {
+pub(crate) fn of_another_machine(row: &LiveRow, ours: &HashSet<String>) -> bool {
     let host = row.host.as_ref();
     !ours.is_empty() && host.is_some_and(|h| !ours.contains(h))
 }

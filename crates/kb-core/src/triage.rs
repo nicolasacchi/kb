@@ -147,7 +147,7 @@ impl TriageReason {
                 None => format!("salience {salience:.2} but never recalled"),
             },
             TriageReason::Duplicate { other_id, cosine } => {
-                format!("flagged duplicate of {other_id} (cosine {cosine:.2})")
+                format!("looks like a duplicate of {other_id} (cosine {cosine:.2})")
             }
             TriageReason::SupersededNotForgotten { superseded_by } => {
                 format!("superseded by {superseded_by} — not yet forgotten")
@@ -568,7 +568,7 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!(
             q[0].reason.justification(),
-            "flagged duplicate of dup-b (cosine 0.97)"
+            "looks like a duplicate of dup-b (cosine 0.97)"
         );
     }
 

@@ -5,8 +5,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { ChecksSection } from "../../../components/sessions/ChecksSection";
 import { ChangesRail } from "./ChangesRail";
+import { chooseCopy } from "../../changesview/copies";
 import { TermRailContext } from "../context";
 import { fileDiffOptions } from "./useFileDiff";
+
+vi.mock("../../hub/useSwitchRows", () => ({ useSwitchRows: () => [] }));
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -19,11 +22,16 @@ interface World {
   files: unknown[];
   commits: unknown[];
   codeUrl: string | null;
+  codeRepos: Record<string, string>;
   lane: unknown;
   fetched: string[];
   /** CHGDIFF: the scripted `/diff` answer and the requests it received. */
   diff: { status: number; body: unknown };
   diffReqs: { url: string; headers: Record<string, string> }[];
+  /** The scripted answers of `/copies` and `/changes`, and what was asked of the latter. */
+  copies: unknown;
+  changes: (u: URL) => { status: number; body: unknown };
+  changesReqs: string[];
 }
 
 const detailBase = (over: Detail = {}): Detail => ({
@@ -83,13 +91,20 @@ function install(): void {
     vi.fn(async (input: unknown, init?: { headers?: Record<string, string> }) => {
       const url = String(input);
       world.fetched.push(url);
+      if (url.endsWith("/copies")) return res(200, world.copies);
+      if (url.includes("/changes?")) {
+        const u = new URL(url, "http://kb.test");
+        world.changesReqs.push(u.search);
+        const a = world.changes(u);
+        return res(a.status, a.body);
+      }
       if (url.includes("/api/terms/")) {
         world.diffReqs.push({ url, headers: { ...(init?.headers ?? {}) } });
         return res(world.diff.status, world.diff.body);
       }
       if (url.includes("/api/session-card")) return res(200, world.lane);
       if (url.endsWith("/api/kbs")) {
-        return res(200, [{ name: "mem", path: "/m", doc_count: 1, last_index_at: null, code_url: world.codeUrl }]);
+        return res(200, [{ name: "mem", path: "/m", doc_count: 1, last_index_at: null, code_url: world.codeUrl, code_repos: world.codeRepos }]);
       }
       if (url.endsWith(`/api/sessions/${SID}/card`)) {
         return typeof world.card === "number" ? res(world.card, { title: "boom" }) : res(200, world.card);
@@ -121,10 +136,14 @@ beforeEach(() => {
     files: FILES,
     commits: COMMITS,
     codeUrl: CODE,
+    codeRepos: {},
     lane: structuredClone(LANE),
     fetched: [],
     diff: { status: 200, body: DIFF_OK },
     diffReqs: [],
+    copies: { state: "not-a-repo", copies: [], more: 0 },
+    changes: () => ({ status: 404, body: {} }),
+    changesReqs: [],
   };
   install();
   vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
@@ -402,5 +421,157 @@ describe("ChangesRail", () => {
       fireEvent.click(screen.getByText("Retry"));
       expect(await screen.findByText("No changes")).toBeTruthy();
     });
+  });
+});
+
+describe("the place that is shown", () => {
+  const MAIN = "00000000000000aa";
+  const COPY = "00000000000000bb";
+  const copyRow = (id: string, name: string, over: object = {}) => ({ id, name, folder: `/w/${name}`, main: false, own: false, branch: name, committed_at: NOW - 3600, ...over });
+  const main = copyRow(MAIN, "garden", { main: true, own: true, branch: "main" });
+  const place = (over: object = {}) => ({ folder: "/w/garden", name: "garden", main: true, branch: "main", commits: 0, default_branch: true, ...over });
+  const listed = (at: object, ...files: string[]) => ({
+    state: "listed",
+    base_label: "abc1234",
+    files: files.map((path) => ({ path, status: "modified", added: 1, removed: 1, binary: false, stamp: "1" })),
+    more: 0,
+    unnamed: 0,
+    truncated: false,
+    place: at,
+  });
+  const line = (): string => screen.getByTestId("changes-place-line").textContent ?? "";
+  const choose = (name: string): void => {
+    fireEvent.click(screen.getByTestId("copy-choice-open"));
+    fireEvent.click(screen.getAllByTestId("copy-choice-item").find((b) => b.textContent?.includes(name))!);
+  };
+  beforeEach(() => {
+    chooseCopy("t1", null);
+    world.copies = { state: "listed", copies: [main, copyRow(COPY, "login-page")], more: 0 };
+    world.changes = (u) =>
+      u.searchParams.get("copy") !== COPY
+        ? { status: 200, body: listed(place()) }
+        : { status: 200, body: listed(place({ folder: "/w/login-page", name: "login-page", main: false, branch: "login-page", commits: 3, default_branch: false }), ...(u.searchParams.get("base") === "branch" ? ["a.ts", "b.ts", "c.ts"] : ["a.ts", "b.ts"])) };
+  });
+
+  it("without another copy the tab is as it was, and the folder is not read", async () => {
+    world.copies = { state: "listed", copies: [main], more: 0 };
+    mount(SID);
+    await screen.findByTestId("changes-files");
+    expect(screen.queryByTestId("changes-place")).toBeNull();
+    expect(world.changesReqs).toEqual([]);
+  });
+
+  it("opens on the session's own folder, and says where else the work may be when nothing was done there", async () => {
+    mount(SID);
+    await waitFor(() => expect(line()).toBe("No changes here. The work may be in a copy."));
+    expect(screen.getByTestId("copy-choice-open").textContent).toBe("Changes in: main folder");
+    expect(world.changesReqs).toEqual(["?base=head"]);
+    expect(await screen.findByTestId("changes-files")).toBeTruthy();
+  });
+
+  it("another copy shows its branch and its files from git, and nothing of the session", async () => {
+    mount(SID);
+    await screen.findByTestId("changes-files");
+    choose("login-page");
+    await waitFor(() => expect(line()).toBe("Branch login-page: 3 commits, 2 files not committed."));
+    await waitFor(() => expect(screen.getAllByTestId("place-file")).toHaveLength(3));
+    expect(screen.queryByTestId("changes-files")).toBeNull();
+    fireEvent.click(within(screen.getAllByTestId("place-file")[2]).getByRole("button"));
+    await screen.findByTestId("changes-diff-lines");
+    expect(world.diffReqs.map((r) => r.url)).toEqual([expect.stringContaining(`/diff?path=c.ts&base=branch&copy=${COPY}`)]);
+    // Another tab of the panel and back.
+    cleanup();
+    mount(SID);
+    await waitFor(() => expect(line()).toContain("Branch login-page"));
+    choose("main folder");
+    await waitFor(() => expect(line()).toContain("No changes here."));
+  });
+
+  it("a copy that cannot be read is never one without changes", async () => {
+    mount(SID);
+    await screen.findByTestId("changes-files");
+    world.changes = () => ({ status: 502, body: { title: "timed out" } });
+    choose("login-page");
+    await waitFor(() => expect(line()).toBe("This copy cannot be read now"));
+    expect(screen.queryByTestId("place-files")).toBeNull();
+  });
+
+  it("a list of copies that failed is not known, not empty", async () => {
+    world.copies = { state: "later", copies: [] };
+    mount(SID);
+    expect(await screen.findByTestId("changes-copies-unknown")).toBeTruthy();
+  });
+
+  describe("the door to kb-code", () => {
+    const ahead = (over: object = {}) => place({ folder: "/w/login-page", name: "login-page", main: false, branch: "login-page", commits: 3, default_branch: false, compare_with: "main", ...over });
+    const door = (): HTMLElement | null => screen.queryByTestId("changes-code-door");
+    beforeEach(() => {
+      world.codeRepos = { "/w/garden": "garden" };
+    });
+    const showCopy = async (at: object, ...files: string[]): Promise<void> => {
+      world.changes = (u) => ({ status: 200, body: u.searchParams.get("copy") === COPY ? listed(at, ...files) : listed(place()) });
+      mount(SID);
+      await screen.findByTestId("changes-files");
+      await waitFor(() => expect(line()).toContain("No changes here."));
+      await waitFor(() => expect(qc.getQueryData(["kbs"])).toBeDefined());
+      expect(door(), "the main branch has nothing to compare").toBeNull();
+      choose("login-page");
+      await waitFor(() => expect(line()).not.toContain("Reading"));
+    };
+
+    it("opens the comparison of the copy's branch with main, under the main folder's name", async () => {
+      await showCopy(ahead());
+      expect(line()).toBe("Branch login-page: 3 commits, everything is committed.");
+      expect(door()?.getAttribute("href")).toBe(`${CODE}/r/garden/~compare?from=main&to=login-page&dots=3`);
+      expect(door()?.textContent).toBe("Open in kb-code");
+      expect(screen.queryByText(/not the files that are not committed/)).toBeNull();
+      expect(world.fetched.some((u) => u.startsWith(CODE) && u.includes("compare"))).toBe(false);
+    });
+
+    it("says that files not committed are not there", async () => {
+      await showCopy(ahead(), "a.ts");
+      expect(door()).not.toBeNull();
+      expect(screen.getByText("kb-code shows the commits, not the files that are not committed.")).toBeTruthy();
+    });
+
+    it.each<[string, object]>([
+      ["the branch has no commit of its own", { commits: 0, compare_with: undefined }],
+      ["the number of commits is not known", { commits: null, compare_with: undefined }],
+      ["the copy is on no branch", { branch: null }],
+      ["the runner does not say what to compare with", { compare_with: undefined }],
+    ])("is not there when %s", async (_, over) => {
+      await showCopy(ahead(over), "a.ts");
+      expect(door()).toBeNull();
+    });
+
+    it("is not there when no corpus declares the main folder", async () => {
+      world.codeRepos = { "/w": "all", "/w/garden-2": "other" };
+      await showCopy(ahead());
+      expect(door()).toBeNull();
+    });
+
+    it("a project without other copies has it too, on a branch with commits", async () => {
+      const own = copyRow(MAIN, "garden", { main: true, own: true, branch: "fix/a" });
+      world.copies = { state: "listed", copies: [own], more: 0 };
+      world.changes = () => ({ status: 200, body: listed(place({ branch: "fix/a", commits: 1, default_branch: false, compare_with: "origin/main" })) });
+      mount(SID);
+      await waitFor(() => expect(door()?.getAttribute("href")).toBe(`${CODE}/r/garden/~compare?from=origin%2Fmain&to=fix%2Fa&dots=3`));
+      expect(screen.queryByTestId("changes-place")).toBeNull();
+    });
+  });
+
+  it("Review all opens the copy that is shown", async () => {
+    const openReview = vi.fn<(id: string, copy?: string) => void>();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", openReview }}>
+          <ChangesRail />
+        </TermRailContext.Provider>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("changes-place");
+    choose("login-page");
+    fireEvent.click(screen.getByTestId("changes-review-all"));
+    expect(openReview.mock.calls).toEqual([["t1", COPY]]);
   });
 });

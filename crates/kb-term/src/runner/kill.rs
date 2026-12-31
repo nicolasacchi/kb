@@ -271,16 +271,32 @@ const LOST_STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 
 /// Whether no holder of `id` is left, now or in a moment. One that does not
 /// answer in time proves nothing.
 async fn is_gone_soon<S: Supervisor>(runner: &Runner<S>, id: &str) -> bool {
-    let deadline = tokio::time::Instant::now() + LOST_STOP_WAIT;
-    loop {
+    gone_within(LOST_STOP_WAIT, Duration::from_millis(500), || async {
         let left = discovery::describe_session(runner, id).await;
-        if left.is_none_or(|d| d.entry.stale && !d.entry.unresponsive) {
+        left.is_none_or(|d| d.entry.stale && !d.entry.unresponsive)
+    })
+    .await
+}
+
+/// Ask `gone` until it says yes or `wait` is over, every `each`. It is asked at
+/// least once, and once more when the time is over.
+pub(crate) async fn gone_within<F>(
+    wait: Duration,
+    each: Duration,
+    mut gone: impl FnMut() -> F,
+) -> bool
+where
+    F: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        if gone().await {
             return true;
         }
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(each).await;
     }
 }
 

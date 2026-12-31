@@ -435,7 +435,8 @@ async fn a_project_without_a_corpus_reads_the_global_memories_only() {
         };
         let html = format!(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
-             <meta name=\"kb-category\" content=\"memory-user\">{links}</head>\
+             <meta name=\"kb-category\" content=\"memory-user\">\
+             <meta name=\"kb-tags\" content=\"quokka\">{links}</head>\
              <body><h1>{title}</h1><p>a quokka eats leaves</p></body></html>"
         );
         std::fs::write(tmp.path().join(file), html).unwrap();
@@ -773,4 +774,132 @@ async fn chores_does_not_name_resurface_when_it_is_off() {
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     let unavailable = v["unavailable"].as_array().unwrap();
     assert!(!unavailable.iter().any(|l| l == "resurface"), "{v}");
+}
+
+/// `flag` and `log` find the corpus of an id by themselves. An id is a hash of
+/// the path inside its corpus, so two corpora can hold the same one: then
+/// nothing is guessed. The triage counts what was flagged, and from which tool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wrong_memory_is_flagged_by_its_id_alone_and_counted_by_tool() {
+    let (tmp, addr) = boot_memory().await;
+    let url = format!("http://{addr}");
+    for (dir, file, title) in [
+        ("gmem", "lone.html", "Lone ibis"),
+        ("gmem", "twin.html", "Twin ibis"),
+        ("pmem", "twin.html", "Twin ibis"),
+    ] {
+        let html = format!(
+            "<html><head><title>{title}</title>\
+             <meta name=\"kb-category\" content=\"memory-user\"></head>\
+             <body><p>an ibis wades</p></body></html>"
+        );
+        std::fs::write(tmp.path().join(dir).join(file), html).unwrap();
+    }
+    let client = reqwest::Client::new();
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    for (name, count) in [("gmem", 2), ("pmem", 1)] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let rows = loop {
+            let v: serde_json::Value = client
+                .get(format!("{url}/api/memory/census?kb={name}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let rows = v["rows"].as_array().cloned().unwrap_or_default();
+            if rows.len() == count {
+                break rows;
+            }
+            assert!(Instant::now() < deadline, "{name} never indexed: {v}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        for row in rows {
+            let of = |key: &str| row[key].as_str().unwrap().to_string();
+            ids.insert(of("title"), of("id"));
+        }
+    }
+    let (lone, twin) = (ids["Lone ibis"].clone(), ids["Twin ibis"].clone());
+
+    let kb = |args: &[&str]| {
+        let mut cmd = Command::cargo_bin("kb").unwrap();
+        cmd.args(args)
+            .args(["--daemon", &url])
+            .env("KB_HARNESS", "omp");
+        cmd
+    };
+    kb(&["memory", "log", &lone]).assert().success();
+    let flag = |id: &str, extra: &[&str]| {
+        let mut cmd = kb(&["memory", "flag", id, "--reason", "the code says no"]);
+        cmd.args(extra);
+        cmd
+    };
+    flag(&lone, &[]).assert().success();
+    for mut asks in [flag(&twin, &[]), kb(&["memory", "log", &twin])] {
+        let out = asks.assert().failure().get_output().stderr.clone();
+        let said = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            said.contains("gmem, pmem") && said.contains("--kb"),
+            "{said}"
+        );
+    }
+    flag(&twin, &["--kb", "pmem"]).assert().success();
+
+    let out = kb(&["memory", "triage", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let triage: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        triage["flags"],
+        serde_json::json!({
+            "opened": 2, "confirmed": 0, "kept": 0, "waiting": 2,
+            "by_tool": [{"tool": "omp", "opened": 2, "confirmed": 0}],
+        }),
+        "{triage}"
+    );
+}
+
+/// A project with neither a corpus nor a kb saves among the shared memories.
+/// Its name goes along as a tag, so its own sessions get the memory back, and
+/// another project does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_without_a_corpus_gets_its_own_memory_back() {
+    let (tmp, addr) = boot_memory().await;
+    let url = format!("http://{addr}");
+    let home = tempfile::tempdir().unwrap();
+    let run = |repo: &str, args: &[&str]| -> String {
+        let dir = tmp.path().join(repo);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = Command::cargo_bin("kb")
+            .unwrap()
+            .current_dir(&dir)
+            .env("KB_HOME", home.path())
+            .args(args)
+            .args(["--daemon", &url])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    let fact = "the quokka oven needs an hour";
+    let saved = run(
+        "storefront",
+        &["remember", fact, "--tags", "baking", "--json"],
+    );
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let id = saved["id"].as_str().unwrap();
+    wait_recall_includes(&reqwest::Client::new(), addr, "quokka", id).await;
+
+    // The question names no tag of the memory.
+    let own = run("storefront", &["recall", "quokka"]);
+    assert!(own.contains(id), "{own}");
+    let other = run("elsewhere", &["recall", "quokka"]);
+    assert!(!other.contains(id), "{other}");
+    assert!(other.contains("1 shared memory not shown"), "{other}");
 }

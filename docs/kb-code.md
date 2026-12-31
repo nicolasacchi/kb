@@ -5739,7 +5739,8 @@ Each worktree row carries `path` (mutable), `branch`, `head_sha`,
 A worktree outside every configured root is listed as **"known, not
 mounted"**, never hidden and never browsed. A prunable worktree is listed
 too, with git's reason: reads skip it, but an operator needs to see it and
-the lifecycle verbs need something to name. The lock reason is stored and
+the lifecycle verbs need something to name. One whose folder kb-code cannot
+see is `not_visible` instead (see the worktree lifecycle below). The lock reason is stored and
 printed and **parsed by nothing** — D13's agent-owner oracle is a later
 unit and can only ever mint `likely`.
 
@@ -6089,11 +6090,26 @@ git.
 | create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must be absolute, contain no `..`, and sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
 | lock / unlock | `POST /api/worktrees/{id}/lock` `{reason}` / `…/unlock` | `git worktree lock --reason=… -- <path>` / `unlock` |
 | repair | `POST /api/worktrees/{id}/repair` optional `{path}` | `git worktree repair -- <path>` |
-| prune | `POST /api/worktrees/prune?dry_run=1` (default dry-run) | `git worktree prune [--dry-run]` — lists prunable with git's reason |
-| rm | `DELETE /api/worktrees/{id}` `{confirm: "<id>", preview_seen: true}` | `git worktree remove -- <path>` **only** when `created_by_daemon`; otherwise 403 naming the manual command |
-| loss-preview | `GET /api/worktrees/{id}/loss-preview` | uncommitted files, unpushed commits, stashes — read this before `rm` |
-| readiness | `GET /api/worktrees/{id}/readiness` | detects, never fixes: missing `.git` link, stale admin dir, detached HEAD, lock without reason, branch behind upstream, uncommitted changes, mirror not yet indexed — each with the exact command to run |
+| prune | `POST /api/worktrees/prune?dry_run=1` (default dry-run) | `git worktree prune [--dry-run]` — lists prunable with git's reason. A repository with an unlocked copy that is not visible from here is not pruned at all; `output` says so and `not_visible` lists the copies |
+| rm | `DELETE /api/worktrees/{id}` `{confirm: "<id>", preview_seen: true}` | `git worktree remove -- <path>` **only** when `created_by_daemon`; otherwise 403 naming the manual command. A copy that is not visible from here is always 403 |
+| loss-preview | `GET /api/worktrees/{id}/loss-preview` | `kbc-worktree-loss/2`: uncommitted files, unpushed commits, stashes, each a list or `"unknown"`; `ignored_files: "not checked"` — read this before `rm` |
+| readiness | `GET /api/worktrees/{id}/readiness` | detects, never fixes: missing `.git` link, stale admin dir, detached HEAD, lock without reason, branch behind upstream, uncommitted changes, mirror not yet indexed — each with the exact command to run. A copy that is not visible from here has one issue, `not-visible`, with no command |
 | list | `GET /api/worktrees` | the M1 table, plus `created_by_daemon` and a defensive lock-owner parse |
+
+**Not visible from here.** kb-code often runs in a container that does not
+mount every copy. Git calls such a copy `prunable`; kb-code does not. A row
+whose folder it cannot see has `not_visible: true` and never `prunable`, in
+the API, the CLI and the inbox (kind `not-visible`); on the Branches page the
+branch's worktree chip says it too (`worktree.not_visible` in
+`branch-facts/1`). A folder kb-code may not look into counts as one it cannot
+see. A folder that is really
+gone reads the same way. A loss check that fails, a folder that cannot be
+seen, or a branch without an upstream (for unpushed commits) reads
+`unknown`, never an empty list.
+
+The list is read from git again when it is asked for (`/api/worktrees`,
+`/api/workspaces`, readiness, loss preview, the inbox). Where git cannot be
+asked, the last list read is shown.
 
 Every git call uses `Revspec` for caller-supplied branches and `--` before
 a caller-supplied path. Mutations are recorded in the `mutations` audit
@@ -6109,7 +6125,8 @@ independent axes — lock age is not an input.
 
 **Inbox.** `GET /api/inbox` (`unified-inbox/1`) gains a `worktrees` lane
 (surfaced-never-scored): locked-without-reason, prunable, unreadiness, a
-linked worktree whose branch has an open review. When the workspace table
+linked worktree whose branch has an open review, and last the copies that
+are not visible from here. When the workspace table
 is empty the lane degrades honestly (`available: false, reason:
 "empty-table"`) rather than pretending there is nothing to see.
 

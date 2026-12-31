@@ -198,6 +198,8 @@ export interface ConvListHandle {
   isAtEnd(): boolean;
   /** Put the keyboard on the list. */
   focus(): void;
+  /** The text was wrapped again without the list knowing (a drag of its edges): the reader's place is put back. */
+  rewrapped(): void;
 }
 
 /** A line of text drawn before the turn `id`. */
@@ -221,7 +223,7 @@ interface Props {
   place: ConvPlace | null;
   /** The turns the place needs are still being read: placing waits for them. */
   placePending?: boolean;
-  /** Changes with the text size: the place holds across the change. */
+  /** Changes with the text size and the column's width: the place holds across the change. */
   textKey?: string;
   onPlace(p: ConvPlace): void;
   onAtEnd(atEnd: boolean): void;
@@ -261,6 +263,8 @@ interface Props {
    * must name a different one. Absent = `convview-scroll`.
    */
   scrollTestId?: string;
+  /** Desktop: the edges that set the column's width (`ConvWidthEdges`), first in the scroller. */
+  edges?: ReactElement | null;
 }
 
 /** The find's active mark in this turn. Right after a jump the active mark can still be the previous hit's. */
@@ -1294,9 +1298,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       },
       isAtEnd: atEndNow,
       focus: () => scrollerRef.current?.focus({ preventScroll: true }),
+      rewrapped: () => {
+        if (placedRef.current) holdLayout();
+      },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [jumpTo, scrollToEnd, breakAt],
+    [jumpTo, scrollToEnd, breakAt, holdLayout],
   );
 
   // First blocks: restore the remembered place, else open at the newest turn. A first answer that is only
@@ -1706,6 +1713,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       data-testid={props.scrollTestId ?? "convview-scroll"}
       {...(phone ? {} : { tabIndex: 0, role: "group", "aria-label": "Turns" })}
     >
+      {props.edges}
       {props.presumed ? (
         <div className="kb-convview__presumed" data-testid="convview-presumed">
           <PresumedCaption className="kb-convview__note" />

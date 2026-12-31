@@ -277,7 +277,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   useCoveredNeeds(true, liveRows, setAnnounce);
 
   const drive = useMemo<Drive>(() => ({ termId, harness, viewer: null, confirm }), [termId, harness, confirm]);
-  const hold = useHoldUntilDone({ termId, harness, cwd: row.cwd, live, bracketPaste: row.bracket_paste_flag });
+  const hold = useHoldUntilDone({ termId, harness, cwd: row.cwd, project: row.project_slug, live, bracketPaste: row.bracket_paste_flag });
   const composer = useRef<ComposerHandle | null>(null);
   const [caption, setCaption] = useState<string | null>(null);
   const terminal = useRef(props.onTerminal);

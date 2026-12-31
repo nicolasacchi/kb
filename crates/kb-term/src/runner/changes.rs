@@ -9,6 +9,12 @@
 //! git. Every call is limited to the launch directory (`-- .`), and what is
 //! outside it is never listed.
 //!
+//! **Another copy.** A caller may name a copy of the same repository by the id
+//! [`copies`](crate::runner::copies) gave it; then the folder of that copy is
+//! what is read, under the same rules. What the answer says of the place it read
+//! ([`FsChangesPlace`]) is asked last: a check that fails leaves its fact out and
+//! costs no file of the list.
+//!
 //! **Not everything is named.** A path on the hard deny list
 //! ([`files::denied`]) is counted, and so is one whose name is no plain text.
 //!
@@ -23,10 +29,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::Path;
 
+use crate::runner::copies::{self, base_name};
 use crate::runner::diff::{diff_argv, is_binary, Ctx, Out, DIFF_MAX_BYTES, HEAD, NO_COMMIT};
 use crate::runner::files;
+use crate::runner::place::place_in;
 use crate::runner::RunnerError;
-use crate::wire::{FsBase, FsChangeStatus, FsChangedFile, FsChangesData, FsChangesState};
+use crate::wire::{
+    FsBase, FsChangeStatus, FsChangedFile, FsChangesData, FsChangesPlace, FsChangesState, FsCopy,
+};
 
 /// Most entries one answer holds.
 pub const MAX_FILES: usize = 500;
@@ -46,11 +56,36 @@ pub fn fs_changes(root: &Path, base: FsBase) -> Result<FsChangesData, RunnerErro
     fs_changes_in(root, base, &path_env)
 }
 
+/// [`fs_changes`] in the copy `copy` of the repository `cwd` is in.
+pub fn fs_changes_of(
+    cwd: &Path,
+    copy: Option<&str>,
+    base: FsBase,
+) -> Result<FsChangesData, RunnerError> {
+    let Some(id) = copy else {
+        return fs_changes(cwd, base);
+    };
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
+    let copy = copies::find(cwd, id)?;
+    let root = Path::new(&copy.folder).to_path_buf();
+    read(&root, base, &path_env, Some(copy))
+}
+
 /// [`fs_changes`] with an explicit `PATH` to look `git` up in.
 pub fn fs_changes_in(
     root: &Path,
     base: FsBase,
     path_env: &OsStr,
+) -> Result<FsChangesData, RunnerError> {
+    read(root, base, path_env, None)
+}
+
+/// `copy`: what is known of `root` already, when it is another copy.
+fn read(
+    root: &Path,
+    base: FsBase,
+    path_env: &OsStr,
+    copy: Option<FsCopy>,
 ) -> Result<FsChangesData, RunnerError> {
     if !root.is_dir() {
         return Err(RunnerError::NotFound(
@@ -63,6 +98,35 @@ pub fn fs_changes_in(
     if !ctx.in_work_tree()? {
         return Ok(empty(FsChangesState::NotARepo, None));
     }
+    let mut data = compare(&ctx, root, base)?;
+    data.place = place(&ctx, copy);
+    Ok(data)
+}
+
+/// What is said of the folder that was read. `None`: git did not say where it is.
+fn place(ctx: &Ctx, copy: Option<FsCopy>) -> Option<FsChangesPlace> {
+    let (folder, name, main, branch) = match copy {
+        Some(c) => (c.folder, c.name, c.main, c.branch),
+        None => {
+            let at = place_in(ctx).ok()?;
+            let main = at.copy.is_none();
+            let name = at.copy.or_else(|| base_name(at.main.as_deref()?))?;
+            (at.root?, name, main, at.branch)
+        }
+    };
+    let own = ctx.own_commits(branch.as_deref());
+    Some(FsChangesPlace {
+        folder,
+        name,
+        main,
+        branch,
+        commits: own.count,
+        default_branch: own.on_default,
+        compare_with: own.compare_with,
+    })
+}
+
+fn compare(ctx: &Ctx, root: &Path, base: FsBase) -> Result<FsChangesData, RunnerError> {
     let (target, base_label) = match base {
         FsBase::Head => match ctx.commit_of(HEAD)? {
             Some(id) => (HEAD.to_string(), Some(id.chars().take(7).collect())),
@@ -76,8 +140,8 @@ pub fn fs_changes_in(
     };
 
     let mut list = Listing::default();
-    list.add_tracked(&ctx, &target)?;
-    list.add_new(&ctx)?;
+    list.add_tracked(ctx, &target)?;
+    list.add_new(ctx)?;
     Ok(list.finish(root, base_label))
 }
 
@@ -89,6 +153,7 @@ fn empty(state: FsChangesState, base_label: Option<String>) -> FsChangesData {
         more: 0,
         unnamed: 0,
         truncated: false,
+        place: None,
     }
 }
 
@@ -284,6 +349,7 @@ impl Listing {
             more,
             unnamed: self.unnamed,
             truncated: self.truncated,
+            place: None,
         }
     }
 }

@@ -213,6 +213,8 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         when_done: None,
         go_on: None,
         project: None,
+        project_slug: None,
+        place: None,
         group: None,
         group_name: None,
         group_by: None,

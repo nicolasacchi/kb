@@ -9,6 +9,7 @@ import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, TermsApiError, termsErro
 export type { TermRules };
 
 export const TERM_RULES_KEY = ["term", "rules"] as const;
+export const termMainKey = (cwd: string) => ["term", "rules-main", cwd] as const;
 
 const url = (): string => `${currentDaemonBase()}/api/term-rules`;
 const HEADERS = { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE };
@@ -24,6 +25,12 @@ async function answer(res: Response): Promise<TermRules> {
 
 export async function fetchRules(signal?: AbortSignal): Promise<TermRules> {
   return answer(await fetch(url(), { headers: HEADERS, signal }));
+}
+
+/** The main folder of the repository `cwd` is in; null in none, and when the host cannot say. */
+export async function fetchMain(cwd: string, signal?: AbortSignal): Promise<string | null> {
+  const { main } = await answer(await fetch(`${url()}?cwd=${encodeURIComponent(cwd)}`, { headers: HEADERS, signal }));
+  return typeof main === "string" && main.startsWith("/") ? main : null;
 }
 
 /** Write one text; an empty one takes the rules away. `rev` is the revision the caller saw. */

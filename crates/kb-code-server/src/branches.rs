@@ -213,6 +213,8 @@ pub struct WorktreeOut {
     /// The path's final component — the chip label, and the closest thing
     /// to a "worktree id" available from `%(worktreepath)` alone.
     pub id: String,
+    /// This process cannot see the folder (`workspace::cannot_see`).
+    pub not_visible: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -622,6 +624,7 @@ fn render(
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| p.clone()),
+            not_visible: crate::workspace::cannot_see(p),
             path: p.clone(),
         }),
         upstream: f.raw.upstream.as_ref().map(|u| UpstreamOut {

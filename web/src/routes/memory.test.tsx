@@ -282,7 +282,10 @@ describe("Memory route: the windows behind the row menu", () => {
     renderMemory([FLAT]);
     choose("Deploy pipeline", "links");
     await waitFor(() => expect((screen.getByLabelText("Every project") as HTMLInputElement).checked).toBe(true));
+    // It is not given to everybody at every turn, and the window says so.
+    expect(await screen.findByText(/when its tags fit their project or the question/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Only these projects"));
+    expect(screen.queryByText(/when its tags fit/)).toBeNull();
     // Nobody is no choice: that is what Forget is for.
     expect((screen.getByRole("button", { name: "Save", hidden: true }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(await screen.findByLabelText("papers"));

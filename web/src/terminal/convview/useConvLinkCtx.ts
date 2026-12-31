@@ -7,13 +7,17 @@ import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { useConvCodeReader } from "./useConvCodeReader";
 
-/** `on`: the lists may be read now. They only decorate text, so what they decorate comes first. */
-export function useConvLinkCtx(sid: string | undefined, on: boolean): LinkCtx {
+/** `termId`: the terminal the session runs in. `on`: the lists may be read now. They only decorate text, so what they decorate comes first. */
+export function useConvLinkCtx(termId: string, sid: string | undefined, on: boolean): LinkCtx {
   const files = useSessionFiles(sid, on);
   const commits = useSessionCommits(sid, on);
   const dispatchOn = useDispatchEnabled();
   // CONVREADER: the declared repo map + code_url of this session's corpus; no kb-code request.
-  const { reader: codeReader, reason: noReaderReason } = useConvCodeReader(sid ?? "", commits.data, on);
+  const { reader: codeReader, reason: noReaderReason } = useConvCodeReader(sid ?? "", commits.data, on, {
+    termId,
+    files: files.data,
+    filesAt: files.dataUpdatedAt,
+  });
   return useMemo<LinkCtx>(() => {
     const f = files.data;
     const c = commits.data;

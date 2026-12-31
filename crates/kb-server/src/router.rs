@@ -568,6 +568,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms/{id}/diff", get(terminal::files_diff::diff))
         // The changed files those diffs belong to (same gate).
         .route("/terms/{id}/changes", get(terminal::files_diff::changes))
+        // The copies of its repository either can read instead (same gate).
+        .route("/terms/{id}/copies", get(terminal::files_diff::copies))
         // EXEC — run one command line on the terminal's host (terminal
         // tier; `gate` runs in the handler, then `[terminal] exec`).
         .route("/terms/{id}/exec", post(terminal::exec::exec))
@@ -695,6 +697,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // each handler). A static path like `search`; `{id}` is a job's.
         .route("/terms/turns", get(terminal::turns::list))
         .route("/terms/turns/{id}", post(terminal::turns::act))
+        // "Move here" for a session that runs outside kb (terminal tier, as
+        // above). `{sid}` is a session's id.
+        .route(
+            "/terms/move/{sid}",
+            get(routes::terms_move::view).post(routes::terms_move::press),
+        )
         // How much of each plan on the host is used (terminal tier; the gate
         // runs in the handler).
         .route("/usage-limits", get(terminal::usage_limits::get))

@@ -375,7 +375,7 @@ kb memory flag <id> --reason "supersedes cd0cbc3b — the port changed" [--kb NA
 
 `--kb` is optional — omitted, every `memory_scope`-configured corpus on the
 daemon is searched for the id (same footprint `kb recall`/`kb memory triage`
-cover). It **refuses** (no write) when an OPEN `[kb-flag]` comment already
+cover); an id that more than one of them holds needs `--kb`. It **refuses** (no write) when an OPEN `[kb-flag]` comment already
 exists on that memory, so re-running it mid-session doesn't pile up
 duplicate flags for the same complaint — resolve the existing one first.
 
@@ -387,7 +387,9 @@ A flag surfaces two ways without you having to go looking for it:
   unflagged hit at the same rank tie exactly).
 - `kb memory triage` promotes it to the TOP of the hygiene queue with
   `reason_kind: "flagged"` — an operator-action item outranks every
-  heuristic reason (below-floor, dormant, duplicate, superseded).
+  heuristic reason (below-floor, dormant, duplicate, superseded). Its second
+  line counts all flags so far: from which tool (a comment tag
+  `tool-<harness>`), and how many were confirmed, kept or still wait.
 
 **Resolving a flag** is the ordinary comment workflow, not a new verb —
 pick whichever fits:

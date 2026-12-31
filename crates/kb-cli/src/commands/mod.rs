@@ -79,6 +79,7 @@ pub mod sessions_capture;
 pub mod sessions_exact;
 pub mod sessions_handoff;
 pub mod sessions_lineage;
+pub mod sessions_needs;
 pub mod sessions_scrub;
 pub mod sessions_segment_plan;
 pub mod sessions_segment_plan_claude;

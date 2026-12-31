@@ -130,4 +130,23 @@ test.describe("branch facts — views (V75-M3)", () => {
     await expect(row).toBeVisible();
     await expect(row).toHaveAttribute("data-kbc-radar-clean", "1");
   });
+
+  test("a copy kb-code cannot see says so on its branch", async ({ page }) => {
+    test.skip(!REPO_DIR, "KB_CODE_E2E_REPO_DIR not set — global-setup didn't run");
+
+    await page.route(/\/api\/branches\/facts/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const row of body.rows) {
+        if (row.name === FEATURE_BRANCH) {
+          row.worktree = { path: "/elsewhere/copy", id: "copy", not_visible: true };
+        }
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await page.goto(`${BASE}/r/${REPO_NAME}/~branches`);
+    await expect(
+      page.locator(`[data-kbc-bfact="${FEATURE_BRANCH}"] [data-kbc-bfact-worktree="copy"]`),
+    ).toHaveText("worktree copy · not visible from here", { timeout: 15_000 });
+  });
 });

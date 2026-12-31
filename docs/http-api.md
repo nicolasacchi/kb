@@ -3115,6 +3115,11 @@ GET    /api/terms                           Relay the runner's session
                                             `renderer:"fullscreen"`;
                                             a classic row has no
                                             `renderer` key.
+                                            `move_in: true` means that an
+                                            idle session outside kb can be
+                                            moved here (`[terminal]
+                                            move_in` is on and the runner
+                                            can do it); omitted otherwise.
                                             `launch_look: true` means the
                                             runner takes a `look` at
                                             launch and later
@@ -3164,13 +3169,32 @@ GET    /api/terms                           Relay the runner's session
                                             itself, and the turn that
                                             failed last while none
                                             began since; absent for
-                                            neither. `project` is the
-                                            slug a capture made in its
-                                            folder has (`project_slug`),
-                                            so a terminal in a working
-                                            copy stands under its
-                                            repository; absent, only the
-                                            folder is known. `group`,
+                                            neither. `project` is the project of
+                                            its folder: a declared
+                                            `[projects.*]` that covers the MAIN
+                                            folder of its repository, else the
+                                            name of that main folder, else the
+                                            slug a capture made there has;
+                                            outside git the name of the folder.
+                                            So a terminal in a copy stands under
+                                            its repository from the start.
+                                            Absent, only the folder is known.
+                                            `project_slug` is the name of that
+                                            project's board and prompt queue (it
+                                            differs for a declared project that
+                                            is not called like its folder).
+                                            `place` `{main, root?, copy?,
+                                            branch?}` is what git says of the
+                                            folder: its main folder (`null`: in
+                                            no repository), the top folder of
+                                            the copy it is in, the name of the
+                                            copy (absent in the main folder) and
+                                            the branch. The runner asks git at
+                                            the start and again, behind a list,
+                                            once the answer is 5 minutes old;
+                                            `place` is absent while nobody could
+                                            say and from an older runner.
+                                            `group`,
                                             `group_name`, `group_by`
                                             (`you|command|inherited`),
                                             `group_harness?` and
@@ -3841,7 +3865,7 @@ GET    /api/terms/{id}/changes              The files that changed in the
                                             terminal's launch directory,
                                             without their text (Review
                                             changes). Query
-                                            `?base=head|branch` only:
+                                            `?base=head|branch` and `?copy=`:
                                             `head` (the default) is the
                                             work tree and the index
                                             against HEAD; `branch` is the
@@ -3888,6 +3912,57 @@ GET    /api/terms/{id}/changes              The files that changed in the
                                             text. `truncated`: git listed
                                             more than is read, so the
                                             counts are too low.
+                                            `copy` is the `id` of a copy from
+                                            `/copies` below: its folder is read
+                                            instead, under the same rules. 404
+                                            when git does not list it (any
+                                            more) or its folder is none of this
+                                            repository; any other shape is 400.
+                                            `place`? says which folder was read:
+                                            `{"folder","name","main","branch",
+                                            "commits","default_branch",
+                                            "compare_with"?}`, where
+                                            `commits` are those of the branch
+                                            that no default branch has (local or
+                                            the remote's), and for the default
+                                            branch itself those the remote's
+                                            does not have; null when that is not
+                                            known and for a default branch
+                                            without a remote. `compare_with` is
+                                            there for another branch when
+                                            `commits` is above 0: the default
+                                            branch to compare it with, `main` or
+                                            the remote's (`origin/main`),
+                                            whichever is nearer. `place` is
+                                            absent outside git, when git did not
+                                            say, and from an older runner.
+                                            `Cache-Control: no-store`.
+GET    /api/terms/{id}/copies               The copies (git worktrees) of the
+                                            repository the terminal's launch
+                                            directory is in, its main folder
+                                            among them; no query. 200
+                                            `{"state","copies","more","sub"?}`
+                                            with `state` one of `listed`,
+                                            `not-a-repo`, `no-git` and
+                                            `runner-too-old`. A copy is
+                                            `{"id","name","folder","main",
+                                            "own","branch","committed_at"}`:
+                                            `id` is opaque and is what
+                                            `/changes` and `/diff` take, `own`
+                                            is the one the terminal started in,
+                                            `branch` is null when it is on none,
+                                            `committed_at` (unix seconds of its
+                                            last commit) is null when not known.
+                                            Its own comes first, then the main
+                                            folder, then the newest commit. At
+                                            most 500, `more` counts the rest. A
+                                            folder that was deleted by hand is
+                                            left out. `sub`: where in its copy
+                                            the terminal started. It does not
+                                            say which copy a session worked in:
+                                            that is not known. Same gate, git
+                                            rules and deadline as `/changes`
+                                            (runner op `fs_copies`).
                                             `Cache-Control: no-store`.
 GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             file of the terminal's launch
@@ -3898,8 +3973,8 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             directory or absolute under it,
                                             at most 4096 bytes, no NUL)
                                             and optionally
-                                            `?base=head|branch`, as in
-                                            `/changes` above. Without a
+                                            `?base=head|branch` and `?copy=`, as
+                                            in `/changes` above. Without a
                                             `base` an untracked file is
                                             the state `untracked`; with
                                             one its whole text is the
@@ -3907,7 +3982,8 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             answer `no-base`.
                                             There is no `root` and any
                                             other parameter is 400, so
-                                            only the launch directory is
+                                            only the launch directory, or the
+                                            copy that was named, is
                                             diffed. `gate_read` is the
                                             first statement (tier enabled
                                             else a bodiless 404, the
@@ -4883,6 +4959,38 @@ POST   /api/terms/turns/{id}                Body `{"act": "first"|"stop"}`
                                             with the queue as it is then;
                                             404 when the job is over; 409 as
                                             above. [terminal]
+GET    /api/terms/move/{sid}                How a session that runs outside kb stands for
+                                            "Move here": 200 `{state, no?, why?,
+                                            seen?, last?}`. `state` `ready` (idle;
+                                            `seen` goes back with the press), `busy`
+                                            (it works, asks, was typed in a moment
+                                            ago, or something it started runs), `no`
+                                            (with `why`), `moving` (with its number
+                                            `no`). `why`: `in_use`, `not_found`,
+                                            `not_sure`, `no_room`, `no_folder`,
+                                            `not_saved`. `last`, for two minutes: how
+                                            the last move went, `{no, end, why?,
+                                            term?}`, `end` one of `moved` (into
+                                            `term`), `nothing` (nothing was stopped,
+                                            `why`), `stopped` (it ended there and did
+                                            not start here), `still_there` (asked to
+                                            end, still there), `unsure`. Runner op
+                                            `outside_check`; a runner that is down or
+                                            too old is `no`. 404
+                                            `urn:kb:errors:terminal-move-disabled`
+                                            while `[terminal] move_in` is off.
+                                            Claude Code and omp only. [terminal]
+POST   /api/terms/move/{sid}                Body `{seen, look?, own_theme?}` (1 KiB at
+                                            most, 413; an unknown key 400). Begins
+                                            the move: checks again, asks the program
+                                            once to end (`outside_end`), and after it
+                                            is gone starts the session in a new
+                                            terminal. 202 with `state: "moving"` and
+                                            its `no` at once; `GET` says how it goes.
+                                            While one runs, and after one that moved
+                                            it, the answer is that one's `no`. 200
+                                            `state: "no"` for a session that an agent
+                                            started. 404 as above. [terminal]
 POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, operator intent):
                                             the plan is recorded, then the harness
                                             is stopped through its own exit steps
@@ -6616,6 +6724,21 @@ GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to
                                             a bug. SURFACED-FILTER only,
                                             never a score term (same footing
                                             as the forget/supersede drops).
+                                            With `visible_to` and a query, a
+                                            memory of a global corpus that is
+                                            linked to no project is taken only
+                                            when it is pinned, its first tag
+                                            says it is for every project (`kb_
+                                            core::memory::EVERYWHERE_TAGS`),
+                                            its tags or title name the
+                                            project, or a word of its tags is
+                                            in the query (`Asked`). It is a
+                                            filter before scoring: nothing
+                                            takes a new rank, and `left_out`
+                                            (omitted when 0; also on
+                                            /api/turn) counts what was found
+                                            and not taken. `no_floor=true`
+                                            skips it.
                                             `kb recall`'s new default
                                             `--scope auto` (CT-MS, see the
                                             CLI entry below) is what
@@ -6855,6 +6978,17 @@ GET    /api/memory/triage[?kb=NAME&limit=N&reasons=CSV]
                                             `recall_count` (those recalls),
                                             `salience` and `floor`, and never
                                             touches recall scoring.
+                                            `flags` (absent without any)
+                                            counts the public `[kb-flag]`
+                                            comments on stored memories, open
+                                            or closed: {opened, confirmed,
+                                            kept, waiting, by_tool:[{tool,
+                                            opened, confirmed}]}. Confirmed =
+                                            the memory was forgotten or
+                                            superseded; `tool` comes from the
+                                            comment tag `tool-<harness>`,
+                                            `you` for the operator, `unknown`
+                                            when not recorded.
                                             {items:[{kb, id, title,
                                             source_relative, reason_kind,
                                             reason, urgency, …the ranking
@@ -7251,13 +7385,16 @@ POST   /api/terms/search                    one text in every terminal, in the b
 POST   /api/terms/search/past               the same text in the captured conversations [terminal]
 GET    /api/terms/turns                     the host's queue of heavy jobs [terminal]
 POST   /api/terms/turns/{id}                let a waiting job go first, or end a job [terminal]
+GET    /api/terms/move/{sid}                whether a session outside kb can be moved here [terminal]
+POST   /api/terms/move/{sid}                end it there and go on with it here [terminal]
 POST   /api/terms/{id}/take-size            take grid [terminal]
 GET    /api/terms/{id}/read                 relay read [terminal]
 GET    /api/terms/{id}/history              relay history [terminal]
 GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
-GET    /api/terms/{id}/changes              the changed files of the launch cwd vs HEAD or the branch's start, typed states [terminal]
+GET    /api/terms/{id}/changes              the changed files of the launch cwd, or of a copy of its repository, vs HEAD or the branch's start, typed states [terminal]
+GET    /api/terms/{id}/copies               the copies (git worktrees) of the launch cwd's repository, newest commit first, typed states [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD (or the branch's start) in the launch cwd, typed states [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/agents               the agents of the session: state, open tool call, figures, kb-agents/1 [terminal]
@@ -7675,14 +7812,20 @@ PATCH  /api/groups/{id}                     {name?, open?, keep?}: rename it (40
                                             be read is left untouched: 500
                                             `groups-corrupt` (`groups-io`), and the
                                             list of terminals is by project
-GET    /api/term-rules                      the operator's rules for new sessions:
+GET    /api/term-rules[?cwd=/abs/path]      the operator's rules for new sessions:
                                             {rev, everywhere, projects:[{project,
-                                            text}], runner_takes?} + ETag "<rev>".
+                                            text}], runner_takes?, main?} + ETag
+                                            "<rev>".
                                             `everywhere` is "" when there is none;
                                             a project is the name of its folder.
                                             `runner_takes`: whether the runner
                                             hands them to a session, absent when
-                                            it did not answer. One 0600 file
+                                            it did not answer. With `?cwd=`,
+                                            `main` is the main folder of the
+                                            repository that folder is in, absent
+                                            when it is in none or nobody can say:
+                                            a copy whose own path has no rules
+                                            gets those of `main`. One 0600 file
                                             (`kb-term-rules/1`), packed by backup
                                             [terminal]
 PUT    /api/term-rules                      {project, text}: the whole text of one

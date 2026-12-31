@@ -87,9 +87,12 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
   const live = run !== "ended";
-  // A working copy stands in the group of its repository: its own folder is said here.
+  // A copy stands in the group of its main folder: its own name is said here. Where nobody can say what it is, or
+  // the terminal is in a folder inside the project, that folder is.
+  const copy = term.place?.copy;
+  const copyLabel = copy === undefined ? null : `copy: ${copy}`;
   const folder = folderOf(row);
-  const isCopy = plain(folder) !== plain(row.project);
+  const isElsewhere = copyLabel === null && plain(folder) !== plain(row.project) && term.place?.main !== term.cwd;
   // What the heading over it does not say.
   const where = inGroup ? { fact: "project", name: row.project } : row.groupName !== null ? { fact: "group", name: row.groupName } : null;
   const unsaved = live ? unsavedNote(row.live?.status?.save, now) : null;
@@ -186,6 +189,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {headline}
             </span>
           )}
+          {phone && copyLabel !== null ? (
+            <span className="kb-hub__where" data-testid="hub-copy" data-fact="copy" dir="auto">
+              {copyLabel}
+            </span>
+          ) : null}
           {phone && where !== null ? (
             <span className="kb-hub__where" data-testid="hub-where" data-fact={where.fact} dir="auto">
               {where.name}
@@ -213,7 +221,14 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
                 </span>
               </span>
             )}
-            {isCopy ? (
+            {copyLabel === null ? null : (
+              <span className="kb-hub__fact" data-fact="copy" data-testid="hub-copy">
+                <span className="kb-hub__fact-clip" dir="auto">
+                  {copyLabel}
+                </span>
+              </span>
+            )}
+            {isElsewhere ? (
               <span className="kb-hub__fact" data-fact="folder">
                 <span className="kb-hub__fact-clip" dir="auto">
                   {folder}

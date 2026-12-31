@@ -15,6 +15,7 @@ import { elsewhereRows, filterLive, helperRows, liveName, liveProject, orderLive
 import { RunBadge } from "./RunBadge";
 import { runningNow, runOfLive } from "./runState";
 import type { HubFilter } from "./termHub";
+import { useMoveIn } from "./useMoveIn";
 import "../../styles/terminalsHub.css";
 import "../../styles/terminalsHubPhone.css";
 import "./hubActions.css";
@@ -51,6 +52,7 @@ export function ElsewhereGroup({
   everywhere?: boolean;
 }): ReactElement {
   const { rows, snoozed = NO_SNOOZES } = useLiveSessions();
+  const moveIn = useMoveIn();
   const keep = (list: LiveStatusRow[]): LiveStatusRow[] => (filter === undefined ? list : filterLive(list, filter));
   const first = keep(everywhere ? orderLive(rows.filter((r) => runningNow(r) || r.place !== undefined)) : elsewhereRows(rows, terms));
   const helpers = everywhere ? [] : keep(helperRows(rows, terms));
@@ -67,7 +69,9 @@ export function ElsewhereGroup({
         hint={
           everywhere
             ? "kb shows the state of these sessions but cannot type in them."
-            : "These sessions run outside kb. kb shows their state but cannot type in them."
+            : moveIn
+              ? "These sessions run outside kb. Open one to see it or move it here."
+              : "These sessions run outside kb. kb shows their state but cannot type in them."
         }
       />
       <SessionList

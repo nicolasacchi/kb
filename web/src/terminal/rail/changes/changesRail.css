@@ -26,6 +26,11 @@
   font-size: var(--fs-xs);
   color: var(--ink-mute);
 }
+.kb-chgrail__placeline {
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
 .kb-chgrail__btn {
   align-self: flex-start;
   background: var(--bg-card);

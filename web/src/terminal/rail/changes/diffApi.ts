@@ -1,5 +1,6 @@
 // CHGDIFF — the per-file diff client of the Changes tab and of Review changes:
-// `GET /api/terms/{id}/diff?path=`, with `&base=` when the caller names what to compare with.
+// `GET /api/terms/{id}/diff?path=`, with `&base=` when the caller names what to compare with
+// and `&copy=` when it reads another copy of the repository (`changesview/copies.ts`).
 // Same-origin, the terminal intent header, no token. The answer is the typed
 // state of the runner's `fs_diff` (plus the relay's own `runner-too-old`).
 // Expected states are 200s; only a refusal or an outage is a DriveError.
@@ -71,7 +72,7 @@ export async function getTerm(termId: string, op: string, signal?: AbortSignal):
   return res.json();
 }
 
-export async function fetchFileDiff(termId: string, path: string, signal?: AbortSignal, base?: ChangesBase): Promise<FileDiff> {
-  const query = `path=${encodeURIComponent(path)}${base === undefined ? "" : `&base=${base}`}`;
+export async function fetchFileDiff(termId: string, path: string, signal?: AbortSignal, base?: ChangesBase, copy?: string): Promise<FileDiff> {
+  const query = `path=${encodeURIComponent(path)}${base === undefined ? "" : `&base=${base}`}${copy === undefined ? "" : `&copy=${copy}`}`;
   return parseFileDiff(await getTerm(termId, `diff?${query}`, signal));
 }

@@ -6,7 +6,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TermRailContext } from "./rail/context";
+import { TermRailContext, type TermRailContextValue } from "./rail/context";
 import { useTermProject } from "./useTermProject";
 
 const SID = "0a1b2c3d-0000-4000-8000-000000000001";
@@ -35,11 +35,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount() {
+function mount(rail: Partial<TermRailContextValue> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>
-      <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, cwd: "/work/demo" }}>
+      <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, cwd: "/work/demo", ...rail }}>
         {children}
       </TermRailContext.Provider>
     </QueryClientProvider>
@@ -64,6 +64,30 @@ describe("useTermProject", () => {
       await qc.invalidateQueries({ queryKey: ["session", SID] });
     });
     expect(urls).toEqual([`/api/sessions/${SID}`]);
+  });
+
+  it("the project the server names by the folder holds while the session is read, and after", async () => {
+    const { view } = mount({ cwd: "/t/login", project: "my-app" });
+    const seen = new Set<string | null>([view.result.current.project]);
+    expect(view.result.current).toMatchObject({ named: true, loading: false });
+    await waitFor(() => {
+      seen.add(view.result.current.project);
+      expect(view.result.current.detail).not.toBeNull();
+    });
+    seen.add(view.result.current.project);
+    expect([...seen]).toEqual(["my-app"]);
+  });
+
+  it("a session that is only guessed does not change the project of the folder", async () => {
+    for (const [rail, project] of [
+      [{ cwd: "/t/login", project: "my-app" }, "my-app"],
+      [{ cwd: "/t/login" }, "login"],
+    ] as const) {
+      const { view } = mount({ ...rail, presumed: true });
+      await waitFor(() => expect(view.result.current.detail).not.toBeNull());
+      expect(view.result.current.project).toBe(project);
+      cleanup();
+    }
   });
 
   it("asks for no row while the session has no capture", async () => {

@@ -315,7 +315,7 @@
   position: absolute;
   inset: 0;
   z-index: var(--z-popover);
-  outline: var(--pad-1) solid var(--accent);
+  outline: 1px solid var(--accent);
   pointer-events: none;
 }
 

@@ -37,7 +37,7 @@ describe("terminal.css", () => {
     expect(ring).toContain('content: ""');
     expect(ring).toContain("position: absolute");
     expect(ring).toContain("z-index: var(--z-popover)");
-    expect(ring).toContain("outline: var(--pad-1) solid var(--accent)");
+    expect(ring).toContain("outline: 1px solid var(--accent)");
     expect(ring).toContain("pointer-events: none");
     // Outside the pane's box: an inset ring would cover the first column and the first row of the grid.
     expect(ring).not.toContain("outline-offset");

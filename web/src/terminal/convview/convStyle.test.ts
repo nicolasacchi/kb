@@ -44,6 +44,15 @@ describe("convview stylesheets", () => {
     expect(Number(least![1])).toBeGreaterThanOrEqual(24);
   });
 
+  it("the desktop's column, its wide blocks and its prose follow the one width; the phone's do not", () => {
+    const css = read("convview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const column = css.slice(css.indexOf(".kb-convview:not([data-phone]) > .kb-convview__body > .kb-convview__scroll > * {"));
+    expect(column.slice(0, column.indexOf("}"))).toMatch(/--kbcv-wide:[^;]*var\(--kbcv-col\)[^;]*;\s*max-width:\s*calc\(var\(--kbcv-col\)/);
+    expect(all).not.toMatch(/max-width:[^;]*100ch(?!\))/);
+    expect(read("convMarkdown.css")).toMatch(/max-width:\s*var\(--kbcv-col, 100ch\)/);
+    expect(css).not.toContain("[data-full]");
+  });
+
   it("carries no hex or rgb colour literal and no z-index number", () => {
     for (const [f, s] of CSS) {
       const code = s.replace(/\/\*[\s\S]*?\*\//g, "");

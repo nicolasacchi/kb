@@ -13,6 +13,7 @@ import {
   READER_FONT_KEY,
   READER_FULL_KEY,
   READER_SCROLL,
+  READER_WIDTH_KEY,
   closeReader,
   openReader,
   readerMode,
@@ -36,6 +37,7 @@ import {
 //   scroll  the wheel and the Shift keys scroll the reader, nothing chains to the page;
 //   copy    a selection survives a new turn and copies; one button copies the conversation;
 //   size    its own text size, 10 to 28, absent = the terminal's;
+//   width   the text is as wide as the reader drags it, and what is read stays where it is;
 //   run     arming Run leaves its button where it is, and the Escape that disarms it is not the agent's;
 //   cover   full screen, Tab stays in the panel and the page behind it takes no focus;
 //   back    switched away from with the reader open, a terminal opens it again on the way back.
@@ -600,6 +602,145 @@ test.describe("READER run, desktop 1600x800", () => {
     await expect.poll(() => typedInto(stats)).toContain("z");
     expect(typedInto(stats), "one Escape for the button, one for the agent").toBe("\u001bz");
     await expect(page.locator(READER)).toBeVisible();
+  });
+});
+
+// Room for well over the reading width (100 characters) at the terminal's 14 px.
+test.describe("READER width, desktop 1700x900", () => {
+  test.use({ viewport: { width: 1700, height: 900 }, reducedMotion: "reduce" });
+
+  const WIDE_TEXT = [
+    // Tall, so that there is text under the place that is read at every width.
+    ...Array.from({ length: 8 }, (_, i) => `Synthetic paragraph ${i}. ${"words that wrap at the width of the column ".repeat(12)}`),
+    `\`\`\`sh\nsynthetic-tool ${"--a-long-option value ".repeat(20)}\n\`\`\``,
+    "| one | two | three | four |\n|---|---|---|---|\n| " + Array.from({ length: 4 }, () => "a cell with a good many words in it that has to wrap somewhere").join(" | ") + " |",
+    `unbroken-${"x".repeat(260)}`,
+  ].join("\n\n");
+  const LEFT = '[data-testid="convview-edge-left"]';
+  const RIGHT = '[data-testid="convview-edge-right"]';
+  const WIDTH = '[data-testid="convview-width"]';
+
+  /** The column between its two edges, the list's own box, and every part of the text that leaves the list. */
+  const layout = (page: Page): Promise<{ width: number; middle: number; list: number; listMiddle: number; sideways: number; out: string[]; prosePast: number }> =>
+    page.evaluate(
+      (sel) => {
+        const list = document.querySelector<HTMLElement>(sel.scroll)!;
+        const box = list.getBoundingClientRect();
+        const [l, r] = [document.querySelector(sel.left)!.getBoundingClientRect().right, document.querySelector(sel.right)!.getBoundingClientRect().left];
+        const parts = Array.from(list.querySelectorAll<HTMLElement>(".kb-convview__turn, .kb-convview__turnhead, .kb-cvmd > *"));
+        const prose = Array.from(list.querySelectorAll<HTMLElement>(".kb-cvmd > p"));
+        return {
+          width: r - l,
+          middle: (l + r) / 2,
+          list: list.clientWidth,
+          listMiddle: box.left + list.clientWidth / 2,
+          sideways: list.scrollWidth - list.clientWidth,
+          out: parts.filter((p) => p.getBoundingClientRect().right > box.left + list.clientWidth + 1 || p.getBoundingClientRect().left < box.left - 1).map((p) => p.className),
+          prosePast: Math.max(...prose.map((p) => p.getBoundingClientRect().right - r)),
+        };
+      },
+      { scroll: READER_SCROLL, left: LEFT, right: RIGHT },
+    );
+  const fits = async (page: Page, what: string): Promise<number> => {
+    const m = await layout(page);
+    const note = `${what}: ${JSON.stringify(m)}`;
+    expect(m.sideways, note).toBeLessThanOrEqual(0);
+    expect(m.out, note).toEqual([]);
+    expect(m.prosePast, note).toBeLessThanOrEqual(1);
+    expect(Math.abs(m.middle - m.listMiddle), `centred, ${note}`).toBeLessThanOrEqual(1);
+    return m.width;
+  };
+
+  test("width: an edge is dragged and stays under the pointer, the turn being read stays, a reload keeps it; least, reading and full width hold everything; the grid is not asked", async ({ page }) => {
+    const { grid } = await open(page, { mode: "full", lastText: WIDE_TEXT });
+    await openReader(page);
+    await loaded(page);
+    const before = await termGrid(page);
+    const reading = await fits(page, "the reading width");
+    expect(await stored(page, READER_WIDTH_KEY)).toBeNull();
+
+    // Read from the start of a turn in the middle of what is loaded.
+    await page.locator(READER_SCROLL).evaluate((e) => {
+      e.scrollTop = Math.max(0, e.scrollTop - 1_200);
+    });
+    await loaded(page);
+    const near = (await readingPlace(page))!;
+    await page.locator(READER_SCROLL).evaluate((e, by) => {
+      e.scrollTop += by;
+    }, near.offset);
+    await page.waitForTimeout(200);
+    const place = (await readingPlace(page, near.id))!;
+    expect(Math.abs(place.offset)).toBeLessThanOrEqual(2);
+    expect(await atEnd(page)).toBe(false);
+
+    // Seen under the pointer only.
+    const line = (): Promise<string> => page.locator(LEFT).evaluate((e) => getComputedStyle(e, "::before").opacity);
+    expect(await line()).toBe("0");
+    const edge = (await page.locator(LEFT).boundingBox())!;
+    const from = { x: edge.x + edge.width / 2, y: edge.y + edge.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await expect.poll(line).toBe("1");
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i += 1) {
+      await page.mouse.move(from.x - 12 * i, from.y);
+      await page.waitForTimeout(20);
+      const now = (await readingPlace(page, place.id))!;
+      expect(Math.abs(now.offset - place.offset), `the turn being read, ${12 * i} px on`).toBeLessThanOrEqual(2);
+    }
+    expect(await stored(page, READER_WIDTH_KEY), "nothing is stored before the end of the drag").toBeNull();
+    const moved = (await page.locator(LEFT).boundingBox())!;
+    expect(Math.abs(moved.x + moved.width / 2 - (from.x - 120)), "the edge is under the pointer").toBeLessThanOrEqual(1);
+    await page.mouse.up();
+    const wide = await fits(page, "dragged");
+    expect(Math.abs(wide - reading - 240)).toBeLessThanOrEqual(2);
+    await page.waitForTimeout(300);
+    expect(Math.abs((await readingPlace(page, place.id))!.offset - place.offset)).toBeLessThanOrEqual(2);
+
+    await page.reload();
+    await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await awaitFitSettled(page);
+    await openReader(page);
+    await loaded(page);
+    await expect(page.locator(LEFT)).toBeAttached();
+    expect(Math.abs((await fits(page, "after a reload")) - wide)).toBeLessThanOrEqual(1);
+    await expect.poll(() => atEnd(page)).toBe(true);
+
+    // Followed at its end, it stays there at every width. The keyboard is on the right edge.
+    await page.locator(RIGHT).focus();
+    await page.keyboard.press("Home");
+    await expect(page.locator(RIGHT)).toHaveAttribute("aria-valuetext", "60 characters per line");
+    await expect.poll(() => atEnd(page)).toBe(true);
+    expect(await fits(page, "the least width")).toBeLessThan(reading);
+    await page.locator(LEFT).dblclick();
+    await expect.poll(() => stored(page, READER_WIDTH_KEY)).toBeNull();
+    expect(Math.abs((await fits(page, "a double click")) - reading)).toBeLessThanOrEqual(1);
+
+    // Full is all the room, in this window and in another one.
+    await page.locator(WIDTH).click();
+    await expect(page.locator(WIDTH)).toHaveAccessibleName("Reading width");
+    for (const width of [1700, 1300]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => layout(page).then((m) => Math.round(m.list - m.width)), { message: `only the list's padding is left at ${width}` }).toBe(32);
+      await fits(page, `the full width at ${width}`);
+      await expect.poll(() => atEnd(page)).toBe(true);
+    }
+    await page.locator(WIDTH).click();
+    expect(Math.abs((await fits(page, "back to the reading width")) - reading)).toBeLessThanOrEqual(1);
+
+    // The right edge can be taken beside a prompt too: its band is only painted there.
+    const besidePrompt = (): Promise<string | null | undefined> =>
+      page.evaluate(
+        (sel) => {
+          const prompt = Array.from(document.querySelectorAll(`${sel.scroll} .kb-convview__turn--human`)).at(-1)!;
+          prompt.scrollIntoView({ block: "center" });
+          const [strip, band] = [document.querySelector(sel.right)!.getBoundingClientRect(), prompt.getBoundingClientRect()];
+          return document.elementFromPoint(strip.left + strip.width / 2, band.top + band.height / 2)?.getAttribute("data-testid");
+        },
+        { scroll: READER_SCROLL, right: RIGHT },
+      );
+    await expect.poll(besidePrompt).toBe("convview-edge-right");
+    expect(await termGrid(page), "the terminal keeps its grid").toEqual(before);
+    expect(grid).toEqual([]);
   });
 });
 

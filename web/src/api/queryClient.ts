@@ -290,7 +290,20 @@ export const queryClient = new QueryClient({
 //                                   is hidden), every 2 s while a job is being
 //                                   ended, none at all on a host without the queue.
 //                                   Go first and Stop put their answer in.
-//   ["term", "changes", id, base]  the changed files of a terminal's folder
+//   ["term", "copies", id]         the copies (git worktrees) of a terminal's
+//                                   repository (`GET /api/terms/{id}/copies`,
+//                                   `terminal/changesview/copies.ts`). No event
+//                                   says that one was made: read when the Changes
+//                                   tab opens, on its Read again button, and when
+//                                   Review changes has nothing to show.
+//   ["term", "copyroots", id, filesAt]  which folders are copies of its
+//                                   repository, and what is not committed in
+//                                   those the session touched: for the links of
+//                                   its conversation to kb-code
+//                                   (`terminal/convview/useCopyRoots.ts`). Once
+//                                   for each file list of the session.
+//   ["term", "changes", id, base, copy?]  the changed files of a terminal's folder,
+//                                   or of a copy of its repository
 //                                   (`GET /api/terms/{id}/changes`,
 //                                   `terminal/changesview/useChanges.ts`). No
 //                                   event says that a file was written, and a
@@ -309,11 +322,18 @@ export const queryClient = new QueryClient({
 //                                   `session.link` read it again in every
 //                                   browser; polled (1.5 s) only while such a
 //                                   change is under way.
+//   ["terms", "move", sid]          whether a session that runs outside kb can be
+//                                   moved here (`GET /api/terms/move/{sid}`,
+//                                   `components/MoveHere.tsx`): finite staleTime
+//                                   and a poll of 10 s, ONLY on the page of such a
+//                                   session and only where it is on; every second
+//                                   while a move runs.
 //   ["terms", "way-plan", sid, turn]  what "From here" would do at one message
 //                                   (`GET /api/terms/way`), while its sheet is
 //                                   open; the same events read it again.
 //   ["term", "diff", id, path, ...]  one file's lines. For Review changes the key
-//                                   carries the base and the file's stamp, so
+//                                   carries the base, the file's stamp and its
+//                                   copy, so
 //                                   a file that was written again is another
 //                                   key.
 //   ["term", "to-see", id, sid, finished]  what a finished turn left to look at, for

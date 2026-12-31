@@ -135,7 +135,9 @@ export async function speaks(term: string | null): Promise<boolean> {
   const pages = await Promise.race([askPages(lm), late]);
   clearTimeout(timer);
   if (pages === null) return document.hidden;
-  return !isHere() && speaker(pages, term) === me;
+  if (isHere()) return false;
+  // What this page said of itself may be older than that: a focus that leaves from a document's frame tells it nothing.
+  return speaker(pages.map((p) => (p.id === me ? { ...p, here: false } : p)), term) === me;
 }
 
 /** Test seam: another page, that has said nothing yet. */

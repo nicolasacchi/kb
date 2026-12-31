@@ -173,6 +173,8 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         unresponsive: entry.unresponsive,
         ended: entry.ended.clone(),
         memory: entry.memory.clone(),
+        // The listing alone knows it (`runner::place`).
+        place: None,
         meta: entry.meta.clone(),
     }
 }

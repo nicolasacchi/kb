@@ -56,6 +56,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::runner::copies;
 use crate::runner::files::{self, split_path};
 use crate::runner::upload::FILE_MAX_BYTES;
 use crate::runner::RunnerError;
@@ -94,6 +95,19 @@ fn too_large(bytes: u64) -> FsDiffData {
 pub fn fs_diff(root: &Path, path: &str, base: Option<FsBase>) -> Result<FsDiffData, RunnerError> {
     let path_env = std::env::var_os("PATH").unwrap_or_default();
     fs_diff_in(root, path, base, &path_env)
+}
+
+/// [`fs_diff`] in the copy `copy` of the repository `cwd` is in.
+pub fn fs_diff_of(
+    cwd: &Path,
+    copy: Option<&str>,
+    path: &str,
+    base: Option<FsBase>,
+) -> Result<FsDiffData, RunnerError> {
+    match copy {
+        None => fs_diff(cwd, path, base),
+        Some(id) => fs_diff(Path::new(&copies::find(cwd, id)?.folder), path, base),
+    }
 }
 
 /// [`fs_diff`] with an explicit `PATH` to look `git` up in (and hand to it).
@@ -458,6 +472,17 @@ pub(super) struct BranchBase {
     pub(super) is_head: bool,
 }
 
+/// What a branch has that no default branch has: see [`Ctx::own_commits`].
+#[derive(Default)]
+pub(super) struct OwnCommits {
+    pub(super) count: Option<u32>,
+    /// It is the default branch itself.
+    pub(super) on_default: bool,
+    /// What to compare it with; only when `count` is above 0, and never for the
+    /// default branch.
+    pub(super) compare_with: Option<String>,
+}
+
 pub(super) struct Ctx {
     git: PathBuf,
     root: PathBuf,
@@ -469,7 +494,7 @@ pub(super) struct Ctx {
 pub(super) struct Out {
     pub(super) code: Option<i32>,
     pub(super) stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub(super) stderr: Vec<u8>,
     /// True iff stdout reached `cap + 1` bytes and git was killed.
     pub(super) capped: bool,
 }
@@ -553,10 +578,90 @@ impl Ctx {
     }
 
     /// Run a git command that takes no path and answers in a line.
-    fn ask(&self, args: &[&str]) -> Result<Out, RunnerError> {
+    pub(super) fn ask(&self, args: &[&str]) -> Result<Out, RunnerError> {
         let mut argv = vec!["--no-pager", "-c", "core.fsmonitor=false"];
         argv.extend_from_slice(args);
         self.spawn(&argv, None, STDERR_CAP)
+    }
+
+    /// [`ask`](Self::ask) for an answer that is a list.
+    pub(super) fn ask_list(&self, args: &[&str], cap: usize) -> Result<Out, RunnerError> {
+        let mut argv = vec!["--no-pager", "-c", "core.fsmonitor=false"];
+        argv.extend_from_slice(args);
+        self.spawn(&argv, None, cap)
+    }
+
+    /// The commits `branch` (none: a detached HEAD) has of its own. Those of the
+    /// default branch itself are the ones the remote's does not have; without a
+    /// remote there is nothing to count them from. `None` for what cannot be told.
+    ///
+    /// A commit counts when no default branch has it, neither the remote's nor a
+    /// local one: a copy made from a main folder that was not pushed yet has not
+    /// written the commits it began with.
+    pub(super) fn own_commits(&self, branch: Option<&str>) -> OwnCommits {
+        let Ok(Some(base)) = self.branch_base() else {
+            return OwnCommits::default();
+        };
+        let default = base.label.strip_prefix("origin/").unwrap_or(&base.label);
+        let on_default = branch == Some(default);
+        let locals: Vec<String> = if !on_default {
+            ["main", "master", default]
+                .into_iter()
+                .filter(|name| Some(*name) != branch)
+                .map(|name| format!("^refs/heads/{name}"))
+                .collect()
+        } else if base.label.starts_with("origin/") {
+            Vec::new()
+        } else {
+            return OwnCommits {
+                on_default,
+                ..OwnCommits::default()
+            };
+        };
+        let mut argv = vec![
+            "rev-list",
+            "--count",
+            "--ignore-missing",
+            HEAD,
+            "^refs/remotes/origin/HEAD",
+        ];
+        argv.extend(locals.iter().map(String::as_str));
+        argv.push("--");
+        let count = self.count(&argv);
+        OwnCommits {
+            count,
+            on_default,
+            compare_with: branch
+                .filter(|_| !on_default && count > Some(0))
+                .and_then(|_| self.nearest(default)),
+        }
+    }
+
+    /// The default branch `default` as a name to compare HEAD with: the local
+    /// one or the remote's, whichever leaves fewer commits that are not of this
+    /// branch. The local one when both leave the same.
+    fn nearest(&self, default: &str) -> Option<String> {
+        let ahead = |full: String| {
+            let range = format!("{full}..HEAD");
+            self.count(&["rev-list", "--count", &range, "--"])
+        };
+        [
+            (default.to_string(), format!("refs/heads/{default}")),
+            (
+                format!("origin/{default}"),
+                format!("refs/remotes/origin/{default}"),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, full)| Some((ahead(full)?, name)))
+        .min_by_key(|(n, _)| *n)
+        .map(|(_, name)| name)
+    }
+
+    /// The number a git command prints; `None` when it fails.
+    fn count(&self, argv: &[&str]) -> Option<u32> {
+        let out = self.ask(argv).ok().filter(|out| out.code == Some(0))?;
+        std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
     }
 
     /// Run `git -C <root> <args…> -- <rel>` under the deadline and cap.

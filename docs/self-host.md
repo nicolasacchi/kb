@@ -1884,9 +1884,10 @@ artifacts. When a release touches the terminal tier, update them in this order:
 
 A new daemon talking to an older runner does not break: a runner that predates
 an op or a request field answers with a typed refusal the SPA shows as "update the
-runner". Six cases exist today: the per-file diff (`GET /api/terms/{id}/diff`,
-also when only its `base` is unknown) and the list of changed files
-(`GET /api/terms/{id}/changes`) answer 200 `{"state":"runner-too-old"}`, running a command
+runner". Seven cases exist today: the per-file diff (`GET /api/terms/{id}/diff`,
+also when only its `base` or `copy` is unknown), the list of changed files
+(`GET /api/terms/{id}/changes`, also when only its `copy` is) and the list of copies
+(`GET /api/terms/{id}/copies`) answer 200 `{"state":"runner-too-old"}`, running a command
 (`POST /api/terms/{id}/exec`, off unless `[terminal] exec = true`) answers 200
 `{"state":"runner-too-old"}` with empty output, a Files request for an extra
 `browse_roots` location and the recent-files listing

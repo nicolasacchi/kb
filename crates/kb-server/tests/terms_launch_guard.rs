@@ -203,6 +203,18 @@ fn spawn_fake_with(
                         rows.lock().unwrap().push(row(&id, false));
                         serde_json::json!({"status": "ok", "data": {"id": id}})
                     }
+                    "place" if req["cwd"] == "/copies/login" => serde_json::json!({
+                        "status": "ok",
+                        "data": {"main": "/work/My_App", "root": "/copies/login", "copy": "login"}
+                    }),
+                    // A first look at a slow disk: longer than a launch waits.
+                    "place" if req["cwd"] == "/copies/slow" => {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        serde_json::json!({
+                            "status": "ok",
+                            "data": {"main": "/work/My_App", "root": "/copies/slow", "copy": "slow"}
+                        })
+                    }
                     _ => serde_json::json!({
                         "status": "err", "code": "not-found", "message": "no script"
                     }),
@@ -915,6 +927,108 @@ async fn the_operators_rules_go_with_a_launch_unless_it_leaves_them_out() {
             "{body}"
         );
     }
+}
+
+/// A copy may lie anywhere; its rules are those of the main folder, under the name
+/// as it is spelled there. A runner that cannot say where it is changes nothing.
+#[tokio::test]
+async fn a_launch_in_a_copy_goes_with_the_rules_of_the_main_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let asked = || {
+        let ops = fake.ops.lock().unwrap();
+        ops.iter().filter(|op| *op == "place").count()
+    };
+    let (status, v) = put_rules(addr, 0, Some("My_App"), "Tests run in CI only.").await;
+    assert_eq!(status, 200, "{v}");
+    for (harness, cwd, project, asks) in [
+        ("claude", "/work/My_App/web", true, 0),
+        ("claude", "/copies/login", true, 1),
+        // Known by now.
+        ("omp", "/copies/login", true, 1),
+        ("omp", "/copies/other", false, 2),
+    ] {
+        let body = serde_json::json!({"harness": harness, "cwd": cwd}).to_string();
+        let (status, v) = launch(addr, &body).await;
+        assert_eq!(status, 201, "{v}");
+        let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+        let rules = sent.get("rules").and_then(|r| r.as_str());
+        let has = rules.is_some_and(|r| r.contains("In the project My_App:"));
+        assert_eq!((has, asked()), (project, asks), "{cwd}");
+    }
+
+    let read = |query: &str| {
+        let url = format!("http://{addr}/api/term-rules{query}");
+        let ask = reqwest::Client::new()
+            .get(url)
+            .header("Origin", format!("http://{addr}"))
+            .header("x-kb-intent", "terminal");
+        async move {
+            let resp = ask.send().await.unwrap();
+            let status = resp.status().as_u16();
+            (status, resp.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+    let (_, v) = read("?cwd=/copies/login").await;
+    assert_eq!(v["main"], "/work/My_App", "{v}");
+    for none in ["", "?cwd=/copies/other"] {
+        let (status, v) = read(none).await;
+        assert_eq!((status, v.get("main")), (200, None), "{v}");
+    }
+    assert_eq!(read("?cwd=copies/login").await.0, 400);
+
+    // The form waits for a slow disk: what it does not name would go along all the
+    // same. The launch after it has the answer already.
+    let (_, v) = read("?cwd=/copies/slow").await;
+    assert_eq!(v["main"], "/work/My_App", "{v}");
+    let body = serde_json::json!({"harness": "claude", "cwd": "/copies/slow"}).to_string();
+    assert_eq!(launch(addr, &body).await.0, 201);
+    let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+    assert!(sent["rules"].as_str().unwrap().contains("My_App"), "{sent}");
+}
+
+/// One project for the terminal and for the session that runs in it, before
+/// anything of it was saved.
+#[tokio::test]
+async fn a_new_copy_stands_with_its_main_folder_everywhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut copy = row("copy0001", false);
+    copy["cwd"] = "/copies/login".into();
+    copy["place"] = serde_json::json!({
+        "main": "/work/My_App", "root": "/copies/login", "copy": "login", "branch": "fix/login"
+    });
+    let fake = spawn_fake(
+        tmp.path(),
+        vec![copy, row("plain001", false)],
+        ListMode::Rows,
+    );
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let v = list_terms(addr).await;
+    let of = |n: usize, key: &str| v["terms"][n].get(key).cloned().unwrap_or_default();
+    assert_eq!(of(0, "project"), "my-app", "{v}");
+    assert_eq!(of(0, "project_slug"), "my-app", "{v}");
+    assert_eq!(of(0, "place")["branch"], "fix/login", "{v}");
+    // A runner that says nothing of a folder leaves the row as it was.
+    for key in ["project", "project_slug", "place"] {
+        assert!(of(1, key).is_null(), "{key}: {v}");
+    }
+
+    let http = reqwest::Client::new();
+    let beat = http
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", "http://localhost:4000")
+        .json(&serde_json::json!({
+            "v": 1, "session_id": "s-copy", "harness": "omp", "event": "start",
+            "at": chrono::Utc::now().to_rfc3339(), "cwd": "/copies/login"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(beat.status().is_success(), "{}", beat.status());
+    let live = http.get(format!("http://{addr}/api/sessions/live-status"));
+    let live: serde_json::Value = live.send().await.unwrap().json().await.unwrap();
+    assert_eq!(live["sessions"][0]["project"], "my-app", "{live}");
 }
 
 #[tokio::test]

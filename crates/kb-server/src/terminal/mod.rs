@@ -49,11 +49,13 @@ mod links_tests;
 pub mod look;
 pub mod looked;
 pub mod media;
+pub(crate) mod move_in;
 pub(crate) mod open_terms;
 pub mod operator_input;
 pub mod pause;
 pub mod pause_rows;
 pub mod pause_tick;
+pub(crate) mod places;
 pub mod prompts;
 pub mod pulls;
 pub mod push;
@@ -100,6 +102,9 @@ pub struct TerminalState {
     /// What the runner said last of the programs that hold a session, and the
     /// sessions started a moment ago. In memory only; see [`holders`].
     pub(crate) holders: holders::HoldersState,
+    /// The sessions that move here from outside kb, and how the last moves went.
+    /// In memory only; see [`move_in`].
+    pub(crate) moves: move_in::MovesBook,
     /// T12 — live WebSocket socket count (`ws::MAX_TERM_SOCKETS`) and
     /// the `term.ended` id dedup set (`events::EndedSet`). In memory
     /// only (LF-7).
@@ -208,4 +213,7 @@ pub struct TerminalState {
     /// What Claude Code's status line last said about its plan. In memory
     /// only (LF-7); see [`usage_limits`].
     pub(crate) claude_windows: usage_limits::ClaudeWindows,
+    /// Where the folders of the terminals stand in git, as the runner said. In
+    /// memory only (LF-7); see [`places`].
+    pub(crate) places: places::Places,
 }

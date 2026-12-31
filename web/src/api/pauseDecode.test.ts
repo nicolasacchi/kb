@@ -143,6 +143,15 @@ describe("decodeTermRow carries the new facts", () => {
     expect(decodeTermRow({ ...base, project: "kb" })?.project).toBe("kb");
     for (const project of [undefined, null, "", 7]) expect(decodeTermRow({ ...base, project })?.project).toBeUndefined();
   });
+  it("keeps where its folder stands in git, and nothing that is not of that shape", () => {
+    const place = { main: "/w/My_App", root: "/t/login", copy: "login", branch: "fix/login" };
+    const row = decodeTermRow({ ...base, project: "shop", project_slug: "my-app", place });
+    expect([row?.project_slug, row?.place]).toEqual(["my-app", place]);
+    expect(decodeTermRow({ ...base, place: { main: null } })?.place).toEqual({ main: null });
+    expect(decodeTermRow({ ...base, place: { main: "/w/a", copy: "", branch: 7 } })?.place).toEqual({ main: "/w/a" });
+    for (const odd of [undefined, null, "x", {}, { main: 7 }]) expect(decodeTermRow({ ...base, place: odd })?.place).toBeUndefined();
+    expect(decodeTermRow({ ...base, project_slug: "" })?.project_slug).toBeUndefined();
+  });
   it("an older daemon's row has none of them", () => {
     const r = decodeTermRow(base);
     expect(r?.ended).toBeUndefined();

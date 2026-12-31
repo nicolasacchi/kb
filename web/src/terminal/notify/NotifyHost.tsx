@@ -273,8 +273,13 @@ export default function NotifyHost(): ReactElement | null {
     };
     const toasted = changed.filter((e) => !onPage.has(e.termId));
     for (const e of events) keep(e, toasted, { toast: toast.info(eventText(e), { label: eventLabel(e), onClick: goTo(e) }) });
-    // A push message to this browser says the same a few seconds later. It knows no terminal without a session.
-    const rung = wantOs ? changed.filter((e) => ids.get(e.termId)?.sid === null || !pushTells(e.kind)) : [];
+    // A push message to this browser says the same a few seconds later. It knows no terminal without a session, and
+    // tells nothing of a session that is over.
+    const pushed = (e: TermEvent): boolean => {
+      const row = ids.get(e.termId);
+      return row?.sid !== null && row?.state !== "finished" && pushTells(e.kind);
+    };
+    const rung = wantOs ? changed.filter((e) => !pushed(e)) : [];
     for (const e of fold(rung)) {
       if (!mayRing(e.kind === "summary" ? e.asks > 0 : e.kind === "asks")) continue;
       const term = e.kind === "summary" ? null : e.termId;

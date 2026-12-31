@@ -80,6 +80,14 @@
     margin-block: var(--pad-1);
     font-weight: 600;
   }
+  /* As high as that button with its margins, so the page below stays where it is. */
+  :root:root .kb-sp__move {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 0;
+    min-height: calc(var(--touch-min) + 2 * var(--pad-1));
+  }
   :root:root .kb-sp__sub a {
     display: inline-flex;
     align-items: center;

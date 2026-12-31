@@ -6,12 +6,14 @@ import {
   FULL_KEY,
   KINDS_KEY,
   STRIP_KEY,
+  WIDTH_KEY,
   getFoldWork,
   getFont,
   getFull,
   getKinds,
   getPrefsSnapshot,
   getStrip,
+  getWidth,
   prefs,
   resetPrefsSnapshotForTests,
   setFoldWork,
@@ -19,8 +21,10 @@ import {
   setFull,
   setKinds,
   setStrip,
+  setWidth,
   type StorageLike,
 } from "./convViewPrefs";
+import { READING } from "./convWidth";
 
 function mem(seed: Record<string, string> = {}): StorageLike & { data: Map<string, string> } {
   const data = new Map(Object.entries(seed));
@@ -57,6 +61,24 @@ describe("text size", () => {
 
   it("a stored value outside that reads as absent", () => {
     for (const bad of ["9", "29", "14.5", "\"18\"", "{", "null"]) expect(getFont(mem({ [FONT_KEY]: bad })), bad).toBeNull();
+  });
+});
+
+describe("width", () => {
+  it("is characters per line, or full with the characters to go back to; the reading width removes the key", () => {
+    const s = mem();
+    expect(getWidth(s)).toEqual(READING);
+    setWidth({ ch: 82.5, full: true }, s);
+    expect(getWidth(s)).toEqual({ ch: 82.5, full: true });
+    setWidth({ ch: 5, full: false }, s);
+    expect(getWidth(s)).toEqual({ ch: 82.5, full: true });
+    setWidth(READING, s);
+    expect(s.data.has(WIDTH_KEY)).toBe(false);
+  });
+
+  it("anything else that is stored reads as the reading width", () => {
+    for (const bad of ["{", "null", "120", '{"ch":"120"}', '{"ch":59}', '{"ch":1001}', '{"full":true}']) expect(getWidth(mem({ [WIDTH_KEY]: bad })), bad).toEqual(READING);
+    expect(getWidth(throwing)).toEqual(READING);
   });
 });
 

@@ -247,6 +247,10 @@ pub(super) struct ClaudeRecord {
     pub kind: Option<String>,
     /// The start time (clock ticks) of the process that wrote it.
     pub start: String,
+    /// What it does now, in the harness's own word.
+    pub status: Option<String>,
+    /// Since when, as written.
+    pub status_since: Option<String>,
 }
 
 /// One look at `<sessions>/<pid>.json`.
@@ -337,6 +341,8 @@ fn parse_claude_record(bytes: &[u8], pid: u32) -> Result<ClaudeRecord, Option<St
         cwd: text("cwd"),
         kind: text("kind"),
         start,
+        status: text("status"),
+        status_since: v.get("statusUpdatedAt").map(ToString::to_string),
     })
 }
 

@@ -125,6 +125,13 @@ describe("terms API", () => {
     expect(calls[0].init?.method).toBeUndefined();
   });
 
+  it("listTermsEnvelope says that a session can be moved here only for a plain true", async () => {
+    for (const [move_in, want] of [[true, true], [false, false], ["true", false], [undefined, false]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ terms: [], move_in }), { status: 200 })));
+      expect((await listTermsEnvelope()).moveIn).toBe(want);
+    }
+  });
+
   it("listTermsEnvelope keeps the limit only when both fields are valid", async () => {
     mockFetch(() => jsonResponse(200, { terms: [], max_terms: 8, live_count: 3 }));
     expect((await listTermsEnvelope()).limit).toEqual({ max: 8, live: 3 });

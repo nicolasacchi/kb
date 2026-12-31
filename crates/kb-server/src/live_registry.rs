@@ -479,6 +479,23 @@ struct PendingClaim {
     bind_at: i64,
 }
 
+/// Make of `r` what an `end` beat would have made of it.
+fn end_row(r: &mut LiveRow, now_unix: i64) -> RecordOutcome {
+    let before = Before::of(Some(&*r), now_unix);
+    r.holder = Holder::Ended;
+    r.last_activity_unix = now_unix;
+    r.touched_unix = now_unix;
+    Asks::end(r, now_unix);
+    // As after an `end` beat, the newest thing heard of its terminal.
+    r.claimed_since_unix = r.claimed_since_unix.map(|_| now_unix);
+    r.last_tool = None;
+    r.background = None;
+    r.status = None;
+    r.first_prompt = None;
+    r.told = None;
+    before.outcome(r, now_unix)
+}
+
 impl LiveRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -1189,21 +1206,26 @@ impl LiveRegistry {
             {
                 continue;
             }
-            let before = Before::of(Some(&*r), now_unix);
-            r.holder = Holder::Ended;
-            r.last_activity_unix = now_unix;
-            r.touched_unix = now_unix;
-            Asks::end(r, now_unix);
-            // As after an `end` beat, the newest thing heard of its terminal.
-            r.claimed_since_unix = r.claimed_since_unix.map(|_| now_unix);
-            r.last_tool = None;
-            r.background = None;
-            r.status = None;
-            r.first_prompt = None;
-            r.told = None;
-            ended.push(before.outcome(r, now_unix));
+            ended.push(end_row(r, now_unix));
         }
         ended
+    }
+
+    /// End the row of `sid`, whose program the runner saw end. Not when
+    /// something was heard of the session after `heard` (receipt clock): another
+    /// program may have it by then. `None` when it had ended already.
+    pub fn end_unless_heard_since(
+        &self,
+        sid: &str,
+        heard: i64,
+        now_unix: i64,
+    ) -> Option<RecordOutcome> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = g.get_mut(sid)?;
+        if row.holder == Holder::Ended || row.touched_unix > heard {
+            return None;
+        }
+        Some(end_row(row, now_unix))
     }
 
     /// Whether `sid` is known to have ended. A session nobody has heard of has
@@ -1556,6 +1578,19 @@ pub(crate) mod tests {
             told: None,
             asks: Asks::default(),
         }
+    }
+
+    #[test]
+    fn a_program_seen_to_end_ends_its_row_unless_more_was_heard() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("s1", Holder::Human, 100, 100), 100);
+        assert!(reg.end_unless_heard_since("s1", 99, 120).is_none());
+        assert!(!reg.has_ended("s1"), "somebody has it again");
+        let ended = reg.end_unless_heard_since("s1", 100, 120).unwrap();
+        assert_eq!(ended.state, LiveState::Finished);
+        assert!(reg.has_ended("s1"));
+        assert!(reg.end_unless_heard_since("s1", 200, 130).is_none());
+        assert!(reg.end_unless_heard_since("s2", 200, 130).is_none());
     }
 
     fn with_bg(mut r: LiveRow, agent: u8) -> LiveRow {

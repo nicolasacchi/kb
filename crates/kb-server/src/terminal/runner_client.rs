@@ -120,7 +120,7 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::Copy { .. } => Duration::from_secs(100),
         RunnerRequest::Swap { .. } | RunnerRequest::Swapped { .. } => Duration::from_secs(30),
         // The runner gives git 10 s, and the disk may be slow.
-        RunnerRequest::MakeFolder { .. } => Duration::from_secs(30),
+        RunnerRequest::MakeFolder { .. } | RunnerRequest::Place { .. } => Duration::from_secs(30),
         // SEARCH — the runner stops by itself after 2 s.
         RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
@@ -137,15 +137,20 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
             Duration::from_secs(30)
         }
         // CHGDIFF — the runner's own git deadline is 10 s, for the list as for
-        // one diff. FILERECENT — a bounded depth-3 walk.
+        // one diff, and once more to find the copy a request names. FILERECENT — a bounded depth-3 walk.
         RunnerRequest::FsDiff { .. }
         | RunnerRequest::FsChanges { .. }
+        | RunnerRequest::FsCopies { .. }
         | RunnerRequest::FsRecent { .. } => Duration::from_secs(30),
         // TAILCORE — up to a 16 MiB window read from a spinning disk.
         // AGENTS — or a listing of at most a few hundred files on the same disk.
         RunnerRequest::FsTail { .. } | RunnerRequest::FsAgents { .. } => Duration::from_secs(30),
         // DISPREBIND — one `list` walk plus a small file read per terminal.
         RunnerRequest::TermSessions {} => Duration::from_secs(30),
+        // Ending one: two looks 3 s apart, then up to 15 s for it to be gone.
+        RunnerRequest::OutsideCheck { .. } | RunnerRequest::OutsideEnd { .. } => {
+            Duration::from_secs(30)
+        }
         // The runner gives omp 20 s.
         RunnerRequest::UsageLimits {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
@@ -1059,13 +1064,19 @@ mod tests {
             id: "abcd1234".to_string(),
             path: "a.txt".to_string(),
             base: None,
+            copy: None,
         };
         assert_eq!(op_budget(&diff, base), Duration::from_secs(30));
         let changes = RunnerRequest::FsChanges {
             id: "abcd1234".to_string(),
             base: super::super::wire::ChangesBase::Head,
+            copy: None,
         };
         assert_eq!(op_budget(&changes, base), Duration::from_secs(30));
+        let copies = RunnerRequest::FsCopies {
+            id: "abcd1234".to_string(),
+        };
+        assert_eq!(op_budget(&copies, base), Duration::from_secs(30));
         let recent = RunnerRequest::FsRecent {
             id: "abcd1234".to_string(),
         };

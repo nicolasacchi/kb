@@ -1,0 +1,7 @@
+{
+  "id": "kb",
+  "type": "command",
+  "exec": "~/.config/kb-desktop/kb-bar.sh",
+  "interval": 10,
+  "onClick": "~/.config/kb-desktop/kb-next-hyprland.sh"
+}

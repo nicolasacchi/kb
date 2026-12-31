@@ -28406,6 +28406,7 @@ async fn boot_with_terminal(fake: &FakeRunner) -> (tempfile::TempDir, std::net::
         max_terms: None,
         exec: None,
         pause: None,
+        move_in: None,
     };
     std::fs::create_dir_all(&paths.config).unwrap();
     std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
@@ -29822,6 +29823,7 @@ async fn hint_boot(fake: &FakeRunner) -> (tempfile::TempDir, std::net::SocketAdd
         max_terms: None,
         exec: None,
         pause: None,
+        move_in: None,
     };
     std::fs::create_dir_all(&paths.config).unwrap();
     std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();

@@ -4,6 +4,7 @@
 // id it got there, the address and the time zone it registered and its own choice, so that a subscription the browser
 // renewed by itself, or a device that travelled, is registered again the next time kb is open (`keepSubscribed`).
 
+import type { TermPush } from "../../api/generated/TermPush";
 import { fetchPush, registerPush, removePush } from "./pushApi";
 import { alwaysRings } from "./quietHours";
 
@@ -167,6 +168,15 @@ export async function turnOff(): Promise<void> {
 /** The daemon forgot this device (removed on another one, or a new state): off here too. */
 export function forgotten(): void {
   remember(null);
+}
+
+/** The devices, as the daemon has them. One it no longer knows would wait for messages that never come: off here too. */
+export async function readPush(signal?: AbortSignal): Promise<TermPush> {
+  // From before the question: one that was registered since is not in the answer.
+  const was = registered();
+  const push = await fetchPush(signal);
+  if (was !== null && registered()?.id === was.id && !push.devices.some((d) => d.id === was.id)) forgotten();
+  return push;
 }
 
 /** Once when kb opens: a browser may renew or drop its subscription by itself. Silent; the next opening tries again. */

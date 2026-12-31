@@ -38,7 +38,7 @@ use crate::git::{user_git, Revspec};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store::StoreBlocking;
-use crate::workspace::{self, WorktreeRow, MAIN_WORKTREE_ID};
+use crate::workspace::{self, WorktreeRow, MAIN_WORKTREE_ID, NOT_VISIBLE};
 
 // ── identity ─────────────────────────────────────────────────────────
 
@@ -127,6 +127,26 @@ fn worktree_id_from_admin(admin: &Path) -> String {
         .unwrap_or_else(|| "worktree".to_string())
 }
 
+/// The oracle's answer for a linked checkout's id, from its `.git` file
+/// alone: no git process and no history walk, so a list can ask it for every
+/// copy. `None` when the folder is not a linked checkout this process sees.
+pub(crate) fn linked_id(repo_root: &Path) -> Option<String> {
+    let git_file = repo_root.join(".git");
+    if !git_file.is_file() {
+        return None;
+    }
+    Some(
+        admin_dir_from_gitfile(&git_file)
+            .map(|p| worktree_id_from_admin(&p))
+            .unwrap_or_else(|| {
+                repo_root
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "worktree".to_string())
+            }),
+    )
+}
+
 /// The one oracle. Total: a missing path, a plain directory, a broken
 /// `.git` file and an unreadable gitdir all become [`WorktreeKind::NotARepo`]
 /// (or `linked` with a best-effort admin name) rather than an error a
@@ -138,15 +158,7 @@ pub fn classify(repo_root: &Path) -> WorktreeIdentity {
     let git_file = repo_root.join(".git");
     if git_file.is_file() {
         let admin = admin_dir_from_gitfile(&git_file);
-        let worktree_id = admin
-            .as_ref()
-            .map(|p| worktree_id_from_admin(p))
-            .unwrap_or_else(|| {
-                repo_root
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "worktree".to_string())
-            });
+        let worktree_id = linked_id(repo_root).unwrap_or_else(|| "worktree".to_string());
         let common = workspace::common_dir(repo_root).ok();
         let workspace_id = match &common {
             Some(c) => {
@@ -491,11 +503,16 @@ pub fn path_is_allowed(path: &Path, repos: &[RepoEntry]) -> Result<(), WorktreeE
 
 // ── readiness ────────────────────────────────────────────────────────
 
+/// The issue code and inbox kind of a folder this process cannot see.
+pub const NOT_VISIBLE_CODE: &str = "not-visible";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadinessIssue {
     pub code: &'static str,
     pub message: String,
-    pub command: String,
+    /// Absent when there is nothing to run from here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -517,12 +534,22 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
     let mut issues = Vec::new();
     let path = row.path.as_deref().map(Path::new);
 
+    // Nothing else can be checked, and no command run here would reach it.
+    if row.not_visible {
+        issues.push(ReadinessIssue {
+            code: NOT_VISIBLE_CODE,
+            message: NOT_VISIBLE.into(),
+            command: None,
+        });
+        return issues;
+    }
+
     if let Some(p) = path {
         if p.exists() && !p.join(".git").exists() && !row.bare {
             issues.push(ReadinessIssue {
                 code: "missing-git-link",
                 message: "the checkout has no .git file or directory".into(),
-                command: format!("git worktree repair -- {}", p.display()),
+                command: Some(format!("git worktree repair -- {}", p.display())),
             });
         }
         if row.path.as_deref().is_some() && !row.is_main && !row.bare {
@@ -533,7 +560,7 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
                         issues.push(ReadinessIssue {
                             code: "stale-admin-dir",
                             message: format!("admin dir {} is missing", admin.display()),
-                            command: format!("git worktree repair -- {}", p.display()),
+                            command: Some(format!("git worktree repair -- {}", p.display())),
                         });
                     }
                     Some(admin) => {
@@ -553,7 +580,10 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
                                         "admin gitdir records {recorded}, checkout is at {}",
                                         p.display()
                                     ),
-                                    command: format!("git worktree repair -- {}", p.display()),
+                                    command: Some(format!(
+                                        "git worktree repair -- {}",
+                                        p.display()
+                                    )),
                                 });
                             }
                         }
@@ -566,7 +596,7 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
         issues.push(ReadinessIssue {
             code: "missing-git-link",
             message: "git reported no path for this worktree".into(),
-            command: "git worktree list --porcelain".into(),
+            command: Some("git worktree list --porcelain".into()),
         });
     }
 
@@ -579,7 +609,7 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
         issues.push(ReadinessIssue {
             code: "detached-head",
             message: "HEAD is detached".into(),
-            command: switch,
+            command: Some(switch),
         });
     }
 
@@ -595,7 +625,7 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
         issues.push(ReadinessIssue {
             code: "lock-without-reason",
             message: "locked with no reason — owner unknown".into(),
-            command: format!("git worktree lock --reason=\"<why>\" -- {target}"),
+            command: Some(format!("git worktree lock --reason=\"<why>\" -- {target}")),
         });
     }
 
@@ -606,18 +636,23 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
                     issues.push(ReadinessIssue {
                         code: "branch-behind",
                         message: format!("branch is {n} commit(s) behind its upstream"),
-                        command: "git merge --ff-only @{upstream}".into(),
+                        command: Some("git merge --ff-only @{upstream}".into()),
                     });
                 }
             }
-            if let Ok(dirty) = crate::checkout::dirty_paths(p) {
-                if !dirty.is_empty() {
-                    issues.push(ReadinessIssue {
-                        code: "uncommitted",
-                        message: format!("{} uncommitted path(s)", dirty.len()),
-                        command: "git status --porcelain".into(),
-                    });
-                }
+            match crate::exec::told(|| uncommitted_paths(p)) {
+                Ok(dirty) if !dirty.is_empty() => issues.push(ReadinessIssue {
+                    code: "uncommitted",
+                    message: format!("{} uncommitted path(s)", dirty.len()),
+                    command: Some("git status --porcelain".into()),
+                }),
+                Ok(_) => {}
+                // A failed check is not a clean checkout.
+                Err(_) => issues.push(ReadinessIssue {
+                    code: "not-checked",
+                    message: "uncommitted changes: unknown".into(),
+                    command: Some("git status --porcelain".into()),
+                }),
             }
         }
     }
@@ -627,8 +662,9 @@ pub fn detect_readiness(row: &WorktreeRow, indexed_files: Option<u64>) -> Vec<Re
             issues.push(ReadinessIssue {
                 code: "not-indexed",
                 message: "the live mirror has not indexed this checkout yet".into(),
-                command: "GET /api/repos (wait for file_count > 0) or restart kb-code-server"
-                    .into(),
+                command: Some(
+                    "GET /api/repos (wait for file_count > 0) or restart kb-code-server".into(),
+                ),
             });
         }
     }
@@ -652,6 +688,23 @@ fn indexed_files_for(state: &SharedState, row: &WorktreeRow) -> Option<u64> {
 
 // ── loss preview ─────────────────────────────────────────────────────
 
+/// One check of the loss preview: what it found, or the word `"unknown"`.
+/// A check that did not run must never read as "nothing to lose".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    Found(Vec<String>),
+    Unknown,
+}
+
+impl Serialize for Checked {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Checked::Found(lines) => lines.serialize(s),
+            Checked::Unknown => s.serialize_str("unknown"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LossPreview {
     pub schema: &'static str,
@@ -659,64 +712,83 @@ pub struct LossPreview {
     pub worktree_id: String,
     pub path: Option<String>,
     pub created_by_daemon: bool,
-    pub uncommitted: Vec<String>,
-    pub unpushed: Vec<String>,
-    pub stashes: Vec<String>,
-    pub manual_remove: String,
+    pub not_visible: bool,
+    pub uncommitted: Checked,
+    pub unpushed: Checked,
+    pub stashes: Checked,
+    /// Always [`IGNORED_NOT_CHECKED`]: a removal takes ignored files too.
+    pub ignored_files: &'static str,
+    /// Absent for a folder this process cannot see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual_remove: Option<String>,
 }
 
-pub const LOSS_PREVIEW_SCHEMA: &str = "kbc-worktree-loss/1";
+pub const LOSS_PREVIEW_SCHEMA: &str = "kbc-worktree-loss/2";
+pub const IGNORED_NOT_CHECKED: &str = "not checked";
 
 pub fn loss_preview(row: &WorktreeRow) -> LossPreview {
-    let path = row.path.as_deref().map(Path::new);
-    let uncommitted = path
-        .and_then(|p| crate::checkout::dirty_paths(p).ok())
-        .unwrap_or_default();
-    let unpushed = path
-        .and_then(|p| unpushed_commits(p).ok())
-        .unwrap_or_default();
-    let stashes = path.and_then(|p| stash_list(p).ok()).unwrap_or_default();
-    let manual = match row.path.as_deref() {
-        Some(p) => format!("git worktree remove -- {p}"),
-        None => format!("git worktree remove -- {}", row.id),
+    // Without its own `.git`, git would answer for a repository around it.
+    let here = row
+        .path
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.join(".git").exists());
+    let check = |run: fn(&Path) -> Result<Vec<String>, WorktreeError>| match here {
+        Some(p) => crate::exec::told(|| run(p)).map_or(Checked::Unknown, Checked::Found),
+        None => Checked::Unknown,
     };
+    let manual_remove = (!row.not_visible).then(|| {
+        let target = row.path.as_deref().unwrap_or(&row.id);
+        format!("git worktree remove -- {target}")
+    });
     LossPreview {
         schema: LOSS_PREVIEW_SCHEMA,
         workspace_id: row.workspace_id.clone(),
         worktree_id: row.id.clone(),
         path: row.path.clone(),
         created_by_daemon: row.created_by_daemon,
-        uncommitted,
-        unpushed,
-        stashes,
-        manual_remove: manual,
+        not_visible: row.not_visible,
+        uncommitted: check(uncommitted_paths),
+        unpushed: check(unpushed_commits),
+        stashes: check(stash_list),
+        ignored_files: IGNORED_NOT_CHECKED,
+        manual_remove,
     }
 }
 
-fn unpushed_commits(repo_root: &Path) -> Result<Vec<String>, WorktreeError> {
-    let out = match run_git(
-        repo_root,
-        &["log", "--oneline", "--decorate=no", "@{upstream}..HEAD"],
-    ) {
-        Ok(o) => o,
-        Err(_) => return Ok(Vec::new()),
-    };
-    Ok(out
-        .lines()
+fn lines(out: &str) -> Vec<String> {
+    out.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(str::to_string)
+        .collect()
+}
+
+fn uncommitted_paths(repo_root: &Path) -> Result<Vec<String>, WorktreeError> {
+    // Named, so a `status.showUntrackedFiles=no` cannot hide a new file.
+    let out = run_git(
+        repo_root,
+        &["status", "--porcelain", "--untracked-files=normal"],
+    )?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.get(3..).unwrap_or(l).trim().to_string())
         .collect())
+}
+
+/// An error when there is no upstream to compare with.
+fn unpushed_commits(repo_root: &Path) -> Result<Vec<String>, WorktreeError> {
+    let out = run_git(
+        repo_root,
+        &["log", "--oneline", "--decorate=no", "@{upstream}..HEAD"],
+    )?;
+    Ok(lines(&out))
 }
 
 fn stash_list(repo_root: &Path) -> Result<Vec<String>, WorktreeError> {
     let out = run_git(repo_root, &["stash", "list"])?;
-    Ok(out
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect())
+    Ok(lines(&out))
 }
 
 // ── lifecycle ────────────────────────────────────────────────────────
@@ -796,10 +868,57 @@ fn refresh_workspace(
     workspace_id: &str,
     main_path: &Path,
 ) -> Result<Vec<WorktreeRow>, WorktreeError> {
-    let rows = workspace::enumerate(main_path, workspace_id, repos)?;
+    // One listing at a time, so a slow one cannot write over a newer one.
+    static LISTING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = LISTING.lock();
+    let mut rows = workspace::enumerate(main_path, workspace_id, repos)?;
+    let stored = store.worktrees_for_workspace(workspace_id)?;
+    for row in &mut rows {
+        row.created_by_daemon = stored.iter().any(|s| s.id == row.id && s.created_by_daemon);
+    }
+    rows.sort_by(|a, b| b.is_main.cmp(&a.is_main).then_with(|| a.id.cmp(&b.id)));
+    // A read that found nothing new writes nothing.
+    if rows == stored {
+        return Ok(stored);
+    }
     let now = chrono::Utc::now().timestamp();
     store.replace_worktrees(workspace_id, &rows, now)?;
     Ok(store.worktrees_for_workspace(workspace_id)?)
+}
+
+/// Read the list of copies from git before it is shown, for one workspace or
+/// all: a copy added or removed outside the daemon must be in the answer.
+/// Where git cannot be asked, the last list read stays.
+pub(crate) fn reread(store: &crate::store::Store, repos: &[RepoEntry], only: Option<&str>) {
+    let Ok(workspaces) = store.list_workspaces() else {
+        return;
+    };
+    for ws in &workspaces {
+        if only.is_some_and(|id| id != ws.id) {
+            continue;
+        }
+        crate::exec::told(|| {
+            // A configured checkout of this workspace first: the main one
+            // may be a folder this process does not see.
+            let configured = repos.iter().filter_map(|r| {
+                let (id, _) = store.repo_identity(&r.name).ok().flatten()?;
+                (id == ws.id).then(|| r.path.clone())
+            });
+            let main = main_checkout_path(store, &ws.id).ok();
+            let root = configured.chain(main).find(|p| {
+                p.is_dir()
+                    && workspace::common_dir(p)
+                        .is_ok_and(|c| c.to_string_lossy() == ws.common_dir.as_str())
+            });
+            let Some(root) = root else {
+                return;
+            };
+            if let Err(e) = refresh_workspace(store, repos, &ws.id, &root) {
+                tracing::warn!(workspace = %ws.id, error = %e,
+                    "kb-code: could not read the list of copies; showing the last one");
+            }
+        });
+    }
 }
 
 pub fn create_worktree(
@@ -967,6 +1086,10 @@ pub struct PruneWorkspace {
     pub workspace_id: String,
     pub output: String,
     pub prunable: Vec<WorktreeRow>,
+    /// Copies whose folder this process cannot see. While one of them is not
+    /// locked, git is not asked to prune this repository at all: it would
+    /// drop them as if their folders were gone.
+    pub not_visible: Vec<WorktreeRow>,
 }
 
 pub const PRUNE_SCHEMA: &str = "kbc-worktree-prune/1";
@@ -987,13 +1110,21 @@ pub fn prune_worktrees(
         } else {
             &["worktree", "prune", "--verbose"]
         };
-        let output = run_git(&main, args).unwrap_or_default();
+        let before = refresh_workspace(store, repos, &ws.id, &main)?;
+        // Git never prunes a locked one, so it does not hold the rest back.
+        let hidden = before.iter().filter(|w| w.not_visible && !w.locked).count();
+        let output = if hidden > 0 {
+            format!("{hidden} not visible from here; nothing was pruned in this repository")
+        } else {
+            run_git(&main, args).unwrap_or_else(|e| format!("unknown: {e}"))
+        };
         let rows = refresh_workspace(store, repos, &ws.id, &main)?;
-        let prunable = rows.into_iter().filter(|w| w.prunable).collect();
+        let (not_visible, seen): (Vec<_>, Vec<_>) = rows.into_iter().partition(|w| w.not_visible);
         out.push(PruneWorkspace {
             workspace_id: ws.id,
             output,
-            prunable,
+            prunable: seen.into_iter().filter(|w| w.prunable).collect(),
+            not_visible,
         });
     }
     Ok(PruneResult {
@@ -1015,11 +1146,18 @@ pub fn remove_worktree(
             "the main worktree cannot be removed through the daemon".into(),
         ));
     }
-    if !row.created_by_daemon {
-        let preview = loss_preview(row);
+    // `git worktree remove` of a folder that cannot be seen drops its record.
+    if row.not_visible {
         return Err(WorktreeError::Refused(format!(
-            "worktree {} was not created by this daemon — run {} yourself",
-            row.id, preview.manual_remove
+            "worktree {} is {NOT_VISIBLE}; kb-code will not remove it",
+            row.id
+        )));
+    }
+    if !row.created_by_daemon {
+        return Err(WorktreeError::Refused(format!(
+            "worktree {} was not created by this daemon — run git worktree remove -- {} yourself",
+            row.id,
+            row.path.as_deref().unwrap_or(&row.id)
         )));
     }
     if !preview_seen {
@@ -1087,6 +1225,7 @@ pub struct InboxItem {
 /// workspace table is empty (re-key pending, or a daemon with no
 /// resolved repos yet) rather than pretending there is nothing to see.
 pub fn compose_inbox_lane(state: &SharedState) -> serde_json::Value {
+    reread(&state.store, &state.repos, None);
     let workspaces = match state.store.list_workspaces() {
         Ok(w) => w,
         Err(e) => {
@@ -1109,6 +1248,9 @@ pub fn compose_inbox_lane(state: &SharedState) -> serde_json::Value {
     }
     let open_reviews = state.store.list_open_reviews().unwrap_or_default();
     let mut items: Vec<InboxItem> = Vec::new();
+    // Nothing to do about these from here, so they follow the rest and the
+    // lane's cap cuts them first.
+    let mut hidden: Vec<InboxItem> = Vec::new();
     for ws in &workspaces {
         let rows = match state.store.worktrees_for_workspace(&ws.id) {
             Ok(r) => r,
@@ -1153,9 +1295,21 @@ pub fn compose_inbox_lane(state: &SharedState) -> serde_json::Value {
                     owner: None,
                 });
             }
+            if row.not_visible {
+                hidden.push(InboxItem {
+                    kind: NOT_VISIBLE_CODE,
+                    workspace_id: row.workspace_id.clone(),
+                    worktree_id: row.id.clone(),
+                    path: row.path.clone(),
+                    summary: NOT_VISIBLE.into(),
+                    command: None,
+                    review_id: None,
+                    owner: None,
+                });
+            }
             let indexed = indexed_files_for(state, &row);
             for issue in detect_readiness(&row, indexed) {
-                if issue.code == "lock-without-reason" {
+                if issue.code == "lock-without-reason" || issue.code == NOT_VISIBLE_CODE {
                     continue;
                 }
                 items.push(InboxItem {
@@ -1164,7 +1318,7 @@ pub fn compose_inbox_lane(state: &SharedState) -> serde_json::Value {
                     worktree_id: row.id.clone(),
                     path: row.path.clone(),
                     summary: format!("{}: {}", issue.code, issue.message),
-                    command: Some(issue.command),
+                    command: issue.command,
                     review_id: None,
                     owner: None,
                 });
@@ -1195,6 +1349,7 @@ pub fn compose_inbox_lane(state: &SharedState) -> serde_json::Value {
             }
         }
     }
+    items.append(&mut hidden);
     let truncated = items.len() > crate::unified_inbox::LANE_CAP;
     items.truncate(crate::unified_inbox::LANE_CAP);
     serde_json::json!({
@@ -1288,6 +1443,7 @@ fn json_row(row: &WorktreeRow) -> serde_json::Value {
         "owner": owner,
         "prunable": row.prunable,
         "prunable_reason": row.prunable_reason,
+        "not_visible": row.not_visible,
         "mounted": row.mounted,
         "path_resolution": row.path_resolution,
         "repo": row.repo,
@@ -1300,9 +1456,11 @@ pub async fn list_route(
     Query(q): Query<WorkspaceQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let wanted = q.workspace_id.clone();
+    let repos = state.repos.clone();
     let rows = state
         .store
         .run_blocking(move |store| {
+            reread(store, &repos, wanted.as_deref());
             if let Some(ws) = wanted {
                 store.worktrees_for_workspace(&ws)
             } else {
@@ -1324,20 +1482,21 @@ pub async fn readiness_route(
     let ws = q.workspace_id.clone();
     let id_c = id.clone();
     let repo_ids = state.repo_ids.clone();
-    let row = state
+    let repos = state.repos.clone();
+    let (row, issues) = state
         .store
         .run_blocking(move |store| {
+            reread(store, &repos, ws.as_deref());
             let row = lookup_row(store, ws.as_deref(), &id_c)?;
             let indexed = row.repo.as_deref().and_then(|name| {
                 let repo_id = *repo_ids.get(name)?;
                 store.file_count(repo_id).ok()
             });
-            Ok::<_, WorktreeError>((row, indexed))
+            let issues = detect_readiness(&row, indexed);
+            Ok::<_, WorktreeError>((row, issues))
         })
         .await
         .map_err(ApiError::from)?;
-    let (row, indexed) = row;
-    let issues = detect_readiness(&row, indexed);
     let owner = if row.locked {
         Some(parse_lock_owner(row.lock_reason.as_deref()))
     } else {
@@ -1360,12 +1519,16 @@ pub async fn loss_preview_route(
 ) -> Result<Json<LossPreview>, ApiError> {
     let ws = q.workspace_id.clone();
     let id_c = id.clone();
-    let row = state
+    let repos = state.repos.clone();
+    let preview = state
         .store
-        .run_blocking(move |store| lookup_row(store, ws.as_deref(), &id_c))
+        .run_blocking(move |store| {
+            reread(store, &repos, ws.as_deref());
+            lookup_row(store, ws.as_deref(), &id_c).map(|row| loss_preview(&row))
+        })
         .await
         .map_err(ApiError::from)?;
-    Ok(Json(loss_preview(&row)))
+    Ok(Json(preview))
 }
 
 pub async fn create_route(
@@ -1516,6 +1679,7 @@ pub async fn delete_route(
     let preview = state
         .store
         .run_blocking(move |store| {
+            reread(store, &repos, ws.as_deref());
             let row = lookup_row(store, ws.as_deref(), &id_c)?;
             let before = loss_preview(&row);
             let after = remove_worktree(store, &repos, &row, &confirm, preview_seen)?;
@@ -1825,6 +1989,7 @@ mod tests {
             path_resolution: "exact".into(),
             repo: Some("acme".into()),
             created_by_daemon: false,
+            not_visible: false,
         };
         let issues = detect_readiness(&row, Some(0));
         let codes: Vec<_> = issues.iter().map(|i| i.code).collect();
@@ -1832,22 +1997,24 @@ mod tests {
         assert!(codes.contains(&"lock-without-reason"), "{codes:?}");
         assert!(codes.contains(&"not-indexed"), "{codes:?}");
         assert!(
-            issues
-                .iter()
-                .any(|i| i.code == "detached-head" && i.command.contains("git switch")),
+            issues.iter().any(|i| i.code == "detached-head"
+                && i.command
+                    .as_deref()
+                    .is_some_and(|c| c.contains("git switch"))),
             "{issues:?}"
         );
         assert!(
-            issues
-                .iter()
-                .any(|i| i.code == "lock-without-reason" && i.command.contains("git worktree lock")),
+            issues.iter().any(|i| i.code == "lock-without-reason"
+                && i.command
+                    .as_deref()
+                    .is_some_and(|c| c.contains("git worktree lock"))),
             "{issues:?}"
         );
     }
 
     #[test]
-    fn loss_preview_names_the_manual_remove_command() {
-        let row = WorktreeRow {
+    fn loss_preview_names_the_manual_remove_command_and_says_what_it_could_not_check() {
+        let mut row = WorktreeRow {
             workspace_id: "ws_x".into(),
             id: "feature".into(),
             path: Some("/repos/acme-app-feature".into()),
@@ -1864,12 +2031,57 @@ mod tests {
             path_resolution: "exact".into(),
             repo: Some("acme".into()),
             created_by_daemon: false,
+            not_visible: false,
         };
         let p = loss_preview(&row);
         assert_eq!(
-            p.manual_remove,
-            "git worktree remove -- /repos/acme-app-feature"
+            p.manual_remove.as_deref(),
+            Some("git worktree remove -- /repos/acme-app-feature")
         );
         assert!(!p.created_by_daemon);
+
+        row.not_visible = true;
+        let p = serde_json::to_value(loss_preview(&row)).unwrap();
+        for check in ["uncommitted", "unpushed", "stashes"] {
+            assert_eq!(p[check], "unknown", "{p}");
+        }
+        assert_eq!(p["ignored_files"], "not checked");
+        assert!(p.get("manual_remove").is_none(), "{p}");
+        let issues = detect_readiness(&row, Some(0));
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].message, NOT_VISIBLE);
+        assert_eq!(issues[0].command, None);
+    }
+
+    /// A folder that is there but that git cannot read: every check fails.
+    #[test]
+    fn a_failed_check_is_unknown_and_never_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".git"), "gitdir: /nonexistent/admin\n").unwrap();
+        let row = WorktreeRow {
+            workspace_id: "ws_x".into(),
+            id: "feature".into(),
+            path: Some(tmp.path().display().to_string()),
+            branch: Some("feature".into()),
+            head_sha: None,
+            is_main: false,
+            bare: false,
+            detached: false,
+            locked: false,
+            lock_reason: None,
+            prunable: false,
+            prunable_reason: None,
+            mounted: false,
+            path_resolution: "absent".into(),
+            repo: None,
+            created_by_daemon: false,
+            not_visible: false,
+        };
+        let p = loss_preview(&row);
+        assert_eq!(p.uncommitted, Checked::Unknown);
+        assert_eq!(p.unpushed, Checked::Unknown);
+        assert_eq!(p.stashes, Checked::Unknown);
+        let issues = detect_readiness(&row, None);
+        assert!(issues.iter().any(|i| i.code == "not-checked"), "{issues:?}");
     }
 }

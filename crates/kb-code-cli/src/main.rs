@@ -26622,6 +26622,10 @@ async fn workspaces_cmd(daemon: &str, id: Option<&str>, json: bool) -> Result<()
                 (wt["detached"].as_bool().unwrap_or(false), "detached"),
                 (wt["locked"].as_bool().unwrap_or(false), "locked"),
                 (wt["prunable"].as_bool().unwrap_or(false), "prunable"),
+                (
+                    wt["not_visible"].as_bool().unwrap_or(false),
+                    "not visible from here",
+                ),
             ]
             .iter()
             .filter(|(on, _)| *on)
@@ -26784,6 +26788,10 @@ async fn worktree_list_cmd(daemon: &str, workspace: Option<&str>, json: bool) ->
             (wt["is_main"].as_bool().unwrap_or(false), "main"),
             (wt["locked"].as_bool().unwrap_or(false), "locked"),
             (wt["prunable"].as_bool().unwrap_or(false), "prunable"),
+            (
+                wt["not_visible"].as_bool().unwrap_or(false),
+                "not visible from here",
+            ),
             (wt["created_by_daemon"].as_bool().unwrap_or(false), "daemon"),
         ]
         .iter()
@@ -26958,22 +26966,32 @@ async fn worktree_loss_preview_cmd(
         println!("{}", serde_json::to_string_pretty(&body)?);
         return Ok(());
     }
-    println!(
-        "uncommitted: {}",
-        body["uncommitted"].as_array().map(|a| a.len()).unwrap_or(0)
-    );
-    println!(
-        "unpushed:    {}",
-        body["unpushed"].as_array().map(|a| a.len()).unwrap_or(0)
-    );
-    println!(
-        "stashes:     {}",
-        body["stashes"].as_array().map(|a| a.len()).unwrap_or(0)
-    );
-    if let Some(cmd) = body["manual_remove"].as_str() {
-        println!("manual:      {cmd}");
-    }
+    print!("{}", loss_preview_text(&body));
     Ok(())
+}
+
+/// The human form of a loss preview. A check the daemon could not make
+/// arrives as the word `unknown` and is printed as that word, never as 0.
+/// A daemon before `kbc-worktree-loss/2` sent an empty list for it too, so
+/// its empty lists say nothing.
+fn loss_preview_text(body: &serde_json::Value) -> String {
+    let older = body["schema"] == "kbc-worktree-loss/1";
+    let count = |key: &str| match body[key].as_array() {
+        Some(found) if !(older && found.is_empty()) => found.len().to_string(),
+        _ => "unknown".to_string(),
+    };
+    let mut out = String::new();
+    if body["not_visible"].as_bool().unwrap_or(false) {
+        out.push_str("not visible from here\n");
+    }
+    out.push_str(&format!("uncommitted: {}\n", count("uncommitted")));
+    out.push_str(&format!("unpushed:    {}\n", count("unpushed")));
+    out.push_str(&format!("stashes:     {}\n", count("stashes")));
+    out.push_str("ignored:     not checked\n");
+    if let Some(cmd) = body["manual_remove"].as_str() {
+        out.push_str(&format!("manual:      {cmd}\n"));
+    }
+    out
 }
 
 async fn worktree_readiness_cmd(
@@ -27000,11 +27018,13 @@ async fn worktree_readiness_cmd(
     let empty: Vec<serde_json::Value> = Vec::new();
     for issue in body["issues"].as_array().unwrap_or(&empty) {
         println!(
-            "{}: {}\n  {}",
+            "{}: {}",
             issue["code"].as_str().unwrap_or("?"),
             issue["message"].as_str().unwrap_or(""),
-            issue["command"].as_str().unwrap_or(""),
         );
+        if let Some(command) = issue["command"].as_str() {
+            println!("  {command}");
+        }
     }
     Ok(())
 }
@@ -27277,6 +27297,33 @@ fn rehearse_migration_cmd(from: &std::path::Path, keep: bool, json: bool) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_loss_preview_never_prints_an_unchecked_thing_as_zero() {
+        let text = super::loss_preview_text(&serde_json::json!({
+            "not_visible": true,
+            "uncommitted": "unknown",
+            "unpushed": "unknown",
+            "stashes": ["stash@{0}: WIP"],
+        }));
+        assert_eq!(
+            text,
+            "not visible from here\nuncommitted: unknown\nunpushed:    unknown\n\
+             stashes:     1\nignored:     not checked\n"
+        );
+
+        let older = super::loss_preview_text(&serde_json::json!({
+            "schema": "kbc-worktree-loss/1",
+            "uncommitted": [],
+            "unpushed": ["abc1234 work"],
+            "stashes": [],
+        }));
+        assert_eq!(
+            older,
+            "uncommitted: unknown\nunpushed:    1\nstashes:     unknown\n\
+             ignored:     not checked\n"
+        );
+    }
+
     use super::*;
 
     #[test]

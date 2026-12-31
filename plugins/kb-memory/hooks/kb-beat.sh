@@ -456,10 +456,15 @@ detail_background_known=false
 if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
   case "$harness" in
     claude)
-      detail_background="$(printf '%s' "$input" | jq -c '
+      # The array says "nothing runs" too, when it is there and every entry has a
+      # type: `background_known: true`. No array (an interrupt, a failed turn, an
+      # older Claude) says nothing. A flag of that name in the input is not read.
+      _bg_said="$(printf '%s' "$input" | jq -r '
         def cap: if . > 99 then 99 else . end;
         (.background_tasks) as $t
-        | if ($t | type) != "array" then null else
+        | (($t | type) == "array"
+           and all($t[]; type == "object" and (.type | type) == "string")) as $known
+        | (if ($t | type) != "array" then null else
             [ $t[] | select(type == "object") | .type | select(type == "string")
               | if . == "subagent" or . == "workflow" or . == "teammate" then "agent"
                 elif . == "shell" then "shell" else "other" end ] as $b
@@ -467,8 +472,14 @@ if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
                 shell: ([$b[] | select(. == "shell")] | length | cap),
                 other: ([$b[] | select(. == "other")] | length | cap) }
             | if (.agent + .shell + .other) > 0 then . else null end
-          end' 2>/dev/null)" || detail_background=null
-      [ -n "$detail_background" ] || detail_background=null
+          end) as $counts
+        | "\($known) \($counts | tojson)"' 2>/dev/null)" || _bg_said=""
+      case "$_bg_said" in
+        "true "?* | "false "?*)
+          detail_background_known="${_bg_said%% *}"
+          detail_background="${_bg_said#* }"
+          ;;
+      esac
       ;;
     omp)
       # BPH-S4: omp has no `background_tasks` array. The extension counts its

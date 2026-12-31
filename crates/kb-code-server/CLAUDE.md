@@ -1569,7 +1569,13 @@ itself as unstamped instead of passing for a release.
     (`"locked — owner unknown"` on failure) and does not take silence as
     an input. The unified inbox's `worktrees` lane is
     surfaced-never-scored and degrades honestly on an empty workspace
-    table.
+    table. *Amendment 2026-12-31:* this daemon may not see every checkout.
+    A row whose folder it cannot see is `not_visible`, never `prunable`
+    (`workspace::observe`, on every read); git is not asked to prune a
+    repository that has an unlocked one, nor to remove one; a loss check
+    that fails says `unknown`; and the list is read from git when asked
+    (`worktrees::reread`), with ids from `worktrees::linked_id`, which walks
+    no history.
 
 26. **`kbc-tour/1` is a BOARD (one step model), and `kbc-trail/1` is OFF
     by default with pause, purge and retention shipped in the same unit**

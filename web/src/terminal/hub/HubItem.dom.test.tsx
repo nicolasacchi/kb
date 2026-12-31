@@ -141,6 +141,20 @@ describe("HubItem", () => {
     expect(folder(mount(mkTerm("a", { cwd: "/t/tell" })))).toBeUndefined();
   });
 
+  it("says a copy by its name, once, on a phone too, and nothing on a row in the main folder", () => {
+    const at = (cwd: string, place: TermRow["place"], phone: boolean): (string | null)[] => {
+      cleanup();
+      const row = mount(mkTerm("a", { cwd, project: "shop", project_slug: "my-app", place }), phone);
+      return [...row.querySelectorAll('[data-fact="copy"], [data-fact="folder"]')].map((e) => e.textContent);
+    };
+    const copy = { main: "/w/My_App", root: "/t/login-page", copy: "login-page", branch: "fix/login" };
+    const main = { main: "/w/My_App", root: "/w/My_App", branch: "main" };
+    for (const phone of [false, true]) {
+      expect(at("/t/login-page/web", copy, phone)).toEqual(["copy: login-page"]);
+      expect(at("/w/My_App", main, phone)).toEqual([]);
+    }
+  });
+
   it("names its project under a named group's heading, and its group elsewhere, on a phone too", () => {
     const where = (o: Parameters<typeof mkTerm>[1], inGroup: boolean, phone: boolean): string | undefined => {
       cleanup();

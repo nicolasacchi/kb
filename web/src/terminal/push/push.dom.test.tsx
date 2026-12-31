@@ -16,7 +16,8 @@ import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
 import { peekToasts } from "../../lib/toast";
 import PushHost from "./PushHost";
 import PushSection, { CANNOT, TEST_SAID, quietNow } from "./PushSection";
-import { PUSH_KEY, deviceName, deviceZone, keepSubscribed, registered } from "./device";
+import { QuietReader } from "./QuietReader";
+import { PUSH_KEY, deviceName, deviceZone, keepSubscribed, pushTells, readPush, registered } from "./device";
 import { alwaysRings } from "./quietHours";
 
 const KEY = btoa(String.fromCharCode(4, ...new Array<number>(64).fill(7))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -336,6 +337,32 @@ describe("keepSubscribed", () => {
     down = true;
     await keepSubscribed();
     expect(registered()?.id).toBe("d_1");
+  });
+});
+
+describe("a device that the daemon no longer knows", () => {
+  const mine = (id: string): void => localStorage.setItem(PUSH_KEY, JSON.stringify({ id, endpoint: "https://push.example.net/x", finished: true }));
+
+  it("is off here without a look at Settings, so an open page speaks for itself again", async () => {
+    mine("d_gone");
+    expect(pushTells("asks")).toBe(true);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <QuietReader />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(pushTells("asks")).toBe(false));
+  });
+
+  it("is not one that was registered while the list was read, nor any while the daemon is away", async () => {
+    mine("d_old");
+    const reading = readPush();
+    mine("d_new");
+    await reading;
+    expect(registered()?.id).toBe("d_new");
+    down = true;
+    await expect(readPush()).rejects.toThrow();
+    expect(registered()?.id).toBe("d_new");
   });
 });
 

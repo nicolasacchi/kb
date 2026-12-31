@@ -404,6 +404,17 @@ describe("declared repo map (CONVREADER)", () => {
     expect(seg.why).toBe(MISS_COMMIT_NO_ROOT);
   });
 
+  it("a file of a copy opens at its branch and line, and says that it is the committed text", () => {
+    const r = buildCodeReader({
+      codeUrl: "https://code.example",
+      codeRepos: { "/work/example": "example" },
+      copies: [{ folder: "/work/login", main: "/work/example", branch: "fix/login", uncommitted: [] }],
+    })!;
+    const seg = linkify("/work/login/src/a.rs:42", withReader({ ...ctxOf([file("/work/login/src/a.rs")]), codeReader: r }))[0]!;
+    expect(seg.href).toBe("https://code.example/r/example/src/a.rs?ref=fix%2Flogin&line=42");
+    expect(seg.hint).toBe("/work/login/src/a.rs, as committed on fix/login");
+  });
+
   it("an unsafe codeUrl yields no href on either kind", () => {
     const c = withReader({ codeReader: reader("javascript:alert(1)//") });
     expect(linkify("src/a.rs", c)[0]!.href).toBeUndefined();

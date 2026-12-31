@@ -411,7 +411,7 @@ pub struct WorkspaceRow {
 }
 
 fn worktree_row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::workspace::WorktreeRow> {
-    Ok(crate::workspace::WorktreeRow {
+    let mut row = crate::workspace::WorktreeRow {
         workspace_id: r.get(0)?,
         id: r.get(1)?,
         path: r.get(2)?,
@@ -428,5 +428,8 @@ fn worktree_row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::workspace
         path_resolution: r.get(13)?,
         repo: r.get(14)?,
         created_by_daemon: r.get::<_, i64>(15)? != 0,
-    })
+        not_visible: false,
+    };
+    crate::workspace::observe(&mut row);
+    Ok(row)
 }

@@ -154,7 +154,9 @@ chip. `cold` rows never resume.
   list such a service, and it goes on running after omp has ended.
   `detail.background_known: true` marks a trustworthy count, a known zero
   included. When omp does not give its job list, or a subagent has no usable id,
-  the marker is left out, which the pause policy reads as unknown, not zero. The
+  the marker is left out, which the pause policy reads as unknown, not zero. Claude's
+  Stop hook sends the marker when its task list is there and every entry has a type;
+  only [Move here](kb-term.md#move-here) asks for it from Claude. The
   pause policy reads every count as a veto ([terminal-pause.md](terminal-pause.md)).
 - omp ends a turn (`session_stop`) while its background shells still run: on omp
   19.9.0 the end came at once with a `sleep` in the background. `kb-omp.ts` sends
@@ -340,6 +342,9 @@ when you read `status`; see the note under Path B below):
 ```
 kb events --follow --types session.state --json
 ```
+
+For only the number of sessions that wait, on a status bar or in a script, use
+`kb sessions needs` ([desktop.md](desktop.md)).
 
 ## File presence
 

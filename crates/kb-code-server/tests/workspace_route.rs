@@ -264,12 +264,10 @@ async fn a_worktree_outside_the_configured_roots_is_known_but_not_mounted() {
     assert_eq!(linked["repo"], serde_json::Value::Null);
 }
 
-/// A prunable entry (its directory deleted out from under git) is reported
-/// with git's own reason. D13's thin slice says reads SKIP prunable
-/// worktrees; it does not say hide them, and M2's `prune` verb needs
-/// something to name.
+/// A checkout whose folder is not there is listed as not visible, never as
+/// prunable: from inside a container a live copy looks the same.
 #[tokio::test]
-async fn a_prunable_worktree_is_reported_with_gits_own_reason() {
+async fn a_worktree_whose_folder_cannot_be_seen_is_listed_as_not_visible() {
     let _g = SERIAL.lock().await;
     let fx = fixture_workspace(&["wt-gone"]);
     let main = fx.path().join("main");
@@ -283,12 +281,10 @@ async fn a_prunable_worktree_is_reported_with_gits_own_reason() {
         .unwrap()
         .iter()
         .find(|w| w["is_main"] == false)
-        .expect("a prunable worktree is still listed");
-    assert_eq!(linked["prunable"], true);
-    assert!(
-        linked["prunable_reason"].as_str().is_some(),
-        "git's own reason rides the row: {linked:#}"
-    );
+        .expect("it is still listed");
+    assert_eq!(linked["not_visible"], true, "{linked:#}");
+    assert_eq!(linked["prunable"], false, "{linked:#}");
+    assert_eq!(linked["prunable_reason"], serde_json::Value::Null);
     assert_eq!(linked["mounted"], false);
 }
 

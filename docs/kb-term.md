@@ -1001,6 +1001,54 @@ from kb's copy (see **Handoff launch** [above](#launch-profiles)). Any other too
 its own resume (`resume_sid`), so it must still have the session; when it does not,
 choose Claude Code or omp. A bare continue is never sent.
 
+<a id="move-here"></a>**Move here.** With `[terminal] move_in = true` (off by default, for
+each machine) the page of a Claude Code or omp session that runs outside kb has the button
+**Move here** in the place of that line. kb ends the program there and the session goes on
+in a terminal here. It asks first: "It stops in the other window and goes on here. Programs
+it started stop too." For Claude Code also: "Text you typed there and did not send will be
+lost."
+
+- The button is there only while the session is idle. While it works, asks, was typed in a
+  moment ago, or something it started still runs, the page says "Busy there. You can move it
+  when it is done." and the button comes by itself.
+- **When anything is unknown, nothing is stopped**, and the page says "Go on with it where it
+  runs." So it is for a session that has not finished a turn since kb started, after an
+  interrupted turn or a manual compaction until the next one is finished, while a command you
+  typed there with `!` runs, for another tool, for a session that two programs have, and on another computer.
+- After it: "Moved. You can close the other window." and the terminal opens. Else "Nothing was
+  stopped." with the reason; or "It stopped there. Press Go on." when it ended and could not
+  start here; or "It has not stopped yet. Look at the other window."; or, when the answer
+  was lost, "kb does not know if it stopped. Look at the other window."
+- A page that closes changes nothing: the move goes on by itself. When kb itself is stopped
+  between the end there and the start here, the session waits for **Go on**.
+- Text that was typed there and not sent is not kept: kb cannot read it. The options of the
+  start line do not come along. Nothing is moved by itself, nothing is forced, and a list row
+  has no such button. The hooks have to be those of this version: an older one does not say
+  that nothing runs in the background, and such a session is not moved.
+
+[What the runner checks](#end-a-program-outside) is below.
+
+<a id="move-trial"></a>**Try it by hand first.** The tests start only programs of their own,
+so do this once for each agent, on each machine, before you trust the button. Use only
+sessions made for it. If one line is not as written, set `move_in = false` and stop.
+
+1. Set `move_in = true` and use the hooks and the `kb-termd` of this version.
+2. Outside kb, in an empty folder, start `claude` (then the same with `omp`). Ask: "Say
+   the word blue." Wait for the answer, then 15 seconds more. Its page shows **Move here**.
+3. Type `!sleep 60` there. The page must not show the button while it runs. It comes back
+   when the command is done; with Claude Code perhaps only after the next answer.
+4. Ask it to run `sleep 60` in the background. The page says "Busy there." until the agent
+   has said that it is done.
+5. Press **Move here**, then **Cancel**. The program outside still runs.
+6. Press **Move here** and leave the question open. Type a letter in the other window, then
+   say yes. The page says "Nothing was stopped. It is in use there." Remove the letter.
+7. Wait 15 seconds, press **Move here** and say yes. The other window is back at its prompt,
+   and one terminal opens here. Ask: "Which word did you say?" It says blue.
+8. Do 2 and 7 again from the phone, and once with the agent inside tmux or zellij: only the
+   agent leaves, the window stays.
+
+Then end the throw-away terminals. Nothing else on the machine may have stopped.
+
 kb writes down which session the new one came from (`handoff_from`, or `started_from`
 for a new session that takes nothing over) before it asks the runner, and fills in
 the new session when its first verified beat names the terminal. When the terminal
@@ -1351,9 +1399,15 @@ moves it up the order and puts a pin beside its name.
   terminal per run state (all of them, whatever the filter; an ended terminal
   counts as ended). Below it stand the [named groups](#named-groups), when there are any,
   and then every other terminal is **grouped by project**:
-  the repository of the working directory when a saved conversation from there
-  says it, so all its worktrees are one group and each row in another folder
-  names that folder; else the folder's name. A group's header names the project, its
+  the main folder of the repository the terminal is in, so all its copies
+  (git worktrees) are one group from their first minute; else the folder's name. A
+  declared project (`[projects.*]`) that covers the main folder comes first. The row of
+  a terminal in a copy says which one, `copy: login-page`, on the phone too; a row in
+  the main folder says nothing. The board, the prompt queue and the rules for new
+  sessions are those of the same project. The terminal service asks git for this when a
+  terminal starts and again once the answer is five minutes old; one that is older than
+  this says nothing, and then a saved conversation from the folder, or its name, names
+  the project as before. A group's header names the project, its
   most urgent state (mark and word) and a count per state ("2 working · 1 idle ·
   3 ended"). Its running terminals follow, and its ended terminals are
   folded inside the group under **Ended (n)**, open by default only when the
@@ -1689,7 +1743,9 @@ moves it up the order and puts a pin beside its name.
   tools have no such option and start as before.
   - **Which project.** The one of the nearest folder, on the way up from where the
     terminal starts, whose name has rules. So a folder inside a project and a worktree
-    below it have the project's.
+    below it have the project's. When none has, the main folder of the repository is
+    looked up the same way: a copy that lies anywhere else has its project's too. The
+    name is that of the folder as it is spelled, capitals and all.
   - **For one launch without them**, untick **Start with my rules**; the box names the
     texts that go with it.
   - The daemon keeps them (`term-rules.json`, schema `kb-term-rules/1`, in a backup;
@@ -2713,6 +2769,50 @@ out. A program that starts during the look may be missing. An agent whose files 
 another folder than the runner's settings name is at best `unclear`. The runner answers
 for its own machine only.
 
+<a id="end-a-program-outside"></a>**Ending a program outside kb.** Two runner ops
+(capability `outside_end`, not listed on a kernel without pidfd) are what [Move
+here](#move-here) stands on: a Claude or an omp that runs in no terminal of kb ends cleanly
+there, so that its session can go on here. Nothing else calls them.
+**When anything is unknown, nothing is stopped.**
+
+- `outside_check` (`harness`, `session_id`) reads and answers `seen`, an opaque mark of
+  what it saw, or refuses.
+- `outside_end` (`harness`, `session_id`, `seen`) proves everything again, twice, 3
+  seconds apart, sends **one** SIGTERM through a pidfd and waits at most 15 seconds. The
+  answer is `gone` and the session's folder (`cwd`, for the start that follows; never for
+  a page). It never sends SIGKILL. A program that stayed (`gone: false`) is not asked
+  again while it runs and this runner lives. A caller waits 30 seconds for the answer;
+  one that hangs up before the signal stops nothing.
+
+Both take the session, never a pid or a folder. What must be true, for both agents: one
+program holds the session and no other may hold it; it is this user's and outside every
+terminal of kb; it is in front in a real terminal and not suspended; nothing was typed
+there for 10 seconds, nor since the check (the kernel rounds that time to 8 seconds); the
+conversation's file and the session's folder exist, and that file did not change since the
+check; and no program it started, and that still runs, is newer than that file (a command
+you run in it with `!`; kb's own watcher does not count). A Claude must also say `idle` in
+its own record. Every other case is an error and
+no signal was sent:
+
+| code | meaning |
+|---|---|
+| `outside:nobody` · `outside:two` | no program holds it · more than one does |
+| `outside:unclear` | something could not be read or has an unknown value, another program may hold it, or it started something after the last line of its conversation |
+| `outside:inside` | it runs in a terminal of kb |
+| `outside:terminal` | no terminal at its input, not in front there, or suspended |
+| `outside:busy` | Claude says `busy`, `shell` or `waiting` |
+| `outside:input` | it was used a moment ago, or since the check |
+| `outside:folder` · `outside:not_saved` | the folder is gone · the conversation has no file |
+| `outside:asked` | it was asked to end before and has not |
+| `outside:unsupported` | this kernel has no pidfd |
+
+Limits: omp writes nowhere that it is idle, and neither agent says here whether
+something it started still runs: the caller must know both before it asks. A turn that
+starts between the last look and the signal is cut. A Claude at its first question, of which
+no session is known, makes every Claude session unclear until it has one. Programs the
+agent started get no signal of their own. The options of its start line are not read and
+do not come along.
+
 **Conversation order, paging, search, bookmarks and notes.** The tab lists one row
 per prompt, the newest on top, and opens there; inside a row the prompt stands
 before its answer. The order button beside the jumps (on the phone it is behind
@@ -2774,11 +2874,36 @@ expands the working-tree diff of that file against HEAD, fetched on demand from
 no polling or SSE; one expanded at a time). Reads stay plain text. Every typed
 state has its own card: no changes, untracked, binary, too large (over 256 KiB),
 not in a repository, git not installed, file not found, and "update the host
-runner" for `runner-too-old`. Only the launch directory is diffed and the runner
-deny list applies (see [Files and Keep in kb](#files-and-keep-in-kb)). A diff
+runner" for `runner-too-old`. Only the launch directory, or the copy that is
+shown (next paragraph), is diffed and the runner deny list applies (see
+[Files and Keep in kb](#files-and-keep-in-kb)). A diff
 describes exactly one path: a name that is a directory, was a directory that is
 now gone, or changed type answers "not a file" (a name that covers a denied file
 answers denied instead); all of a request's git calls share one 10 s deadline.
+
+**Changes: another copy of the project.** When the project has other copies (git
+worktrees), the top of the tab says **Changes in: main folder**, or the name of the copy
+the terminal started in. The button opens the choice: that one, the main folder and the
+five copies with the newest commits, each with its branch and the time of its last
+commit; **Show all** lists the rest. One line under it says what git finds there, such as
+"Branch login-page: 3 commits, 2 files not committed." The commits are those the main
+branch does not have; on the main branch itself, those the remote one does not have. The tab opens on the terminal's own folder, and goes on below with
+what was saved from the session. Where nothing was done, it says "No changes here. The
+work may be in a copy." On a main branch without a remote it says "everything is committed"
+instead: the work may be in those commits. Another copy shows its changed files from git instead, each with
+its lines. A copy that cannot be read says so and never "No changes", and a number git did
+not give is called not known. kb does not say which copy a session worked in: it cannot
+know. The choice lasts until the page is loaded again. What is on screen does not change
+by itself: the button **Read again** says when the files changed. It is the same for
+Claude Code and omp, since only the folder is asked. A terminal service from before this
+lists no copies, and the tab is as it was.
+
+**Changes: Open in kb-code.** When the place that is shown is on a branch with commits of
+its own, and a corpus declares the project's main folder in
+[`code_repos`](configuration.md), one button opens kb-code on the comparison of that branch
+with the main one. A copy need not be declared. Otherwise nothing is shown. If files are not
+committed, one line says that kb-code does not show them. A project without other copies has
+the button too. It is only an address: kb asks kb-code nothing and does not wait for it.
 
 A button at the top of the tab, **Review all**, opens [Review
 changes](#review-changes).
@@ -2789,8 +2914,7 @@ required one-line summary) that saves a memory through the existing
 mirrors the CLI's (a project corpus wins; a single or `memory` global corpus
 linked to the project; none disables the composer with a reason) and a visible
 "Will save to ..." line names it. The project is the working directory's folder
-name; a worktree's folder name can differ from the git main-checkout name the CLI
-uses. **Flag** on a memory row opens an inline form with a required reason and
+name, or for a copy the name of its main folder, as the CLI has it. **Flag** on a memory row opens an inline form with a required reason and
 files an ordinary `[kb-flag]` comment through the existing review-comments route,
 after the same open-flag read the CLI does (an open flag means nothing is
 written). No new routes, no SSE stream; unsent text is kept as in the rest of the
@@ -2926,6 +3050,13 @@ and sends it your comments in one message. It opens from the Actions menu of a t
 window while the terminal stays connected under it. The address holds it
 (`/terminals/<id>?changes=<id>`), so a reload and a link open it again, and Back closes it.
 
+**Which folder.** The terminal's own, or the copy the Changes tab shows when it opens from
+there. The title names a copy, and the address keeps it (`&changesCopy=<id>`). Where
+nothing changed, or where the copy cannot be read, the other copies are offered. A comment
+belongs to the copy it was written in, and the message names that folder before its
+points, so that the agent changes the right file. Comments from before this belong to the
+terminal's own folder.
+
 **What is listed.** `GET /api/terms/{id}/changes` asks git, not the last capture. **Not
 committed yet** compares the folder with the last commit, new files included and ignored
 ones not. **Everything on this branch** compares it with the point where the branch left
@@ -2972,7 +3103,8 @@ it is not offered: Send does the same.
   at the end of a turn, into the terminal and the session you marked it for.
 - **Where it shows.** Over the terminal, or above the message field: its first words,
   what it waits for, **Send now** and **Cancel**. It is an entry of the project's
-  prompt queue (the terminal's folder names the project), so every device shows it and
+  prompt queue (the terminal's folder names the project, a copy's main folder for a
+  copy), so every device shows it and
   can cancel it. The terminal's row on the Terminals page says how many there are.
 - **The end of a turn** is taken as one after 3 s without a new sign of work. While the
   agent's own helpers (background agents) still work it is not done, and the message
@@ -3251,9 +3383,29 @@ The same button stands over the [terminal itself](#desktop-panel).
 to 28, kept in this browser (`kb-term-convview-font`). With nothing stored the
 reader uses the terminal's own size, and pressing the size readout goes back to
 that. Everything in the reader follows (prose, code, tables, marks) and the
-reading place holds across a change. In full screen prose keeps a readable
-measure (about 100 characters, centred) while code, tables and figures may use
-the wider column.
+reading place holds across a change.
+
+**Width.** The text is one centred column, 100 characters wide until you choose
+another width. Move the pointer beside the text and an edge shows, on the left and
+on the right: drag it. Both sides move together, from 60 characters to all the room,
+and the drag stops softly at 100 and at the full width. A double click on an edge
+goes back to 100. **Full width** in the reader's bar uses all the room, and the same
+button, now **Reading width**, goes back to the width you had (to 100 where that one
+fills the room as well). With the keyboard the
+right edge is a stop of its own: Left and Right, Home for the narrowest, End for the
+full width.
+
+- The choice is kept in this browser (`kb-term-convview-width`), for every terminal
+  and for the large view of an agent. A width is so many characters per line, so
+  another text size keeps the same words on a line; full stays full in any window.
+  Where there is less room than the width you chose, the text takes the room and the
+  choice is kept.
+- The line you read stays where it is while you drag, and a conversation at its end
+  stays at its end. The terminal under the reader is not resized.
+- Code, tables and figures start with the text and may run on to the right into free room.
+- In the pane it is the same where there is room. Where there is not (under about 70
+  characters) there are no edges, and the button is there only while it changes
+  something. A phone has neither.
 
 **Coming back.** Within one page load, a terminal whose reader was open when
 you switched away opens it again when you switch back, at its reading place.
@@ -3374,7 +3526,7 @@ An answer can also hold fold, callout, tab and other blocks, drawn `mermaid` and
 [Rich answers](#rich-answers-blocks-figures-and-math) below.
 The reader's bar is one row. On desktop, left to right: the terminal's run
 state and name (over the window only), the kind chips, the Fold work button, Find,
-the text size group, Copy conversation, then Full screen / Exit full screen
+the text size group, the width (while there is room for another one), Copy conversation, then Full screen / Exit full screen
 (over the window only), Fill the window / Show in the pane and
 Close. The reader's two sizes are named **Smaller conversation text** and
 **Larger conversation text**; while the reader is open the title bar's two say
@@ -3445,7 +3597,10 @@ tab; hovering one shows the real address, and a Markdown link whose label is not
 its address shows the host after the label. A file the session read or edited, and a commit it made, show as chips; if a
 file is an indexed artifact it is a link to the artifact instead. When the corpus
 has a `code_url` and a `[kb.*] code_repos` root covers the path, a click opens the
-file or commit in the kb-code reader in a new tab; a long press or Alt+click
+file or commit in the kb-code reader in a new tab. A copy (git worktree) of a declared
+main folder counts too, as long as git lists it for the terminal's repository: a commit opens as
+any other, a file opens as the copy's branch has it, and only when git says that it is
+committed and the copy is on a branch. A long press or Alt+click
 copies instead. Otherwise a click copies, and the tooltip says why. Dispatch act
 ids and session ids are chips that open in the app. Nothing is scanned for
 artifact titles or ids.
@@ -3699,7 +3854,8 @@ before the Thinking chip existed reads Thinking as folded),
 divider is moved), `kb-term-convview-foldwork` (the desktop work fold; on unless
 the key holds `false`, and turning it back on removes the key),
 `kb-term-convview-font` (the reader's text size, 10 to 28; absent means the
-terminal's own size) and `kb-term-convview-full` (`1` or `0`; absent means
+terminal's own size), `kb-term-convview-width` (the characters per line, 60 to 1000,
+and whether it is full; absent means 100) and `kb-term-convview-full` (`1` or `0`; absent means
 full screen). Which terminals have their reader open is not stored. The title bar has one of its own:
 `kb-term-hide-bar` (`1` while "Hide bar" is on; absent, the bar shows). It is read once per page load, so
 another window's change is not followed until a reload: it would change the grid here.
@@ -3964,6 +4120,7 @@ or switched off.
   | Ctrl+Shift+F11 | the same places, in a browser where Esc can stay with the terminal (Chromium, Firefox 151 and later) | [full screen with the panels](#full-screen-with-the-panels), and back; in another browser the program gets the key |
   | Shift+Enter | the open switcher popover | open the chosen terminal beside this one |
   | Left, Right, Home, End | the focused divider between two terminals | move it; to the narrowest and the widest left pane |
+  | Left, Right, Home, End | the focused right edge of the Conversation view's text | narrower, wider; to 60 characters per line and to the full width |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
   | `n` / `N` | same | next / previous terminal that needs you |
   | `n` / `p`, `j` / `k` | Review changes, focus outside a text field | next / previous file, next / previous change |
@@ -4031,8 +4188,9 @@ you something, and when a context is almost full.
 - **When.** When no kb window of this browser has the focus. It does not matter
   whether the browser calls the page hidden: a desktop that keeps windows on several
   workspaces need not tell it. So one also comes for a kb window that you see beside
-  the one you type in. While you are in a kb window there is none; that window shows
-  the toast.
+  the one you type in, and while you type in the browser's own address bar: a page
+  cannot tell that from another window. While you are in a kb window there is none;
+  that window shows the toast.
 - **One, with several windows.** Only one window raises it: the one that shows the
   terminal, else one on the Terminals page, else any. More than three events at once
   are one notification. The toast stays in every window, except over the terminal it
@@ -4047,8 +4205,10 @@ you something, and when a context is almost full.
   answers.
 - **With push messages on in this browser** the page leaves to them what they tell, so
   nothing rings twice: a question then comes about 8 seconds later. The end of a turn
-  comes from the page unless **Also when an agent finished its turn** is on. Other
-  devices, a phone for example, get their messages as before.
+  comes from the page unless **Also when an agent finished its turn** is on. When this
+  browser was removed from the list of devices, the page speaks for itself again, at
+  most ten minutes later. Other devices, a phone for example, get their messages as
+  before.
 - **How the windows know.** Each holds a Web Lock that says whether it has the focus and
   which terminals it shows. They are only there over https or on the machine itself
   (`localhost`). Without them each window notifies by itself, when it is hidden.
@@ -5045,7 +5205,7 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     it.
   - xterm's scrollbar sits on the grid's own box (the xterm element
     shrink-wraps its screen), not at the far edge of the host's empty band.
-  - The focus ring, the 4 px accent frame that says the terminal has the
+  - The focus ring, the 1 px accent frame that says the terminal has the
     keyboard, is drawn around the pane, just outside it in the panel's padding
     (`.kb-term__pane::after`, above xterm's own layers): it covers no cell of
     the grid. While the Conversation view is open it goes around the prompt

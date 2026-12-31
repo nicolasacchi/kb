@@ -9,6 +9,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 const m = vi.hoisted(() => ({ rows: [] as unknown[], snoozed: new Map<string, unknown>() }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: m.rows, snoozed: m.snoozed }) }));
 
+import { setMoveIn } from "../../api/terms";
 import { ElsewhereGroup } from "./ElsewhereGroup";
 
 const NOW = 1_000_000_000_000;
@@ -57,6 +58,19 @@ describe("the group", () => {
     expect(outside()!.querySelector("summary")!.textContent).toBe("Running elsewhere (2)");
     expect(outside()!.textContent).toContain("These sessions run outside kb. kb shows their state but cannot type in them.");
     expect(helpers()).toBeNull();
+  });
+
+  it("where a session can be moved here, says that instead", () => {
+    m.rows = [live("a")];
+    setMoveIn(true);
+    try {
+      render(ui());
+      expect(outside()!.textContent).toContain("These sessions run outside kb. Open one to see it or move it here.");
+      expect(outside()!.textContent).not.toContain("cannot type");
+      expect(screen.queryByTestId("move-here")).toBeNull();
+    } finally {
+      setMoveIn(false);
+    }
   });
 
   it("a helper has its own line, and is never said to run outside kb", () => {

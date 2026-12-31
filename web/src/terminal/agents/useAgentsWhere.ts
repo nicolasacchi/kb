@@ -9,7 +9,7 @@ import type { AgentsWhere } from "./AgentsList";
 
 /** `on`: the agent is known. Null without a verified session. */
 export function useAgentsWhere(termId: string, sid: string | undefined, harness: string, phone: boolean, on: boolean): AgentsWhere | null {
-  const linkCtx = useConvLinkCtx(sid, on);
+  const linkCtx = useConvLinkCtx(termId, sid, on);
   const { cards, reader } = useConvSubagents(sid, on);
   return useMemo(
     () => (sid === undefined ? null : { termId, sid, phone, skin: true, harness, linkCtx, cards, reader }),

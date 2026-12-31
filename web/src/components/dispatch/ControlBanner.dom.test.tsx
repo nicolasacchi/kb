@@ -119,6 +119,14 @@ describe("ControlBanner", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("renders no node for a permission request that was answered, however long ago", async () => {
+    wire.acts = [act(1, { kind: "answer", state: "delivered", answers: { tool: "Bash", args_sha: "x", args_scrubbed: "ls" } })];
+    const { container } = mount();
+    await waitFor(() => expect(wire.urls.some((u) => u.includes("session="))).toBe(true));
+    await settle();
+    expect(container.firstChild).toBeNull();
+  });
+
   it("lists three acts newest first as the daemon's own text, then +N more to the filtered board", async () => {
     wire.acts = [act(1), act(2), act(3), act(4), act(5, { to: { session_id: "s-other", harness: "omp", cwd_basename: "" } })];
     wire.acts.push(act(6, { state: "replied" }));

@@ -16,6 +16,8 @@ import { projectOf, rulesFor } from "./rules";
 let store: TermRules;
 let launched: Record<string, unknown>[];
 let puts: TermRulesWrite[];
+/** The main folder the host names for `/tmp/login`. */
+const MAIN = "/srv/My_App";
 
 const json = (status: number, body: unknown): Response => Response.json(body, { status });
 
@@ -33,6 +35,8 @@ beforeEach(() => {
         launched.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         return json(201, { id: "new00001" });
       }
+      if (url === "/api/term-rules?cwd=%2Ftmp%2Flogin") return json(200, { ...store, main: MAIN });
+      if (url.startsWith("/api/term-rules?")) return json(200, store);
       if (url !== "/api/term-rules") return json(200, { terms: [], sessions: [], items: [], rev: 0 });
       if (method === "GET") return json(200, store);
       if (new Headers(init?.headers).get("If-Match") !== `"${store.rev}"`) {
@@ -78,6 +82,15 @@ describe("which rules a session gets", () => {
     expect(projectOf(store, "/srv/other/")).toBe("other");
     expect(projectOf(store, "/")).toBeNull();
   });
+
+  it("asks the main folder of a copy where the copy's own path has none", () => {
+    const rules: TermRules = { ...store, projects: [...store.projects, { project: "My_App", text: "Use the tokens." }] };
+    expect(rulesFor(rules, "/tmp/login/web", MAIN)).toEqual(["everywhere", "My_App"]);
+    expect(rulesFor(rules, "/srv/demo/.copies/login", MAIN)).toEqual(["everywhere", "demo"]);
+    // New ones go to the project, not to the copy.
+    expect(projectOf(store, "/tmp/login", MAIN)).toBe("My_App");
+    expect(rulesFor(store, "/tmp/login", MAIN)).toEqual(["everywhere"]);
+  });
 });
 
 describe("the launcher", () => {
@@ -88,6 +101,14 @@ describe("the launcher", () => {
     fireEvent.click(box);
     fireEvent.click(screen.getByTestId("launch-confirm"));
     await waitFor(() => expect(launched).toEqual([{ harness: "claude", cwd: "/srv/demo", rules: false }]));
+  });
+
+  it("names those of the project a copy belongs to", async () => {
+    store.projects.push({ project: "My_App", text: "Use the tokens." });
+    await reviewLaunch("/tmp/login");
+    const box = await screen.findByTestId("launch-rules-on");
+    expect(box.closest("label")?.textContent).toBe("Start with my rules (everywhere, My_App)");
+    expect(field("rules-My_App").value).toBe("Use the tokens.");
   });
 
   it("says nothing of them in a launch that goes with them", async () => {

@@ -1,6 +1,6 @@
 /* CVLOOK - Claude's answers rendered as Markdown inside the Conversation view. Colours come
  * from the view's `--kbcv-*` palette (the terminal's own); sizes are relative to the view's
- * font so a pinch-set phone font scales the whole answer. Prose is capped at 100ch; code,
+ * font so a pinch-set phone font scales the whole answer. Prose is capped at the column's width; code,
  * tables and rules use the full width and scroll inside their own box. */
 
 .kb-cvmd {
@@ -12,7 +12,7 @@
 }
 
 .kb-cvmd > :where(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
-  max-width: 100ch;
+  max-width: var(--kbcv-col, 100ch);
 }
 
 .kb-cvmd > :first-child {

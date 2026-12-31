@@ -1,6 +1,7 @@
 // DISP24 - the control banner: who is doing what to THIS session. Shown in a
 // session's terminal view and on its session page. For the acts addressed to
-// the session (in flight, newest first, at most three) it shows the daemon's
+// the session (in flight, newest first, at most three; an answered permission
+// request is over, a message that arrived stays a minute) it shows the daemon's
 // own one-line `text`, the state and the age; when the session is hands-off, or
 // dispatch is paused, it says so beside the button that undoes it.
 //
@@ -28,10 +29,10 @@ export const BANNER_MAX_ACTS = 3;
 export function ControlBanner({ sid, phone = false }: { sid: string; phone?: boolean }) {
   const enabled = useDispatchEnabled();
   const policy = useDispatchPolicy(enabled);
-  const acts = useSessionActs(sid, enabled);
+  const now = useNowTick();
+  const acts = useSessionActs(sid, enabled, now);
   const identity = useIdentity();
   const actions = useDispatchActions();
-  const now = useNowTick();
 
   const handsOff = policy?.hands_off.includes(sid) === true;
   const paused = policy?.paused === true;

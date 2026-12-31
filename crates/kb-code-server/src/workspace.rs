@@ -394,15 +394,40 @@ pub struct WorktreeRow {
     /// creating it. Preserved across [`Store::replace_worktrees`].
     #[serde(default)]
     pub created_by_daemon: bool,
+    /// This process cannot see the checkout's folder: a container that does
+    /// not mount it, or a folder that is gone. Computed on every read, never
+    /// stored, and such a row is never `prunable`.
+    #[serde(default)]
+    pub not_visible: bool,
+}
+
+/// What a row says about a folder this process cannot see.
+pub const NOT_VISIBLE: &str = "not visible from here";
+
+/// Can this process not see the checkout at `path`? A folder it may not look
+/// into counts: git cannot find the `.git` in it either.
+pub fn cannot_see(path: &str) -> bool {
+    let p = Path::new(path);
+    !p.is_dir() || p.join(".git").try_exists().is_err()
+}
+
+/// Set [`WorktreeRow::not_visible`] from the disk as it is now. Git calls a
+/// checkout `prunable` when it cannot find its folder, which in a container
+/// is true of every live copy that is not mounted: that word is withdrawn.
+pub fn observe(row: &mut WorktreeRow) {
+    row.not_visible = row.path.as_deref().is_some_and(cannot_see);
+    if row.not_visible {
+        row.prunable = false;
+        row.prunable_reason = None;
+    }
 }
 
 /// Enumerate every worktree of the workspace `repo_root` belongs to.
 ///
 /// PRUNABLE entries are kept in the list (D13's thin slice says reads skip
 /// them; it does not say hide them) with `prunable: true` and git's own
-/// reason — a worktree whose directory was deleted out from under git is
-/// exactly the thing an operator needs to see, and M2's `prune` verb needs
-/// something to name.
+/// reason. An entry whose folder this process cannot see is listed as
+/// `not_visible` instead (see [`observe`]).
 pub fn enumerate(
     repo_root: &Path,
     workspace_id: &str,
@@ -426,17 +451,9 @@ pub fn enumerate(
             let name = e
                 .path
                 .as_deref()
-                .and_then(|p| {
-                    // V76-R3b — the M1 table is fed from the one oracle.
-                    let ident = crate::worktrees::classify(Path::new(p));
-                    if ident.kind == crate::worktrees::WorktreeKind::Linked
-                        && !ident.worktree_id.is_empty()
-                    {
-                        Some(ident.worktree_id)
-                    } else {
-                        None
-                    }
-                })
+                // V76-R3b — the M1 table is fed from the one oracle, through
+                // its half that walks no history: this runs on every read.
+                .and_then(|p| crate::worktrees::linked_id(Path::new(p)))
                 .or_else(|| e.path.as_deref().and_then(|p| admin_name_for(&admin, p)))
                 // A linked worktree git listed but whose admin `gitdir`
                 // file is unreadable: fall back to the path basename,
@@ -453,7 +470,7 @@ pub fn enumerate(
         };
         taken.push(id.clone());
         let (res, repo) = resolve_path(e.path.as_deref(), repos);
-        rows.push(WorktreeRow {
+        let mut row = WorktreeRow {
             workspace_id: workspace_id.to_string(),
             id,
             path: e.path.clone(),
@@ -470,7 +487,10 @@ pub fn enumerate(
             path_resolution: res.as_str().to_string(),
             repo,
             created_by_daemon: false,
-        });
+            not_visible: false,
+        };
+        observe(&mut row);
+        rows.push(row);
     }
     Ok(rows)
 }
@@ -637,7 +657,9 @@ pub async fn workspaces_route(
 ) -> std::result::Result<axum::Json<WorkspacesResponse>, crate::routes::ApiError> {
     let rekey = crate::rekey::state_label(&state.rekey);
     let repo_names: Vec<String> = state.repos.iter().map(|r| r.name.clone()).collect();
+    let repos = state.repos.clone();
     let workspaces = crate::store::StoreBlocking::run_blocking(&state.store, move |store| {
+        crate::worktrees::reread(store, &repos, None);
         collect_workspaces(store, &repo_names)
     })
     .await?;
@@ -663,7 +685,9 @@ pub async fn workspace_worktrees_route(
     let rekey = crate::rekey::state_label(&state.rekey);
     let repo_names: Vec<String> = state.repos.iter().map(|r| r.name.clone()).collect();
     let wanted = id.clone();
+    let repos = state.repos.clone();
     let found = crate::store::StoreBlocking::run_blocking(&state.store, move |store| {
+        crate::worktrees::reread(store, &repos, Some(&wanted));
         collect_workspaces(store, &repo_names).map(|all| all.into_iter().find(|w| w.id == wanted))
     })
     .await?;
@@ -800,6 +824,59 @@ somethingnewgitinvented yes
         assert_eq!(parse_worktree_list("worktree /a").len(), 1);
         // A record with no trailing blank line still closes.
         assert_eq!(parse_worktree_list("worktree /a\nbare").len(), 1);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_seen_is_never_prunable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut row = WorktreeRow {
+            workspace_id: "ws_x".into(),
+            id: "feature".into(),
+            path: Some(tmp.path().join("absent").display().to_string()),
+            branch: None,
+            head_sha: None,
+            is_main: false,
+            bare: false,
+            detached: false,
+            locked: false,
+            lock_reason: None,
+            prunable: true,
+            prunable_reason: Some("gitdir file points to non-existent location".into()),
+            mounted: false,
+            path_resolution: "absent".into(),
+            repo: None,
+            created_by_daemon: false,
+            not_visible: false,
+        };
+        observe(&mut row);
+        assert!(row.not_visible && !row.prunable);
+        assert_eq!(row.prunable_reason, None);
+
+        row.path = Some(tmp.path().display().to_string());
+        row.prunable = true;
+        observe(&mut row);
+        assert!(
+            !row.not_visible && row.prunable,
+            "a seen folder keeps git's word"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_may_not_be_looked_into_cannot_be_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("copy");
+        std::fs::create_dir_all(copy.join(".git")).unwrap();
+        let path = copy.display().to_string();
+        assert!(!cannot_see(&path));
+        let mode = |m| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        // Root may look into everything.
+        let locked_out = std::fs::read_dir(&copy).is_err();
+        let hidden = cannot_see(&path);
+        mode(0o755);
+        assert_eq!(hidden, locked_out);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { StorageLike } from "../hub/termPrefs";
+import { MAX_CH, MIN_CH, READING, sameWidth, type ConvWidth } from "./convWidth";
 import { READER_FONT_MAX, READER_FONT_MIN } from "./readerFont";
 
 export type { StorageLike };
@@ -17,6 +18,7 @@ export const STRIP_KEY = "kb-term-convview-strip";
 export const FOLD_WORK_KEY = "kb-term-convview-foldwork";
 export const FONT_KEY = "kb-term-convview-font";
 export const FULL_KEY = "kb-term-convview-full";
+export const WIDTH_KEY = "kb-term-convview-width";
 
 export const MAX_KINDS = 64;
 export const MAX_KIND_CHARS = 32;
@@ -109,6 +111,22 @@ export function setFont(px: number | null, store: StorageLike | null = defaultSt
   writeRaw(store, FONT_KEY, px === null ? null : String(px));
 }
 
+const isWidth = (ch: unknown): ch is number => typeof ch === "number" && ch >= MIN_CH && ch <= MAX_CH;
+
+/** How wide the desktop reader's text is. Absent, or not a width = the reading width. */
+export function getWidth(store: StorageLike | null = defaultStore()): ConvWidth {
+  const v = readJson(store, WIDTH_KEY);
+  if (!isRecord(v)) return READING;
+  const { ch, full } = v;
+  return isWidth(ch) ? { ch, full: full === true } : READING;
+}
+
+/** Only the non-default is stored: the reading width removes the key. */
+export function setWidth(w: ConvWidth, store: StorageLike | null = defaultStore()): void {
+  if (!isWidth(w.ch)) return;
+  writeRaw(store, WIDTH_KEY, sameWidth(w, READING) ? null : JSON.stringify({ ch: w.ch, full: w.full }));
+}
+
 /**
  * Whether the desktop reader opens over the whole window (the default) or in the pane. Read when it
  * opens and written when the reader switches; not part of the live snapshot, so a choice made in one
@@ -140,14 +158,15 @@ export interface ConvViewPrefs {
   strip: number | null;
   foldWork: boolean;
   font: number | null;
+  width: ConvWidth;
 }
 
 export function loadPrefs(store: StorageLike | null = defaultStore()): ConvViewPrefs {
-  return { kinds: getKinds(store), strip: getStrip(store), foldWork: getFoldWork(store), font: getFont(store) };
+  return { kinds: getKinds(store), strip: getStrip(store), foldWork: getFoldWork(store), font: getFont(store), width: getWidth(store) };
 }
 
 function samePrefs(a: ConvViewPrefs, b: ConvViewPrefs): boolean {
-  if (a.strip !== b.strip || a.foldWork !== b.foldWork || a.font !== b.font) return false;
+  if (a.strip !== b.strip || a.foldWork !== b.foldWork || a.font !== b.font || !sameWidth(a.width, b.width)) return false;
   const ka = Object.keys(a.kinds);
   if (ka.length !== Object.keys(b.kinds).length) return false;
   return ka.every((k) => a.kinds[k] === b.kinds[k]);
@@ -185,13 +204,17 @@ export const prefs = {
     setFont(px);
     refresh();
   },
+  setWidth(w: ConvWidth): void {
+    setWidth(w);
+    refresh();
+  },
   setFoldWork(on: boolean): void {
     setFoldWork(on);
     refresh();
   },
 };
 
-const OWN_KEYS: readonly string[] = [KINDS_KEY, STRIP_KEY, FOLD_WORK_KEY, FONT_KEY];
+const OWN_KEYS: readonly string[] = [KINDS_KEY, STRIP_KEY, FOLD_WORK_KEY, FONT_KEY, WIDTH_KEY];
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
@@ -206,7 +229,7 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-const SERVER: ConvViewPrefs = { kinds: {}, strip: null, foldWork: true, font: null };
+const SERVER: ConvViewPrefs = { kinds: {}, strip: null, foldWork: true, font: null, width: READING };
 
 /** The prefs, live across tabs. */
 export function useConvViewPrefs(): ConvViewPrefs {

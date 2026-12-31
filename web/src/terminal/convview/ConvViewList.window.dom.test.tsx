@@ -384,6 +384,37 @@ describe("the remembered place", () => {
   });
 });
 
+// ----------------------------------------------------------------- another width
+
+describe("the text wraps again under a drag of the column's edges", () => {
+  it.each([
+    [600, true],
+    [60, false],
+  ])("keeps the turn being read where it is, and the end at the end (%i turns)", (count, inWindow) => {
+    const handle = createRef<ConvListHandle>();
+    const r = render(list(run(0, count), { handle }));
+    frames();
+    expect(windowed(r.container)).toBe(inWindow);
+    const wrap = (h: number): void => {
+      for (let n = 0; n < count; n += 1) tall.set(id(n), h);
+      act(() => handle.current!.rewrapped());
+    };
+    wrap(80);
+    frames();
+    expect(rel(r.container, count - 1)).toBe(VIEW_H - 80);
+
+    readerScroll(r.container, scroller(r.container).scrollTop - 1_000);
+    const n = atEdge(r.container);
+    const share = rel(r.container, n) / 80;
+    for (const h of [60, 40, 100]) {
+      wrap(h);
+      expect(Math.abs(rel(r.container, n) - share * h)).toBeLessThanOrEqual(1);
+    }
+    frames();
+    expect(Math.abs(rel(r.container, n) - share * 100)).toBeLessThanOrEqual(1);
+  });
+});
+
 // ----------------------------------------------------------------- the end
 
 describe("following the end", () => {

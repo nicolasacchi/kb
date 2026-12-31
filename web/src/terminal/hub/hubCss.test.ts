@@ -139,6 +139,10 @@ describe("terminalsHub.css groups and rows (TERMUI)", () => {
     expect(rule(hub, ".kb-hub__facts")).toMatch(/white-space:\s*nowrap/);
   });
 
+  it("the name of a copy is cut before it pushes the other facts out", () => {
+    expect(hub).toMatch(/\.kb-hub__fact\[data-fact="copy"\],\s*\.kb-hub__fact\[data-fact="model"\],/);
+  });
+
   it("the model and the branch each grow up to their own width: a short one stays whole, two long ones share", () => {
     const shared = /\.kb-hub__fact\[data-fact="model"\],\s*\.kb-hub__fact\[data-fact="branch"\]\s*\{([^}]*)\}/.exec(hub)?.[1] ?? "";
     expect(shared).toMatch(/flex:\s*1 1 0;/);

@@ -18,4 +18,10 @@ repo: string | null,
  * V76-R3b — the daemon may DELETE this worktree only when it recorded
  * creating it. Preserved across [`Store::replace_worktrees`].
  */
-created_by_daemon: boolean, };
+created_by_daemon: boolean, 
+/**
+ * This process cannot see the checkout's folder: a container that does
+ * not mount it, or a folder that is gone. Computed on every read, never
+ * stored, and such a row is never `prunable`.
+ */
+not_visible: boolean, };

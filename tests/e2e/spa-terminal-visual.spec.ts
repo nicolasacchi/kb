@@ -199,6 +199,9 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
       }),
     });
   });
+  // The project has no other copy, so the Changes tab says nothing about copies.
+  const main = { id: "00000000000000aa", name: "synthetic", folder: "/work/synthetic", main: true, own: true, branch: "main", committed_at: T0 - 3600 };
+  await json(page, `**/api/terms/${TERM_ID}/copies`, { state: "listed", copies: [main], more: 0 });
   // The folder, what was changed in it, and what is attached to the terminal: one row each.
   await page.route(`**/api/terms/${TERM_ID}/ls?*`, async (route) => {
     const q = new URL(route.request().url()).searchParams;

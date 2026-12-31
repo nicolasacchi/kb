@@ -11,7 +11,7 @@
 }
 
 .kb-cvmd__flow > :where(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
-  max-width: 100ch;
+  max-width: var(--kbcv-col, 100ch);
 }
 
 .kb-cvmd__flow > :first-child {

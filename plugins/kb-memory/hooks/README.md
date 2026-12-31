@@ -1008,7 +1008,7 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
   to the `agent_end` of its run without `willContinue`, or its own
   `session_stop`/`session_shutdown`; the main agent writes the number on
   `turn_end` as `background_agents`, `kb-beat.sh` turns a positive integer into
-  `{agent: N}` capped at 99; zero sends no count; `background_known: true` (strict boolean, omp `turn_end` only) rides beside it whenever the count is trustworthy, 0 included, so a known zero differs from unknown; BPH-S4, pinned
+  `{agent: N}` capped at 99; zero sends no count; `background_known: true` (strict boolean, `turn_end` only; for Claude it is sent when `background_tasks` is an array of which every entry has a type, an empty one included) rides beside it whenever the count is trustworthy, 0 included, so a known zero differs from unknown; BPH-S4, pinned
   by `test-omp-beats.sh` and `test-beat.sh`). `detail.background.shell` counts the
   running jobs of `ctx.getAsyncJobSnapshot()` that are no `task`, and the named
   `bash` services whose pid lives; it travels as `background_shells` under the same

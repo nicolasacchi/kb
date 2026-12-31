@@ -7,7 +7,7 @@ import { classifyDiff, numberRows } from "../rail/changes/diffModel";
 import { anchorOf, locate } from "./anchor";
 import { DriveError } from "../phone/driveError";
 import { failureWords, parseChanges } from "./changesApi";
-import { changesOf, closeChanges, openChanges } from "./changesUrl";
+import { changesOf, closeChanges, copyOf, openChanges, showCopy } from "./changesUrl";
 import {
   beginComment,
   changeReview,
@@ -157,6 +157,33 @@ describe("what is kept", () => {
   });
 });
 
+describe("comments in several copies", () => {
+  const copy = { id: "00000000000000bb", name: "login-page", folder: "/w/login-page" };
+
+  it("the message names each folder once, the session's own first", () => {
+    const text = reviewText([comment({ id: "1", copy }), comment({ id: "2", copy, path: "b.ts" }), comment({ id: "3" })]);
+    expect(text.split("\n\n").slice(1)).toEqual([
+      "In the folder this session started in:",
+      "1. a.ts (the whole file)\nwhy?",
+      "In the folder /w/login-page:",
+      "2. a.ts (the whole file)\nwhy?",
+      "3. b.ts (the whole file)\nwhy?",
+    ]);
+  });
+
+  it("a comment keeps its copy over a reload, and one from before belongs to the start folder", () => {
+    localStorage.setItem(`${REVIEW_PREFIX}t`, JSON.stringify({ comments: [comment({ id: "1", copy }), comment({ id: "2" })] }));
+    expect(reviewOf("t").comments.map((c) => c.copy)).toEqual([copy, undefined]);
+  });
+
+  it("a file seen in one copy is not seen in another", () => {
+    const f = changed("a.ts");
+    setSeen("t", "head", f, true, copy.id);
+    expect(isSeen(reviewOf("t"), "head", f, copy.id)).toBe(true);
+    expect(isSeen(reviewOf("t"), "head", f)).toBe(false);
+  });
+});
+
 describe("the address", () => {
   const go = () => vi.fn<(...a: unknown[]) => void>();
   const page = { pathname: "/terminals/t1", search: "?x=1", state: null };
@@ -175,6 +202,20 @@ describe("the address", () => {
     expect(opts.replace).toBeUndefined();
     closeChanges(nav as never, { pathname: "/terminals/t1", search: "?x=1&changes=t1", state: opts.state });
     expect(nav).toHaveBeenLastCalledWith(-1);
+  });
+
+  it("carries the copy, changes it in place, and drops it with the view", () => {
+    const nav = go();
+    openChanges(nav as never, page, "t1", "00000000000000bb");
+    const [to, opts] = nav.mock.calls[0] as [string, { state: object }];
+    expect(to).toBe("/terminals/t1?x=1&changes=t1&changesCopy=00000000000000bb");
+    expect(copyOf(to.slice(to.indexOf("?")))).toBe("00000000000000bb");
+    expect(copyOf("?changesCopy=..%2Fx")).toBeNull();
+    const at = { pathname: "/terminals/t1", search: to.slice(to.indexOf("?")), state: opts.state };
+    showCopy(nav as never, at, null);
+    expect(nav).toHaveBeenLastCalledWith({ pathname: "/terminals/t1", search: "?x=1&changes=t1" }, { replace: true, state: opts.state });
+    closeChanges(nav as never, { ...at, state: null });
+    expect(nav).toHaveBeenLastCalledWith({ pathname: "/terminals/t1", search: "?x=1" }, { replace: true, state: null });
   });
 
   it("opened from another page, closing leaves the terminal", () => {

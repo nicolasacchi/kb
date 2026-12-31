@@ -84,6 +84,8 @@ export interface RememberTarget {
   kb: string;
   scope: "project" | "global";
   linked_kbs: string[];
+  /** Only for a plain global target: the project, whose name the memory gets as its tag. */
+  project?: string;
   caption: string;
 }
 export type RememberTargetResult = RememberTarget | { kind: "none"; reason: string };
@@ -113,7 +115,7 @@ export function resolveRememberTarget(kbs: readonly KbSummary[], slug: string | 
   if (kbs.some((k) => k.name === slug)) {
     return { kind: "ok", kb, scope: "global", linked_kbs: [slug], caption: `Will save to ${kb}, linked to ${slug}` };
   }
-  return { kind: "ok", kb, scope: "global", linked_kbs: [], caption: `Will save to ${kb} (global, visible in every project)` };
+  return { kind: "ok", kb, scope: "global", linked_kbs: [], project: slug, caption: `Will save to ${kb} (shared), tagged ${slug}` };
 }
 
 // ---- remember --------------------------------------------------------------
@@ -125,6 +127,7 @@ export interface IngestWire {
   session_id?: string;
   global: boolean;
   linked_kbs: string[];
+  tags?: string[];
   author: "you";
 }
 
@@ -135,15 +138,15 @@ export interface IngestWire {
  * `global: true`, INCLUDING for a `memory-<slug>` project corpus (the CLI's
  * `resolve_memory_kb` returns no auto-link there, so it falls to the default
  * `(true, [])`; the corpus itself, not the flag, scopes such a memory). A target
- * linked to the project kb is `(false, [kb])`. The cross-project "visible in every
- * project" acknowledgement is a separate question, see `isPlainGlobal`.
+ * linked to the project kb is `(false, [kb])`. The cross-project
+ * acknowledgement is a separate question, see `isPlainGlobal`.
  */
 export function visibilityFor(target: Pick<RememberTarget, "scope" | "linked_kbs">): { global: boolean; linked_kbs: string[] } {
   const linked = [...target.linked_kbs];
   return { global: linked.length === 0, linked_kbs: linked };
 }
 
-/** A global-scope corpus with nothing linked: recallable from every project, so it needs the explicit ack. */
+/** A global-scope corpus with nothing linked: other projects can get it too, so it needs the explicit ack. */
 export function isPlainGlobal(target: Pick<RememberTarget, "scope" | "linked_kbs">): boolean {
   return target.scope === "global" && target.linked_kbs.length === 0;
 }
@@ -160,6 +163,8 @@ export function rememberBody(input: { text: string; summary: string; sid?: strin
     author: "you",
   };
   if (input.sid) out.session_id = input.sid;
+  // Recall leaves out a shared memory whose tags fit neither the project nor the question.
+  if (input.target.project) out.tags = [input.target.project];
   return out;
 }
 

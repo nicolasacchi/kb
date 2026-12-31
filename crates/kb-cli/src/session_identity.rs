@@ -55,9 +55,7 @@ pub struct Identity {
     pub session_id: Option<String>,
     pub source: Source,
     pub harness: String,
-    /// Read by the ladder tests; callers that want to flag a guessed
-    /// harness can branch on [`HarnessSource::Guess`].
-    #[allow(dead_code)]
+    /// [`HarnessSource::Guess`] is no evidence of who runs this.
     pub harness_source: HarnessSource,
 }
 

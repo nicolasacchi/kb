@@ -6,6 +6,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { mkWay } from "../lib/sessionWays.testutil";
+import ConfirmProvider from "../components/ConfirmProvider";
+import { setMoveIn } from "../api/terms";
 import SessionPage, { ChildrenSection, pageState } from "./sessionPage";
 import type { LiveLane, SessionDetail } from "../api/sessions";
 import { forgetProjectHere, setProjectHere } from "../lib/projectHere";
@@ -274,11 +276,13 @@ function renderPage(hash = "") {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[`/sessions/${SID}${hash}`]}>
-        <Routes>
-          <Route path="/sessions/:sid" element={<SessionPage />} />
-          <Route path="/a/:kb/*" element={<Reader />} />
-          <Route path="/terminals" element={<Reader />} />
-        </Routes>
+        <ConfirmProvider>
+          <Routes>
+            <Route path="/sessions/:sid" element={<SessionPage />} />
+            <Route path="/a/:kb/*" element={<Reader />} />
+            <Route path="/terminals" element={<Reader />} />
+          </Routes>
+        </ConfirmProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -1261,6 +1265,33 @@ describe("SessionPage: go on with the session", () => {
     // The one door that says it is meant: every other start of it is refused.
     fireEvent.click(anyway);
     expect((await screen.findByTestId("reader")).textContent).toBe(`/terminals?launch=1&resume=${SID}&anyway=1`);
+  });
+
+  it.each(["claude", "omp"])("a %s session outside kb can be moved here where the machine has it on", async (harness) => {
+    const base = fullCard({ terminal: admitted() });
+    const page = mockFetch({ card: { ...base, summary: { ...base.summary, harness } }, detail: withCwd });
+    const live = { session_id: SID, harness, state: "waiting", source: "hook", place: "outside", since_unix: 1, blocked: false };
+    const answer = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => {
+        const u = String(url);
+        if (u.includes("live-status")) return answer({ sessions: [live] });
+        if (u.endsWith("/api/terms")) return answer({ terms: [], move_in: true });
+        if (u.includes(`/api/terms/move/${SID}`)) return answer({ state: "ready", seen: "m1" });
+        return page(url);
+      }),
+    );
+    try {
+      renderPage();
+      expect((await screen.findByTestId("move-here")).textContent).toBe("Move here");
+      expect(screen.queryByTestId("running-elsewhere")).toBeNull();
+      // The second copy stays where it was.
+      fireEvent.click(screen.getByTestId("session-more"));
+      await screen.findByTestId("session-go-anyway");
+    } finally {
+      setMoveIn(false);
+    }
   });
 
   it.each(["claude", "omp"])("a %s session that was silent for two days and still runs does not read as ended", async (harness) => {

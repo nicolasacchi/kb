@@ -22,6 +22,7 @@ import { EMPTY_CTX, type LinkCtx } from "../convview/convLinks";
 import { statesFromPrefs } from "../convview/convState";
 import { useConvTheme } from "../convview/convTheme";
 import { useConvViewPrefs } from "../convview/convViewPrefs";
+import { widthCss } from "../convview/convWidth";
 import { FromHereContext } from "../ways/context";
 import { ConvSaveContext } from "../convview/save/saveContext";
 import { ConvQuoteContext } from "../quote/quoteContext";
@@ -105,8 +106,9 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
       fontFamily: TERM_FONT_FAMILY,
       ...(p.skin ? theme : {}),
       ...(p.skin && stored.font !== null ? ({ "--kbcv-font-size": `${stored.font}px` } as CSSProperties) : {}),
+      ...(p.large ? ({ "--kbcv-col": widthCss(stored.width) } as CSSProperties) : {}),
     }),
-    [p.skin, theme, stored.font],
+    [p.skin, p.large, theme, stored.font, stored.width],
   );
 
   let body: ReactElement;

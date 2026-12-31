@@ -44,6 +44,8 @@ import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
+import { ConvWidthEdges } from "./ConvWidthEdges";
+import { otherWidth, widthCss } from "./convWidth";
 import { ConvWriting, LiveNowClock } from "./ConvWriting";
 import { ReaderHead } from "./ReaderHead";
 import { conversationMarkdown, copiedConversationText } from "./convCopy";
@@ -284,14 +286,19 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const themeVars = useConvTheme(rootRef, { termId, alone });
   const font = readerFont(stored.font, props.termFontPx);
   const fontPx = font.px;
+  // The width of the text (desktop). A drag of its edges writes this same property until it is stored.
+  const col = phone ? null : widthCss(stored.width);
+  const [room, setRoom] = useState(0);
+  const onRewrap = useCallback((): void => listRef.current?.rewrapped(), []);
   const rootStyle = useMemo<CSSProperties>(
     () => ({
       ...themeVars,
       fontFamily: TERM_FONT_FAMILY,
       ...(fontPx !== null ? ({ "--kbcv-font-size": `${fontPx}px` } as CSSProperties) : {}),
+      ...(col !== null ? ({ "--kbcv-col": col } as CSSProperties) : {}),
       ...(collapsed === null ? { height: props.height } : {}),
     }),
-    [themeVars, fontPx, props.height, collapsed],
+    [themeVars, fontPx, col, props.height, collapsed],
   );
   // Collapsed, the body keeps the height it had: the list under it is laid out, placed and following as before.
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -422,7 +429,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const followRev = useMemo(() => (endRev.current += 1), [merged, newestCaptured, words]);
   const counts = useMemo(() => countByKind(grouped.blocks), [grouped.blocks]);
 
-  const linkCtx = useConvLinkCtx(sid, refsOn);
+  const linkCtx = useConvLinkCtx(termId, sid, refsOn);
 
   useImperativeHandle(
     ref,
@@ -593,8 +600,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const sinceId = since?.id ?? null;
   const sinceCount = since?.count ?? 0;
   const line = useMemo(() => (sinceId === null ? null : { id: sinceId, text: sinceText(sinceCount, "turn") }), [sinceId, sinceCount]);
-  // The line takes a row of the list, as another text size does: what is read stays where it is.
-  const layoutKey = `${fontPx} ${sinceId ?? ""}`;
+  // The line takes a row of the list, as another text size or width does: what is read stays where it is.
+  const layoutKey = `${fontPx} ${col} ${sinceId ?? ""}`;
   const [lineIsAbove, setLineIsAbove] = useState(false);
   lineRef.current = () => {
     if (since !== null) setLineIsAbove(lineAbove(shownTurns, sinceId, edgeRef.current));
@@ -862,6 +869,21 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       onClick={copyAll}
     />
   );
+  // Only where it changes something: a room no wider than the reading width has one width.
+  const other = otherWidth(stored.width, room);
+  const wideOrNot =
+    other !== null ? (
+      <div className="kb-convview__group kb-convview__group--width">
+        <BarButton
+          id="convview-width"
+          label={other.full ? "Full width" : "Reading width"}
+          title={other.full ? "Full width: the text uses all the room" : "Reading width: shorter lines"}
+          glyph="FitWindow"
+          phone={false}
+          onClick={() => prefs.setWidth(other)}
+        />
+      </div>
+    ) : null;
   const close = (
     <BarButton
       id="convview-close"
@@ -923,6 +945,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
         <div className="kb-convview__group" role="group" aria-label="Text size">
           {textTools}
         </div>
+        {wideOrNot}
         {copyConversation}
       </div>
       {alone ? null : (
@@ -1047,6 +1070,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             place={shownPlace}
             placePending={placePending}
             textKey={layoutKey}
+            edges={phone ? null : <ConvWidthEdges rootRef={rootRef} width={stored.width} room={room} onRoom={setRoom} onRewrap={onRewrap} />}
             line={line}
             left={listLeft}
             onLeft={onLeft}

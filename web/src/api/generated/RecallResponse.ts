@@ -13,4 +13,10 @@ degraded?: Array<DegradedLane>,
  * would otherwise have been served. Absent when zero (every existing
  * response stays byte-identical).
  */
-dedup_removed?: number, };
+dedup_removed?: number, 
+/**
+ * How many shared memories a recall for a project found and did not take,
+ * because their tags name neither the project nor the question. Absent
+ * when zero.
+ */
+left_out?: number, };

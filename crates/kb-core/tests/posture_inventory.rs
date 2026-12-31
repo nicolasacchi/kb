@@ -43,6 +43,13 @@ const INVENTORY: &[(&str, Class)] = &[
     ("SortKey", Reviewed("docs_query selector")),
     ("SortDir", Reviewed("docs_query selector")),
     ("GroupKey", Reviewed("docs_query selector")),
+    (
+        "FolderInGit",
+        Reviewed(
+            "projects: what git says of a folder, to name its project; nobody could say \
+             is the default and gates nothing",
+        ),
+    ),
     ("Projection", Reviewed("docs_query selector")),
     ("PositionSpec", Reviewed("lists: insertion position")),
     ("Patch", Reviewed("lists: tri-state field patch")),

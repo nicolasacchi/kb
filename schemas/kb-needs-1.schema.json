@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nicolasacchi/kb/schemas/kb-needs/1",
+  "title": "kb-needs/1 one status line",
+  "description": "`kb sessions needs --json`: how many sessions wait for the person, how many work, and since when the longest one waits (crates/kb-cli/src/commands/sessions_needs.rs). Read by status bars and scripts outside kb. The numbers are null when kb was not reached. Structural lint; the CLI is the authority.",
+  "type": "object",
+  "required": [
+    "schema",
+    "reached",
+    "waiting",
+    "working",
+    "waiting_since",
+    "just_started"
+  ],
+  "properties": {
+    "schema": {
+      "const": "kb-needs/1"
+    },
+    "reached": {
+      "type": "boolean"
+    },
+    "waiting": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "working": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "waiting_since": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "just_started": {
+      "type": "boolean"
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "project",
+          "waiting",
+          "waiting_since"
+        ],
+        "properties": {
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waiting": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "waiting_since": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "reached": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "waiting": {
+        "type": "integer"
+      },
+      "working": {
+        "type": "integer"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "waiting": {
+        "type": "null"
+      },
+      "working": {
+        "type": "null"
+      },
+      "waiting_since": {
+        "type": "null"
+      }
+    }
+  }
+}

@@ -982,6 +982,7 @@ async fn boot_terminal(
             max_terms: None,
             exec: None,
             pause: None,
+            move_in: None,
         },
         dispatch: Default::default(),
         reader: Default::default(),

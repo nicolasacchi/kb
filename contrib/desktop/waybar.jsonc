@@ -1,0 +1,8 @@
+// Into ~/.config/waybar/config.jsonc. Also add "custom/kb" to one of the
+// module lists, for example "modules-right".
+"custom/kb": {
+  "exec": "~/.config/kb-desktop/kb-bar.sh --follow",
+  "return-type": "json",
+  "restart-interval": 10,
+  "on-click": "~/.config/kb-desktop/kb-next-sway.sh"
+}

@@ -998,6 +998,15 @@ pub enum Request {
         #[serde(default)]
         git: bool,
     },
+    /// Where a folder stands in git, for a terminal that is about to start in it
+    /// (see `runner::place`). READ-ONLY; the runner answers [`PlaceData`], and
+    /// `not-found` for a folder that is not there. The rows of `list` carry the
+    /// same facts as `place`. An older runner answers `bad-request` (unknown
+    /// variant `place`).
+    Place {
+        /// The folder, absolute.
+        cwd: String,
+    },
     /// Search one text in the screen and the scroll-back of every session,
     /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
     /// [`SearchData`], which says how many sessions it did not get to. An
@@ -1133,6 +1142,11 @@ pub enum Request {
         /// `bad-request` (unknown field `base`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<FsBase>,
+        /// The id of a copy (`fs_copies`): `path` is relative to its folder
+        /// then. Absent: the launch cwd. An older runner answers
+        /// `bad-request` (unknown field `copy`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
     },
     /// Every changed file of a session's launch working directory, each with
     /// its line counts and without its text. READ-ONLY, with the containment
@@ -1143,6 +1157,17 @@ pub enum Request {
         id: String,
         /// What the folder is compared with.
         base: FsBase,
+        /// As on `fs_diff`: the folder of a copy instead of the launch cwd.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
+    },
+    /// The copies (git worktrees) of the repository a session's launch working
+    /// directory is in, the main folder among them. READ-ONLY: the list is
+    /// git's own; the runner answers [`FsCopiesData`]. An older runner answers
+    /// `bad-request` (unknown variant `fs_copies`).
+    FsCopies {
+        /// Session id.
+        id: String,
     },
     /// Regular files modified in a session's launch working directory since
     /// the session started (FILERECENT): a depth-3, newest-first walk under
@@ -1182,6 +1207,33 @@ pub enum Request {
     /// runner answers `bad-request` (unknown variant `session_holders`) and
     /// does not list the capability `holders`.
     SessionHolders {},
+    /// Whether the program outside kb's terminals that holds a session of
+    /// Claude or omp could be ended now; the runner answers
+    /// [`OutsideCheckData`]. READ-ONLY. Every reason against it is an error
+    /// `outside:<word>` (`runner::outside::No`), and what cannot be read is
+    /// one. It does not know whether something the session started still runs:
+    /// the caller does. An older runner answers `bad-request` (unknown variant
+    /// `outside_check`) and does not list the capability `outside_end`.
+    OutsideCheck {
+        /// `claude` or `omp`; any other is `bad-request`.
+        harness: Harness,
+        /// The harness session id (a plain token; never a path).
+        session_id: String,
+    },
+    /// End that program, after the person said yes: the runner proves
+    /// everything again, twice, sends one `SIGTERM` and waits at most 15
+    /// seconds. It never sends `SIGKILL`. The answer, [`OutsideEndData`], comes
+    /// after about 20 seconds at the latest. An error `outside:<word>` means
+    /// that no signal was sent. A caller that hangs up before the signal stops
+    /// nothing.
+    OutsideEnd {
+        /// `claude` or `omp`; any other is `bad-request`.
+        harness: Harness,
+        /// The harness session id (a plain token; never a path).
+        session_id: String,
+        /// `seen` of the `outside_check` the person's question was built on.
+        seen: String,
+    },
     /// How much of each plan signed in on this host is used, and when it
     /// resets. The runner runs one fixed command (`omp usage --json
     /// --redact`), at most once in five minutes however many ask, and
@@ -1354,6 +1406,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "swap",
     "swapped",
     "make_folder",
+    "place",
     "search",
     "viewer_open",
     "viewer_close",
@@ -1367,10 +1420,13 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_get",
     "fs_diff",
     "fs_changes",
+    "fs_copies",
     "fs_recent",
     "fs_doc",
     "term_sessions",
     "session_holders",
+    "outside_check",
+    "outside_end",
     "usage_limits",
     "turns",
     "turn_act",
@@ -1390,7 +1446,8 @@ pub const RUNNER_OPS: &[&str] = &[
 /// `launch_rules` (a `launch` may carry `rules`), and `agents` (`fs_agents`,
 /// and `fs_tail` may carry `side`), and `holders` (`session_holders`), and `ways`
 /// (`copy`, `swap` and `swapped`; the host's `kb` may still be too old, which
-/// `copy` says as `copy:too_old`). An older runner answers `ping` without the key,
+/// `copy` says as `copy:too_old`), and `outside_end` (`outside_check` and
+/// `outside_end`; not listed on a kernel without pidfd). An older runner answers `ping` without the key,
 /// which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
@@ -1403,6 +1460,7 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
     "agents",
     "holders",
     "ways",
+    "outside_end",
 ];
 
 /// Longest `rules` of a launch.
@@ -1868,6 +1926,23 @@ pub struct SessionHoldersData {
     pub unread: Vec<Harness>,
 }
 
+/// Success payload for `outside_check`: the program could be ended now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideCheckData {
+    /// What was seen, opaque: `outside_end` refuses when it is not the same any
+    /// more. It holds no pid, folder or time in readable form.
+    pub seen: String,
+}
+
+/// Success payload for `outside_end`: the program was asked to end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideEndData {
+    /// It has ended. `false`: it still runs, and it will not be asked again.
+    pub gone: bool,
+    /// The folder of the session, to go on in. Never for a page or a log.
+    pub cwd: String,
+}
+
 /// One file of an `fs_recent` reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsRecentEntry {
@@ -2154,6 +2229,67 @@ pub struct FsChangesData {
     /// Git's own list was longer than is read: there are more changes than
     /// `files` and `more` say.
     pub truncated: bool,
+    /// The folder that was read. Absent when it is in no repository, or when
+    /// git did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<FsChangesPlace>,
+}
+
+/// The folder an `fs_changes` reply is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsChangesPlace {
+    /// The top folder of the copy, or of the main folder.
+    pub folder: String,
+    /// Its name.
+    pub name: String,
+    /// It is the main folder.
+    pub main: bool,
+    /// The branch; `null` when it is on none.
+    pub branch: Option<String>,
+    /// Commits of this branch that no default branch has; for the default branch
+    /// itself those the remote's does not have. `null` when that is not known, and
+    /// for a default branch without a remote.
+    pub commits: Option<u32>,
+    /// The branch is the default one.
+    pub default_branch: bool,
+    /// The default branch to compare this one with, as git names it: `main`, or
+    /// `origin/main` where the local one is behind. Only with commits of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_with: Option<String>,
+}
+
+/// One copy of an `fs_copies` reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsCopy {
+    /// Names it in `fs_changes` and `fs_diff`; opaque.
+    pub id: String,
+    /// The name of its folder.
+    pub name: String,
+    /// The folder, absolute.
+    pub folder: String,
+    /// It is the main folder.
+    pub main: bool,
+    /// The session's launch cwd is in it.
+    pub own: bool,
+    /// The branch; `null` when it is on none.
+    pub branch: Option<String>,
+    /// When its last commit was made, unix seconds; `null` when not known.
+    pub committed_at: Option<i64>,
+}
+
+/// Success payload for `fs_copies`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsCopiesData {
+    /// `listed`, `not-a-repo` or `no-git`.
+    pub state: FsChangesState,
+    /// The session's own first, then the main folder, then by last commit, the
+    /// newest first.
+    pub copies: Vec<FsCopy>,
+    /// How many more there are.
+    pub more: u32,
+    /// Where in its copy the launch cwd is (`web/app`); absent at its top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
 }
 
 /// The shell an `exec` runs its command line with (a closed set; the
@@ -2225,6 +2361,25 @@ pub struct ExecData {
 pub struct MediaData {
     /// Number of raw bytes that follow the header line.
     pub len: u64,
+}
+
+/// Where a folder stands in git. `main: null` is an answer too: it is in no
+/// repository. The answer of [`Request::Place`], and the `place` of a
+/// [`SessionInfo`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceData {
+    /// The main folder of the repository, whichever copy the folder is in.
+    pub main: Option<String>,
+    /// The top folder of the copy or the main folder it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// The name of the copy: the folder of a linked `git worktree`. Absent in
+    /// the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+    /// The branch; absent when it is on none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// Session facts returned by `Request::List` inside `Response::Ok` `data`.
@@ -2301,6 +2456,9 @@ pub struct SessionInfo {
     /// Present for a live holder whose cgroup could be read (BPH-S1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryFacts>,
+    /// Where `cwd` stands in git; absent while nobody could say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceData>,
     /// Label, pin and title: three more fields of the row, all there or all
     /// absent.
     #[serde(flatten)]
@@ -3228,6 +3386,8 @@ mod bph_s1_wire_tests {
             "pause",
             "set_look",
             "session_holders",
+            "outside_check",
+            "outside_end",
             "copy",
             "swap",
             "swapped",
@@ -3245,6 +3405,7 @@ mod bph_s1_wire_tests {
             "launch_rules",
             "agents",
             "holders",
+            "outside_end",
         ] {
             assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
         }

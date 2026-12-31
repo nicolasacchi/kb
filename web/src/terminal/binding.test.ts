@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../api/terms";
-import { cwdBasename, cwdProject, projectFor, resolveBinding } from "./binding";
+import { cwdBasename, cwdProject, folderProject, projectFor, resolveBinding } from "./binding";
 import { joinHub } from "./hub/termHub";
 import { resumeToken, rowActions } from "./hub/hubActions";
 import type { LiveStatusRow } from "../api/generated/LiveStatusRow";
@@ -44,6 +44,13 @@ describe("resolveBinding", () => {
     expect(resolveBinding(term({ session_hint: other })).presumed).toBe(false);
     expect(resolveBinding(term({ session_hint: other })).sid).toBeUndefined();
   });
+  it("carries the project the server names by the folder, with or without a session", () => {
+    const copy = { cwd: "/t/login", project: "shop", project_slug: "my-app" };
+    expect(resolveBinding(term(copy)).project).toBe("my-app");
+    expect(resolveBinding(term({ ...copy, session_id: "s" })).project).toBe("my-app");
+    expect(resolveBinding(term({ ...copy, session_hint: { session_id: "g", via: "cwd" } })).project).toBe("my-app");
+    expect(resolveBinding(term({ project_slug: "../x" })).project).toBeUndefined();
+  });
   it("an empty cwd is not carried", () => {
     expect(resolveBinding(term({ cwd: "" })).cwd).toBeUndefined();
   });
@@ -61,6 +68,12 @@ describe("cwd project", () => {
     expect(cwdProject("/w/My.Repo")).toBeNull();
     expect(cwdProject("/w/Upper")).toBeNull();
   });
+});
+
+it("folderProject is the server's name, else the folder's own", () => {
+  expect(folderProject({ project: "my-app", cwd: "/t/login" })).toBe("my-app");
+  expect(folderProject({ cwd: "/t/login" })).toBe("login");
+  expect(folderProject({ cwd: "/w/My_App" })).toBeNull();
 });
 
 describe("projectFor", () => {

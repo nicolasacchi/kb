@@ -55,6 +55,7 @@ kb validate -                        # read stdin
 | `kb-guest-acts/1` | `guest/acts.jsonl`, one act per line (no guest-authored text in any field) | jsonl | `crates/kb-core/src/guest/acts.rs` |
 | `kb-guest-drop/1` | `guest/drops/<id>.json`, the immutable record of one guest drop | json | `crates/kb-core/src/guest/drops.rs` |
 | `kb-proposal/1` | `.proposals/<id>.json` memory candidate | json | `crates/kb-server/src/routes/proposals.rs` |
+| `kb-needs/1` | one line of `kb sessions needs --json`, read by a status bar or a script | json | `crates/kb-cli/src/commands/sessions_needs.rs` |
 | `kb-recall/1` | `<!--kb-recall/1 kb=<kb> id=<hex12>[ pos=<n>]-->` marker lines in a recall injection | text | `crates/kb-core/src/sessions/view.rs` |
 | `kbc-findings/1` | findings import batch (`kb-code review findings import`) | json | `crates/kb-code-server/src/review_findings.rs` |
 | `kbc-findings/2` | findings v2 sidecar (`review compose --findings`, `~review/findings.json`) | json | `crates/kb-code-server/src/review_doc/mod.rs` |
@@ -93,7 +94,7 @@ A class is not a promise that the contract is stable: it says which gate, if
 any, pins its shape.
 
 1. **Registered** (schemas in `schemas/`, validated by `kb validate`, drift
-   tested from real code): `coderef-feed/1`, `coderef/1`, `kb-capture-grok/1`, `kb-comments/1`, `kb-comments/2`, `kb-guest-acts/1`, `kb-guest-drop/1`, `kb-guest/1`, `kb-list/1`, `kb-proposal/1`, `kb-recall/1`, `kb-session-bundle/1`, `kb-sibling/1`, `kb-slate/1`, `kbc-claim/1`, `kbc-cmd/1`, `kbc-findings/1`, `kbc-findings/2`, `kbc-github-export/1`, `kbc-review-context/1`, `kbc-theme/1`, `unified-inbox/1`.
+   tested from real code): `coderef-feed/1`, `coderef/1`, `kb-capture-grok/1`, `kb-comments/1`, `kb-comments/2`, `kb-guest-acts/1`, `kb-guest-drop/1`, `kb-guest/1`, `kb-list/1`, `kb-needs/1`, `kb-proposal/1`, `kb-recall/1`, `kb-session-bundle/1`, `kb-sibling/1`, `kb-slate/1`, `kbc-claim/1`, `kbc-cmd/1`, `kbc-findings/1`, `kbc-findings/2`, `kbc-github-export/1`, `kbc-review-context/1`, `kbc-theme/1`, `unified-inbox/1`.
 2. **SPA-consumed** (81). The reader is the web SPA (`web/` or
    `web-code/`). Where the Rust response type derives `ts_rs::TS` the
    wire-binding drift gate (kb's `types-check`, kb-code's `just gen-ts-code-check`;

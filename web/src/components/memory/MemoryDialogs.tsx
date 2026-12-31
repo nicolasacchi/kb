@@ -87,7 +87,7 @@ export function MemoryLinksDialog({
   const stored = read.data;
   const linked = useMemo(() => stored?.linked_kbs ?? [], [stored]);
   const [draft, setDraft] = useState<{ every: boolean; names: string[] } | null>(null);
-  // Without a link agents of every project get it, the same as with the global one.
+  // Without a link it is for every project, the same as with the global one.
   const { every, names } = draft ?? { every: !!stored?.global || linked.length === 0, names: linked };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,6 +143,11 @@ export function MemoryLinksDialog({
         />
         Every project
       </label>
+      {stored && kbs && every && !own && (
+        <p className="kb-memdlg__hint">
+          Agents get it when its tags fit their project or the question. To offer it always, pin it.
+        </p>
+      )}
       <label className="kb-memdlg__row">
         <input
           type="radio"

@@ -335,9 +335,12 @@ pub(crate) async fn remember_inner(
     client_ref: Option<&str>,
 ) -> Result<serde_json::Value> {
     let url = require_daemon(daemon, bearer).await?;
-    let (kb, auto_link) = match resolve_memory_kb(&url, kb, scope, bearer).await? {
-        MemoryTarget::Corpus(name) => (name, None),
-        MemoryTarget::GlobalLinked { kb, link } => (kb, link),
+    let (kb, auto_link, homeless) = match resolve_memory_kb(&url, kb, scope, bearer).await? {
+        MemoryTarget::Corpus(name) => (name, None, false),
+        MemoryTarget::GlobalLinked { kb, link } => {
+            let homeless = link.is_none();
+            (kb, link, homeless)
+        }
     };
     let title = title
         .map(str::to_string)
@@ -357,6 +360,9 @@ pub(crate) async fn remember_inner(
     // an older daemon that ignores the unknown `outcome` field still
     // carries the indexed marker rather than silently losing it.
     let outcome = apply_failed_outcome(failed, &mut tags_vec);
+    if homeless && !global && link.is_none() {
+        tag_project(&mut tags_vec, &current_repo_slug());
+    }
 
     // v0.14 S1 / v0.44 F5 — session-id resolution via
     // `session_identity` (`--session-id` wins; the global marker file is
@@ -574,6 +580,9 @@ pub async fn recall_with_timeout(
                         println!("      = {}", explain_line(h));
                     }
                 }
+                if let Some(line) = left_out_line(&body) {
+                    println!("{line}");
+                }
             }
             Ok(())
         }
@@ -584,6 +593,22 @@ pub async fn recall_with_timeout(
             Err(e)
         }
     }
+}
+
+/// What a recall for a project found and did not take. `None` when that is
+/// nothing. It says what was compared, not what the memories are about: tags
+/// can be poor.
+fn left_out_line(body: &serde_json::Value) -> Option<String> {
+    let n = body["left_out"].as_u64().filter(|n| *n > 0)?;
+    let (noun, whose) = if n == 1 {
+        ("memory", "its")
+    } else {
+        ("memories", "their")
+    };
+    Some(format!(
+        "{n} shared {noun} not shown: {whose} tags name neither this project nor the question \
+         (--scope all searches without this rule)"
+    ))
 }
 
 /// invariant:10 decomposition — render the `rel × salience × decay = score`
@@ -1113,10 +1138,7 @@ pub async fn log(
     json: bool,
 ) -> Result<()> {
     let url = require_daemon(daemon, bearer).await?;
-    let kb = match kb {
-        Some(k) => k.to_string(),
-        None => http::resolve_default_kb(None, Some(&url), bearer).await?,
-    };
+    let kb = resolve_memory_kb_for_id(&url, kb, id, bearer).await?;
     let client = http::client_with_timeout_and_bearer(15, bearer)?;
     let resp = client
         .get(format!(
@@ -1239,10 +1261,7 @@ pub async fn recalled_by(
     json: bool,
 ) -> Result<()> {
     let url = require_daemon(daemon, bearer).await?;
-    let kb = match kb {
-        Some(k) => k.to_string(),
-        None => http::resolve_default_kb(None, Some(&url), bearer).await?,
-    };
+    let kb = resolve_memory_kb_for_id(&url, kb, id, bearer).await?;
     let client = http::client_with_timeout_and_bearer(15, bearer)?;
     let resp = client
         .get(format!(
@@ -1450,6 +1469,7 @@ fn render_triage(body: &serde_json::Value) -> String {
         if scanned == 1 { "y" } else { "ies" },
         items.len()
     );
+    out.push_str(&render_flag_counts(&body["flags"]));
     if items.is_empty() {
         out.push_str("queue is empty — nothing needs attention right now\n");
         return out;
@@ -1466,6 +1486,39 @@ fn render_triage(body: &serde_json::Value) -> String {
         out.push_str(&render_other_copy(it));
     }
     out
+}
+
+/// How often a memory was reported as wrong, by whom, and what became of it.
+/// Empty without a report, and from a daemon that does not count them.
+fn render_flag_counts(flags: &serde_json::Value) -> String {
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
+    if n(&flags["opened"]) == 0 {
+        return String::new();
+    }
+    let tools: Vec<String> = flags["by_tool"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            let name = match t["tool"].as_str() {
+                None | Some("unknown") => "tool not recorded",
+                Some(tool) => tool,
+            };
+            format!(
+                "{name} {}, confirmed {}",
+                n(&t["opened"]),
+                n(&t["confirmed"])
+            )
+        })
+        .collect();
+    format!(
+        "reported as wrong: {} ({})\n  confirmed (forgotten or replaced) {}, kept {}, waiting {}\n",
+        n(&flags["opened"]),
+        tools.join("; "),
+        n(&flags["confirmed"]),
+        n(&flags["kept"]),
+        n(&flags["waiting"]),
+    )
 }
 
 /// The copy of a pair that stays, and who would lose the memory with the other
@@ -1550,6 +1603,7 @@ pub async fn flag(
             "body": body,
             "anchor": {"kind": "file"},
             "author": "claude",
+            "tags": flag_tool_tag(),
         }))
         .send()
         .await?;
@@ -1570,10 +1624,25 @@ pub async fn flag(
     Ok(())
 }
 
-/// Resolve `<id>` to its owning kb for `flag`: `--kb` wins verbatim;
-/// absent, search every memory-scoped kb on the daemon (`GET /api/kbs`,
-/// the SAME footprint `kb recall`/`kb memory triage` cover) for the first
-/// one holding this id (`GET /api/kb/{kb}/docs/{id}`).
+/// The tag that says which tool this runs in, for the counts of `triage`.
+/// None when that is only a guess.
+fn flag_tool_tag() -> Vec<String> {
+    use crate::session_identity::{resolve_process, HarnessSource};
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let who = resolve_process(None, None, &cwd);
+    if who.harness_source == HarnessSource::Guess {
+        return Vec::new();
+    }
+    let prefix = kb_core::memory::FLAG_TOOL_TAG_PREFIX;
+    vec![format!("{prefix}{}", who.harness)]
+}
+
+/// Resolve `<id>` to its owning kb for `flag`, `log` and `recalled-by`: `--kb`
+/// wins verbatim; absent, search every memory-scoped kb on the daemon (`GET
+/// /api/kbs`, the SAME footprint `kb recall`/`kb memory triage` cover) for the
+/// one holding this id (`GET /api/kb/{kb}/docs/{id}`). An id is a hash of the
+/// path in its kb, so two kbs can hold the same one: then the caller has to
+/// say which, for a flag on the wrong memory would be a false report.
 async fn resolve_memory_kb_for_id(
     url: &str,
     kb: Option<&str>,
@@ -1602,6 +1671,7 @@ async fn resolve_memory_kb_for_id(
     if candidates.is_empty() {
         anyhow::bail!("no memory-scoped kbs configured; pass --kb <name>");
     }
+    let mut found: Vec<&str> = Vec::new();
     for k in &candidates {
         let doc_url = format!(
             "{url}/api/kb/{}/docs/{}",
@@ -1610,7 +1680,7 @@ async fn resolve_memory_kb_for_id(
         );
         let resp = client.get(&doc_url).send().await?;
         match resp.status().as_u16() {
-            200 => return Ok(k.clone()),
+            200 => found.push(k),
             404 => continue,
             s => {
                 let body = resp.text().await.unwrap_or_default();
@@ -1618,10 +1688,17 @@ async fn resolve_memory_kb_for_id(
             }
         }
     }
-    anyhow::bail!(
-        "memory {id} not found in any memory-scoped kb (searched: {}); pass --kb <name>",
-        candidates.join(", ")
-    )
+    match found[..] {
+        [one] => Ok(one.to_string()),
+        [] => anyhow::bail!(
+            "memory {id} not found in any memory-scoped kb (searched: {}); pass --kb <name>",
+            candidates.join(", ")
+        ),
+        _ => anyhow::bail!(
+            "memory {id} is in more than one kb ({}); pass --kb <name>",
+            found.join(", ")
+        ),
+    }
 }
 
 /// Dedup guard for `flag`: is there already an OPEN `[kb-flag]` comment on
@@ -2093,6 +2170,17 @@ fn apply_failed_outcome(failed: bool, tags: &mut Vec<String>) -> Option<&'static
     Some(kb_core::memory::MemoryOutcome::Failed.as_str())
 }
 
+/// A project with neither a corpus nor a kb of its own saves among the shared
+/// memories, where only a tag can say whose the fact is. Without it recall
+/// leaves the memory out for the very project it was saved in
+/// (`kb_core::memory::Asked`). Last, so the caller's first tag stays first.
+fn tag_project(tags: &mut Vec<String>, slug: &str) {
+    let named = |t: &String| kb_core::parser::slugify_tag(t) == slug;
+    if !slug.is_empty() && !tags.iter().any(named) {
+        tags.push(slug.to_string());
+    }
+}
+
 /// MI-W3.4 — pure decision function behind the `(global, linked_kbs)`
 /// payload fields, extracted from `remember_inner` so the whole ladder
 /// (including the untrusted-source gate) is unit-testable without a
@@ -2366,29 +2454,14 @@ fn main_root_from_common_dir(common_dir: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(parent))
 }
 
-/// Slugify a directory's basename: lowercase, collapse every run of
-/// non-alphanumeric characters to a single `-`, trim leading/trailing `-`.
-/// Mirrors the hooks' shell `kb_slugify` (`kb-wake.sh`), applied to a
-/// basename rather than a full path so the memory-corpus naming convention
-/// (`memory-<slug>`) reads as a short project name, not an escaped path.
+/// Slugify a directory's basename ([`kb_core::sessions::folder_slug`]): what a
+/// capture stores, and what the daemon calls a terminal's project. Mirrors the
+/// hooks' shell `kb_slugify` (`kb-wake.sh`), applied to a basename rather than a
+/// full path so the memory-corpus naming convention (`memory-<slug>`) reads as a
+/// short project name, not an escaped path.
 pub(crate) fn repo_slug(dir: &Path) -> String {
-    let basename = dir
-        .file_name()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let mut out = String::with_capacity(basename.len());
-    let mut prev_dash = false;
-    for c in basename.chars() {
-        let lc = c.to_ascii_lowercase();
-        if lc.is_ascii_alphanumeric() {
-            out.push(lc);
-            prev_dash = false;
-        } else if !prev_dash {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
+    let name = dir.file_name().unwrap_or_default();
+    kb_core::sessions::folder_slug(&name.to_string_lossy())
 }
 
 /// First non-empty line, trimmed + capped, as the memory's title. The cap
@@ -3179,6 +3252,20 @@ mod tests {
         }
     }
 
+    /// A session that is shown a wrong memory is told how to report it. The
+    /// same line for Claude Code and omp, once in both protocol copies.
+    #[test]
+    fn both_protocol_copies_say_how_to_report_a_wrong_memory() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/kb-memory/hooks");
+        let line = "Shown a memory that code, a command or the user proves wrong? Open it, then: \
+                    kb memory flag <id> --reason \"<proof>\". Not needed today is not wrong.";
+        for name in ["memory-protocol.txt", "CLAUDE.memory.md"] {
+            let text = std::fs::read_to_string(dir.join(name)).expect("read protocol copy");
+            assert_eq!(text.lines().filter(|l| *l == line).count(), 1, "{name}");
+        }
+    }
+
     /// AW6 — the SessionStart protocol (memory-protocol.txt + the Claude
     /// line) is injected into EVERY Claude session. Growth is a decision:
     /// raise this ceiling deliberately, with the paragraph it pays for.
@@ -3215,7 +3302,7 @@ mod tests {
         for rule in [
             "  1. a corpus named memory-<project>, or a project_slugs alias -> that project corpus;",
             "  2. else the global memory corpus, scoped to the kb named <project> when one exists;",
-            "  3. else the global memory corpus, recallable from every kb.",
+            "  3. else the global memory corpus, tagged <project>.",
         ] {
             assert!(text.contains(rule), "protocol lost the rule line: {rule}");
         }
@@ -3537,10 +3624,62 @@ mod tests {
     }
 
     #[test]
+    fn render_triage_counts_the_reports_in_words() {
+        let flags = serde_json::json!({
+            "opened": 6, "confirmed": 2, "kept": 1, "waiting": 3,
+            "by_tool": [
+                {"tool": "claude", "opened": 3, "confirmed": 2},
+                {"tool": "omp", "opened": 2, "confirmed": 0},
+                {"tool": "unknown", "opened": 1, "confirmed": 0},
+            ],
+        });
+        let body = serde_json::json!({"items": [], "scanned": 9, "flags": flags});
+        let out = render_triage(&body);
+        assert!(
+            out.contains(
+                "reported as wrong: 6 (claude 3, confirmed 2; omp 2, confirmed 0; \
+                 tool not recorded 1, confirmed 0)\n  \
+                 confirmed (forgotten or replaced) 2, kept 1, waiting 3\n"
+            ),
+            "{out}"
+        );
+        let none = render_triage(&serde_json::json!({"items": [], "scanned": 9}));
+        assert!(!none.contains("reported"), "{none}");
+    }
+
+    #[test]
+    fn a_project_tag_is_added_once_and_last() {
+        let tagged = |given: &[&str], slug: &str| {
+            let mut tags: Vec<String> = given.iter().map(|t| t.to_string()).collect();
+            tag_project(&mut tags, slug);
+            tags
+        };
+        assert_eq!(tagged(&["deploy"], "store"), ["deploy", "store"]);
+        assert_eq!(tagged(&[], "store"), ["store"]);
+        assert_eq!(tagged(&["My Store"], "my-store"), ["My Store"]);
+        assert_eq!(tagged(&["deploy"], ""), ["deploy"]);
+    }
+
+    #[test]
+    fn a_recall_says_how_many_it_left_out() {
+        let line = |n: u64| left_out_line(&serde_json::json!({"hits": [], "left_out": n}));
+        assert_eq!(
+            line(1).unwrap(),
+            "1 shared memory not shown: its tags name neither this project nor the question \
+             (--scope all searches without this rule)"
+        );
+        assert!(line(4)
+            .unwrap()
+            .starts_with("4 shared memories not shown: their tags"));
+        assert_eq!(line(0), None);
+        assert_eq!(left_out_line(&serde_json::json!({"hits": []})), None);
+    }
+
+    #[test]
     fn a_pair_says_which_copy_stays_and_who_would_lose_it() {
         let mut item = serde_json::json!({
             "kb": "globalmem", "id": "aaaaaaaaaaaa", "title": "Old copy",
-            "reason_kind": "duplicate", "reason": "flagged duplicate of bbbbbbbbbbbb",
+            "reason_kind": "duplicate", "reason": "looks like a duplicate of bbbbbbbbbbbb",
             "urgency": 1.9,
             "other": {"kb": "memory-alpha", "id": "bbbbbbbbbbbb", "title": "New copy"},
             "other_links": {"global": false, "linked_kbs": ["alpha", "beta"]},

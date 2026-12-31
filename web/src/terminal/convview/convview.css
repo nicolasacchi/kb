@@ -64,6 +64,8 @@
   --kbcv-dot-top: calc(0.75em - var(--kbcv-dot) / 2);
   --kbcv-tint-2: color-mix(in srgb, var(--kbcv-fg) 10%, var(--kbcv-bg));
   --kbcv-zebra: color-mix(in srgb, var(--kbcv-fg) 4%, var(--kbcv-bg));
+  /* The width of the text: characters per line, or 100cqi for all the room (convWidth.ts sets it inline). */
+  --kbcv-col: 100ch;
   /* PHUICONV: the list's side padding; the phone view narrows it (convphone.css). */
   --kbcv-side: var(--pad-3);
   /* A table column wraps at this width: prose stays readable, a short column is as wide as its text. */
@@ -460,6 +462,10 @@
 @container kb-reader (max-width: 640px) {
   .kb-convview__bar {
     gap: var(--pad-1);
+  }
+
+  .kb-convview__group--width {
+    display: none;
   }
 
   .kb-convview__chip--icon {
@@ -1215,19 +1221,21 @@
   margin-right: calc(var(--kbcv-lane) * -1);
 }
 
-/* Full screen: one centred column of a readable measure (100ch, the role gutter and the strip). Code,
- * tables and figures start with the text and may run on to the right, into the free half of the window. */
-.kb-convview[data-full] .kb-convview__body > .kb-convview__scroll {
-  container: kb-reader-list / inline-size;
+/* Desktop: one centred column of the chosen width (--kbcv-col, the role gutter and the strip), or of the room
+ * where that is less. Code, tables and figures start with the text and may run on to the right, into the free
+ * half of the room. A size container, for the height of the column's edges: the list is as tall as the view
+ * leaves it, never as its content. */
+.kb-convview:not([data-phone]) > .kb-convview__body > .kb-convview__scroll {
+  container: kb-reader-list / size;
 }
 
-.kb-convview[data-full] .kb-convview__body > .kb-convview__scroll > * {
-  --kbcv-wide: clamp(var(--kbcv-lane), calc((100cqi - 100ch - var(--kbcv-gutter) + var(--kbcv-lane)) / 2), 40ch);
-  max-width: calc(100ch + var(--kbcv-gutter) + var(--kbcv-lane));
+.kb-convview:not([data-phone]) > .kb-convview__body > .kb-convview__scroll > * {
+  --kbcv-wide: clamp(var(--kbcv-lane), calc((100cqi - var(--kbcv-col) - var(--kbcv-gutter) + var(--kbcv-lane)) / 2), 40ch);
+  max-width: calc(var(--kbcv-col) + var(--kbcv-gutter) + var(--kbcv-lane));
   margin-inline: auto;
 }
 
-.kb-convview[data-full] .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap) {
+.kb-convview:not([data-phone]) .kb-convview__body .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap) {
   width: max-content;
   min-width: calc(100% + var(--kbcv-lane));
   max-width: calc(100% + var(--kbcv-wide));
@@ -1235,11 +1243,11 @@
 
 /* The code sets the box's width. The line Run and Run here add under the head only takes it (a long
  * command wraps), so arming never moves the button from under the pointer. */
-.kb-convview[data-full] .kb-cvmd__codebox > .kb-cvmd__runstatus {
+.kb-convview:not([data-phone]) .kb-convview__body .kb-cvmd__codebox > .kb-cvmd__runstatus {
   contain: inline-size;
 }
 
-.kb-convview[data-full] .kb-cvmd > .kb-cvmd__fig {
+.kb-convview:not([data-phone]) .kb-convview__body .kb-cvmd > .kb-cvmd__fig {
   width: calc(100% + var(--kbcv-wide));
   max-width: none;
 }
@@ -1249,6 +1257,102 @@
   min-width: 100%;
   max-width: 100%;
   margin-right: 0;
+}
+
+/* The band of a prompt runs on under the right edge as paint only, or the edge could not be taken beside a prompt. */
+.kb-convview:not([data-phone]) > .kb-convview__body > .kb-convview__scroll .kb-convview__turn--human {
+  margin-right: 0;
+  padding-right: var(--kbcv-lane);
+}
+
+.kb-convview:not([data-phone]) > .kb-convview__body > .kb-convview__scroll .kb-convview__turn--human::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(100% - 1px);
+  width: calc(var(--kbcv-side) + 1px);
+  background: var(--kbcv-band);
+  pointer-events: none;
+}
+
+.kb-convview:not([data-phone]) > .kb-convview__body > .kb-convview__scroll .kb-convview__turn--human > .kb-convview__turnhead {
+  right: 0;
+}
+
+/* The column's two edges (ConvWidthEdges.tsx), in the list's side padding beside the text. Each line of them takes
+ * no height, is as wide as the column and stays at the top of the list; the edge hangs from it over the list's
+ * height. The turns come after the right one and lie over it, so a wide code block is never cut by it; the left
+ * one lies over the band of a prompt, which has no text there. */
+.kb-convview__edges {
+  position: sticky;
+  top: var(--pad-2);
+  height: 0;
+}
+
+.kb-convview__edges--left {
+  z-index: var(--z-float);
+}
+
+/* Measured, never seen. It hangs to the left, where nothing can be scrolled to. */
+.kb-convview__probe {
+  position: absolute;
+  right: 0;
+  box-sizing: content-box;
+  width: 100ch;
+  height: 0;
+  padding-right: calc(var(--kbcv-gutter) + var(--kbcv-lane));
+  visibility: hidden;
+}
+
+.kb-convview__edge {
+  position: absolute;
+  top: calc(-1 * var(--pad-2));
+  width: var(--kbcv-side);
+  /* The list's padding and what is in it, less a hair: it never adds to what scrolls. */
+  height: calc(100cqh + var(--pad-2) + var(--pad-3) - 2px);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.kb-convview__edge--left {
+  right: 100%;
+}
+
+.kb-convview__edge--right {
+  left: 100%;
+}
+
+.kb-convview__edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(50% - 1px);
+  border-radius: var(--radius-pill);
+  background: var(--kbcv-faint);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.kb-convview__edge:is(:hover, :focus-visible, [data-dragging])::before {
+  opacity: 1;
+}
+
+.kb-convview__edge:is(:focus-visible, [data-dragging])::before {
+  background: var(--kbcv-accent);
+}
+
+.kb-convview__edge:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: -2px;
+}
+
+/* The reduced-motion floor (app.css) gives every element a 0.01 ms transition: a new width would be laid out one
+ * frame late, after the list has put the reader's place back. */
+@media (prefers-reduced-motion: reduce) {
+  .kb-convview__scroll *,
+  .kb-convview__edge::before {
+    transition: none;
+  }
 }
 
 /* The row under the list: what the capture knows, and Latest while the list is not at its end. Tall
@@ -1582,5 +1686,10 @@
 
   .kb-cvtool__dot {
     forced-color-adjust: none;
+  }
+
+  .kb-convview__edge::before,
+  .kb-convview__edge:is(:focus-visible, [data-dragging])::before {
+    background: Highlight;
   }
 }

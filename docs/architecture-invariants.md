@@ -501,6 +501,20 @@ same gate, git rules, deadline and deny list, and names no denied file: it only 
 them. The `base` of both is one of two words (`head`, `branch`), never a revision from
 the request.
 
+*Amendment (2026-12-31): Changes can read another copy.* Both routes read the launch
+directory, or a copy (linked `git worktree`) of the same repository, the main folder
+included. The request carries the copy's id (`&copy=`), never a path. The runner
+(`kb-term` `runner/copies.rs`) resolves it at each request in git's own list for the
+launch directory, and then asks the folder itself: its shared git folder must be the
+same one, so a list that was written to opens no other repository. The deny list, the
+fixed argv, the cleared environment and the deadline are those of the launch directory
+(finding the copy has a deadline of its own, within the relay's 30 s).
+`GET /api/terms/{id}/copies` (op `fs_copies`) lists them behind `gate_read`, ordered by
+last commit; the folders are in the answer, as `place.root` is on a list row, and in no
+log line. Read only: nothing here makes, moves or removes a copy. No surface says which
+copy a session worked in, and a check that fails reads as not known, never as nothing. An
+older runner is answered 200 `runner-too-old`. The guest Host has none of it.
+
 *KBT2 addendum (2026-12-04): one navigation gate, one more read.* The Web Share
 Target POST for files the kb cannot index (`POST /capture`, handed to
 `terminal::share_file`) is the ONE terminal-tier mutation that does not need
@@ -722,6 +736,24 @@ and emits no event. A runner that predates the ops is a 409 `terminal-runner-too
 The host verb is `kb-term turn`; the `kb` CLI has none (the tier's recorded parity
 exemption).
 
+*MOVE addendum (2026-12-31): "Move here" ends a program kb did not start.* `GET` and `POST
+/api/terms/move/{sid}` (`routes::terms_move`, `terminal::move_in`), the same tier: first
+statement `gate_read` or `gate`, no loopback bypass, token callers and guests refused, no
+CLI verb, no agent verb. Behind the gate stands `[terminal] move_in`, off by default and
+locked for refused caller classes (#13): off is a typed 404
+`urn:kb:errors:terminal-move-disabled` and the runner is never asked. It widens the tier by
+one act: a program that no terminal of kb holds is asked to end, once, and never killed.
+**When anything is unknown, nothing is stopped**: a runner that is down, too old or gives a
+code nobody knows is a no. The order is fixed: the live row again (#11), room under
+`max_terms`, the stop, and only after `gone: true` the start, through the one launch path
+with its own second-copy check and cap. One move per session at a time, and a second press is
+the same move. It runs in a task of its own, so a page that closes changes nothing. The body
+is the `seen` mark of the look the question was built on; there is no force and nothing moves
+by itself. The folder the runner answers goes into the start and nowhere else. One log line
+(`kb_server::terminal::move_audit`) has the session, the agent, the user and a closed result
+word, and the start writes its own launch line without the folder. Pinned by
+`crates/kb-server/tests/terms_move.rs`, both agents.
+
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not
@@ -922,6 +954,19 @@ there is never written in, emptied or replaced: `created: false` is an answer, s
 repeat is harmless. Git is a fixed argv without a shell, with a time limit, and its
 failure leaves the folder. It is a mutation behind `gate` like the launch, needs
 launching to be on, and neither the name nor the path is logged or on an event.
+
+*Addendum (2026-12-31): where a folder stands in git.* The runner answers the main
+folder, the copy and the branch of a terminal's folder (`kb-term` `runner/place.rs`: the
+`place` of every `list` row, and the read-only op `place {cwd}` for a folder where a
+launch is about to happen). Git is asked with the fixed argv, the cleared environment
+and the deadline of the diff (`runner/diff.rs`); the folder is where it runs, never an
+argument. A list asks nothing twice in five minutes and waits at most a second, for a
+folder nobody asked about yet. The daemon relays the answer on `GET /api/terms` and as
+`main` of `GET /api/term-rules?cwd=`, both behind `gate_read`, keeps it in memory
+(`terminal/places.rs`), and never logs a folder. A runner from before it answers
+"unknown", never an error. **The guest Host shows none of it**: a guest's project comes
+from its own roots, and a session without a name is called by its own folder there
+(`redact_for_guest`), because the main folder may lie outside what the key sees.
 
 *Addendum (2026-12-30): another way of a conversation.* `way_from` of a launch,
 `go-back` and `return` are mutations behind `gate`, the plan and the state reads behind
@@ -1182,7 +1227,9 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   launch the operator makes or has saved reads it (`rules::for_launch`), so does the
   resume of a paused terminal; a launch by `dispatch` does not. A file that cannot
   be read, or a runner that does not list `launch_rules`, never refuses a launch:
-  the session starts without them.
+  the session starts without them. (2026-12-31) Where the folder's own path has no
+  rules the main folder of its repository is looked up, by its name as it is spelled:
+  the keys were not changed, and the runner is asked only then.
   *Addendum (2026-12-24): the push devices.* `<state>/term-push.json`
   (`kb-term-push/1`) holds the daemon's signing key and one subscription per
   device, at most 20. It has the same file helper and its own lock (`push_lock`),
@@ -1925,6 +1972,32 @@ it. `GET /api/memory/groups` puts the rows of the list by the same rule. None of
 it reaches recall's scoring, and nothing is forgotten, linked or merged without
 a person's answer.
 
+**WRONGMEM amendment (2026-12-31): a shared memory has to be about something
+the session is about.** "Unlinked = visible everywhere" let every fact of a
+project without a corpus of its own into every other project's turns, and rank
+and relevance are per corpus, so the best of the shared corpus always competed
+with the best of the project's. On 43 real prompts, 163 of 215 memories shown
+were about something else. `kb_core::memory::Asked` now decides for a memory
+that is in a global corpus and linked to no project, when the request carries
+`visible_to` and a query. It is taken when it is pinned, when its FIRST tag is
+one of the closed list `EVERYWHERE_TAGS`, when a tag or a word of the title is
+the project's name, or when a word of its tags is in the query (equal, or one
+stem with a short ending). A memory without tags of its own is known by the
+long words of its title; tags derived from folder names do not count. A new
+label for "every project" goes into that list, never into a second rule.
+
+It is a FILTER, on the footing of the forget and link drops: it runs before
+scoring, ranks keep their numbers, no factor changes meaning, and no provenance
+is read. It is stated, never silent: `left_out` on `/api/memory/recall` and
+`/api/turn`, a last line of `kb recall`, and the session-start protocol. It runs
+after the cut of `per_corpus`, on purpose: fewer memories, or none, is the right
+answer when little fits. `--scope all`, `no_floor`, an empty query and the
+listing (`sort=`) never meet it, and a corpus whose pins or links could not be
+read is not filtered. `kb remember` and the terminal's Remember box add the
+project's name as a tag when the project has neither a corpus nor a kb, or its
+own fact would be left out for it. The counts of `[kb-flag]` comments on `/api/memory/triage`
+(`flags`) are for a person to read and reach no score either.
+
 ### 11. Sessions: `<meta name="kb-session">` is the canonical session id
 
 A "session" is one memory-session artifact (`kb-category=memory-session`) in a
@@ -2458,7 +2531,14 @@ cannot be told is left out, never let through. In both, a raw `project_key` keep
 meaning its one folder. The slugs of a corpus are one read (`StorageHandle::session_projects`),
 kept until a session of it is written. The slug is display and grouping, never
 a rank. Two repositories with one folder name are one project, as they are one
-`memory-<slug>` corpus.
+`memory-<slug>` corpus. *Amendment (2026-12-31): a terminal and a session that runs*
+have no row yet, so `ProjectRule::of_folder` names them by the folder ALONE: a declared
+project that covers the main folder, else the main folder's name (`folder_slug`, the one
+spelling captures, boards and `kb slate` share), else what a capture from there says,
+else, outside git, the folder's name. What git says comes from the runner (#4,
+`terminal/places.rs`); the daemon still runs none. The side panel's board and prompt
+queue take the same name (`project_slug`) in every state of the session. A session that
+is only guessed never supplies it.
 
 **W2 amendment (sessions-rethink, 2026-07-29) — V0029, the frozen
 sessions-columns manifest, the digest closure, and the one-reindex
@@ -2988,6 +3068,26 @@ registry stays in memory, and `place` stays display only, never a rank, filter o
 notice. An `end` beat whose pid is not the row's known pid is the late word of a
 program that is gone and is dropped (`LiveRegistry`, `late_end`): it must not end the
 one that went on with the session. The same table of cases runs for both harnesses.
+
+*MOVE amendment (2026-12): the runner can end a program it did not start.* The op
+`outside_end` sends ONE SIGTERM, through a pidfd, to the Claude or omp outside kb that
+holds a session, and never SIGKILL. It takes a session, never a pid. It proves the holder,
+the place, the terminal and the silence twice, against the mark of the `outside_check`
+the person's question was built on. **Everything that cannot be read is a refusal, and a
+refusal means that no signal was sent.** The runner cannot know whether something the
+session started still runs, nor whether an omp is idle: the daemon has to check that
+first. *(2026-12-31)* It does refuse when a program the agent started is newer than the last
+line of the conversation: a `!` command of the person sends no beat. Its one caller is `terminal::move_in`, behind a gated route a person pressed and a
+setting that is off by default (#4). Pinned by `crates/kb-term/tests/runner_outside.rs`,
+one table for both harnesses. *(2026-12-31)* What the daemon checks of the live row, each a
+fact that somebody said: the person holds the session, no question is open, the last end of
+a turn said how much of what the session started still runs (`background_known`) and that
+it is nothing, and no note says that the conversation is behind. The strict
+`background_known: true` counts for Claude too here: its Stop hook sends it when the task
+list is there and every entry has a type, and an end of a turn without that list (an
+interrupt, an error, an older hook) is unknown, so it is not moved. The pause policy reads
+Claude as before. When the runner saw the program gone, the row ends as after an `end` beat,
+unless something newer was heard of it.
 
 *KBT2 amendment (2026-11): status, stats and the conversation view are derived,
 surfaced, never scored.* (1) A beat of event `status` carries an optional
@@ -4049,7 +4149,9 @@ project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
 which also comes, with an unchanged `rev`, when one waits for another reason;
 `["term","launches"]` (the saved launches) by `term.launches`, `["ideas"]` (what
 was proposed for each project) by `ideas.changed`,
-`["term","push"]` (the push devices and their quiet hours) by `term.quiet`,
+`["term","push"]` (the push devices and their quiet hours) by `term.quiet`
+(2026-12-31: and every 10 minutes in a browser that gets push messages and has its own
+notifications on, because no event tells that the daemon forgot a device),
 `["groups"]` (the named groups of terminals) by `groups.changed`, which re-lists
 `["terms"]` too, whose rows say their group; `["group-sessions"]` (one group's saved
 sessions in the Worklog) does not follow that event, so its rows do not move while they
@@ -4130,6 +4232,14 @@ day, finite-stale, for admitted callers only. What runs now is not in it: the pa
 reads the shared `["sessions","live"]` and `["terms"]` for one line. The words of its
 search and what they found stay in module memory, never in the cache.
 
+*Copies addendum (2026-12-31).* `["term","copyroots",termId,filesAt]` (which folders are
+copies of the terminal's repository, and what is not committed in those the session
+touched, for the links of its conversation) is read once for each file list of the
+session, and only when its corpus declares a kb-code repository. No event, no poll. Its
+links are addresses (#2): the repository comes from the declared `code_repos` table by the
+MAIN folder, never by a guess, and a file of a copy is linked only at its branch and only
+when git's whole list says it is committed.
+
 *Heavy jobs addendum (2026-12-26).* `["term","turns"]` (`GET /api/terms/turns`,
 `web/src/terminal/turns/Turns.tsx`) is a no-SSE-tie exception: the jobs keep the queue
 in files on the host, so nobody could send an event. Finite `staleTime` and a poll of
@@ -4137,6 +4247,12 @@ in files on the host, so nobody could send an event. Finite `staleTime` and a po
 none while it is hidden, one read when it is shown again if the answer is stale, every
 2 s while a job is being ended, and none after the first answer of a host without the
 queue. The answer of "Go first" and "Stop" is put into the cache.
+
+*MOVE addendum (2026-12-31).* `["terms","move",sid]` (`GET /api/terms/move/{sid}`,
+`web/src/components/MoveHere.tsx`) says whether a session that runs outside kb can be moved
+here. No event says that nothing is typed there any more, so it is finite-stale and polled
+every 10 s, only while the page of such a session is open and in sight and the machine has
+`move_in` on, and every second while a move runs. The press reads it again before it asks.
 
 *WAYS-BUTTON (2026-12-30).* `["terms","way",id]` (how the last change kb made of a
 terminal's conversation stands) and `["terms","way-plan",sid,turn]` (what `From here`
@@ -4260,7 +4376,7 @@ empty. The run state every terminal surface shows is still the daemon's rows
 named by one vocabulary; no cache entry or store holds a state read off screen
 text. The terminal's
 text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
-size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and when each session was last
+size, width and window mode (`kb-term-convview-font`, `kb-term-convview-width`, `kb-term-convview-full`), and when each session was last
 looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
 which terminals have their reader open is module memory for one page load, and so

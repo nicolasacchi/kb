@@ -523,14 +523,28 @@ export function boardPermission(
   return (line !== undefined ? own.find((a) => a.answers?.args_scrubbed.startsWith(line)) : undefined) ?? own[0] ?? null;
 }
 
-/** The acts the control banner lists for `sid`: addressed to it, in flight, newest first. */
-export function bannerActs(acts: readonly DispatchAct[], sid: string): DispatchAct[] {
+/** How long the banner still names a message that arrived. Nothing is left to do about it. */
+export const BANNER_DELIVERED_SECS = 60;
+
+/**
+ * Whether an act the banner lists is over. A permission request that was delivered had its answer: it gets no reply,
+ * so "delivered" is its last state. One nobody came for has lapsed. A message that arrived is named for a minute.
+ */
+function bannerOver(a: DispatchAct, nowMs: number): boolean {
+  if (isPermission(a) && a.state === "delivered") return true;
+  if (handOverLapsed(a, nowMs)) return true;
+  return a.state === "delivered" && nowMs >= ((a.state_at ?? a.at) + BANNER_DELIVERED_SECS) * 1000;
+}
+
+/** The acts the control banner lists for `sid`: addressed to it, in flight and not over, newest first. */
+export function bannerActs(acts: readonly DispatchAct[], sid: string, nowMs: number = Date.now()): DispatchAct[] {
   return acts
     .filter(
       (a) =>
         isDeliverable(a) &&
         a.to?.session_id === sid &&
-        (a.state === "pending-operator" || a.state === "queued" || a.state === "delivered"),
+        (a.state === "pending-operator" || a.state === "queued" || a.state === "delivered") &&
+        !bannerOver(a, nowMs),
     )
     .sort((x, y) => y.seq - x.seq);
 }

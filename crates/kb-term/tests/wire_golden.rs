@@ -8,10 +8,10 @@ use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
     ExecData, ExecShell, ExecState, ExistsData, FileData, FsAgentsData, FsChangesData, FsDiffData,
-    FsGetData, FsLsData, FsRecentData, FsSide, FsTailData, Harness, MetaData, Profile, Request,
-    Response, ResumeInfo, SearchData, SearchHit, SearchTerm, ServerFrame, SessionHoldersData,
-    SessionInfo, TermMeta, TermSessionEntry, TextFrame, TurnsData, UploadData, UsageLimitsData,
-    WireError, MAX_ENVELOPE_LEN,
+    FsGetData, FsLsData, FsRecentData, FsSide, FsTailData, Harness, MetaData, OutsideCheckData,
+    OutsideEndData, Profile, Request, Response, ResumeInfo, SearchData, SearchHit, SearchTerm,
+    ServerFrame, SessionHoldersData, SessionInfo, TermMeta, TermSessionEntry, TextFrame, TurnsData,
+    UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -85,6 +85,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_swap.json",
         "req_swapped.json",
         "req_make_folder.json",
+        "req_place.json",
         "req_launch_look.json",
         "req_search.json",
         "req_viewer_open.json",
@@ -104,10 +105,15 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_diff.json",
         "req_fs_diff_base.json",
         "req_fs_changes.json",
+        "req_fs_changes_copy.json",
+        "req_fs_diff_copy.json",
+        "req_fs_copies.json",
         "req_fs_recent.json",
         "req_fs_doc.json",
         "req_term_sessions.json",
         "req_session_holders.json",
+        "req_outside_check.json",
+        "req_outside_end.json",
         "req_usage_limits.json",
         "req_turns.json",
         "req_turn_act.json",
@@ -217,6 +223,8 @@ fn rpc_wire_goldens() {
         r#"{"op":"swapped","id":"abcd1234"}"#,
         r#"{"op":"make_folder","parent":"/w"}"#,
         r#"{"op":"make_folder","parent":"/w","name":"a","recursive":true}"#,
+        r#"{"op":"place"}"#,
+        r#"{"op":"place","cwd":"/w","id":"abcd1234"}"#,
         r#"{"op":"search","text":"ab","regex":true}"#,
         r#"{"op":"search"}"#,
     ] {
@@ -484,6 +492,8 @@ fn golden_files_are_complete() {
             "look_data.json",
             "way_copy_data.json",
             "folder_data.json",
+            "place_data.json",
+            "place_data_no_git.json",
             "meta_data.json",
             "upload_data.json",
             "file_data.json",
@@ -491,9 +501,13 @@ fn golden_files_are_complete() {
             "fs_get_data.json",
             "fs_diff_data.json",
             "fs_changes_data.json",
+            "fs_changes_data_place.json",
+            "fs_copies_data.json",
             "fs_recent_data.json",
             "term_sessions_data.json",
             "session_holders_data.json",
+            "outside_check_data.json",
+            "outside_end_data.json",
             "usage_limits_data.json",
             "turns_data.json",
             "fs_tail_data.json",
@@ -780,6 +794,25 @@ fn fs_changes_data_matches_golden() {
 }
 
 #[test]
+fn fs_copies_goldens_match() {
+    use kb_term::wire::FsCopiesData;
+    let bytes = read_golden("fs_copies_data.json");
+    let data: FsCopiesData = serde_json::from_slice(&bytes).expect("fs_copies_data.json");
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+    let bytes = read_golden("fs_changes_data_place.json");
+    let data: FsChangesData = serde_json::from_slice(&bytes).expect("fs_changes_data_place.json");
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+    for bad in [
+        r#"{"op":"fs_copies"}"#,
+        r#"{"op":"fs_copies","id":"abcd1234","folder":"/w"}"#,
+        r#"{"op":"fs_changes","id":"abcd1234","base":"head","folder":"/w"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
 fn a_base_is_one_of_two_words_and_optional_only_for_a_diff() {
     for bad in [
         r#"{"op":"fs_changes","id":"abcd1234"}"#,
@@ -1004,6 +1037,40 @@ fn session_holders_request_rejects_unknown_fields() {
     }
 }
 
+#[test]
+fn the_answers_about_a_program_outside_match_their_goldens() {
+    let bytes = read_golden("outside_check_data.json");
+    let data: OutsideCheckData = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+    let bytes = read_golden("outside_end_data.json");
+    let data: OutsideEndData = serde_json::from_slice(&bytes).unwrap();
+    assert!(!data.gone);
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+}
+
+/// The caller names a session. A pid, a folder or a way to insist is refused.
+#[test]
+fn a_request_about_a_program_outside_rejects_unknown_fields() {
+    for op in ["outside_check", "outside_end"] {
+        for extra in [r#""pid":4242"#, r#""cwd":"/w""#, r#""force":true"#] {
+            let seen = if op == "outside_end" {
+                r#","seen":"m""#
+            } else {
+                ""
+            };
+            let ask = |more: &str| {
+                format!(r#"{{"op":"{op}","harness":"omp","session_id":"s1"{seen}{more}}}"#)
+            };
+            assert!(serde_json::from_str::<Request>(&ask("")).is_ok(), "{op}");
+            let bad = ask(&format!(",{extra}"));
+            assert!(serde_json::from_str::<Request>(&bad).is_err(), "{bad}");
+        }
+    }
+    // The end always says which look it was asked on.
+    let blind = r#"{"op":"outside_end","harness":"omp","session_id":"s1"}"#;
+    assert!(serde_json::from_str::<Request>(blind).is_err());
+}
+
 /// A row whose label, pin and title are known, and the plain
 /// `session_info` golden: a row without the three keys (an older runner, a
 /// stale socket) reads as "not known", never as "not set".
@@ -1095,6 +1162,29 @@ fn folder_goldens_match() {
     let plain = r#"{"op":"make_folder","parent":"/w","name":"a"}"#;
     let req: Request = serde_json::from_str(plain).unwrap();
     assert_eq!(req, asks("/w", "a", false));
+}
+
+#[test]
+fn place_goldens_match() {
+    use kb_term::wire::PlaceData;
+    let copy = PlaceData {
+        main: Some("/w/garden".to_string()),
+        root: Some("/w/copies/login-page".to_string()),
+        copy: Some("login-page".to_string()),
+        branch: Some("fix/login".to_string()),
+    };
+    for (file, want) in [
+        ("place_data.json", copy),
+        ("place_data_no_git.json", PlaceData::default()),
+    ] {
+        let bytes = read_golden(file);
+        let data: PlaceData = serde_json::from_slice(&bytes).expect(file);
+        assert_eq!(data, want);
+        assert_eq!(serde_json::to_vec(&data).unwrap(), bytes, "{file}");
+    }
+    let req: Request = serde_json::from_slice(&read_golden("req_place.json")).unwrap();
+    let cwd = "/w/copies/login-page".to_string();
+    assert_eq!(req, Request::Place { cwd });
 }
 
 #[test]

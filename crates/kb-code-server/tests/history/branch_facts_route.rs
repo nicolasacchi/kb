@@ -624,6 +624,30 @@ async fn prefix_folding_favourites_and_the_view_selector_agree_with_the_rows() {
     assert!(fav["rows"].as_array().unwrap().is_empty());
 }
 
+/// A branch checked out in a copy this daemon cannot see says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_cannot_be_seen_is_said_so_on_its_branch() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(repo_tmp.path()).unwrap();
+    let dir = root.join("main");
+    std::fs::create_dir_all(&dir).unwrap();
+    init_repo(&dir);
+    commit_at(&dir, "base.txt", "base\n", "base", RECENT);
+    let copy = root.join("copy");
+    let at = copy.to_str().unwrap();
+    git(&dir, &["worktree", "add", "-q", "-b", "copied", at]);
+    let (_tmp, base) = boot_with_repo("fixture", &dir).await;
+
+    let seen = facts(&base, &[("repo", "fixture")]).await;
+    assert_eq!(row(&seen, "copied")["worktree"]["not_visible"], false);
+
+    std::fs::rename(&copy, root.join("elsewhere")).unwrap();
+    let hidden = facts(&base, &[("repo", "fixture")]).await;
+    assert_eq!(row(&hidden, "copied")["worktree"]["id"], "copy");
+    assert_eq!(row(&hidden, "copied")["worktree"]["not_visible"], true);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mistyped_view_is_a_400_naming_the_closed_set() {
     let _guard = SERIAL.lock().await;

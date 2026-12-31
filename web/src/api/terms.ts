@@ -261,10 +261,11 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
   const read = beginLookRead();
-  const { terms, limit, fullscreenHarnesses, launchLook } = await listTermsEnvelope(signal);
+  const { terms, limit, fullscreenHarnesses, launchLook, moveIn } = await listTermsEnvelope(signal);
   publishLooks(read, launchLook, terms);
   setTermsLimit(limit);
   setFullscreenHarnesses(fullscreenHarnesses);
+  setMoveIn(moveIn);
   return terms;
 }
 
@@ -343,9 +344,23 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   // Whether it goes on by itself after a turn that failed, and how the last one did.
   const goOn = decodeGoOn(raw.go_on);
   if (goOn !== null) row.go_on = goOn;
-  // The repository of its folder, when a saved conversation says it: absent, the folder is all there is.
+  // The project of its folder: a copy counts to its main folder. Absent: the folder is all there is.
   const project = str(raw.project);
   if (project !== null && project !== "") row.project = project;
+  // The name that project's board and prompt queue have.
+  const slug = str(raw.project_slug);
+  if (slug !== null && slug !== "") row.project_slug = slug;
+  // Where its folder stands in git. Absent: nobody could say.
+  const at = raw.place;
+  const main = isRecord(at) ? at.main : undefined;
+  if (isRecord(at) && (main === null || typeof main === "string")) {
+    const place: NonNullable<TermRow["place"]> = { main };
+    for (const k of ["root", "copy", "branch"] as const) {
+      const v = str(at[k]);
+      if (v !== null && v !== "") place[k] = v;
+    }
+    row.place = place;
+  }
   // The open named group it stands in, who put it there and when (`terminal/groups/`): absent, its project.
   const group = str(raw.group);
   const groupName = str(raw.group_name);
@@ -391,6 +406,8 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   fullscreenHarnesses: readonly string[];
   /** The runner takes a look at launch and later. */
   launchLook: boolean;
+  /** An idle session that runs outside kb can be moved here. */
+  moveIn: boolean;
   /** Rows left out: the daemon's own count plus the ones this client could not decode. */
   dropped: number;
 }> {
@@ -407,6 +424,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
     launch_renderers?: unknown;
     fullscreen_harnesses?: unknown;
     launch_look?: unknown;
+    move_in?: unknown;
   };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
@@ -423,7 +441,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   const { ok, dropped: clientDropped } = decodeRows(body.terms, decodeTermRow);
   const dropped = clientDropped + (nonNegInt(body.dropped_rows) ? body.dropped_rows : 0);
   reportDroppedRows(dropped);
-  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, dropped };
+  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, moveIn: body.move_in === true, dropped };
 }
 
 // The harnesses the runner can launch full screen ride beside the `["terms"]`
@@ -444,6 +462,23 @@ export function getFullscreenHarnesses(): readonly string[] {
 export function subscribeFullscreenHarnesses(l: () => void): () => void {
   fullscreenListeners.add(l);
   return () => fullscreenListeners.delete(l);
+}
+
+// Whether "Move here" can be offered rides beside the `["terms"]` query as well.
+let moveIn = false;
+const moveInListeners = new Set<() => void>();
+
+export function setMoveIn(next: boolean): void {
+  if (next === moveIn) return;
+  moveIn = next;
+  moveInListeners.forEach((l) => l());
+}
+export function getMoveIn(): boolean {
+  return moveIn;
+}
+export function subscribeMoveIn(l: () => void): () => void {
+  moveInListeners.add(l);
+  return () => moveInListeners.delete(l);
 }
 
 // The limit rides beside the `["terms"]` query (whose cache value stays a

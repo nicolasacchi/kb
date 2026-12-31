@@ -20,6 +20,7 @@ pub mod anchor;
 pub mod changes;
 pub mod composer;
 pub mod config;
+pub mod copies;
 pub mod desktop;
 pub mod diff;
 pub mod discovery;
@@ -38,9 +39,11 @@ pub mod look;
 pub mod media;
 pub mod memory;
 pub mod meta;
+pub mod outside;
 pub mod paste;
 pub mod pause;
 pub mod persist;
+pub mod place;
 pub mod recent;
 pub mod records;
 pub mod rpc;
@@ -144,6 +147,8 @@ pub enum RunnerError {
     /// A copy for another way of a conversation, or the change to one, was
     /// refused; the code is the first field, one of [`way`].
     Way(&'static str, String),
+    /// A program outside kb was not ended, and got no signal.
+    Outside(outside::No),
     /// Input or an attach arrived for a terminal that is being paused
     /// (BPH-S1): the typed refusal the browser turns into "your text is
     /// kept".
@@ -219,6 +224,7 @@ impl RunnerError {
             RunnerError::NotStale(_) => "not-stale",
             RunnerError::PauseAborted(a, _) => a.code(),
             RunnerError::Way(code, _) => code,
+            RunnerError::Outside(no) => no.code(),
             RunnerError::Pausing(_) => "pausing",
         }
     }
@@ -228,6 +234,7 @@ impl RunnerError {
         match self {
             RunnerError::InvalidId => "invalid session id".to_string(),
             RunnerError::InvalidHarness(h) => format!("unknown harness {h}"),
+            RunnerError::Outside(no) => no.message().to_string(),
             RunnerError::BadRequest(m)
             | RunnerError::NotFound(m)
             | RunnerError::TapTimeout(m)
@@ -270,6 +277,12 @@ impl std::fmt::Display for RunnerError {
 }
 
 impl std::error::Error for RunnerError {}
+
+impl From<outside::No> for RunnerError {
+    fn from(no: outside::No) -> Self {
+        RunnerError::Outside(no)
+    }
+}
 
 /// The per-id lock map: one `(mutex, live handles)` entry per session id.
 type LockMap =
@@ -416,6 +429,8 @@ pub struct Runner<S: Supervisor> {
     pub(crate) exec_slots: exec::ExecSlots,
     /// The last reading of the plans' limits, shared by every asker.
     pub(crate) usage_limits: usage_limits::UsageLimits,
+    /// Where the folders of the terminals stand in git.
+    pub(crate) places: std::sync::Arc<place::Places>,
     /// The last reading of who loads the host: the next one makes rates of it.
     pub(crate) load: load::LoadState,
     /// Peer-uid accepted by the runner socket (this process's uid).
@@ -453,6 +468,7 @@ impl Runner<DirectSupervisor> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
+            places: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -479,6 +495,7 @@ impl Runner<SystemdSupervisor> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
+            places: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -507,6 +524,7 @@ impl<S: Supervisor> Runner<S> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
+            places: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),

@@ -13,8 +13,17 @@ import type { TermChangedFile } from "../../api/generated/TermChangedFile";
 import type { ChangesBase } from "../rail/changes/diffApi";
 import type { Anchor } from "./anchor";
 
+/** The copy a comment was written in, as it was then: the agent is told the folder. */
+export interface CommentCopy {
+  id: string;
+  name: string;
+  folder: string;
+}
+
 export interface ReviewComment {
   id: string;
+  /** Absent: the terminal's own folder, as for every comment from before copies could be read. */
+  copy?: CommentCopy;
   base: ChangesBase;
   path: string;
   /** Null: about the whole file. */
@@ -82,15 +91,24 @@ function anchorFrom(v: unknown): Anchor | null {
   return { side, from, to, quote: quote.filter((q) => typeof q === "string") };
 }
 
+function copyFrom(v: unknown): CommentCopy | undefined {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.name !== "string" || typeof v.folder !== "string") return undefined;
+  return { id: v.id, name: v.name, folder: v.folder };
+}
+
 function commentsFrom(v: unknown): ReviewComment[] {
   if (!Array.isArray(v)) return [];
   return v.flatMap((c: unknown): ReviewComment[] => {
     if (!isObject(c) || typeof c.id !== "string" || typeof c.path !== "string" || typeof c.text !== "string") return [];
     // A field that was open and empty when the page went.
     if (c.text === "" && (typeof c.draft !== "string" || c.draft.trim() === "")) return [];
+    const copy = copyFrom(c.copy);
+    // In a copy that cannot be read out it would be sent for a file of another folder.
+    if (c.copy !== undefined && copy === undefined) return [];
     return [
       {
         id: c.id,
+        ...(copy === undefined ? {} : { copy }),
         base: c.base === "branch" ? "branch" : "head",
         path: c.path,
         at: anchorFrom(c.at),
@@ -244,9 +262,9 @@ let counter = 0;
 const newId = (): string => `${Date.now().toString(36)}-${(counter++).toString(36)}`;
 
 /** Begin a comment. It has no text yet: closing its field without one takes it away again. */
-export function beginComment(termId: string, base: ChangesBase, path: string, at: Anchor | null): string {
+export function beginComment(termId: string, base: ChangesBase, path: string, at: Anchor | null, copy?: CommentCopy): string {
   const id = newId();
-  changeReview(termId, (r) => ({ ...r, comments: [...r.comments, { id, base, path, at, text: "", draft: "" }] }));
+  changeReview(termId, (r) => ({ ...r, comments: [...r.comments, { id, ...(copy === undefined ? {} : { copy }), base, path, at, text: "", draft: "" }] }));
   return id;
 }
 
@@ -338,21 +356,21 @@ export function keepSent(termId: string, id: string): void {
   });
 }
 
-export const seenKey = (base: ChangesBase, path: string): string => `${base}:${path}`;
+export const seenKey = (base: ChangesBase, path: string, copy: string | null = null): string => `${copy === null ? "" : `${copy}/`}${base}:${path}`;
 
 /** A file as it is now: another value once it was written again, or once another part of it was committed. */
 export function signatureOf(f: TermChangedFile): string {
   return [f.status, f.added ?? "", f.removed ?? "", f.count ?? "", f.stamp].join("|");
 }
 
-export function isSeen(r: Review, base: ChangesBase, f: TermChangedFile): boolean {
-  return r.seen[seenKey(base, f.path)] === signatureOf(f);
+export function isSeen(r: Review, base: ChangesBase, f: TermChangedFile, copy: string | null = null): boolean {
+  return r.seen[seenKey(base, f.path, copy)] === signatureOf(f);
 }
 
-export function setSeen(termId: string, base: ChangesBase, f: TermChangedFile, on: boolean): void {
+export function setSeen(termId: string, base: ChangesBase, f: TermChangedFile, on: boolean, copy: string | null = null): void {
   changeReview(termId, (r) => {
-    if (isSeen(r, base, f) === on) return r;
-    const key = seenKey(base, f.path);
+    if (isSeen(r, base, f, copy) === on) return r;
+    const key = seenKey(base, f.path, copy);
     // Set last: the oldest marks go first.
     const rest = Object.entries(r.seen).filter(([k]) => k !== key);
     return { ...r, seen: Object.fromEntries(on ? [...rest, [key, signatureOf(f)]].slice(-SEEN_KEPT) : rest) };

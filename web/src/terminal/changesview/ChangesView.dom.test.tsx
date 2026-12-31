@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
 // Review changes, with the page's data hooks mocked and a fake daemon behind `fetch`.
+import { useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -30,6 +31,8 @@ let asked: string[];
 let posts: { url: string; body: unknown }[];
 let paste: () => Response;
 let onClose: Mock<() => void>;
+let startCopy: string | null;
+let copies: unknown;
 
 beforeEach(() => {
   localStorage.clear();
@@ -43,6 +46,8 @@ beforeEach(() => {
   posts = [];
   paste = () => json(200, { entered: true });
   onClose = vi.fn<() => void>();
+  startCopy = null;
+  copies = { state: "not-a-repo", copies: [], more: 0 };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -52,7 +57,8 @@ beforeEach(() => {
         return url.pathname.endsWith("/paste") ? paste() : json(201, { rev: 1, items: [] });
       }
       asked.push(`${url.pathname}${url.search}`);
-      if (url.pathname === "/api/terms/t1/changes") return lists[url.searchParams.get("base") ?? "head"]();
+      if (url.pathname === "/api/terms/t1/changes") return lists[`${url.searchParams.get("base") ?? "head"}${url.searchParams.has("copy") ? " copy" : ""}`]();
+      if (url.pathname === "/api/terms/t1/copies") return json(200, copies);
       if (url.pathname === "/api/terms/t1/diff") {
         const path = url.searchParams.get("path") ?? "";
         return json(200, { state: "diff", diff: diffs[path] ?? diff(path), bytes: 1, truncated: false });
@@ -67,9 +73,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** The page: the copy that is shown is in its address. */
+function Page(): ReactElement {
+  const [copy, setCopy] = useState<string | null>(startCopy);
+  return <ChangesView termId="t1" copy={copy} onCopy={setCopy} onClose={onClose} />;
+}
 const tree = (qc: QueryClient) => (
   <QueryClientProvider client={qc}>
-    <ChangesView termId="t1" onClose={onClose} />
+    <Page />
   </QueryClientProvider>
 );
 function mount() {
@@ -380,4 +391,60 @@ it("on a phone the files are in a sheet, and choosing one closes it", async () =
   fireEvent.click(screen.getAllByTestId("review-list-file")[1]);
   await waitFor(() => expect(screen.queryByTestId("review-list")).toBeNull());
   await waitFor(() => expect(document.activeElement?.closest<HTMLElement>("[data-path]")?.dataset.path).toBe("src/b.ts"));
+});
+
+describe("another copy", () => {
+  const COPY = "00000000000000bb";
+  const place = { folder: "/w/login-page", name: "login-page", main: false, branch: "fix/login", commits: 0, default_branch: false };
+  const row = (id: string, name: string, over: object = {}): object => ({ id, name, folder: `/w/${name}`, main: false, own: false, branch: name, committed_at: null, ...over });
+  beforeEach(() => {
+    copies = { state: "listed", copies: [row("00000000000000aa", "garden", { main: true, own: true, branch: "main" }), row(COPY, "login-page")], more: 0 };
+    lists["head copy"] = () => json(200, { ...listed(file("a.ts")), place });
+  });
+
+  it("is offered where nothing changed, and named in the title", async () => {
+    lists.head = () => json(200, listed());
+    mount();
+    expect(await screen.findByText("No changes here")).toBeTruthy();
+    expect(screen.getByText(/The work may be in a copy\./)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("copy-choice-open"));
+    fireEvent.click(screen.getAllByTestId("copy-choice-item")[1]);
+    await ready();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Changes in login-page");
+    expect(asked).toContain(`/api/terms/t1/changes?base=head&copy=${COPY}`);
+    expect(asked).toContain(`/api/terms/t1/diff?path=a.ts&base=head&copy=${COPY}`);
+  });
+
+  it("a comment in it names its folder, and is not drawn in the file of the same name elsewhere", async () => {
+    startCopy = COPY;
+    mount();
+    await ready();
+    write("a.ts", 3, "wrong word");
+    openPanel();
+    expect((screen.getByTestId("review-message") as HTMLTextAreaElement).value).toBe(
+      "Please look at these points in the changes:\n\nIn the folder /w/login-page:\n\n1. a.ts:2\n```\nzwei\n```\nwrong word",
+    );
+    cleanup();
+    startCopy = null;
+    mount();
+    await ready();
+    expect(within(section("a.ts")).queryByTestId("review-comment")).toBeNull();
+    expect(screen.getByTestId("review-orphans").textContent).toContain("Written in login-page:");
+  });
+
+  it("committed work is said to be in the other list, not missing", async () => {
+    startCopy = COPY;
+    lists["head copy"] = () => json(200, { ...listed(), place: { ...place, commits: 3 } });
+    mount();
+    expect(await screen.findByText("Everything is committed")).toBeTruthy();
+    expect(screen.queryByTestId("copy-choice")).toBeNull();
+  });
+
+  it("one that cannot be read says so and offers the others", async () => {
+    startCopy = COPY;
+    lists["head copy"] = () => json(404, { title: "Not Found" });
+    mount();
+    expect(await screen.findByText("This copy cannot be read now")).toBeTruthy();
+    expect(await screen.findByTestId("copy-choice-open")).toBeTruthy();
+  });
 });

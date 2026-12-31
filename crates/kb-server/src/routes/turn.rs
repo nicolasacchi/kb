@@ -205,6 +205,10 @@ pub struct TurnResponse {
     /// when zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dedup_removed: usize,
+    /// Shared memories found and not taken, because they are about something
+    /// else. Absent when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -276,6 +280,7 @@ pub async fn get(
         None
     };
     let mut dedup_removed = 0usize;
+    let mut left_out = 0usize;
     // Before the pack, not beside it: both lanes embed the same text, and this
     // one leaves the vector in the cache, or its model here when it was too slow.
     let embed_misses = EmbedMisses::default();
@@ -302,6 +307,7 @@ pub async fn get(
             Ok(recall) => {
                 extend_degraded(&mut degraded, recall.degraded);
                 dedup_removed = recall.dedup_removed;
+                left_out = recall.left_out;
                 recall.hits
             }
             Err(class) => {
@@ -401,6 +407,7 @@ pub async fn get(
             head_seq,
             degraded,
             dedup_removed,
+            left_out,
         }),
     )
         .into_response()

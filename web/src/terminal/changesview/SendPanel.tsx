@@ -85,7 +85,7 @@ export function SendPanel({ termId, row, review, onClose }: SendPanelProps): Rea
   const head = useRef<HTMLHeadingElement>(null);
   const term = row?.term;
   const harness = term?.harness ?? "";
-  const hold = useHoldUntilDone({ termId, harness, cwd: term?.cwd, live: row?.live, bracketPaste: term?.bracket_paste_flag ?? null });
+  const hold = useHoldUntilDone({ termId, harness, cwd: term?.cwd, project: term?.project_slug, live: row?.live, bracketPaste: term?.bracket_paste_flag ?? null });
 
   // The panel takes the keyboard as it opens; what had it gets it back from the view.
   useEffect(() => head.current?.focus(), []);

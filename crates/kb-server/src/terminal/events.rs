@@ -221,16 +221,33 @@ fn end_bound_sessions(state: &KbHandles, id: &str, now_unix: i64) {
             term = %id,
             "the session's terminal ended"
         );
-        if let Some(payload) = crate::routes::sessions::session_state_event(state, &outcome) {
-            state.bus.emit("session.state", payload);
-        }
-        state
-            .terminals
-            .when_done
-            .beat(&outcome.row.session_id, "end", now_unix, false);
-        if let Some(svc) = state.dispatch_start.current() {
-            svc.forget_session(&outcome.row.session_id);
-        }
+        tell_session_ended(state, &outcome, now_unix);
+    }
+}
+
+fn tell_session_ended(
+    state: &KbHandles,
+    outcome: &crate::live_registry::RecordOutcome,
+    now_unix: i64,
+) {
+    let sid = &outcome.row.session_id;
+    if let Some(payload) = crate::routes::sessions::session_state_event(state, outcome) {
+        state.bus.emit("session.state", payload);
+    }
+    let when_done = &state.terminals.when_done;
+    when_done.beat(sid, "end", now_unix, false);
+    if let Some(svc) = state.dispatch_start.current() {
+        svc.forget_session(sid);
+    }
+}
+
+/// The program of `sid`, which ran in none of kb's terminals, has ended: its row
+/// ends as after an `end` beat, unless something was heard of it after `heard`.
+pub(crate) fn end_outside_session(state: &KbHandles, sid: &str, heard: i64) {
+    let now = chrono::Utc::now().timestamp();
+    let ended = state.live_registry.end_unless_heard_since(sid, heard, now);
+    if let Some(outcome) = ended {
+        tell_session_ended(state, &outcome, now);
     }
 }
 

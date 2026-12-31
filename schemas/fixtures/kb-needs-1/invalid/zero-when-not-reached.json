@@ -1,0 +1,8 @@
+{
+  "schema": "kb-needs/1",
+  "reached": false,
+  "waiting": 0,
+  "working": null,
+  "waiting_since": null,
+  "just_started": false
+}

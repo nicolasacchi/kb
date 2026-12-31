@@ -35,8 +35,8 @@
 
 use super::{Call, Done, Reply};
 use crate::routes::sessions::{
-    blocked_claim_live, captured_view, live_rows, redact_for_non_loopback, LiveRowsOpts,
-    LiveStatusRow,
+    blocked_claim_live, captured_view, derive_project, fallback_name, live_rows,
+    redact_for_non_loopback, LiveRowsOpts, LiveStatusRow,
 };
 use crate::routes::sessions_chain_view;
 use crate::routes::terms::{parse_term_items, runner_for};
@@ -216,8 +216,20 @@ fn waiting_for(row: &LiveStatusRow) -> Option<WaitingFor> {
 }
 
 /// [`redact_for_non_loopback`], and the name a person gave the session stays
-/// inside: it was written for that person's own pages.
+/// inside: it was written for that person's own pages. A session without a name is
+/// called by its own folder: the main folder of its repository may lie outside
+/// what the key sees.
 fn redact_for_guest(row: &mut LiveStatusRow) {
+    let folder = derive_project(row.cwd.as_deref());
+    let own = fallback_name(folder.as_deref(), &row.session_id);
+    for (source, name) in &mut row.name_rungs {
+        if *source == NameSource::Fallback {
+            name.clone_from(&own);
+        }
+    }
+    if row.name_source == Some(NameSource::Fallback) {
+        row.name = Some(own);
+    }
     row.name_rungs
         .retain(|(source, _)| *source != NameSource::Operator);
     if row.name_source == Some(NameSource::Operator) {

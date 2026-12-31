@@ -359,6 +359,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
 | GET | `/api/terms/memory` | `routes::terms_pause::memory` |
+| GET | `/api/terms/move/{sid}` | `routes::terms_move::view` |
+| POST | `/api/terms/move/{sid}` | `routes::terms_move::press` |
 | POST | `/api/terms/search` | `terminal::search::search` |
 | POST | `/api/terms/search/past` | `terminal::search_past::search` |
 | GET | `/api/terms/turns` | `terminal::turns::list` |
@@ -372,6 +374,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/agents/{agent}/tail` | `terminal::agents_read::agent_tail` |
 | GET | `/api/terms/{id}/changes` | `terminal::files_diff::changes` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
+| GET | `/api/terms/{id}/copies` | `terminal::files_diff::copies` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |
 | POST | `/api/terms/{id}/enter` | `routes::terms::enter` |
 | POST | `/api/terms/{id}/exec` | `terminal::exec::exec` |

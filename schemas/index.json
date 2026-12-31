@@ -150,6 +150,13 @@
       "carrier": "manifest.json entry of a <sid>.kbsession.zip session bundle (machine to machine)"
     },
     {
+      "id": "kb-needs/1",
+      "kind": "json",
+      "file": "kb-needs-1.schema.json",
+      "owner": "crates/kb-cli/src/commands/sessions_needs.rs",
+      "carrier": "a line of `kb sessions needs --json` (kb CLI to a status bar or a script)"
+    },
+    {
       "id": "kb-recall/1",
       "kind": "text",
       "file": null,

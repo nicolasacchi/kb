@@ -115,6 +115,7 @@ ci-selfcheck:
     scripts/deploy-candidates.sh --self-test
     scripts/ci/no-rust-selftest.sh
     scripts/ci/public-gate-selftest.sh
+    scripts/ci/desktop-recipes-selftest.sh
     scripts/ci/wire-gates-selftest.sh
     scripts/ci/no-cloud-stack-selftest.sh
     scripts/ci/ort-isolated-selftest.sh

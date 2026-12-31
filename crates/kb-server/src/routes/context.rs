@@ -844,6 +844,7 @@ pub(crate) async fn compose(
             ms: 0,
             degraded: Vec::new(),
             dedup_removed: 0,
+            left_out: 0,
         },
     };
     let recall_degraded = recall.degraded;
@@ -1823,6 +1824,7 @@ mod tests {
             mem.join("note.html"),
             r#"<html><head>
                 <meta name="kb-category" content="memory-user">
+                <meta name="kb-tags" content="xenoncontext">
                 <title>Context Probe Note</title>
             </head><body><p>xenoncontext passthrough probe</p></body></html>"#,
         )

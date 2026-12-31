@@ -236,6 +236,35 @@ mod tests {
         );
     }
 
+    /// kb links here with the branch of a copy (a linked worktree) while this
+    /// daemon has only the main folder. The copy itself need not be readable.
+    #[test]
+    fn compare_shows_a_branch_made_in_a_copy_that_is_not_visible_here() {
+        let (tmp, ..) = diverged_fixture();
+        let dir = tmp.path();
+        let away = tempfile::tempdir().unwrap();
+        let copy = away.path().join("login");
+        let path = copy.to_str().unwrap();
+        git(
+            dir,
+            &["worktree", "add", "-q", "-b", "fix/login", path, "main"],
+        );
+        std::fs::write(copy.join("e.txt"), "e\n").unwrap();
+        git(&copy, &["add", "-A"]);
+        git(&copy, &["commit", "-q", "-m", "in the copy"]);
+        drop(away);
+        let cmp = compare(
+            &crate::git::roots::WorkTreeRoot::user_clone(dir),
+            &rs("main"),
+            &rs("fix/login"),
+            true,
+        )
+        .unwrap();
+        let subjects: Vec<&str> = cmp.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["in the copy"]);
+        assert_eq!(cmp.files.len(), 1);
+    }
+
     #[test]
     fn compare_identical_refs_yields_empty_commits_and_files() {
         let (tmp, _base, _feature_sha, _main_sha) = diverged_fixture();

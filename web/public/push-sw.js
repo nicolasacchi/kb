@@ -146,6 +146,8 @@ async function open(term, review, kind) {
   await self.clients.openWindow(path);
 }
 
+// A new version of this file takes over at once, not when the last page of kb is closed: no page depends on it.
+self.addEventListener("install", () => void self.skipWaiting());
 self.addEventListener("push", (event) => event.waitUntil(show(event)));
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

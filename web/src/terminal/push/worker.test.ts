@@ -31,6 +31,7 @@ let userAgent: string;
 /** What was chosen in Settings; null: nothing. */
 let says: string | null;
 const showNotification = vi.fn(async (_title: string, _options: Record<string, unknown>) => undefined);
+const skipWaiting = vi.fn(async () => undefined);
 const openWindow = vi.fn(async (_url: string) => undefined);
 
 function start(): (type: string, event: Record<string, unknown>) => Promise<unknown> {
@@ -44,6 +45,7 @@ function start(): (type: string, event: Record<string, unknown>) => Promise<unkn
         says !== null && url === NOTIFY_SAYS_URL && cacheName === NOTIFY_SAYS_CACHE ? new Response(says) : undefined,
     },
     registration: { showNotification },
+    skipWaiting,
   };
   new Function("self", source)(self);
   return async (type, event) => {
@@ -62,6 +64,11 @@ beforeEach(() => {
   says = null;
   showNotification.mockClear();
   openWindow.mockClear();
+});
+
+it("a new version does not wait for the pages of kb to close", async () => {
+  await start()("install", {});
+  expect(skipWaiting).toHaveBeenCalledOnce();
 });
 
 describe("a push message", () => {

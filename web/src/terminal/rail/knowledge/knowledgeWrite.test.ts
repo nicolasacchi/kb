@@ -37,7 +37,9 @@ describe("target ladder", () => {
   it("plain global when no kb carries the slug", () => {
     const t = resolveRememberTarget([kb("memory", "global"), kb("other")], "kb");
     expect(t).toMatchObject({ kind: "ok", kb: "memory", linked_kbs: [] });
-    expect((t as RememberTarget).caption).toContain("global");
+    expect((t as RememberTarget).caption).toBe("Will save to memory (shared), tagged kb");
+    // The project's own sessions find it by that tag.
+    expect(rememberBody({ text: "t", summary: "s", target: t as RememberTarget }).tags).toEqual(["kb"]);
   });
   it("prefers the corpus called memory among several globals, else refuses", () => {
     expect(resolveRememberTarget([kb("sessions-mem", "global"), kb("memory", "global")], "x")).toMatchObject({ kb: "memory" });

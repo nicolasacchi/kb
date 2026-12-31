@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DispatchAct, DispatchKind } from "../api/dispatch";
 import {
   MAX_INDENT,
+  BANNER_DELIVERED_SECS,
   bannerActs,
   boardHref,
   boardAsk,
@@ -315,7 +316,33 @@ describe("DISP24 controlled sessions and banner acts", () => {
       act(4, { state: "queued", to: to("s-b") }),
       act(5, { state: "pending-operator", to: to("s-a") }),
     ];
-    expect(bannerActs(acts, "s-a").map((a) => a.id)).toEqual(["d-5", "d-2", "d-1"]);
+    expect(bannerActs(acts, "s-a", 1_010_000).map((a) => a.id)).toEqual(["d-5", "d-2", "d-1"]);
+  });
+
+  it("an answered permission request leaves the banner at once: delivered is its last state", () => {
+    const perm = act(1, {
+      kind: "answer",
+      to: { session_id: "s-a", harness: "claude", cwd_basename: "" },
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed: "cargo test" },
+      state: "pending-operator",
+      state_at: 1001,
+    });
+    const ids = (a: DispatchAct, nowMs: number) => bannerActs([a], "s-a", nowMs).map((x) => x.id);
+    expect(ids(perm, 9_000_000)).toEqual(["d-1"]);
+    expect(ids({ ...perm, state: "queued" }, 1_002_000)).toEqual(["d-1"]);
+    // Decided and nobody came for it, and decided and handed over.
+    expect(ids({ ...perm, state: "queued" }, 1_011_000)).toEqual([]);
+    expect(ids({ ...perm, state: "delivered" }, 1_002_000)).toEqual([]);
+  });
+
+  it("a message that arrived is named for a minute, one still on its way for as long as it takes", () => {
+    const sent = act(1, { state: "delivered", state_at: 2000 });
+    const end = (2000 + BANNER_DELIVERED_SECS) * 1000;
+    expect(bannerActs([sent], "s-target", end - 1)).toHaveLength(1);
+    expect(bannerActs([sent], "s-target", end)).toHaveLength(0);
+    // An older daemon says no time of the state: the time of the act counts.
+    expect(bannerActs([{ ...sent, state_at: undefined }], "s-target", (1001 + BANNER_DELIVERED_SECS) * 1000)).toHaveLength(0);
+    expect(bannerActs([{ ...sent, state: "queued" }], "s-target", end * 2)).toHaveLength(1);
   });
 });
 

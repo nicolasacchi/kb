@@ -732,6 +732,10 @@ kb diff <target> --since-visit [--kb NAME] [--json] [--daemon URL]
                                     request resolves to (loopback: the
                                     operator).
 kb memory log <id> [--kb NAME] [--daemon URL] [--json]
+                                    Without --kb the one memory kb that holds
+                                    the id is used, as in `flag` and
+                                    `recalled-by`; an id that is in several is
+                                    refused with their names.
                                     MI-W2.4a: walk one supersede chain, both
                                     directions (what {id} supersedes; what
                                     superseded it), with timestamps and
@@ -791,12 +795,20 @@ kb memory triage [--kb NAME] [--limit N] [--daemon URL] [--json]
                                     justification ("salience 0.10 is
                                     at/below the 0.15 floor — excluded from
                                     recall now" / "salience 0.90 but never
-                                    recalled" / "flagged duplicate of <id>"
+                                    recalled" / "looks like a duplicate of <id>"
                                     / "superseded by <id> — not yet
                                     forgotten" / "flagged: <reason excerpt>"
                                     — CT-C1, `kb memory flag`; an
                                     operator-action item that ranks ABOVE
                                     every heuristic reason, incl. duplicates).
+                                    With a flag on record, the second line
+                                    counts them: how many reports of a wrong
+                                    memory there are, from which tool, and
+                                    how many were confirmed (the memory was
+                                    forgotten or replaced), kept (closed,
+                                    memory still in use) or wait. Flags from
+                                    before the tool was noted say so. `flags`
+                                    in --json.
                                     Decay never lowers the
                                     value the floor tests (raw salience is
                                     constant), so "below the floor" is
@@ -888,7 +900,11 @@ kb memory flag <id> --reason TEXT [--kb NAME] [--daemon URL] [--json]
                                     (author claude) through the EXISTING
                                     kb-comments/1 `add` route (no new
                                     storage). --kb omitted searches every
-                                    memory-scoped kb for the id. Refuses when
+                                    memory-scoped kb for the id, and refuses
+                                    when more than one holds it. The comment
+                                    gets the tag `tool-<harness>` when the
+                                    session says which tool runs it; `kb
+                                    memory triage` counts by it. Refuses when
                                     an OPEN flag already exists on this
                                     memory. Surfaces on `kb recall` as
                                     `flagged: true` (display only, never
@@ -1666,6 +1682,19 @@ kb sessions status [--local] [--json] [--no-color]
                                     on an indented `request:` line (kind, question or summary, options). `--json`
                                     includes `name`, `name_source`, `request`.
                                     See docs/live-sessions.md.
+kb sessions needs [--projects] [--follow] [--json] [--daemon URL]
+                                    One status line for a bar or a script: how
+                                    many sessions wait for you (they ask
+                                    something), how many work, and since when the
+                                    longest one waits. --json prints one line of
+                                    `kb-needs/1`, --projects adds the names of the
+                                    projects where somebody waits, --follow stays
+                                    and prints a new line only on a change, also
+                                    through a restart of kb. Never a title, a
+                                    question or a path. Exit 0 nobody waits, 3
+                                    somebody waits, 1 kb does not answer, 2 usage.
+                                    Counted from live-status, no route of its own.
+                                    Recipes for a desktop: docs/desktop.md
 kb sessions show <id> [--json] [--section a,b,..]
                                     Single session detail + memories + artifacts + decisions + effort. OL IDEA3 — a
                                     `checked   <phrase>` line (and `$ <command>`) after `closed`, a `not named` line
@@ -1843,7 +1872,13 @@ kb remember <text> [--title T] [--summary S]
                                     global corpus and a kb named after the
                                     repo exists: then it is linked to that kb
                                     only. --global forces global; --link KB,KB
-                                    scopes it explicitly. The session id is
+                                    scopes it explicitly. A repo with neither
+                                    corpus nor kb gets its name added as the
+                                    last tag, so that its own sessions still
+                                    find the memory. A global memory reaches a
+                                    project only where it fits (see `kb
+                                    recall`); `preference` as the FIRST tag
+                                    says it is for every project. The session id is
                                     resolved by the ladder in "Session and
                                     harness identity for CLI writes" below,
                                     unless --no-session is passed. MI-W3.3a: --type
@@ -2007,6 +2042,18 @@ kb recall <query> [--scope auto|all|global|project] [--project NAME]
                                     project filter is sent. `kb context` and
                                     `kb turn` resolve their memories the same
                                     way.
+                                    A shared memory (in a global corpus,
+                                    linked to no project) is shown to a
+                                    project only when it is for every project,
+                                    about this project, or about what the
+                                    query names. For every project = pinned,
+                                    or its FIRST tag is one of `preference`,
+                                    `preferences`, `pref`, `user-preference`,
+                                    `preferenza`, `preferenze`, `workflow`,
+                                    `workstation`, `environment`, `feedback`.
+                                    The last line says how many were not shown
+                                    (`left_out` in --json); --scope all and
+                                    --no-floor show them.
 kb context <query> [--cwd PATH] [--budget N] [--session SID] [--no-floor]
    [--timeout SECS] [--daemon URL] [--json]
                                     --timeout is the client timeout (default

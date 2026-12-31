@@ -120,6 +120,21 @@ fn is_name(slug: &str) -> bool {
         .any(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// The name a project takes from a folder: its last segment in lower case, with
+/// one `-` for every run of other characters. The captures store it, and it
+/// names the project's board and its `memory-<slug>` corpus. Empty for `/`.
+pub fn folder_slug(folder: &str) -> String {
+    let mut out = String::new();
+    for c in folder_of(folder).chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
 /// The last segment of a path.
 fn folder_of(path: &str) -> &str {
     let path = path.trim_end_matches('/');
@@ -140,6 +155,30 @@ fn same_name(folder: &str, name: &str) -> bool {
 /// Whether the folder at `path` is called like the project `name`.
 pub(super) fn same_folder_name(path: &str, name: &str) -> bool {
     same_name(folder_of(path), name)
+}
+
+/// What git says of the folder a terminal or a running session is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FolderInGit<'a> {
+    /// Nobody could say.
+    #[default]
+    Unknown,
+    /// It is in no repository.
+    Outside,
+    /// `main`: the main folder of its repository. `root`: the top of the working
+    /// copy it is in, which is `main` itself outside a copy.
+    In { main: &'a str, root: &'a str },
+}
+
+/// The project of a folder, before any session in it was saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderProject {
+    /// What a list shows and `?project=` takes; `None`: only the folder's own
+    /// name is known.
+    pub id: Option<String>,
+    /// The name its board and its prompt queue have, which is what a capture
+    /// made there stores.
+    pub slug: Option<String>,
 }
 
 /// What a session row knows about its project, as stored.
@@ -367,6 +406,38 @@ impl ProjectRule {
     pub fn slug_of_cwd(&self, cwd: &str) -> Option<&str> {
         let key = crate::session_bundle::project_key_of(cwd);
         self.taken_over(Some(&key), Some(cwd))
+    }
+
+    /// The project of the folder `cwd`, which no session row speaks for: a
+    /// terminal, or a session that runs. The MAIN folder names it, so a new copy
+    /// stands with its repository before anything was saved from it. Without an
+    /// answer from git it is what the captures say of the folder.
+    pub fn of_folder(&self, cwd: &str, git: FolderInGit<'_>) -> FolderProject {
+        let (main, root) = match git {
+            FolderInGit::Unknown => (None, None),
+            FolderInGit::Outside => (None, Some(cwd)),
+            FolderInGit::In { main, root } => (Some(main), Some(root)),
+        };
+        let named = main.map(folder_slug).filter(|s| is_name(s));
+        let slug = named
+            .or_else(|| self.slug_of_cwd(cwd).map(str::to_string))
+            .or_else(|| root.map(folder_slug).filter(|s| is_name(s)));
+        let covers = |main| self.registry.iter().find(|d| d.covers(main));
+        let id = match main.and_then(covers) {
+            Some(def) => Some(def.id.clone()),
+            None => {
+                let facts = ProjectFacts {
+                    cwd: Some(cwd),
+                    repo_root: root,
+                    slug: slug.as_deref(),
+                    ..ProjectFacts::default()
+                };
+                let found = self.resolve(facts);
+                let found = found.filter(|f| !matches!(f, Found::Key(_)));
+                found.map(|f| f.id().to_string())
+            }
+        };
+        FolderProject { id, slug }
     }
 
     /// The folder a session ran in when it is not called like its project: the
@@ -737,6 +808,61 @@ mod tests {
         assert_eq!(rule.slug_of_cwd("/t/tell/"), Some("kb"));
         assert_eq!(rule.slug_of_cwd("/t/shared"), Some("newer"));
         assert_eq!(rule.slug_of_cwd("/t"), None);
+    }
+
+    #[test]
+    fn a_folder_is_named_by_its_main_folder_before_anything_is_saved() {
+        let of = |rule: &ProjectRule, cwd: &str, git| {
+            let p = rule.of_folder(cwd, git);
+            (p.id.unwrap_or_default(), p.slug.unwrap_or_default())
+        };
+        let own = |id: &str, slug: &str| (id.to_string(), slug.to_string());
+        let copy = |main| FolderInGit::In {
+            main,
+            root: "/copies/login",
+        };
+        let rule = ProjectRule::default();
+        let app = own("my-app", "my-app");
+        assert_eq!(of(&rule, "/copies/login/web", copy("/w/My_App")), app);
+        assert_eq!(of(&rule, "/t/My.Notes", FolderInGit::Outside).0, "my-notes");
+        // Nobody could say, or there is no name: the folder is all there is.
+        assert_eq!(
+            of(&rule, "/copies/login", FolderInGit::Unknown),
+            own("", "")
+        );
+        assert_eq!(of(&rule, "/", FolderInGit::Outside), own("", ""));
+
+        // A capture from there is asked only where git names no main folder.
+        let seen = corpus(vec![seen("-copies-login", "/copies/login", Some("old"), 1)]);
+        let rule = ProjectRule::new(vec![], vec![seen]);
+        assert_eq!(of(&rule, "/copies/login", copy("/w/kb")), own("kb", "kb"));
+        for git in [FolderInGit::Unknown, FolderInGit::Outside] {
+            assert_eq!(of(&rule, "/copies/login", git), own("old", "old"));
+        }
+
+        // A declared project comes first, by the main folder; its board keeps
+        // the name the folder gives it.
+        let kb = def("base", "Knowledge base", &["/w/kb"]);
+        let named = def("notes", "Notes", &["/elsewhere"]);
+        let rule = ProjectRule::new(vec![kb, named], vec![]);
+        assert_eq!(of(&rule, "/copies/login", copy("/w/kb")), own("base", "kb"));
+        assert_eq!(of(&rule, "/w/kb/x", FolderInGit::Unknown), own("base", ""));
+        let by_name = of(&rule, "/copies/login", copy("/w/Notes"));
+        assert_eq!(by_name, own("notes", "notes"));
+    }
+
+    #[test]
+    fn a_folder_slug_is_lower_case_with_single_dashes() {
+        for (folder, slug) in [
+            ("/w/kb", "kb"),
+            ("/w/My_App__v2/", "my-app-v2"),
+            ("/w/.dotted.", "dotted"),
+            ("/w/caffè", "caff"),
+            ("plain", "plain"),
+            ("/", ""),
+        ] {
+            assert_eq!(folder_slug(folder), slug, "{folder}");
+        }
     }
 
     #[test]

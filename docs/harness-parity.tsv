@@ -45,6 +45,7 @@ claude-only	crates/kb-term/src/profiles/mod.rs :: if fullscreen && req.harness =
 claude-only	crates/kb-term/src/profiles/mod.rs :: if req.auto_theme && req.harness == "claude"	same	-	omp follows the look through the themes in its overlay file.
 claude-only	crates/kb-term/src/runner/term_sessions.rs :: != Some("claude")	same	-	This function reads Claude's per-process record; omp's sessions are attested by their own function, from omp's terminal record.
 claude-only	crates/kb-term/src/wire.rs :: handoff && harness == Harness::Claude	same	-	A handoff into Claude stays classic; one into omp may be full screen.
+claude-only	web/src/components/MoveHere.tsx :: {harness === "claude" ? <p>Text you typed there	same	-	Only Claude Code loses the text of its prompt when it is asked to end; in the trials omp had it again when the session was opened. The move is the same for both.
 claude-only	web/src/components/HandoffPanel.tsx :: if (harness === "claude") return	same	-	The next line offers Continue in Claude Code for an omp session.
 claude-only	web/src/terminal/model/ModelDialog.tsx :: enabled: harness !== "claude"	same	-	The model list adds the names omp sessions have used; Claude gets its fixed families.
 claude-only	web/src/terminal/model/ModelDialog.tsx :: const may = harness === "claude"	same	-	The sentence says Claude may ask to confirm a model change in the terminal; omp's message has no such sentence.

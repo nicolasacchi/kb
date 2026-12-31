@@ -15,19 +15,24 @@ export interface TermBinding {
   sid?: string;
   /** True when `sid` is only the server's guess (`session_hint`), never verified. */
   presumed: boolean;
-  /** The terminal's own working directory (the source of its project when presumed or unbound). */
+  /** The terminal's own working directory (the source of its project when the server names none). */
   cwd?: string;
+  /** The project the server names by that directory (`project_slug`): the main folder's, for a copy. */
+  project?: string;
 }
 
-export function resolveBinding(row: Pick<TermRow, "session_id" | "session_hint" | "cwd"> | undefined): TermBinding {
+export function resolveBinding(
+  row: Pick<TermRow, "session_id" | "session_hint" | "cwd" | "project_slug"> | undefined,
+): TermBinding {
   if (!row) return { presumed: false };
   const cwd = typeof row.cwd === "string" && row.cwd !== "" ? row.cwd : undefined;
-  if (typeof row.session_id === "string" && row.session_id !== "") return { sid: row.session_id, presumed: false, cwd };
+  const project = validProject(row.project_slug) ?? undefined;
+  if (typeof row.session_id === "string" && row.session_id !== "") return { sid: row.session_id, presumed: false, cwd, project };
   const h = row.session_hint;
   if (h && h.via === "cwd" && typeof h.session_id === "string" && h.session_id !== "") {
-    return { sid: h.session_id, presumed: true, cwd };
+    return { sid: h.session_id, presumed: true, cwd, project };
   }
-  return { presumed: false, cwd };
+  return { presumed: false, cwd, project };
 }
 
 /** The last path segment of a cwd, trailing slashes trimmed (the server's `derive_project` rule). */
@@ -43,8 +48,13 @@ export function cwdProject(cwd: string | null | undefined): string | null {
   return validProject(cwdBasename(cwd));
 }
 
+/** The project of a terminal by its folder alone: as the server names it, else the folder's own name. */
+export function folderProject(at: { project?: string | null; cwd?: string | null }): string | null {
+  return validProject(at.project) ?? cwdProject(at.cwd);
+}
+
 /**
- * The project a terminal's board and prompt queue address. A presumed binding
+ * The project a terminal's board and prompt queue address when the server names none. A presumed binding
  * NEVER takes its project from the guessed session (the cwd is the terminal's
  * own fact); a verified one prefers the session card's slug (a live-only card
  * names the cwd basename), falling back to the cwd.

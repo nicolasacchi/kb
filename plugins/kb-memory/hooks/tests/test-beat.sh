@@ -950,7 +950,7 @@ fi
 base='{"session_id":"s-bg-2","cwd":"/tmp/proj-bg","last_assistant_message":"x"}'
 ref="$(beat_dryrun claude turn_end "$base" | jq -cS 'del(.at, .at_ms, .pid)')"
 allsame=1
-for v in '' ',"background_tasks":[]' ',"background_tasks":"x"' ',"background_tasks":[1,2]' ',"background_tasks":[{"type":7}]'; do
+for v in '' ',"background_tasks":"x"' ',"background_tasks":[1,2]' ',"background_tasks":[{"type":7}]'; do
   pl="${base%\}}${v}}"
   got="$(beat_dryrun claude turn_end "$pl")"
   [ "$(printf '%s' "$got" | jq -cS 'del(.at, .at_ms, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
@@ -960,6 +960,26 @@ if [ "$allsame" -eq 1 ]; then
   ok "stop_body_unchanged_without_usable_background"
 else
   bad "stop_body_unchanged_without_usable_background"
+fi
+
+# The list decides whether the count is known: an empty one says that nothing runs.
+g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_tasks":[]}')"
+if [ "$(jget "$g" '.detail | tostring')" = '{"background_known":true}' ]; then
+  ok "claude_empty_background_list_is_a_known_zero"
+else
+  bad "claude_empty_background_list_is_a_known_zero (got: $g)"
+fi
+g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_tasks":[{"type":"shell"}]}')"
+if [ "$(jget "$g" '.detail.background_known')" = "true" ] && [ "$(jget "$g" '.detail.background.shell')" = "1" ]; then
+  ok "claude_background_list_sends_the_count_and_known"
+else
+  bad "claude_background_list_sends_the_count_and_known (got: $g)"
+fi
+g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_tasks":[{"type":"shell"},{"kind":"new"}]}')"
+if [ "$(jget "$g" '.detail | tostring')" = '{"background":{"agent":0,"shell":1,"other":0}}' ]; then
+  ok "claude_background_entry_nobody_knows_makes_the_count_unknown"
+else
+  bad "claude_background_entry_nobody_knows_makes_the_count_unknown (got: $g)"
 fi
 
 # --- 52. background_only_on_claude_turn_end ------------------------------------
@@ -1068,7 +1088,9 @@ if [ "$unk" -eq 1 ]; then ok "omp_unknown_and_non_boolean_known_send_nothing"; e
 g="$(beat_dryrun omp turn_end '{"session_id":"s-bgk-0","cwd":"/tmp/proj-bg","background_known":true}' KB_BEAT_BACKGROUND=0)"
 if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "omp_KB_BEAT_BACKGROUND_0_omits_known"; else bad "omp_KB_BEAT_BACKGROUND_0_omits_known (got: $g)"; fi
 g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_known":true}')"
-if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "background_known_is_omp_only"; else bad "background_known_is_omp_only (got: $g)"; fi
+if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "claude_background_known_flag_in_the_input_is_not_read"; else bad "claude_background_known_flag_in_the_input_is_not_read (got: $g)"; fi
+g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_tasks":[]}' KB_BEAT_BACKGROUND=0)"
+if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "claude_KB_BEAT_BACKGROUND_0_omits_known"; else bad "claude_KB_BEAT_BACKGROUND_0_omits_known (got: $g)"; fi
 
 # --- a turn that ended in an error: detail.failed -------------------------------
 # Times are relative to the clock kb-beat.sh reads, with margins of minutes.

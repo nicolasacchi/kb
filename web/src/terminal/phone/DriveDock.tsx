@@ -151,7 +151,7 @@ export function DriveDock(props: DriveDockProps) {
   const liveRow = live.find((r) => r.term === termId);
   const bound = (row?.session_id ?? null) !== null || liveRow !== undefined;
   const blocked = liveRow?.blocked === true;
-  const hold = useHoldUntilDone({ termId, harness, cwd: row?.cwd, live: liveRow, bracketPaste: row?.bracket_paste_flag ?? null });
+  const hold = useHoldUntilDone({ termId, harness, cwd: row?.cwd, project: row?.project_slug, live: liveRow, bracketPaste: row?.bracket_paste_flag ?? null });
   // The owner the runner/list can vouch for; unknown (undefined) while the row is
   // behind the live grid. Release needs a vouched web owner; the chip says "checking".
   const vouched: string | null | undefined = ownerHint ? ownerHint.owner : trustedOwner(row, liveGrid);

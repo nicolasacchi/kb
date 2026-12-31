@@ -294,6 +294,8 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
             "/api/terms/turns/abcd1234",
             Some("{\"act\":\"stop\"}"),
         ),
+        ("GET", "/api/terms/move/s1", None),
+        ("POST", "/api/terms/move/s1", Some("{\"seen\":\"m1\"}")),
     ];
     for (m, path, body) in routes {
         let mut req = match m {
@@ -1127,6 +1129,7 @@ async fn every_terms_route_enforces_intent_and_origin() {
         ("/search", "{\"text\":\"needle\"}"),
         ("/search/past", "{\"text\":\"needle\"}"),
         ("/turns/abcd1234", "{\"act\":\"stop\"}"),
+        ("/move/s1", "{\"seen\":\"m1\"}"),
         (
             "/files/keep",
             "{\"session_id\":\"s\",\"path\":\"docs/a.md\"}",
@@ -2599,6 +2602,8 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/abcd1234/ls?recent=1".to_string());
     // The list of changed files and one file's diff: the same gate.
     v.push("/abcd1234/changes?base=branch".to_string());
+    v.push("/abcd1234/changes?copy=0123456789abcdef".to_string());
+    v.push("/abcd1234/copies".to_string());
     v.push("/abcd1234/diff?path=a.txt&base=head".to_string());
     // AGENTS: the list of the session's agents and the turns of one of them.
     v.push("/abcd1234/agents".to_string());
@@ -2620,6 +2625,8 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/files/kept?limit=5".to_string());
     // The queue of heavy jobs: static too, the same gate.
     v.push("/turns".to_string());
+    // Whether a session outside kb can be moved here.
+    v.push("/move/s1".to_string());
     v
 }
 
@@ -6455,6 +6462,9 @@ async fn changes_route_validates_the_request_before_the_runner() {
         changes_url(addr, "?base=HEAD~3"),
         changes_url(addr, "?base="),
         changes_url(addr, "?path=a.txt"),
+        changes_url(addr, "?copy=/w/other"),
+        diff_url(addr, "?path=a.txt&copy=.."),
+        format!("{}/api/terms/BAD_ID/copies", base_url(addr)),
         diff_url(addr, "?path=a.txt&base=main"),
     ] {
         assert_eq!(get_terminal(&url).await.status().as_u16(), 400, "{url}");
@@ -6510,6 +6520,71 @@ async fn an_older_runner_is_named_for_the_list_and_for_a_diff_with_a_base() {
     // A diff that named no base is not the older runner's fault.
     let resp = get_terminal(&diff_url(addr, "?path=a.txt")).await;
     assert_eq!(resp.status().as_u16(), 400);
+}
+
+/// The id of a copy goes to the runner as it came, and without one the request
+/// is the one an older runner knows.
+#[tokio::test]
+async fn a_copy_is_asked_for_by_its_id() {
+    const LIST: &str = r#"{"state":"listed","base_label":null,"files":[],"more":0,"unnamed":0,"truncated":false,"place":{"folder":"/w/copies/login-page","name":"login-page","main":false,"branch":"fix/login","commits":3,"default_branch":false,"compare_with":"origin/main"}}"#;
+    const DIFF: &str = r#"{"state":"clean","bytes":0,"truncated":false}"#;
+    const COPIES: &str = r#"{"state":"listed","copies":[{"id":"0123456789abcdef","name":"login-page","folder":"/w/copies/login-page","main":false,"own":false,"branch":null,"committed_at":null}],"more":0}"#;
+    const ID: &str = "0123456789abcdef";
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("fs_changes".to_string(), ok_reply(LIST));
+    replies.insert("fs_diff".to_string(), ok_reply(DIFF));
+    replies.insert("fs_copies".to_string(), ok_reply(COPIES));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let copies = format!("{}/api/terms/{TERM_ID}/copies", base_url(addr));
+    for (url, op, want, copy) in [
+        (copies, "fs_copies", COPIES, None),
+        (changes_url(addr, ""), "fs_changes", LIST, None),
+        (
+            changes_url(addr, &format!("?copy={ID}")),
+            "fs_changes",
+            LIST,
+            Some(ID),
+        ),
+        (
+            diff_url(addr, &format!("?path=a.txt&copy={ID}")),
+            "fs_diff",
+            DIFF,
+            Some(ID),
+        ),
+    ] {
+        let resp = get_terminal(&url).await;
+        assert_eq!(resp.status().as_u16(), 200, "{url}");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let got: serde_json::Value = resp.json().await.unwrap();
+        let want: serde_json::Value = serde_json::from_str(want).unwrap();
+        assert_eq!(got, want, "{url}");
+        let sent = fake.reqs.lock().unwrap().clone();
+        let sent = sent.iter().rfind(|r| r["op"] == op).unwrap();
+        assert_eq!(sent.get("copy").and_then(|c| c.as_str()), copy, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_runner_is_named_for_a_copy() {
+    let no_copies = "bad request: unknown variant `fs_copies`, expected one of `list`";
+    let no_copy = "bad request: unknown field `copy`, expected `id` or `base`";
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("fs_copies".to_string(), err_reply("bad-request", no_copies));
+    replies.insert("fs_changes".to_string(), err_reply("bad-request", no_copy));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    for url in [
+        format!("{}/api/terms/{TERM_ID}/copies", base_url(addr)),
+        changes_url(addr, "?copy=0123456789abcdef"),
+    ] {
+        let resp = get_terminal(&url).await;
+        assert_eq!(resp.status().as_u16(), 200, "{url}");
+        let v: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(v["state"], "runner-too-old", "{url}");
+    }
 }
 
 #[tokio::test]

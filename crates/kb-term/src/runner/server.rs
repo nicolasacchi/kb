@@ -385,8 +385,14 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             // for it: when the peer hangs up first the dispatch future is
             // dropped, and its guard ends the command
             // (see `crate::runner::exec`). A `search` ends its captures the
-            // same way, so the next one does not run beside it.
-            Ok(req @ (crate::wire::Request::Exec { .. } | crate::wire::Request::Search { .. })) => {
+            // same way, so the next one does not run beside it. An
+            // `outside_end` whose asker is gone before the signal stops
+            // nothing: nobody would go on with the session.
+            Ok(
+                req @ (crate::wire::Request::Exec { .. }
+                | crate::wire::Request::Search { .. }
+                | crate::wire::Request::OutsideEnd { .. }),
+            ) => {
                 tokio::select! {
                     resp = rpc::dispatch(&runner, &req) => resp,
                     () = peer_gone(&mut reader) => return,

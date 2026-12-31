@@ -16,6 +16,7 @@ import { Sheet } from "@kb/ui/Sheet";
 import { StateCard } from "@kb/ui/StateCard";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import type { TermChangedFile } from "../../api/generated/TermChangedFile";
+import type { TermCopy } from "../../api/generated/TermCopy";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { isEditableTarget, isSingleKey } from "../../lib/keymap";
 import { useSingleKeys } from "../../lib/singleKeys";
@@ -26,8 +27,10 @@ import { RunBadge } from "../hub/RunBadge";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import type { ChangesBase } from "../rail/changes/diffApi";
 import type { Anchor } from "./anchor";
-import { BASE_WORDS, emptyWords, failureWords } from "./changesApi";
+import { BASE_WORDS, emptyWords, failureWords, hasCommits, leftWords } from "./changesApi";
 import { CommentCard } from "./CommentCard";
+import { elsewhereWords, placeName, useCopies } from "./copies";
+import { CopyChoice } from "./CopyChoice";
 import { FileList } from "./FileList";
 import { FileSection } from "./FileSection";
 import {
@@ -76,22 +79,33 @@ function inSight(el: Element, box: Element): boolean {
 
 export interface ChangesViewProps {
   termId: string;
+  /** The copy that is shown (`copies.ts`); null is the terminal's own folder. */
+  copy: string | null;
+  onCopy: (copy: string | null) => void;
   onClose: () => void;
 }
 
-export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement {
+export function ChangesView({ termId, copy, onCopy, onClose }: ChangesViewProps): ReactElement {
   const phone = usePhonePanel();
   const singleKeys = useSingleKeys();
   const row = useSwitchRows().find((r) => r.term.id === termId) ?? null;
   const [base, setBase] = useState<ChangesBase>("head");
-  const { query, newer, refresh } = useChanges(termId, base, row?.live);
+  const { query, newer, refresh } = useChanges(termId, base, row?.live, copy);
   const review = useReview(termId);
-  const byPath = useByPath(review.comments);
+  // A file of the same name in two copies is two files: only the comments of this one are drawn in it.
+  const mineHere = useMemo(() => review.comments.filter((c) => (c.copy?.id ?? null) === copy), [review.comments, copy]);
+  const byPath = useByPath(mineHere);
   const files = query.data?.files;
   const listed = useMemo(() => new Set(files?.map((f) => f.path)), [files]);
-  const seen = useMemo(() => new Set(files?.filter((f) => isSeen(review, base, f)).map((f) => f.path)), [files, review, base]);
+  const seen = useMemo(() => new Set(files?.filter((f) => isSeen(review, base, f, copy)).map((f) => f.path)), [files, review, base, copy]);
   const counts = useMemo(() => new Map([...byPath].map(([path, list]) => [path, list.length] as const)), [byPath]);
-  const orphans = files === undefined ? NO_COMMENTS : review.comments.filter((c) => !listed.has(c.path));
+  const orphans = files === undefined ? NO_COMMENTS : review.comments.filter((c) => (c.copy?.id ?? null) !== copy || !listed.has(c.path));
+
+  // Where else to look is asked only once there is nothing to see here.
+  const place = query.data?.place;
+  const nothing = query.data === undefined ? query.isError : emptyWords(query.data, base) !== null;
+  const copies = useCopies(termId, nothing).data;
+  const elsewhere = query.data !== undefined && hasCommits(query.data) ? null : elsewhereWords(copies, copy);
 
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -124,8 +138,8 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
 
   // The entry behind this one is left once, however often it is asked.
   const closing = useRef(false);
-  const latest = useRef({ onClose, editing, base });
-  latest.current = { onClose, editing, base };
+  const latest = useRef({ onClose, editing, base, copy, place });
+  latest.current = { onClose, editing, base, copy, place };
   const settle = useCallback((): void => {
     const { editing: id } = latest.current;
     if (id !== null) leaveComment(termId, id);
@@ -199,7 +213,8 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
     (path: string, at: Anchor | null): void => {
       settle();
       setDeleted(null);
-      setEditing(beginComment(termId, latest.current.base, path, at));
+      const { base: against, copy: id, place: p } = latest.current;
+      setEditing(beginComment(termId, against, path, at, id === null || p === undefined ? undefined : { id, name: placeName(p), folder: p.folder }));
     },
     [termId, settle],
   );
@@ -220,7 +235,7 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
   );
   const onSeen = useCallback(
     (f: TermChangedFile, on: boolean): void => {
-      setSeen(termId, latest.current.base, f, on);
+      setSeen(termId, latest.current.base, f, on, latest.current.copy);
       // The section folds under the reader: its head stays where it can be seen.
       if (on) window.requestAnimationFrame(() => sectionOf(f.path)?.scrollIntoView?.({ block: "nearest" }));
     },
@@ -231,6 +246,12 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
     settle();
     letGo();
     setBase(next);
+    if (scroller.current !== null) scroller.current.scrollTop = 0;
+  };
+  const chooseCopy = (next: TermCopy): void => {
+    settle();
+    letGo();
+    onCopy(next.own ? null : next.id);
     if (scroller.current !== null) scroller.current.scrollTop = 0;
   };
 
@@ -270,7 +291,7 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
     const f = list[i];
     if (f === undefined) return;
     const on = !seen.has(f.path);
-    setSeen(termId, base, f, on);
+    setSeen(termId, base, f, on, copy);
     // One that is seen is done with: on to the next that is not.
     const next = on ? [...list.slice(i + 1), ...list.slice(0, i)].find((x) => !seen.has(x.path)) : undefined;
     if (next !== undefined) goFile(next.path);
@@ -328,15 +349,14 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
 
   // -- what is drawn ----------------------------------------------------------------------------------------------
   const n = review.comments.length;
-  const words = query.data === undefined ? null : emptyWords(query.data, base);
+  const words = query.data === undefined ? null : emptyWords(query.data, base, elsewhere);
   const other: ChangesBase = base === "head" ? "branch" : "head";
-  const left = query.data === undefined ? [] : [
-    ...(query.data.more > 0 ? [`${query.data.more} more ${query.data.more === 1 ? "file is" : "files are"} not listed.`] : []),
-    ...(query.data.truncated ? ["There are more changes than kb reads."] : []),
-    ...(query.data.unnamed > 0 && files !== undefined && files.length > 0
-      ? [`${query.data.unnamed} changed ${query.data.unnamed === 1 ? "file is" : "files are"} not named here, such as keys and .env files.`]
-      : []),
-  ];
+  const left = query.data === undefined ? [] : leftWords(query.data);
+  const choice = nothing && elsewhere !== null ? (
+    <div className="kb-chgv__places">
+      <CopyChoice copies={copies} copy={copy} onChoose={chooseCopy} />
+    </div>
+  ) : null;
 
   const list =
     files === undefined ? (
@@ -371,18 +391,26 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
   let main: ReactElement;
   if (query.data === undefined) {
     if (query.isError) {
-      const w = failureWords(query.error);
-      main = <StateCard kind={w.kind} title={w.title} reason={w.reason} actions={[{ label: "Retry", key: "retry", onClick: refresh }]} />;
+      const w = failureWords(query.error, copy);
+      main = (
+        <>
+          <StateCard kind={w.kind} title={w.title} reason={w.reason} actions={[{ label: "Retry", key: "retry", onClick: refresh }]} />
+          {choice}
+        </>
+      );
     } else main = <LoadingRows rows={3} rowHeight="30vh" label="Loading the changes" />;
   } else if (words !== null) {
-    const elsewhere = query.data.state === "listed" || query.data.state === "on-base" || query.data.state === "no-base";
+    const twoLists = query.data.state === "listed" || query.data.state === "on-base" || query.data.state === "no-base";
     main = (
-      <StateCard
-        kind={words.kind}
-        title={words.title}
-        reason={words.reason}
-        actions={[...(elsewhere ? [{ label: BASE_WORDS[other], key: "other-base", onClick: () => choose(other) }] : []), { label: "Refresh", key: "refresh", onClick: refresh }]}
-      />
+      <>
+        <StateCard
+          kind={words.kind}
+          title={words.title}
+          reason={words.reason}
+          actions={[...(twoLists ? [{ label: BASE_WORDS[other], key: "other-base", onClick: () => choose(other) }] : []), { label: "Refresh", key: "refresh", onClick: refresh }]}
+        />
+        {choice}
+      </>
     );
   } else {
     main = (
@@ -394,6 +422,7 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
               key={f.path}
               termId={termId}
               base={base}
+              copy={copy}
               file={f}
               comments={mine}
               editing={mine.some((c) => c.id === editing) ? editing : null}
@@ -412,6 +441,8 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
   }
 
   const name = row?.title ?? "";
+  // The terminal's own folder is named only when it is a copy: a row says that too.
+  const at = place !== undefined && (copy !== null || !place.main) ? ` in ${placeName(place)}` : "";
   return (
     <FullscreenPortal>
       <div
@@ -426,8 +457,8 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
         onKeyDown={onViewKey}
       >
         <header className="kb-chgv__bar">
-          <h1 className="kb-chgv__title kb-chgv__name" id="kb-chgv-title" title={name}>
-            Changes{name === "" ? "" : ` of ${name}`}
+          <h1 className="kb-chgv__title kb-chgv__name" id="kb-chgv-title" title={place === undefined ? name : `${name}\n${place.folder}`}>
+            Changes{at}{name === "" ? "" : ` of ${name}`}
           </h1>
           {row === null ? null : <RunBadge run={row.run} />}
           <div className="kb-chgv__bases" role="group" aria-label="Compare with">
@@ -517,8 +548,10 @@ export function ChangesView({ termId, onClose }: ChangesViewProps): ReactElement
                 <h3 className="kb-chgv__title">Comments on other files</h3>
                 {orphans.map((c) => (
                   <div key={c.id}>
-                    <p className="kb-chgv__path">{c.path}</p>
-                    <CommentCard termId={termId} c={c} editing={editing === c.id} onEdit={onEdit} onDelete={onDelete} lost={GONE_WORDS} />
+                    <p className="kb-chgv__path" title={c.copy?.folder}>
+                      {c.path}
+                    </p>
+                    <CommentCard termId={termId} c={c} editing={editing === c.id} onEdit={onEdit} onDelete={onDelete} lost={(c.copy?.id ?? null) === copy ? GONE_WORDS : `Written in ${c.copy?.name ?? "the folder this session started in"}:`} />
                   </div>
                 ))}
               </section>

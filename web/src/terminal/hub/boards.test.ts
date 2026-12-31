@@ -14,6 +14,11 @@ describe("boardOf", () => {
     expect(boardOf(group("alpha", [], [row("alpha")]), [slate("alpha")])?.slug).toBe("alpha");
   });
 
+  it("has the name of the folder where the project is called otherwise", () => {
+    const named = { term: { project: "shop", project_slug: "my-app" } } as unknown as HubRow;
+    expect(boardOf(group("shop", [named]), [slate("shop"), slate("my-app")])?.slug).toBe("my-app");
+  });
+
   it("is none for a project without one, or with a closed one", () => {
     expect(boardOf(group("alpha", [row("alpha")]), [slate("beta")])).toBeNull();
     expect(boardOf(group("alpha", [row("alpha")]), [slate("alpha", true)])).toBeNull();

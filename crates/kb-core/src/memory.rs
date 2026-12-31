@@ -50,6 +50,110 @@ pub fn is_recallable_memory_category(category: Option<&str>) -> bool {
     category != Some(crate::sessions::MEMORY_SESSION_CATEGORY)
 }
 
+/// First tags that say a memory is for every project: a preference of the
+/// person, a way of working, or how this machine is set up. Closed on purpose:
+/// any other first tag names a subject.
+pub const EVERYWHERE_TAGS: [&str; 10] = [
+    "environment",
+    "feedback",
+    "pref",
+    "preference",
+    "preferences",
+    "preferenza",
+    "preferenze",
+    "user-preference",
+    "workflow",
+    "workstation",
+];
+
+/// Shorter words of a tag (`ci`, `ui`) say too little about its subject.
+const SUBJECT_WORD_CHARS: usize = 3;
+/// A title is prose. Only its long words stand for a subject.
+const TITLE_WORD_CHARS: usize = 7;
+/// Two forms of one word begin alike for this long …
+const SAME_BEGINNING_CHARS: usize = 5;
+/// … and differ in no more than an ending.
+const ENDING_CHARS: usize = 3;
+
+/// What a session asks a shared memory for: the words of its question and the
+/// names of its project.
+///
+/// A memory kept for every project is mostly about one of them, so a recall
+/// for a project takes only those [`Asked::wants`] answers yes to. That is a
+/// FILTER, applied before scoring: no rank and no score depends on it, and the
+/// answer says how many it left out.
+pub struct Asked {
+    words: HashSet<String>,
+    projects: Vec<String>,
+}
+
+impl Asked {
+    pub fn new<'a>(question: &str, projects: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            words: words_of(question, SUBJECT_WORD_CHARS).collect(),
+            projects: projects
+                .into_iter()
+                .map(crate::parser::slugify_tag)
+                .filter(|p| !p.is_empty())
+                .collect(),
+        }
+    }
+
+    /// Whether a memory with this title and these `kb-tags` (slugs, in the
+    /// order they were written) is for every project, about this one, or about
+    /// something the question names. `tags` are the author's own: tags derived
+    /// from a folder name say nothing here.
+    pub fn wants(&self, title: &str, tags: &[String]) -> bool {
+        if tags
+            .first()
+            .is_some_and(|t| EVERYWHERE_TAGS.contains(&t.as_str()))
+        {
+            return true;
+        }
+        let names_project = tags.iter().any(|t| self.projects.contains(t))
+            || title
+                .split_whitespace()
+                .any(|w| self.projects.contains(&crate::parser::slugify_tag(w)));
+        if names_project {
+            return true;
+        }
+        let mut subject = tags
+            .iter()
+            .filter(|t| t.as_str() != FAILED_OUTCOME_TAG_SLUG)
+            .peekable();
+        if subject.peek().is_none() {
+            return words_of(title, TITLE_WORD_CHARS).any(|w| self.names(&w));
+        }
+        subject
+            .flat_map(|t| words_of(t, SUBJECT_WORD_CHARS))
+            .any(|w| self.names(&w))
+    }
+
+    fn names(&self, word: &str) -> bool {
+        self.words.contains(word) || self.words.iter().any(|asked| same_stem(asked, word))
+    }
+}
+
+/// The words of `text` as they are compared, from `min` characters on, without
+/// the numbers.
+fn words_of(text: &str, min: usize) -> impl Iterator<Item = String> {
+    crate::find_words::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= min && !w.chars().all(|c| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// `terminal` and `terminals`, `preferenza` and `preferenze`: a long common
+/// beginning and short endings.
+fn same_stem(a: &str, b: &str) -> bool {
+    let common = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    common >= SAME_BEGINNING_CHARS
+        && a.chars().count() - common <= ENDING_CHARS
+        && b.chars().count() - common <= ENDING_CHARS
+}
+
 /// CT-C1 — the in-session correction verb: an agent that discovers a
 /// recalled memory is WRONG has `kb memory flag <id> --reason "…"`, which
 /// rides kb-comments/1 (invariant #6) rather than inventing new storage —
@@ -63,6 +167,10 @@ pub fn is_recallable_memory_category(category: Option<&str>) -> bool {
 /// SURFACED post-rank only, over the returned page (kb-server's `recall`
 /// route), never fed into this module's scoring formula at all.
 pub const FLAG_COMMENT_PREFIX: &str = "[kb-flag] ";
+
+/// The comment tag that says which tool a flag was made in: `tool-claude`,
+/// `tool-omp`. `kb memory flag` writes it, the triage counts by it.
+pub const FLAG_TOOL_TAG_PREFIX: &str = "tool-";
 
 /// `true` iff `body` is a flag comment (starts with [`FLAG_COMMENT_PREFIX`]).
 pub fn is_flag_comment(body: &str) -> bool {
@@ -1554,6 +1662,59 @@ mod tests {
 
     const NOW: i64 = 1_700_000_000;
     const DAY: i64 = 86_400;
+
+    fn wants(question: &str, project: &str, title: &str, tags: &[&str]) -> bool {
+        let tags: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
+        Asked::new(question, [project]).wants(title, &tags)
+    }
+
+    #[test]
+    fn a_shared_memory_about_something_else_is_not_wanted() {
+        let ask = "make the button bigger";
+        assert!(!wants(ask, "atlas", "Bakery: oven times", &["bakery"]));
+        // Nor when the question merely shares common words with its title.
+        assert!(!wants(ask, "atlas", "Bakery: make it bigger", &["bakery"]));
+        assert!(!wants("", "atlas", "Bakery", &["bakery"]));
+    }
+
+    #[test]
+    fn a_shared_memory_about_the_project_or_the_question_is_wanted() {
+        let ask = "make the button bigger";
+        assert!(wants(ask, "Atlas", "Layout", &["maps", "atlas"]));
+        assert!(wants(ask, "atlas", "How (atlas) is built", &["maps"]));
+        // `atlas-c` is another project, and so is `atlases`.
+        assert!(!wants(ask, "atlas", "atlas-c: stage 5", &["atlas-c"]));
+        assert!(wants("Oven at the BAKERY?", "x", "Times", &["bakery"]));
+        assert!(wants("è il caffè buono", "x", "Times", &["caffe"]));
+    }
+
+    #[test]
+    fn a_memory_for_every_project_is_wanted_when_its_first_tag_says_so() {
+        for tag in EVERYWHERE_TAGS {
+            assert!(wants("go on", "atlas", "Plain words", &[tag, "bakery"]));
+        }
+        assert!(!wants("go on", "atlas", "Oven", &["bakery", "workflow"]));
+    }
+
+    #[test]
+    fn a_word_is_compared_without_its_ending_and_never_by_its_beginning_alone() {
+        assert!(wants("my terminals", "x", "T", &["terminal"]));
+        assert!(wants("le preferenze", "x", "T", &["my-preferenza"]));
+        assert!(!wants("a terminology list", "x", "T", &["terminal"]));
+        assert!(!wants("a cat", "x", "T", &["category"]));
+        // Two letters and bare numbers name no subject.
+        assert!(!wants("the ci of 2026", "x", "T", &["ci-2026"]));
+    }
+
+    #[test]
+    fn a_memory_without_tags_is_known_by_the_long_words_of_its_title() {
+        assert!(wants("restart the postgres", "x", "Postgres trap", &[]));
+        assert!(!wants("fix that trap", "x", "Postgres trap", &[]));
+        // The failure marker is no subject.
+        let failed = [FAILED_OUTCOME_TAG_SLUG];
+        assert!(!wants("what failed", "x", "Oven", &failed));
+        assert!(wants("the postgres", "x", "Postgres trap", &failed));
+    }
 
     // CT-C1 — the flag-comment grammar is pure string matching; no daemon,
     // no review file needed to pin it.

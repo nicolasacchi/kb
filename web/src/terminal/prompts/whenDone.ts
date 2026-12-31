@@ -12,7 +12,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { WhenDone } from "../../api/generated/WhenDone";
 import type { WhenDoneWhy } from "../../api/generated/WhenDoneWhy";
-import { cwdProject } from "../binding";
+import { folderProject } from "../binding";
 import { isPlainCommand } from "../harnessCaps";
 import {
   PromptsApiError,
@@ -139,12 +139,14 @@ export function useHoldUntilDone(at: {
   termId: string;
   harness: string;
   cwd: string | null | undefined;
+  /** The project the server names by that cwd (`project_slug` of the row). */
+  project: string | undefined;
   live: Pick<LiveStatusRow, "state"> | null | undefined;
   bracketPaste: boolean | null;
 }): ((text: string) => Promise<string | null>) | undefined {
   const { termId, harness, bracketPaste } = at;
   const qc = useQueryClient();
-  const project = cwdProject(at.cwd);
+  const project = folderProject(at);
   const hold = useCallback(
     async (text: string): Promise<string | null> => {
       if (project === null) return "No project folder is known for this terminal.";

@@ -104,7 +104,7 @@ for (const phone of [false, true]) {
 
     for (const c of [
       { name: "project-linked", cwd: "/w/proj", target: "Will save to memory, linked to proj", linked: ["proj"], global: false },
-      { name: "plain global (explicit acknowledgement)", cwd: "/w/elsewhere", target: "Will save to memory (global, visible in every project)", linked: [], global: true },
+      { name: "plain global (explicit acknowledgement)", cwd: "/w/elsewhere", target: "Will save to memory (shared), tagged elsewhere", linked: [], global: true },
     ]) {
       test(`Remember posts a session-linked ${c.name} memory and clears the draft`, async ({ page }) => {
         await installFakeTerminal(page, { total: 300, seedLines: 100 });

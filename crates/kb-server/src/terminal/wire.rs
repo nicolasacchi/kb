@@ -448,6 +448,13 @@ pub enum RunnerRequest {
         #[serde(default)]
         git: bool,
     },
+    /// Where a folder stands in git; the runner answers [`TermPlace`], which the
+    /// rows of its `list` carry too. An older runner answers `bad-request`
+    /// (unknown variant `place`).
+    Place {
+        /// The folder, absolute.
+        cwd: String,
+    },
     /// Search one text in the screen and the scroll-back of every session
     /// (SEARCH); the runner answers [`TermSearchReply`]. An older
     /// runner answers `bad-request` (unknown variant `search`).
@@ -572,6 +579,10 @@ pub enum RunnerRequest {
         /// runner answers `bad-request` (unknown field `base`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<ChangesBase>,
+        /// The id of a copy of the repository; omitted for the launch cwd. An
+        /// older runner answers `bad-request` (unknown field `copy`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
     },
     /// Every changed file of the launch working directory, without its text;
     /// the runner answers [`TermChangesAnswer`]. An older runner answers
@@ -581,6 +592,16 @@ pub enum RunnerRequest {
         id: String,
         /// What the folder is compared with.
         base: ChangesBase,
+        /// As on `FsDiff`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
+    },
+    /// The copies of the repository the launch working directory is in; the
+    /// runner answers [`TermCopies`]. An older runner answers `bad-request`
+    /// (unknown variant `fs_copies`).
+    FsCopies {
+        /// Session id.
+        id: String,
     },
     /// Regular files written in the launch working directory since the
     /// session started (FILERECENT); the runner answers
@@ -610,6 +631,26 @@ pub enum RunnerRequest {
     /// whole host; the runner answers [`SessionHolders`]. It stops nothing. An
     /// older runner answers `bad-request` (unknown variant `session_holders`).
     SessionHolders {},
+    /// Whether the one program that holds a session outside kb can be ended now,
+    /// as the runner sees it; it answers [`OutsideCheckData`] or refuses with an
+    /// `outside:` code. It stops nothing. An older runner answers `bad-request`
+    /// (unknown variant `outside_check`).
+    OutsideCheck {
+        /// Claude or omp; another harness is refused.
+        harness: Harness,
+        /// The harness session id.
+        session_id: String,
+    },
+    /// Prove it all again and ask that program once to end; the runner answers
+    /// [`OutsideEndData`]. It refuses when the program is not the `seen` one.
+    OutsideEnd {
+        /// As in the check.
+        harness: Harness,
+        /// As in the check.
+        session_id: String,
+        /// What the check answered.
+        seen: String,
+    },
     /// How much of each plan signed in on the host is used; the runner
     /// answers what `terminal::usage_limits` reads as `HostReading`. It asks
     /// omp at most once in five minutes. An older runner answers
@@ -791,6 +832,27 @@ pub enum TermFolderGit {
     Failed,
 }
 
+// Where the folder of a terminal stands in git, as the runner says it. Mirrors
+// `kb-term`'s `PlaceData`. `main`: the main folder of its repository, null when it
+// is in none. `root`: the top folder of the copy or the main folder it is in.
+// `copy`: the name of the copy, absent in the main folder. `branch`: absent when
+// it is on none. (Plain comments: ts-rs would copy doc comments into the generated
+// TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermPlace {
+    pub main: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub copy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub branch: Option<String>,
+}
+
 /// The `data` of a successful `upload` reply, and the body kb-server
 /// answers the SPA with. Mirrors `kb-term`'s `UploadData`. Deliberately
 /// NOT `ts-export`: the SPA's copy is hand-written in `driveApi.ts`.
@@ -889,6 +951,20 @@ pub struct TermSessionEntry {
     pub cwd: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+}
+
+/// The answer of `outside_check`: an opaque mark of the program that was seen.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct OutsideCheckData {
+    pub(crate) seen: String,
+}
+
+/// The answer of `outside_end`: the program was asked to end. `cwd` is the folder
+/// the session goes on in; it goes to no page.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct OutsideEndData {
+    pub(crate) gone: bool,
+    pub(crate) cwd: String,
 }
 
 /// The answer of `session_holders`: mirrors `kb-term`'s `SessionHoldersData`.
@@ -1038,6 +1114,62 @@ pub struct TermChangesAnswer {
     pub more: u32,
     pub unnamed: u32,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub place: Option<TermChangesPlace>,
+}
+
+// The folder a list of changes is about: `kb-term`'s `FsChangesPlace`. `commits`:
+// those of its branch that no default branch has, for the default branch itself those
+// the remote's does not have; null when that is not known and for a default branch
+// without a remote. `branch`: null when it is on none. `compare_with`: the default
+// branch as git names it, only for another branch and when `commits` is above 0.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermChangesPlace {
+    pub folder: String,
+    pub name: String,
+    pub main: bool,
+    pub branch: Option<String>,
+    pub commits: Option<u32>,
+    pub default_branch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub compare_with: Option<String>,
+}
+
+// One copy (git worktree) of a terminal's repository, or its main folder:
+// `kb-term`'s `FsCopy`. `own`: the terminal started in it. `committed_at`: unix
+// seconds of its last commit, null when not known.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermCopy {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub main: bool,
+    pub own: bool,
+    pub branch: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
+    pub committed_at: Option<i64>,
+}
+
+// The answer of `GET /api/terms/{id}/copies`: the runner's `fs_copies` data
+// (`kb-term`'s `FsCopiesData`), its own first. The relay itself adds one state,
+// `runner-too-old`. `sub`: where in its copy the terminal started.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermCopies {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "\"listed\" | \"not-a-repo\" | \"no-git\" | \"runner-too-old\"")
+    )]
+    pub state: String,
+    pub copies: Vec<TermCopy>,
+    pub more: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub sub: Option<String>,
 }
 
 // The answer of `POST /api/terms/{id}/exec`: the runner's `exec` data
@@ -1114,6 +1246,99 @@ pub struct TermTurn {
 pub enum TermTurnAct {
     First,
     Stop,
+}
+
+// How a session that runs outside kb stands for "Move here". `ready`: it can be
+// moved, and `seen` goes back with the press. `busy`: it works, asks, or something
+// it started still runs. `no`: it cannot, and `why`. `moving`: a move runs, and
+// `no` is its number. `last`: how the last move of a moment ago went; it is the
+// caller's own when the number is.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TermMove {
+    pub state: TermMoveState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub no: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub why: Option<TermMoveWhy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub seen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub last: Option<TermMoveLast>,
+}
+
+impl TermMove {
+    pub(crate) fn of(state: TermMoveState) -> Self {
+        TermMove {
+            state,
+            no: None,
+            why: None,
+            seen: None,
+            last: None,
+        }
+    }
+
+    pub(crate) fn no(why: TermMoveWhy) -> Self {
+        TermMove {
+            why: Some(why),
+            ..TermMove::of(TermMoveState::No)
+        }
+    }
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermMoveState {
+    Ready,
+    Busy,
+    No,
+    Moving,
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermMoveWhy {
+    InUse,
+    NotFound,
+    NotSure,
+    NoRoom,
+    NoFolder,
+    NotSaved,
+}
+
+// How one move went. `moved`: it runs in the terminal `term`. `nothing`: nothing
+// was stopped, and `why`. `stopped`: it ended there and did not start here.
+// `still_there`: it was asked to end and has not. `unsure`: kb does not know
+// whether it ended.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TermMoveLast {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub no: u64,
+    pub end: TermMoveEnd,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub why: Option<TermMoveWhy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub term: Option<String>,
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermMoveEnd {
+    Moved,
+    Nothing,
+    Stopped,
+    StillThere,
+    Unsure,
 }
 
 // The answer of `POST /api/terms/search`, exactly the runner's `search` data
@@ -1440,6 +1665,18 @@ mod tests {
         assert_eq!(serde_json::to_string(&data).unwrap(), golden);
     }
 
+    #[test]
+    fn a_place_matches_the_goldens() {
+        for golden in [
+            include_str!("../../../kb-term/tests/golden/place_data.json"),
+            include_str!("../../../kb-term/tests/golden/place_data_no_git.json"),
+        ] {
+            let data: TermPlace = serde_json::from_str(golden).unwrap();
+            assert_eq!(data.main.is_none(), data == TermPlace::default());
+            assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        }
+    }
+
     /// The upstream T1 goldens, read from `crates/kb-term/tests/golden/`
     /// with `include_str!` so a drift in the merged contract
     /// (`crates/kb-term/src/wire.rs` / the golden files) fails this
@@ -1556,6 +1793,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_make_folder.json"),
             ),
             (
+                "req_place",
+                include_str!("../../../kb-term/tests/golden/req_place.json"),
+            ),
+            (
                 "req_launch_look",
                 include_str!("../../../kb-term/tests/golden/req_launch_look.json"),
             ),
@@ -1602,6 +1843,18 @@ mod tests {
             (
                 "req_fs_changes",
                 include_str!("../../../kb-term/tests/golden/req_fs_changes.json"),
+            ),
+            (
+                "req_fs_changes_copy",
+                include_str!("../../../kb-term/tests/golden/req_fs_changes_copy.json"),
+            ),
+            (
+                "req_fs_diff_copy",
+                include_str!("../../../kb-term/tests/golden/req_fs_diff_copy.json"),
+            ),
+            (
+                "req_fs_copies",
+                include_str!("../../../kb-term/tests/golden/req_fs_copies.json"),
             ),
             (
                 "req_fs_recent",
@@ -1676,6 +1929,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_session_holders.json"),
             ),
             (
+                "req_outside_check",
+                include_str!("../../../kb-term/tests/golden/req_outside_check.json"),
+            ),
+            (
+                "req_outside_end",
+                include_str!("../../../kb-term/tests/golden/req_outside_end.json"),
+            ),
+            (
                 "resp_ok",
                 include_str!("../../../kb-term/tests/golden/resp_ok.json"),
             ),
@@ -1733,6 +1994,19 @@ mod tests {
                 "harness {i} must line up with kb_core::sessions::HARNESSES"
             );
         }
+    }
+
+    #[test]
+    fn the_answers_about_a_program_outside_read_the_runner_goldens() {
+        let check = include_str!("../../../kb-term/tests/golden/outside_check_data.json");
+        let check: OutsideCheckData = serde_json::from_str(check).expect("check golden");
+        assert_eq!(check.seen, "0f1e2d3c4b5a69788796a5b4c3d2e1f0");
+        let end = include_str!("../../../kb-term/tests/golden/outside_end_data.json");
+        let end: OutsideEndData = serde_json::from_str(end).expect("end golden");
+        assert!(!end.gone);
+        assert_eq!(end.cwd, "/work/proj");
+        // A word that is missing is never read as "gone".
+        assert!(serde_json::from_str::<OutsideEndData>("{\"cwd\":\"/work\"}").is_err());
     }
 
     #[test]
@@ -1825,6 +2099,18 @@ mod tests {
             .replacen("\"listed\"", "\"later\"", 1);
         let data: TermChangesAnswer = serde_json::from_str(&more).unwrap();
         assert_eq!(data.state, "later");
+    }
+
+    #[test]
+    fn fs_copies_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/fs_copies_data.json").trim_end();
+        let data: TermCopies = serde_json::from_str(golden).expect("copies golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.copies.iter().filter(|c| c.own).count(), 1);
+        let place = include_str!("../../../kb-term/tests/golden/fs_changes_data_place.json");
+        let data: TermChangesAnswer = serde_json::from_str(place.trim_end()).unwrap();
+        assert_eq!(serde_json::to_string(&data).unwrap(), place.trim_end());
+        assert_eq!(data.place.unwrap().commits, Some(3));
     }
 
     #[test]

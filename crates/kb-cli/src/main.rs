@@ -213,7 +213,8 @@ enum Cmd {
         scope: Option<String>,
         #[arg(long, default_value = "memory-user")]
         category: String,
-        /// Comma-separated tags.
+        /// Comma-separated tags. The first names the subject; `preference`
+        /// first means the memory is for every project.
         #[arg(long)]
         tags: Option<String>,
         /// Importance 0..1 (clamped). Higher → ranks higher in recall.
@@ -261,8 +262,9 @@ enum Cmd {
         // Provenance: v0.14 S1
         #[arg(long)]
         no_session: bool,
-        /// Make the memory recallable from every kb (the
-        /// `*` sentinel). Default when neither `--global` nor `--link`
+        /// Make the memory a shared one (the `*` sentinel): any project
+        /// can get it, but only where it fits the project or the
+        /// question, unless its first tag is `preference` or it is pinned. Default when neither `--global` nor `--link`
         /// is set, matching the "global by default" CLI ergonomic.
         /// Mutually exclusive with `--link`.
         // Provenance: L8
@@ -3343,6 +3345,24 @@ enum SessionsAction {
         #[arg(long)]
         daemon: Option<String>,
     },
+    /// One status line for a bar, a prompt or a script: how many sessions wait
+    /// for you, how many work, and since when the longest one waits. Exit 0
+    /// nobody waits, 3 somebody waits, 1 kb does not answer, 2 usage. Never a
+    /// title, a question or a path; project names only with --projects.
+    Needs {
+        /// Also name the projects where somebody waits, the longest wait first.
+        #[arg(long)]
+        projects: bool,
+        /// Stay, and print a new line only when something changed. A restart of
+        /// kb does not end it.
+        #[arg(long)]
+        follow: bool,
+        /// One line of kb-needs/1 instead of words.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
     /// The sha→session reverse lookup: which
     /// session(s) recorded a commit matching this full or short sha
     /// (>=7 hex chars).
@@ -5771,6 +5791,7 @@ fn follows_a_stream(cmd: &Cmd) -> bool {
             }
             | Cmd::Sessions {
                 action: SessionsAction::Read { follow: true, .. }
+                    | SessionsAction::Needs { follow: true, .. }
             }
     )
 }
@@ -7616,6 +7637,22 @@ async fn run(cli: Cli) -> Result<()> {
                     harness.as_deref(),
                     limit,
                     no_color,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
+            }
+            SessionsAction::Needs {
+                projects,
+                follow,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::sessions_needs::run(
+                    projects,
+                    follow,
+                    json,
                     daemon.as_deref(),
                     bearer.as_deref(),
                 )

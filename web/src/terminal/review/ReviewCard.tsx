@@ -44,7 +44,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
   const navigate = useNavigate();
   const confirm = useConfirm();
   const drive = useMemo<Drive>(() => ({ termId: id, harness, viewer: null, confirm }), [id, harness, confirm]);
-  const hold = useHoldUntilDone({ termId: id, harness, cwd: term.cwd, live: row.live, bracketPaste: term.bracket_paste_flag });
+  const hold = useHoldUntilDone({ termId: id, harness, cwd: term.cwd, project: term.project_slug, live: row.live, bracketPaste: term.bracket_paste_flag });
   const [caption, setCaption] = useState<string | null>(null);
   const composer = useRef<ComposerHandle | null>(null);
   const write = useCallback((text: string): void => {

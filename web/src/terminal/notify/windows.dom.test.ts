@@ -90,6 +90,11 @@ describe("a page and the others", () => {
     expect(await speaks("t1")).toBe(false);
   });
 
+  it("speaks when the focus left and it has not told the others yet", async () => {
+    sayPage({ ...AWAY, here: true });
+    expect(await speaks("t1")).toBe(true);
+  });
+
   it("does not speak when the operator came to it while it asked", async () => {
     sayPage(AWAY);
     const asked = speaks("t1");

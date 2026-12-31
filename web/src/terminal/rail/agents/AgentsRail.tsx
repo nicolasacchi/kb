@@ -54,12 +54,13 @@ export function AgentsRail(): ReactElement {
 }
 
 function NoList({ text, sid, harness, phone }: { text: string; sid: string | undefined; harness: string; phone: boolean }): ReactElement {
+  const { termId } = useTermRail();
   return (
     <div className="kb-agents kb-agentstab" data-testid="agents-tab" {...(phone ? { "data-phone": "" } : {})}>
       <p className="kb-agents__note" data-testid="agents-why">
         {text}
       </p>
-      {sid !== undefined ? <LastSave sid={sid} harness={harness} phone={phone} /> : null}
+      {sid !== undefined ? <LastSave termId={termId} sid={sid} harness={harness} phone={phone} /> : null}
     </div>
   );
 }

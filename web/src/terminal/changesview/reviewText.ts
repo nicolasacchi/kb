@@ -1,5 +1,6 @@
 // The message the comments of a review become: plain text an agent can work through, with the path, the line and a
-// short quote of what each comment is about. Nothing else is in it. Pure.
+// short quote of what each comment is about. A comment in another copy than the terminal's own folder stands under the
+// name of that folder, or the agent would change the file of the same name in its own. Nothing else is in it. Pure.
 
 import type { ReviewComment } from "./reviewStore";
 
@@ -8,8 +9,13 @@ export const OPENING = "Please look at these points in the changes:";
 export const QUOTE_LINES = 3;
 const LINE_CHARS = 200;
 
-const byPlace = (a: ReviewComment, b: ReviewComment): number =>
-  a.path === b.path ? (a.at?.from ?? 0) - (b.at?.from ?? 0) : a.path < b.path ? -1 : 1;
+const OWN_FOLDER = "In the folder this session started in:";
+
+const folderOf = (c: ReviewComment): string => c.copy?.folder ?? "";
+const byPlace = (a: ReviewComment, b: ReviewComment): number => {
+  if (folderOf(a) !== folderOf(b)) return folderOf(a) < folderOf(b) ? -1 : 1;
+  return a.path === b.path ? (a.at?.from ?? 0) - (b.at?.from ?? 0) : a.path < b.path ? -1 : 1;
+};
 
 /** The comments that are finished, in the order of the message. */
 export function finished(comments: readonly ReviewComment[]): ReviewComment[] {
@@ -43,5 +49,13 @@ function quoteOf(c: ReviewComment): string[] {
 export function reviewText(comments: readonly ReviewComment[]): string {
   const points = finished(comments);
   if (points.length === 0) return "";
-  return [OPENING, ...points.map((c, i) => [`${i + 1}. ${placeOf(c)}`, ...quoteOf(c), c.text].join("\n"))].join("\n\n");
+  const named = points.some((c) => c.copy !== undefined);
+  return [
+    OPENING,
+    ...points.flatMap((c, i) => [
+      // The folder once, before its first point.
+      ...(named && (i === 0 || folderOf(points[i - 1]!) !== folderOf(c)) ? [c.copy === undefined ? OWN_FOLDER : `In the folder ${c.copy.folder}:`] : []),
+      [`${i + 1}. ${placeOf(c)}`, ...quoteOf(c), c.text].join("\n"),
+    ]),
+  ].join("\n\n");
 }

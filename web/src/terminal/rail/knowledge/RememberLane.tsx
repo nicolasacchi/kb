@@ -39,14 +39,14 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
 
   // Any answer other than a kb list is "not usable yet" (never a throw).
   const kbs = Array.isArray(kbsQ.data) ? kbsQ.data : null;
-  // The project: the bound session's slug when verified, else the terminal's own cwd (never the
-  // guessed session). A capture-pending or unbound terminal therefore works from cwd alone.
+  // The project: as the server names it by the folder, else the bound session's slug when verified,
+  // else the terminal's own cwd (never the guessed session). A capture-pending or unbound terminal therefore works from cwd alone.
   const projectHint = tp.project ?? cwd;
   // A bound session whose card/detail is still loading may name a different project than the cwd
   // folder (a worktree): hold the form until it answers, cwd or not.
   const awaitingProject = tp.loading && !tp.project;
-  // Only a captured, verified session names the project from the repo; anything else is the folder name.
-  const fromFolder = !(tp.state === "captured" && !tp.presumed && tp.project !== null);
+  // The server and a captured, verified session name the project from the repo; anything else is the folder name.
+  const fromFolder = !tp.named && !(tp.state === "captured" && !tp.presumed && tp.project !== null);
   const target = useMemo(() => {
     if (!kbs) return null;
     const p = resolveProjectSlug({ cwd: projectHint, kbs });
@@ -55,7 +55,7 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
   }, [kbs, projectHint]);
 
   const valid = text.trim() !== "" && summary.trim() !== "";
-  // A plain global memory is recallable from EVERY project; the slug comes from
+  // A plain global memory can reach other projects too; the slug comes from
   // the cwd's folder name (not the git main root), so make that an explicit act.
   const plainGlobal = target?.kind === "ok" && isPlainGlobal(target);
   const canSave = valid && !busy && target?.kind === "ok" && (!plainGlobal || ackGlobal);
@@ -175,7 +175,7 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
                 checked={ackGlobal}
                 onChange={(e) => setAckGlobal(e.target.checked)}
               />{" "}
-              Save as a global memory, visible in every project
+              Save it as a shared memory. Other projects get it when a question names this one
             </label>
           ) : null}
           <div className="kb-knowrail__tools">

@@ -369,6 +369,10 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* The column would stretch the button over the whole page. */
+.kb-ctlbanner > .kb-dispatch__btn {
+  align-self: flex-start;
+}
 .kb-ctlbanner__more {
   align-self: flex-start;
   color: var(--accent);

@@ -24,19 +24,30 @@ function encodePathSegments(path: string): string {
 /// its resolved START line only (kb-code's own `line=` format could carry
 /// "42-50" identically to the reader's own, so this could be extended
 /// later; kept to a start-line MVP here, matching 13-w1d-kb-spa.md §7.3).
+/// `ref` names a branch: its committed text instead of the working tree.
 export function codeReaderUrl(
   codeUrl: string,
   repo: string,
   path: string,
   line?: number | null,
+  ref?: string,
 ): string {
   const base = codeUrl.replace(/\/+$/, "");
   const repoSeg = encodeURIComponent(repo);
   const pathSeg = encodePathSegments(path);
   const url = `${base}/r/${repoSeg}/${pathSeg}`;
-  return line !== undefined && line !== null && Number.isFinite(line) && line > 0
-    ? `${url}?line=${line}`
-    : url;
+  const params = [
+    ...(ref ? [`ref=${encodeURIComponent(ref)}`] : []),
+    ...(line !== undefined && line !== null && Number.isFinite(line) && line > 0 ? [`line=${line}`] : []),
+  ];
+  return params.length > 0 ? `${url}?${params.join("&")}` : url;
+}
+
+/// `/r/{repo}/~compare?from=&to=&dots=3` — the commits and files `to` has
+/// since it left `from` (web-code's `compareUrl` with `threeDot`).
+export function codeCompareUrl(codeUrl: string, repo: string, from: string, to: string): string {
+  const base = codeUrl.replace(/\/+$/, "");
+  return `${base}/r/${encodeURIComponent(repo)}/~compare?${new URLSearchParams({ from, to, dots: "3" })}`;
 }
 
 /// `/search?q={query}[&repo={repo}]` — the >3-candidate and 0-candidate

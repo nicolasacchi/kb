@@ -14,7 +14,7 @@ import { openTermParam } from "../lib/termId";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { AgentLargeContext, useAgentLarge } from "../terminal/agents/agentLarge";
-import { changesOf, closeChanges, openChanges } from "../terminal/changesview/changesUrl";
+import { changesOf, closeChanges, copyOf, openChanges, showCopy } from "../terminal/changesview/changesUrl";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
 import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
@@ -202,7 +202,7 @@ export default function TermPageRoute(): ReactElement {
   // One function for the life of the page: what it is handed to is not drawn again for every change of address.
   const here = useRef(location);
   here.current = location;
-  const review = useCallback((id: string): void => openChanges(navigate, here.current, id), [navigate]);
+  const review = useCallback((id: string, copy?: string): void => openChanges(navigate, here.current, id, copy ?? null), [navigate]);
 
   if (identity === null) {
     return <StateCard kind="loading" title="Loading terminal" />;
@@ -277,6 +277,7 @@ export default function TermPageRoute(): ReactElement {
         sid={b.sid}
         presumed={b.presumed}
         cwd={b.cwd}
+        project={b.project}
         toolbarInHeader={!narrow}
         header={landscapePhoneControls}
         panelsOf={both ? (named?.title ?? harness) : undefined}
@@ -294,7 +295,7 @@ export default function TermPageRoute(): ReactElement {
           onDismissProblem={() => rewrite(ids)}
           factsOf={(id) => {
             const its = resolveBinding(rowOf(id));
-            return { harness: harnessOf(id), sid: its.sid, presumed: its.presumed, cwd: its.cwd };
+            return { harness: harnessOf(id), sid: its.sid, presumed: its.presumed, cwd: its.cwd, project: its.project };
           }}
           renderPane={(id) => (
             <TermPane
@@ -324,7 +325,13 @@ export default function TermPageRoute(): ReactElement {
       <AgentLargeContext.Provider value={agentLarge}>{page}</AgentLargeContext.Provider>
       {reviewed !== null && (ids as readonly string[]).includes(reviewed) ? (
         <Suspense fallback={null}>
-          <ChangesView key={reviewed} termId={reviewed} onClose={() => closeChanges(navigate, here.current)} />
+          <ChangesView
+            key={reviewed}
+            termId={reviewed}
+            copy={copyOf(location.search)}
+            onCopy={(copy) => showCopy(navigate, here.current, copy)}
+            onClose={() => closeChanges(navigate, here.current)}
+          />
         </Suspense>
       ) : null}
     </>

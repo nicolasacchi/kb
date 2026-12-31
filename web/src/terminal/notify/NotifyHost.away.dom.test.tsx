@@ -220,6 +220,13 @@ describe("a system notification", () => {
     expect(Note.made.map((n) => n.opts.tag)).toEqual(["kb-term-c", "kb-term-u"]);
     expect(toastInfo).toHaveBeenCalledTimes(4);
   });
+
+  it("tells itself of a session that is over, which no push message does", async () => {
+    localStorage.setItem(PUSH_KEY, JSON.stringify({ id: "d", endpoint: "https://push.test/1", finished: true }));
+    const change = await open("/terminals/a");
+    await change([lv("a", { state: "waiting" }), lv("b", { state: "finished" })]);
+    expect(bodies()).toEqual(["Title b (proj) finished"]);
+  });
 });
 
 describe("what a page tells the others", () => {

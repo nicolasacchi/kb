@@ -44,6 +44,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Under the card that says that there is nothing here, in the middle like it. */
+.kb-chgv__places {
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--pad-3) var(--pad-3);
+}
+.kb-chgv__places > .kb-copychoice {
+  flex: 0 1 480px;
+}
 .kb-chgv__bases {
   display: flex;
   gap: var(--pad-1);

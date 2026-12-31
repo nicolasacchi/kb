@@ -30,6 +30,8 @@ export const LOST_WORDS = "The line has changed. This is how it was:";
 export interface FileSectionProps {
   termId: string;
   base: ChangesBase;
+  /** The copy that is shown; null is the terminal's own folder. */
+  copy: string | null;
   file: TermChangedFile;
   comments: readonly ReviewComment[];
   /** The comment whose field is open, when it is one of these. */
@@ -99,7 +101,7 @@ const lineOf = (t: EventTarget | null): number | null => {
 };
 
 export const FileSection = memo(function FileSection(p: FileSectionProps): ReactElement {
-  const { termId, base, file, comments, editing, seen, onSeen, onBegin, onEdit, onDelete, onSized } = p;
+  const { termId, base, copy, file, comments, editing, seen, onSeen, onBegin, onEdit, onDelete, onSized } = p;
   const root = useRef<HTMLElement>(null);
   const near = useNear(root);
   // A file that was seen is folded; the reader can open it all the same.
@@ -108,7 +110,7 @@ export const FileSection = memo(function FileSection(p: FileSectionProps): React
   const shown = open ?? !seen;
   const folder = file.count !== undefined;
   const ask = near && shown && !folder && !file.binary;
-  const q = useFileDiff(termId, file.path, ask, { base, stamp: file.stamp });
+  const q = useFileDiff(termId, file.path, ask, { base, stamp: file.stamp, ...(copy === null ? {} : { copy }) });
   const text = q.data?.state === "diff" ? (q.data.diff ?? "") : null;
   const rows = useMemo(() => (text === null ? [] : withoutHeader(numberRows(classifyDiff(text)))), [text]);
   const hasLines = rows.some((r) => r.kind === "hunk");
@@ -208,7 +210,7 @@ export const FileSection = memo(function FileSection(p: FileSectionProps): React
   if (folder) body = <p className="kb-chgv__quiet">{folderWords(file)}</p>;
   else if (file.binary) body = <p className="kb-chgv__quiet">A binary file. There is no text to show.</p>;
   else if (q.isError && q.data === undefined) {
-    const w = errorWords(q.error instanceof DriveError ? q.error.status : 0, q.error instanceof Error ? q.error.message : "The request failed.");
+    const w = errorWords(q.error instanceof DriveError ? q.error.status : 0, q.error instanceof Error ? q.error.message : "The request failed.", copy ?? undefined);
     body = <StateCard kind={w.kind} size="inline" headingLevel={4} title={w.title} reason={w.reason} actions={[{ label: "Retry", key: "retry", onClick: () => void q.refetch() }]} />;
   } else if (kind === undefined) {
     const room = Math.min(ROOM_MAX_PX, ((file.added ?? 0) + (file.removed ?? 0) + 8) * LINE_PX);

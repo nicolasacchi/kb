@@ -897,9 +897,9 @@ button.kb-agents__row:hover,
   border-radius: 0;
 }
 
-/* One centred column of the width the Conversation view has in full screen. */
+/* One centred column of the width chosen for the Conversation view. */
 .kb-agents__turns--large > .kb-convview__scroll > * {
-  max-width: calc(100ch + var(--kbcv-gutter) + var(--kbcv-lane));
+  max-width: calc(var(--kbcv-col) + var(--kbcv-gutter) + var(--kbcv-lane));
   margin-inline: auto;
 }
 

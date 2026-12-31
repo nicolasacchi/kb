@@ -97,6 +97,10 @@ const EMBEDDED: &[(&str, &str)] = &[
         include_str!("../../../../schemas/kb-capture-grok-1.schema.json"),
     ),
     (
+        "kb-needs/1",
+        include_str!("../../../../schemas/kb-needs-1.schema.json"),
+    ),
+    (
         "kb-session-bundle/1",
         include_str!("../../../../schemas/kb-session-bundle-1.schema.json"),
     ),

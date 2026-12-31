@@ -64,6 +64,8 @@ export interface TermShellProps {
   presumed?: boolean;
   /** BINDFIX: the terminal's own cwd (the rail's project source when nothing is verified). */
   cwd?: string;
+  /** The project the server names by that cwd. */
+  project?: string;
   header?: ReactNode;
   /**
    * DK-TERM-A: the desktop title bar hosts the rail toggle (through `TermRailContext.railToggle`) and the
@@ -77,7 +79,7 @@ export interface TermShellProps {
    */
   panelsOf?: string;
   /** Opens Review changes; the page has the address. It keeps its identity. */
-  openReview?: (termId: string) => void;
+  openReview?: (termId: string, copy?: string) => void;
   /** The pane, or the two of them. */
   children: ReactNode;
   /** BPHONE's key row: always a sibling of the pane (never inside the fixed grip layer). */
@@ -205,13 +207,14 @@ export function TermShell(props: TermShellProps): ReactElement {
       sid: props.sid,
       presumed: props.presumed,
       cwd: props.cwd,
+      project: props.project,
       selectTab,
       openTab,
       openReview: props.openReview,
       jumpToPending: (id) => jump.current(id),
       ...(phone ? { onPasted, openPanels } : {}),
     }),
-    [props.termId, props.harness, props.sid, props.presumed, props.cwd, props.openReview, selectTab, openTab, phone, onPasted, openPanels],
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, props.project, props.openReview, selectTab, openTab, phone, onPasted, openPanels],
   );
   const toggleRail = useCallback(() => {
     announceLayout("right-panel");

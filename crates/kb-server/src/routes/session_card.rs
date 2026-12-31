@@ -1713,7 +1713,7 @@ pub(super) fn live_only_card(
         .into_iter()
         .find(|(r, _, _)| r.session_id == session_id)?;
     let project =
-        crate::routes::sessions::live_project(state, row.cwd.as_deref()).filter(|p| !p.is_empty());
+        crate::routes::sessions::live_slug(state, row.cwd.as_deref()).filter(|p| !p.is_empty());
     let names = state.session_names.seen();
     let given_name = names.of_live(session_id).map(str::to_string);
     let title = given_name

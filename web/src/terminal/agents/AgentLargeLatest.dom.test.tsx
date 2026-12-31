@@ -19,6 +19,7 @@ vi.mock("../convview/ConvViewList", () => ({
   }),
 }));
 
+import { WIDTH_KEY, resetPrefsSnapshotForTests } from "../convview/convViewPrefs";
 import AgentTurns from "./AgentTurns";
 import { FIXTURE_SID as SID, stubAgents } from "./agentsFixture.testutil";
 
@@ -45,6 +46,22 @@ it("shows while the reader is not at the end, and leaves the keyboard on the lis
   expect(focus).toHaveBeenCalledTimes(1);
   act(() => reportAtEnd(true));
   expect(screen.queryByTestId("agent-latest")).toBeNull();
+});
+
+it("the large view has the width chosen for the conversation, the small one its own", async () => {
+  localStorage.setItem(WIDTH_KEY, JSON.stringify({ ch: 130, full: false }));
+  resetPrefsSnapshotForTests();
+  stubAgents();
+  const col = (c: HTMLElement): string | undefined => c.querySelector<HTMLElement>(".kb-agents__turns")?.style.getPropertyValue("--kbcv-col");
+  const large = mount(true);
+  await screen.findByTestId("list");
+  expect(col(large.container)).toBe("130ch");
+  cleanup();
+  const small = mount(false);
+  await screen.findByTestId("list");
+  expect(col(small.container)).toBe("");
+  localStorage.clear();
+  resetPrefsSnapshotForTests();
 });
 
 it("the small view under a row has none", async () => {

@@ -41,7 +41,8 @@ export function safeHref(href: string | undefined): string | null {
  */
 export interface CodeReaderResolver {
   codeUrl: string;
-  repoFor(path: string): { repo: string; rel: string } | null;
+  /** `ref`: the branch whose committed text it is; absent = the file as it is on disk. */
+  repoFor(path: string): { repo: string; rel: string; ref?: string } | null;
   /** The kb-code repo of a commit (by its full sha), or null; absent = commit chips only copy. */
   commitRepo?(fullSha: string): string | null;
   /** Why `repoFor(path)` missed, for the copy chip's title. */
@@ -162,9 +163,10 @@ function fileSegment(text: string, f: SessionFileOut, ctx?: LinkCtx): Segment {
   const reader = ctx?.codeReader;
   const hit = reader?.repoFor(f.path);
   if (reader && hit) {
-    const href = safeHref(codeReaderUrl(reader.codeUrl, hit.repo, hit.rel, lineOf(text)));
+    const href = safeHref(codeReaderUrl(reader.codeUrl, hit.repo, hit.rel, lineOf(text), hit.ref));
     if (href) {
       seg.href = href;
+      if (hit.ref !== undefined) seg.hint = `${f.path}, as committed on ${hit.ref}`;
       return seg;
     }
   }

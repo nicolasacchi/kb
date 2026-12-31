@@ -35,10 +35,12 @@
 //! helper of a harness that has neither a terminal nor a record nor
 //! a session file is left out, because it holds nothing kb could name.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::Metadata;
 use std::io::{Error, ErrorKind};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::runner::discovery::SessionEntry;
 use crate::runner::ids::valid_id;
@@ -98,15 +100,15 @@ pub struct Host {
 }
 
 /// One program, as its `stat` line tells it.
-struct Program {
-    pid: u32,
-    stat: String,
+pub(super) struct Program {
+    pub(super) pid: u32,
+    pub(super) stat: String,
 }
 
 impl Program {
     /// Field `n` (3 or later) of the `stat` line, counted after the last `)`:
     /// the name in parentheses may hold spaces and parentheses.
-    fn field(&self, n: usize) -> Option<&str> {
+    pub(super) fn field(&self, n: usize) -> Option<&str> {
         let rest = &self.stat[self.stat.rfind(')')? + 1..];
         rest.split_whitespace().nth(n.checked_sub(3)?)
     }
@@ -237,6 +239,67 @@ impl Host {
     fn read(&self, pid: u32, name: &str) -> std::io::Result<String> {
         let bytes = std::fs::read(self.proc_root.join(pid.to_string()).join(name))?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The program with this pid, as it is now.
+    pub(super) fn program(&self, pid: u32) -> Option<Program> {
+        let stat = self.read(pid, "stat").ok()?;
+        Some(Program { pid, stat })
+    }
+
+    /// Every user id of the program is this user's. One that cannot be read is
+    /// not: this decides on a stop, not on what is shown.
+    pub(super) fn surely_ours(&self, pid: u32) -> bool {
+        let Ok(status) = self.read(pid, "status") else {
+            return false;
+        };
+        let ids = status.lines().find_map(|l| l.strip_prefix("Uid:"));
+        let ids: Option<Vec<u32>> =
+            ids.map(|l| l.split_whitespace().map_while(|n| n.parse().ok()).collect());
+        ids.is_some_and(|ids| ids.len() == 4 && ids.iter().all(|id| *id == self.uid))
+    }
+
+    /// The file of session `sid` that the omp `pid` holds open, looked at through
+    /// the open file. `None` also when it was deleted.
+    pub(super) fn omp_session_file(&self, pid: u32, sid: &str) -> Option<Metadata> {
+        let open = std::fs::read_dir(self.proc_root.join(pid.to_string()).join("fd")).ok()?;
+        for entry in open.flatten() {
+            let named = std::fs::read_link(entry.path());
+            if named.is_ok_and(|file| omp_file_session(&file) == Some(sid)) {
+                let file = std::fs::metadata(entry.path()).ok()?;
+                return (file.is_file() && file.nlink() > 0).then_some(file);
+            }
+        }
+        None
+    }
+
+    /// Whether something that `pid` started, by itself or through another program,
+    /// started after `since` and still runs. `None` when that cannot be read. kb's
+    /// own watcher does not count: the extension starts it again when kb was away.
+    pub(super) fn started_after(&self, pid: u32, since: SystemTime) -> Option<bool> {
+        let mut by_parent: BTreeMap<u32, Vec<Program>> = BTreeMap::new();
+        for other in pids_in(&self.proc_root, "").ok()? {
+            let stat = match self.read(other, "stat") {
+                Ok(stat) => stat,
+                Err(e) if gone(&e) => continue,
+                Err(_) => return None,
+            };
+            let program = Program { pid: other, stat };
+            let parent = program.parent()?;
+            by_parent.entry(parent).or_default().push(program);
+        }
+        let mut next = by_parent.remove(&pid).unwrap_or_default();
+        next.retain(|p| self.name_of(p.pid).as_deref() != Some("kb"));
+        while let Some(program) = next.pop() {
+            if program.ended() {
+                continue;
+            }
+            if process_start(&program.stat, &self.proc_root)? > since {
+                return Some(true);
+            }
+            next.extend(by_parent.remove(&program.pid).unwrap_or_default());
+        }
+        Some(false)
     }
 
     /// The program's name (`comm`).

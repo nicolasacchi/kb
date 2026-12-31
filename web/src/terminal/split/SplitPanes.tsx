@@ -32,7 +32,7 @@ import { readShare, writeShare } from "./splitPrefs";
 import "./split.css";
 
 /** What the shell's context says of one terminal. */
-export type PaneFacts = Pick<TermRailContextValue, "harness" | "sid" | "presumed" | "cwd">;
+export type PaneFacts = Pick<TermRailContextValue, "harness" | "sid" | "presumed" | "cwd" | "project">;
 
 const SIDE = ["Left", "Right"] as const;
 
@@ -61,7 +61,7 @@ function PaneFrame({
 }): ReactElement {
   const shell = useTermRail();
   const name = usePaneName(termId, facts.harness);
-  const { harness, sid, presumed, cwd } = facts;
+  const { harness, sid, presumed, cwd, project } = facts;
   const two = side !== null;
   const activate = (): void => {
     if (!active) onActivate(termId);
@@ -85,9 +85,10 @@ function PaneFrame({
       sid,
       presumed,
       cwd,
+      project,
       openTab,
     };
-  }, [shell, termId, harness, sid, presumed, cwd]);
+  }, [shell, termId, harness, sid, presumed, cwd, project]);
   // The press that chose this pane, until its click: the browser takes the focus away in between when the
   // press is on text or on a gap.
   const chosen = useRef<FocusPlace | null>(null);

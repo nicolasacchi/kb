@@ -128,6 +128,7 @@ export default function BranchFactRow({
         {row.worktree && (
           <span className="kbc-chip" data-kbc-bfact-worktree={row.worktree.id} title={row.worktree.path}>
             worktree {row.worktree.id}
+            {row.worktree.not_visible && " · not visible from here"}
           </span>
         )}
         {agent && (

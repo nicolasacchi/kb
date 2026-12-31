@@ -978,7 +978,8 @@ describe("the view's contents", () => {
     const scroll = tid("convview-scroll")!;
     const caption = scroll.querySelector('[data-testid="binding-caption"]');
     expect(caption).not.toBeNull();
-    expect(scroll.firstElementChild!.contains(caption)).toBe(true);
+    // The column's edges stand before it and take no height.
+    expect(scroll.querySelector(":scope > :not(.kb-convview__edges)")!.contains(caption)).toBe(true);
   });
 });
 

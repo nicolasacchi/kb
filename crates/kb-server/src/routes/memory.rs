@@ -17,7 +17,7 @@ use axum::{
 };
 use kb_core::docs_query::DocRow;
 use kb_core::memory::{
-    rerank_with_policy_scored, DecayPolicy, RecallHit, Scored, DEFAULT_SALIENCE,
+    rerank_with_policy_scored, Asked, DecayPolicy, RecallHit, Scored, DEFAULT_SALIENCE,
 };
 use kb_core::storage::lance::{
     cosine_similarity, DocSummary, RecallFilter, RecallQuery, RecallRow, RowFilter,
@@ -154,6 +154,12 @@ pub struct RecallResponse {
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     #[cfg_attr(feature = "ts-export", ts(as = "Option<u32>", optional))]
     pub dedup_removed: usize,
+    /// How many shared memories a recall for a project found and did not take,
+    /// because their tags name neither the project nor the question. Absent
+    /// when zero.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<u32>", optional))]
+    pub left_out: usize,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -793,6 +799,18 @@ impl<'a> LinkFilter<'a> {
         }
     }
 
+    /// What to ask the shared memories for. `None` where they all count: a
+    /// recall for no project, one that asks nothing, and one that asks for
+    /// everything.
+    fn asked(&self, params: &Params) -> Option<Asked> {
+        let projects = self.visible_to.as_ref()?;
+        if params.no_floor || params.q.trim().is_empty() {
+            return None;
+        }
+        let names = projects.iter().map(|name| project_name(name));
+        Some(Asked::new(&params.q, names))
+    }
+
     /// `links` is the memory's link set, `None` when it has no link rows.
     fn admits(&self, links: Option<&HashSet<String>>) -> bool {
         // L7 — per-id visibility filter. When `for_kb` is set, drop hits
@@ -816,6 +834,17 @@ impl<'a> LinkFilter<'a> {
             }
             _ => true,
         }
+    }
+}
+
+/// The tags its author gave the document. Without any, the indexer stored the
+/// names of its folders (`parser::path_derived_tags`), which are not the
+/// document's own.
+fn own_tags(ds: &DocSummary) -> &[String] {
+    if ds.tags == kb_core::parser::path_derived_tags(&ds.path) {
+        &[]
+    } else {
+        &ds.tags
     }
 }
 
@@ -1134,6 +1163,7 @@ pub(crate) async fn recall_compose(
             ms: started.elapsed().as_millis() as u64,
             degraded,
             dedup_removed: 0,
+            left_out: 0,
         });
     }
 
@@ -1229,7 +1259,8 @@ pub(crate) async fn recall_compose(
     // name is cached beside the embedder mutex, so the fan-out never locks it.
     struct RecallArm {
         pinned: Option<HashSet<String>>,
-        links: HashMap<String, HashSet<String>>,
+        /// `None` when they could not be read.
+        links: Option<HashMap<String, HashSet<String>>>,
         rows: Vec<RecallRow>,
         tombstones: Vec<String>,
         policy: DecayPolicy,
@@ -1264,7 +1295,7 @@ pub(crate) async fn recall_compose(
                 };
                 // A failed read excludes nothing: the filter pass below still
                 // drops what it knows of.
-                let links = links.unwrap_or_default();
+                let links = links.ok();
                 let tombstones = supersede.unwrap_or_default();
                 // ensure_fts_index is Ok when the index already exists; a real
                 // Err would make BM25 fail with a less-specific message, so
@@ -1351,6 +1382,7 @@ pub(crate) async fn recall_compose(
                 exclude.extend(
                     links
                         .iter()
+                        .flatten()
                         .filter(|(_, set)| !link_filter.admits(Some(*set)))
                         .map(|(id, _)| id.clone()),
                 );
@@ -1396,7 +1428,7 @@ pub(crate) async fn recall_compose(
                     name,
                     RecallArm {
                         pinned: None,
-                        links: HashMap::new(),
+                        links: None,
                         rows: Vec::new(),
                         tombstones: Vec::new(),
                         policy: ctx.memory_decay_policy.unwrap_or(daemon_policy),
@@ -1417,6 +1449,11 @@ pub(crate) async fn recall_compose(
     // Fold in submission (BTreeMap) order: build the authoritative globals and
     // stash each corpus's rows + policy for the filter pass.
     let mut per_corpus_rows: Vec<(String, Vec<RecallRow>, DecayPolicy)> = Vec::new();
+    let mut shared_corpora: HashSet<&str> = corpora
+        .iter()
+        .filter(|(name, ctx, _)| own_project(name, ctx).is_none())
+        .map(|(name, _, _)| name.as_str())
+        .collect();
     let mut degraded = Vec::new();
     for (name, arm) in arms {
         let kb_str = name.as_str().to_string();
@@ -1431,7 +1468,12 @@ pub(crate) async fn recall_compose(
                 pinned_unknown.insert(kb_str.clone());
             }
         }
-        for (id, kbs) in arm.links {
+        // Without its links or its pins a memory of one project looks like one
+        // for all of them: such a corpus is not asked what fits.
+        if arm.links.is_none() || pinned_unknown.contains(&kb_str) {
+            shared_corpora.remove(name.as_str());
+        }
+        for (id, kbs) in arm.links.into_iter().flatten() {
             links_by_id.entry(id).or_default().extend(kbs);
         }
         tombstones.extend(arm.tombstones);
@@ -1453,6 +1495,8 @@ pub(crate) async fn recall_compose(
     // Why each candidate was found, by `(kb, id)`. Like `failed_outcome_ids` it
     // never reaches the scorer; the page shows it.
     let mut signals: HashMap<(String, String), (Option<f32>, Option<bool>)> = HashMap::new();
+    let asked = link_filter.asked(params);
+    let mut left_out = 0usize;
     // Filter pass — per-corpus decay floor + for_kb visibility, in submission
     // order, with the globals now complete. Byte-identical to the serial inline
     // version (rank is per-corpus; pinned/for_kb read only this corpus's data).
@@ -1511,6 +1555,19 @@ pub(crate) async fn recall_compose(
             // for both link filters.
             if !link_filter.admits(links_by_id.get(&ds.id)) {
                 continue;
+            }
+            // A memory of a global corpus that is linked to no project counts
+            // for all of them, but most are about one. A pin says it is for
+            // all.
+            if let Some(asked) = &asked {
+                let shared = shared_corpora.contains(kb_str.as_str())
+                    && links_by_id
+                        .get(&ds.id)
+                        .is_none_or(|set| set.iter().all(|kb| kb == "*"));
+                if shared && !pinned && !asked.wants(&ds.title, own_tags(&ds)) {
+                    left_out += 1;
+                    continue;
+                }
             }
             // CT-C3 — record the failed-outcome marker BEFORE `ds.id` moves
             // into the scoring hit below; the hit itself never carries it.
@@ -1651,6 +1708,7 @@ pub(crate) async fn recall_compose(
         ms,
         degraded,
         dedup_removed,
+        left_out,
     })
 }
 
@@ -3768,6 +3826,74 @@ pub struct TriageResponse {
     pub high_salience_threshold: f32,
     /// `kb_core::triage::DORMANT_DAYS`: as long without a recall is dormant.
     pub dormant_days: f32,
+    /// What became of the reports that a memory is wrong. Absent when there
+    /// are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub flags: Option<FlagCounts>,
+}
+
+/// Every public `[kb-flag]` comment on a memory that is still stored, open or
+/// closed. Counted for a person to read; recall never sees it.
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "MemoryFlagCounts")
+)]
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct FlagCounts {
+    pub opened: u32,
+    /// The memory is forgotten or replaced by now.
+    pub confirmed: u32,
+    /// Closed, and the memory is still in use.
+    pub kept: u32,
+    /// Open, and the memory is still in use.
+    pub waiting: u32,
+    /// The same reports by who made them, most first.
+    pub by_tool: Vec<FlagsByTool>,
+}
+
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "MemoryFlagsByTool")
+)]
+#[derive(Debug, PartialEq, Serialize)]
+pub struct FlagsByTool {
+    /// `claude`, `omp`, …; `you` for the operator; `unknown` when it was not
+    /// recorded.
+    pub tool: String,
+    pub opened: u32,
+    pub confirmed: u32,
+}
+
+/// Each report, with whether its memory was forgotten or replaced.
+fn count_flags<'a>(filed: impl Iterator<Item = (&'a FiledFlag, bool)>) -> FlagCounts {
+    let mut out = FlagCounts::default();
+    let mut by_tool: std::collections::BTreeMap<&str, (u32, u32)> = Default::default();
+    for (flag, gone) in filed {
+        out.opened += 1;
+        let tool = by_tool.entry(flag.tool.as_str()).or_default();
+        tool.0 += 1;
+        if gone {
+            out.confirmed += 1;
+            tool.1 += 1;
+        } else if flag.open {
+            out.waiting += 1;
+        } else {
+            out.kept += 1;
+        }
+    }
+    out.by_tool = by_tool
+        .into_iter()
+        .map(|(tool, (opened, confirmed))| FlagsByTool {
+            tool: tool.to_string(),
+            opened,
+            confirmed,
+        })
+        .collect();
+    out.by_tool.sort_by_key(|t| std::cmp::Reverse(t.opened));
+    out
 }
 
 /// The oldest open `[kb-flag]` comment of one artifact.
@@ -3777,20 +3903,48 @@ struct OpenFlag {
     comment_id: String,
 }
 
+/// One `[kb-flag]` comment, open or closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FiledFlag {
+    artifact_id: String,
+    open: bool,
+    tool: String,
+}
+
+/// The `[kb-flag]` comments of one kb.
+#[derive(Debug, Default)]
+struct FlagScan {
+    open: HashMap<String, OpenFlag>,
+    filed: Vec<FiledFlag>,
+}
+
+/// Who made a report: the operator, or the tool `kb memory flag` ran in.
+fn flag_tool(c: &kb_core::review::Comment) -> String {
+    if c.author == kb_core::review::Author::You {
+        return "you".to_string();
+    }
+    c.tags
+        .iter()
+        .find_map(|t| t.strip_prefix(kb_core::memory::FLAG_TOOL_TAG_PREFIX))
+        .unwrap_or("unknown")
+        .to_string()
+}
+
 /// CT-C1 — bounded sync scan for the OPEN `[kb-flag]` comment on every
 /// artifact under `dir` (one kb's `.review/` directory). Mirrors
 /// `list_reviews`'s own directory-walk technique: bounded to however many
 /// artifacts in THIS kb actually have a review file at all — never the full
 /// memory corpus, and never one `.review/<id>.json` read per candidate
 /// memory. `dir` not existing yet (no comments anywhere in this kb) is the
-/// common case, not an error. Returns `(artifact_id -> flag)`, one
+/// common case, not an error. `open` is `(artifact_id -> flag)`, one
 /// entry per flagged artifact — its OLDEST open flag comment, ties broken
 /// by comment id, so the result is deterministic across identical scans.
+/// `filed` has every one of them, closed ones too, for [`count_flags`].
 /// Non-memory artifacts with a flag comment are harmlessly present in the
 /// map too; the caller only ever looks up ids that are ALSO memory
 /// candidates.
-fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, OpenFlag> {
-    let mut out = HashMap::new();
+fn flagged_reasons_in_dir(dir: &std::path::Path) -> FlagScan {
+    let mut out = FlagScan::default();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
     };
@@ -3807,9 +3961,6 @@ fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, OpenFlag> {
         };
         let mut best: Option<&kb_core::review::Comment> = None;
         for c in file.visible(kb_core::review::Visibility::Public) {
-            if c.status != kb_core::review::CommentStatus::Open {
-                continue;
-            }
             // LEAK GUARD (agent-facing reason string) — `flag_reason` is
             // rendered verbatim in the hygiene queue, so a private
             // `[kb-flag]` note would surface its own reason text to the
@@ -3818,6 +3969,15 @@ fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, OpenFlag> {
             // and then be dropped, because the next public one would then
             // be shadowed by it. Public-only, no opt-in.
             if !kb_core::memory::is_flag_comment(&c.body) {
+                continue;
+            }
+            let open = c.status == kb_core::review::CommentStatus::Open;
+            out.filed.push(FiledFlag {
+                artifact_id: stem.to_string(),
+                open,
+                tool: flag_tool(c),
+            });
+            if !open {
                 continue;
             }
             let better = match best {
@@ -3831,7 +3991,7 @@ fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, OpenFlag> {
         if let Some((c, reason)) =
             best.and_then(|c| Some((c, kb_core::memory::flag_reason(&c.body)?)))
         {
-            out.insert(
+            out.open.insert(
                 stem.to_string(),
                 OpenFlag {
                     reason: reason.to_string(),
@@ -3847,7 +4007,7 @@ fn flagged_reasons_in_dir(dir: &std::path::Path) -> HashMap<String, OpenFlag> {
 /// (a directory walk + per-file JSON parse is sync IO); a `spawn_blocking`
 /// panic/cancellation degrades to "nothing flagged" rather than failing the
 /// whole triage scan for one corpus (invariant #28's posture).
-async fn scan_flagged_reasons(dir: std::path::PathBuf) -> HashMap<String, OpenFlag> {
+async fn scan_flagged_reasons(dir: std::path::PathBuf) -> FlagScan {
     tokio::task::spawn_blocking(move || flagged_reasons_in_dir(&dir))
         .await
         .unwrap_or_default()
@@ -3931,7 +4091,7 @@ pub async fn triage(
         /// CT-C1 — `(artifact_id -> flag reason)`, from a bounded `.review/`
         /// directory scan (see `flagged_reasons_in_dir`), NOT one file read
         /// per candidate memory.
-        flagged: HashMap<String, OpenFlag>,
+        flagged: FlagScan,
         links: HashMap<String, HashSet<String>>,
         /// The pins and the links were both read.
         settled: bool,
@@ -3983,6 +4143,7 @@ pub async fn triage(
     let mut source_path_by_kb: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut rows_by_kb: HashMap<String, Arc<Vec<DocRow>>> = HashMap::new();
     let mut flagged_by_kb: HashMap<String, HashMap<String, OpenFlag>> = HashMap::new();
+    let mut filed_by_kb: Vec<(String, Vec<FiledFlag>)> = Vec::new();
     let mut links_by_kb: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
     let mut project_by_kb: HashMap<String, Option<String>> = HashMap::new();
     let mut unread: HashSet<String> = HashSet::new();
@@ -3992,7 +4153,8 @@ pub async fn triage(
         floor_by_kb.insert(kb_str.clone(), arm.floor);
         pinned_by_kb.insert(kb_str.clone(), arm.pinned);
         source_path_by_kb.insert(kb_str.clone(), arm.source_path);
-        flagged_by_kb.insert(kb_str.clone(), arm.flagged);
+        flagged_by_kb.insert(kb_str.clone(), arm.flagged.open);
+        filed_by_kb.push((kb_str.clone(), arm.flagged.filed));
         links_by_kb.insert(kb_str.clone(), arm.links);
         project_by_kb.insert(kb_str.clone(), arm.project);
         if !arm.settled {
@@ -4142,6 +4304,22 @@ pub async fn triage(
         .iter()
         .filter_map(|c| Some(((c.kb.clone(), c.id.clone()), c.salience?)))
         .collect();
+    // A report on what is no stored memory (a document, a purged memory) is in
+    // no count.
+    let gone_by_id: HashMap<(&str, &str), bool> = candidates
+        .iter()
+        .map(|c| {
+            let gone = c.forgotten || c.superseded_by.is_some();
+            ((c.kb.as_str(), c.id.as_str()), gone)
+        })
+        .collect();
+    let gone_of = |kb: &str, f: &FiledFlag| gone_by_id.get(&(kb, f.artifact_id.as_str())).copied();
+    let flags = count_flags(filed_by_kb.iter().flat_map(|(kb, filed)| {
+        filed
+            .iter()
+            .filter_map(|f| Some((f, gone_of(kb.as_str(), f)?)))
+            .collect::<Vec<_>>()
+    }));
     let scanned = candidates.len() as u32;
     let (items, total) = kb_core::triage::build_queue_of(
         &candidates,
@@ -4186,6 +4364,7 @@ pub async fn triage(
         scanned,
         high_salience_threshold: kb_core::triage::HIGH_SALIENCE_THRESHOLD,
         dormant_days: kb_core::triage::DORMANT_DAYS,
+        flags: (flags.opened > 0).then_some(flags),
     })
     .into_response()
 }
@@ -4990,7 +5169,7 @@ mod tests {
     fn flagged_reasons_in_dir_returns_empty_when_the_dir_does_not_exist_yet() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let out = flagged_reasons_in_dir(&tmp.path().join("no-such-review-dir"));
-        assert!(out.is_empty());
+        assert!(out.open.is_empty() && out.filed.is_empty());
     }
 
     #[test]
@@ -5025,11 +5204,51 @@ mod tests {
         let kb_name = KbName::new("notes").expect("valid kb name");
         let out = flagged_reasons_in_dir(&paths.kb_review_dir(&kb_name));
 
-        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out.open.len(), 1, "{out:?}");
         assert_eq!(
-            out.get("aaaaaaaaaaaa").map(|f| f.reason.as_str()),
+            out.open.get("aaaaaaaaaaaa").map(|f| f.reason.as_str()),
             Some("the salience is stale")
         );
+        // The closed one still counts as filed; the ordinary comment does not.
+        let mut filed: Vec<(&str, bool)> = out
+            .filed
+            .iter()
+            .map(|f| (f.artifact_id.as_str(), f.open))
+            .collect();
+        filed.sort();
+        assert_eq!(filed, [("aaaaaaaaaaaa", true), ("bbbbbbbbbbbb", false)]);
+    }
+
+    #[test]
+    fn count_flags_says_by_whom_and_what_became_of_it() {
+        let flag = |tool: &str, open| FiledFlag {
+            artifact_id: "a".into(),
+            open,
+            tool: tool.into(),
+        };
+        let filed = [
+            (flag("omp", true), false),
+            (flag("claude", true), true),
+            (flag("claude", false), true),
+            (flag("claude", false), false),
+        ];
+        let got = count_flags(filed.iter().map(|(f, gone)| (f, *gone)));
+        let of = |tool: &str, opened, confirmed| FlagsByTool {
+            tool: tool.into(),
+            opened,
+            confirmed,
+        };
+        assert_eq!(
+            got,
+            FlagCounts {
+                opened: 4,
+                confirmed: 2,
+                kept: 1,
+                waiting: 1,
+                by_tool: vec![of("claude", 3, 2), of("omp", 1, 0)],
+            }
+        );
+        assert_eq!(count_flags(std::iter::empty()), FlagCounts::default());
     }
 
     /// The hygiene queue prints `flag_reason` VERBATIM, so a private
@@ -5076,14 +5295,15 @@ mod tests {
         let out = flagged_reasons_in_dir(&paths.kb_review_dir(&kb_name));
 
         assert!(
-            !out.contains_key("aaaaaaaaaaaa"),
+            !out.open.contains_key("aaaaaaaaaaaa"),
             "a private-only flag note must contribute no reason at all: {out:?}"
         );
         assert_eq!(
-            out.get("bbbbbbbbbbbb").map(|f| f.reason.as_str()),
+            out.open.get("bbbbbbbbbbbb").map(|f| f.reason.as_str()),
             Some("the public reason"),
             "the private comment must not win the best-flag race: {out:?}"
         );
+        assert_eq!(out.filed.len(), 1, "a private note is in no count: {out:?}");
     }
 
     // --- CT-E4 — the census `?sort=unverified` ordering --------------------
@@ -5232,6 +5452,7 @@ mod tests {
             mem.join("unlinked.html"),
             r#"<html><head>
                 <meta name="kb-category" content="memory-user">
+                <meta name="kb-tags" content="visibility">
                 <title>Unlinked Note</title>
             </head><body><p>quasar visibility everywhere</p></body></html>"#,
         )
@@ -5240,6 +5461,7 @@ mod tests {
             mem.join("global.html"),
             r#"<html><head>
                 <meta name="kb-category" content="memory-user">
+                <meta name="kb-tags" content="visibility">
                 <meta name="kb-global" content="true">
                 <title>Global Note</title>
             </head><body><p>quasar visibility everywhere</p></body></html>"#,
@@ -5310,6 +5532,7 @@ mod tests {
             mem.join("first.html"),
             r#"<html><head>
                 <meta name="kb-category" content="memory-user">
+                <meta name="kb-tags" content="krypton">
                 <title>First Unlinked</title>
             </head><body><p>krypton absent-param probe</p></body></html>"#,
         )
@@ -5318,6 +5541,7 @@ mod tests {
             mem.join("second.html"),
             r#"<html><head>
                 <meta name="kb-category" content="memory-user">
+                <meta name="kb-tags" content="krypton">
                 <title>Second Unlinked</title>
             </head><body><p>krypton absent-param probe</p></body></html>"#,
         )
@@ -5465,7 +5689,9 @@ mod tests {
 
     /// (a) An unlinked memory (no `memory_links` rows at all) passes under
     /// ANY `visible_to` value — unlinked memories are the shared commons,
-    /// visible everywhere, the inverse of `for_kb`'s strict allowlist.
+    /// visible everywhere, the inverse of `for_kb`'s strict allowlist. It is
+    /// about what is asked for (its tag); one that is not is left out by
+    /// `Asked`, see `tests/recall_fit.rs`.
     #[tokio::test]
     async fn visible_to_unlinked_memory_passes_under_any_value() {
         let (_tmp, addr) = boot_visible_to_fixture().await;

@@ -24,6 +24,7 @@ export const PHONE_CONV = ".kb-term-phone__conv";
 /** The reader's remembered choices (localStorage). */
 export const READER_FULL_KEY = "kb-term-convview-full";
 export const READER_FONT_KEY = "kb-term-convview-font";
+export const READER_WIDTH_KEY = "kb-term-convview-width";
 
 export type ReaderMode = "full" | "pane";
 

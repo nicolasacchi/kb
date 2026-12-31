@@ -414,9 +414,14 @@
   border-radius: var(--radius-sm);
   background: var(--accent-fill);
   color: var(--accent-fill-fg);
+  font-family: inherit;
   font-size: var(--fs-md);
   text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
+}
+.kb-sp__go[aria-disabled="true"] {
+  cursor: default;
 }
 @media (pointer: coarse) {
   .kb-sp__go {
@@ -430,6 +435,14 @@
   margin: 0;
   color: var(--ink-mute);
   font-size: var(--fs-sm);
+}
+/* The same place where the session can be moved here: as high as the button, whatever stands in it. */
+.kb-sp__move {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: 36px;
 }
 .kb-sp__sub {
   margin: 0;

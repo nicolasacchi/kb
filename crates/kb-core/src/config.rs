@@ -1035,6 +1035,14 @@ pub struct TerminalSection {
     #[serde(default)]
     pub exec: Option<bool>,
 
+    /// Whether the session page may bring an idle Claude Code or omp session
+    /// here that runs in none of kb's terminals (`POST /api/terms/move/{sid}`):
+    /// kb then ends that program, after a yes in the page, and goes on with the
+    /// session in a terminal. `None` (the default) = off: the routes answer a
+    /// typed 404 and the runner is never asked. Read live per request.
+    #[serde(default)]
+    pub move_in: Option<bool>,
+
     /// BPH-S2 — `[terminal.pause]`: pausing idle terminals to free memory.
     /// Absent = every key at its default, and the default `mode` is `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1448,6 +1456,12 @@ impl TerminalSection {
     /// exec route sits behind the terminal gate, which needs `enabled`.
     pub fn exec(&self) -> bool {
         self.exec.unwrap_or(false)
+    }
+
+    /// `move_in`, with `None` meaning off. It needs `enabled` too: its routes
+    /// sit behind the terminal gate.
+    pub fn move_in(&self) -> bool {
+        self.move_in.unwrap_or(false)
     }
 
     /// `runner_socket`, tilde-expanded; the default socket when unset.
@@ -2631,7 +2645,8 @@ pub struct KbSection {
     /// appears in captured session paths to the kb-code repo name, e.g.
     /// `code_repos = { "/work/example" = "example" }`. Used only by the
     /// SPA's Conversation view to open a file or commit chip in the kb-code
-    /// reader (`code_url` + `/r/<repo>/<path>`). INERT like `code_url`: kb
+    /// reader (`code_url` + `/r/<repo>/<path>`), and by a terminal's Changes
+    /// tab for a branch. Copies (git worktrees) of a root need no entry. INERT like `code_url`: kb
     /// makes no call to kb-code, persists nothing and mints no trust class
     /// (invariant #2) — the reader validates the path itself on open. Keys
     /// are normalised absolute paths (no trailing slash, no `//`, no `.`/`..`
@@ -7457,6 +7472,18 @@ mod tests {
         let back: TerminalSection =
             toml::from_str(&toml::to_string(&on.terminal).unwrap()).unwrap();
         assert!(back.exec());
+    }
+
+    #[test]
+    fn move_in_defaults_off_and_roundtrips() {
+        assert!(!TerminalSection::default().move_in());
+        let absent: KbConfig = toml::from_str("[terminal]\nenabled = true\n").unwrap();
+        assert!(!absent.terminal.move_in());
+        let on: KbConfig = toml::from_str("[terminal]\nmove_in = true\n").unwrap();
+        assert!(on.terminal.move_in());
+        let back: TerminalSection =
+            toml::from_str(&toml::to_string(&on.terminal).unwrap()).unwrap();
+        assert!(back.move_in());
     }
 
     #[test]

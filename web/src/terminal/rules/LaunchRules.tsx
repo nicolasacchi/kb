@@ -3,8 +3,8 @@
 
 import type { ReactElement } from "react";
 import { RuleText } from "./RuleText";
-import { projectOf, rulesFor, takesRules, textOf } from "./rules";
-import { useTermRules } from "./useRules";
+import { projectOf, ruledOn, rulesFor, takesRules, textOf } from "./rules";
+import { useMainFolder, useTermRules } from "./useRules";
 
 export const TOO_OLD = "The terminal service on the host is too old to hand them over: this session starts without.";
 
@@ -21,9 +21,11 @@ export function LaunchRules({
 }): ReactElement | null {
   const takes = takesRules(harness);
   const { data } = useTermRules(takes);
-  if (!takes || data === undefined) return null;
-  const names = rulesFor(data, cwd);
-  const project = projectOf(data, cwd);
+  // A folder without rules of its own may be a copy: its project's are asked for before anything is said.
+  const main = useMainFolder(cwd, takes && data !== undefined && ruledOn(data, cwd) === null);
+  if (!takes || data === undefined || main === undefined) return null;
+  const names = rulesFor(data, cwd, main);
+  const project = projectOf(data, cwd, main);
   return (
     <div className="kb-rules" data-testid="launch-rules">
       {names.length > 0 ? (
