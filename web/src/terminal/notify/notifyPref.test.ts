@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { NOTIFY_KEY, getNotifyPref, setNotifyPref } from "./notifyPref";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NOTIFY_KEY, NOTIFY_SAYS_CACHE, NOTIFY_SAYS_KEY, NOTIFY_SAYS_URL, getNotifyPref, getNotifySays, setNotifyPref, setNotifySays } from "./notifyPref";
 
 function mem() {
   const m = new Map<string, string>();
@@ -35,5 +35,33 @@ describe("notifyPref", () => {
     expect(getNotifyPref(boom)).toBe(false);
     expect(() => setNotifyPref(true, boom)).not.toThrow();
     expect(getNotifyPref(null)).toBe(false);
+  });
+});
+
+describe("what a notification says", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is everything unless less was chosen", () => {
+    const s = mem();
+    expect(getNotifySays(s)).toBe("name");
+    setNotifySays("project", s);
+    expect(getNotifySays(s)).toBe("project");
+    setNotifySays("name", s);
+    expect(s.getItem(NOTIFY_SAYS_KEY)).toBeNull();
+    s.setItem(NOTIFY_SAYS_KEY, "a word of another version");
+    expect(getNotifySays(s)).toBe("name");
+    expect(getNotifySays(boom)).toBe("name");
+    expect(() => setNotifySays("someone", boom)).not.toThrow();
+  });
+
+  it("is left where the service worker finds it", async () => {
+    const put = vi.fn(async (_url: string, _said: Response) => undefined);
+    const open = vi.fn(async (_name: string) => ({ put }));
+    vi.stubGlobal("caches", { open });
+    setNotifySays("someone", mem());
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(open).toHaveBeenCalledWith(NOTIFY_SAYS_CACHE);
+    expect(put.mock.calls[0][0]).toBe(NOTIFY_SAYS_URL);
+    expect(await put.mock.calls[0][1].text()).toBe("someone");
   });
 });

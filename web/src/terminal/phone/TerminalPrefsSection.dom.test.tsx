@@ -7,6 +7,7 @@ import TerminalPrefsSection from "./TerminalPrefsSection";
 import { getPhoneDirectPref, getPhoneSuggestOff, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest } from "./phoneDirectPref";
 import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
 import { getContextLimit } from "../notify/contextFull";
+import { getNotifySays } from "../notify/notifyPref";
 import { resetOpenAsForTest } from "../openAs";
 import { byId, maybeById, mount, type Mounted } from "./driveTestkit";
 
@@ -50,6 +51,22 @@ describe("TerminalPrefsSection", () => {
     expect(caption).toBe("On by default. Browser-local. If typing misbehaves on your keyboard, untick this to use the message composer instead.");
     expect(caption).not.toContain("Experimental");
     expect(maybeById(m.host, "settings-terminal-prefs")?.querySelectorAll('input[type="checkbox"]').length).toBe(2);
+  });
+});
+
+describe("what a notification says", () => {
+  it("is the terminal's name too unless less is chosen, and keeps the choice", () => {
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-notify-says") as HTMLSelectElement;
+    expect(sel.value).toBe("name");
+    act(() => {
+      sel.value = "someone";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(getNotifySays()).toBe("someone");
+    m.unmount();
+    m = mount(<TerminalPrefsSection />);
+    expect((byId(m.host, "settings-notify-says") as HTMLSelectElement).value).toBe("someone");
   });
 });
 

@@ -3927,7 +3927,8 @@ or switched off.
   terminal shows no ask while it does not answer, and an ask that appears
   across a stale read is raised once, when the terminal answers again. A question
   that omp says again after a restart of the daemon is not raised a second time.
-  The optional system Notification (tab hidden)
+  The optional system notification comes [when you are in no kb
+  window](#when-you-are-in-no-kb-window). It
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
   when another terminal needs me** switch in Settings > Terminal, and does not come
   in the [quiet hours](#quiet-hours). System
@@ -4021,6 +4022,50 @@ The keys and rows of an agent are cells of the table in `web/src/terminal/harnes
 (`agentKeys`, `extraKeys`). `OMP_GAPS` beside it holds the reason for each thing that is there for Claude
 and not for omp; a test fails when a cell is filled for Claude alone and no reason is given.
 
+### When you are in no kb window
+
+With **Notify me when another terminal needs me** on, the browser shows a system
+notification when a terminal asks a question or finishes a turn, when an agent tells
+you something, and when a context is almost full.
+
+- **When.** When no kb window of this browser has the focus. It does not matter
+  whether the browser calls the page hidden: a desktop that keeps windows on several
+  workspaces need not tell it. So one also comes for a kb window that you see beside
+  the one you type in. While you are in a kb window there is none; that window shows
+  the toast.
+- **One, with several windows.** Only one window raises it: the one that shows the
+  terminal, else one on the Terminals page, else any. More than three events at once
+  are one notification. The toast stays in every window, except over the terminal it
+  is about.
+- **A click** brings that window to the front and opens the terminal in it. Whether the
+  desktop lets a window come to the front is the desktop's choice, see below.
+- **What it says** is one choice in Settings > Terminal, **A notification says**, kept
+  in this browser: only that a terminal needs you, also the project, or also the
+  terminal's name (as it comes). Below the last one a line that an agent wrote for you
+  is left out too. The choice also holds for the [push messages](#push-messages) this
+  browser gets. A notification never has the question in it and never a button that
+  answers.
+- **With push messages on in this browser** the page leaves to them what they tell, so
+  nothing rings twice: a question then comes about 8 seconds later. The end of a turn
+  comes from the page unless **Also when an agent finished its turn** is on. Other
+  devices, a phone for example, get their messages as before.
+- **How the windows know.** Each holds a Web Lock that says whether it has the focus and
+  which terminals it shows. They are only there over https or on the machine itself
+  (`localhost`). Without them each window notifies by itself, when it is hidden.
+
+**Examples: a click that takes you to the window.** kb does nothing special for any
+desktop. Where a click only marks the window, look for a setting that lets a program
+bring its window to the front. It then holds for every program. These two are taken from
+the documentation of the programs and were not tried with kb:
+
+```
+# sway, ~/.config/sway/config
+focus_on_window_activation focus
+
+# Hyprland, ~/.config/hypr/hyprland.lua
+hl.config({ ["misc.focus_on_activate"] = true })
+```
+
 ### Finished, with background agents
 
 A turn can end while the agent's background agents (or a workflow) still work. kb
@@ -4055,7 +4100,8 @@ me**, off by default and set on each device.
   again, also when omp says them again to the new daemon. A snooze is of one
   browser, so it does not stop a message.
 - **What it says.** That it needs you or finished its turn, the terminal's name
-  (your label, else the session's title, else the agent) and the project. Never the
+  (your label, else the session's title, else the agent) and the project, or less with
+  **A notification says** (see [above](#when-you-are-in-no-kb-window)). Never the
   question, a command or an answer. The one text of a session it can carry is a line
   that its agent wrote for you, see
   [An agent tells you something](#an-agent-tells-you-something). It is encrypted for that one browser. The push
@@ -4547,7 +4593,9 @@ Settings has a **Terminal** tab for a terminal-admitted caller. It holds
 browser-local preferences described above: the phone direct-typing checkbox
 (default on, with the caption "On by default. Browser-local. ...") and the
 **Notify me when another terminal needs me** switch (default off; it asks the
-browser for permission from the click and stores the choice only when granted).
+browser for permission from the click and stores the choice only when granted), with
+**A notification says** under it (see
+[When you are in no kb window](#when-you-are-in-no-kb-window)).
 It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
 a short list of other safe Alt chords, or Off). None of these is sent to the daemon.
 Below them are the [push messages](#push-messages) and the [quiet hours](#quiet-hours),

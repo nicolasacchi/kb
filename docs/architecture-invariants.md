@@ -4413,6 +4413,14 @@ capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
 key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: over a terminal it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's, except the one Esc that disarms an armed Run or Run here), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
 
+*AWAYNOTE amendment (2026-12-31): the pages of one browser and Web Locks.* A page of a
+terminal-admitted caller holds one Web Lock, `kb-page:` with a JSON of what it is (has the
+focus, is a terminal page, the terminals it shows), and reads the list of these locks when it
+has a system notification to raise (`web/src/terminal/notify/windows.ts`). Nothing is
+asked of the worker or the daemon, and nothing is sent between pages. "Away" is
+`document.hasFocus()`, never the page's visibility, and each page works out the same
+single speaker from the list. Without Web Locks a page goes by its own visibility.
+
 *TERMUI addendum (2026-12): still no new stream.* The run-state tally, the
 terminals column and its mini rail, the right rail's mini strip, the hover
 preview and the Now tab's pulse charts add no stream, no SSE kind and no

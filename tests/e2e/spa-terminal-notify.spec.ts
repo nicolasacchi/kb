@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./test";
+import { test, expect, type BrowserContext, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -14,7 +14,7 @@ const LIVE_POLL_MS = 10_000;
 
 type Fx = { blocked: boolean; state: string };
 
-async function admit(page: Page): Promise<void> {
+async function admit(page: Page | BrowserContext): Promise<void> {
   await page.route("**/api/identity", async (route) => {
     const res = await route.fetch();
     const j = (await res.json()) as Record<string, unknown>;
@@ -139,5 +139,88 @@ test.describe("NOTIFYWIRE hidden-tab title", () => {
     await row.click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${OTHER}$`));
     await expect.poll(title, { timeout: 15_000 }).not.toMatch(/^\(/);
+  });
+});
+
+// AWAYNOTE - two windows of kb, each with real Web Locks and a stand-in for the system's notifications and for the
+// focus (the browser under test says that every page has it).
+test.describe("AWAYNOTE two windows", () => {
+  test("a question is one notification, from the window that shows the terminal, and none while one of them has the focus", async ({
+    page,
+    context,
+  }) => {
+    const fx: Fx = { blocked: false, state: "working" };
+    await context.addInitScript(() => {
+      // Not a frame, and not the empty page a window begins with: neither has a storage.
+      if (window.top !== window || !location.protocol.startsWith("http")) return;
+      const w = window as unknown as { __focus: boolean; __made: string[]; Notification: unknown };
+      w.__focus = false;
+      w.__made = [];
+      document.hasFocus = () => w.__focus;
+      w.Notification = class {
+        static permission = "granted";
+        onclick: unknown = null;
+        constructor(_title: string, opts: { body: string }) {
+          w.__made.push(opts.body);
+        }
+        close(): void {}
+      };
+      localStorage.setItem("kb-term-notify", "1");
+    });
+    await admit(context);
+    await context.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terms: [termRow(OTHER, OTHER_SID)] }) });
+    });
+    await context.route("**/api/sessions/live-status", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ sessions: [{ ...liveRow(OTHER_SID, fx.state, fx.blocked), title: "Synthetic task" }] }),
+      }),
+    );
+    const other = await context.newPage();
+    // The one opened first would speak if both were alike.
+    await other.goto(`${BASE}/settings`);
+    await page.goto(`${BASE}/terminals`);
+    await expect(page.locator(`[data-testid="hub-row"][data-term="${OTHER}"]`)).toBeVisible({ timeout: 20_000 });
+    const here = () =>
+      page.evaluate(async () => {
+        const { held } = await navigator.locks.query();
+        const names = (held ?? []).map((l) => l.name ?? "").filter((n) => n.startsWith("kb-page:"));
+        return names.map((n) => (JSON.parse(n.slice("kb-page:".length)) as { here: boolean }).here).sort();
+      });
+    await expect.poll(here, { timeout: 20_000 }).toEqual([false, false]);
+    const made = (p: Page) => p.evaluate(() => (window as unknown as { __made: string[] }).__made);
+    /** Both windows read the rows again, as they do when one comes to the front, and have drawn the answer. */
+    const read = async (asks: boolean) => {
+      fx.blocked = asks;
+      // Two returns within 300 ms are one read (`SAME_RETURN_MS` in web/src/hooks/useLiveSessions.ts).
+      await page.waitForTimeout(400);
+      for (const p of [other, page]) {
+        await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect.poll(() => p.title(), { timeout: 20_000 }).toMatch(asks ? /^\(1\) / : /^[^(]/);
+      }
+    };
+
+    await read(true);
+    await expect.poll(() => made(page)).toHaveLength(1);
+    expect((await made(page))[0]).toMatch(/^Synthetic task \(.+\) needs you$/);
+    expect(await made(other)).toEqual([]);
+
+    // He goes to the other window: a toast is there, and no window raises anything.
+    await read(false);
+    await other.evaluate(() => {
+      (window as unknown as { __focus: boolean }).__focus = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect.poll(here).toEqual([false, true]);
+    await read(true);
+    await expect(other.getByText(/^Synthetic task \(.+\) needs you$/).first()).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await made(page)).toHaveLength(1);
+    expect(await made(other)).toEqual([]);
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+    await other.close();
   });
 });

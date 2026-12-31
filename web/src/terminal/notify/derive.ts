@@ -169,10 +169,12 @@ export function deriveAttention(
   next: readonly AttnRow[],
   viewed: ReadonlySet<string>,
 ): { events: AttnEvent[] } {
-  const found = transitions(prev, next, viewed);
-  if (found.length > MAX_INDIVIDUAL) {
-    const asks = found.filter((e) => e.kind === "asks").length;
-    return { events: [{ kind: "summary", count: found.length, asks, finished: found.length - asks }] };
-  }
-  return { events: found };
+  return { events: fold(transitions(prev, next, viewed)) };
+}
+
+/** One notice for each, or one for all of a burst. */
+export function fold(found: readonly TermEvent[]): AttnEvent[] {
+  if (found.length <= MAX_INDIVIDUAL) return [...found];
+  const asks = found.filter((e) => e.kind === "asks").length;
+  return [{ kind: "summary", count: found.length, asks, finished: found.length - asks }];
 }

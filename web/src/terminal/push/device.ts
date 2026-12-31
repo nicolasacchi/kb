@@ -81,6 +81,12 @@ export function registered(): Registered | null {
   }
 }
 
+/** Whether a push message to this browser tells of it: then an open page raises no notification of its own beside it. */
+export function pushTells(kind: "asks" | "finished" | "told"): boolean {
+  const r = registered();
+  return r !== null && (kind !== "finished" || r.finished);
+}
+
 function remember(r: Registered | null): void {
   try {
     if (r === null) window.localStorage.removeItem(PUSH_KEY);

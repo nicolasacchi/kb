@@ -4,17 +4,25 @@
 
 import { useState, type ReactElement } from "react";
 import NotifyToggle from "../notify/NotifyToggle";
+import { NOTIFY_SAYS, getNotifySays, setNotifySays, type NotifySays } from "../notify/notifyPref";
 import { CONTEXT_LIMITS, getContextLimit, setContextLimit, type ContextLimit } from "../notify/contextFull";
 import { PALETTE_CHORDS, isPaletteChord, paletteChordLabel, usePaletteChordPref } from "../commands/palette/paletteChord";
 import { isOpenAs, setOpenAs, useOpenAs } from "../openAs";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import { kbdPlatform } from "./inputProxy";
 
+const SAYS: Record<NotifySays, string> = {
+  someone: "Only that a terminal needs me",
+  project: "Also the project",
+  name: "Also the project and the terminal's name",
+};
+
 export default function TerminalPrefsSection(): ReactElement {
   const [on, setOn] = usePhoneDirectPref();
   const [chord, setChord] = usePaletteChordPref();
   const [suggestOff, setSuggestOff] = usePhoneSuggestOff();
   const [limit, setLimit] = useState<ContextLimit>(() => getContextLimit());
+  const [says, setSays] = useState<NotifySays>(() => getNotifySays());
   const openAs = useOpenAs();
   const platform = kbdPlatform(typeof navigator === "undefined" ? {} : navigator);
   const ios = platform === "ios";
@@ -93,6 +101,29 @@ export default function TerminalPrefsSection(): ReactElement {
         pane. The phone opens the same list with the Cmds key.
       </p>
       <NotifyToggle />
+      <p>
+        <label>
+          A notification says{" "}
+          <select
+            data-testid="settings-notify-says"
+            value={says}
+            onChange={(e) => {
+              const next = NOTIFY_SAYS.find((s) => s === e.target.value) ?? "name";
+              setNotifySays(next);
+              setSays(next);
+            }}
+          >
+            {NOTIFY_SAYS.map((s) => (
+              <option key={s} value={s}>
+                {SAYS[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </p>
+      <p className="muted" data-testid="settings-notify-says-caption">
+        One comes when you are in no kb window of this browser. It never says what is asked.
+      </p>
       <p>
         <label>
           Tell me when a session's context is almost full{" "}

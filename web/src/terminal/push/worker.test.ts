@@ -1,5 +1,6 @@
 // The service worker as the browser runs it: its file, with a stand-in for its global scope.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NOTIFY_SAYS_CACHE, NOTIFY_SAYS_URL } from "../notify/notifyPref";
 
 // Node's fs via `process.getBuiltinModule`, typed by hand: web/ carries no Node typings, and Vite does not import
 // a file of the public folder.
@@ -27,6 +28,8 @@ const page = (url: string, on = false): Page => ({
 
 let pages: Page[];
 let userAgent: string;
+/** What was chosen in Settings; null: nothing. */
+let says: string | null;
 const showNotification = vi.fn(async (_title: string, _options: Record<string, unknown>) => undefined);
 const openWindow = vi.fn(async (_url: string) => undefined);
 
@@ -36,6 +39,10 @@ function start(): (type: string, event: Record<string, unknown>) => Promise<unkn
     addEventListener: (type: string, fn: (e: Record<string, unknown>) => void) => on.set(type, fn),
     navigator: { userAgent },
     clients: { matchAll: async () => pages, openWindow },
+    caches: {
+      match: async (url: string, { cacheName }: { cacheName: string }) =>
+        says !== null && url === NOTIFY_SAYS_URL && cacheName === NOTIFY_SAYS_CACHE ? new Response(says) : undefined,
+    },
     registration: { showNotification },
   };
   new Function("self", source)(self);
@@ -52,6 +59,7 @@ const tap = (term: string | null, review = false, kind?: string): Promise<unknow
 beforeEach(() => {
   pages = [];
   userAgent = CHROME;
+  says = null;
   showNotification.mockClear();
   openWindow.mockClear();
 });
@@ -136,6 +144,31 @@ describe("a push message", () => {
     ]);
   });
 
+  it("says no more than was chosen in Settings", async () => {
+    const about = { v: 1, term: "t1", name: "Synthetic task", project: "demo" };
+    const all = async (): Promise<unknown[]> => {
+      showNotification.mockClear();
+      await push({ ...about, kind: "asks" });
+      await push({ ...about, kind: "told", text: "It is live" });
+      await push({ v: 1, kind: "quiet", finished: 2, asks: 0, reopen: 0, names: ["A", "B"] });
+      return showNotification.mock.calls.map((c) => [c[0], c[1].body]);
+    };
+    says = "someone";
+    expect(await all()).toEqual([
+      ["A terminal needs you", ""],
+      ["A terminal told you something", ""],
+      ["While it was quiet: 2 finished", ""],
+    ]);
+    // Two lines of one terminal still stand beside each other.
+    expect(showNotification.mock.calls[1][1].tag).toBe("kb-told-t1-It is live");
+    says = "project";
+    expect(await all()).toEqual([
+      ["A terminal in demo needs you", ""],
+      ["A terminal in demo told you something", ""],
+      ["While it was quiet: 2 finished", ""],
+    ]);
+  });
+
   it("a page in use says it itself, except where a browser wants every message shown", async () => {
     pages = [page("/terminals", true)];
     const asks = { v: 1, kind: "asks", term: "t1", name: "n", project: "p" };
@@ -201,5 +234,11 @@ describe("a tap", () => {
     expect(pages[0].postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: "t3" });
     expect(pages[0].focus).toHaveBeenCalled();
     expect(openWindow).not.toHaveBeenCalled();
+    // One of two side by side: the page makes it the active one.
+    pages = [page("/terminals/t2"), page("/terminals/t1?beside=t4")];
+    await tap("t4");
+    expect(pages[1].postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: "t4" });
+    expect(pages[1].focus).toHaveBeenCalled();
+    expect(pages[0].focus).not.toHaveBeenCalled();
   });
 });

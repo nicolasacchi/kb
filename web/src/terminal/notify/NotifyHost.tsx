@@ -1,8 +1,9 @@
 // TERMNOTIFY - mounted once at the app root beside the toast surface. Joins the
 // existing terminals + live-status queries (no new fetch, stream or query key),
 // derives attention events with the pure core and raises toasts (and, when the
-// operator opted in and the tab is hidden, a browser Notification). A notice of
-// a question goes when that question is over, wherever it was answered.
+// operator opted in and is at no page of kb, a browser Notification: one, from
+// the page that `windows.ts` finds). A notice of a question goes when that
+// question is over, wherever it was answered.
 
 import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -19,11 +20,11 @@ import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { askFocus } from "../focusIntent";
 import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
-import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, holdStale, keepAsked, transitions, type AttnRow } from "./derive";
+import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, fold, holdStale, keepAsked, transitions, type AttnEvent, type AttnRow, type TermEvent } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { contextTag, contextText, eventLabel, eventTag, eventText, eventUrl, groupLabel, toldTag, toldText } from "./notifyText";
 import { contextStep, getContextLimit } from "./contextFull";
-import { getNotifyPref } from "./notifyPref";
+import { getNotifyPref, getNotifySays } from "./notifyPref";
 import { setExtraAttention } from "../../hooks/useDocumentTitle";
 import { finishedUnseenCount } from "./attentionCount";
 import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "./notifySupport";
@@ -31,6 +32,8 @@ import { PauseNotifier } from "../pause/usePauseNotifications";
 import { QuietReader } from "../push/QuietReader";
 import { closeAnswered, type AskPass } from "./workerNotices";
 import { mayRing } from "../push/quietHours";
+import { pushTells } from "../push/device";
+import { isHere, pagesKnown, sayPage, speaks } from "./windows";
 import { toldSince, toldStep } from "../told/toldModel";
 
 /** A notice of a question that this page raised. */
@@ -39,12 +42,20 @@ interface Shown {
   terms: readonly string[];
   /** When the question of its one terminal was asked. */
   asked: number | undefined;
-  toast: number | undefined;
-  os: Notification | null;
+  toast?: number;
+  os?: OsNotice;
+}
+
+/** A system notification that this page raised, or that another page of kb raises in its place. */
+interface OsNotice {
+  close(): void;
 }
 
 /** By then a page that came back has read its rows again. */
 const RETURN_SWEEP_MS = 2_000;
+/** How often a page looks whether it still has the focus: one that goes from a document's frame to another window, or
+ * the other way, is told of neither. */
+const LOOK_MS = 1_000;
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
@@ -61,9 +72,40 @@ export default function NotifyHost(): ReactElement | null {
   const navigate = useNavigate();
   const [vis, setVis] = useState(0);
   useEffect(() => {
-    const on = () => setVis((n) => n + 1);
+    let was = isHere();
+    let timer: number | undefined;
+    const on = (): void => {
+      was = isHere();
+      setVis((n) => n + 1);
+    };
+    const look = (): void => {
+      if (isHere() !== was) on();
+    };
+    // Once the focus is where it goes: a document's frame in this page is still this page.
+    const left = (): void => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(look, 0);
+    };
+    const back = (e: PageTransitionEvent): void => {
+      if (e.persisted) on();
+    };
+    const gone = (): void => sayPage(null);
+    const every = pagesKnown() ? window.setInterval(look, LOOK_MS) : undefined;
     document.addEventListener("visibilitychange", on);
-    return () => document.removeEventListener("visibilitychange", on);
+    window.addEventListener("focus", look);
+    window.addEventListener("blur", left);
+    window.addEventListener("pagehide", gone);
+    window.addEventListener("pageshow", back);
+    return () => {
+      window.clearInterval(every);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", on);
+      window.removeEventListener("focus", look);
+      window.removeEventListener("blur", left);
+      window.removeEventListener("pagehide", gone);
+      window.removeEventListener("pageshow", back);
+      gone();
+    };
   }, []);
   const prevRef = useRef<readonly AttnRow[] | null>(null);
   const finishedRef = useRef<Set<string>>(new Set());
@@ -112,6 +154,13 @@ export default function NotifyHost(): ReactElement | null {
   const hasQueryClient = qc !== undefined;
   const pageId = parseHubUrl(pathname, "").id ?? legacyId(pathname);
   const split = useSplitPage();
+  const hub = pathname.startsWith("/terminals");
+
+  // Before the pass below, which asks where the operator is. A page without a baseline would raise nothing.
+  useEffect(() => {
+    if (!admitted) sayPage(null);
+    else if (settled || prevRef.current !== null) sayPage({ here: isHere(), hub, terms: [...seenTerminals(split, pageId)] });
+  }, [admitted, settled, vis, split, pageId, hub]);
 
   useEffect(() => {
     if (!admitted) {
@@ -152,10 +201,12 @@ export default function NotifyHost(): ReactElement | null {
       };
     });
     const rows = keepAsked(prevRef.current, holdStale(prevRef.current, read, stale), snoozed);
-    const isHidden = hidden();
+    const here = isHere();
     // Both terminals of a page that shows two; one that another one's full screen covers is not seen.
-    const viewed = isHidden ? NONE_VIEWED : seenTerminals(split, pageId);
-    const { events } = deriveAttention(prevRef.current, rows, viewed);
+    const onPage = hidden() ? NONE_VIEWED : seenTerminals(split, pageId);
+    // Seen by the operator. A toast over the terminal it speaks of says nothing, wherever he is.
+    const viewed = here ? onPage : NONE_VIEWED;
+    const { events } = deriveAttention(prevRef.current, rows, onPage);
     // Marks: finished-unseen set by finished events (also those behind a summary),
     // cleared on viewing while visible or when the terminal ends/disappears.
     const fin = finishedRef.current;
@@ -202,36 +253,45 @@ export default function NotifyHost(): ReactElement | null {
     sweptRef.current = vis;
     askingRef.current = pass;
 
-    const wantOs = isHidden && getNotifyPref() && osGranted();
-    for (const e of events) {
-      const text = eventText(e);
-      const go = (): void => {
-        if (e.kind === "summary") return void navRef.current(eventUrl(e));
-        const there = (): void => {
-          askFocus(e.termId);
-          openTerminal(navRef.current, e.termId);
-        };
-        if (e.kind === "asks") toQuestion(qc, e.termId, there);
-        else there();
-      };
-      const id = toast.info(text, { label: eventLabel(e), onClick: go });
-      const question = e.kind === "summary" ? e.asks > 0 : e.kind === "asks";
-      const os = wantOs && mayRing(question) ? osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go, e.kind) : null;
+    const wantOs = !here && getNotifyPref() && osGranted();
+    const choice = getNotifySays();
+    /** Keeps a notice of a question, to take it away when that is over. */
+    const keep = (e: AttnEvent, all: readonly TermEvent[], notice: Pick<Shown, "toast" | "os">): void => {
       // A burst that tells of a finished turn as well stays: that part of it is still so.
-      if (!question || (e.kind === "summary" && e.finished > 0)) continue;
-      const of = e.kind === "summary" ? changed.map((c) => c.termId) : [e.termId];
-      shownRef.current.push({ terms: of, asked: of.length === 1 ? ids.get(of[0])?.asked : undefined, toast: id, os });
+      if (e.kind === "summary" ? e.finished > 0 : e.kind !== "asks") return;
+      const of = e.kind === "summary" ? all.map((c) => c.termId) : [e.termId];
+      shownRef.current.push({ terms: of, asked: of.length === 1 ? ids.get(of[0])?.asked : undefined, ...notice });
+    };
+    const goTo = (e: AttnEvent) => (): void => {
+      if (e.kind === "summary") return void navRef.current(eventUrl(e));
+      const there = (): void => {
+        askFocus(e.termId);
+        openTerminal(navRef.current, e.termId);
+      };
+      if (e.kind === "asks") toQuestion(qc, e.termId, there);
+      else there();
+    };
+    const toasted = changed.filter((e) => !onPage.has(e.termId));
+    for (const e of events) keep(e, toasted, { toast: toast.info(eventText(e), { label: eventLabel(e), onClick: goTo(e) }) });
+    // A push message to this browser says the same a few seconds later. It knows no terminal without a session.
+    const rung = wantOs ? changed.filter((e) => ids.get(e.termId)?.sid === null || !pushTells(e.kind)) : [];
+    for (const e of fold(rung)) {
+      if (!mayRing(e.kind === "summary" ? e.asks > 0 : e.kind === "asks")) continue;
+      const term = e.kind === "summary" ? null : e.termId;
+      keep(e, rung, { os: raise(term, () => osNotify(eventTag(e), eventText(e, choice), term, goTo(e), e.kind)) });
     }
 
-    /** One notice for one terminal, or for a burst of `count`. */
-    const announce = (one: string | null, count: number, text: string, label: string | null, tag: string): void => {
+    /** One notice for one terminal, or for a burst of `count`. `os`: what the system notification says; null: none. */
+    const announce = (one: string | null, count: number, text: string, label: string | null, tag: string, os: string | null): void => {
       const go = (): void => {
         if (one === null) return void navRef.current(eventUrl({ kind: "summary", count, asks: 0, finished: 0 }));
         askFocus(one);
         openTerminal(navRef.current, one);
       };
-      toast.info(text, label === null ? undefined : { label, onClick: go });
-      if (wantOs && mayRing(false)) osNotify(tag, text, one, go);
+      // There is nowhere to go from the terminal itself; a button keeps the toast long enough to read the line.
+      const ok = one !== null && onPage.has(one) ? { label: "OK", onClick: () => undefined } : null;
+      toast.info(text, label === null ? undefined : (ok ?? { label, onClick: go }));
+      if (os !== null && wantOs && mayRing(false)) raise(one, () => osNotify(tag, os, one, go));
     };
 
     // The device shows no notification while this page is in front (push-sw.js), so every line gets its toast, that
@@ -248,9 +308,7 @@ export default function NotifyHost(): ReactElement | null {
     toldRef.current = told.seen;
     for (const group of told.fresh.length > MAX_INDIVIDUAL ? [told.fresh] : told.fresh.map((r) => [r])) {
       const one = group.length === 1 ? group[0].termId : null;
-      // There is nowhere to go from the terminal itself; a button keeps the toast long enough to read the line.
-      if (one !== null && viewed.has(one)) toast.info(toldText(group), { label: "OK", onClick: () => undefined });
-      else announce(one, group.length, toldText(group), groupLabel(group), toldTag(group));
+      announce(one, group.length, toldText(group), groupLabel(group), toldTag(group), pushTells("told") ? null : toldText(group, choice));
     }
 
     const context = contextStep(
@@ -267,8 +325,8 @@ export default function NotifyHost(): ReactElement | null {
     // The terminal on screen is named too: its bar only changes colour.
     for (const group of context.full.length > MAX_INDIVIDUAL ? [context.full] : context.full.map((r) => [r])) {
       const one = group.length === 1 ? group[0].termId : null;
-      const label = one !== null && viewed.has(one) ? null : groupLabel(group);
-      announce(one, group.length, contextText(group), label, contextTag(group));
+      const label = one !== null && onPage.has(one) ? null : groupLabel(group);
+      announce(one, group.length, contextText(group), label, contextTag(group), contextText(group, choice));
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
   }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs, qc]);
@@ -294,7 +352,25 @@ function osGranted(): boolean {
 /** Take a notice off the page and off the desktop. */
 function takeAway(n: Shown): void {
   if (n.toast !== undefined) dismissToast(n.toast);
-  n.os?.close?.();
+  n.os?.close();
+}
+
+/** Raise a notice about `term` (null: about several), if this is the page to do it. */
+function raise(term: string | null, show: () => Notification | null): OsNotice {
+  let shown: Notification | null = null;
+  let over = false;
+  if (pagesKnown()) {
+    void speaks(term).then((mine) => {
+      // The question may be over by now.
+      if (mine && !over) shown = show();
+    });
+  } else shown = show();
+  return {
+    close: () => {
+      over = true;
+      shown?.close?.();
+    },
+  };
 }
 
 /**

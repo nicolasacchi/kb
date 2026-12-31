@@ -912,7 +912,7 @@ With **Open agents as: Conversation** (this browser only, Terminal by default) a
 conversation alone, with a composer and the answers under it, and connects the terminal only when you press **Show
 terminal** (see [kb-term.md](kb-term.md#conversation-first)).
 Settings has a **Terminal** tab (how agents open, phone direct typing, which is on unless you opt out, the palette
-chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
+chord, the notifications switch and what a notification says) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
 the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, Alt+Q quotes the selection,
 Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`
 step through them from the page. A terminal you open with the mouse, from the Terminals list or by
@@ -1012,7 +1012,7 @@ a phone. From top to bottom:
 | Phone dock of a terminal | the card in place of the choice bar, at most 45% of the screen, it scrolls in itself | the same |
 | Now tab, compared terminals, the phone's notice after Show | the card without answers | beside it, or by the link there |
 | The computer's notice above a terminal | one line: the sentence and the first line of the text; the title has all of it | its button leads to the question |
-| A notification and a push | the name of the terminal and that it needs you, no text | opens the page |
+| A notification and a push | the name of the terminal (or less, by your choice in Settings) and that it needs you, no text | opens the page |
 
 A press answers the question on the card. The board compares the tool and the hash of
 the argument, the terminal the prompt itself; when either changed or has its answer,

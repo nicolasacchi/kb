@@ -131,7 +131,7 @@ export default function PushSection(): ReactElement {
       ) : null}
       <p className="muted" data-testid="settings-push-caption">
         {support === "ok"
-          ? "It comes a few seconds after the question, unless you answered it meanwhile. It says the terminal's name and project, never what is asked, and is encrypted for this device: the service of the browser's maker that delivers it cannot read it."
+          ? "It comes a few seconds after the question, unless you answered it meanwhile. It says the terminal's name and project, or less if you chose so above, never what is asked, and is encrypted for this device: the service of the browser's maker that delivers it cannot read it."
           : CANNOT[support]}
         {query.isError ? " The list of devices could not be read." : ""}
       </p>

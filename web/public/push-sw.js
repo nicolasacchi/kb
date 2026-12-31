@@ -47,8 +47,8 @@ function sentence(m) {
     case "finished":
       return `${name} finished its turn`;
     case "told":
-      // What it told is the text below.
-      return name;
+      // What it told is the text below, unless that is not to be said.
+      return typeof m.text === "string" ? name : `${name} told you something`;
     case "limit":
       return `${name} stopped: a limit of the plan is reached`;
     case "failed":
@@ -77,13 +77,31 @@ function sentence(m) {
   }
 }
 
+/** How much a notification says, as chosen in Settings (`notifyPref.ts`): "someone", "project", or all of it. */
+async function choice() {
+  try {
+    const kept = await self.caches.match("/notify-says", { cacheName: "kb-notify-says" });
+    return kept ? await kept.text() : "name";
+  } catch {
+    return "name";
+  }
+}
+
+/** The message without what is not to be said. */
+function only(m, says) {
+  if (m === null || (says !== "someone" && says !== "project")) return m;
+  const project = says === "project" && typeof m.project === "string" ? m.project : "";
+  return { ...m, name: project ? `A terminal in ${project}` : "", project: "", names: [], text: undefined };
+}
+
 /** Safari takes the permission away from a worker that gets a message and shows nothing, whatever is open. */
 function mustShow() {
   return /Safari/.test(self.navigator.userAgent) && !/Chrome|Chromium|Android/.test(self.navigator.userAgent);
 }
 
 async function show(event) {
-  const m = read(event);
+  const got = read(event);
+  const m = only(got, await choice());
   // An open page says it itself, with a toast, when a session asks, when its turn is over and when its agent told
   // something. Of the rest it says nothing.
   if (m && ["asks", "finished", "told"].includes(m.kind) && !mustShow()) {
@@ -96,11 +114,13 @@ async function show(event) {
   const told = m !== null && m.kind === "told" && typeof m.text === "string" ? m.text : null;
   // Several terminals: the page that shows them one under the other.
   const review = quiet && term === null && number(m.finished) + number(m.asks) + number(m.stopped) > 0;
+  // The tag is not shown: it goes by the message as it came.
+  const line = got !== null && got.kind === "told" && typeof got.text === "string" ? got.text : null;
   await self.registration.showNotification(sentence(m), {
     body: told ?? (quiet ? named(m) : (m && typeof m.project === "string" && m.project) || ""),
     // One per terminal: a newer one takes the place of the older, and rings again. What an agent told keeps its place:
     // that its turn ended a moment later says less.
-    tag: told !== null ? `kb-told-${term}-${told}` : term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
+    tag: line !== null ? `kb-told-${term}-${line}` : term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
     renotify: true,
     icon: "/icon-192.png",
     // What the page needs to know of a tap, and to take the notice of a question away when it was answered: which kind
@@ -116,7 +136,9 @@ async function open(term, review, kind) {
   const there = pages.find((p) => at(p) === path);
   if (there) return void (await there.focus());
   // The page goes there itself (NotifyHost), so drafts and open terminals stay.
-  const page = pages.find((p) => at(p).startsWith("/terminals"));
+  // One that shows it beside another terminal first.
+  const beside = (p) => term !== null && new URL(p.url).searchParams.get("beside") === term;
+  const page = pages.find((p) => at(p).startsWith("/terminals") && beside(p)) ?? pages.find((p) => at(p).startsWith("/terminals"));
   if (page) {
     page.postMessage({ type: "kb-open-terminal", term, ...(review ? { review } : {}), ...(kind === "asks" ? { kind } : {}) });
     return void (await page.focus());
