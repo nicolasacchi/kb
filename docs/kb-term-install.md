@@ -139,6 +139,10 @@ exact path, so a distro tmux upgrade cannot kill or mismatch any session.
    runs the binary the runner resolves when its environment is readable,
    saying which one in the check detail.
 
+   Keys that your shell loads by itself (direnv, a shell profile) are not on
+   that list and do not reach a terminal: see
+   [Keys from direnv](#keys-from-direnv).
+
    The package now ships a seventh template, `kb-term-ended@.service` (the
    per-instance failure handler that leaves an exit record behind when a
    holder is killed or fails), and `kb-term@.service` gains `OnFailure=` and
@@ -254,6 +258,42 @@ changes a default.
    reports the host half in four rows (`status-tee-claude`, `status-ext-omp`,
    `status-samples-claude`, `status-samples-omp`); see [cli.md](cli.md). A
    harness you never wired reads as SKIP, not WARN.
+
+## Keys from direnv
+
+A session started in your own terminal has what the shell loaded there: the
+variables of an `.envrc`, a `.env` read by it, a shell profile. A kb terminal
+starts the agent without that shell and passes on only
+[a fixed list of names](kb-term.md#launch-profiles), so the same session,
+gone on with in kb, says that an API key is missing. Adding the key to the
+`kb-termd` drop-in does not help: a name that is not on the list is not passed
+on.
+
+For Claude Code, let direnv load them again. Add this group to `SessionStart` in
+`~/.claude/settings.json`, beside the groups that are there:
+
+```json
+{
+  "hooks": [
+    {
+      "type": "command",
+      "command": "[ -n \"$CLAUDE_ENV_FILE\" ] && command -v direnv >/dev/null && echo 'eval \"$(direnv export bash 2>/dev/null)\"' >> \"$CLAUDE_ENV_FILE\"; exit 0",
+      "timeout": 5
+    }
+  ]
+}
+```
+
+Claude Code runs the lines of that file before each of its shell commands. The
+line asks direnv each time, so no key is written to a second file, and only
+folders you allowed with `direnv allow` are loaded.
+
+- It works from the next start or resume. In a session that runs already, put
+  `eval "$(direnv export bash)"` before the command that needs the key.
+- It reaches the shell commands of Claude Code only, not its MCP servers. It has
+  not been tried with omp or codex.
+- What your shell profile sets without direnv is not loaded. Move it to the
+  `.envrc` of the project that needs it.
 
 ## Terminals on a daemon of their own
 

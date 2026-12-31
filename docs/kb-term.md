@@ -811,6 +811,8 @@ Fixed rules:
   environment first. The wrapper also unsets any such name a server inherited.
   The runner adds `KB_TERM_ID`, and on a machine with a desk the variables a
   window needs (a closed list, see [Windows on the desk](#windows-on-the-desk)).
+  An API key that direnv loaded in your own shell is therefore not there; see
+  [Keys from direnv](kb-term-install.md#keys-from-direnv).
 - **Handoff launch.** A launch carrying `handoff_from` (the source session id of a
   cross-harness handoff, see `kb sessions handoff` in [cli.md](cli.md)) runs
   `kb sessions handoff <sid> --to <harness> --transplant --launch --cwd <cwd>`
