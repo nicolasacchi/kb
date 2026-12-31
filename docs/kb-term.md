@@ -1707,6 +1707,43 @@ moves it up the order and puts a pin beside its name.
     or **Choose another name**. When the folder was made and the start failed, **Start
     again** only starts. When git failed, the folder is there and the page says so before
     anything starts. **Use a folder that is there** is the form with a path.
+  - <a id="from-a-repository"></a>**From a repository** (in New project) starts in something that is not on the
+    machine yet: kb fetches it into a new folder and starts the tool in it.
+    - **What you give it.** An address: https, ssh (`git@github.com:owner/name`), `owner/name`
+      for GitHub, or what the browser shows for a repository, a branch or a pull request
+      (then that branch, or the pull request as `pr-<number>`, is what is there). Where `gh`
+      is signed in on the host, typing a part of a name offers your own repositories. A
+      password in an https address is taken out before it leaves the page.
+    - **Where it goes.** A folder with the repository's name, in the same place as other new
+      projects; **Change** opens the name, the place and **Also the repositories inside it**
+      (submodules, off). A taken name is said at once, and the next free one is used. When a
+      folder in that place is a clone of the same repository, however it was fetched,
+      **Open it** starts there instead.
+    - **While it is fetched** a card says how far it is, in the launcher and on the Terminals
+      page, with **Stop**. It does not need the page: close it, or lose the network, and the
+      host goes on. The session starts by itself when the folder is there. The first message
+      is kept on the host until a page shows that terminal and the tool is ready
+      (as for any new project), and only one page writes it. You press Enter.
+    - **When it fails** the card says why in a sentence: not found or no access (a server does
+      not say which), no key on this machine, a server this machine never spoke with, no
+      space, the network, too slow. **Try again** begins anew. What was half fetched is
+      cleared away. What is not surely this clone's own is left, and its folder is named.
+    - **Limits.** 60 minutes, 5 GB over the network, 1 GB of the disk stays free, three at a
+      time. From 200 MB on, **Only the latest version** is offered (git's depth 1: all files,
+      without the history before them).
+    - **What it does not do.** No program of the repository runs, hooks included. No question
+      of git or ssh is answered: a server whose key is not known yet is refused, so connect to it
+      once by hand. kb trusts no folder for a tool: Claude Code asks about the new folder, and
+      that answer is yours. omp and OpenCode do not ask: what the repository brings for them
+      can run at once, and the check before the start says so. Whatever is set up on the host for `git` in general does count
+      (a proxy, an LFS filter). The login you have for `git` is tried first,
+      then that of `gh`. A `GH_TOKEN` in the service's environment is not passed on;
+      sign in with `gh auth login`.
+    - **Why the host's runner fetches it, and not a terminal.** A terminal would show git's own
+      lines, which nobody reads on a phone, would wait for a password that nobody sees, and
+      would leave a dead terminal and half a folder after a failure. The runner can say how far
+      it is, stop it, and clear away exactly what it made. The price: a restart of the
+      terminal service ends it, and the card says so.
   - **The first message of a new project waits.** Claude Code asks first whether it may
     trust a new folder, and a message pasted then would answer that question or be lost.
     So the message stands at the bottom of the terminal until the session is known, the

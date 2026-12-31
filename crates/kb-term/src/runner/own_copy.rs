@@ -87,7 +87,7 @@ const RECORD_AGE: Duration = Duration::from_secs(2 * 86_400);
 
 /// No program of the repository runs: the folder of hooks is no folder, and the
 /// hooks a configuration names are off for each event these calls have.
-const NO_HOOKS: [&str; 8] = [
+pub(super) const NO_HOOKS: [&str; 8] = [
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
@@ -573,7 +573,7 @@ fn drop_old_records(dir: &Path) {
 }
 
 /// A key is the name of a file too.
-fn is_key(key: &str) -> bool {
+pub(super) fn is_key(key: &str) -> bool {
     (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 

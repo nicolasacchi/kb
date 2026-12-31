@@ -327,6 +327,11 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/slates/{slug}/rotate` | `routes::slates::rotate` |
 | GET | `/api/stats` | `routes::stats::cross` |
 | POST | `/api/tell` | `terminal::tell::tell` |
+| GET | `/api/term-clones` | `terminal::clones::list` |
+| POST | `/api/term-clones` | `terminal::clones::make` |
+| POST | `/api/term-clones/look` | `terminal::clones::look` |
+| GET | `/api/term-clones/mine` | `terminal::clones::mine` |
+| POST | `/api/term-clones/{key}` | `terminal::clones::act` |
 | GET | `/api/term-copies` | `terminal::own_copies::plan` |
 | POST | `/api/term-copies` | `terminal::own_copies::make` |
 | POST | `/api/term-folders` | `terminal::folders::make` |
@@ -391,6 +396,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/file` | `terminal::files_read::file` |
 | POST | `/api/terms/{id}/files` | `terminal::upload::terms_files` |
 | POST | `/api/terms/{id}/files/keep` | `terminal::upload::terms_files_keep` |
+| POST | `/api/terms/{id}/first-message` | `terminal::clones::first_message` |
 | POST | `/api/terms/{id}/go-back` | `terminal::way::go_back` |
 | DELETE | `/api/terms/{id}/go-on` | `terminal::go_on::turn_off` |
 | PUT | `/api/terms/{id}/go-on` | `terminal::go_on::turn_on` |

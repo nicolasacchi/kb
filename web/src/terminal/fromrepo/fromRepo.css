@@ -1,0 +1,57 @@
+/* New project from a repository (FromRepoForm.tsx, CloneCard.tsx). The fields and the buttons are the dialog's own
+ * (hub/LaunchDialog.css). Tokens only. */
+.kb-fromrepo__mine {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-fromrepo__mine button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.kb-fromrepo__mine small {
+  color: var(--ink-mute);
+}
+.kb-fromrepo__there {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-fromrepo__there p {
+  flex: 1 1 12em;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-fromrepo__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  color: var(--ink);
+}
+.kb-fromrepo__name,
+.kb-fromrepo__line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-fromrepo__bar {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.kb-fromrepo__news {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  margin: 0 0 var(--pad-3);
+}
+.kb-fromrepo__news .kb-fromrepo__card {
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+}

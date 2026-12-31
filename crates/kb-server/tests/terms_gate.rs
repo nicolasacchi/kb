@@ -4136,6 +4136,247 @@ async fn a_copy_is_one_runner_request_and_its_answers_are_told_apart() {
 }
 
 // ---------------------------------------------------------------------------
+// A new project from a repository, `/api/term-clones`. The clone is kb-term's
+// (`tests/runner_from_repo.rs`); these are the gate, what is refused before the
+// runner is asked, what its answers become, and the session that starts by itself.
+// ---------------------------------------------------------------------------
+
+const CLONE_BODY: &str = r#"{"key":"0f2ced58-12fa","address":"acme/garden","parent":"/w","name":"garden","launch":{"harness":"claude"},"message":"Read the README."}"#;
+
+/// Each route: its path, a body, and the request it is at the runner.
+fn clone_routes() -> Vec<(&'static str, Option<&'static str>, serde_json::Value)> {
+    vec![
+        (
+            "/api/term-clones",
+            None,
+            serde_json::json!({"op": "clones"}),
+        ),
+        (
+            "/api/term-clones/mine",
+            None,
+            serde_json::json!({"op": "my_repos"}),
+        ),
+        (
+            "/api/term-clones/look",
+            Some(r#"{"address":"acme/garden","parent":"/w"}"#),
+            serde_json::json!({"op": "clone_look", "address": "acme/garden", "parent": "/w"}),
+        ),
+        (
+            "/api/term-clones",
+            Some(CLONE_BODY),
+            serde_json::json!({
+                "op": "make_clone", "key": "0f2ced58-12fa", "address": "acme/garden",
+                "parent": "/w", "name": "garden", "latest": false, "modules": false,
+                "harness": "claude", "launch": "{\"harness\":\"claude\"}",
+                "message": "Read the README.",
+            }),
+        ),
+        (
+            "/api/term-clones/0f2ced58-12fa",
+            Some(r#"{"do":"stop"}"#),
+            serde_json::json!({"op": "clone_act", "key": "0f2ced58-12fa", "act": {"do": "stop"}}),
+        ),
+    ]
+}
+
+fn clone_row(state: &str, waits: bool) -> serde_json::Value {
+    serde_json::json!({
+        "key": "0f2ced58-12fa", "state": state, "label": "acme/garden",
+        "address": "https://github.com/acme/garden", "harness": "claude",
+        "folder": "/w/garden", "latest": false, "modules": false, "large": false,
+        "waits": waits, "message": true,
+    })
+}
+
+fn clone_request(
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let url = format!("{}{path}", base_url(addr));
+    match body {
+        Some(body) => client()
+            .post(url)
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        None => client().get(url),
+    }
+}
+
+async fn clone_send(
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: Option<&str>,
+) -> reqwest::Response {
+    clone_request(addr, path, body)
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+}
+
+// invariant:4 a repository is fetched for the operator's own browser alone
+#[tokio::test]
+async fn a_refused_clone_never_dials_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_off, off) = boot(TerminalSection::default(), &fake, false).await;
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    let own = origin_header(addr);
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let mut routes: Vec<(&str, Option<&str>)> = clone_routes()
+        .into_iter()
+        // The gate answers before anything reads the body.
+        .map(|(path, body, _)| (path, body.map(|_| "no json")))
+        .collect();
+    routes.push(("/api/terms/abcd1234/first-message", Some("no json")));
+    for (path, body) in routes {
+        assert_eq!(clone_send(off, path, body).await.status().as_u16(), 404);
+        for (headers, refusal) in [
+            (vec![("Origin", own.as_str())], "terminal-intent-required"),
+            (
+                vec![
+                    ("Origin", own.as_str()),
+                    ("x-kb-intent", "terminal"),
+                    ("Authorization", token.as_str()),
+                ],
+                "terminal-token-refused",
+            ),
+        ] {
+            let mut req = clone_request(addr, path, body);
+            for (name, value) in headers {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status().as_u16(), 403, "{path} {refusal}");
+            assert_problem(&body_text(resp).await.1, refusal);
+        }
+    }
+
+    for (path, body) in [
+        ("/api/term-clones", "{}"),
+        (
+            "/api/term-clones",
+            r#"{"key":"0f2ced58-12fa","address":"a/b","parent":"/w","name":"b","launch":{"harness":"sh"}}"#,
+        ),
+        (
+            "/api/term-clones",
+            r#"{"key":"0f2ced58-12fa","address":"a/b","parent":"/w","name":"b","launch":{"harness":"claude","argv":["sh"]}}"#,
+        ),
+        (
+            "/api/term-clones",
+            r#"{"key":"0f2ced58-12fa","address":"a\nb","parent":"/w","name":"b","launch":{"harness":"claude"}}"#,
+        ),
+        ("/api/term-clones/look", r#"{"address":"a/b"}"#),
+        // What only the daemon says to the runner.
+        ("/api/term-clones/0f2ced58-12fa", r#"{"do":"take"}"#),
+        ("/api/terms/abcd1234/first-message", r#"{"page":"p"}"#),
+    ] {
+        let resp = clone_send(addr, path, Some(body)).await;
+        assert_eq!(resp.status().as_u16(), 400, "{body}");
+    }
+
+    // Where nothing may be started, nothing is fetched either.
+    let no_starts = TerminalSection {
+        max_terms: Some(0),
+        ..enabled_terminal()
+    };
+    let (_none, addr) = boot(no_starts, &fake, false).await;
+    let resp = clone_send(addr, "/api/term-clones", Some(CLONE_BODY)).await;
+    assert_eq!(resp.status().as_u16(), 429);
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn each_clone_route_is_one_runner_request_and_an_older_runner_is_told_apart() {
+    for (path, body, sent) in clone_routes() {
+        let op = sent["op"].as_str().unwrap().to_string();
+        let row = clone_row("failed", false);
+        let data = match op.as_str() {
+            "clones" => serde_json::json!({"clones": [row]}),
+            "my_repos" => serde_json::json!({"state": "signed-out", "repos": []}),
+            "clone_look" => serde_json::json!({"state": "password"}),
+            "clone_act" => serde_json::json!({"row": row}),
+            _ => row.clone(),
+        };
+        let want = if op == "clone_act" { row } else { data.clone() };
+        let old = format!("bad request: unknown variant `{op}`, expected one of `list`");
+        for (reply, status) in [
+            (ok_reply(&data.to_string()), 200),
+            (err_reply("bad-request", &old), 409),
+            (err_reply("bad-request", "bad clone key"), 400),
+            (ok_reply("{\"state\":1}"), 502),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let fake = spawn_fake(tmp.path(), [(op.clone(), reply)].into());
+            let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+            let resp = clone_send(addr, path, body).await;
+            assert_eq!(resp.status().as_u16(), status, "{op}");
+            assert_eq!(resp.headers()["cache-control"], "no-store");
+            let answer: serde_json::Value = resp.json().await.unwrap();
+            if status == 200 {
+                assert_eq!(answer, want, "{op}");
+            }
+            if status == 409 {
+                assert_eq!(answer["type"], "urn:kb:errors:terminal-runner-too-old");
+            }
+            // The task that starts the sessions may ask how far they are afterwards.
+            assert_eq!(fake.reqs.lock().unwrap()[0], sent);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_session_of_a_fetched_repository_starts_with_no_page_open() {
+    let taken = serde_json::json!({
+        "row": clone_row("made", false),
+        "launch": r#"{"harness":"claude","model":"opus"}"#,
+    });
+    let replies = [
+        (
+            "make_clone",
+            ok_reply(&clone_row("making", true).to_string()),
+        ),
+        (
+            "clones",
+            ok_reply(&serde_json::json!({"clones": [clone_row("made", true)]}).to_string()),
+        ),
+        ("clone_act", ok_reply(&taken.to_string())),
+        ("list", ok_reply("[]")),
+        ("launch", ok_reply(r#"{"id":"abcd1234"}"#)),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = replies.map(|(op, reply)| (op.to_string(), reply));
+    let fake = spawn_fake(tmp.path(), replies.into());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = clone_send(addr, "/api/term-clones", Some(CLONE_BODY)).await;
+    assert_eq!(resp.status().as_u16(), 202);
+
+    let find = |op: &str, what: &str| {
+        let reqs = fake.reqs.lock().unwrap();
+        let is_it = |r: &&serde_json::Value| r["op"] == op && r.to_string().contains(what);
+        reqs.iter().find(is_it).cloned()
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let started = loop {
+        if let Some(started) = find("clone_act", "started") {
+            break started;
+        }
+        assert!(std::time::Instant::now() < until, "no session started");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        started["act"],
+        serde_json::json!({"do": "started", "term": "abcd1234"})
+    );
+    let launch = find("launch", "").expect("a launch");
+    assert_eq!(launch["cwd"], "/w/garden");
+    assert_eq!(launch["harness"], "claude");
+    assert_eq!(launch["model"], "opus");
+}
+
+// ---------------------------------------------------------------------------
 // The projects the operator works on — `GET /api/term-starts`. What is in it is
 // unit-tested (`kb_core::sessions::starts`); these are the gate and one answer.
 // ---------------------------------------------------------------------------

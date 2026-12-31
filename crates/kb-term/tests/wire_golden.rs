@@ -88,6 +88,12 @@ fn request_goldens() -> Vec<&'static str> {
         "req_place.json",
         "req_copy_plan.json",
         "req_make_copy.json",
+        "req_clone_look.json",
+        "req_make_clone.json",
+        "req_clones.json",
+        "req_clone_act.json",
+        "req_clone_act_message.json",
+        "req_my_repos.json",
         "req_launch_look.json",
         "req_search.json",
         "req_viewer_open.json",
@@ -231,6 +237,15 @@ fn rpc_wire_goldens() {
         r#"{"op":"copy_plan","cwd":"/w","branch":"main"}"#,
         r#"{"op":"make_copy","cwd":"/w"}"#,
         r#"{"op":"make_copy","cwd":"/w","key":"0f2ced58","folder":"/w/x"}"#,
+        r#"{"op":"clone_look","address":"a/b"}"#,
+        r#"{"op":"clone_look","address":"a/b","parent":"/w","url":"a/b"}"#,
+        r#"{"op":"make_clone","key":"0f2ced58","address":"a/b","parent":"/w","name":"b"}"#,
+        r#"{"op":"make_clone","key":"0f2ced58","address":"a/b","parent":"/w","name":"b","harness":"claude","launch":"{}","command":"x"}"#,
+        r#"{"op":"clones","all":true}"#,
+        r#"{"op":"clone_act","key":"0f2ced58"}"#,
+        r#"{"op":"clone_act","key":"0f2ced58","act":{"do":"stop","folder":"/w"}}"#,
+        r#"{"op":"clone_act","key":"0f2ced58","act":{"do":"remove"}}"#,
+        r#"{"op":"my_repos","token":true}"#,
         r#"{"op":"search","text":"ab","regex":true}"#,
         r#"{"op":"search"}"#,
     ] {
@@ -504,6 +519,11 @@ fn golden_files_are_complete() {
             "copy_plan_data_not_a_repo.json",
             "own_copy_data.json",
             "own_copy_data_failed.json",
+            "clone_look_data.json",
+            "clone_look_data_password.json",
+            "clones_data.json",
+            "clone_act_data.json",
+            "my_repos_data.json",
             "meta_data.json",
             "upload_data.json",
             "file_data.json",
@@ -1196,6 +1216,116 @@ fn place_goldens_match() {
     let req: Request = serde_json::from_slice(&read_golden("req_place.json")).unwrap();
     let cwd = "/w/copies/login-page".to_string();
     assert_eq!(req, Request::Place { cwd });
+}
+
+#[test]
+fn clone_goldens_match() {
+    use kb_term::wire::{
+        CloneAct, CloneActData, CloneData, CloneLookData, CloneLookState, CloneState, CloneStep,
+        CloneWhy, ClonesData, MyRepo, MyReposData, MyReposState,
+    };
+    fn same<T>(file: &str, want: &T)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let bytes = read_golden(file);
+        let data: T = serde_json::from_slice(&bytes).expect(file);
+        assert_eq!(&data, want, "{file}");
+        assert_eq!(serde_json::to_vec(&data).unwrap(), bytes, "{file}");
+    }
+    let some = |s: &str| Some(s.to_string());
+    let ready = CloneLookData {
+        state: CloneLookState::Ready,
+        label: some("acme/garden"),
+        name: some("garden-2"),
+        folder: some("/w/garden-2"),
+        taken: some("garden"),
+        there: some("/w/garden"),
+        branch: None,
+        pull: Some(12),
+    };
+    same("clone_look_data.json", &ready);
+    let password = CloneLookData {
+        state: CloneLookState::Password,
+        label: None,
+        name: None,
+        folder: None,
+        taken: None,
+        there: None,
+        branch: None,
+        pull: None,
+    };
+    same("clone_look_data_password.json", &password);
+    let making = CloneData {
+        key: "0f2ced58-12fa-4c1e".to_string(),
+        state: CloneState::Making,
+        label: "acme/garden".to_string(),
+        address: "https://github.com/acme/garden".to_string(),
+        harness: "claude".to_string(),
+        folder: some("/w/garden"),
+        branch: None,
+        latest: false,
+        modules: false,
+        step: Some(CloneStep::Getting),
+        percent: Some(45),
+        bytes: Some(13_107_200),
+        large: false,
+        why: None,
+        left: None,
+        waits: true,
+        term: None,
+        not_started: None,
+        message: true,
+    };
+    let failed = CloneData {
+        key: "0f2ced58-12fa-4c1f".to_string(),
+        state: CloneState::Failed,
+        label: "acme/site".to_string(),
+        address: "git@example.org:acme/site.git".to_string(),
+        harness: "omp".to_string(),
+        folder: None,
+        latest: true,
+        modules: true,
+        step: None,
+        percent: None,
+        bytes: None,
+        why: Some(CloneWhy::NoKey),
+        left: some("/w/.kb-clone-0f2ced58-12fa-4c"),
+        waits: false,
+        message: false,
+        ..making.clone()
+    };
+    let made = CloneData {
+        state: CloneState::Made,
+        branch: some("main"),
+        step: None,
+        percent: None,
+        waits: false,
+        message: false,
+        ..making.clone()
+    };
+    let clones = vec![making, failed];
+    same("clones_data.json", &ClonesData { clones });
+    let answer = CloneActData {
+        row: made,
+        launch: some(r#"{"harness":"claude"}"#),
+        text: some("Read the README."),
+    };
+    same("clone_act_data.json", &answer);
+    let repos = vec![MyRepo {
+        name: "acme/garden".to_string(),
+        private: true,
+        kib: 420,
+    }];
+    let state = MyReposState::Ready;
+    same("my_repos_data.json", &MyReposData { state, repos });
+    let req: Request = serde_json::from_slice(&read_golden("req_clone_act.json")).unwrap();
+    let act = CloneAct::Again {
+        new_key: "0f2ced58-12fa-4c1f".to_string(),
+        latest: true,
+    };
+    let key = "0f2ced58-12fa-4c1e".to_string();
+    assert_eq!(req, Request::CloneAct { key, act });
 }
 
 #[test]

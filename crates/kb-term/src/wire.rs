@@ -1036,6 +1036,64 @@ pub enum Request {
         /// and hyphens.
         key: String,
     },
+    /// Read the address of a repository and say what a clone of it would be: its
+    /// name, its folder, and whether a clone of it is there already (see
+    /// `runner::from_repo`). READ-ONLY, asks no network. The runner answers
+    /// [`CloneLookData`]. An older runner answers `bad-request` (unknown variant
+    /// `clone_look`).
+    CloneLook {
+        /// The address as it was typed or copied.
+        address: String,
+        /// The folder it goes in, as for `make_folder`.
+        parent: String,
+        /// The name of the new folder; absent for the repository's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Clone a repository into a folder that is not there yet (see
+    /// `runner::from_repo`). The runner answers [`CloneData`] after a moment; the
+    /// clone goes on by itself and `clones` says how far it is. The same `key`
+    /// never makes a second one. An older runner answers `bad-request` (unknown
+    /// variant `make_clone`).
+    MakeClone {
+        /// The caller's own word for this one clone: 8 to 64 letters, digits
+        /// and hyphens.
+        key: String,
+        /// The address as it was typed or copied.
+        address: String,
+        /// The folder it goes in, as for `make_folder`.
+        parent: String,
+        /// The name of the new folder. A taken one gets the next free one.
+        name: String,
+        /// Only the latest version, without the history before it.
+        #[serde(default)]
+        latest: bool,
+        /// Also the repositories inside it (submodules).
+        #[serde(default)]
+        modules: bool,
+        /// The tool of the session that starts in it afterwards.
+        harness: String,
+        /// How the caller will start that session. Kept, handed back once by
+        /// [`CloneAct::Take`], never read here.
+        launch: String,
+        /// The first message for that session, kept until a page writes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The clones that run, and what became of those of the last two days. The
+    /// runner answers [`ClonesData`]. READ-ONLY.
+    Clones {},
+    /// Do something with one clone. The runner answers [`CloneActData`];
+    /// `not-found` when it knows no such clone.
+    CloneAct {
+        /// The key it was made with.
+        key: String,
+        /// What to do.
+        act: CloneAct,
+    },
+    /// The repositories of the person the host's `gh` is signed in as, the last
+    /// changed first. The runner answers [`MyReposData`]. READ-ONLY; asks GitHub.
+    MyRepos {},
     /// Search one text in the screen and the scroll-back of every session,
     /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
     /// [`SearchData`], which says how many sessions it did not get to. An
@@ -1504,6 +1562,11 @@ pub const RUNNER_OPS: &[&str] = &[
     "place",
     "copy_plan",
     "make_copy",
+    "clone_look",
+    "make_clone",
+    "clones",
+    "clone_act",
+    "my_repos",
     "search",
     "viewer_open",
     "viewer_close",
@@ -1818,6 +1881,259 @@ pub struct OwnCopyData {
     /// Only with `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<OwnCopyWhy>,
+}
+
+/// What `clone_look` made of an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloneLookState {
+    /// It can be cloned, as far as the address says.
+    Ready,
+    /// There is a password or a token in it: it is taken without one only.
+    Password,
+    /// It is neither https nor ssh.
+    Protocol,
+    /// It is no address of a repository.
+    BadAddress,
+    /// This host has no git.
+    NoGit,
+}
+
+/// `Request::CloneLook` answer. Only `ready` has the other facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneLookData {
+    /// What the address is.
+    pub state: CloneLookState,
+    /// The repository to read: `owner/name` on GitHub, else with its host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The name the folder would have now: the one asked for, or the next free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// That folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The name asked for, when something is there already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<String>,
+    /// A folder in the same place that is a clone of this repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub there: Option<String>,
+    /// The branch the address leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The pull request the address leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<u32>,
+}
+
+/// How far a clone is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloneState {
+    /// It runs.
+    Making,
+    /// The folder is there.
+    Made,
+    /// It is not: `why` says the reason.
+    Failed,
+}
+
+/// What a clone that runs is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloneStep {
+    /// The server is asked and gets ready.
+    Asking,
+    /// The files come over the network.
+    Getting,
+    /// They are put together.
+    Unpacking,
+    /// They are written into the folder.
+    Writing,
+}
+
+/// Why there is no clone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloneWhy {
+    /// There is no such repository, or no access to it.
+    NotFound,
+    /// The server took no key of this host.
+    NoKey,
+    /// This host never spoke with that server and nobody confirmed it.
+    UnknownHost,
+    /// The branch or pull request of the address is not there.
+    NoBranch,
+    /// The disk is full, or would be.
+    Full,
+    /// It is larger than kb takes.
+    TooBig,
+    /// It took too long.
+    Slow,
+    /// The network or the server failed.
+    Network,
+    /// There is no permission to write there.
+    Denied,
+    /// This host has no git.
+    NoGit,
+    /// A repository inside it could not be had.
+    Modules,
+    /// Somebody pressed Stop.
+    Stopped,
+    /// The runner was stopped meanwhile.
+    Interrupted,
+    /// Git failed otherwise.
+    Failed,
+}
+
+/// One clone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneData {
+    /// The caller's word for it.
+    pub key: String,
+    /// How far it is.
+    pub state: CloneState,
+    /// The repository to read.
+    pub label: String,
+    /// Its address, never with a password.
+    pub address: String,
+    /// The tool that starts in it.
+    pub harness: String,
+    /// The folder; absent when there is none (any more).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The branch it is on, when the address named one or a pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Only the latest version was asked for.
+    #[serde(default)]
+    pub latest: bool,
+    /// The repositories inside it too.
+    #[serde(default)]
+    pub modules: bool,
+    /// Only while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<CloneStep>,
+    /// Of this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// What came over the network so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// So much of it that only the latest version is worth offering.
+    #[serde(default)]
+    pub large: bool,
+    /// Only with `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<CloneWhy>,
+    /// What a clone that failed left on the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    /// Its session is still to start.
+    #[serde(default)]
+    pub waits: bool,
+    /// The terminal its session started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<String>,
+    /// Why no session started, in the caller's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_started: Option<String>,
+    /// A first message waits for a page that writes it.
+    #[serde(default)]
+    pub message: bool,
+}
+
+/// `Request::Clones` answer, the oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClonesData {
+    /// All but those that were closed.
+    pub clones: Vec<CloneData>,
+}
+
+/// What to do with a clone (`Request::CloneAct`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CloneAct {
+    /// End it and clear away what it made. One that is over starts no session.
+    Stop {},
+    /// It was read: it is listed no more, and its message is dropped.
+    Seen {},
+    /// Once more, as another clone: one that runs is stopped first.
+    Again {
+        /// The key of the new one.
+        new_key: String,
+        /// Only the latest version this time.
+        #[serde(default)]
+        latest: bool,
+    },
+    /// Its session is to start (once more).
+    Start {},
+    /// The caller starts the session now: hands `launch` out, to one asker only.
+    Take {},
+    /// What came of that start.
+    Started {
+        /// The new terminal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<String>,
+        /// Why there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// The first message. The page that takes it writes it; no other gets it then.
+    Message {
+        /// The page's own word for itself.
+        page: String,
+        /// It writes it now. Otherwise it only shows it.
+        take: bool,
+    },
+}
+
+/// `Request::CloneAct` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneActData {
+    /// The clone as it is then; for `again` the new one.
+    pub row: CloneData,
+    /// Only for `take`, and only once: what `make_clone` was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+    /// Only for `message`: the text, while it is there for this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Whether the host's `gh` can say which repositories are the person's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MyReposState {
+    /// It said so.
+    Ready,
+    /// There is no `gh`.
+    NoGh,
+    /// It is not signed in.
+    SignedOut,
+    /// It gave no answer.
+    Failed,
+}
+
+/// One repository of a [`MyReposData`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyRepo {
+    /// `owner/name`.
+    pub name: String,
+    /// Others cannot see it.
+    pub private: bool,
+    /// Its size on the server, in KiB.
+    pub kib: u32,
+}
+
+/// `Request::MyRepos` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyReposData {
+    /// Whether the list is one.
+    pub state: MyReposState,
+    /// The last changed first.
+    pub repos: Vec<MyRepo>,
 }
 
 /// Success payload for `search`.

@@ -124,6 +124,13 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // OWNCOPY — git has 10 s and the count of changed files 5 s; the runner
         // answers a copy that takes longer than 3 s with `making`.
         RunnerRequest::CopyPlan { .. } | RunnerRequest::MakeCopy { .. } => Duration::from_secs(30),
+        // FROMREPO: a clone runs on by itself; `gh` has 20 s, and a Stop waits 5 s
+        // for what it clears away.
+        RunnerRequest::CloneLook { .. }
+        | RunnerRequest::MakeClone { .. }
+        | RunnerRequest::Clones {}
+        | RunnerRequest::CloneAct { .. }
+        | RunnerRequest::MyRepos {} => Duration::from_secs(30),
         // SEARCH — the runner stops by itself after 2 s.
         RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
@@ -1238,6 +1245,10 @@ mod tests {
             name: None,
         };
         assert_eq!(op_budget(&plan, base), Duration::from_secs(30));
+        assert_eq!(
+            op_budget(&RunnerRequest::MyRepos {}, base),
+            Duration::from_secs(30)
+        );
         // The runner stops a copy after 90 s.
         let copy = RunnerRequest::Copy {
             sid: "a".into(),

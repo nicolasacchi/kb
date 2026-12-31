@@ -23,8 +23,14 @@ export function takeFirstPrompt(termId: string): string | undefined {
   return t;
 }
 
+/** Terminals whose message this page has taken from the daemon: a list read before that may still name it. */
+const TAKEN = new Set<string>();
+export const noteTaken = (termId: string): void => void TAKEN.add(termId);
+export const wasTaken = (termId: string): boolean => TAKEN.has(termId);
+
 /** Test seam. */
 export function resetFirstPromptStash(): void {
   STASH.clear();
   WAITS.clear();
+  TAKEN.clear();
 }

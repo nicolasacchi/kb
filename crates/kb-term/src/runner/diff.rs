@@ -449,12 +449,17 @@ fn leaf_state(root: &Path, rel: &str) -> Result<bool, RunnerError> {
 
 /// Look `git` up in `path_env` (an executable regular file).
 pub(super) fn find_git(path_env: &OsStr) -> Option<PathBuf> {
+    find_program(path_env, "git")
+}
+
+/// Look `name` up in `path_env` (an executable regular file).
+pub(super) fn find_program(path_env: &OsStr, name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path_env)
         // A relative or empty PATH entry would resolve against the runner's
         // own cwd: only absolute directories are searched.
         .filter(|d| d.is_absolute())
-        .map(|d| d.join("git"))
+        .map(|d| d.join(name))
         .find(|c| {
             std::fs::metadata(c)
                 .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)

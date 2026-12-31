@@ -5,6 +5,8 @@
 // usually starts and in what. What it does not know is asked: `Change` opens the form,
 // and that form is all there is when kb knows no project. `New project` asks for a
 // name (starts/NewProject.tsx): the host makes the folder, then the session starts in it.
+// `From a repository` asks for an address (fromrepo/): the host fetches it into a new
+// folder and starts the session, also when this dialog is closed by then.
 //
 // One press on a row that shows what it starts is the operator's word for it: a
 // saved launch, a project, `Go on`, and `Start` in the form that `Change` filled
@@ -32,7 +34,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
@@ -45,8 +47,10 @@ import {
   loadRecentTermCwds,
   loadTermFullscreen,
   saveGoneTermCwd,
+  saveLastTermHarness,
   saveMadeProject,
   saveNewProjectPlace,
+  saveRecentTermCwd,
 } from "../../api/prefs";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useNowTick } from "../../hooks/useNowTick";
@@ -62,9 +66,16 @@ import {
   validateCwd,
 } from "../../lib/termLaunch";
 import type { SessionRow } from "../../api/generated/SessionRow";
-import { pressOf, type Press } from "../focusIntent";
+import { askFocus, pressOf, type Press } from "../focusIntent";
+import type { TermClone } from "../fromrepo/clonesApi";
+import { CloneCard } from "../fromrepo/CloneCard";
+import { noQuestion, repoRefusal, wantedPart } from "../fromrepo/cloneWords";
+import { FromRepoForm, LATEST } from "../fromrepo/FromRepoForm";
+import { putClone, useClones } from "../fromrepo/useClones";
+import { useFromRepo } from "../fromrepo/useFromRepo";
 import { agentName } from "../harnessCaps";
 import type { TermLaunch } from "../launches/launchesApi";
+import { withLook } from "../liveLook";
 import { LaunchPlanLimit } from "../limits/PlanLimits";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
@@ -140,8 +151,8 @@ export type LaunchDialogProps = {
 };
 
 /// `start`: the projects, or the form when there are none. `all`: every project. `change`: the form as a row filled it
-/// in. `new`: the name of a new project. `path`: the form for a folder that is there. `past`: the older sessions.
-type Page = "start" | "all" | "change" | "new" | "path" | "past";
+/// in. `new`: the name of a new project. `repo`: the address of the repository it comes from. `path`: the form for a folder that is there. `past`: the older sessions.
+type Page = "start" | "all" | "change" | "new" | "repo" | "path" | "past";
 
 /// Where the focus goes once the view it is for is there. `row`: the one of that project.
 type Want = { sel: string; row?: string };
@@ -311,7 +322,15 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
           }),
     [held, latest, terms, termsKnown, made, goneCwds, canFullscreenList, fullscreenMemory, now],
   );
-  const fresh = useNewProject(useMemo(() => usualPlace(latest?.projects ?? []), [latest]));
+  const usual = useMemo(() => usualPlace(latest?.projects ?? []), [latest]);
+  const fresh = useNewProject(usual);
+  const repo = useFromRepo(page === "repo", usual);
+  // The repository that is fetched since the last press here, as it was then and as it is now.
+  const qc = useQueryClient();
+  const [begun, setBegun] = useState<TermClone | null>(null);
+  const clones = useClones(begun !== null);
+  const clone = begun === null ? null : (clones?.find((c) => c.key === begun.key) ?? begun);
+  const clonePress = useRef<Press | null>(null);
   // The projects do not push away a form that is being filled in: it was offered while there were none.
   const offered = rows !== null && rows.all.length > 0 && editing === null && !typed ? rows : null;
   const shownRows = offered !== null && (page === "start" || page === "all") ? offered : null;
@@ -406,6 +425,10 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     const fs = canFullscreen && fullscreenMemory[harness] === true;
     const ok = fresh.folderIssue === null && fresh.placeIssue === null;
     target = ok ? { harness, cwd: fresh.shown, ...(fs ? { renderer: "fullscreen" as const } : {}), fresh: true } : null;
+  } else if (page === "repo") {
+    const fs = canFullscreen && fullscreenMemory[harness] === true;
+    const ok = repo.issue === null && repo.look?.folder !== undefined;
+    target = ok ? { harness, cwd: repo.look?.folder ?? "", ...(fs ? { renderer: "fullscreen" as const } : {}), fresh: true } : null;
   } else {
     const fs = canFullscreen && fullscreen;
     const on = modelTrim === "" ? {} : { model: modelTrim };
@@ -430,6 +453,26 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     abort();
     onClose();
   };
+
+  // It is there: a project of this browser. Its session has started: that is where to go.
+  const cloned = clone?.state === "made" ? clone.folder : undefined;
+  const clonedIn = clone?.harness;
+  const clonedTerm = clone?.term;
+  useEffect(() => {
+    if (cloned === undefined || clonedIn === undefined) return;
+    forgetGoneTermCwd(cloned);
+    saveMadeProject({ cwd: cloned, harness: clonedIn, at: Math.floor(Date.now() / 1000) });
+  }, [cloned, clonedIn]);
+  useEffect(() => {
+    if (clonedTerm === undefined || clonedIn === undefined) return;
+    saveLastTermHarness(clonedIn);
+    if (cloned !== undefined) saveRecentTermCwd(cloned);
+    if (clonePress.current !== null) askFocus(clonedTerm, clonePress.current);
+    onLaunched(clonedTerm, clonedIn);
+    onClose();
+    // Once, for the terminal that is there now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clonedTerm]);
 
   // Esc leaves the full list first, then the dialog.
   const inAll = shownRows !== null && page === "all" && view === "form";
@@ -519,6 +562,18 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     go("path", byId(phone ? "launch-form-back" : "launch-cwd"));
     setHarness(tool);
   };
+  const fromRepo = () => {
+    repo.reset();
+    const tool = harness;
+    go("repo", byId(phone ? "launch-form-back" : "launch-repo-address"));
+    setHarness(tool);
+  };
+  /** Start in the clone that is there already. */
+  const openThere = (folder: string) => {
+    existingFolder(harness);
+    want.current = byId("launch-review");
+    setCwd(folder);
+  };
   const older = () => go("past", byId(phone ? "launch-past-back" : "launch-resume-search"));
   const change = (r: StartRow) => {
     go("change", byId("launch-start-go"));
@@ -530,6 +585,10 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const leavePage = () => {
     if (page === "path" && editing === null) {
       go("new", byId(phone ? "launch-form-back" : "launch-use-folder"));
+      return;
+    }
+    if (page === "repo") {
+      go("new", byId(phone ? "launch-form-back" : "launch-from-repo"));
       return;
     }
     const from = page === "change" ? byId("launch-start-change", rowId) : byId(page === "past" ? "launch-start-older" : "launch-start-new");
@@ -691,6 +750,31 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     );
   };
 
+  /** `Fetch it and start`: the host does both by itself, and says here how far it is. */
+  const cloneAndStart = (e: ReactMouseEvent) => {
+    if (launchUnderWay() || atCap || promptIssue !== null || target === null) return;
+    clonePress.current = pressOf(e);
+    setError(null);
+    const ctl = new AbortController();
+    inflight.current = ctl;
+    const into = groupFor(target);
+    const how = withLook({
+      harness: target.harness,
+      ...(target.renderer === undefined ? {} : { renderer: target.renderer }),
+      ...(withRules ? {} : { rules: false as const }),
+      ...(into === undefined ? {} : { group: into.id }),
+    });
+    whileUnderWay(ctl.signal, repo.begin(how, promptSet ? firstPromptText(prompt) : undefined, ctl.signal)).then(
+      (c) => {
+        putClone(qc, c);
+        if (!ctl.signal.aborted) setBegun(c);
+      },
+      (err: unknown) => {
+        if (!ctl.signal.aborted) setError(repoRefusal(err));
+      },
+    );
+  };
+
   /** `Create it and start`, for a typed folder that the host did not find. */
   const createTyped = (e: ReactMouseEvent) => {
     if (launchUnderWay() || atCap || promptIssue !== null || target === null) return;
@@ -781,7 +865,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     setView(whole ? "confirm" : "form");
   };
 
-  const title = page === "new" ? "New project" : view === "confirm" ? "Confirm launch" : "New session";
+  const title = page === "new" ? "New project" : page === "repo" ? "From a repository" : view === "confirm" ? "Confirm launch" : "New session";
 
   // A folder that was typed, and one that kb knew from before.
   const wasTyped = view === "confirm" && page !== "change" && editing === null;
@@ -820,12 +904,14 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   );
 
   const isNew = page === "new";
+  const isRepo = page === "repo";
   const { done } = fresh;
   const found = isNew && done?.created === false;
-  const cwdLabel = !isNew ? "Directory" : done === null ? "New folder" : "Folder";
+  const cwdLabel = isRepo ? "New folder" : !isNew ? "Directory" : done === null ? "New folder" : "Folder";
   // What the one main button of the check does.
   let goLabel = "Launch";
   if (own.making !== "no") goLabel = MAKING;
+  else if (isRepo) goLabel = launching ? "Fetching…" : "Fetch it and start";
   else if (launching) goLabel = isNew && done === null ? "Creating…" : "Launching…";
   else if (found) goLabel = "Start there";
   else if (isNew && done !== null) goLabel = error === null ? "Start" : "Start again";
@@ -849,7 +935,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const confirmView = target && (
     <div className="kb-launch__confirm" data-testid="launch-confirm-view">
       <p className="kb-launch__lead">
-        {isNew ? "This is made and started on the daemon's host. Check it:" : "This starts a process on the daemon's host. Check it:"}
+        {isRepo ? "This is fetched and started on the daemon's host. Check it:" : isNew ? "This is made and started on the daemon's host. Check it:" : "This starts a process on the daemon's host. Check it:"}
       </p>
       <dl className="kb-launch__facts">
         <div>
@@ -859,6 +945,22 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
             <code>{target.cwd}</code>
           </dd>
         </div>
+        {isRepo && repo.look !== undefined && (
+          <div>
+            <dt>Repository</dt>
+            <dd data-testid="launch-confirm-repo">
+              <span className="kb-launch__sr">Repository: </span>
+              {[repo.look.label, wantedPart(repo.look)].filter((p) => p !== null && p !== undefined).join(", ")}
+              {repo.latest && <small> {LATEST}</small>}
+            </dd>
+          </div>
+        )}
+        {isRepo && noQuestion(target.harness) !== null && (
+          <div>
+            <dt>Trust</dt>
+            <dd data-testid="launch-confirm-trust">{noQuestion(target.harness)}</dd>
+          </div>
+        )}
         {isNew && !found && (
           <div>
             <dt>History of the changes</dt>
@@ -953,7 +1055,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
           />
         </span>
         <small>
-          {isNew || own.on
+          {isNew || isRepo || own.on
             ? "Written into the terminal when the tool is ready. Not sent: you press Enter."
             : "Pasted into the terminal when it opens. Not sent: you press Enter."}
         </small>
@@ -1000,6 +1102,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
         {/* A resumed session is one conversation, not a launch to repeat; a new folder and a copy are made once. */}
         {target.sid === undefined &&
           !isNew &&
+          !isRepo &&
           !own.on &&
           (naming ? (
             <button
@@ -1034,7 +1137,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
           className="kb-launch__btn kb-launch__btn--go"
           data-testid="launch-confirm"
           disabled={launching || promptIssue !== null || atCap}
-          onClick={isNew ? createAndStart : launch}
+          onClick={isNew ? createAndStart : isRepo ? cloneAndStart : launch}
         >
           {goLabel}
         </button>
@@ -1308,10 +1411,17 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   );
 
   const newProjectForm = (
-    <NewProjectForm of={fresh} touched={touched} onNext={review} onBack={leavePage} onUseFolder={() => existingFolder(harness)}>
+    <NewProjectForm of={fresh} touched={touched} onNext={review} onBack={leavePage} onUseFolder={() => existingFolder(harness)} onFromRepo={fromRepo}>
       {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
       <LaunchPlanLimit harness={harness} />
     </NewProjectForm>
+  );
+
+  const fromRepoForm = (
+    <FromRepoForm of={repo} touched={touched} onNext={review} onBack={leavePage} onOpen={openThere}>
+      {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
+      <LaunchPlanLimit harness={harness} />
+    </FromRepoForm>
   );
 
   const pastSessions = (
@@ -1447,7 +1557,18 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
 
   const body = (
     <div ref={rootRef} className="kb-launch" data-testid="launch-dialog" onKeyDown={leaveAll}>
-      {view === "confirm" && confirmView ? (
+      {clone !== null ? (
+        <CloneCard
+          key={clone.key}
+          clone={clone}
+          onAgain={setBegun}
+          onClosed={() => {
+            // The form is as it was: the address may only need a change.
+            setBegun(null);
+            setView("form");
+          }}
+        />
+      ) : view === "confirm" && confirmView ? (
         confirmView
       ) : prefillSid !== undefined ? (
         resumeView
@@ -1456,7 +1577,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
       ) : (
         <>
           {groupLine}
-          {page === "new" ? newProjectForm : page === "path" || page === "change" ? newForm : startPage}
+          {page === "new" ? newProjectForm : isRepo ? fromRepoForm : page === "path" || page === "change" ? newForm : startPage}
         </>
       )}
     </div>

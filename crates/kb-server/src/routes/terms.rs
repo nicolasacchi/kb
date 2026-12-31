@@ -371,6 +371,15 @@ pub(crate) struct TermItem {
         ts(optional, type = "\"idle\" | \"agent\" | \"person\"")
     )]
     pub(crate) browser: Option<String>,
+    // Present (as `true`) while a first message waits for a page that writes it: it
+    // was given before the terminal could start (`terminal::clones`).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) first_message: Option<bool>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -462,6 +471,10 @@ struct TermsList {
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_count: Option<u64>,
+    // How many repositories are being fetched or ask to be looked at
+    // (`terminal::clones`). Absent for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clones: Option<u64>,
     #[serde(flatten)]
     renderers: LaunchRenderers,
 }
@@ -1095,6 +1108,7 @@ pub async fn list(
                     crate::terminal::groups::name_rows(&state, &mut items).await;
                     session_links::name_rows(&state, &mut items).await;
                     show_given_names(&state, &mut items);
+                    state.terminals.clones.name_rows(&mut items);
                     serialize_items(&items, &data)
                 }
                 None => data,
@@ -1107,6 +1121,7 @@ pub async fn list(
                     dropped_rows,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
+                    clones: state.terminals.clones.to_show(),
                     renderers,
                 })
                 .into_response(),
@@ -1241,6 +1256,16 @@ pub(crate) async fn launch_moved(
         "look": look.0,
         "own_theme": look.1,
     });
+    launch_as(state, &body.to_string(), by, false).await
+}
+
+/// [`launch_for`] with the whole body of a `POST /api/terms`, for a repository that
+/// was fetched: no line of the log names its folder.
+pub(crate) async fn launch_body_for(
+    state: &Arc<KbHandles>,
+    body: &serde_json::Value,
+    by: &str,
+) -> Result<String, String> {
     launch_as(state, &body.to_string(), by, false).await
 }
 

@@ -990,6 +990,31 @@ any checkout. Of the ignored files only a plain `CLAUDE.local.md` goes along, ne
 for a tool, and logs no path, name or branch. The requests for a pull request or a merge are text in the
 message box: the operator sends them.
 
+*Addendum (2026-12-31): a new project from a repository.* `/api/term-clones*` lets the
+runner clone a repository the operator names into a folder that is not there yet
+(`kb-term` `runner/from_repo.rs`), and the daemon start the session he asked for with the
+same press (`terminal/clones.rs`). Every route has its gate as the FIRST statement: `gate`
+for the POSTs, also the one that only looks (an address is no part of a URL), `gate_read`
+for the GETs; beginning, trying again and starting need launching to be on; no CLI verb,
+no agent. **A repository is not trusted.** The address git gets is put together from parts
+that were checked one by one (`runner/repo_address.rs`): https and ssh only, for the
+repositories inside it too, no option, no `ext::` or `file:`, no control character, and one
+with a password is refused before it is stored. Fixed argv, no shell, no terminal, no
+prompt, no hook, submodules only when ticked, a cleared environment with only what a login
+needs (`LOGIN`); `gh` is asked by git itself, and its token never comes by kb: only when the
+person's own way got nothing, and then without the other credential helpers, for git tells
+each of them a login that worked and one may write it down. **What is
+cleared away** is only a folder this clone made with `mkdir` and that is the same still
+(device and inode): the one git wrote in, and the one with the name only while empty; after
+a restart of the runner nothing with files in it. **One press is one clone** (the caller's
+key, written down first), and the runner hands the launch out once, so a daemon that stops
+halfway starts nothing twice. That launch goes through the checks, the cap and the audit
+line of `POST /api/terms`, under the name `clone`. The daemon types nothing: the first
+message is given to the one page that takes it (`POST /api/terms/{id}/first-message`). kb
+trusts no folder for a tool, and that question stays the operator's; of a tool that asks
+none (omp, OpenCode) the check before the start says what that means. No address, name, path
+or message is logged or on an event.
+
 *Addendum (2026-12-31): where a folder stands in git.* The runner answers the main
 folder, the copy and the branch of a terminal's folder (`kb-term` `runner/place.rs`: the
 `place` of every `list` row, and the read-only op `place {cwd}` for a folder where a
@@ -4289,6 +4314,12 @@ search and what they found stay in module memory, never in the cache.
 *Separate copy addendum (2026-12-31).* `["term","copy-plan",cwd,name]` (what a separate copy
 of a project would be) has no event either: it is read while the form of New session has a
 folder, and for each name typed there (`terminal/owncopy/useOwnCopy.ts`).
+
+*Repository addendum (2026-12-31).* `["term","clones"]` (the repositories that are fetched
+for new projects) has no event: it is read only while the list of terminals counts one
+(`clones`), or by the launcher that began one, every 1.5 s while one is under way and then no
+more. `["term","clone-look",address,parent,name]` and `["term","clone-mine"]` are read while
+the form is there; the first is dropped with it (`terminal/fromrepo/`).
 
 *Copies addendum (2026-12-31).* `["term","copyroots",termId,filesAt]` (which folders are
 copies of the terminal's repository, and what is not committed in those the session

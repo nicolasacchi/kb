@@ -479,6 +479,54 @@ pub enum RunnerRequest {
         /// The caller's own word for this one copy.
         key: String,
     },
+    /// What a clone of the address of a repository would be; the runner answers
+    /// [`TermCloneLook`]. An older runner answers `bad-request` (unknown variant
+    /// `clone_look`), and to the four below likewise.
+    CloneLook {
+        /// The address as it was typed or copied.
+        address: String,
+        /// The folder it goes in.
+        parent: String,
+        /// The name of the new folder; absent for the repository's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Clone a repository into a new folder; the runner answers [`TermClone`].
+    MakeClone {
+        /// The caller's own word for this one clone.
+        key: String,
+        /// The address as it was typed or copied.
+        address: String,
+        /// The folder it goes in.
+        parent: String,
+        /// The name of the new folder.
+        name: String,
+        /// Only the latest version.
+        #[serde(default)]
+        latest: bool,
+        /// Also the repositories inside it.
+        #[serde(default)]
+        modules: bool,
+        /// The tool of the session that starts in it.
+        harness: String,
+        /// How this daemon starts that session; the runner only keeps it.
+        launch: String,
+        /// The first message for that session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The clones that run and the last ones; the runner answers [`TermClones`].
+    Clones {},
+    /// Do something with one; the runner answers [`CloneActData`].
+    CloneAct {
+        /// The key it was made with.
+        key: String,
+        /// What to do.
+        act: CloneAct,
+    },
+    /// The repositories of the person `gh` is signed in as; the runner answers
+    /// [`TermRepos`].
+    MyRepos {},
     /// Search one text in the screen and the scroll-back of every session
     /// (SEARCH); the runner answers [`TermSearchReply`]. An older
     /// runner answers `bad-request` (unknown variant `search`).
@@ -988,6 +1036,181 @@ pub struct TermOwnCopy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub why: Option<String>,
+}
+
+// What a clone of the address of a repository would be: `POST
+// /api/term-clones/look`. Mirrors `kb-term`'s `CloneLookData`. Only "ready" has the
+// other facts. `name`, `folder`: the one it would get now. `taken`: the name asked
+// for, when something is there. `there`: a folder that is a clone of it already.
+// (Plain comments: ts-rs would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermCloneLook {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "\"ready\" | \"password\" | \"protocol\" | \"bad-address\" | \"no-git\"")
+    )]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub taken: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub there: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub pull: Option<u32>,
+}
+
+// One repository that is being fetched, or was. Mirrors `kb-term`'s `CloneData`.
+// `step`, `percent`, `bytes`: while it runs. `large`: only the latest version is worth
+// offering. `why`: with "failed". `left`: what is still on the disk of one that failed.
+// `waits`: its session is still to start; `term`: the one that did; `not_started`: why
+// none. `message`: a first message waits for a page.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermClone {
+    pub key: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "\"making\" | \"made\" | \"failed\""))]
+    pub state: String,
+    pub label: String,
+    pub address: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub latest: bool,
+    #[serde(default)]
+    pub modules: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(
+            optional,
+            type = "\"asking\" | \"getting\" | \"unpacking\" | \"writing\""
+        )
+    )]
+    pub step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub bytes: Option<u64>,
+    #[serde(default)]
+    pub large: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub left: Option<String>,
+    #[serde(default)]
+    pub waits: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub term: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub not_started: Option<String>,
+    #[serde(default)]
+    pub message: bool,
+}
+
+// `GET /api/term-clones`: the oldest first. Mirrors `kb-term`'s `ClonesData`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermClones {
+    pub clones: Vec<TermClone>,
+}
+
+/// What the runner is to do with a clone. Mirrors `kb-term`'s `CloneAct`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CloneAct {
+    /// End it and clear away what it made.
+    Stop {},
+    /// It was read: it is listed no more.
+    Seen {},
+    /// Once more, as another clone.
+    Again {
+        /// The key of the new one.
+        new_key: String,
+        /// Only the latest version this time.
+        #[serde(default)]
+        latest: bool,
+    },
+    /// Its session is to start (once more).
+    Start {},
+    /// This daemon starts the session now.
+    Take {},
+    /// What came of that start.
+    Started {
+        /// The new terminal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<String>,
+        /// Why there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// The first message, to show it or to write it.
+    Message {
+        /// The page's own word for itself.
+        page: String,
+        /// This page writes it now.
+        take: bool,
+    },
+}
+
+/// The answer of `clone_act` (mirrors the runner's `CloneActData`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneActData {
+    /// The clone as it is then.
+    pub row: TermClone,
+    /// Only for `take`: how the session starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+    /// Only for `message`: the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+// The repositories of whoever the host's `gh` is signed in as: `GET
+// /api/term-clones/mine`. Mirrors `kb-term`'s `MyReposData`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermRepos {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "\"ready\" | \"no-gh\" | \"signed-out\" | \"failed\"")
+    )]
+    pub state: String,
+    pub repos: Vec<TermRepo>,
+}
+
+// One of them. `name`: `owner/name`. `kib`: its size on the server.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermRepo {
+    pub name: String,
+    pub private: bool,
+    pub kib: u32,
 }
 
 /// The `data` of a successful `upload` reply, and the body kb-server
@@ -1893,6 +2116,29 @@ mod tests {
         assert!(data.place.unwrap().own_copy.unwrap().remote);
     }
 
+    #[test]
+    fn a_clone_matches_the_goldens() {
+        fn same<T: Serialize + serde::de::DeserializeOwned>(golden: &str) {
+            let data: T = serde_json::from_str(golden).unwrap();
+            assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        }
+        same::<TermCloneLook>(include_str!(
+            "../../../kb-term/tests/golden/clone_look_data.json"
+        ));
+        same::<TermCloneLook>(include_str!(
+            "../../../kb-term/tests/golden/clone_look_data_password.json"
+        ));
+        same::<TermClones>(include_str!(
+            "../../../kb-term/tests/golden/clones_data.json"
+        ));
+        same::<CloneActData>(include_str!(
+            "../../../kb-term/tests/golden/clone_act_data.json"
+        ));
+        same::<TermRepos>(include_str!(
+            "../../../kb-term/tests/golden/my_repos_data.json"
+        ));
+    }
+
     /// The upstream T1 goldens, read from `crates/kb-term/tests/golden/`
     /// with `include_str!` so a drift in the merged contract
     /// (`crates/kb-term/src/wire.rs` / the golden files) fails this
@@ -2019,6 +2265,30 @@ mod tests {
             (
                 "req_make_copy",
                 include_str!("../../../kb-term/tests/golden/req_make_copy.json"),
+            ),
+            (
+                "req_clone_look",
+                include_str!("../../../kb-term/tests/golden/req_clone_look.json"),
+            ),
+            (
+                "req_make_clone",
+                include_str!("../../../kb-term/tests/golden/req_make_clone.json"),
+            ),
+            (
+                "req_clones",
+                include_str!("../../../kb-term/tests/golden/req_clones.json"),
+            ),
+            (
+                "req_clone_act",
+                include_str!("../../../kb-term/tests/golden/req_clone_act.json"),
+            ),
+            (
+                "req_clone_act_message",
+                include_str!("../../../kb-term/tests/golden/req_clone_act_message.json"),
+            ),
+            (
+                "req_my_repos",
+                include_str!("../../../kb-term/tests/golden/req_my_repos.json"),
             ),
             (
                 "req_launch_look",

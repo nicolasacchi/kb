@@ -29,6 +29,7 @@ pub mod enter;
 pub mod exec;
 pub mod files;
 pub mod folder;
+pub mod from_repo;
 pub mod grid;
 pub mod holders;
 pub mod ids;
@@ -48,6 +49,7 @@ pub mod persist;
 pub mod place;
 pub mod recent;
 pub mod records;
+pub mod repo_address;
 pub mod rpc;
 pub mod search;
 pub mod server;
@@ -439,6 +441,8 @@ pub struct Runner<S: Supervisor> {
     pub(crate) places: std::sync::Arc<place::Places>,
     /// The separate copies that are made now, and what became of the last ones.
     pub(crate) own_copies: std::sync::Arc<own_copy::OwnCopies>,
+    /// The repositories that are cloned now, and what became of the last ones.
+    pub(crate) clones: std::sync::Arc<from_repo::Clones>,
     /// The last reading of who loads the host: the next one makes rates of it.
     pub(crate) load: load::LoadState,
     /// Peer-uid accepted by the runner socket (this process's uid).
@@ -481,6 +485,7 @@ impl Runner<DirectSupervisor> {
             usage_limits: usage_limits::UsageLimits::default(),
             places: std::sync::Arc::default(),
             own_copies: std::sync::Arc::default(),
+            clones: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -510,6 +515,7 @@ impl Runner<SystemdSupervisor> {
             usage_limits: usage_limits::UsageLimits::default(),
             places: std::sync::Arc::default(),
             own_copies: std::sync::Arc::default(),
+            clones: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -541,6 +547,7 @@ impl<S: Supervisor> Runner<S> {
             usage_limits: usage_limits::UsageLimits::default(),
             places: std::sync::Arc::default(),
             own_copies: std::sync::Arc::default(),
+            clones: std::sync::Arc::default(),
             load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),

@@ -137,7 +137,7 @@ fn missing() -> RunnerError {
 }
 
 /// The folder a new one goes in, as an absolute path.
-fn parent_folder(host: &Host<'_>, parent: &str) -> Result<PathBuf, RunnerError> {
+pub(super) fn parent_folder(host: &Host<'_>, parent: &str) -> Result<PathBuf, RunnerError> {
     if parent.chars().any(char::is_control) || parent.split('/').any(|p| p == "." || p == "..") {
         return Err(bad("the folder it goes in must be a plain path"));
     }

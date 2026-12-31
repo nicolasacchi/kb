@@ -225,6 +225,7 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         ways: None,
         way_count: None,
         browser: None,
+        first_message: None,
         extra,
     }
 }

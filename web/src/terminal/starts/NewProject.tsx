@@ -104,9 +104,10 @@ export interface NewProjectFormProps {
   onNext: () => void;
   onBack: () => void;
   onUseFolder: () => void;
+  onFromRepo: () => void;
 }
 
-export function NewProjectForm({ of: p, touched, children, onNext, onBack, onUseFolder }: NewProjectFormProps): ReactElement {
+export function NewProjectForm({ of: p, touched, children, onNext, onBack, onUseFolder, onFromRepo }: NewProjectFormProps): ReactElement {
   const id = useId();
   const nameless = p.name.trim() === "" && p.folder === "";
   const issue = !touched ? null : nameless ? "Type a name first." : (p.folderIssue ?? p.placeIssue);
@@ -185,6 +186,9 @@ export function NewProjectForm({ of: p, touched, children, onNext, onBack, onUse
       {children}
       <button type="button" className="kb-newproj__quiet kb-newproj__other" data-testid="launch-use-folder" onClick={onUseFolder}>
         Use a folder that is there
+      </button>
+      <button type="button" className="kb-newproj__quiet kb-newproj__other" data-testid="launch-from-repo" onClick={onFromRepo}>
+        From a repository
       </button>
       <div className="kb-launch__actions">
         <button type="button" className="kb-launch__btn" data-testid="launch-form-back" onClick={onBack}>

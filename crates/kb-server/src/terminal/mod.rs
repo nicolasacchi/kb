@@ -22,6 +22,7 @@ pub mod binding;
 pub mod browser;
 pub mod browser_routes;
 pub mod browser_ws;
+pub mod clones;
 pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
@@ -227,4 +228,8 @@ pub struct TerminalState {
     /// Where the folders of the terminals stand in git, as the runner said. In
     /// memory only (LF-7); see [`places`].
     pub(crate) places: places::Places,
+    /// The repositories the runner fetches for new projects, as it said last, and
+    /// what wakes the task that starts their sessions. In memory only; see
+    /// [`clones`].
+    pub(crate) clones: clones::ClonesBook,
 }

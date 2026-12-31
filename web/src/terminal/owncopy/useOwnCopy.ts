@@ -12,7 +12,7 @@ const TYPING_MS = 300;
 const same = (a: CopyAsk, b: CopyAsk): boolean => a.cwd === b.cwd && a.name === b.name;
 
 /** A word nobody else says. */
-function newKey(): string {
+export function newKey(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");

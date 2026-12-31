@@ -1,0 +1,1 @@
+{"row":{"key":"0f2ced58-12fa-4c1e","state":"made","label":"acme/garden","address":"https://github.com/acme/garden","harness":"claude","folder":"/w/garden","branch":"main","latest":false,"modules":false,"bytes":13107200,"large":false,"waits":false,"message":false},"launch":"{\"harness\":\"claude\"}","text":"Read the README."}

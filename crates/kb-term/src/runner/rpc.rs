@@ -32,6 +32,7 @@ use crate::runner::enter::QuietSource;
 use crate::runner::exec;
 use crate::runner::files;
 use crate::runner::folder;
+use crate::runner::from_repo;
 use crate::runner::holders;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
@@ -651,6 +652,57 @@ async fn dispatch_inner<S: Supervisor>(
             };
             let dir = runner.cfg.run_dir.join("own-copies");
             let data = runner.own_copies.answer(dir, key, ask).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // No address, no folder, no message and no name of a repository is logged.
+        Request::CloneLook {
+            address,
+            parent,
+            name,
+        } => {
+            let (address, parent, name) = (address.clone(), parent.clone(), name.clone());
+            let data =
+                blocking(move || from_repo::look(&address, &parent, name.as_deref())).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        Request::MakeClone {
+            key,
+            address,
+            parent,
+            name,
+            latest,
+            modules,
+            harness,
+            launch,
+            message,
+        } => {
+            let ask = from_repo::Ask {
+                address: address.clone(),
+                parent: parent.clone(),
+                name: name.clone(),
+                latest: *latest,
+                modules: *modules,
+            };
+            let then = from_repo::Then {
+                harness: harness.clone(),
+                launch: launch.clone(),
+                message: message.clone(),
+            };
+            let dir = runner.cfg.run_dir.join("clones");
+            let data = runner.clones.make(dir, key, ask, then).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        Request::Clones {} => {
+            let data = runner.clones.list(&runner.cfg.run_dir.join("clones"));
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        Request::CloneAct { key, act } => {
+            let dir = runner.cfg.run_dir.join("clones");
+            let data = runner.clones.act(dir, key, act.clone()).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        Request::MyRepos {} => {
+            let data = blocking(|| Ok(from_repo::my_repos())).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // SEARCH: one text in every terminal. Only its length and the counts

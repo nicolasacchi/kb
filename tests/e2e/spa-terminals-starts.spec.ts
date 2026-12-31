@@ -139,6 +139,55 @@ for (const vp of [
       expect(posted).toEqual([{ harness: "omp", cwd: "/synthetic/my-garden" }]);
     });
 
+    test("from a repository: its address, the check, how far it is, then the session that started by itself", async ({ page }) => {
+      const posted = await mock(page);
+      const json = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+      const row = {
+        key: "k1", state: "making", label: "acme/garden", address: "https://github.com/acme/garden", harness: "omp",
+        folder: "/synthetic/garden-2", latest: false, modules: false, step: "getting", percent: 45, bytes: 13_107_200,
+        large: false, waits: true, message: false,
+      };
+      let done = false;
+      const begun: Record<string, unknown>[] = [];
+      await page.route("**/api/term-clones/mine", (route) => route.fulfill(json({ state: "ready", repos: [{ name: "acme/garden", private: true, kib: 400 }] })));
+      await page.route("**/api/term-clones/look", (route) =>
+        route.fulfill(json({ state: "ready", label: "acme/garden", name: "garden-2", folder: "/synthetic/garden-2", taken: "garden" })),
+      );
+      await page.route("**/api/term-clones", (route) => {
+        if (route.request().method() !== "POST") return route.fulfill(json({ clones: [done ? { ...row, state: "made", step: undefined, waits: false, term: TERM_ID } : row] }));
+        begun.push(route.request().postDataJSON() as Record<string, unknown>);
+        return route.fulfill(json(row, 202));
+      });
+      const fits = async (): Promise<void> => {
+        expect(await page.locator(id("launch-dialog")).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+        if (!vp.phone) return;
+        for (const target of await page.locator(`${id("launch-dialog")} :is(button, input:not([type=checkbox])):visible`).all()) {
+          expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+        }
+      };
+      await open(page);
+      await page.locator(id("launch-start-new")).click();
+      await page.locator(id("launch-from-repo")).click();
+      await page.locator(id("launch-repo-address")).fill("gard");
+      await page.locator(id("launch-repo-pick")).click();
+      await expect(page.locator(id("launch-repo-folder"))).toHaveText("New folder: /synthetic/garden-2");
+      await expect(page.locator(id("launch-repo-taken"))).toContainText("The name garden is taken.");
+      await page.locator(id("launch-repo-change")).click();
+      await fits();
+      await page.locator(id("launch-review")).click();
+      await expect(page.locator(id("launch-confirm-repo"))).toContainText("acme/garden");
+      expect(begun).toEqual([]);
+      await page.locator(id("launch-confirm")).click();
+      await expect(page.locator(id("clone-line")).first()).toHaveText("Fetching it, 45%, 13 MB so far");
+      await fits();
+      expect(begun).toHaveLength(1);
+      expect(begun[0]).toMatchObject({ address: "acme/garden", parent: "/synthetic", name: "garden-2", latest: false, modules: false });
+      done = true;
+      await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`), { timeout: 15_000 });
+      // The host started it, not this page.
+      expect(posted).toEqual([]);
+    });
+
     test("a separate copy: ticked, it is made first, and the session starts in it", async ({ page }) => {
       const posted = await mock(page);
       const folder = "/synthetic/.worktrees/garden/login-page";

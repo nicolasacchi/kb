@@ -1,0 +1,1 @@
+{"op":"make_clone","key":"0f2ced58-12fa-4c1e","address":"https://github.com/acme/garden","parent":"~/project","name":"garden","latest":true,"modules":false,"harness":"claude","launch":"{\"harness\":\"claude\"}","message":"Read the README."}

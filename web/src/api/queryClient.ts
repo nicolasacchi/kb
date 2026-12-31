@@ -296,6 +296,19 @@ export const queryClient = new QueryClient({
 //                                   when the form of New session has a folder,
 //                                   and for each name typed there. No event
 //                                   ties to it.
+//   ["term", "clone-look", address, parent, name]  what a clone of a repository
+//                                   would be (`POST /api/term-clones/look`,
+//                                   `terminal/fromrepo/useFromRepo.ts`): read for
+//                                   each address typed in New session, and dropped
+//                                   with the form. `["term", "clone-mine"]` is the
+//                                   list of the person's own beside it, read once
+//                                   in five minutes while the form is there.
+//   ["term", "clones"]             the repositories that are fetched for new
+//                                   projects (`GET /api/term-clones`,
+//                                   `terminal/fromrepo/useClones.ts`). Read only
+//                                   while the list of terminals says that there is
+//                                   one, or this page began one; every 1.5 s while
+//                                   one is under way, then no more.
 //   ["term", "copies", id]         the copies (git worktrees) of a terminal's
 //                                   repository (`GET /api/terms/{id}/copies`,
 //                                   `terminal/changesview/copies.ts`). No event

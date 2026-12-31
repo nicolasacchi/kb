@@ -3243,7 +3243,17 @@ GET    /api/terms                           Relay the runner's session
                                             know). A row that does not
                                             parse is left out and
                                             counted in `dropped_rows`
-                                            (omitted when 0). The shared
+                                            (omitted when 0).
+                                            `clones` (omitted when 0)
+                                            counts the repositories that
+                                            are fetched or failed and not
+                                            yet closed. A row says
+                                            `first_message:true` while the
+                                            first message of a fetched
+                                            repository waits for it: `POST
+                                            /api/terms/{id}/first-message`
+                                            hands it out once.
+                                            The shared
                                             goldens are
                                             `tests/fixtures/terms-list-v1.json`.
                                             A row also carries `label`
@@ -7706,6 +7716,78 @@ POST   /api/term-copies                     {cwd, name?, key}: the runner makes 
                                             `terminal-cap` where `max_terms` is 0.
                                             Not logged with a name or path, on no
                                             event [terminal]
+POST   /api/term-clones/look                {address, parent, name?}: what a clone of
+                                            this repository would be. {state, label?,
+                                            name?, folder?, taken?, there?, branch?,
+                                            pull?}. `state`: "ready", "password" (one
+                                            stands in the address), "protocol"
+                                            (neither https nor ssh), "bad-address",
+                                            "no-git"; only "ready" has the rest.
+                                            `name`: the one it would get, `taken` the
+                                            one asked for when something is there,
+                                            `there` a folder in `parent` that is a
+                                            clone of it. Asks no network, makes
+                                            nothing. A POST, so that no address is in
+                                            a URL [terminal]
+GET    /api/term-clones/mine                the repositories of whoever `gh` is signed
+                                            in as on the host: {state:"ready"|"no-gh"|
+                                            "signed-out"|"failed", repos:[{name,
+                                            private, kib}]}, at most 100, the last
+                                            changed first. No login is read, logged
+                                            or sent [terminal]
+POST   /api/term-clones                     {key, address, parent, name, latest?,
+                                            modules?, launch, message?}: the runner
+                                            clones the repository into the new folder
+                                            `name` in `parent` (the next free name
+                                            when it is taken), then the daemon starts
+                                            a session in it by itself. `launch`:
+                                            {harness, renderer?, rules?, model?, look?,
+                                            own_theme?, group?}, as in `POST
+                                            /api/terms`. `latest`: depth 1. `modules`:
+                                            its submodules too. `key` (8 to 64
+                                            letters, digits, hyphens) stands for ONE
+                                            clone. 202 while it runs, 201 when it is
+                                            there, 200 with `state: "failed"`: the row
+                                            of the list below. Https and ssh only, no
+                                            prompt, no hook. 400 for an address with a
+                                            password or of no such kind, 409
+                                            `terminal-conflict` while three run, 409
+                                            `terminal-runner-too-old`, 429
+                                            `terminal-cap` where `max_terms` is 0.
+                                            Not logged with an address, name or path,
+                                            on no event [terminal]
+GET    /api/term-clones                     {clones:[{key, state:"making"|"made"|
+                                            "failed", label, address, harness, folder?,
+                                            branch?, latest, modules, step?, percent?,
+                                            bytes?, large, why?, left?, waits, term?,
+                                            not_started?, message}]}, the oldest
+                                            first, of the last two days, without those
+                                            that were put away. `step`: "asking",
+                                            "getting", "unpacking", "writing". `why`:
+                                            "not-found", "no-key", "unknown-host",
+                                            "no-branch", "full", "too-big" (5 GB),
+                                            "slow" (60 minutes), "network", "denied",
+                                            "no-git", "modules", "stopped",
+                                            "interrupted" (the runner was restarted),
+                                            "failed". `left`: what is still on the
+                                            disk. `waits`: its session is to start;
+                                            `term`: the one that did; `not_started`:
+                                            why none. `message`: a first message is
+                                            kept for a page [terminal]
+POST   /api/term-clones/{key}               {do:"stop"} ends it and clears away what it
+                                            made; {do:"again", new_key, latest?} clones
+                                            once more under a new key, and answers
+                                            that row; {do:"start"} starts its session
+                                            when that did not go; {do:"seen"} puts it
+                                            away with its message. 404 for a key the
+                                            runner does not know [terminal]
+POST   /api/terms/{id}/first-message        {page, take}: the message that was given
+                                            before this terminal could start: {text?}.
+                                            `take: false` only shows it. `take: true`
+                                            gives it to `page`, a word the page made
+                                            for itself, and to no other from then on;
+                                            that page writes it. No `text`: another
+                                            one has it, or there is none [terminal]
 POST   /api/term-folders                    {parent, name, git?}: the runner makes one
                                             new folder `name` in `parent`, for a new
                                             project, with an empty git repository

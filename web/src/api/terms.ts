@@ -21,6 +21,7 @@
 // `api/sse.ts` or the SharedWorker (invariant #24 carve-out).
 
 import { BROWSER_HEADER, browserId } from "../terminal/browserId";
+import { setClonesCount } from "../terminal/fromrepo/clonesCount";
 import { beginLookRead, publishLooks, type Look } from "../terminal/toldLook";
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
@@ -261,11 +262,12 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
   const read = beginLookRead();
-  const { terms, limit, fullscreenHarnesses, launchLook, moveIn } = await listTermsEnvelope(signal);
+  const { terms, limit, fullscreenHarnesses, launchLook, moveIn, clones } = await listTermsEnvelope(signal);
   publishLooks(read, launchLook, terms);
   setTermsLimit(limit);
   setFullscreenHarnesses(fullscreenHarnesses);
   setMoveIn(moveIn);
+  setClonesCount(clones);
   return terms;
 }
 
@@ -385,6 +387,8 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   const ways = (Array.isArray(raw.ways) ? raw.ways : []).flatMap((w) => decodeWay(w) ?? []);
   if (ways.length > 0) row.ways = ways;
   if (nonNegInt(raw.way_count) && raw.way_count > 1) row.way_count = raw.way_count;
+  // A first message that was given before it could start waits for a page (`split/useFirstPrompt.ts`).
+  if (raw.first_message === true) row.first_message = true;
   return row;
 }
 
@@ -414,6 +418,8 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   moveIn: boolean;
   /** Rows left out: the daemon's own count plus the ones this client could not decode. */
   dropped: number;
+  /** Repositories that are fetched for new projects, or ask to be looked at (`terminal/fromrepo/`). */
+  clones: number;
 }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
@@ -429,6 +435,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
     fullscreen_harnesses?: unknown;
     launch_look?: unknown;
     move_in?: unknown;
+    clones?: unknown;
   };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
@@ -445,7 +452,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   const { ok, dropped: clientDropped } = decodeRows(body.terms, decodeTermRow);
   const dropped = clientDropped + (nonNegInt(body.dropped_rows) ? body.dropped_rows : 0);
   reportDroppedRows(dropped);
-  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, moveIn: body.move_in === true, dropped };
+  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, moveIn: body.move_in === true, dropped, clones: nonNegInt(body.clones) ? body.clones : 0 };
 }
 
 // The harnesses the runner can launch full screen ride beside the `["terms"]`

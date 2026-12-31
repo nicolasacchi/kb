@@ -46,6 +46,7 @@ import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
 import { TimerNews } from "../terminal/launches/TimerNews";
+import { CloneNews } from "../terminal/fromrepo/CloneCard";
 import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
 import { useTermLaunches } from "../terminal/launches/useLaunches";
 import { useTermStarts } from "../terminal/starts/useTermStarts";
@@ -468,6 +469,7 @@ function HubList(): ReactElement {
       </header>
       <HubAsks />
       <TimerNews now={now} />
+      <CloneNews />
       {searchable && (!phone || searchOpen !== false) ? <HubSearch rows={all} busy={busyElsewhere} autoFocus={phone && searchOpen === "icon"} /> : null}
       {state}
       {/* Without a terminal there is no filter to clear, so none applies. */}

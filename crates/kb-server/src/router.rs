@@ -675,6 +675,16 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // A separate copy of a project for a new session (same tier, same gate).
         .route("/term-copies", get(terminal::own_copies::plan))
         .route("/term-copies", post(terminal::own_copies::make))
+        // A new project from a repository (same tier, same gate).
+        .route("/term-clones", get(terminal::clones::list))
+        .route("/term-clones", post(terminal::clones::make))
+        .route("/term-clones/look", post(terminal::clones::look))
+        .route("/term-clones/mine", get(terminal::clones::mine))
+        .route("/term-clones/{key}", post(terminal::clones::act))
+        .route(
+            "/terms/{id}/first-message",
+            post(terminal::clones::first_message),
+        )
         // When each session was last looked at (same tier, same gate).
         .route("/term-looked", get(terminal::looked::list))
         .route("/term-looked", post(terminal::looked::write))
