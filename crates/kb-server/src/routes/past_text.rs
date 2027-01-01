@@ -43,8 +43,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kb_core::find_words::{fold, Asked, Folded};
@@ -96,6 +96,9 @@ const PLACE_TIME: Duration = Duration::from_millis(1500);
 const NAMES_TIME: Duration = Duration::from_millis(500);
 /// How long the captures of one request are read, all together.
 const READ_TIME: Duration = Duration::from_secs(2);
+/// How many conversations are read at the same time. Reading is the scrub and the
+/// interpreter, so each takes a processor; the rest is left to the others.
+const READ_TOGETHER: usize = 4;
 
 /// What a search found.
 #[derive(Default)]
@@ -195,9 +198,8 @@ pub(crate) async fn find(
     let left = Arc::clone(&gone.0);
     let (asked, period) = (asked.clone(), (scope.from, scope.until));
     let read = tokio::task::spawn_blocking(move || {
-        read_captures(list, &asked, period, &|| {
-            Instant::now() >= end || left.load(Ordering::Relaxed)
-        })
+        let late = || Instant::now() >= end || left.load(Ordering::Relaxed);
+        read_captures(list, &asked, period, hands(), &late)
     });
     let mut found = read.await.ok()?;
     tokio::join!(
@@ -545,15 +547,77 @@ async fn name_captured_helpers(state: &KbHandles, sessions: &mut [FoundConversat
 /// Unix seconds: the first included, the second not.
 type Period = (Option<i64>, Option<i64>);
 
+/// Whether the time is up, asked from every thread that reads.
+type Late<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// [`READ_TOGETHER`], and never more than half of a small machine.
+fn hands() -> usize {
+    let all = std::thread::available_parallelism().map_or(1, usize::from);
+    READ_TOGETHER.min(all.div_ceil(2))
+}
+
+/// What one of them says about its conversation.
+struct WasRead {
+    /// It was read to its end.
+    whole: bool,
+    /// [`Reader::one_shot`].
+    one_shot: Option<bool>,
+    /// [`Reader::brief`].
+    brief: bool,
+    /// [`Reader::lines`].
+    lines: Vec<Shown>,
+}
+
+/// Blocking: read the conversations of `list` with `hands` threads. They are begun
+/// in the order of the list, so the best are read when the time is up. The answers
+/// are in that order too, whichever was done first.
+fn read_each(
+    list: &[(bool, Candidate)],
+    asked: &Asked,
+    period: Period,
+    hands: usize,
+    late: Late<'_>,
+) -> Vec<WasRead> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, WasRead)>> = Mutex::new(Vec::with_capacity(list.len()));
+    let work = || loop {
+        let at = next.fetch_add(1, Ordering::Relaxed);
+        let Some((_, one)) = list.get(at) else {
+            break;
+        };
+        let mut reader = Reader::new(asked, period, late, &one.copied);
+        let whole = reader.read(&one.sources);
+        let read = WasRead {
+            whole,
+            one_shot: reader.one_shot,
+            brief: reader.brief,
+            lines: reader.lines(),
+        };
+        let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+        done.push((at, read));
+    };
+    std::thread::scope(|threads| {
+        for _ in 1..hands.min(list.len()) {
+            threads.spawn(work);
+        }
+        work();
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, read)| read).collect()
+}
+
 /// Blocking: look for `asked` in the captures of `list`, until `late` says that
 /// the time is up. One that was read and does not hold it is left out, and so is
 /// a guess that was not read: nothing but the answer's `more` tells of it. What
-/// begins as a run is read last, so that the time goes to the others.
+/// begins as a run is read last, so that the time goes to the others. `hands`: how
+/// many are read at the same time, which changes nothing but how long it takes.
 fn read_captures(
     list: Vec<Candidate>,
     asked: &Asked,
     period: Period,
-    late: &dyn Fn() -> bool,
+    hands: usize,
+    late: Late<'_>,
 ) -> Found {
     let begins_as_run = |c: &Candidate| {
         let start = c.short.as_deref().filter(|_| !late());
@@ -568,7 +632,8 @@ fn read_captures(
     // runs.
     let mut read: HashSet<String> = HashSet::new();
     let mut own_read: HashSet<String> = HashSet::new();
-    for (began_as_run, candidate) in list {
+    let answers = read_each(&list, asked, period, hands, late);
+    for ((began_as_run, candidate), answer) in list.into_iter().zip(answers) {
         let Candidate {
             key,
             sources,
@@ -580,16 +645,20 @@ fn read_captures(
             mut head,
         } = candidate;
         found.more |= cut;
-        let mut reader = Reader::new(asked, period, late, &copied);
-        let whole = reader.read(&sources);
-        let run = reader.one_shot.unwrap_or(began_as_run);
+        let WasRead {
+            whole,
+            one_shot,
+            brief,
+            lines,
+        } = answer;
+        let run = one_shot.unwrap_or(began_as_run);
         head.run = if run {
             Some(FoundRun::Recorded)
         } else {
-            reader.brief.then_some(FoundRun::Guess)
+            brief.then_some(FoundRun::Guess)
         };
         head.started_by = head.started_by.filter(|_| run);
-        let mut lines = reader.lines().into_iter();
+        let mut lines = lines.into_iter();
         let all = lines.next().flatten();
         if guess && !whole && all.is_none() {
             found.more = true;
@@ -724,7 +793,7 @@ impl Hit {
 struct Reader<'a> {
     asked: &'a Asked,
     period: Period,
-    late: &'a dyn Fn() -> bool,
+    late: Late<'a>,
     /// Of all of it, and of what comes after each part it copied.
     kept: Vec<Kept<'a>>,
     /// What the conversation itself says of how its runs were started
@@ -749,7 +818,7 @@ impl<'a> Reader<'a> {
     fn new(
         asked: &'a Asked,
         period: Period,
-        late: &'a dyn Fn() -> bool,
+        late: Late<'a>,
         copied: &'a [(String, String)],
     ) -> Self {
         let untils = copied.iter().map(|(_, until)| Some(until.as_str()));
@@ -1474,7 +1543,6 @@ mod tests {
         replace_subagents_block,
     };
     use serde_json::json;
-    use std::cell::Cell;
     use std::path::Path;
     use FoundHow::{Conversation, Message, Phrase};
     use FoundWho::{Agent, Brief, Helper as ByHelper, Kb, Tool, You};
@@ -1619,7 +1687,7 @@ mod tests {
     }
 
     fn read(list: Vec<Candidate>, text: &str) -> Found {
-        read_captures(list, &asked(text), (None, None), &in_time)
+        read_captures(list, &asked(text), (None, None), 1, &in_time)
     }
 
     /// The lines of the one conversation made of `sources`, and how it matches.
@@ -1916,7 +1984,7 @@ mod tests {
         let path = file(tmp.path(), "s.html", &page);
         let texts = |from: Option<i64>, until: Option<i64>| -> Vec<String> {
             let list = vec![candidate_of("s1", TEN, vec![main_of(vec![path.clone()])])];
-            let found = read_captures(list, &asked("needle"), (from, until), &in_time);
+            let found = read_captures(list, &asked("needle"), (from, until), 1, &in_time);
             let lines = found.sessions.into_iter().flat_map(|s| s.lines);
             lines.map(|l| l.text).collect()
         };
@@ -1970,20 +2038,51 @@ mod tests {
             let unread = found.unread.iter();
             unread.map(|s| s.session_id.clone()).collect()
         };
-        let none = read_captures(list(), &asked("needle"), (None, None), &|| true);
+        let none = read_captures(list(), &asked("needle"), (None, None), 1, &|| true);
         assert!(none.sessions.is_empty() && none.partial);
         assert_eq!(unread(&none), ["c", "b", "a"]);
 
         // The time is up when the second one is to be read: the clock is asked
         // three times for the first.
-        let clock = Cell::new(0);
-        let first = read_captures(list(), &asked("needle"), (None, None), &|| {
-            clock.set(clock.get() + 1);
-            clock.get() > 3
+        let clock = AtomicUsize::new(0);
+        let first = read_captures(list(), &asked("needle"), (None, None), 1, &|| {
+            clock.fetch_add(1, Ordering::Relaxed) >= 3
         });
         assert_eq!(found_ids(&first), ["a"]);
         assert_eq!(unread(&first), ["c", "b"]);
         assert!(first.partial);
+    }
+
+    #[test]
+    fn reading_several_at_a_time_changes_nothing_in_the_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = || -> Vec<Candidate> {
+            let one = |n: u32| {
+                let id = format!("s{n:02}");
+                let text = match n % 3 {
+                    0 => "a needle".to_string(),
+                    1 => "nothing".to_string(),
+                    _ => format!("{} needle and pin", "hay ".repeat(2000)),
+                };
+                let path = file(tmp.path(), &id, &html(&[user(n, &text)]));
+                candidate_of(&id, TEN + i64::from(n), vec![main_of(vec![path])])
+            };
+            (0..20).map(one).collect()
+        };
+        let all = |hands: usize| {
+            let found = read_captures(list(), &asked("needle"), (None, None), hands, &in_time);
+            assert!(!found.partial && !found.more);
+            serde_json::to_value(&found.sessions).unwrap()
+        };
+        let one_by_one = all(1);
+        assert_eq!(one_by_one.as_array().unwrap().len(), 13);
+        for hands in [2, 4, 50] {
+            assert_eq!(all(hands), one_by_one, "{hands}");
+        }
+        // And when the time is up none is lost: each is named as not read.
+        let late = read_captures(list(), &asked("needle"), (None, None), 4, &|| true);
+        assert!(late.sessions.is_empty() && late.partial);
+        assert_eq!(late.unread.len(), 20);
     }
 
     /// A prompt, a branch that was left, and the prompt that took its place: as
@@ -2227,7 +2326,7 @@ mod tests {
             let found = read(guess(), "teal needle");
             assert_eq!(found_ids(&found), ["back"]);
             assert!(!found.more && !found.partial);
-            let late = read_captures(guess(), &asked("teal needle"), (None, None), &|| true);
+            let late = read_captures(guess(), &asked("teal needle"), (None, None), 1, &|| true);
             assert!(late.sessions.is_empty() && late.unread.is_empty());
             assert!(late.named.is_empty());
             assert!(late.more && !late.partial);
@@ -2328,10 +2427,9 @@ mod tests {
         };
         let list = || vec![one("run", "sdk-cli"), one("own", "cli")];
         // Asked once for the start of each, then three times for the first read.
-        let clock = Cell::new(0);
-        let found = read_captures(list(), &asked("needle"), (None, None), &|| {
-            clock.set(clock.get() + 1);
-            clock.get() > 5
+        let clock = AtomicUsize::new(0);
+        let found = read_captures(list(), &asked("needle"), (None, None), 1, &|| {
+            clock.fetch_add(1, Ordering::Relaxed) >= 5
         });
         assert_eq!(found_ids(&found), ["own"]);
         assert_eq!(run_ids(&found), ["run"]);
