@@ -1916,7 +1916,10 @@ in-app capture sheet there instead.
 1. **Install the PWA.** Open the daemon in Chrome on the phone (e.g.
    `https://kb.<your-domain>`), then "Add to Home screen" / the install
    prompt. Chrome only offers a `share_target` app once it's installed —
-   visiting the site in a regular tab isn't enough.
+   visiting the site in a regular tab isn't enough. The app has no address bar.
+   It works behind an authentication proxy when you are logged in: the page
+   asks for the manifest with its cookies. An icon made before that is only a
+   bookmark; remove it and install again.
 2. **Share into kb.** From any app's share sheet (a browser's "Share page…",
    a file manager, another PWA), pick kb. Chrome POSTs the file(s) + any
    shared `title`/`text`/`url` straight to `POST /capture` on the daemon —

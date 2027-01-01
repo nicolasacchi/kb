@@ -84,6 +84,11 @@ describe("what is offered and refused", () => {
   });
   it("a hidden character refuses, also in a script, where a line break is none", () => {
     expect(runPlan("rm -r ./a\u200b-old", "sh")?.refused).toBe("hidden");
+    // The page has the text after the secrets scrub: run as it stands, the program would get the marker as its value.
+    expect(runPlan("export STORE_KEY_PROVIDER=[masked]\nstore login", "sh")?.refused).toBe("covered");
+    expect(runPlan("curl -H 'X-Key: [redacted:api-key]' localhost", "sh")?.refused).toBe("covered");
+    expect(runPlan("cat <<EOF\nA_TOKEN=[masked]\nEOF", "sh")?.refused).toBe("covered");
+    expect(runPlan("ls [mask]*", "sh")?.refused).toBeNull();
     expect(runPlan("cat <<EOF\na\u202eb\nEOF", "sh")?.refused).toBe("hidden");
     expect(runPlan("cat <<EOF\na\tb\nEOF", "sh")?.refused).toBeNull();
   });

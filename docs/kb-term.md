@@ -7094,6 +7094,10 @@ it is the last 86, because omp asks what to do with a longer paste. The person r
 Send; it then stays written in the conversation. **Close** takes the small terminal away.
 Ending the terminal ends its runs too, and its question says so.
 
+**A value that kb covered.** The page has the text after the secrets scrub. Where that put
+`[masked]` or `[redacted:…]` in place of a value, the block has no Run and says so: the
+program would get the marker instead of the value.
+
 **A character that is not what it seems.** A character that cannot be seen stops the run: its
 code stands in its place, and Run, Copy and Quote are not there. A letter of another alphabet
 that looks like a Latin one, and a dash or quote that is not the shell's, has its code behind

@@ -14,7 +14,7 @@ const ALL_MAX_BYTES = 32 * 1024;
 
 export type RunShell = "sh" | "bash" | "zsh";
 
-export type RunPlanRefusal = "hidden" | "too-long" | "too-many" | "unclear";
+export type RunPlanRefusal = "hidden" | "covered" | "too-long" | "too-many" | "unclear";
 
 export interface RunPlan {
   shell: RunShell;
@@ -35,10 +35,15 @@ export interface RunHead {
 
 export const PLAN_REFUSED_TEXT: Record<RunPlanRefusal, string> = {
   hidden: "This cannot be run: a character in it cannot be seen. Its code is shown. Ask the agent to write the command again.",
+  covered:
+    "kb covered a value here, because it looked like a password or a key. What is shown is not the whole command, so it cannot be run from here. Run it in a terminal.",
   "too-long": "This is too long to run here.",
   "too-many": `These are more than ${RUN_MAX_STEPS} commands. Run them in a terminal.`,
   unclear: "kb cannot tell the commands from their output here.",
 };
+
+/** What the secrets scrub of the daemon puts in place of a value (`is_marker` in `crates/kb-core/src/session_scrub.rs`). */
+const COVERED = /\[masked\]|\[redacted:[a-z-]+\]/;
 
 /** What the shell does itself: never found as a program. */
 const BUILTINS: ReadonlySet<string> = new Set(
@@ -327,6 +332,7 @@ export function runPlan(block: string, lang: string): RunPlan | null {
 
   let refused: RunPlanRefusal | null = null;
   if (steps.some((s) => [...s].some((ch) => isRefusedChar(ch) && !(script && ch === "\n")))) refused = "hidden";
+  else if (steps.some((s) => COVERED.test(s))) refused = "covered";
   else if (steps.length > RUN_MAX_STEPS) refused = "too-many";
   else if (steps.some((s) => !script && bytes(s) > STEP_MAX_BYTES) || steps.reduce((sum, s) => sum + bytes(s), 0) > ALL_MAX_BYTES) refused = "too-long";
   return plan(steps, script, refused, heads);

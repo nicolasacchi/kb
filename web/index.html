@@ -20,7 +20,9 @@
          dock/Start-icon app. No service worker (a PWA can't start the daemon;
          offline-shell caching would only risk the SharedWorker SSE + shell
          staleness). See docs/research/kb-desktop-packaging-pake-tauri.html. -->
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- Without `crossorigin` a browser asks for it without cookies, also on its own origin: behind a
+         login it then gets the login page, and the phone makes a bookmark and no app. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)" />
