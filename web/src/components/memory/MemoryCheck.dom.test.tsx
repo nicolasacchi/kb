@@ -260,6 +260,15 @@ describe("MemoryCheck: no", () => {
     expect(forgetMemory).not.toHaveBeenCalled();
   });
 
+  it("one that is only not needed any more is asked as that, and a no keeps it", async () => {
+    draw([{ ...FLAGGED, flag_reason: "Not needed any more: the newer one covers it and stays." }]);
+    expect(card().textContent).toContain("Is this one still needed?");
+    expect(screen.getByTestId("memory-check-no").textContent).toBe("Keep it");
+    no();
+    await waitFor(() => expect(resolveComment).toHaveBeenCalled());
+    expect(forgetMemory).not.toHaveBeenCalled();
+  });
+
   it("'It is right' answers one comment: a second one about the same memory is asked next", async () => {
     const { again } = draw([FLAGGED]);
     no();

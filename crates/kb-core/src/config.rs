@@ -940,6 +940,13 @@ pub struct SessionsSection {
     /// no output" (Tier-0 style) rather than a false `live`.
     #[serde(default)]
     pub live_window_secs: Option<u64>,
+
+    /// Whether the daemon keeps a word index of all that was said in the captured
+    /// conversations ([`crate::storage::said`]), so that a sentence is found in the
+    /// middle of a long one too. Off by default; switched off, the next start
+    /// deletes the index.
+    #[serde(default)]
+    pub everything_said: Option<bool>,
 }
 
 impl SessionsSection {
@@ -954,6 +961,10 @@ impl SessionsSection {
         self.live_window_secs
             .filter(|&s| s > 0)
             .unwrap_or(Self::DEFAULT_LIVE_WINDOW_SECS)
+    }
+
+    pub fn everything_said(&self) -> bool {
+        self.everything_said.unwrap_or(false)
     }
 
     /// `live_transcripts_dir`, tilde-expanded. `~` alone or a `~/...` prefix
@@ -7774,7 +7785,8 @@ mod tests {
         let path = tmp.path().join("kb.toml");
         std::fs::write(
             &path,
-            "[sessions]\nlive_transcripts_dir = \"/tmp/live\"\nlive_window_secs = 30\n",
+            "[sessions]\nlive_transcripts_dir = \"/tmp/live\"\nlive_window_secs = 30\n\
+             everything_said = true\n",
         )
         .unwrap();
         let c = KbConfig::load(&path).unwrap();
@@ -7783,13 +7795,15 @@ mod tests {
             Some(PathBuf::from("/tmp/live"))
         );
         assert_eq!(c.sessions.live_window_secs(), 30);
+        assert!(c.sessions.everything_said());
+        assert!(!KbConfig::default().sessions.everything_said());
     }
 
     #[test]
     fn live_window_secs_zero_floors_to_the_default() {
         let s = SessionsSection {
-            live_transcripts_dir: None,
             live_window_secs: Some(0),
+            ..Default::default()
         };
         assert_eq!(
             s.live_window_secs(),

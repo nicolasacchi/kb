@@ -16,6 +16,7 @@ import {
   fetchMemoryGroups,
   fetchMemoryLinks,
   fetchMemoryTriage,
+  fetchProposals,
   fetchSetAsideMemories,
   forgetMemory,
   pinMemory,
@@ -66,6 +67,7 @@ vi.mock("../api/client", async (importOriginal) => {
       dormant_days: 60,
     })),
     fetchMemoryLineage: vi.fn(),
+    fetchProposals: vi.fn(async () => ({ items: [], total: 0 })),
     fetchMemoryGroups: vi.fn(async () => ({ groups: [{ name: "*", total: 1, hits: [HIT] }], total: 1, ms: 1 })),
     // What Details asks by itself.
     fetchMemoryRecalledBy: vi.fn(async () => ({ rows: [] })),
@@ -627,6 +629,55 @@ describe("Memory route: the question on top", () => {
     await act(async () => {});
     expect(fetchMemoryTriage).not.toHaveBeenCalled();
     expect(screen.queryByTestId("memory-check")).toBeNull();
+  });
+
+  it("new memories that wait for a yes are one line with the way to the Inbox, and none when there are none", async () => {
+    vi.mocked(fetchProposals).mockResolvedValueOnce({ items: [], total: 2 });
+    let come = (_: ReturnType<typeof asked>) => {};
+    vi.mocked(fetchMemoryTriage).mockImplementationOnce(() => new Promise((ok) => (come = ok)));
+    answer();
+    renderMemory();
+    await act(async () => {});
+    await act(async () => come(asked()));
+    const line = await screen.findByTestId("memory-check-new");
+    expect(line.textContent).toContain("2 new memories wait for your yes.");
+    expect(within(line).getByRole("link", { name: "Show" }).getAttribute("href")).toBe("/inbox");
+    cleanup();
+    answer();
+    renderMemory();
+    expect(await screen.findByText("Deploy pipeline")).toBeTruthy();
+    expect(screen.queryByTestId("memory-check-new")).toBeNull();
+  });
+
+  it("new memories are counted also when that answer is slower than the question", async () => {
+    let come = (_: { items: never[]; total: number }) => {};
+    vi.mocked(fetchProposals).mockImplementationOnce(() => new Promise((ok) => (come = ok)));
+    vi.mocked(fetchMemoryTriage).mockResolvedValueOnce(asked());
+    answer();
+    renderMemory();
+    await act(async () => {});
+    expect(screen.queryByTestId("memory-count")).toBeNull();
+    await act(async () => come({ items: [], total: 1 }));
+    expect((await screen.findByTestId("memory-check-new")).textContent).toContain("1 new memory waits for your yes.");
+  });
+
+  it("new memories that are counted late get the line that was kept for them", async () => {
+    vi.useFakeTimers();
+    try {
+      let come = (_: { items: never[]; total: number }) => {};
+      vi.mocked(fetchProposals).mockImplementationOnce(() => new Promise((ok) => (come = ok)));
+      answer();
+      renderMemory();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1600)));
+      expect(screen.getByTestId("memory-check-new").textContent).toContain("Looking for new memories");
+      await act(async () => {
+        come({ items: [], total: 2 });
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(screen.getByTestId("memory-check-new").textContent).toContain("2 new memories wait for your yes.");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("waits together with the list, so nothing moves when it comes", async () => {

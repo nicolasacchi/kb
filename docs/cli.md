@@ -825,7 +825,7 @@ kb memory verdict <id> useful|wrong|not-here [--project P] [--note T]
                                     and names `kb memory flag`. A guard against
                                     mistakes, not security. PUT|DELETE
                                     .../memories/{id}/verdict.
-kb memory triage [--kb NAME] [--limit N] [--daemon URL] [--json]
+kb memory triage [--kb NAME] [--limit N] [--reasons A,B] [--daemon URL] [--json]
                                     MI-W4.4: the bounded, DERIVED hygiene
                                     queue — the memories most worth 90
                                     seconds right now, each with a one-line
@@ -1123,6 +1123,12 @@ kb tell "ONE LINE" [--term ID] [--json]
                                     more than 6 an hour from one session or 20 in
                                     all. The same line again within 10 minutes is
                                     answered like the first and not sent twice.
+kb tell --memories N [--json]       For a timed run, which is in no terminal: so
+                                    many memories (1 to 3) wait for an answer on
+                                    the Memory page. The daemon has the words; once
+                                    an hour at most, and asked again it says what
+                                    became of the first. The weekly care uses it
+                                    (`plugins/kb-memory/care/`).
 kb group [list] [--json]
 kb group join "NAME" [--session-id ID] [--json]
 kb group new "NAME" [--anyway] [--session-id ID] [--json]
@@ -1151,6 +1157,30 @@ kb group new "NAME" [--anyway] [--session-id ID] [--json]
                                     reached, failed or is too old; 2 usage, no
                                     terminal; 3 refused, with the reason. `--json`
                                     prints the daemon's answer or refusal as it is.
+kb secret run ENV=NAME[/FIELD] [ENV=NAME…] -- COMMAND [ARGS]
+kb secret new NAME [--replace]
+kb secret save NAME [--replace]         (the key on stdin)
+kb secret ls
+                                    Keys and passwords without showing them
+                                    ([secrets.md](secrets.md)). The agent says the
+                                    name of an entry in the password manager.
+                                    `run` puts the value (FIELD, else `password`)
+                                    into the environment of that one program and
+                                    shows `[hidden]` where the program prints it;
+                                    stdin, exit code and signals are the
+                                    program's own. `new` makes 40 random letters
+                                    and digits and saves them, `save` takes a key
+                                    from stdin; both print only the name, read the
+                                    key back to compare it, and leave an entry that
+                                    is there alone unless `--replace`. `ls` prints
+                                    names and fields. Nothing prints a value, and no
+                                    flag does. Set up in `secret.toml`
+                                    ([configuration.md](configuration.md#secrettoml-keys-and-passwords));
+                                    no daemon is involved. Exit 115 not set up, 116
+                                    the login is over, 117 no answer, 118 no such
+                                    entry or field (or two of a name), 119 there
+                                    already, 125 anything else, 126/127 the program
+                                    cannot be started or found.
 kb push [--filter EVENTKIND] [--daemon URL]
                                     v0.4 C2: tail /api/events as Claude-
                                     prompt-formatted blocks. Reconnects
@@ -2012,7 +2042,7 @@ kb outbox list [--json]
 kb propose --title T --body TEXT|-
    [--kb NAME] [--tags T,T]
    [--global | --link KB,KB]
-   [--salience 0..1] [--session-id ID]
+   [--salience 0..1] [--session-id ID] [--note WHY]
    [--daemon URL] [--json]
                                     W2.15b: queue a memory candidate for
                                     human review instead of writing it

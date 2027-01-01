@@ -1,5 +1,5 @@
 // The service worker behind kb's push messages (docs/kb-term.md, "Push messages"). It shows a notification for a
-// message and opens the terminal it names. It has no fetch handler: no page and no request goes through it.
+// message and opens the terminal it names, or the Memory page for memories that wait for an answer. It has no fetch handler: no page and no request goes through it.
 
 /** The message, or null for one this worker does not know (a daemon that is newer than the worker). */
 function read(event) {
@@ -29,6 +29,7 @@ function digest(m) {
   const unsaved = number(m.unsaved);
   if (unsaved) said.push(unsaved === 1 ? "1 is not saved" : `${unsaved} are not saved`);
   if (m.timer === true) said.push("a timed launch went wrong");
+  if (m.tocheck === true) said.push("memories wait for your answer");
   return said.length ? said.join(", ") : "something in kb needs you";
 }
 
@@ -69,6 +70,8 @@ function sentence(m) {
       return `${name} is not saved any more`;
     case "memory":
       return `Memory is running out: the machine may stop ${name}`;
+    case "tocheck":
+      return number(m.count) === 1 ? "1 memory waits for your answer" : `${number(m.count) || "Some"} memories wait for your answer`;
     case "quiet":
       return `While it was quiet: ${digest(m)}`;
     case "test":
@@ -115,18 +118,20 @@ async function show(event) {
   const told = m !== null && m.kind === "told" && typeof m.text === "string" ? m.text : null;
   // Several terminals: the page that shows them one under the other.
   const review = quiet && term === null && number(m.finished) + number(m.asks) + number(m.stopped) > 0;
+  // Memories that wait, and nothing of a terminal beside them.
+  const memories = m !== null && (m.kind === "tocheck" || (quiet && m.tocheck === true && !review && term === null && number(m.reopen) + number(m.told) + number(m.unsaved) === 0 && m.timer !== true));
   // The tag is not shown: it goes by the message as it came.
   const line = got !== null && got.kind === "told" && typeof got.text === "string" ? got.text : null;
   await self.registration.showNotification(sentence(m), {
     body: told ?? (quiet ? named(m) : (m && typeof m.project === "string" && m.project) || ""),
     // One per terminal: a newer one takes the place of the older, and rings again. What an agent told keeps its place:
     // that its turn ended a moment later says less.
-    tag: line !== null ? `kb-told-${term}-${line}` : term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
+    tag: line !== null ? `kb-told-${term}-${line}` : term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : memories ? "kb-memories" : "kb-term",
     renotify: true,
     icon: "/icon-192.png",
     // What the page needs to know of a tap, and to take the notice of a question away when it was answered: which kind
     // it is and when it came (not every browser tells the time of a notice).
-    data: { term, review, ...(m && ["asks", "finished"].includes(m.kind) ? { kind: m.kind, at: Date.now() } : {}) },
+    data: { term, review, ...(memories ? { memories } : {}), ...(m && ["asks", "finished"].includes(m.kind) ? { kind: m.kind, at: Date.now() } : {}) },
   });
 }
 
@@ -155,7 +160,8 @@ function answers(pages, term) {
 async function open(term, review, kind) {
   const path = term ? `/terminals/${encodeURIComponent(term)}` : review ? "/terminals/_review" : "/terminals";
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const at = (p) => new URL(p.url).pathname;
+  // A group or project as an app has the same pages under a path of its own (windowApp.ts).
+  const at = (p) => new URL(p.url).pathname.replace(/^\/w\/[gp]\/[^/]+(?=\/)/, "");
   const there = pages.find((p) => at(p) === path);
   if (there) return void (await there.focus());
   // The page goes there itself (NotifyHost), so drafts and open terminals stay.
@@ -180,11 +186,19 @@ async function open(term, review, kind) {
   await self.clients.openWindow(path);
 }
 
+/** The Memory page asks one thing at a time. A page that stands there is used, no other one is led away. */
+async function openMemories() {
+  const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const there = pages.find((p) => new URL(p.url).pathname === "/memory");
+  if (there) return void (await there.focus());
+  await self.clients.openWindow("/memory");
+}
+
 // A new version of this file takes over at once, not when the last page of kb is closed: no page depends on it.
 self.addEventListener("install", () => void self.skipWaiting());
 self.addEventListener("push", (event) => event.waitUntil(show(event)));
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const to = event.notification.data || {};
-  event.waitUntil(open(to.term || null, to.review === true, to.kind));
+  event.waitUntil(to.memories === true ? openMemories() : open(to.term || null, to.review === true, to.kind));
 });

@@ -8,8 +8,9 @@
 mod common;
 
 use common::conversations::{
-    boot, capture, get, prompt, turn_id, uuid, Daemon, FIXTURE_TOKEN, KB, KEY,
+    boot, boot_with, capture, get, prompt, turn_id, uuid, Daemon, FIXTURE_TOKEN, KB, KEY,
 };
+use kb_core::config::SessionsSection;
 use kb_core::sessions::{
     parse_subagent_jsonl, render_sidecar_text_block, replace_sidecar_text_block,
     replace_subagents_block,
@@ -316,6 +317,107 @@ async fn a_project_is_asked_for_by_the_name_that_is_shown() {
     assert_eq!(reply["projects"], json!([]));
     let reply = find(&d, json!({"text": "quokka mirror"})).await;
     assert!(reply.get("projects").is_none(), "{reply}");
+}
+
+/// A long conversation with `text` in the middle, where the word lane of the corpus
+/// index has nothing of it.
+fn long_around(sid: &str, text: &str) -> (String, String) {
+    let filler = |from: usize| -> String {
+        let words = (from..from + 6000).map(|n| format!("filler{n} "));
+        words.collect()
+    };
+    capture(
+        sid,
+        9,
+        &[
+            prompt(sid, 1, 9, &filler(10_000)),
+            prompt(sid, 2, 10, text),
+            prompt(sid, 3, 11, &filler(20_000)),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn a_sentence_in_the_middle_of_a_long_conversation_needs_the_index_of_all_that_was_said() {
+    let sentence = "the pangolin sleeps under the città";
+    let ask = json!({"text": "pangolin sleeps under the citta"});
+    let files = [
+        long_around("long", sentence),
+        capture(
+            "short",
+            12,
+            &[prompt("short", 4, 12, "an unrelated numbat")],
+        ),
+    ];
+    {
+        let d = boot(&files, &["long", "short"]).await;
+        common::poll_until("the other capture to be searchable", || async {
+            let reply = find(&d, json!({"text": "numbat"})).await;
+            (ids(&reply, "sessions") == ["short"]).then_some(())
+        })
+        .await;
+        let reply = find(&d, ask.clone()).await;
+        assert!(ids(&reply, "sessions").is_empty(), "{reply}");
+        assert!(ids(&reply, "unread").is_empty(), "{reply}");
+        assert!(!reply.to_string().contains("\"said\""), "{reply}");
+        assert!(!d.said.exists(), "switched off it makes no file");
+    }
+
+    let on = SessionsSection {
+        everything_said: Some(true),
+        ..Default::default()
+    };
+    let d = boot_with(&files, &["long", "short"], on).await;
+    let reply = common::poll_until("the sentence to be found", || async {
+        let reply = find(&d, ask.clone()).await;
+        // Until the index was compared once, the answer says that it is not whole.
+        let mut lanes = reply["degraded"].as_array()?.iter();
+        let whole = !lanes.any(|d| d["lane"] == "said");
+        assert!(whole || reply["partial"] == true, "{reply}");
+        (whole && !ids(&reply, "sessions").is_empty()).then_some(reply)
+    })
+    .await;
+    assert_eq!(ids(&reply, "sessions"), ["long"], "{reply}");
+    assert_eq!(lines(&reply, "long"), [("you", sentence)]);
+    assert_eq!(reply["sessions"][0]["how"], "phrase");
+    assert_eq!(reply["sessions"][0]["lines"][0]["turn"], turn_id(2));
+    let past = find_in_terminals(&d, "pangolin sleeps").await;
+    assert_eq!(ids(&past, "sessions"), ["long"], "{past}");
+    // A filter holds here too.
+    let other = find(&d, json!({"text": "pangolin sleeps", "tool": "omp"})).await;
+    assert!(ids(&other, "sessions").is_empty(), "{other}");
+
+    // `kb sessions rescrub` writes the file again. The word leaves the answers and
+    // the bytes of the index.
+    let in_the_file = |word: &str| {
+        let all = ["", "-wal"].map(|end| format!("{}{end}", d.said.display()));
+        let all = all.iter().filter_map(|f| std::fs::read(f).ok());
+        let word = word.as_bytes();
+        all.into_iter()
+            .any(|bytes| bytes.windows(word.len()).any(|w| w == word))
+    };
+    assert!(in_the_file("pangolin"));
+    let (name, html) = long_around("long", "the [redacted] sleeps under the città");
+    std::fs::write(d.source.join(name), html).unwrap();
+    common::poll_until("the word to leave the index", || async {
+        (!in_the_file("pangolin")).then_some(())
+    })
+    .await;
+    let reply = find(&d, ask).await;
+    assert!(ids(&reply, "sessions").is_empty(), "{reply}");
+    let ask = json!({"text": "redacted sleeps under"});
+    let reply = find(&d, ask.clone()).await;
+    assert_eq!(ids(&reply, "sessions"), ["long"], "{reply}");
+
+    // Thrown away while the daemon runs, it is made again.
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", d.said.display()));
+    }
+    common::poll_until("the index to be made again", || async {
+        let reply = find(&d, ask.clone()).await;
+        (d.said.exists() && ids(&reply, "sessions") == ["long"]).then_some(())
+    })
+    .await;
 }
 
 /// A part of the chain `whole`.

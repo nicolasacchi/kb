@@ -62,6 +62,7 @@ pin what you changed.
 | [`desktop.md`](desktop.md) | kb and your desktop: the status line `kb sessions needs`, and example recipes for a number on the bar, one key to who waits, a window per project and notifications. |
 | [`kb-term.md`](kb-term.md) | Live terminal tier: architecture, security model, install ([`kb-term-install.md`](kb-term-install.md)), phone, host-local `kb-term` tool. |
 | [`terminal-pause.md`](terminal-pause.md) | Pause to free memory: idle terminals are paused before the host's killer picks a victim; vocabulary, eligibility, resume and pin, tuning, the host drill, rollout and rollback. |
+| [`secrets.md`](secrets.md) | Keys and passwords for agents with `kb secret`: using one without seeing it, what that protects from and what it does not, setting it up, exit codes, and adding another password manager. |
 | [`extending.md`](extending.md) | Why kb has no generic plugin SDK, the three extension mechanisms it does have, and the sibling-daemon contract. |
 
 ## Reference

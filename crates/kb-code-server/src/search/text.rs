@@ -231,8 +231,14 @@ pub fn search_text(
             late.store(true, Ordering::Relaxed);
             return ControlFlow::Break(());
         }
+        // Enough in all is not enough to stop: files further on may have given it
+        // while this one was waiting, and the answer is cut in the order of the
+        // list. Only what stands before this file says that it has no place.
         if matched.load(Ordering::Relaxed) >= MAX_TOTAL_MATCHES {
-            return ControlFlow::Break(());
+            let before = found[..i].iter().filter_map(OnceLock::get);
+            if before.map(|h| h.matches.len()).sum::<usize>() >= MAX_TOTAL_MATCHES {
+                return ControlFlow::Break(());
+            }
         }
         let Ok(abs) = gate.admit(&files[i].path) else {
             refused.fetch_add(1, Ordering::Relaxed);

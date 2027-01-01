@@ -10,6 +10,8 @@
 // Privacy: `message` and `stack` are what the browser produced; `path` is the
 // pathname only (never the query string or hash, which can carry a search term).
 
+import { routePath } from "../terminal/hub/scopeHere";
+
 export type ClientErrorKind = "root" | "boundary" | "window" | "unhandledrejection" | "boot";
 
 export interface ClientError {
@@ -65,7 +67,7 @@ export function describeThrown(thrown: unknown): { message: string; stack: strin
 
 function pathname(): string {
   try {
-    return window.location.pathname;
+    return routePath();
   } catch {
     return "";
   }

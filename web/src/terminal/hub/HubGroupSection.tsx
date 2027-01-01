@@ -125,7 +125,7 @@ export function HubGroupSection({
         </span>
         {board === null ? null : <BoardLink board={board} />}
         <ManyAll project={project} rows={live} noun={named === null ? "project" : "group"} />
-        {named === null ? <OrderMenu rows={live} title={project} block={key} /> : <GroupMenu id={named} now={now} onNew={onNew} onRename={() => setField(true)} />}
+        {named === null ? <OrderMenu rows={live} title={project} block={key} /> : <GroupMenu id={named} now={now} phone={phone} onNew={onNew} onRename={() => setField(true)} />}
       </header>
       {live.length > 0 ? (
         <RowOrderContext value={order}>

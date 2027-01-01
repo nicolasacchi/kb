@@ -149,6 +149,12 @@ impl KbPaths {
         self.kb_state(kb).join("index.db")
     }
 
+    /// `<state>/<kb>/said.db` — the words of the conversations
+    /// ([`crate::storage::said`]).
+    pub fn kb_said_file(&self, kb: &KbName) -> PathBuf {
+        self.kb_state(kb).join(SAID_FILE)
+    }
+
     /// `<state>/<kb>/.review/` — directory where per-artifact review JSON
     /// files (kb-comments/1) live. Hidden so it doesn't pollute the
     /// kb's source folder if someone points one at the state dir.
@@ -611,6 +617,8 @@ impl KbPaths {
                 PerKb,
                 Persistent(Copy),
             ),
+            // Not packed: it is made from the captures, and its words are theirs.
+            member(SAID_FILE, self.kb_said_file(kb), PerKb, Regenerable),
             // Not packed: `kb restore` always sets it, and the first reconcile
             // pass that misses no file clears it.
             member(
@@ -942,6 +950,9 @@ pub fn doc_folder(absolute_path: &str, source_root: &Path) -> String {
 
 /// File name of [`KbPaths::kb_deletes_held_file`].
 pub const DELETES_HELD_FILE: &str = ".deletes-held";
+
+/// The name of [`KbPaths::kb_said_file`].
+pub const SAID_FILE: &str = "said.db";
 
 /// Whose state a [`StateMember`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

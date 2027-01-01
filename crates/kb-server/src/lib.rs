@@ -24,6 +24,7 @@ pub mod precompressed;
 pub mod replay_cache;
 pub mod router;
 pub mod routes;
+mod said;
 pub mod scrub;
 pub mod session_links;
 pub mod session_names;
@@ -610,6 +611,13 @@ pub async fn serve_with_paths(
     // pages when a link changed. Watches the shutdown signal and is joined in
     // `teardown_tasks` (#13).
     tasks.push(session_links::spawn_reader(handles.clone()));
+    // The index of all that was said in conversations (`[sessions]
+    // everything_said`), or the end of it where it is switched off. Watches the
+    // shutdown signal and is joined in `teardown_tasks` (#13).
+    tasks.push(said::spawn_feeder(
+        handles.clone(),
+        config.sessions.everything_said(),
+    ));
     // GHOST1 — the guest surface's token-store diff (5 s) and access-log
     // fsync (1 s). Starts nothing when `[guest]` is not mounted; both exit
     // on the shutdown watch and are joined in `teardown_tasks` (#13).
@@ -2156,6 +2164,10 @@ async fn serve_fixture(
     }
     // The links the captures say (WAYS-LINK), read here as in production.
     drop(session_links::spawn_reader(handles.clone()));
+    drop(said::spawn_feeder(
+        handles.clone(),
+        config.sessions.everything_said(),
+    ));
     // GHOST1 — the guest surface's two tickers, detached like the tasks above.
     drop(routes::guest::spawn_tasks(handles.clone()));
     drop(terminal::pause_tick::spawn_tasks(handles.clone()));

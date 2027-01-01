@@ -9,7 +9,7 @@ import { useIdentity } from "../../hooks/useArtifactHost";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { toQuestion } from "../agentAsks";
 import { askFocus } from "../focusIntent";
-import { scopeAt, scopeFrom, scopeKey, type Scope } from "../hub/scopeHere";
+import { appScope, scopeAt, scopeFrom, scopeKey, type Scope } from "../hub/scopeHere";
 import { UNPLACED_PROJECT, buildHubUrl } from "../hub/termHub";
 import { knownPlace } from "../notify/places";
 import { REVIEW_PATH } from "../review/reviewModel";
@@ -22,7 +22,7 @@ export interface Yours {
   readonly url: string;
 }
 
-/** `phone`: there a project is a filter of one page, so a tap never leads away from it. Null: not known here. */
+/** `phone`: there a project is a filter of one page, so a tap never leads away from it; not in an app of one group. Null: not known here. */
 export function yours(term: string, scope: Scope | null, phone: boolean): Yours | null {
   const at = knownPlace(term);
   if (at === null) return null;
@@ -55,7 +55,7 @@ export default function PushHost(): null {
       const said = e.data as { type?: unknown; term?: unknown; review?: unknown; kind?: unknown } | null;
       if (said?.type === "kb-yours?" && typeof said.term === "string") {
         const at = here.current;
-        e.ports[0]?.postMessage(yours(said.term, scopeAt(at.pathname, at.search), at.phone));
+        e.ports[0]?.postMessage(yours(said.term, scopeAt(at.pathname, at.search), at.phone && appScope() === null));
         return;
       }
       if (said?.type !== "kb-open-terminal") return;

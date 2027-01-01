@@ -13,6 +13,8 @@ const confirmMock = vi.hoisted(() => vi.fn<(o: { title: string; body: unknown })
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock, useConfirmOptional: () => confirmMock }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../peek", () => ({ usePeekTrigger: () => ({}) }));
+const putOnPhone = vi.hoisted(() => vi.fn<(scope: unknown) => void>());
+vi.mock("../hub/windowApp", async (real) => ({ ...(await real<typeof import("../hub/windowApp")>()), putOnPhone }));
 vi.mock("../ticketStash", () => ({ premintTicket: vi.fn() }));
 
 import { __resetToasts, peekToasts } from "../../lib/toast";
@@ -157,6 +159,19 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("on a phone", () => {
+  it("a group can be put there from its menu, and no heading gets a menu for it", async () => {
+    await mount({ phone: true });
+    fireEvent.click(screen.getAllByTestId("group-menu")[0]);
+    expect(screen.getByRole("menuitem", { name: "Put on the phone" })).toBeTruthy();
+    expect(screen.queryByTestId("order-menu")).toBeNull();
+    cleanup();
+    await mount();
+    fireEvent.click(screen.getAllByTestId("group-menu")[0]);
+    expect(screen.queryByRole("menuitem", { name: "Put on the phone" })).toBeNull();
+  });
 });
 
 describe("Move to group", () => {
@@ -317,6 +332,36 @@ describe("the menu of a group's heading", () => {
     expect(screen.queryByTestId("group-menu-keep")).toBeNull();
     fireEvent.click(screen.getByTestId("group-menu-new"));
     expect(onNew).toHaveBeenCalledWith("g1");
+  });
+
+  it("one an agent made is kept before it is put on the phone, and is not put there when that is refused", async () => {
+    groups = [mkGroup("g1", "Corpora", { made_by: { by: "command", harness: "omp" } })];
+    await mount({ phone: true });
+    const press = (): void => {
+      openMenu();
+      fireEvent.click(screen.getByTestId("put-on-phone"));
+    };
+    putOnPhone.mockClear();
+    refuse = { status: 503, body: { type: "urn:kb:errors:group-runner-unavailable", title: "Not now", detail: "The terminal runner does not answer." } };
+    press();
+    await waitFor(() => expect(lastToast()).toMatchObject({ kind: "err", msg: "Corpora is not put on the phone: The terminal runner does not answer." }));
+    expect(putOnPhone).not.toHaveBeenCalled();
+
+    let keptThen: boolean | undefined;
+    putOnPhone.mockImplementationOnce(() => void (keptThen = groups?.[0].kept));
+    press();
+    await waitFor(() => expect(putOnPhone).toHaveBeenCalledWith({ group: "g1" }));
+    expect(keptThen).toBe(true);
+    expect(changes().slice(-1)[0]).toMatchObject({ method: "PATCH", path: "/api/groups/g1", body: { keep: true } });
+  });
+
+  it("the operator's own goes on the phone as it is", async () => {
+    await mount({ phone: true });
+    putOnPhone.mockClear();
+    openMenu();
+    fireEvent.click(screen.getByTestId("put-on-phone"));
+    expect(putOnPhone).toHaveBeenCalledWith({ group: "g1" });
+    expect(changes()).toEqual([]);
   });
 
   it("renames it in place", async () => {

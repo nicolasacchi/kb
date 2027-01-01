@@ -282,6 +282,31 @@
     font: inherit;
     cursor: pointer;
   }
+  /* WINDOWS: how this group or project gets an icon on the phone (terminal/hub/PutOnPhone.tsx). */
+  .kb-hub__app {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pad-3);
+    color: var(--ink-mute);
+    font-size: var(--fs-sm);
+  }
+  .kb-hub__app > p {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .kb-hub__app-btn {
+    flex: none;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+    border: 1px solid var(--accent-fill);
+    border-radius: var(--radius-md);
+    background: var(--accent-fill);
+    color: var(--accent-fill-fg);
+    font: inherit;
+    cursor: pointer;
+  }
 }
 @media (max-width: 860px) and (prefers-reduced-motion: no-preference) {
   .kb-hub__fab {

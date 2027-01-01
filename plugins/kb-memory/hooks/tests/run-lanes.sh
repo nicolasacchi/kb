@@ -24,7 +24,7 @@
 #   --list  print "<lane> <script>" for every script and exit.
 set -u
 
-EXPECTED=18
+EXPECTED=19
 
 LANE_1=(
   # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
@@ -56,6 +56,8 @@ LANE_3=(
   test-omp-left.sh
   # The wake sentence on `kb desk`, for a Claude Code and an omp session start.
   test-wake-desk.sh
+  # The weekly care of the memories (python3 stdlib; fake kb, claude and omp).
+  test-memory-care.sh
   # The start text on the groups of terminals, for both as well.
   test-wake-group.sh
   # WAYS-ACT - the sentence at the start of another way, for both tools.

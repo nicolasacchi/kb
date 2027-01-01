@@ -758,6 +758,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/groups/new", post(terminal::groups::make))
         .route("/groups/place", post(terminal::groups::place))
         .route("/groups/{id}", patch(terminal::groups::patch))
+        // A window of one group or project as an app on a phone: its manifest and
+        // icons. Terminal tier, with the gate for what a browser asks for itself.
+        .route(
+            "/windows/{kind}/{key}/{file}",
+            get(terminal::window_app::get),
+        )
         // The operator's rules for new sessions (same tier, same gate).
         .route("/term-rules", get(terminal::rules::list))
         .route("/term-rules", put(terminal::rules::write))

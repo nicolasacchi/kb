@@ -32,6 +32,7 @@ mod public_mirror;
 mod pull;
 mod push;
 mod reindex;
+mod secret;
 mod sessions_handoff;
 mod sessions_scrub;
 mod slate_watch_runs;

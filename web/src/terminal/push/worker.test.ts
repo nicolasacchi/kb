@@ -94,6 +94,28 @@ describe("a push message", () => {
     ]);
   });
 
+  it("memories that wait are a number, and a tap leads to the page that asks about them", async () => {
+    for (const count of [3, 1, undefined]) await push({ v: 1, kind: "tocheck", count, name: "", project: "" });
+    await push({ v: 1, kind: "quiet", finished: 0, asks: 0, reopen: 0, names: [], tocheck: true });
+    await push({ v: 1, kind: "quiet", finished: 1, asks: 0, reopen: 0, names: ["A"], tocheck: true });
+    expect(showNotification.mock.calls.map((c) => [c[0], c[1].data])).toEqual([
+      ["3 memories wait for your answer", { term: null, review: false, memories: true }],
+      ["1 memory waits for your answer", { term: null, review: false, memories: true }],
+      ["Some memories wait for your answer", { term: null, review: false, memories: true }],
+      ["While it was quiet: memories wait for your answer", { term: null, review: false, memories: true }],
+      ["While it was quiet: 1 finished, memories wait for your answer", { term: null, review: true }],
+    ]);
+    const tapped = () => start()("notificationclick", { notification: { close: vi.fn(), data: { term: null, review: false, memories: true } } });
+    pages = [page("/terminals")];
+    await tapped();
+    expect(openWindow.mock.calls).toEqual([["/memory"]]);
+    expect(pages[0].postMessage).not.toHaveBeenCalled();
+    pages = [page("/terminals"), page("/memory?sort=new")];
+    await tapped();
+    expect(pages[1].focus).toHaveBeenCalledOnce();
+    expect(openWindow).toHaveBeenCalledOnce();
+  });
+
   it("a timed launch that went wrong is said by its name, also over a page in use", async () => {
     pages = [page("/terminals", true)];
     await push({ v: 1, kind: "notstarted", name: "Morning", project: "" });
@@ -279,6 +301,21 @@ describe("a tap", () => {
       }
       expect(sent(other)).toEqual([]);
       expect(openWindow).not.toHaveBeenCalled();
+    });
+
+    it("knows the pages of a group that is an app of its own", async () => {
+      const app = answering("/w/g/g_0123456789ab/terminals/t4", { fits: 1, url });
+      pages = [answering("/terminals/t3", { fits: 3, url }), app];
+      await tap("t1");
+      expect(sent(app)).toEqual([{ type: "kb-open-terminal", term: "t1" }]);
+      expect(app.focus).toHaveBeenCalledOnce();
+      await tap("t4");
+      expect(sent(app)).toHaveLength(1);
+      expect(app.focus).toHaveBeenCalledTimes(2);
+      // A document open in it is no page of the terminals.
+      pages = [page("/w/g/g_0123456789ab/a/notes/x.html")];
+      await tap("t1");
+      expect(openWindow.mock.calls).toEqual([["/terminals/t1"]]);
     });
 
     it("opens a new one when all of them are about something else", async () => {

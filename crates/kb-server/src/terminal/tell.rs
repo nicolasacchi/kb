@@ -11,6 +11,10 @@
 //! that of the terminal tier: the CLI comes with the daemon's token, which that
 //! tier refuses. It types nothing, starts nothing and reads nothing.
 //!
+//! The same route takes `{"memories": N}` (`kb tell --memories N`) from a timed run,
+//! which is in no terminal: so many memories wait for an answer on the Memory page.
+//! It carries a number and no word, and goes once an hour at most.
+//!
 //! Memory only (LF-7): the line is on the row, and of what was sent [`TellBook`]
 //! keeps an hour of times and hashes. No log line, event or index has the text,
 //! and no refusal repeats it.
@@ -52,12 +56,30 @@ const ERR_TELL_TOO_MANY: &str = "urn:kb:errors:tell-too-many";
 /// `urn:kb:errors:tell-failed` — it is not known what became of it (500).
 const ERR_TELL_FAILED: &str = "urn:kb:errors:tell-failed";
 
+/// Under this name the book has what was said of the memories: no session id.
+const OF_MEMORIES: &str = "(memories)";
+/// Most memories one message counts: a weekly look brings three at most.
+const MAX_MEMORIES: usize = 3;
+
 /// `POST /api/tell` body. No `Debug`: it holds the text.
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum TellAsk {
+    Line(LineAsk),
+    Memories(MemoriesAsk),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TellAsk {
+struct LineAsk {
     term: String,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoriesAsk {
+    memories: usize,
 }
 
 /// The answer: on how many devices the line is, and where it waits.
@@ -161,6 +183,12 @@ impl TellBook {
         }
     }
 
+    /// The answer to what was last said for `session` within the hour.
+    fn lately(&self, session: &str, now: i64) -> Option<TellAnswer> {
+        let mut own = self.0.iter().rev().filter(|s| s.session == session);
+        own.find(|s| now - s.at_unix < HOUR_SECS).map(|s| s.answer)
+    }
+
     fn note(&mut self, session: &str, text: &str, now: i64, answer: TellAnswer) {
         self.0.push_back(Sent {
             at_unix: now,
@@ -239,6 +267,28 @@ async fn deliver(
     Ok(answer)
 }
 
+/// So many memories wait for an answer. Once an hour: asked again it says what
+/// became of the first one.
+async fn deliver_memories(state: &Arc<KbHandles>, count: usize) -> Result<TellAnswer, NotTold> {
+    let mut book = state.terminals.tells.lock().await;
+    let now = now_unix();
+    if let Some(answer) = book.lately(OF_MEMORIES, now) {
+        return Ok(answer);
+    }
+    if let Look::Waits(full) = book.look(OF_MEMORIES, "", now) {
+        return Err(NotTold::TooMany(full));
+    }
+    let answer = TellAnswer::from(push::say_to_check(state, count, now).await);
+    book.note(OF_MEMORIES, "", now, answer);
+    tracing::info!(
+        sent = answer.sent,
+        waiting = answer.waiting,
+        missed = answer.missed,
+        "tell: memories wait for an answer"
+    );
+    Ok(answer)
+}
+
 fn no_line(why: NotALine) -> Response<Body> {
     let bad = |what| problem(ERR_BAD_TELL, StatusCode::BAD_REQUEST, "Bad Request", what);
     match why {
@@ -286,18 +336,33 @@ fn too_many(full: Full, now: i64) -> Response<Body> {
 }
 
 /// `POST /api/tell` — one line to the operator's devices and onto the row of the
-/// terminal it is from.
+/// terminal it is from; or that memories wait for an answer.
 pub async fn tell(State(state): State<Arc<KbHandles>>, body: Bytes) -> Response<Body> {
     let ask: TellAsk = match parse_body(&body) {
         Ok(ask) => ask,
         Err(e) => return e,
     };
-    let line = match ToldLine::parse(&ask.text, now_unix()) {
-        Ok(line) => line,
-        Err(why) => return no_line(why),
-    };
     // Detached: a client that goes away never leaves a line sent and not noted.
-    let task = tokio::spawn(async move { deliver(&state, &ask.term, line).await });
+    let task = match ask {
+        TellAsk::Memories(MemoriesAsk { memories }) => {
+            if !(1..=MAX_MEMORIES).contains(&memories) {
+                return problem(
+                    ERR_BAD_TELL,
+                    StatusCode::BAD_REQUEST,
+                    "Bad Request",
+                    "memories must be 1 to 3",
+                );
+            }
+            tokio::spawn(async move { deliver_memories(&state, memories).await })
+        }
+        TellAsk::Line(LineAsk { term, text }) => {
+            let line = match ToldLine::parse(&text, now_unix()) {
+                Ok(line) => line,
+                Err(why) => return no_line(why),
+            };
+            tokio::spawn(async move { deliver(&state, &term, line).await })
+        }
+    };
     match task.await {
         Ok(Ok(answer)) => no_store(axum::Json(answer).into_response()),
         Ok(Err(NotTold::NoSession)) => problem(
@@ -517,5 +582,38 @@ mod tests {
         assert_eq!(held[0].term.as_deref(), Some(TERM));
         assert_eq!(held[0].session.as_deref(), Some(SID));
         assert_eq!(told(state).as_deref(), Some("It is live"));
+    }
+
+    async fn post_memories(state: &Arc<KbHandles>, body: &str) -> (u16, serde_json::Value) {
+        let resp = tell(State(Arc::clone(state)), Bytes::from(body.to_string())).await;
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await;
+        (status, serde_json::from_slice(&bytes.unwrap()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn memories_that_wait_need_no_terminal_and_are_said_once_an_hour() {
+        let rig = rig().await;
+        let state = &rig.state;
+        // A number from 1 to 3, and nothing beside it.
+        for body in [
+            r#"{"memories":0}"#,
+            r#"{"memories":4}"#,
+            r#"{"memories":-1}"#,
+            r#"{"memories":1,"text":"x"}"#,
+            r#"{"memories":1,"term":"abcd1234","text":"x"}"#,
+        ] {
+            assert_eq!(post_memories(state, body).await.0, 400, "{body}");
+        }
+        let nobody = serde_json::json!({"sent": 0, "waiting": 0, "missed": 0});
+        let said = post_memories(state, r#"{"memories":2}"#).await;
+        assert_eq!(said, (200, nobody.clone()));
+        let again = post_memories(state, r#"{"memories":3}"#).await;
+        assert_eq!(again, (200, nobody));
+        let book = state.terminals.tells.lock().await;
+        assert_eq!(book.0.len(), 1, "the second one was not sent");
+        let at = book.0[0].at_unix;
+        assert!(book.lately(OF_MEMORIES, at + HOUR_SECS - 1).is_some());
+        assert!(book.lately(OF_MEMORIES, at + HOUR_SECS).is_none());
     }
 }

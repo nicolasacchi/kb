@@ -1,0 +1,11 @@
+[Unit]
+Description=kb: the weekly care of the memories
+
+[Timer]
+OnCalendar=Sat 10:00
+# A machine that was off catches up at its next start.
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

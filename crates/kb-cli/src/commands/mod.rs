@@ -69,6 +69,7 @@ pub mod resurface;
 pub mod search;
 pub mod search_groups;
 mod search_words;
+pub mod secret;
 pub mod session_bundle;
 pub mod session_link;
 pub mod session_processes;

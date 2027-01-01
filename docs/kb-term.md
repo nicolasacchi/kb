@@ -2024,7 +2024,9 @@ Or keep a bookmark:
 | `/terminals` | everything |
 
 The first two only open the window: the page goes on at once at the ordinary address, and
-Back does not stop on them. With both words in an address the group counts.
+Back does not stop on them. With both words in an address the group counts. With a slash and a
+page behind them (`/w/g/<group id>/terminals`) the window stays at that address: that is
+[the app on a phone](#an-icon-on-the-phone-for-one-group).
 
 - **It stays what it is.** The column, its keys, the list of Alt+J, Alt+Down / Alt+Up,
   `[` `]`, the counts and the way back all keep to that project or group, also after a reload.
@@ -2065,6 +2067,54 @@ window: a new window opens where you are, in every window manager, so no rule is
 its only tab, because a window has the title of the tab in front. For more, kb gives two things
 that do not change: the address, and a title that begins with `<name>: `. Examples for some
 desktops, a key and an entry for the menu are in [desktop.md](desktop.md).
+
+#### An icon on the phone for one group
+
+On an Android phone with Chrome a group or a project can have an icon of its own beside the
+one of kb. It opens that group only, without an address bar, and is an entry of its own in the
+list of open apps. Nothing changes for who does not use it.
+
+**Put it there.** Open kb in Chrome, not from its icon. On the Terminals page open the menu of
+the group's heading and press **Put on the phone**. For a project press its chip among the filters,
+then the menu of the page (the three dots at the top). The page of that group or project opens, at
+an address of its own, with a line at the top:
+
+- It has the button **Install**: press it.
+- It has no button: open the menu of Chrome, **Add to Home screen**, **Install**.
+
+A group that an agent made is kept by this, as with **Keep** in its menu: else kb would close it
+when its last terminal ends, and the icon would lead to nothing.
+
+**kb is installed already, or Chrome offers only a shortcut.** The app of kb covers every address
+of kb, so Chrome takes the page of a group for a part of it and does not offer to install it.
+Remove the icon of kb, put the groups on the phone first, and add kb last. The icons do not
+disturb each other after that. A group that comes later needs the same: remove kb, add the group,
+add kb again. A shortcut is no app: it opens in Chrome with its address bar.
+
+- **The icon** has one to three letters or digits of the name on a colour: `Web shop` is WS. A
+  name without a letter the font has (emoji only, Chinese, Arabic) has a drawing instead. A project has its
+  colour of the left column. One named `kb`, as the app, is `kb terminals` there, with KT. The pictures you choose for projects there are kept in that
+  browser only, so the icon does not have them.
+- **What opens in it.** The list shows the terminals of that group, and every page of kb works
+  inside: a terminal, a document, the search, a session. Each stands under `/w/g/<id>/` or
+  `/w/p/<project>/`. Back goes one page back, and from the first page out of the app.
+- **What opens with a thin bar, or in Chrome.** Everything outside that address: **Show
+  everything**, a link that opens a new tab, a site that is not kb. Back or the cross of the bar leads
+  back to the group.
+- **No other project is offered there.** Alt+J and the switcher still have the others, under
+  Elsewhere, and one chosen there opens in the same app.
+- **A group that is closed or gone:** the page says so, and **Show everything** leads to all
+  terminals. A closed one can be opened again there. Remove the icon by hand.
+- **Another name.** The page has it at once. The name and the icon on the phone follow only when
+  Android renews the app: Chrome looks at most once a day, when the app is opened, and may wait
+  until the phone is charging and on Wi-Fi. To have it at once, remove the icon and add it again.
+- **A notification** is the same one as before, and comes once. When an app of a group is open and
+  the terminal belongs to it, a tap opens it there. When no page of kb is open, Android chooses
+  among the installed apps of kb, which is not always the one of the group.
+- **Settings are shared.** All of them are one site to Chrome: one login, one switch for
+  notifications, one set of drafts.
+- **Needs** HTTPS, like every app of a browser. The entry is in the phone layout only, and not
+  inside an installed app. An iPhone is not tested.
 
 #### Named groups
 
@@ -4710,6 +4760,9 @@ me**, off by default and set on each device.
   [Go on by itself](#go-on-by-itself) deals with it, it comes only when kb gives up.
 - **When a pull request is merged** that you asked an agent to merge with **Merge when
   green**. In the quiet hours this is not kept.
+- **When memories wait for your answer**: a number, sent by the
+  [weekly care](../plugins/kb-memory/care/README.md) when it found something. A tap opens
+  the Memory page. In the quiet hours it waits for the message at their end.
 - **When memory runs out** and kb frees none by itself, one message names the terminal
   the machine would stop next (see
   [terminal-pause.md](terminal-pause.md#when-memory-runs-out)). In the quiet hours it

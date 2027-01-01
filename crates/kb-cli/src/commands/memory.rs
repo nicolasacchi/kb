@@ -1465,6 +1465,7 @@ fn render_dupes(body: &serde_json::Value) -> String {
 pub async fn triage(
     kb: Option<&str>,
     limit: Option<usize>,
+    reasons: Option<&str>,
     daemon: Option<&str>,
     bearer: Option<&str>,
     json: bool,
@@ -1478,6 +1479,9 @@ pub async fn triage(
     }
     if let Some(l) = limit {
         q.push(("limit", l.to_string()));
+    }
+    if let Some(r) = reasons {
+        q.push(("reasons", r.to_string()));
     }
     if !q.is_empty() {
         req = req.query(&q);

@@ -1163,6 +1163,8 @@ pub struct KbHandles {
     pub live_registry: Arc<crate::live_registry::LiveRegistry>,
     /// The names a person gave to sessions. See `crate::session_names`.
     pub session_names: crate::session_names::SessionNames,
+    /// How far the index of all that was said is. See `crate::said`.
+    pub(crate) said: crate::said::Said,
     /// BPH-B2 -- the memory-only ring behind `/api/client-errors`.
     pub client_errors: Arc<crate::client_errors::ClientErrorRing>,
     /// kbt2 DISP12 — the dispatch ledger handle, opened lazily on first use
@@ -1662,6 +1664,7 @@ impl KbHandles {
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
             session_names,
+            said: Default::default(),
             client_errors: Arc::new(crate::client_errors::ClientErrorRing::new()),
             dispatch_ledger: std::sync::OnceLock::new(),
             dispatch_start: Default::default(),

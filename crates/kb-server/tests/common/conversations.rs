@@ -4,7 +4,8 @@
 
 use super::fake_runner::{spawn_fake, Fake};
 use kb_core::config::{
-    DaemonSection, DefaultsSection, KbConfig, KbSection, TerminalSection, UiSection,
+    DaemonSection, DefaultsSection, KbConfig, KbSection, SessionsSection, TerminalSection,
+    UiSection,
 };
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
@@ -51,11 +52,24 @@ fn section(path: std::path::PathBuf) -> KbSection {
 pub struct Daemon {
     pub fake: Fake,
     pub addr: SocketAddr,
+    /// The index of all that was said, where it is kept.
+    pub said: std::path::PathBuf,
+    /// The folder of the captures.
+    pub source: std::path::PathBuf,
     _tmp: tempfile::TempDir,
 }
 
 /// A daemon over one corpus of `files`, with every one of `sessions` known.
 pub async fn boot(files: &[(String, String)], sessions: &[&str]) -> Daemon {
+    boot_with(files, sessions, SessionsSection::default()).await
+}
+
+/// [`boot`] with a `[sessions]` of its own.
+pub async fn boot_with(
+    files: &[(String, String)],
+    sessions: &[&str],
+    section_of_sessions: SessionsSection,
+) -> Daemon {
     let fake = spawn_fake();
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join(KB);
@@ -65,7 +79,7 @@ pub async fn boot(files: &[(String, String)], sessions: &[&str]) -> Daemon {
     }
     let daemon_name = format!("past-{}", tmp.path().file_name().unwrap().to_string_lossy());
     let mut kb: BTreeMap<KbName, KbSection> = BTreeMap::new();
-    kb.insert(KbName::new(KB).unwrap(), section(source));
+    kb.insert(KbName::new(KB).unwrap(), section(source.clone()));
     let cfg = KbConfig {
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
@@ -80,9 +94,11 @@ pub async fn boot(files: &[(String, String)], sessions: &[&str]) -> Daemon {
             runner_socket: Some(fake.socket.clone()),
             ..Default::default()
         },
+        sessions: section_of_sessions,
         ..Default::default()
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    let said = paths.kb_said_file(&KbName::new(KB).unwrap());
     std::fs::create_dir_all(&paths.config).unwrap();
     std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -102,6 +118,8 @@ pub async fn boot(files: &[(String, String)], sessions: &[&str]) -> Daemon {
         fake,
         _tmp: tmp,
         addr,
+        said,
+        source,
     }
 }
 

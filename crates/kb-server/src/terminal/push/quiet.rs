@@ -138,6 +138,8 @@ impl Facts {
         match held.kind {
             Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed => {}
             Kind::Unsaved | Kind::Told => {}
+            // The page knows which are answered; asking it costs more than the line.
+            Kind::Tocheck => return true,
             Kind::Restarted => return self.reopen > 0,
             Kind::Notstarted | Kind::Unsent => return self.timer,
             // Kept by an earlier daemon.
@@ -222,6 +224,9 @@ pub(super) struct Digest {
     /// A timed launch went wrong. The page says which and why.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     timer: bool,
+    /// Memories wait for an answer. The page says how many.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tocheck: bool,
     names: Vec<String>,
 }
 
@@ -235,6 +240,7 @@ impl Digest {
         let timer = left
             .iter()
             .any(|h| matches!(h.kind, Kind::Notstarted | Kind::Unsent));
+        let tocheck = left.iter().any(|h| h.kind == Kind::Tocheck);
         let mut terms: Vec<&Held> = left
             .iter()
             .filter(|h| {
@@ -270,7 +276,7 @@ impl Digest {
             v: 1,
             kind: Kind::Quiet,
             term: match terms.as_slice() {
-                [one] if !restarted && !timer => one.term.clone(),
+                [one] if !restarted && !timer && !tocheck => one.term.clone(),
                 _ => None,
             },
             finished: terms.len() - asks - unsaved - stopped - told,
@@ -280,6 +286,7 @@ impl Digest {
             told,
             reopen: if restarted { reopen } else { 0 },
             timer,
+            tocheck,
             names: terms.iter().take(MAX_NAMES).map(|h| name(h)).collect(),
         }
     }
@@ -727,6 +734,18 @@ mod tests {
             ..Facts::default()
         };
         assert!(unread(true).holds(&timed) && !unread(false).holds(&timed));
+        // And so are memories that wait, which nothing in a terminal answers.
+        let memories = Held {
+            kind: Kind::Tocheck,
+            ..timed.clone()
+        };
+        let with_memories = [one[0].clone(), memories.clone()];
+        let message = Digest::of(&with_memories, 0, name);
+        assert_eq!(
+            (message.term, message.tocheck, message.finished),
+            (None, true, 1)
+        );
+        assert!(Facts::default().holds(&memories));
         let failed = [
             one[0].clone(),
             held(Kind::Limit, 2, 100),

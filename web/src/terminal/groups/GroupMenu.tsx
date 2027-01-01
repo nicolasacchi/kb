@@ -10,6 +10,7 @@ import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { timeAgo } from "../../lib/time";
 import { toast } from "../../lib/toast";
 import { isEndedRow } from "../hub/hubActions";
+import { usePhoneEntries } from "../hub/PutOnPhone";
 import type { HubRow } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import { automaticOrder, blockEntries } from "../order/OrderMenu";
@@ -34,10 +35,12 @@ function isOver(row: HubRow): boolean {
 export function GroupMenu({
   id,
   now,
+  phone,
   onNew,
   onRename,
 }: {
   id: string;
+  phone: boolean;
   /** Epoch milliseconds. */
   now: number;
   onNew: (group: string) => void;
@@ -47,6 +50,7 @@ export function GroupMenu({
   const confirm = useConfirmOptional();
   const all = useSwitchRows();
   const blocks = useContext(BlockOrderContext);
+  const onPhone = usePhoneEntries({ group: id }, phone);
   const group = useGroups(false).open.find((g) => g.id === id);
   if (group === undefined) return null;
   const { name, made_by: made } = group;
@@ -99,6 +103,7 @@ export function GroupMenu({
     ...(made !== undefined && !group.kept
       ? [{ id: "keep", label: "Keep", icon: <Icon.Check aria-hidden="true" />, onSelect: keep, attrs: { "data-testid": "group-menu-keep" } }]
       : []),
+    ...onPhone,
     ...blockEntries(qc, blocks, `group:${id}`),
     ...automaticOrder(qc, all.filter((r) => r.group === id && !r.groupAlone)),
     { id: "close", label: "Close group", icon: <Icon.X aria-hidden="true" />, onSelect: () => void close(), attrs: { "data-testid": "group-menu-close" } },

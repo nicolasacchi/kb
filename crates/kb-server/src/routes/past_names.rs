@@ -77,7 +77,9 @@ fn join(
     first.append(&mut found.sessions);
     found.sessions = first;
     for lane in silent {
-        if found.degraded.iter().all(|d| d.kb != lane.kb) {
+        // The index of what was said knows nothing of names.
+        let same = |d: &DegradedLane| d.kb == lane.kb && d.lane != crate::said::LANE;
+        if !found.degraded.iter().any(same) {
             found.degraded.push(lane);
         }
     }

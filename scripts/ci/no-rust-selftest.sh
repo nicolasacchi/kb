@@ -53,7 +53,7 @@ done <<< "$denied"
 # the audit's readers, named, so dropping one from the script fails here
 for p in web/src/api/generated/SearchHit.ts web-code/src/api/generated/TreeNode.ts \
          web/src/terminal/commands/defaults.json web/src/terminal/commands/merge.golden.json \
-         web/src/lib/artifactKeys.ts web-code/index.html; do
+         web/src/lib/artifactKeys.ts web/index.html web-code/index.html; do
   printf '%s\n' "$p" | expect run=true "audited Rust read $p"
 done
 
@@ -63,7 +63,7 @@ for p in webx/a web-codex/a uix/a tests/e2ex/a tests/fixtures/x.json tests/e2e s
   printf '%s\n' "$p" | expect run=true "near miss $p is not allowed"
 done
 for p in web/src/api/generated.ts web/src/api/generatedX/a.ts web/src/terminal/commands/defaults.json.bak \
-         web/src/lib/artifactKeys.ts.orig web-code/index.html.bak web-code/src/index.html web/index.html; do
+         web/src/lib/artifactKeys.ts.orig web-code/index.html.bak web-code/src/index.html web/index.html.bak; do
   printf '%s\n' "$p" | expect run=false "near miss $p is not a Rust read"
 done
 

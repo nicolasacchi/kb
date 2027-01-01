@@ -9,7 +9,8 @@
 //! message goes with the end of the turn that hears from them, or after
 //! [`crate::live_registry::AGENTS_WAIT_SECS`] if none comes.
 //! After a restart of the machine it sends one that says how many terminals can
-//! be reopened.
+//! be reopened. And once in a while one that says how many memories wait for an
+//! answer on the Memory page ([`super::tell`]).
 //!
 //! * A message says a kind, the terminal's id, its name and its project. Never
 //!   the question, a command, an answer or any other text of the session. ONE
@@ -85,6 +86,8 @@ const SEEN_CAP: usize = 1024;
 /// the end of a turn.
 const KEEP_ASK_SECS: u32 = 4 * 3600;
 const KEEP_FINISHED_SECS: u32 = 3600;
+/// That memories wait is as true tomorrow.
+const KEEP_TO_CHECK_SECS: u32 = 24 * 3600;
 /// Longest name and project in a message, in characters.
 const NAME_CHARS: usize = 80;
 const PROJECT_CHARS: usize = 40;
@@ -229,7 +232,7 @@ struct Message<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<&'a str>,
     /// After a restart: how many terminals can be reopened. Of a pull request:
-    /// its number.
+    /// its number. Of [`Kind::Tocheck`]: how many memories.
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     /// After a restart: how many of them had something running.
@@ -268,6 +271,8 @@ pub(crate) enum Kind {
     Unsaved,
     /// The machine runs out of memory, and this terminal would be stopped.
     Memory,
+    /// Memories wait for an answer of the operator. About no terminal.
+    Tocheck,
     Test,
     /// The one message at the end of the quiet hours ([`Digest`]).
     Quiet,
@@ -294,7 +299,8 @@ impl Kind {
             | Kind::Restarted
             | Kind::Notstarted
             | Kind::Unsent
-            | Kind::Unsaved => true,
+            | Kind::Unsaved
+            | Kind::Tocheck => true,
             Kind::Merged | Kind::Memory | Kind::Test | Kind::Quiet | Kind::Unknown => false,
         }
     }
@@ -314,6 +320,7 @@ impl Kind {
             Kind::Unsent => "unsent",
             Kind::Unsaved => "unsaved",
             Kind::Memory => "memory",
+            Kind::Tocheck => "tocheck",
             Kind::Test => "test",
             Kind::Quiet => "quiet",
             Kind::Unknown => "unknown",
@@ -641,6 +648,7 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
         | Kind::Unsent
         | Kind::Unsaved
         | Kind::Memory
+        | Kind::Tocheck
         | Kind::Test
         | Kind::Quiet
         | Kind::Unknown => false,
@@ -744,6 +752,7 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) -> Reached {
     let delivery = Delivery {
         keep_secs: match note.kind {
             Kind::Finished => KEEP_FINISHED_SECS,
+            Kind::Tocheck => KEEP_TO_CHECK_SECS,
             _ => KEEP_ASK_SECS,
         },
         topic: &topic,
@@ -938,6 +947,21 @@ pub(super) async fn say_told(
         project: project.unwrap_or_default(),
         count: None,
         text: Some(text.to_string()),
+        at_unix: now,
+    };
+    say(state, note).await
+}
+
+/// So many memories wait for an answer: a number and no word of them.
+pub(super) async fn say_to_check(state: &Arc<KbHandles>, count: usize, now: i64) -> Reached {
+    let note = Note {
+        kind: Kind::Tocheck,
+        term: None,
+        session: None,
+        name: None,
+        project: String::new(),
+        count: Some(count),
+        text: None,
         at_unix: now,
     };
     say(state, note).await

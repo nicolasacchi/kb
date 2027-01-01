@@ -1588,7 +1588,7 @@ prints a warning naming what it is about to delete. The daemon-wide
 members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, `term-pauses/`, `guest/`, the
 daemon JSON files) are restored only when the destination does not already have
 them; `--force` never replaces them. Not in a backup: `guest-access/` (the guest
-access log), `usage-counts/` (the usage counts), `guest-tokens/` and `reader-tokens/`. After a restore onto a new
+access log), `usage-counts/` (the usage counts), `said.db` of each corpus (made again), `guest-tokens/` and `reader-tokens/`. After a restore onto a new
 host, reader links and guest keys must be issued again.
 
 ## Bearer-token auth (v0.4)

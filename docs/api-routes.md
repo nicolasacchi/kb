@@ -454,3 +454,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/usage-limits` | `terminal::usage_limits::get` |
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
+| GET | `/api/windows/{kind}/{key}/{file}` | `terminal::window_app::get` |

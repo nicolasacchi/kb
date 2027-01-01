@@ -161,6 +161,11 @@ recall_args=()
   HOOK_FIT_JQ=""
 }
 hook_deadline_init
+# Keys and passwords (`kb secret`, docs/secrets.md): the CLI writes the line, and
+# only on a machine with a password manager or a configuration for one. Asked
+# before the line below, which can hide the configuration folder; read further
+# down, so that it takes no time from the recall. An older `kb` prints nothing.
+exec 8< <(run_to 1 kb secret ls --hint </dev/null 2>/dev/null)
 hook_kb_daemon_env
 # v0.44 X4 — attribute every shell `kb` write of this session (also lands in
 # $CLAUDE_ENV_FILE so the agent's own Bash tool calls inherit it).
@@ -389,6 +394,10 @@ elif [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and name it in your answer, and it appears there too.'
 fi
 
+# The line on keys asked for above. One line: a vault's name is in it.
+secret_block="$(head -n 1 <&8)"
+exec 8<&-
+
 # The named groups of terminals (`kb group`, docs/kb-term.md): the CLI writes the
 # text, and only while this terminal has no place. One chance per start: nothing
 # after a compaction. Claude says so in `source`; kb-omp.ts sets KB_GROUP_HINT=0,
@@ -445,11 +454,11 @@ ctx_max=0
 [ "$is_claude" = "1" ] && [ -n "${HOOK_FIT_JQ:-}" ] && ctx_max=9500
 
 jq -n --argjson max "$ctx_max" --arg protocol "$protocol" --arg turn "$turn_block" \
-  --arg way "$way_block" --arg tell "$tell_block" --arg desk "$desk_block" --arg group "$group_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
+  --arg way "$way_block" --arg tell "$tell_block" --arg desk "$desk_block" --arg secret "$secret_block" --arg group "$group_block" --arg index "${index:-}" --arg pending "${pending_block:-}" \
   --arg slate "${slate_text:-}" --arg skew "${skew_block:-}" --arg chores "${chores_block:-}" \
   "${HOOK_FIT_JQ:-def units: 0; def lines_within(\$n): .; def fit_posts(\$room; \$intro): .;}"'
   def text($index; $slate):
-    $protocol + ([$way, $turn, $tell, $desk, $group, $index, $pending, $slate, $skew, $chores]
+    $protocol + ([$way, $turn, $tell, $desk, $secret, $group, $index, $pending, $slate, $skew, $chores]
       | map(select(. != "") | "\n\n" + .) | add // "");
   text($index; $slate) as $all
   | (if $max == 0 or ($all | units) <= $max then $all

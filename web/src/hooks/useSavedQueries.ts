@@ -5,6 +5,7 @@ import {
   upsertSavedQuery,
 } from "../api/client";
 import { toast } from "../lib/toast";
+import { routePath } from "../terminal/hub/scopeHere";
 
 // v0.12 Q4-lite → v0.13 Q4 full.
 //
@@ -139,7 +140,7 @@ export function useSavedQueries(): UseSavedQueriesResult {
     const fresh: SavedQuery = {
       name: trimmed,
       search: override?.search ?? window.location.search,
-      path: override?.path ?? window.location.pathname,
+      path: override?.path ?? routePath(),
       saved_at: Math.floor(Date.now() / 1000),
     };
     filtered.unshift(fresh);
@@ -179,7 +180,7 @@ export function useSavedQueries(): UseSavedQueriesResult {
 
   const matchesCurrent = useCallback((): SavedQuery | undefined => {
     if (typeof window === "undefined") return undefined;
-    const here = window.location.pathname;
+    const here = routePath();
     const hereSearch = window.location.search;
     return queries.find((q) => q.path === here && q.search === hereSearch);
   }, [queries]);

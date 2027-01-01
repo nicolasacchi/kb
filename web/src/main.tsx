@@ -8,6 +8,8 @@ import { applyPrefs, followOtherTabs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
 import { sse } from "./api/sse";
 import { startBackAgain } from "./terminal/backAgain";
+import { appBase, routePath } from "./terminal/hub/scopeHere";
+import { startWindowApp } from "./terminal/hub/windowApp";
 import { startTerminalLink } from "./terminal/openLink";
 import { seedPhoneDirectFromUrl } from "./terminal/phone/directSeed";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -104,9 +106,11 @@ followOtherTabs();
 // subscriptions wire onto every daemon source, current and future).
 startSseInvalidationBridge();
 
+// A group or project as an app of its own: before anything reads the address.
+startWindowApp();
 // The address of a terminal: its code and its list are asked for now, side by side, not one after the other
 // as the page draws.
-const terminalReady = startTerminalLink(window.location, queryClient);
+const terminalReady = startTerminalLink({ pathname: routePath(), search: window.location.search }, queryClient);
 // A terminal that waits for its next try hears from the page's own traffic that the daemon answers again.
 startBackAgain(queryClient, sse);
 
@@ -132,7 +136,7 @@ const render = (): void => reactRoot.render(
       renderFallback={(error) => <ShellCrashCard error={error} />}
     >
       <BootMark />
-      <BrowserRouter>
+      <BrowserRouter basename={appBase()}>
         <QueryClientProvider client={queryClient}>
           <App />
         </QueryClientProvider>

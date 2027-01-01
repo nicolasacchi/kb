@@ -1402,6 +1402,13 @@ fn now_unix() -> i64 {
 // For the rest of the daemon
 // ---------------------------------------------------------------------------
 
+/// The name of a group, also of a closed one; `None` when there is none with this
+/// id. `Err`: the answer when the file cannot be read.
+pub(crate) async fn name_of(state: &KbHandles, id: &str) -> Result<Option<String>, Response<Body>> {
+    let doc = read(state).await.map_err(refused)?;
+    Ok(doc.group(id).map(|g| g.name.clone()))
+}
+
 /// The group of each row of the terminals list, only when it is known and open: a
 /// row of any other stands under its project, so none is lost.
 pub(crate) async fn name_rows(state: &KbHandles, items: &mut [TermItem]) {

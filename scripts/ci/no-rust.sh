@@ -98,6 +98,9 @@ RUST_READ_EXACT=(
   # read by a unit test of crates/kb-server/src/routes/artifact.rs (the web
   # key whitelist must equal the server's)
   "web/src/lib/artifactKeys.ts"
+  # include_str! in a unit test of crates/kb-server/src/routes/spa.rs (the
+  # manifest link that the page of a group or project has replaced)
+  "web/index.html"
   # read by a unit test of crates/kb-code-server/src/spa.rs (no inline script)
   "web-code/index.html"
 )

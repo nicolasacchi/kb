@@ -1186,7 +1186,7 @@ mod tests {
     fn cfg_for(dir: &Path) -> SessionsSection {
         SessionsSection {
             live_transcripts_dir: Some(dir.to_path_buf()),
-            live_window_secs: None,
+            ..Default::default()
         }
     }
 

@@ -30,11 +30,16 @@ export function questionKey(item: MemoryTriageItem): string {
   return `${item.reason_kind}:${memoryKey(item)}${other}${comment}`;
 }
 
+/** How a report begins that says no word is wrong (`NOT_NEEDED` of plugins/kb-memory/care/kb-memory-care). */
+const NOT_NEEDED = "Not needed any more: ";
+const isSpare = (item: MemoryTriageItem) => item.flag_reason?.startsWith(NOT_NEEDED) === true;
+
 type Words = { title: string; yes: string; no: string };
 
 function wordsOf(item: MemoryTriageItem): Words {
   switch (item.reason_kind) {
     case "flagged":
+      if (isSpare(item)) return { title: "Is this one still needed?", yes: "Forget it", no: "Keep it" };
       return { title: "An agent says this is wrong", yes: "Forget it", no: "It is right" };
     case "superseded_not_forgotten":
       return { title: "A newer memory replaces this one", yes: "Forget the old one", no: "Not now" };
@@ -161,7 +166,7 @@ export default function MemoryCheck({
       await resolveComment(item.kb, item.id, item.flag_comment_id);
       moved.current = true;
       setAnswered((prev) => new Set(prev).add(key));
-      toast.ok("Noted: this memory is right.");
+      toast.ok(isSpare(item) ? "Kept." : "Noted: this memory is right.");
       void queryClient.invalidateQueries({ queryKey: ["memories"] });
     } catch (e) {
       toast.err(`This was not saved: ${e instanceof Error ? e.message : String(e)}`);

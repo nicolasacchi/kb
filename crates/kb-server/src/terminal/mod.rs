@@ -90,6 +90,7 @@ pub mod usage_by_session;
 pub mod usage_limits;
 pub(crate) mod way;
 pub(crate) mod when_done;
+pub mod window_app;
 pub mod wire;
 pub mod ws;
 

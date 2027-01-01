@@ -256,6 +256,13 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb slate drop 41 'no longer in play'   # your own freely; another live session's with --anyway\n\
              kb slate delta --json                  # what changed since your cursor",
         ),
+        "secret" => Some(
+            "kb secret ls                                        # names and fields, no values\n\
+             kb secret run STRIPE_KEY='shop test' -- ./deploy.sh  # the field \"password\" of that entry\n\
+             kb secret run DB_USER=db/username DB_PASS=db -- ./migrate\n\
+             kb secret new 'shop webhook'                        # makes one; prints only that it is saved\n\
+             kb secret save 'shop test' --replace                 # the key comes on stdin",
+        ),
         "ebook" => Some(
             "kb ebook stories/lighthouse --kb notes                  # what the book would hold\n\
              kb ebook stories/lighthouse --kb notes -o lighthouse.epub\n\

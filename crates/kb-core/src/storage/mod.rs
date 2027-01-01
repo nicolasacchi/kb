@@ -5,6 +5,7 @@
 pub mod actor;
 pub mod backup;
 pub mod lance;
+pub mod said;
 pub mod schema;
 pub mod sqlite;
 

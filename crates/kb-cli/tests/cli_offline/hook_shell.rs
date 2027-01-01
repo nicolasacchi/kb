@@ -244,6 +244,12 @@ fn wake_hook_tells_agents_in_a_terminal_how_to_tell_the_operator() {
     run("test-wake-tell.sh");
 }
 
+/// The line on keys and passwords is for every agent, where the CLI has one.
+#[test]
+fn wake_hook_passes_on_the_line_on_keys() {
+    run("test-wake-secret.sh");
+}
+
 /// And the one on `kb desk`, for Claude Code and omp alike.
 #[test]
 fn wake_hook_tells_agents_in_a_terminal_how_to_show_the_operator_a_page() {

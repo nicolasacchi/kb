@@ -452,12 +452,37 @@ everywhere already.
 |---|---|---|---|
 | `live_transcripts_dir` | path | unset (Tier-1 off) | Directory holding `<claude-project-slug>/<session_id>.jsonl` live transcripts — point this at `~/.claude/projects` (Claude Code's own transcript dir). `~`/`~/rest` is tilde-expanded at read time; anything else is used verbatim (resolved against the daemon's cwd, like every other path in this file). |
 | `live_window_secs` | u64 | `120` | Seconds since a live transcript's last write before the presence probe drops it from the `live` set. `0` is accepted but warned on — it makes every transcript instantly read not-live regardless of recency (unset `live_transcripts_dir` instead to disable Tier-1). |
+| `everything_said` | bool | `false` | Keep a word index of all that was said in the captured conversations, so that a sentence is found in the middle of a long one too. See below. |
 
 ```toml
 [sessions]
 live_transcripts_dir = "~/.claude/projects"
 # live_window_secs = 120   # default; rarely needs changing
+# everything_said = true
 ```
+
+**All that was said (`everything_said`).** The index of a corpus has 32 KiB of a long
+transcript, tool output included, so a sentence in the middle can be missed. With this key
+the daemon keeps `<state>/<kb>/said.db`, a word index of what the person and the agents
+wrote (no tool text, no thinking), after the secrets scrub. `POST /api/sessions/find`, and
+with it the page Search, `kb search` and the past conversations of the page Terminals, uses
+it to know which captures to read; what is shown is read in the capture as before.
+
+- It is filled beside everything else, one capture at a time, the newest first, resting as
+  long as it works (about 25 minutes for 12,700 captures of 6 GB), and goes on after a
+  restart. Until the old ones are in it, the answer is
+  `partial` with the lane `said` in `degraded`.
+- It follows the captures within seconds: new, replaced, deleted, `kb sessions rescrub`.
+  A word that was taken out is also removed from the bytes of the file, at most ten
+  minutes later.
+- Size: about 0.7 byte for each byte said, that is about 80 MB for 12,700 captures of 6 GB.
+- It can be deleted at any time and is made again. It is in no backup. Switched off, the
+  next start deletes it. Before you go back to a version without this key, switch it off
+  and start once, or delete `said.db*` by hand: that version does not know the file.
+- Damaged, it is made again. On a full disk it is tried again every ten minutes, and the
+  answer says that it is not whole.
+- It has every word of the conversations and its place, so it is as private as they are:
+  mode 0600, never on the reader or guest Host.
 
 **Security posture (LF-5):** both routes are **loopback-only, HARD, v1** —
 a non-loopback request 403s even with a valid bearer token (stricter than
@@ -1422,7 +1447,7 @@ unusual.
 Not backed up, on purpose: `<state>/query-embed-cache.json` (a
 regenerable perf cache), `<state>/kb-daemon.pid`, the `exports/` dir
 itself, `<state>/quarantine/`, `<state>/guest-access/` (the guest access
-log), `<state>/usage-counts/` (the usage counts), `<state>/state-instance`, and the token directories (`reader-tokens/`,
+log), `<state>/usage-counts/` (the usage counts), `<state>/<kb>/said.db` (the index of all that was said, made again from the captures), `<state>/state-instance`, and the token directories (`reader-tokens/`,
 `guest-tokens/`). After a restore onto a new host, reader links and guest keys
 must be issued again.
 
@@ -2481,3 +2506,32 @@ Each entry is just a name + `endpoint`. If the file is absent, the fleet
 verbs default to a single `local` entry at `http://127.0.0.1:4000`. The
 bearer token for an auth-on daemon comes from `~/.config/kb/token` (the
 same file the rest of the CLI uses).
+
+## secret.toml (keys and passwords)
+
+`~/.config/kb/secret.toml` (same config dir as `token`; honours
+`KB_CONFIG_DIR`/`KB_HOME`) is read by `kb secret` on the machine where the
+agents run, and by nothing else: no daemon reads it, and no route changes it.
+Without the file the defaults below hold. An unknown key is an error.
+
+```toml
+# ~/.config/kb/secret.toml
+provider = "proton-pass"   # default, and the only one there is
+vault = "Agents"           # default: the one vault kb looks in and saves to
+timeout_secs = 30          # default: for each call to the password manager
+
+[proton-pass]              # what only this provider has; all of it optional
+command = "pass-cli"                      # default: looked up on PATH
+session_dir = "~/.local/share/kb-agents"  # PROTON_PASS_SESSION_DIR
+key_provider = "fs"                       # PROTON_PASS_KEY_PROVIDER: fs, keyring or env
+token_file = "~/.config/kb-agents-token"  # an access token: kb logs in again with it
+login = "sh ~/bin/agents-login.sh"        # shown when the login is over; never run
+```
+
+What `[proton-pass]` leaves out comes from the environment, as for `pass-cli`
+itself. Set `session_dir` and `key_provider` here when more than one agent
+program uses the vault: some pass their own environment on to what they run, and
+some do not. Agents can read `vault`, `login`, `command`, `session_dir` and
+`key_provider` in a message of kb, so no token belongs in them; `token_file` is
+the path of a file, not the token. The token in `token_file` (mode 600) goes to `pass-cli` in its
+environment only. See [secrets.md](secrets.md).

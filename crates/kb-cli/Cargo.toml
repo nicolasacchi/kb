@@ -35,6 +35,10 @@ bytes = "1"
 getrandom = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
+# `kb secret`: its `secret.toml`, and base64 forms of a value in an output.
+toml = { workspace = true }
+base64 = { workspace = true }
+unicode-normalization = { workspace = true }
 # Extract the `.zip` bundle `kb share --local` fetches from the daemon.
 zip = { workspace = true }
 # `kb restore` reads the tarball itself: every member is checked before any

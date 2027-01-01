@@ -58,6 +58,10 @@ Claude Code memory via the kb daemon. Three surfaces:
   candidates (never `kb remember`); the slate and memory triage are reported,
   not changed. `--dry-run` supported. It can run
   [on a timer](#running-upkeep-on-a-timer).
+- **Weekly care of the memories** ([`care/`](care/README.md)) — a program for a
+  systemd timer, not a skill: once a week at most three proposals (a memory that is
+  wrong, one that a newer one covers, one worth keeping), each answered with one press
+  on the Memory page or in the Inbox. The model it asks has no tools.
 - **`/kb-browser`** (`skills/kb-browser/SKILL.md`) — for an agent that uses a
   browser in a kb terminal: when to let the person log in there, what to write in
   the question so that it gets its button, and what to do after they gave it back
@@ -86,6 +90,10 @@ your project's `CLAUDE.md`, distill finished sessions into durable facts with
 consolidate corpus-wide later with `/kb-reflect` (the `kb-reflect` plugin).
 
 ## Running upkeep on a timer
+
+For a few questions a week and nothing else, take the
+[weekly care](care/README.md): it costs less and needs no permission list. This is for
+who wants the whole distill queue worked through.
 
 Try it by hand first: `/kb-upkeep --dry-run`. The skill asks for Sonnet in
 its frontmatter (`model: sonnet`), so a timed run does not use your larger

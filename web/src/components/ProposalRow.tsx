@@ -95,6 +95,11 @@ export default function ProposalRow({
         <span className="proposal-row__age">{relativeAge(item.created_at)}</span>
       </div>
       <p className="proposal-row__excerpt">{excerpt(item.body)}</p>
+      {item.note && (
+        <p className="proposal-row__excerpt" data-testid="proposal-row-note">
+          {excerpt(item.note)}
+        </p>
+      )}
       <div className="proposal-row__meta">
         {item.tags.map((t) => (
           <span key={t} className="proposal-row__chip">

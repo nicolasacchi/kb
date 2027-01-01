@@ -515,6 +515,15 @@ log line. Read only: nothing here makes, moves or removes a copy. No surface say
 copy a session worked in, and a check that fails reads as not known, never as nothing. An
 older runner is answered 200 `runner-too-old`. The guest Host has none of it.
 
+*KBT2 addendum (2027-01-01): what the browser asks for by itself.* The manifest and the
+icons of a group or project as an app (`GET /api/windows/{kind}/{key}/{file}`,
+`terminal/window_app.rs`) are fetched by the browser, not by the page, so they cannot carry
+`X-Kb-Intent`. Their gate is `gate_browser_read` (pure core `browser_read_verdict`): `gate_read`
+without the intent, and with `Sec-Fetch-Site` REQUIRED (`same-origin` or `none`) in its place.
+It is for these files only. They say the name of a group or project and nothing else of the
+tier, and ask no runner. The shell of `/w/{g|p}/{key}/…` links that manifest as a pure function
+of its path: no lookup, so the first HTML never says whether a group is there.
+
 *KBT2 addendum (2026-12-04): one navigation gate, one more read.* The Web Share
 Target POST for files the kb cannot index (`POST /capture`, handed to
 `terminal::share_file`) is the ONE terminal-tier mutation that does not need
@@ -753,6 +762,11 @@ within ten minutes is sent once; the book of that is times and hashes, in memory
 The text is in no log, no event and no file, and no refusal repeats it. When the
 registry does not know the terminal, because the daemon has just started, the runner's
 attestation is asked once (`rebind`), as for a dispatch.
+
+*TELL addendum (2027-01-01): memories that wait.* The same route takes `{memories: N}`
+(1 to 3, `kb tell --memories N`) from a timed run, which is in no terminal. It carries a
+number and no word (`Kind::Tocheck`), goes through `terminal::push::say` like all others,
+once an hour, and stands in no row: the Memory page is where the questions are.
 
 *GROUPS addendum (2026-12-30): an agent gives its own terminal a place.*
 `/api/groups` (`terminal::groups`) has two lanes, and the ROUTE says who did it, never a
@@ -2232,6 +2246,17 @@ each row (absent: unreadable). `kb memory dupes --exact` keeps a copy whose verd
 of his, no other kept copy has, asks `GET …/verdict` once more right before it forgets one,
 and stops when a daemon with verdicts cannot give them. It writes no verdict and ranks nothing.
 
+**CARE amendment (2027-01-01): the weekly care proposes, it never acts.**
+`plugins/kb-memory/care/kb-memory-care` is an agent-layer program for a timer. It writes with
+three commands only: `kb memory flag`, `kb propose`, `kb tell --memories`. At most three of its
+questions wait at a time, and one that was brought never comes again. The model it asks has no
+tools, hooks or session: it gets text and returns choices among what it was offered, which the
+program checks (the older of two goes, by date; nobody may lose the memory; nothing that only
+the old one says may be lost), so a hostile text ends as a proposal at most. It calls `kb`
+without the session markers of the cache: reading as the session that ran last would mark
+memories and posts as served to it. What it files is surfaced like any other flag or proposal and
+reaches no score.
+
 ### 11. Sessions: `<meta name="kb-session">` is the canonical session id
 
 A "session" is one memory-session artifact (`kb-category=memory-session`) in a
@@ -2620,6 +2645,30 @@ the correct fix regardless: it bounds the corpus-wide sum even if lance ever
 batches the *entire* corpus into one `interleave` call (the observed
 failure mode, since 916 rows already fit under lance's own 8192-row
 default).
+
+**All that was said (2027-01-01, `[sessions] everything_said`, off by default).** The
+cap above stays; the words of the middle of a long conversation are in an index of their
+own, `<state>/<kb>/said.db` (sqlite FTS5, `kb_core::storage::said`; filled by
+`kb_server::said`). What holds it together:
+- It only NAMES captures for `routes::past_text`, which reads them for the lines. It is in
+  no ranked search, no digest, no recall and on no reader or guest Host (R0 stands), and
+  nothing of it is shown, so a stale entry costs one reading and shows nothing.
+- It has what people and agents wrote, after the secrets scrub: no tool text, no thinking,
+  nothing kb handed over. A helper with a session of its own is in its own capture only.
+- It is derived. One task compares the newest capture of each session
+  (`sessions_link_captures`) with the size and times of its file; a new, replaced, deleted
+  or rescrubbed capture is that same comparison. So it is in none of the three lifecycle
+  lists of #2 ON PURPOSE: a cascade that forgets it loses nothing. It never goes into
+  `index.db`, has no migration (another `VERSION` = made again) and is in no backup.
+- A deleted FTS5 row leaves its words in the file. Whatever takes a piece out owes a
+  `clean` (merge, overwrite, empty the journal), which is remembered in the file itself;
+  without it `kb sessions rescrub` would leave the secret on the disk. Switched off, the
+  file is deleted, because nobody would take a word out of it any more.
+- Until every old capture is in it as it is now, or while it takes nothing (a full disk),
+  the answer says so (lane `said` in `degraded`). A damaged file is thrown away.
+- Words that stand here and there in a conversation are read AFTER what the word lane
+  names: nearly every long one has them, and only the lane knows what tools said.
+  A question reaches no log, not even in an error of sqlite.
 
 **Canonical-join corollary (2026-07-21).** The trailing-dash incarnation of
 the capture-hook meta bug (jq's newline → `tr` → `<sid>-` on 804/804
@@ -5859,7 +5908,10 @@ Load-bearing:
   column, the keys, Alt+J and the page; what is not inside is elsewhere, never by a second rule.
   The last terminal per choice has a copy in `localStorage`: a hint for a tab that has none, never
   what an open tab shows. `/w/p/<project>` and `/w/g/<id>` are ways in that redirect, not a
-  second grammar. The button that changes the choice (`ScopeChoice`) only goes to another address.
+  second grammar. With a page behind them (`/w/g/<id>/terminals`) the window is an app of its own
+  (`windowApp.ts`): that path is the router's `basename` for the life of the page, so code that reads
+  `location.pathname` itself takes `routePath()`, and an address that names no choice is about
+  `appScope()`. The button that changes the choice (`ScopeChoice`) only goes to another address.
 - **Connection-loss surfacing (E1)** — `DaemonDownBanner` (also subscribe-only on
   `useDaemonStatus`, never a new connection #24) shows a slim banner when the SSE
   link drops. Gate it on a **per-daemon** connected signal

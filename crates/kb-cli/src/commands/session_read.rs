@@ -1492,7 +1492,7 @@ mod tests {
 
         let cfg = SessionsSection {
             live_transcripts_dir: Some(tmp.path().to_path_buf()),
-            live_window_secs: None,
+            ..Default::default()
         };
         let resolved =
             resolve_live_transcript(sid, &cfg, Some("/proj/live-cli-test")).expect("resolves");

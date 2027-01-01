@@ -76,6 +76,15 @@ describe("ProposalRow — supersedes-target title resolution", () => {
     });
   });
 
+  it("says why it was proposed, when that was given", () => {
+    vi.mocked(fetchDoc).mockResolvedValue({ id: "sup123456789", title: "Old", path: "/old.html", folder: "", source_relative: "old.html" } as DocSummary);
+    renderRow(makeItem({ note: "It saves an hour the next time." }));
+    expect(screen.getByTestId("proposal-row-note").textContent).toBe("It saves an hour the next time.");
+    cleanup();
+    renderRow(makeItem());
+    expect(screen.queryByTestId("proposal-row-note")).toBeNull();
+  });
+
   it("falls back to the bare id — and stays approvable — when fetchDoc fails", async () => {
     vi.mocked(fetchDoc).mockRejectedValueOnce(new Error("404 not found"));
 

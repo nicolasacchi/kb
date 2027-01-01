@@ -53,6 +53,7 @@ import { navCommands } from "../lib/navCommands";
 import { sessionsUrl } from "../lib/sessionsUrl";
 import { cycleTheme } from "../api/prefs";
 import { useIdentity } from "../hooks/useArtifactHost";
+import { routePath } from "../terminal/hub/scopeHere";
 import { useDispatchEnabled } from "../hooks/useDispatch";
 import { sizeLabel, useColumnSize, type ColumnSize } from "../terminal/hub/columnSize";
 import { sizeKeyText, useJumpChord } from "../terminal/switcher/jumpChord";
@@ -749,7 +750,7 @@ export default function Cmdk({
             return;
           }
           case "command":
-            visibleCommands[at.idx]?.run({ navigate, onClose, kb: navKb, pathname: window.location.pathname, everything: mobile });
+            visibleCommands[at.idx]?.run({ navigate, onClose, kb: navKb, pathname: routePath(), everything: mobile });
             return;
           case "corpus": {
             const jump = jumps[at.idx];
@@ -958,7 +959,7 @@ export default function Cmdk({
                     type="button"
                     {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--cmd ${rowIdx === cursor ? "is-active" : ""}`}
-                    onClick={() => c.run({ navigate, onClose, kb: navKb, pathname: window.location.pathname, everything: mobile })}
+                    onClick={() => c.run({ navigate, onClose, kb: navKb, pathname: routePath(), everything: mobile })}
                   >
                     <span className="cmdk__hit-title">
                       <Glyph aria-hidden="true" /> {c.label}

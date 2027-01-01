@@ -1233,6 +1233,10 @@ impl Report {
         let kb = text_of(lane, "kb").unwrap_or("?");
         let what = match (kind, text_of(lane, "lane").unwrap_or_default()) {
             (Some(Kind::Conversations), "words") => format!("conversations in {kb}"),
+            // The index of all that was said does not have every one yet.
+            (Some(Kind::Conversations), "said") => {
+                format!("the middle of long conversations in {kb}")
+            }
             (Some(Kind::Conversations), "recollect.vector") => {
                 "conversations by meaning (answered by words)".into()
             }
@@ -1939,7 +1943,8 @@ Searched: documents, {COVERED}, memories, 39 boards. Not searched: open terminal
                 let mut answer = nothing(r.kind);
                 answer["unread"] = json!([conversation()]);
                 answer["degraded"] = json!([
-                    {"kb": "talks", "lane": "recollect", "error_class": "timeout"}]);
+                    {"kb": "talks", "lane": "recollect", "error_class": "timeout"},
+                    {"kb": "talks", "lane": "said", "error_class": "timeout"}]);
                 Part::Answer(answer)
             }
             Some(Kind::Memories) => Part::Late,
@@ -1958,7 +1963,8 @@ Searched: documents, {COVERED}, memories, 39 boards. Not searched: open terminal
             text.lines().last().unwrap(),
             format!(
                 "Searched: documents, {COVERED}, 39 boards. Late: research, conversations by \
-                 meaning, 1 conversation that may have the words, memories, board attic. \
+                 meaning, the middle of long conversations in talks, 1 conversation that may \
+                 have the words, memories, board attic. \
                  Failed: ops by meaning, archive 2 of board shed. Not searched: open terminals."
             )
         );

@@ -9,7 +9,7 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useGroups } from "../groups/useGroups";
 import { useTermAttention } from "../notify/attention";
 import { EVERYTHING, scopeOptions, type ScopeOption } from "./scopeChoices";
-import { scopeKey, useScope, type Scope } from "./scopeHere";
+import { appScope, scopeKey, useScope, type Scope } from "./scopeHere";
 import { buildHubUrl, type HubFilter, type HubRow } from "./termHub";
 import { useChooseScope } from "./useChooseScope";
 import { useScopeFacts } from "./useScopeFacts";
@@ -20,12 +20,7 @@ function Mark({ scope }: { scope: Scope | null }): ReactElement {
   return <Shape aria-hidden="true" width={14} height={14} />;
 }
 
-export function ScopeChoice({
-  rows,
-  inside,
-  currentId,
-  filter,
-}: {
+interface Props {
   /** Every terminal. */
   rows: HubRow[];
   /** Those of this window. */
@@ -34,7 +29,12 @@ export function ScopeChoice({
   currentId: string | null;
   /** The filters of the Terminals page, which stay. */
   filter?: HubFilter;
-}): ReactElement {
+}
+
+/** An app of one group or project is about that one and no other. */
+export const ScopeChoice = (props: Props): ReactElement | null => (appScope() === null ? <Choice {...props} /> : null);
+
+function Choice({ rows, inside, currentId, filter }: Props): ReactElement {
   const scope = useScope();
   const facts = useScopeFacts(scope, inside);
   // What the page has read already: the list does not grow while it is open.

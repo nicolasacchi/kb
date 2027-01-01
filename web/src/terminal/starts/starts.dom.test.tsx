@@ -728,7 +728,8 @@ describe("a folder that is not there any more", () => {
     expect(screen.queryByTestId("launch-error")).toBeNull();
     expect(ids()).toEqual(["p-garden"]);
     // The row that was pressed is gone: the focus is on the way on, not lost.
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose another folder" }));
+    // It moves in an effect, which can come a moment after the note.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose another folder" })));
     fireEvent.click(screen.getByRole("button", { name: "Choose another folder" }));
     expect([value("launch-cwd"), screen.getByTestId("launch-harness-claude").getAttribute("aria-checked")]).toEqual(["", "true"]);
     unmount();

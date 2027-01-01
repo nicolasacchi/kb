@@ -493,6 +493,49 @@ pub(crate) async fn gate_read(
     .map_err(Problem::refusal)
 }
 
+/// The pure core of [`gate_browser_read`] after its enabled step.
+fn browser_read_verdict(
+    headers: &HeaderMap,
+    origin_cfg: &OriginConfig,
+    source: IdentitySource,
+    refuse_token_callers: bool,
+) -> Result<(), GateRefusal> {
+    if headers.contains_key(header::ORIGIN) {
+        check_origin(headers, origin_cfg)?;
+    }
+    let own = headers
+        .get(SEC_FETCH_SITE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "same-origin" || v == "none");
+    if !own {
+        return Err(GateRefusal::SecFetchSite);
+    }
+    caller_class_verdict(source, refuse_token_callers)
+}
+
+/// [`gate_read`] for what a browser asks for by itself: the manifest and the icons
+/// of a window (`window_app`). No page script makes that request, so it cannot
+/// carry `X-Kb-Intent`. In its place `Sec-Fetch-Site` is REQUIRED and not only
+/// judged when present: a browser always sends it where an app can be installed
+/// (https and localhost), and no page can set it. The other steps are the same.
+pub(crate) async fn gate_browser_read(
+    state: &KbHandles,
+    headers: &HeaderMap,
+    identity: &Identity,
+) -> Result<(), Response<Body>> {
+    let terminal = state.config.read().await.terminal.clone();
+    if !terminal.enabled() {
+        return Err(disabled());
+    }
+    browser_read_verdict(
+        headers,
+        &state.origin,
+        identity.source,
+        terminal.refuse_token_callers(),
+    )
+    .map_err(Problem::refusal)
+}
+
 /// Why [`gate_navigation`] refused. The share-target route maps every
 /// variant to one redirect reason, so nothing here names the tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -547,6 +590,44 @@ pub(crate) async fn gate_navigation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browsers_own_read_needs_its_site_and_no_intent() {
+        let cfg = cfg();
+        let asks = |site: Option<&str>, origin: Option<&str>| {
+            let mut h = headers(origin, Some("h:1"));
+            if let Some(site) = site {
+                h.insert(SEC_FETCH_SITE, site.parse().unwrap());
+            }
+            h
+        };
+        let verdict = |h: &HeaderMap, source| browser_read_verdict(h, &cfg, source, true);
+        for source in [IdentitySource::Loopback, IdentitySource::Header] {
+            for site in ["same-origin", "none"] {
+                assert_eq!(verdict(&asks(Some(site), None), source), Ok(()));
+            }
+            let own = asks(Some("same-origin"), Some("http://h:1"));
+            assert_eq!(verdict(&own, source), Ok(()));
+            // An absent site is refused: nothing else says who asks.
+            for site in [None, Some("cross-site"), Some("same-site")] {
+                let refused = verdict(&asks(site, None), source);
+                assert_eq!(refused, Err(GateRefusal::SecFetchSite), "{site:?}");
+            }
+            let foreign = asks(Some("same-origin"), Some("https://evil.example"));
+            assert_eq!(verdict(&foreign, source), Err(GateRefusal::Origin));
+        }
+        let own = asks(Some("same-origin"), None);
+        for (source, why) in [
+            (IdentitySource::Token, GateRefusal::Token),
+            (IdentitySource::Legacy, GateRefusal::Token),
+            (
+                IdentitySource::Unauthenticated,
+                GateRefusal::Unauthenticated,
+            ),
+        ] {
+            assert_eq!(verdict(&own, source), Err(why));
+        }
+    }
 
     #[test]
     fn navigation_verdict_table_needs_no_intent() {

@@ -5184,6 +5184,85 @@ async fn the_operators_group_routes_have_the_gate_of_the_tier() {
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
 }
 
+// invariant:4 the manifest and the icons of a window ask for the gate of the tier
+#[tokio::test]
+async fn a_window_as_an_app_has_the_gate_of_the_tier_and_asks_no_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let c = client();
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let get = |addr: std::net::SocketAddr, path: &str, site: Option<&str>, token: Option<&str>| {
+        let mut req = c.get(format!("{}/api/windows/{path}", base_url(addr)));
+        if let Some(site) = site {
+            req = req.header("Sec-Fetch-Site", site);
+        }
+        if let Some(token) = token {
+            req = req.header("Authorization", token);
+        }
+        req.send()
+    };
+    let own = Some("same-origin");
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, false).await;
+    let new = (reqwest::Method::POST, "", r#"{"name":"Web shop"}"#);
+    let (_, made) = groups_page(&c, addr, new).await;
+    let id = made["group"]["id"].as_str().unwrap().to_string();
+    let files = ["manifest.webmanifest", "icon-192.png", "icon-512.png"];
+
+    let resp = get(addr, &format!("g/{id}/{}", files[0]), own, None);
+    let resp = resp.await.unwrap();
+    assert_eq!(resp.headers()["content-type"], "application/manifest+json");
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let manifest: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(manifest["name"], "Web shop");
+    assert_eq!(manifest["scope"], format!("/w/g/{id}/"));
+    for file in &files[1..] {
+        let resp = get(addr, &format!("g/{id}/{file}"), own, None);
+        let resp = resp.await.unwrap();
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        let cache = resp.headers()["cache-control"].to_str().unwrap();
+        assert!(cache.starts_with("private"), "{cache}");
+        let png = resp.bytes().await.unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    // A closed one keeps its name; one that is gone has none to tell.
+    let path = format!("/{id}");
+    let close = (reqwest::Method::PATCH, path.as_str(), r#"{"open":false}"#);
+    groups_page(&c, addr, close).await;
+    // To close one asks the runner what runs in it. Nothing else here does.
+    let asked = fake.conns.load(Ordering::SeqCst);
+    let after = get(addr, &format!("g/{id}/{}", files[0]), own, None);
+    assert_eq!(after.await.unwrap().status(), 200);
+    for path in [
+        "g/g_ffffffffffff/manifest.webmanifest",
+        "g/nothing/manifest.webmanifest",
+        "p/a%2Fb/manifest.webmanifest",
+        "p/kb/icon-64.png",
+        "x/kb/manifest.webmanifest",
+    ] {
+        let (status, text) = body_text(get(addr, path, own, None).await.unwrap()).await;
+        assert_eq!((status, text.as_str()), (404, ""), "{path}");
+    }
+
+    let (_off, off) = boot(TerminalSection::default(), &fake, false).await;
+    let (_tok, tok) = boot(enabled_terminal(), &fake, true).await;
+    for file in files {
+        let path = format!("p/kb/{file}");
+        let (status, text) = body_text(get(off, &path, own, None).await.unwrap()).await;
+        assert_eq!((status, text.as_str()), (404, ""), "{file}");
+        for site in [None, Some("cross-site"), Some("same-site")] {
+            let refused = body_text(get(addr, &path, site, None).await.unwrap()).await;
+            assert_eq!(refused.0, 403, "{file} {site:?}");
+            assert_problem(&refused.1, "terminal-origin-refused");
+        }
+        let refused = body_text(get(tok, &path, own, Some(&token)).await.unwrap()).await;
+        assert_eq!(refused.0, 403, "{file}");
+        assert_problem(&refused.1, "terminal-token-refused");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), asked);
+}
+
 // invariant:4 an agent's token reaches `join` and `new`, and never as the operator
 #[tokio::test]
 async fn an_agent_with_the_token_places_itself_and_the_list_asks_no_runner() {

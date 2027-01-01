@@ -89,7 +89,8 @@ import { blockedElsewhereCount, busyPlaces, filterLive } from "../terminal/hub/e
 import { ElsewhereLine } from "../terminal/hub/ColumnFoot";
 import { outsideRows, scopeRows, startsDoor } from "../terminal/hub/scope";
 import { ScopeChoice } from "../terminal/hub/ScopeChoice";
-import { scopeKey, useScope } from "../terminal/hub/scopeHere";
+import { PhoneAppNote } from "../terminal/hub/PutOnPhone";
+import { appScope, scopeKey, useScope } from "../terminal/hub/scopeHere";
 import { ScopeEmpty } from "../terminal/hub/ScopeEmpty";
 import { useOpenLast } from "../terminal/hub/useOpenLast";
 import { useScopeFacts } from "../terminal/hub/useScopeFacts";
@@ -422,12 +423,15 @@ function HubList(): ReactElement {
   // On a phone a project is one chip among the filters. Elsewhere one button says what the window is about.
   const ofProject = scope !== null && "project" in scope ? scope.project : null;
   const ofGroup = scope !== null && "group" in scope ? scope.group : undefined;
+  // An app of one group or project is about that one: no filter leads out of it.
+  const ownApp = appScope() !== null;
+  const projects = ownApp ? [] : options.projects;
   const projectTo = (p: string): string => buildHubUrl({ scope: ofProject === p ? null : { project: p }, filter });
 
   return (
     <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
-        <h1 className="kb-hub__title">Terminals</h1>
+        <h1 className="kb-hub__title">{ownApp && phone ? <bdi>{facts.name ?? "Terminals"}</bdi> : "Terminals"}</h1>
         <ReviewDoor rows={all} />
         {phone ? null : <IdeasDoor />}
         {phone ? null : <CompareDoor />}
@@ -485,6 +489,7 @@ function HubList(): ReactElement {
           </>
         )}
       </header>
+      {phone ? <PhoneAppNote name={facts.state === "open" ? facts.name : null} /> : null}
       <HubAsks />
       <TimerNews now={now} />
       <CloneNews />
@@ -516,18 +521,18 @@ function HubList(): ReactElement {
       ) : null}
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
-        {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
+        {phone && (projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {phone ? (
           <>
-            {options.projects.map((p) => chip("project", p, projectTo(p), ofProject === p))}
-            {ofGroup === undefined || facts.name === null ? null : chip("group", facts.name, buildHubUrl({ scope: null, filter }), true)}
+            {projects.map((p) => chip("project", p, projectTo(p), ofProject === p))}
+            {ownApp || ofGroup === undefined || facts.name === null ? null : chip("group", facts.name, buildHubUrl({ scope: null, filter }), true)}
           </>
         ) : (
           <ScopeChoice rows={all} inside={inside} currentId={null} filter={filter} />
         )}
-        {phone && options.projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
+        {phone && projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {options.harnesses.filter(isLaunchHarness).map((h) =>

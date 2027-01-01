@@ -6,8 +6,10 @@
 //! Two steps. The word lane over the captures names the conversations that may
 //! hold the words, each once: by its newest capture, a chain of parts as one, a
 //! helper under the conversation it worked for (invariant #11). The lane holds
-//! only a part of a long transcript, so the captures themselves are then read,
-//! best match first, until [`READ_TIME`] is over. No model has a part in it.
+//! only a part of a long transcript; where the index of all that was said is kept
+//! ([`crate::said`]), it names others, and those first. The captures themselves are
+//! then read, best match first, until [`READ_TIME`] is over. No model has a part in
+//! it.
 //!
 //! What was left behind when a conversation went back is found too, and says so
 //! on its line; its place among the lines is that of any other. No lane of the
@@ -60,8 +62,9 @@ use kb_core::sessions::view::{
 };
 use kb_core::sessions::{
     capture_begins_one_shot, capture_start_one_shot, is_short_run, looks_like_a_brief,
-    transcript_one_shot, ProjectRule, LEFT_INDEX_WORD,
+    recover_jsonl_from_capture, transcript_one_shot, ProjectRule, LEFT_INDEX_WORD,
 };
+use kb_core::storage::said::SaidHow;
 use kb_core::storage::sqlite::SessionScope;
 use kb_core::timeparse::parse_iso_utc;
 use serde::Deserialize;
@@ -72,6 +75,7 @@ use crate::routes::sessions::{display_name_of, session_rows_until, word_hits, Se
 use crate::routes::sessions_chain_view::{join_with_starts, place, SessionPlace};
 use crate::routes::sessions_find::{FoundConversation, FoundHow, FoundLine, FoundRun, FoundWho};
 use crate::routes::{buffered_join, CorpusFut};
+use crate::said;
 use crate::state::KbHandles;
 
 /// How many conversations are read. The word lane compares single words, so
@@ -82,6 +86,13 @@ const LOOKED_AT: usize = 24;
 const LEFT_LOOKED_AT: usize = 24;
 /// The rank of one of these: behind every match, and none before another.
 const GUESS: usize = usize::MAX;
+/// The rank of one that has the words, but here and there ([`SaidHow::Capture`]). Most
+/// long conversations have most words: behind what the word lane names, which knows what
+/// tools said.
+const APART: usize = GUESS - 1;
+/// The ranks of the word lane begin here; before it are [`SaidHow::Phrase`] and
+/// [`SaidHow::Piece`].
+const WORDS_FROM: usize = 2;
 /// The most lines of a conversation, and the longest line in characters.
 const MAX_LINES: usize = 3;
 pub(super) const MAX_LINE_CHARS: usize = 240;
@@ -140,28 +151,43 @@ pub(crate) async fn find(
     let known = within_deadline(deadline, crate::session_links::known(state));
     let known = known.await.unwrap_or_default();
     let ways = &known.shares;
-    let (lane, went_back) = tokio::join!(
+    let (lane, went_back, heard) = tokio::join!(
         word_hits(state, text, scope, ways, deadline),
         word_hits(state, LEFT_INDEX_WORD, scope, ways, deadline),
+        said::find(state, asked, scope),
     );
     let hits = lane.hits.iter().chain(&went_back.hits);
     let mut ids: Vec<String> = hits.map(|h| h.session_id.clone()).collect();
+    ids.extend(heard.hits.iter().map(|(_, id)| id.clone()));
     ids.sort_unstable();
     ids.dedup();
     let by = Some(Instant::now() + PLACE_TIME);
     let (mut rows, mut silent) = session_rows_until(state, &ids, by, "words").await;
-    let ranked = lane.hits.iter().map(|h| (h.rank, h.session_id.as_str()));
+    let sure = heard
+        .hits
+        .iter()
+        .map(|(how, id)| (rank_of(*how), id.as_str()));
+    let maybe = lane.hits.iter();
+    let maybe = maybe.map(|h| (WORDS_FROM + h.rank, h.session_id.as_str()));
     let guessed = went_back
         .hits
         .iter()
         .map(|h| (GUESS, h.session_id.as_str()));
-    let mut groups = conversations(ranked.chain(guessed).collect(), &rows);
-    let mut guesses = groups.split_off(groups.partition_point(|g| !g.guess));
-    let mut more = lane.more || went_back.more;
-    more |= keep_best(&mut groups, LOOKED_AT, &rows, ways);
-    more |= keep_best(&mut guesses, LEFT_LOOKED_AT, &rows, ways);
-    let named = groups.len();
-    groups.append(&mut guesses);
+    let ranked = sure.chain(maybe).chain(guessed).collect();
+    let mut rest = conversations(ranked, &rows);
+    let mut more = lane.more || went_back.more || heard.more;
+    let mut groups: Vec<Group> = Vec::new();
+    let mut named = 0;
+    // Each has its own places: what tools said is in the word lane only.
+    for end in [WORDS_FROM, APART, GUESS] {
+        let others = rest.split_off(rest.partition_point(|g| g.rank < end));
+        more |= keep_best(&mut rest, LOOKED_AT, &rows, ways);
+        groups.append(&mut rest);
+        named = groups.len();
+        rest = others;
+    }
+    more |= keep_best(&mut rest, LEFT_LOOKED_AT, &rows, ways);
+    groups.append(&mut rest);
     let unknown: Vec<String> = groups
         .iter()
         .filter(|g| !rows.contains_key(&g.key))
@@ -214,7 +240,8 @@ pub(crate) async fn find(
             found.degraded.push(lane);
         }
     }
-    found.silent = lane.silent;
+    found.silent = lane.silent && heard.hits.is_empty();
+    found.degraded.extend(heard.missing);
     Some(found)
 }
 
@@ -235,9 +262,17 @@ struct Group {
     /// The sessions that matched, best first, as `(whole session, the part of
     /// it that matched)`.
     members: Vec<(String, String)>,
-    /// The words are not in the index of it. It went back once, so they may be
-    /// in what it left behind.
-    guess: bool,
+    /// Of its best match. [`GUESS`]: the words are not in the index of it. It went
+    /// back once, so they may be in what it left behind.
+    rank: usize,
+}
+
+fn rank_of(how: SaidHow) -> usize {
+    match how {
+        SaidHow::Phrase => 0,
+        SaidHow::Piece => 1,
+        SaidHow::Capture => APART,
+    }
 }
 
 /// The conversations of `ranked`, `(rank, session)` of every corpus: best match
@@ -263,7 +298,7 @@ fn conversations(
             groups.push(Group {
                 key,
                 members: Vec::new(),
-                guess: rank == GUESS,
+                rank,
             });
             groups.len() - 1
         });
@@ -333,7 +368,7 @@ struct Candidate {
     sources: Vec<Source>,
     /// Not every one that matched is among them.
     cut: bool,
-    /// See [`Group::guess`].
+    /// See [`Group::rank`].
     guess: bool,
     /// The first capture of the conversation itself, when it is a short one: its
     /// start says whether it is a run, before anything is read whole.
@@ -451,7 +486,7 @@ async fn candidate(
     Some(Candidate {
         sources,
         cut,
-        guess: group.guess,
+        guess: group.rank == GUESS,
         short,
         // `find` knows.
         family: group.key.clone(),
@@ -1355,6 +1390,44 @@ fn said_in<'t>(
     texts
 }
 
+/// All that was said in a capture, in pieces and folded, for the index of it
+/// ([`crate::said`]): what the person and the agents wrote, to each other and to
+/// helpers. Not what an agent thought, what tools were told and answered, or what kb
+/// handed over. Empty when there is no transcript in it. After the secrets scrub, as
+/// everything here.
+///
+/// A helper that has a session of its own is in its own capture.
+pub(crate) fn spoken(html: &str) -> Vec<String> {
+    let Some(jsonl) = recover_jsonl_from_capture(html) else {
+        return Vec::new();
+    };
+    let mut all: Vec<String> = Vec::new();
+    let mut add = |jsonl: &str| {
+        for turn in turns_of(jsonl).1 {
+            for item in &turn.items {
+                match item {
+                    Item::Prose { text } if !put_in_by_kb(text) => all.push(fold(text)),
+                    Item::Command {
+                        args: Some(args), ..
+                    } => all.push(fold(args)),
+                    Item::Decision { prompt, answer } => {
+                        all.push(fold(prompt));
+                        all.extend(answer.as_deref().map(fold));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+    add(&jsonl);
+    for (_, helper) in stored_subagents(html) {
+        if own_session(&helper).is_none() {
+            add(&helper);
+        }
+    }
+    all
+}
+
 /// Whether kb put this prompt there: the brief of a conversation it goes on
 /// from, what was dispatched to it, or its own word to go on.
 fn put_in_by_kb(prompt: &str) -> bool {
@@ -1915,6 +1988,36 @@ mod tests {
         // The name is known also when the conversation itself has no such word.
         let (_, got) = lines_of(vec![main_of(vec![path])], "haystack");
         assert_eq!(got[0].helper.as_deref(), Some("Look in the hay"));
+    }
+
+    #[test]
+    fn what_was_said_is_what_people_and_agents_wrote_and_nothing_else() {
+        let kid = [user(3, "the helper was asked"), says(4, "the helper said")];
+        let own = [
+            json!({"type": "adapter-meta", "sessionId": "kid", "harness": "omp"}),
+            user(5, "in its own capture"),
+        ];
+        let page = html(&[
+            user(1, &format!("Perché {KEY}?")),
+            assistant(
+                2,
+                json!([{"type": "thinking", "thinking": "a thought"},
+                       {"type": "text", "text": "An answer"}]),
+            ),
+            tells(6, "Bash", json!({"command": "told a tool"})),
+            answers(6, "the tool answered"),
+            user(7, "[kb-dispatch d-1 from operator]\nhanded over"),
+            user(8, crate::terminal::go_on::TEXT),
+        ]);
+        let page = with_helpers(&page, &[("a1", &kid), ("Digger", &own)]);
+        let all = spoken(&page);
+        assert_eq!(all.len(), 4, "{all:?}");
+        assert!(all[0].starts_with("perche ") && !all[0].contains(&fold(KEY)));
+        assert_eq!(
+            all[1..],
+            ["an answer", "the helper was asked", "the helper said"]
+        );
+        assert!(spoken("<html><body>no transcript</body></html>").is_empty());
     }
 
     /// omp: a helper has a session of its own, and its parent's capture holds the
@@ -2652,7 +2755,7 @@ mod tests {
         ];
         let got: Vec<(String, usize, bool)> = conversations(ranked, &rows)
             .into_iter()
-            .map(|g| (g.key, g.members.len(), g.guess))
+            .map(|g| (g.key, g.members.len(), g.rank == GUESS))
             .collect();
         let group = |key: &str, members: usize, guess: bool| (key.to_string(), members, guess);
         assert_eq!(
@@ -2666,13 +2769,26 @@ mod tests {
     }
 
     #[test]
+    fn words_here_and_there_come_after_what_the_word_lane_names() {
+        let order = [
+            rank_of(SaidHow::Phrase),
+            rank_of(SaidHow::Piece),
+            WORDS_FROM,
+            WORDS_FROM + 500,
+            rank_of(SaidHow::Capture),
+            GUESS,
+        ];
+        assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
+    }
+
+    #[test]
     fn many_ways_take_one_place_of_the_limit() {
         let ways = crate::session_links::copied(Default::default(), &["old", "new"]);
         let named = |keys: &[&str], most: usize| {
             let group = |key: &&str| Group {
                 key: key.to_string(),
                 members: Vec::new(),
-                guess: false,
+                rank: 0,
             };
             let mut groups: Vec<Group> = keys.iter().map(group).collect();
             let more = keep_best(&mut groups, most, &BTreeMap::new(), &ways);

@@ -122,14 +122,14 @@ pub async fn serve(
                 serve_artifact_shell(spa_dist, &state, trimmed, query, view()).await
             }
             // A project can be named after a folder with a dot in it.
-            None if is_window_entry(trimmed) => plain_shell(spa_dist).await,
+            None if is_window_entry(trimmed) => window_shell(spa_dist, trimmed).await,
             None => not_found(),
         }
     } else if is_client_route(trimmed) {
         // Extensionless artifact permalink (`/a/{kb}/some-artifact`).
         serve_artifact_shell(spa_dist, &state, trimmed, query, view()).await
     } else {
-        plain_shell(spa_dist).await
+        window_shell(spa_dist, trimmed).await
     }
 }
 
@@ -199,6 +199,27 @@ async fn plain_shell(spa_dist: &Path) -> Response<Body> {
     tokio::task::spawn_blocking(move || serve_shell(&dist))
         .await
         .unwrap_or_else(|_| not_found())
+}
+
+/// How the shell names the manifest of kb itself (`web/index.html`).
+const MANIFEST_HREF: &str = r#"href="/manifest.webmanifest""#;
+
+/// The shell; under the address of a window that is an app of its own it names
+/// that app's manifest. In the first bytes, because Chrome reads the link before
+/// the page has run. The link comes from the address alone: no lookup, and nobody
+/// learns from it whether there is such a window.
+async fn window_shell(spa_dist: &Path, trimmed: &str) -> Response<Body> {
+    let Some(href) = crate::terminal::window_app::manifest_href(trimmed) else {
+        return plain_shell(spa_dist).await;
+    };
+    let dist = spa_dist.to_path_buf();
+    let read = tokio::task::spawn_blocking(move || read_shell_bytes(&dist)).await;
+    let Ok(Some(bytes)) = read else {
+        return not_found();
+    };
+    let own = format!(r#"href="{}""#, escape_html_attr(&href));
+    let html = String::from_utf8_lossy(&bytes).replacen(MANIFEST_HREF, &own, 1);
+    html_no_cache(html.into_bytes())
 }
 
 /// Deadline for the permalink shell's storage lookups (the live-hit probe and,
@@ -407,7 +428,7 @@ fn encode_source_rel_for_location(rel: &str) -> String {
         .join("/")
 }
 
-fn percent_encode_path_segment(s: &str) -> String {
+pub(crate) fn percent_encode_path_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
@@ -499,7 +520,8 @@ fn is_client_route(trimmed: &str) -> bool {
 }
 
 /// `/w/p/{project}` and `/w/g/{group}`: the way into a window that is about
-/// one project or one named group. The page goes on at `/terminals` at once.
+/// one project or one named group. The page goes on at `/terminals` at once. With
+/// a slash behind it the window stays there, as an app ([`window_shell`]).
 fn is_window_entry(trimmed: &str) -> bool {
     trimmed.starts_with("w/p/") || trimmed.starts_with("w/g/")
 }
@@ -940,6 +962,27 @@ mod tests {
     async fn body(resp: Response<Body>) -> String {
         let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_app_of_a_window_names_its_own_manifest_in_the_first_html() {
+        // The link as `web/index.html` has it, or the swap finds nothing.
+        let real = include_str!("../../../../web/index.html");
+        assert_eq!(real.matches(MANIFEST_HREF).count(), 1);
+        let dist = tempfile::tempdir().unwrap();
+        let shell = format!("<head><link rel=\"manifest\" {MANIFEST_HREF}></head>");
+        std::fs::write(dist.path().join("index.html"), &shell).unwrap();
+        let page = |path: &'static str| {
+            let root = dist.path().to_path_buf();
+            async move { body(window_shell(&root, path).await).await }
+        };
+        assert_eq!(
+            page("w/p/my%20site/terminals").await,
+            "<head><link rel=\"manifest\" href=\"/api/windows/p/my%20site/manifest.webmanifest\"></head>"
+        );
+        for path in ["", "terminals", "w/p/kb", "w/g/g_0123456789ab"] {
+            assert_eq!(page(path).await, shell, "{path}");
+        }
     }
 
     #[tokio::test]

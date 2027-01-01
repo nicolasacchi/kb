@@ -7,8 +7,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { StateCard, type StateAction } from "@kb/ui/StateCard";
 import { toast } from "../../lib/toast";
 import { changeGroup, groupRefusal } from "../groups/groupMoves";
-import type { Scope } from "./scopeHere";
-import { buildHubUrl } from "./termHub";
+import { appScope, type Scope } from "./scopeHere";
+import { HUB_PATH, buildHubUrl } from "./termHub";
 import type { ScopeFacts } from "./useScopeFacts";
 
 export function ScopeEmpty({ scope, facts, onNew }: { scope: Scope; facts: ScopeFacts; onNew: () => void }): ReactElement {
@@ -16,7 +16,9 @@ export function ScopeEmpty({ scope, facts, onNew }: { scope: Scope; facts: Scope
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const { name, state } = facts;
-  const everything: StateAction = { label: "Show everything", key: "everything", onClick: () => void navigate(buildHubUrl({ scope: null })) };
+  // An app of one group shows that one: everything is in kb itself.
+  const everywhere = (): void => (appScope() === null ? void navigate(buildHubUrl({ scope: null })) : window.location.assign(HUB_PATH));
+  const everything: StateAction = { label: "Show everything", key: "everything", onClick: everywhere };
   const reopen = (): void => {
     if (busy || !("group" in scope)) return;
     setBusy(true);

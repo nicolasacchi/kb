@@ -4627,6 +4627,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "base64 0.23.1",
  "boon",
  "bytes",
  "chrono",
@@ -4649,8 +4650,10 @@ dependencies = [
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "walkdir",
  "zip",
 ]

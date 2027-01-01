@@ -26,9 +26,11 @@ mod limits;
 mod manifest;
 mod package;
 mod pictures;
+mod sign;
 mod text;
 
 pub use manifest::Glob;
+pub use sign::Sign;
 
 use cover::Cover;
 use kb_core::reader_html::redact_text;

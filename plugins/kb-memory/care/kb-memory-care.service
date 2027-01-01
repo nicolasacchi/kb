@@ -1,0 +1,21 @@
+# The weekly care of the memories: README.md beside this file.
+[Unit]
+Description=kb: at most three proposals about the memories
+# Three tries, for a machine that has just started and a daemon that has not.
+StartLimitIntervalSec=2h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/kb-memory-care
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# With omp in place of Claude Code, or another model:
+#Environment=KB_CARE_TOOL=omp
+#Environment=KB_CARE_MODEL=haiku
+Restart=on-failure
+RestartSec=10min
+TimeoutStartSec=20min
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=1500M
+NoNewPrivileges=yes

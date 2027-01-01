@@ -1,5 +1,5 @@
 // PHUIHUB — the phone-only pieces of the Terminals hub: the header More sheet
-// (the terminal count against the cap, Send to several, and End all live) and the New session
+// (the terminal count against the cap, Send to several, Put on the phone, and End all live) and the New session
 // floating button. Nothing here renders on desktop; the page picks them with its
 // own phone gate, and every handler is the one the desktop controls already use.
 
@@ -12,6 +12,7 @@ import { openMany } from "../many/manyStore";
 import { EndAllLive } from "./EndAllLive";
 import { HubSheet } from "./HubSheet";
 import { MoreItems } from "./HubMore";
+import { PhoneItem } from "./PutOnPhone";
 import { useAtCap } from "./TermLimitNote";
 import type { HubRow } from "./termHub";
 import "./hubActions.css";
@@ -50,6 +51,7 @@ export function HubMenuSheet({
           ) : null}
           <IdeasItem leave={dismiss} />
           <CompareItem leave={dismiss} />
+          <PhoneItem leave={dismiss} />
           <MoreItems leave={dismiss} />
           <EndAllLive rows={rows} admitted filtered={filtered} onDone={onDone} variant="item" onActivate={() => dismiss()} />
         </div>

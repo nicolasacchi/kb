@@ -1422,6 +1422,7 @@ mod tests {
         );
         write(paths.kb_attachment_manifest(&kb, "art1"), b"{}");
         write(paths.kb_proposal_file(&kb, "p_abc"), b"{\"p\":1}");
+        write(paths.kb_said_file(&kb), b"words");
         write(paths.state.join("slates/proj/ledger.jsonl"), b"{}\n");
         write(
             paths.term_prompts_file(&crate::slate::SlateSlug::new("proj").unwrap()),

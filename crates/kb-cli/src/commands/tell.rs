@@ -5,6 +5,9 @@
 //! agent runs in. The answer says what became of it, because an agent that
 //! believes he knows, and he does not, waits for nothing.
 //!
+//! `kb tell --memories N`, for a timed run that is in no terminal: so many memories
+//! wait for an answer on the Memory page. The daemon has the words.
+//!
 //! Exit codes: 0 the daemon took it, also when it waits for the end of the quiet
 //! hours or no device gets messages; 1 the daemon was not reached, is too old or
 //! failed; 2 usage; 3 refused, with the reason.
@@ -29,6 +32,8 @@ const NO_ANSWER: &str = "the daemon did not answer; the line may have been sent.
 
 pub struct TellArgs<'a> {
     pub text: &'a str,
+    /// Say that so many memories wait, in place of `text`.
+    pub memories: Option<u8>,
     /// Default: `KB_TERM_ID`, which the terminal sets.
     pub term: Option<&'a str>,
     pub daemon: Option<&'a str>,
@@ -52,8 +57,12 @@ fn clock(unix: i64) -> Option<String> {
     Some(here.format("%H:%M").to_string())
 }
 
+/// Where it can be read when no device gets it.
+const ON_TERMINALS: &str = "It stands on the Terminals page.";
+const ON_MEMORY: &str = "They stand on the Memory page.";
+
 /// What became of a line that was taken; `None` for an answer that is none.
-fn told(answer: &Value, clock: impl Fn(i64) -> Option<String>) -> Option<String> {
+fn told(answer: &Value, page: &str, clock: impl Fn(i64) -> Option<String>) -> Option<String> {
     let count = |key: &str| answer[key].as_u64();
     let (sent, waiting, missed) = (count("sent")?, count("waiting")?, count("missed")?);
     let until = answer["until_unix"].as_i64().and_then(clock);
@@ -79,7 +88,7 @@ fn told(answer: &Value, clock: impl Fn(i64) -> Option<String>) -> Option<String>
             0 => "No device gets messages.",
             _ => "No device could be reached.",
         };
-        return Some(format!("{why} It stands on the Terminals page."));
+        return Some(format!("{why} {page}"));
     }
     if missed > 0 {
         said.push(format!("{missed} could not be reached."));
@@ -88,14 +97,19 @@ fn told(answer: &Value, clock: impl Fn(i64) -> Option<String>) -> Option<String>
 }
 
 /// The exit code and the sentence for what the daemon answered.
-fn outcome(status: u16, body: &str, clock: impl Fn(i64) -> Option<String>) -> (i32, String) {
+fn outcome(
+    status: u16,
+    body: &str,
+    page: &str,
+    clock: impl Fn(i64) -> Option<String>,
+) -> (i32, String) {
     let answer: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let detail = answer["detail"].as_str();
     let ours = answer["type"]
         .as_str()
         .is_some_and(|t| t.ends_with(":tell-no-session"));
     match (status, detail) {
-        (200, _) => match told(&answer, clock) {
+        (200, _) => match told(&answer, page, clock) {
             Some(said) => (0, said),
             None => (
                 EXIT_ERROR,
@@ -122,15 +136,15 @@ fn outcome(status: u16, body: &str, clock: impl Fn(i64) -> Option<String>) -> (i
 pub async fn run(args: &TellArgs<'_>) -> Result<()> {
     let here = std::env::var("KB_TERM_ID").ok();
     let term = args.term.or(here.as_deref()).map(str::trim);
-    let Some(term) = term.filter(|t| !t.is_empty()) else {
-        fail(args.json, EXIT_USAGE, NO_TERMINAL);
+    let (ask, page) = match (args.memories, term.filter(|t| !t.is_empty())) {
+        (Some(count), _) => (json!({"memories": count}), ON_MEMORY),
+        (None, Some(term)) => (json!({"term": term, "text": args.text}), ON_TERMINALS),
+        (None, None) => fail(args.json, EXIT_USAGE, NO_TERMINAL),
     };
     let base = args.daemon.unwrap_or(DEFAULT_DAEMON).trim_end_matches('/');
     // The text is an agent's own words: to the daemon at that address and nowhere else.
     let client = client_for_daemon(TIMEOUT_SECS, args.bearer, base)?;
-    let req = client
-        .post(format!("{base}/api/tell"))
-        .json(&json!({"term": term, "text": args.text}));
+    let req = client.post(format!("{base}/api/tell")).json(&ask);
     let resp = match req.send().await {
         Ok(resp) => resp,
         Err(e) if transport_kind(&e) == TransportKind::Connect => {
@@ -141,7 +155,7 @@ pub async fn run(args: &TellArgs<'_>) -> Result<()> {
     };
     let status = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
-    match outcome(status, &body, clock) {
+    match outcome(status, &body, page, clock) {
         (0, _) if args.json => println!("{}", body.trim()),
         (0, said) => println!("{said}"),
         (code, why) => fail(args.json, code, &why),
@@ -158,7 +172,7 @@ mod tests {
     }
 
     fn says(body: Value) -> String {
-        let (code, said) = outcome(200, &body.to_string(), at);
+        let (code, said) = outcome(200, &body.to_string(), ON_TERMINALS, at);
         assert_eq!(code, 0, "{said}");
         said
     }
@@ -187,6 +201,12 @@ mod tests {
         ] {
             assert_eq!(says(answer), want);
         }
+        let nobody = took(0, 0, 0).to_string();
+        let (_, said) = outcome(200, &nobody, ON_MEMORY, at);
+        assert_eq!(
+            said,
+            "No device gets messages. They stand on the Memory page."
+        );
     }
 
     #[test]
@@ -195,23 +215,23 @@ mod tests {
             json!({"type": format!("urn:kb:errors:{what}"), "detail": detail, "again_unix": 872})
                 .to_string()
         };
-        let code = |status: u16, body: &str| outcome(status, body, at).0;
+        let code = |status: u16, body: &str| outcome(status, body, ON_TERMINALS, at).0;
         for (status, what) in [
             (400, "bad-tell"),
             (404, "tell-no-session"),
             (413, "terminal-payload-too-large"),
             (422, "tell-secret"),
         ] {
-            let (code, said) = outcome(status, &problem(what, "the reason"), at);
+            let (code, said) = outcome(status, &problem(what, "the reason"), ON_TERMINALS, at);
             assert_eq!((code, said.as_str()), (3, "not sent: the reason"));
         }
-        let (refused, said) = outcome(429, &problem("tell-too-many", "too many"), at);
+        let (refused, said) = outcome(429, &problem("tell-too-many", "too many"), ON_TERMINALS, at);
         assert_eq!(refused, 3);
         assert_eq!(said, "not sent: too many; the next one goes at 14:32");
 
         let missing = problem("not-found", "no route");
         for (status, body) in [(404, ""), (405, ""), (404, missing.as_str())] {
-            let (code, said) = outcome(status, body, at);
+            let (code, said) = outcome(status, body, ON_TERMINALS, at);
             assert_eq!(code, 1);
             assert!(said.contains("older"), "{said}");
         }

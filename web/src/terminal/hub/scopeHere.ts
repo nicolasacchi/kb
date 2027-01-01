@@ -39,17 +39,42 @@ function fromKey(key: string): Scope | null {
   return key.startsWith("project:") ? scopeFrom(key.slice(8), null) : null;
 }
 
+/** `/w/g/<id>/...` and `/w/p/<name>/...`: a window that is an app of its own (`windowApp.ts`). */
+const APP_RE = /^\/w\/([pg])\/([^/]+)\//;
+
+function appAt(pathname: string): { base: string; scope: Scope } | null {
+  const m = APP_RE.exec(pathname);
+  if (m === null) return null;
+  try {
+    const key = decodeURIComponent(m[2]);
+    const scope = m[1] === "g" ? scopeFrom(null, key) : scopeFrom(key, null);
+    return scope === null ? null : { base: m[0], scope };
+  } catch {
+    return null;
+  }
+}
+const appHere = (): ReturnType<typeof appAt> => (typeof window === "undefined" ? null : appAt(window.location.pathname));
+
+/** What the pages of this app stand under, for the router: its own path, and "/" for kb itself. Only a page load changes it. */
+export const appBase = (): string => appHere()?.base ?? "/";
+
+/** What this window is about as an app of its own: every address in it, until one names another choice. */
+export const appScope = (): Scope | null => appHere()?.scope ?? null;
+
+/** The path as the router knows it, for code that reads `window.location`. */
+export const routePath = (): string => window.location.pathname.slice(appBase().length - 1);
+
 /** The list of terminals or the page of one. `/terminals/_review` and its neighbours are about all of them. */
 const NAMES_SCOPE = /^\/terminals(?:\/(?!_)[^/]*)?\/?$/;
 
 /** The page can be about one project or group. */
 export const namesScope = (pathname: string): boolean => NAMES_SCOPE.test(pathname);
 
-/** What an address says; null where it says nothing. */
+/** What an address says, or the app it is in; null where neither says anything. */
 export function scopeAt(pathname: string, search: string): Scope | null {
   if (!NAMES_SCOPE.test(pathname)) return null;
   const q = new URLSearchParams(search);
-  return scopeFrom(q.get("project"), q.get("group"));
+  return scopeFrom(q.get("project"), q.get("group")) ?? appScope();
 }
 
 /** Not read from the tab's storage yet: undefined. */
@@ -64,7 +89,7 @@ export function scopeHere(): Scope | null {
       here = null;
     }
   }
-  return here;
+  return here ?? appScope();
 }
 
 /** The app is at this address now. A page that names no scope leaves the one of before, for the way back. */

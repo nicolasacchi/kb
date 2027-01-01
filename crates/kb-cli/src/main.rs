@@ -591,6 +591,10 @@ enum Cmd {
         /// Claude Code session id this candidate originated from.
         #[arg(long)]
         session_id: Option<String>,
+        /// Why, in one sentence, for the person who decides. It is no part of
+        /// the memory.
+        #[arg(long)]
+        note: Option<String>,
         #[arg(long)]
         daemon: Option<String>,
         #[arg(long)]
@@ -645,8 +649,13 @@ enum Cmd {
     /// sent. Exit 0 taken, 1 daemon not reached or too old, 2 usage, 3 refused.
     Tell {
         /// The line (at most 160 characters, no secrets).
-        #[arg(required = true, num_args = 1..)]
+        #[arg(required_unless_present = "memories", num_args = 1..)]
         text: Vec<String>,
+        /// For a timed run, which is in no terminal: say that so many memories
+        /// (1 to 3) wait for an answer on the Memory page. Once an hour at most.
+        #[arg(long, value_name = "N", conflicts_with_all = ["text", "term"],
+              value_parser = clap::value_parser!(u8).range(1..=3))]
+        memories: Option<u8>,
         /// The terminal it is from. Default: the one you run in (KB_TERM_ID).
         #[arg(long)]
         term: Option<String>,
@@ -656,6 +665,16 @@ enum Cmd {
         daemon: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Keys and passwords without showing them: an agent says the name of an
+    /// entry in the password manager, and the value reaches one program only.
+    /// Configured in `secret.toml` beside the CLI's token (docs/secrets.md). On
+    /// this machine only, no daemon. Exit 115 not set up, 116 the login is over,
+    /// 117 no answer, 118 no such entry or field, 119 there already, 125 anything
+    /// else, 126/127 the program cannot be started; otherwise the program's own.
+    Secret {
+        #[command(subcommand)]
+        action: commands::secret::SecretCmd,
     },
     /// `kb group`: the named groups of terminals on the Terminals page, and where
     /// the terminal you run in stands. A group crosses projects and folders. An
@@ -4651,6 +4670,10 @@ enum MemoryAction {
         /// Queue size. Default `kb_core::triage::DEFAULT_QUEUE_SIZE` (~10).
         #[arg(long)]
         limit: Option<usize>,
+        /// Only these reasons, comma-separated: `flagged`, `duplicate`,
+        /// `superseded_not_forgotten` are what the Memory page asks a person.
+        #[arg(long)]
+        reasons: Option<String>,
         #[arg(long)]
         daemon: Option<String>,
         #[arg(long)]
@@ -6132,6 +6155,7 @@ async fn run(cli: Cli) -> Result<()> {
             link,
             salience,
             session_id,
+            note,
             daemon,
             json,
         } => {
@@ -6145,6 +6169,7 @@ async fn run(cli: Cli) -> Result<()> {
                 link.as_deref(),
                 salience,
                 session_id.as_deref(),
+                note.as_deref(),
                 daemon.as_deref(),
                 bearer.as_deref(),
                 json,
@@ -6247,12 +6272,14 @@ async fn run(cli: Cli) -> Result<()> {
                 MemoryAction::Triage {
                     kb,
                     limit,
+                    reasons,
                     daemon,
                     json,
                 } => {
                     commands::memory::triage(
                         kb.as_deref(),
                         limit,
+                        reasons.as_deref(),
                         daemon.as_deref(),
                         bearer.as_deref(),
                         json,
@@ -9491,6 +9518,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Tell {
             text,
+            memories,
             term,
             daemon,
             json,
@@ -9498,6 +9526,7 @@ async fn run(cli: Cli) -> Result<()> {
             let lane = term_lane::resolve(daemon, read_bearer())?;
             commands::tell::run(&commands::tell::TellArgs {
                 text: &text.join(" "),
+                memories,
                 term: term.as_deref(),
                 daemon: lane.daemon.as_deref(),
                 bearer: lane.bearer.as_deref(),
@@ -9505,6 +9534,7 @@ async fn run(cli: Cli) -> Result<()> {
             })
             .await
         }
+        Cmd::Secret { action } => commands::secret::run(action),
         Cmd::Slate { common, action } => {
             let bearer = read_bearer();
             let args = commands::slate::CommonArgs {

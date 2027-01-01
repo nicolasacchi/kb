@@ -1132,6 +1132,11 @@ async fn no_group_name_reaches_the_reader_host() {
         r(&fx.good, "/"),
         r(&fx.good, "/k/pub/"),
         r(&fx.good, "/api/groups"),
+        "/api/windows/g/g_0123456789ab/manifest.webmanifest".to_string(),
+        r(
+            &fx.good,
+            "/api/windows/g/g_0123456789ab/manifest.webmanifest",
+        ),
     ] {
         let resp = send(fx.addr, "GET", &path, READER_HOST, &auth).await;
         assert!(!resp.body.contains("Quagmire"), "{path}: {resp:?}");

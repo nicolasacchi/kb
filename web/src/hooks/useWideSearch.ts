@@ -127,7 +127,8 @@ const talksOf = (d: SessionsFindReply): Answer<FoundConversation, FoundAbout> =>
   near: d.about,
   runs: d.runs,
   more: d.more,
-  missing: missingOf(d.degraded, "words"),
+  // "said" is the index of all that was said: where it does not have every conversation yet, the short ones and the ends of the long ones were searched.
+  missing: [...missingOf(d.degraded, "words"), ...(missingOf(d.degraded, "said").length > 0 ? ["the middle of long conversations"] : [])],
   nearLate: missingOf(d.degraded, "recollect").length > 0,
   called: d.projects?.length,
 });

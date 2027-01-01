@@ -160,7 +160,7 @@ describe("what gives no answer", () => {
   it("a corpus that was late is named; one that answered from its words alone is not", async () => {
     answer = (u) =>
       u.pathname.endsWith("/find")
-        ? talks({ degraded: [{ kb: "talks", lane: "words", error_class: "timeout" }] })
+        ? talks({ degraded: [{ kb: "talks", lane: "words", error_class: "timeout" }, { kb: "talks", lane: "said", error_class: "timeout" }] })
         : u.pathname.endsWith("/slates-search")
         ? posts()
         : json({ hits: [], ms: 1, degraded: [
@@ -170,7 +170,7 @@ describe("what gives no answer", () => {
     const { result } = start();
     await pass(1);
     expect(result.current.documents.missing).toEqual(["slow"]);
-    expect(result.current.conversations.missing).toEqual(["talks"]);
+    expect(result.current.conversations.missing).toEqual(["talks", "the middle of long conversations"]);
   });
 
   it("the late search by meaning is no missing corpus, and an unread conversation is a row that says so itself", async () => {

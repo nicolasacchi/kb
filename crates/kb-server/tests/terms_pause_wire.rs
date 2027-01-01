@@ -229,12 +229,20 @@ fn post(addr: std::net::SocketAddr, path: &str) -> reqwest::RequestBuilder {
         .header("x-kb-intent", "terminal")
 }
 
+/// The row without its number in the order of the list: the daemon gives that when it
+/// first sees a terminal, which may be before or after this answer.
 fn row_of(body: &serde_json::Value, id: &str) -> Option<serde_json::Value> {
     body["terms"]
         .as_array()?
         .iter()
         .find(|r| r["id"] == id)
         .cloned()
+        .map(|mut row| {
+            let fields = row.as_object_mut().expect("a row");
+            fields.remove("order_id");
+            fields.remove("order_since_unix");
+            row
+        })
 }
 
 fn ledger_text(paths_root: &std::path::Path) -> String {

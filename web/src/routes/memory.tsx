@@ -5,6 +5,7 @@
 // The filter and the lenses live in the URL, so opening a memory and coming back finds the same list at the same place.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -13,6 +14,7 @@ import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard } from "@kb/ui/StateCard";
 import {
+  fetchProposals,
   patchMemorySalience,
   pinMemory,
   unpinMemory,
@@ -356,9 +358,11 @@ const CHECK_WAIT_MS = 1500;
  */
 function useCheck(enabled: boolean) {
   const triage = useMemoryTriage(enabled);
+  // New memories that wait for a yes are in the Inbox.
+  const proposals = useQuery({ queryKey: ["proposals"], queryFn: ({ signal }) => fetchProposals({}, signal), enabled });
   const [late, setLate] = useState(false);
   const [opened, setOpened] = useState(false);
-  const pending = enabled && triage.isPending;
+  const pending = enabled && (triage.isPending || proposals.isPending);
   useEffect(() => {
     if (!pending) return;
     const t = setTimeout(() => setLate(true), CHECK_WAIT_MS);
@@ -386,7 +390,34 @@ function useCheck(enabled: boolean) {
       </p>
     );
   }
-  return { wait: pending && !late, node };
+  const wait = pending && !late;
+  const count = proposals.data?.total ?? 0;
+  // Whether there is a line for them is settled when the list is drawn: one that comes afterwards would push it down.
+  const line = useRef<boolean | null>(null);
+  if (enabled && !wait && line.current === null) line.current = count > 0 || proposals.isPending;
+  let fresh = null;
+  if (enabled && line.current) {
+    if (count > 0) fresh = `${count === 1 ? "1 new memory waits" : `${count} new memories wait`} for your yes. `;
+    else if (proposals.isPending) fresh = "Looking for new memories that wait for your yes…";
+  }
+  return {
+    wait,
+    node: (
+      <>
+        {node}
+        {fresh && (
+          <p className="kb-mempage__note" data-testid="memory-check-new">
+            {fresh}
+            {count > 0 && (
+              <Link className="kb-mempage__more" to="/inbox">
+                Show
+              </Link>
+            )}
+          </p>
+        )}
+      </>
+    ),
+  };
 }
 
 /** The rows' own state: pins and importance shown at once while the daemon writes them, and the open window. */

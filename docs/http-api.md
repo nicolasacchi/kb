@@ -8404,6 +8404,19 @@ PATCH  /api/groups/{id}                     {name?, open?, keep?}: rename it (40
                                             be read is left untouched: 500
                                             `groups-corrupt` (`groups-io`), and the
                                             list of terminals is by project
+GET    /api/windows/{kind}/{key}/{file}     a named group (`g`, its id) or a project
+                                            (`p`, its name) as an app of its own on a
+                                            phone. `file` is `manifest.webmanifest`
+                                            (id and scope `/w/{kind}/{key}/`, the name,
+                                            the icons; `no-store`), `icon-192.png` or
+                                            `icon-512.png` (kept one day, private). The
+                                            browser asks for them itself and cannot
+                                            send `X-Kb-Intent`: `Sec-Fetch-Site` must
+                                            be there and be `same-origin` or `none`;
+                                            the rest is the gate of the other GETs.
+                                            404 without a body when the group is not
+                                            there; a closed one is. Only a page under
+                                            `/w/{kind}/{key}/` links it [terminal]
 POST   /api/terms/order                     {term, before|after: ID, rows:[{term,
                                             block}]}: the operator puts a terminal
                                             directly before or after another one.
@@ -8543,7 +8556,12 @@ POST   /api/term-push/{id}/test             send it a test message now, also in
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every
                                             route [terminal]
-POST   /api/tell                            {term, text}: one line from an agent to
+POST   /api/tell                            {memories: N}, with nothing else: N (1 to 3)
+                                            memories wait for an answer. A number to
+                                            every push device, no terminal and no
+                                            text; once an hour, asked again the
+                                            first answer; the same 200, 400 and 429.
+                                            Or {term, text}: one line from an agent to
                                             the operator (`kb tell`), onto the live
                                             row of the terminal (`told` of
                                             `GET /api/sessions/live-status`) and to
@@ -9065,12 +9083,16 @@ fails, the words are answered all the same.
 Nothing is silently missing. `unread`: conversations that may hold the words and were
 not read in time, without `lines`. `more`: others may match and were not looked at.
 `partial`: something was not searched or not read; `degraded` names each corpus with
-its lane (`words`, `recollect`, or `recollect.vector`: words only, no model). 500 only
+its lane (`words`, `said`, `recollect`, or `recollect.vector`: words only, no model). 500 only
 when neither list was answered.
 
 The keyword index names the conversations (3.5 s), and the 24 best are then read, for
 2 s in all. The index has 32 KiB of a long transcript, so a conversation can be missed
-that has the words only in its middle. It has no word of what was left behind when a
+that has the words only in its middle. With `[sessions] everything_said` a second index
+has all that was said: conversations with the phrase, or with all words in one message, are
+read before those of the keyword index, those with the words here and there after them, up
+to 24 of each. While it does not have every conversation as it is now, `degraded` has its
+lane `said`. The keyword index has no word of what was left behind when a
 conversation went back, only that there is some: up to 24 more conversations, the newest
 that went back, are read after the best ones. When the time is up before one of these was
 read, `more` says so and it is not in `unread`. The lines are read after the secrets scrub: a

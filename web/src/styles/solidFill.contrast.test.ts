@@ -109,6 +109,7 @@ const CONTROLS: readonly (readonly string[])[] = [
   [".slate-composer__go"],
   [".kb-hub__new"],
   [".kb-hub__new", ".kb-hub__fab"],
+  [".kb-hub__app-btn"],
   [".kb-hub__emptynew"],
   [".kb-cmdp__btn", ".kb-cmdp__btn--go"],
   [".tcs__btn", ".tcs__btn--primary"],
