@@ -26,7 +26,6 @@ import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
-import { useNowTick } from "../../hooks/useNowTick";
 import { originWords, rowCount } from "../../lib/sessionWays";
 import { RunTally } from "../charts";
 import { prepareTerminal } from "../enginePool";
@@ -40,6 +39,7 @@ import { ORDER_KEYS, useRowOrder } from "../order/useRowOrder";
 import { openBeside, useBesideId } from "../split/splitPage";
 import { NUMBERED } from "../switcher/jumpRows";
 import { useTermStarts } from "../starts/useTermStarts";
+import { ColumnClock } from "./columnClock";
 import { columnBlocks, type ColumnBlock } from "./columnOrder";
 import { ColumnFoot } from "./ColumnFoot";
 import { ColumnRow } from "./ColumnRow";
@@ -73,7 +73,6 @@ export function HubSwitcher({
   /** Make the column large. */
   onGrow?: () => void;
 }): ReactElement {
-  const now = useNowTick();
   const { rows: all, inside, column } = useSwitchColumn();
   const scope = useScope();
   const { blocks, ended, open } = column;
@@ -83,7 +82,6 @@ export function HubSwitcher({
   // Read before its New session is pressed, so the launcher opens with its projects.
   useTermStarts();
   const location = useLocation();
-  const navState = useMemo(() => switchNavOptions(location.state).state, [location.state]);
   // Everything the header and the headings count, once per data change (never per clock tick).
   const stats = useMemo(() => {
     const live = blocks.flatMap((b) => b.rows.map((r) => r.run));
@@ -117,16 +115,16 @@ export function HubSwitcher({
   const isInside = (id: string): boolean => inside.some((r) => r.term.id === id);
   const disconnect = useDisconnect(scrollRef, currentId, column, isInside);
   const navigate = useNavigate();
-  const { state } = location;
-  const openNext = useCallback(
-    (e: MouseEvent, id: string): void => {
-      if (currentId === null) return;
-      focusOnOpen(e, id);
-      prepareTerminal(id);
-      openBeside(navigate, currentId, id, switchNavOptions(state));
-    },
-    [navigate, currentId, state],
-  );
+  // Read at the press, so that the rows keep one handler: a switch changes all three.
+  const at = useRef({ navigate, currentId, state: location.state as unknown });
+  at.current = { navigate, currentId, state: location.state as unknown };
+  const openNext = useCallback((e: MouseEvent, id: string): void => {
+    const { navigate: go, currentId: anchor, state } = at.current;
+    if (anchor === null) return;
+    focusOnOpen(e, id);
+    prepareTerminal(id);
+    openBeside(go, anchor, id, switchNavOptions(state));
+  }, []);
   // The scrollbar is hidden: an edge with more rows beyond it fades (hubSwitcher.css), and the open
   // terminal's row is kept in sight until the reader scrolls the column themselves.
   const { edges, release } = useRailScroll(scrollRef, currentId, drawn);
@@ -226,8 +224,6 @@ export function HubSwitcher({
         beside={id === besideId && !isCurrent}
         tabbable={id === stop}
         movable={r.run !== "ended" && keepsOrder(r)}
-        now={now}
-        navState={isCurrent ? (location.state as unknown) : navState}
         onFocusRow={setFocusId}
         onDisconnect={closeNames.has(id) ? disconnect : null}
         onBeside={currentId === null ? null : openNext}
@@ -257,7 +253,8 @@ export function HubSwitcher({
   const needs = stats.live.needs;
   const endedText = `Ended (${ended.length})`;
 
-  return (
+  // Made here and only handed to the clock, so that a tick draws the elapsed times and nothing else.
+  const body = (
     <nav className="kb-hubsw" aria-label="Switch terminal" data-testid="hub-switcher">
       <header className="kb-hubsw__head">
         {handle}
@@ -338,4 +335,5 @@ export function HubSwitcher({
       </div>
     </nav>
   );
+  return <ColumnClock>{body}</ColumnClock>;
 }

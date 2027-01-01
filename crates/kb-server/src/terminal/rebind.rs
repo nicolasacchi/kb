@@ -20,7 +20,9 @@
 //! with the cwd and start-time checks a beat does not carry. For omp
 //! (OMPATTEST) the evidence is the record omp keeps for the terminal's
 //! device, matched by the runner to the pane process's controlling terminal,
-//! the launch cwd and the process start.
+//! the launch cwd and the process start. omp leaves that record alone when it
+//! resumes the session it names already, so an older one counts when the runner
+//! itself started the pane to resume that session.
 //!
 //! **Never accepted**: the dispatch ledger (it only names the CANDIDATE
 //! session id and which terminal it once used; it never binds), the cwd

@@ -290,6 +290,20 @@ describe("prepareTerminal", () => {
     expect(shown.engine.log).toEqual([]);
   });
 
+  it("a press that may be a scroll connects nothing: the sleeping one gets its ticket, and the one seen last stays connected", () => {
+    const a = visit("a", { kind: "phone" });
+    const b = visit("b", { kind: "phone", quiet: true });
+    expect(asleep()).toEqual(["a"]);
+    prepareTerminal("a", true);
+    expect(a.log).toEqual(["park", "sleep"]);
+    expect(asleep()).toEqual(["a"]);
+    expect(premint.mock.calls).toEqual([["a"]]);
+    // The connected one goes on at such a press as at any other.
+    prepareTerminal("b", true);
+    expect(b.log).toEqual(["park", "unpark early", "wake"]);
+    expect(premint).toHaveBeenCalledTimes(1);
+  });
+
   it("one that opens as its conversation is not made ready: no ticket, and its kept engine sleeps on", () => {
     noteTerms([mkTerm("a", { harness: "omp" }), mkTerm("b", { harness: "omp" })]);
     chooseView("a", "conversation");

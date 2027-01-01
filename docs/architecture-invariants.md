@@ -4867,13 +4867,19 @@ reconnects by itself, on the network, a returning tab or a server restart: a
 parked one that loses its connection sleeps, so none of these costs a ticket per
 kept terminal. **(b)** A terminal nobody sees has no effect on the page or the
 program: it refuses input, takes no grid, writes no clipboard, says nothing and
-reads no list. **(c)** The page's signals (network, tab, theme) are bound once, in
+reads no list. *(2026-12)* A press may end the tap's silence before the terminal is shown
+(`setComing`); that lets output in and changes nothing else of this rule (what that output
+says of a changed size or of the mouse waits for the panel), and the pool ends it after
+`COMING_MS` when no panel took the terminal. **(c)** The page's signals (network, tab, theme) are bound once, in
 the pool; nothing of a panel stays mounted for a kept terminal. **(d)** Only the
 pool disposes an engine it holds, and a panel's cleanup acts with the token it
 was given, so a late one cannot take the terminal from a newer panel. The pool
 imports no xterm (the hub calls it from the entry chunk) and writes nothing to
 browser storage; terminal bytes stay out of the query cache (#23). Close
-disconnects, leaving the page does not, and nothing is held after a reload.
+disconnects, leaving the page does not, and nothing is held after a reload. *(2027-01-01)*
+A ticket may be asked for early (at a press, a finger's on the Terminals page included, and
+before the first drawing at a terminal's own address), a connection may not: it waits for the
+page to say that there is a terminal to connect.
 
 *CONVERSATION FIRST (2026-12): no connection before the terminal is shown.* An
 agent's terminal can open as its conversation alone (`terminal/openAs.ts`,

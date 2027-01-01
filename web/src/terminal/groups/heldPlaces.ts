@@ -23,6 +23,9 @@ export const SETTLE_MS = 2_000;
 export const FOLLOW_MS = 10_000;
 
 const spots = new Map<string, Spot>();
+/** The terminals of the last list, and whether any row was held back since the rows were last let go of. */
+let listed: ReadonlySet<string> = new Set();
+let holding = false;
 let settleUntil = 0;
 const followTerms = new Map<string, number>();
 const followGroups = new Map<string, number>();
@@ -43,6 +46,7 @@ export function holdPlaces(rows: HubRow[]): HubRow[] {
   const now = Date.now();
   const follows = (until: number | undefined): boolean => until !== undefined && now < until;
   let held = false;
+  listed = new Set(rows.map((r) => r.term.id));
   const out = rows.map((r) => {
     const { id } = r.term;
     const spot = spots.get(id);
@@ -59,14 +63,24 @@ export function holdPlaces(rows: HubRow[]): HubRow[] {
     held = true;
     return { ...r, placeId: spot.id, placeName: spot.name, ...(spot.at === undefined ? {} : { placeAt: spot.at }) };
   });
+  holding ||= held;
   return held ? out : rows;
 }
 
+/**
+ * Every row goes where it belongs. With none held back each stands there already: the spots are right as they are, and
+ * nobody draws the lists again. So opening another terminal is one drawing of its page and not two.
+ */
 function letGo(): void {
-  spots.clear();
   followTerms.clear();
   followGroups.clear();
   settleUntil = Date.now() + SETTLE_MS;
+  if (!holding) {
+    for (const id of [...spots.keys()]) if (!listed.has(id)) spots.delete(id);
+    return;
+  }
+  holding = false;
+  spots.clear();
   version += 1;
 }
 
@@ -122,5 +136,7 @@ export function resetPlacesForTest(): void {
   followTerms.clear();
   followGroups.clear();
   settleUntil = 0;
+  holding = false;
+  listed = new Set();
   changed();
 }

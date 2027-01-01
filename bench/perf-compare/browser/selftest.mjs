@@ -263,6 +263,50 @@ test("the probe tells an unpark before the new pane from one after it, and leave
   }
 });
 
+test("the probe counts the components React drew again and the new ones, and none that was passed over", async () => {
+  const kept = ["window", "document", "WebSocket", "requestAnimationFrame"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const put = (k, value) => Object.defineProperty(globalThis, k, { configurable: true, writable: true, value });
+  let frame = null;
+  /** A piece of React's tree. `was`: the same piece before the commit. */
+  const fiber = (tag, flags, children = [], was = null) => {
+    const f = { tag, flags, child: children[0] ?? null, sibling: null, alternate: was };
+    children.forEach((c, i) => {
+      c.sibling = children[i + 1] ?? null;
+    });
+    return f;
+  };
+  try {
+    put("window", { addEventListener() {} });
+    put("document", { querySelector: () => null });
+    put("WebSocket", class {
+      send() {}
+    });
+    put("requestAnimationFrame", (fn) => {
+      frame = fn;
+    });
+    installProbe();
+    const P = globalThis.window.__kbPerf;
+    const hook = globalThis.window.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+    const before = { leaf: fiber(0, 1), old: fiber(0, 1) };
+    before.passed = fiber(0, 1, [before.leaf]);
+    before.root = fiber(3, 0, [before.passed, before.old]);
+    // `passed` was cloned and not drawn (what it holds is the same), `old` was drawn, and it now holds two new ones and an element.
+    const made = fiber(5, 1, [fiber(0, 1), fiber(15, 1)]);
+    const now = fiber(3, 0, [fiber(0, 0, [before.leaf], before.passed), fiber(0, 1, [made], before.old)], before.root);
+    hook.onCommitFiberRoot(1, { current: now });
+    P.watch({ what: "terminal", marker: "never", own: "never", from: "now", restMs: 0, timeoutMs: -1 });
+    hook.onCommitFiberRoot(1, { current: now });
+    frame();
+    const { redraws, mounts } = await P.result;
+    assert.deepEqual([redraws, mounts], [1, 2], "and nothing of the commit before the watch");
+  } finally {
+    for (const [k, d] of kept) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+  }
+});
+
 test("the line costs a round trip per request", () =>
   withDaemon({}, async (daemon) => {
     const link = await startLink(daemon.port, 60);

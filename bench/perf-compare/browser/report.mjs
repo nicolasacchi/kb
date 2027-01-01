@@ -25,6 +25,8 @@ const M = {
   openSockets: ["Sockets open after", null],
   unparks: ["Silent connections told to go on", null],
   unparksEarly: ["of them before the page changed", "more"],
+  redraws: ["Components drawn again", "less"],
+  mounts: ["Components new in the page", "less"],
   heapMib: ["Heap, MiB", "less"],
   buffersMib: ["Buffers, MiB", null],
   heapGrowthMib: ["Heap growth, MiB", "less"],
@@ -44,6 +46,7 @@ const M = {
 };
 
 const COST = ["scriptMs", "layoutMs", "styleMs"];
+const DRAWN = ["redraws", "mounts"];
 const TRAFFIC = ["kib", "requests", "tickets", "sockets"];
 const LINK = ["paintMs", "rightMs", "settledMs", "requests", "chain", "kib", "tickets", "sockets"];
 const SCENARIOS = {
@@ -51,16 +54,16 @@ const SCENARIOS = {
   "link-terminal-filled": ["A terminal's address again, cache filled", LINK],
   "link-conversation-empty": ["The address of a terminal that opens as its conversation, nothing in the cache", LINK],
   "link-conversation-filled": ["The address of a terminal that opens as its conversation, cache filled", LINK],
-  "first-open": ["First open of a terminal, from the hub", ["rightMs", "settledMs", ...COST, "kib", "sockets", "heapMib", "buffersMib"]],
-  "switch-new": ["Switch to a terminal never opened", ["rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets"]],
-  "switch-back": ["Switch back to a terminal seen ten seconds ago", ["ownMs", "rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets", "unparks", "unparksEarly"]],
+  "first-open": ["First open of a terminal, from the hub", ["rightMs", "settledMs", ...COST, ...DRAWN, "kib", "sockets", "heapMib", "buffersMib"]],
+  "switch-new": ["Switch to a terminal never opened", ["rightMs", "settledMs", ...COST, ...DRAWN, "kib", "sockets", "openSockets"]],
+  "switch-back": ["Switch back to a terminal seen ten seconds ago", ["ownMs", "rightMs", "settledMs", ...COST, ...DRAWN, "kib", "sockets", "openSockets", "unparks", "unparksEarly"]],
   "ten-switches": [
-    "Ten switches between three terminals (times and costs per switch, traffic for all ten)",
-    ["ownMs", "rightMs", "worstMs", "settledMs", ...COST, ...TRAFFIC, "openSockets", "unparks", "unparksEarly", "heapMib", "buffersMib"],
+    "Ten switches between three terminals (times, costs and components per switch, traffic for all ten)",
+    ["ownMs", "rightMs", "worstMs", "settledMs", ...COST, ...DRAWN, ...TRAFFIC, "openSockets", "unparks", "unparksEarly", "heapMib", "buffersMib"],
   ],
   "switch-many": [
-    "Nine of twenty terminals and back, sixteen switches (times per switch, traffic for all of them)",
-    [...TRAFFIC, "openSockets", "unparks", "unparksEarly", "ownMs", "rightMs", "settledMs", ...COST, "heapMib", "buffersMib"],
+    "Nine of twenty terminals and back, sixteen switches (times and components per switch, traffic for all of them)",
+    [...TRAFFIC, "openSockets", "unparks", "unparksEarly", "ownMs", "rightMs", "settledMs", ...COST, ...DRAWN, "heapMib", "buffersMib"],
   ],
   "key-echo": ["One key at a time, typed and shown (26 keys)", ["echoMs", "worstEchoMs", "scriptMs", "taskMs"]],
   stream: ["Ten seconds of output, conversation closed", ["lagMs", "behindLines", ...COST, "taskMs", "fps", "over50", "longestMs", "heapGrowthMib"]],
@@ -132,7 +135,7 @@ const DOUBTS = [
   "  the output scenario say more about the software renderer than about a real screen.",
   "- Differences under about one frame (17 ms) are below what the harness can see.",
   "- The round trips are simulated and exact. TLS and bandwidth are not simulated, so a real remote connection is slower.",
-  "- **Reliable on any machine:** bytes received, requests, sockets opened, turns in the page. They count what the bundle does.",
+  "- **Reliable on any machine:** bytes received, requests, sockets opened, components, turns in the page. They count what the bundle does.",
   "- Heap is measured after a forced collection and moves by a few percent between rounds.",
 ].join("\n");
 

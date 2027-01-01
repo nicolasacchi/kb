@@ -248,24 +248,11 @@
   }
 }
 
-/* RUN on the phone: the head overlays the block there, so a block with Run keeps one touch row
- * clear above its code, and the status line sits under that row. */
+/* RUN on the phone: the button in the head is as tall as the others there. */
 .kb-convview[data-phone] .kb-cvmd__run {
   min-width: var(--touch-min);
   height: var(--touch-min);
   padding: 0 var(--pad-2);
-}
-
-.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__pre {
-  padding-top: var(--touch-min);
-}
-
-.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) {
-  margin-top: var(--touch-min);
-}
-
-.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) + .kb-cvmd__pre {
-  padding-top: 0.6em;
 }
 
 .kb-cvmd__pre {

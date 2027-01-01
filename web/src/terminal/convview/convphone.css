@@ -390,6 +390,14 @@
   width: calc(3 * var(--touch-min));
 }
 
+/* Those three are a row of their own above the answer: floated, they narrow the whole of it (it is one
+ * flex box), its code blocks included. */
+.kb-convview[data-phone] .kb-convview__turn--acts > .kb-convview__turnhead:not(.kb-convview__turnhead--prov) {
+  float: none;
+  justify-content: flex-end;
+  margin: -12px -12px 0 auto;
+}
+
 /* "From here" stands beside Copy, as wide as its words. */
 .kb-convview[data-phone] .kb-convview__turn--from > .kb-convview__turnhead {
   width: auto;
@@ -498,32 +506,11 @@
   font-size: var(--fs-xs);
 }
 
-/* ---- code blocks: no header row; the copy button and the language tag overlay the block ---- */
-.kb-convview[data-phone] .kb-cvmd__codebox {
-  position: relative;
-}
-
+/* ---- code blocks: the head is a row of its own above the code, so its buttons never lie on a
+ * command; the code scrolls under them, not beside or behind them. ---- */
 .kb-convview[data-phone] .kb-cvmd__codehead {
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 0;
-  padding: 0;
-  border: 0;
-  pointer-events: none;
-}
-
-.kb-convview[data-phone] .kb-cvmd__lang {
-  position: absolute;
-  top: var(--pad-1);
-  left: 0.9ch;
-  color: var(--kbcv-dim);
-}
-
-.kb-convview[data-phone] .kb-cvmd__copywrap {
-  position: absolute;
-  top: 0;
-  right: 0;
-  pointer-events: auto;
+  padding: 0 0 0 0.9ch;
+  border-bottom: 0;
 }
 
 .kb-convview[data-phone] .kb-cvmd__copy {
@@ -542,8 +529,12 @@
   clip-path: inset(50%);
 }
 
-.kb-convview[data-phone] .kb-cvmd__pre {
-  padding-top: calc(var(--fs-xs) + var(--pad-2));
+.kb-convview[data-phone] .kb-cvmd__codebox .kb-cvmd__pre {
+  padding-top: 0;
+}
+
+.kb-convview[data-phone] .kb-cvmd__codebox .kb-cvmd__runstatus:not(:empty) + .kb-cvmd__pre {
+  padding-top: 0.6em;
 }
 
 /* A block that scrolls sideways (the overflow tab stop sets tabindex) fades out at its right edge. */

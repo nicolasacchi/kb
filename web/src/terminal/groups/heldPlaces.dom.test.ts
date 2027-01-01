@@ -52,6 +52,31 @@ describe("a row that an agent moves while it is looked at", () => {
   });
 });
 
+describe("an opening while nothing is held back", () => {
+  it("draws no list again, and a row that moves later is still held", () => {
+    const { result } = renderHook(() => useHeldPlaces());
+    draw(mkTerm("a"), mkTerm("b"));
+    const before = result.current;
+    act(() => releasePlaces());
+    expect(result.current).toBe(before);
+
+    // Nobody asked for the places since: where `a` stood is known all the same.
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(draw(mkTerm("a", G), mkTerm("b"))).toEqual({ a: null, b: null });
+    act(() => releasePlaces());
+    expect(result.current).not.toBe(before);
+    expect(draw(mkTerm("a", G), mkTerm("b"))).toEqual({ a: "Corpora", b: null });
+  });
+
+  it("forgets a terminal that is not in the list any more", () => {
+    draw(mkTerm("a"), mkTerm("b"));
+    draw(mkTerm("b"));
+    releasePlaces();
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(draw(mkTerm("a", G), mkTerm("b"))).toEqual({ a: "Corpora", b: null });
+  });
+});
+
 it("the heading of a row that left keeps its place in the operator's order, with nothing else under it", () => {
   const at = (id: string, project: string, place: number, o: Partial<typeof G> = {}): TermRow => mkTerm(id, { cwd: `/w/${project}`, order_fixed: false, order_block: place, ...o });
   const keys = (...terms: TermRow[]): string[] => columnBlocks(holdPlaces(ordered(terms))).map((b) => b.key);

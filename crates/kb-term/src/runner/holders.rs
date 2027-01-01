@@ -49,8 +49,8 @@ use crate::runner::discovery::SessionEntry;
 use crate::runner::ids::valid_id;
 use crate::runner::memory::{holder_unit, parse_cgroup_path};
 use crate::runner::term_sessions::{
-    older_than, omp_file_session, process_start, pts_number, read_claude_record, read_omp_record,
-    start_ticks, tty_nr, ClaudeLook,
+    older_than, omp_file_session, omp_records_by, process_start, pts_number, read_claude_record,
+    read_omp_record, start_ticks, tty_nr, ClaudeLook,
 };
 use crate::wire::{
     Harness, HolderPlace, HolderStand, SessionHolder, SessionHoldersData, UnclearProgram,
@@ -502,14 +502,11 @@ impl Host {
         }
     }
 
-    /// omp names its record after the device at its standard input, and only
-    /// without one after the window of tmux, zellij and others.
+    /// Whether this omp names its record after its terminal.
     fn records_by_terminal(&self, p: &Program) -> bool {
-        let Some(pts) = tty_nr(&p.stat).and_then(pts_number) else {
-            return false;
-        };
-        let input = self.proc_root.join(p.pid.to_string()).join("fd/0");
-        std::fs::read_link(input).is_ok_and(|to| to == Path::new(&format!("/dev/pts/{pts}")))
+        tty_nr(&p.stat)
+            .and_then(pts_number)
+            .is_some_and(|pts| omp_records_by(&self.proc_root, p.pid, pts))
     }
 
     fn witness(&self, p: &Program, agent: &Path) -> Witness {

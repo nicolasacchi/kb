@@ -872,15 +872,11 @@ describe("/terminals", () => {
       expect(fx.premint).toHaveBeenCalledTimes(3);
     });
 
-    it("a touch press on a row mints nothing: it is as often the start of a scroll as a tap", () => {
+    it("a finger's press on a row mints its ticket too, before the tap has opened anything", () => {
       m.terms = { isLoading: false, isError: false, terms: [term("a"), term("b", { cwd: "/w/beta" })] };
       mount();
-      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "touch" });
       fireEvent.pointerDown(rowOf("b"), { button: 0, pointerType: "touch" });
-      expect(fx.premint).not.toHaveBeenCalled();
-      // The same row still mints for a mouse.
-      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "mouse" });
-      expect(fx.premint.mock.calls).toEqual([["a"]]);
+      expect(fx.premint.mock.calls).toEqual([["b"]]);
     });
 
     it("warms the terminal panel once the page is idle, and not at all when it unmounts first", () => {

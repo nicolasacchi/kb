@@ -539,9 +539,12 @@ seed was taken at.
   there again when you come back to that terminal, and gone after a reload. A connection
   that is frozen but not closed takes keys as ever.
 - **Quiet viewers:** a tap that says `park: true` in `hello` is told `{"t":"park"}` when
-  its terminal leaves the screen, and `{"t":"unpark"}` when it is back. It sends nothing in
-  between, so that socket may stay open until the terminal is let go of. When much was
-  missed it answers with the current screen and a short history.
+  its terminal leaves the screen, and `{"t":"unpark"}` at the press or key that brings it
+  back, before the page changes (without a press: when it is shown). A press that does not
+  lead to the terminal within 3 seconds is followed by `park` again, but not in the middle
+  of a seed. The tap sends nothing while parked, so that socket may stay open until the
+  terminal is let go of. When much was missed it answers with the current screen and a
+  short history.
 - **Newest lines first:** a terminal is opened with its screen and the last 2,000 lines
   (`history=2000` on the socket URL), on the desktop and on the phone, so the first screen
   does not wait for the whole history. The older lines are fetched when somebody reads
@@ -3042,7 +3045,11 @@ terminal's launch directory, its second line is a path beneath omp's
 `sessions` folder (no `..`) of an existing session file named
 `<stamp>_<session id>.jsonl` with a plain id, and the record is not older than
 the process, which rejects one left by an earlier process on the same device
-number. omp rewrites the record when the user switches session in that
+number. One older record counts: omp does not write a record again that already
+says the same, so a terminal opened again after a restart of the machine keeps
+the old one until its session changes. It attests the session when the runner
+itself started that pane to resume exactly the session the record names, and the
+pane's standard input is that device. omp rewrites the record when the user switches session in that
 terminal; a session switched by a means that does not rewrite it is attested
 as the one written there, and its next beat corrects it. The daemon binds a
 session only when the runner attests it, the terminal is listed by the runner
@@ -3927,11 +3934,12 @@ covers text.
   away from the end. The footer is one line with a small mark and still says
   how old the capture is ("As of last capture, 2 min ago"; the longer notes are
   in its tooltip). The list uses the full width, each turn has a persistent
-  Copy button at its top right, a long-press selection survives live updates, a
+  Copy button at its top right (a written answer has its three actions in a row
+  of their own above it), a long-press selection survives live updates, a
   run of folded tool, shell or thinking lines inside one turn is one row ("6
   tool calls", or "6 items" when the kinds are mixed) that opens the whole run,
-  and a code block has its Copy button and language tag laid over it instead of
-  a header row. There is no Fold work button. A terminal whose reader was open
+  and a code block has its language tag and its 44 px buttons in a row above the
+  code, never over it. There is no Fold work button. A terminal whose reader was open
   when you switched away opens it again when you come back.
 
 The rail's
@@ -5318,12 +5326,15 @@ which the daemon keeps.
   [Seed, late join, resume](#seed-late-join-resume)), so the worst case with all 48
   stalled at once is about 200 MiB.
   The SPA may mint a ticket a moment early: when the operator presses a control
-  that opens another terminal (a hub row, a mark or row of the terminals
-  column, a row of the header switcher, the hover preview, an Alt chord, `[` `]`
-  `n` `N`; a touch press on a hub or header-switcher row mints nothing) and this
+  that opens another terminal (a hub row, also with a finger, a mark or row of the
+  terminals column, a row of the header switcher, the hover preview, an Alt chord, `[` `]`
+  `n` `N`; a touch press on a header-switcher row mints nothing, its tap does) and this
   tab does not hold that terminal already, it starts the same mint POST so the next
   panel's first connect need not wait for it (not for a terminal that opens as its
-  [conversation](#conversation-first)). That ticket is held in memory
+  [conversation](#conversation-first)). A page load at a terminal's own address asks for
+  the ticket of that terminal in the same way, before its first drawing. A finger that only
+  scrolls the Terminals page may leave one ticket unused. It connects nothing: also for a
+  terminal this tab holds without a connection it only asks for the ticket. That ticket is held in memory
   (one per terminal, at most 8), handed out at most once and only while it has
   at least 10 s of its lifetime left (half its lifetime when `ticket_ttl_secs` is
   under 20); otherwise it is discarded and the panel mints its own. A terminal
@@ -5438,8 +5449,14 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     reduced motion turns the open animation off.
 - **A page load at `/terminals/<id>`** asks before its first drawing, side by side,
   for the page's code, the terminals list and the code of the view that opens first
-  (`openLink.ts`), so none of them waits for another. No ticket is minted there. Safe
-  mode leaves it out.
+  (`openLink.ts`), so none of them waits for another. Where that view is the terminal, the
+  ticket of its first connection is asked for as well, and the panel spends that one. No
+  socket opens before the page decides. No ticket is minted there where agents open as
+  their [conversation](#conversation-first), and none for the terminal beside. A terminal
+  that is gone answers 404 and nothing is kept. Safe mode leaves all of it out.
+- **The first open from the Terminals page** finds its code there: once that page is idle
+  it loads the code of a terminal's own page and of the panel, and the fonts
+  (`prefetchPanel.ts`, `termCode.ts`), also when no terminal is opened afterwards.
 - **Fonts.** The stream opens after the webfonts load, every face under the same
   single 1500 ms bound; a face that arrives later makes the panel re-measure and
   refit. The stack is JetBrains Mono (real 400, 700, 400 italic and 700 italic
@@ -7568,7 +7585,7 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the search in the past conversations (`terms_search_past.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | the key of the list of terminals, what is chosen, found and numbered in it, and where the keyboard goes (`jump.dom.test.tsx`, `jumpRows.test.ts`, `jumpChord.test.ts`, `visits.test.ts`); what brings a hidden title bar and what does not (`barHide.dom.test.tsx`); the form of a quote, where it goes, what is read of a selection, and who offers it (`quoteText.test.ts`, `quote.dom.test.ts`, `domText.dom.test.ts`, `TermQuote.dom.test.tsx`, `ConvQuote.dom.test.tsx`); run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, the one order of the column and the keys: `columnOrder.test.ts`, `orderParity.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, its sizes and what a row shows: `columnLevels.test.ts`, `sideChoice.test.ts`, `shortWords.test.ts`, `projectIcons.test.ts`, `hubSwitcherContrast.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`); the projects New session offers, their order, what each starts and what does not count as a press (`startsModel.test.ts`, `starts.dom.test.tsx`); the form and its check (`LaunchDialog.dom.test.tsx`); search over all terminals and the past conversations (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`); what a page load at its address asks for (`openLink.dom.test.ts`); answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the named groups: where a row stands, what is held still, Move to group, the line under a row and the heading's menu (`groupPlace.test.ts`, `heldPlaces.dom.test.ts`, `groups.dom.test.tsx`); the operator's own order, on the page and in the column (`ownOrder.test.ts`, `order.dom.test.tsx`), and of whole projects (`blockOrder.test.ts`, `blocks.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`), and what a turn left to see, its tiles and layers (`toSeeModel.test.ts`, `ToSee.dom.test.tsx`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the Agents tab, its list, one agent at a glance and the polls behind them (`AgentsRail.dom.test.tsx`, `AgentGlance.dom.test.tsx`, `AgentLarge.dom.test.tsx`, `AgentsLine.dom.test.tsx`, `agentsModel.test.ts`, `useAgentAbout.test.tsx`, `agentAbout.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | the key of the list of terminals, what is chosen, found and numbered in it, and where the keyboard goes (`jump.dom.test.tsx`, `jumpRows.test.ts`, `jumpChord.test.ts`, `visits.test.ts`); what brings a hidden title bar and what does not (`barHide.dom.test.tsx`); the form of a quote, where it goes, what is read of a selection, and who offers it (`quoteText.test.ts`, `quote.dom.test.ts`, `domText.dom.test.ts`, `TermQuote.dom.test.tsx`, `ConvQuote.dom.test.tsx`); run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useTermPrefs.dom.test.tsx`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, which rows a change, a tick of the clock and a switch draw again: `columnDraws.dom.test.tsx`, how often a switch draws the page of a terminal: `termPage.draws.dom.test.tsx`, `switchModel.test.ts`, the one order of the column and the keys: `columnOrder.test.ts`, `orderParity.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, its sizes and what a row shows: `columnLevels.test.ts`, `sideChoice.test.ts`, `shortWords.test.ts`, `projectIcons.test.ts`, `hubSwitcherContrast.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`); the projects New session offers, their order, what each starts and what does not count as a press (`startsModel.test.ts`, `starts.dom.test.tsx`); the form and its check (`LaunchDialog.dom.test.tsx`); search over all terminals and the past conversations (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`); what a page load at its address asks for (`openLink.dom.test.ts`); answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the named groups: where a row stands, what is held still, Move to group, the line under a row and the heading's menu (`groupPlace.test.ts`, `heldPlaces.dom.test.ts`, `groups.dom.test.tsx`); the operator's own order, on the page and in the column (`ownOrder.test.ts`, `order.dom.test.tsx`), and of whole projects (`blockOrder.test.ts`, `blocks.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`), and what a turn left to see, its tiles and layers (`toSeeModel.test.ts`, `ToSee.dom.test.tsx`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the Agents tab, its list, one agent at a glance and the polls behind them (`AgentsRail.dom.test.tsx`, `AgentGlance.dom.test.tsx`, `AgentLarge.dom.test.tsx`, `AgentsLine.dom.test.tsx`, `agentsModel.test.ts`, `useAgentAbout.test.tsx`, `agentAbout.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

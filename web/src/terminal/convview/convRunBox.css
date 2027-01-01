@@ -222,11 +222,6 @@
   min-height: var(--touch-min);
 }
 
-/* The head lies over the block there: the list begins under it, as a block with Run does. */
-.kb-convview[data-phone] .kb-run > .kb-run__list:first-child {
-  padding-top: var(--touch-min);
-}
-
 @media (hover: none), (pointer: coarse) {
   .kb-run__btn,
   .kb-run__pick {

@@ -16,7 +16,6 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { noteTerms } from "../openAs";
 import { holdPlaces, useHeldPlaces } from "../groups/heldPlaces";
 import { useTerms } from "../useTerms";
-import type { AutoNameEntry } from "./autoName";
 import { noteProjects } from "./scope";
 import { joinHub, orderHub, type HubPrefs, type HubRow } from "./termHub";
 import { rememberNames } from "./termPrefs";
@@ -32,10 +31,6 @@ interface Joined {
 }
 
 let last: Joined | null = null;
-// `useTermPrefs()` reads storage into one object PER CALLER, so two callers hold
-// equal prefs under different identities. The objects found equal to
-// `last.prefs` are kept here: each caller pays one comparison per prefs change.
-let alike = new WeakSet<HubPrefs>();
 // The daemon answers (term list, live rows) whose names were last written to
 // storage. Names are written only when THIS tab's answers moved: a re-join
 // caused by prefs alone (a rename, another tab's write) never writes. A native
@@ -48,54 +43,17 @@ function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a === b || (a.length === 0 && b.length === 0);
 }
 
-function sameName(a: AutoNameEntry | undefined, b: AutoNameEntry | undefined): boolean {
-  return (
-    a === b ||
-    (a !== undefined &&
-      b !== undefined &&
-      a.name === b.name &&
-      a.source === b.source &&
-      a.sid === b.sid &&
-      a.osc === b.osc &&
-      a.oscSid === b.oscSid &&
-      a.at === b.at)
-  );
-}
-
-function sameRecord<V>(a: Readonly<Record<string, V>>, b: Readonly<Record<string, V>>, same: (x: V | undefined, y: V | undefined) => boolean): boolean {
-  for (const k in a) if (!same(a[k], b[k])) return false;
-  for (const k in b) if (!(k in a)) return false;
-  return true;
-}
-
-const NO_NAMES: Readonly<Record<string, AutoNameEntry>> = {};
-
-function samePrefs(a: HubPrefs, b: HubPrefs): boolean {
-  if (a.pins.size !== b.pins.size) return false;
-  for (const id of a.pins) if (!b.pins.has(id)) return false;
-  return sameRecord(a.labels, b.labels, Object.is) && sameRecord(a.names ?? NO_NAMES, b.names ?? NO_NAMES, sameName);
-}
-
 /**
  * The joined, ordered rows for these inputs. One entry is held: asked again
- * with the same term list, the same live rows and equal prefs, it answers the
+ * with the same term list, the same live rows and the same prefs, it answers the
  * same array (so the callers' own memos and effects hold too).
  */
 function switchRows(terms: readonly TermRow[], live: readonly LiveStatusRow[], prefs: HubPrefs, places: number): HubRow[] {
   const held = last;
-  let prefsHeld = false;
-  if (held !== null) {
-    prefsHeld = prefs === held.prefs || alike.has(prefs);
-    if (!prefsHeld && samePrefs(prefs, held.prefs)) {
-      alike.add(prefs);
-      prefsHeld = true;
-    }
-    if (prefsHeld && places === held.places && sameList(terms, held.terms) && sameList(live, held.live)) return held.rows;
-  }
-  if (!prefsHeld) alike = new WeakSet();
+  if (held !== null && prefs === held.prefs && places === held.places && sameList(terms, held.terms) && sameList(live, held.live)) return held.rows;
   const rows = holdPlaces(orderHub(joinHub(terms, live, prefs)).rows);
   noteProjects(rows);
-  last = { terms, live, prefs: held !== null && prefsHeld ? held.prefs : prefs, places, rows };
+  last = { terms, live, prefs, places, rows };
   return rows;
 }
 

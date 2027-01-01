@@ -984,6 +984,27 @@ test.describe("CVLOOK phone 390x844", () => {
     expect(await pre.evaluate((e) => getComputedStyle(e).touchAction)).toBe("pan-x pan-y");
     expect(await page.locator(".kb-cvmd__tablewrap").first().evaluate((e) => getComputedStyle(e).overflowX)).toBe("auto");
 
+    // No button of a code block lies on its code, and an answer with three actions keeps its full
+    // width under them: they are a row above it, not a float beside it.
+    const code = await page.evaluate(() => {
+      const on = (a: DOMRect, b: DOMRect): boolean => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const boxes = [...document.querySelectorAll('[data-testid="convmd-codebox"]')];
+      const covered = boxes.flatMap((box) => {
+        const pre = box.querySelector(".kb-cvmd__pre");
+        if (!pre) return [];
+        return [...box.querySelectorAll(".kb-cvmd__codehead button")].filter((b) => on(b.getBoundingClientRect(), pre.getBoundingClientRect()));
+      }).length;
+      const narrowed = [...document.querySelectorAll(".kb-convview__turn--acts")].filter((turn) => {
+        const md = turn.querySelector(".kb-cvmd");
+        return md !== null && md.getBoundingClientRect().width < turn.getBoundingClientRect().width - (md.getBoundingClientRect().left - turn.getBoundingClientRect().left) - 1;
+      }).length;
+      return { boxes: boxes.length, acts: document.querySelectorAll(".kb-convview__turn--acts").length, covered, narrowed };
+    });
+    expect(code.boxes).toBeGreaterThan(0);
+    expect(code.acts).toBeGreaterThan(0);
+    expect(code.covered).toBe(0);
+    expect(code.narrowed).toBe(0);
+
     // PHUICONV: one 44 px icon row: Close, five 48 px kind chips (no sideways scroll), Find and
     // "Text size and copy"; every control sits in the same band and the row fits the phone.
     const bar = await page.evaluate(() => {

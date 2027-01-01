@@ -14,10 +14,11 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 it("which message it was outlives a reload; its text does not", () => {
-  rememberPress("t1", press("r-1"), "the words");
+  const first = press("r-1");
+  rememberPress("t1", first, "the words");
   expect(pressText("r-1")).toBe("the words");
   resetPressedForTest();
-  expect(pressOfTerm("t1")).toEqual(press("r-1"));
+  expect(pressOfTerm("t1")).toEqual(first);
   expect(pressText("r-1")).toBeUndefined();
 });
 

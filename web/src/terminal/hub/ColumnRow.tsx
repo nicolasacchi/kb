@@ -7,7 +7,7 @@
 // show does not say it; in the large one its content does.
 
 import { memo, type CSSProperties, type FocusEvent, type MouseEvent, type ReactElement } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, type LinkProps } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { Meter, toneForContext } from "../charts";
@@ -17,14 +17,29 @@ import { ORDER_KEYS } from "../order/useRowOrder";
 import { usePeekTrigger } from "../peek";
 import { AttentionMarks } from "./AttentionMarks";
 import { titleAmongOthers } from "./autoName";
+import { ColumnAge } from "./columnClock";
 import { ProjectIcon } from "./ProjectIcon";
 import { projectHue, type ProjectIconName } from "./projectIcons";
 import { opensHere, railMarkName } from "./railModel";
 import { RunBadge } from "./RunBadge";
 import type { RunState } from "./runState";
-import { buildHubUrl, type HubTier } from "./termHub";
+import { buildHubUrl, switchNavOptions, type HubTier } from "./termHub";
 
-/** Primitives only (plus stable references), so a memoised row re-renders when ITS terminal changes. */
+/**
+ * The row's link. The router state it navigates with is read here and not in the row: a switch changes it for every
+ * row, and a link is drawn again at every change of address anyway. It is the from-hub marker one deeper for a switch,
+ * and the location's own state, unchanged, for the open terminal (a link to the current URL replaces the entry, so a
+ * deeper marker there would count a history entry that was never pushed).
+ */
+function RowLink({ current, ...link }: LinkProps & { current: boolean }): ReactElement {
+  const state = useLocation().state as unknown;
+  return <Link {...link} state={current ? state : switchNavOptions(state).state} />;
+}
+
+/**
+ * Primitives only (plus references that never change), so a memoised row re-renders when ITS terminal changes. Nothing
+ * here tells the time or the address: a tick of the clock and a switch between two others leave the row as it is.
+ */
 interface ColumnRowProps {
   id: string;
   title: string;
@@ -59,14 +74,6 @@ interface ColumnRowProps {
   tabbable: boolean;
   /** It can be moved in its group. */
   movable: boolean;
-  /** The clock tick, for the elapsed time only. */
-  now: number;
-  /**
-   * Router state the link navigates with, stable per location: the from-hub marker one deeper for a switch;
-   * the location's own state, unchanged, for the open terminal (a link to the current URL replaces the entry,
-   * so a deeper marker there would count a history entry that was never pushed).
-   */
-  navState: unknown;
   onFocusRow: (id: string) => void;
   /** This tab holds it, with others: let go of its terminal. Null for every other row. */
   onDisconnect: ((id: string) => void) | null;
@@ -87,10 +94,10 @@ export const ColumnRow = memo(function ColumnRow(p: ColumnRowProps): ReactElemen
   const cls = `kb-hubsw__item${p.onDisconnect === null ? "" : " kb-hubsw__item--open"}${canBeside ? " kb-hubsw__item--beside" : ""}`;
   return (
     <li className={cls} data-folded={p.folded ? "" : undefined}>
-      <Link
+      <RowLink
         className="kb-hubsw__row"
+        current={current}
         to={buildHubUrl({ id })}
-        state={p.navState}
         data-testid="switch-row"
         data-switch-row=""
         data-term={id}
@@ -139,7 +146,7 @@ export const ColumnRow = memo(function ColumnRow(p: ColumnRowProps): ReactElemen
               {p.number}
             </span>
           )}
-          <RunBadge className="kb-hubsw__state" run={run} since={p.since} now={p.now} />
+          <RunBadge className="kb-hubsw__state" run={run} age={<ColumnAge since={p.since} />} />
           <span className="kb-hubsw__project" dir="auto">
             {project}
           </span>
@@ -177,7 +184,7 @@ export const ColumnRow = memo(function ColumnRow(p: ColumnRowProps): ReactElemen
             </span>
           </span>
         ) : null}
-      </Link>
+      </RowLink>
       {/* Beside the link, never in it, and always drawn in the large column. It is the tab stop after its own row, so
           Tab from a focused row reaches it and the list stays one stop for every other row. */}
       {p.onDisconnect !== null ? (

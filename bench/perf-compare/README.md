@@ -88,6 +88,11 @@ open and silent when the switch began. *Before the page changed* is how many of 
 asked for their missed output before the new terminal was in the page: the earlier, the
 sooner the newest line is there. A terminal that has to connect again is in neither.
 
+**Components drawn again** counts how often React drew a component that was in the page
+already, from the arming of the watch to the settled screen; *components new in the page* are
+those it made. Both are read from React's own tree after each commit, the way its developer
+tools do it. The page's own polls and the clock fall into it too, so look at the range.
+
 **The mock terminal** follows the protocol in [`docs/kb-term.md`](../../docs/kb-term.md):
 single-use tickets, the seed, resume by offset, park and unpark. `--tap older` runs
 it without park and unpark. It waits for a moment of silence before a full join, as
@@ -129,7 +134,7 @@ time. `HOME`, the XDG directories and the git configuration are throwaway ones.
 - **Not what a phone does.** It is a desktop engine with a small touch screen and a
   slower clock. Safari, memory limits and suspended tabs are not in it.
 - **Not one run against another.** Another runner is another machine. Bytes,
-  sockets, turns in the page, and programs started are the numbers that carry over.
+  sockets, components, turns in the page, and programs started are the numbers that carry over.
 - **Not what the network bill is.** Bytes are counted before any compression a proxy
   would add.
 - **Not that less heap is always better.** A version that keeps terminals open uses

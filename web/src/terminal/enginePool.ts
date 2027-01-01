@@ -339,8 +339,11 @@ export function clearPool(): void {
 /**
  * The reader is about to open this terminal (press, Enter, a key): wake a sleeping engine, let a silent one
  * go on, else pre-mint a ticket. Nothing for one that opens as its conversation: it is not connected before the reader asks for it.
+ *
+ * `mayScroll`: the press may be the start of a scroll. A sleeping engine then sleeps on, with its ticket asked for:
+ * connecting it would cost the terminal looked at last its own connection, where there is room for one.
  */
-export function prepareTerminal(termId: string): void {
+export function prepareTerminal(termId: string, mayScroll = false): void {
   if (opensAsConversation(termId)) return;
   const e = pool.get(termId);
   if (e === undefined || !e.engine.everLive()) {
@@ -348,6 +351,10 @@ export function prepareTerminal(termId: string): void {
     return;
   }
   if (e.shown || e.engine.ended()) return;
+  if (mayScroll && e.asleep) {
+    premintTicket(termId);
+    return;
+  }
   // Its socket is wanted now, and it is timed as if just parked: a press may not lead to a switch.
   e.asleep = false;
   e.usedAt = ++stamp;

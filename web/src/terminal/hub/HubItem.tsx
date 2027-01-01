@@ -122,9 +122,9 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         aria-keyshortcuts={live && keepsOrder(row) ? ORDER_KEYS : undefined}
         {...peek}
         onPointerDown={(e) => {
-          // A touch press is as often the start of a scroll over the list as a tap: no ticket for it
-          // (the terminal page mints its own when the tap does open it).
-          if (e.pointerType !== "touch" && opensHere(e)) prepareTerminal(term.id);
+          // A finger's press too, though it may be the start of a scroll over the list: that leaves one ticket
+          // unused, or lets a connected terminal send for three seconds, and a tap opens its terminal a round trip sooner.
+          if (opensHere(e)) prepareTerminal(term.id, e.pointerType === "touch");
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") prepareTerminal(term.id);

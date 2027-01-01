@@ -30,7 +30,7 @@ const tour = (trips) => ({
   rightMs: median(trips.map((t) => t.rightMs)),
   worstMs: Math.max(...trips.map((t) => t.rightMs)),
   settledMs: median(trips.map((t) => t.settledMs)),
-  ...Object.fromEntries(["scriptMs", "layoutMs", "styleMs", "taskMs"].map((k) => [k, sum(trips, k) / trips.length])),
+  ...Object.fromEntries(["scriptMs", "layoutMs", "styleMs", "taskMs", "redraws", "mounts"].map((k) => [k, sum(trips, k) / trips.length])),
   ...Object.fromEntries(["kib", "requests", "sockets", "tickets", "takes", "unparks", "unparksEarly"].map((k) => [k, sum(trips, k)])),
   trips: trips.map((t) => t.rightMs),
 });

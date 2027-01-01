@@ -38,6 +38,39 @@ export function installProbe() {
     return send.call(this, data);
   };
 
+  // How many components React draws, counted after each commit from the tree it has just made, as its own developer
+  // tools do: a component that was drawn carries the first flag, one that was passed over does not. A new one is
+  // counted apart. React looks for this hook when it starts, in a production build too.
+  const PERFORMED_WORK = 1;
+  const DRAWS = new Set([0, 1, 11, 15]); // function, class, forwardRef, simple memo
+  const countDraws = (fiber, before, at) => {
+    if (DRAWS.has(fiber.tag)) {
+      if (before === null) at.mounts += 1;
+      else if ((fiber.flags & PERFORMED_WORK) !== 0) at.redraws += 1;
+    }
+    // The same children as before: nothing under here was looked at.
+    if (before !== null && fiber.child === before.child) return;
+    for (let child = fiber.child; child !== null; child = child.sibling) {
+      // A child that stands in both trees as it is was not looked at either.
+      if (before === null || !standsIn(before, child)) countDraws(child, before === null ? null : child.alternate, at);
+    }
+  };
+  const standsIn = (parent, child) => {
+    for (let c = parent.child; c !== null; c = c.sibling) if (c === child) return true;
+    return false;
+  };
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    supportsFiber: true,
+    renderers: new Map(),
+    inject: () => 1,
+    checkDCE() {},
+    onCommitFiberUnmount() {},
+    onPostCommitFiberRoot() {},
+    onCommitFiberRoot(_id, root) {
+      if (current !== null && root.current !== null) countDraws(root.current, root.current.alternate, current);
+    },
+  };
+
   // Page loads of the same files must all be told, and a load asks for more than the 250 a page keeps by default.
   performance.setResourceTimingBufferSize(5000);
 
@@ -116,7 +149,7 @@ export function installProbe() {
     P.startsAt = from;
     P.clickAt = from === "now" ? performance.now() : from === "load" ? 0 : null;
     const armed = performance.now();
-    const at = { ownMs: null, rightMs: null, settledMs: null, unparks: 0, unparksEarly: 0 };
+    const at = { ownMs: null, rightMs: null, settledMs: null, unparks: 0, unparksEarly: 0, redraws: 0, mounts: 0 };
     watches += 1;
     current = at;
     let sawOwn = false;

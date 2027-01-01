@@ -36,7 +36,22 @@
 //!    `<stamp>_<session id>.jsonl` with a plain id;
 //! 4. the record is not older than the process (its mtime is at or after the
 //!    process start, two seconds of slack), which rejects a record an earlier
-//!    process left on the same device number.
+//!    process left on the same device number. The one exception is a resume
+//!    (next paragraph).
+//!
+//! **An older record after a resume.** omp does not write a record that already
+//! says what it would write. After a restart of the machine a terminal is opened
+//! again on the same device number, folder and session, so the record keeps the
+//! time of the program before, until the session changes. Such a record attests
+//! the session when this runner started the pane to resume exactly the session
+//! it names (`@kb_resume_sid`), and omp names its record after this device (its
+//! standard input is that pts). That is as strong as a newer record: the program
+//! opened that session because its command line said so, and every other session
+//! it could have gone to since would have changed the record and its time. Each
+//! half alone is refused: the record alone may be an earlier program's, and the
+//! launch alone does not know of a later `/resume` or `/new`. For the same
+//! reason the daemon's ledger of resumed terminals, even with a pane process
+//! that still lives, is not enough.
 //!
 //! Limit: a session switched by a means that does not rewrite the record is
 //! attested as the one written there; the session's next beat corrects it.
@@ -212,6 +227,14 @@ pub(super) fn omp_file_session(file: &Path) -> Option<&str> {
     valid_session_id(sid).then_some(sid)
 }
 
+/// Whether omp names its record after the pseudo-terminal `pts`: it takes the
+/// device at its standard input, and only without one the window of tmux, zellij
+/// and others.
+pub(super) fn omp_records_by(proc_root: &Path, pid: u32, pts: u64) -> bool {
+    let input = proc_root.join(pid.to_string()).join("fd/0");
+    std::fs::read_link(input).is_ok_and(|to| to == Path::new(&format!("/dev/pts/{pts}")))
+}
+
 /// OMPATTEST: the session an omp terminal hosts, from the record omp keeps
 /// for the terminal device (module doc). Every check or `None`.
 fn attest_omp(entry: &SessionEntry, agent: &Path, proc_root: &Path) -> Option<String> {
@@ -223,9 +246,9 @@ fn attest_omp(entry: &SessionEntry, agent: &Path, proc_root: &Path) -> Option<St
     // 2. The controlling terminal names the record.
     let stat = std::fs::read_to_string(proc_root.join(pane_pid.to_string()).join("stat")).ok()?;
     let pts = pts_number(tty_nr(&stat)?)?;
-    // 3. and 4. Readable, and not older than the process that would own it.
+    // 3. Readable, and about this terminal's folder.
     let started = process_start(&stat, proc_root)?;
-    let record = read_omp_record(agent, pts, Some(started)).filter(|r| !r.older)?;
+    let record = read_omp_record(agent, pts, Some(started))?;
     let (folder, file) = record.names?;
     if folder != cwd {
         return None;
@@ -235,6 +258,13 @@ fn attest_omp(entry: &SessionEntry, agent: &Path, proc_root: &Path) -> Option<St
         return None;
     }
     let sid = omp_file_session(&file)?;
+    // 4. Not older than the process that would own it, unless that process was
+    // started to resume this very session: omp leaves an equal record alone.
+    let resumed =
+        || entry.resume_sid.as_deref() == Some(sid) && omp_records_by(proc_root, pane_pid, pts);
+    if record.older && !resumed() {
+        return None;
+    }
     let session_file = std::fs::symlink_metadata(&file).ok()?;
     session_file.file_type().is_file().then(|| sid.to_string())
 }
@@ -782,6 +812,56 @@ mod tests {
         set_mtime(&rec, BOOT + 100);
         std::fs::remove_file(h.proc.join("stat")).unwrap();
         assert_eq!(omp_run(&h), None, "no btime");
+    }
+
+    /// omp leaves a record alone that already says the same, so a terminal
+    /// opened again on the same device keeps the earlier program's time.
+    #[test]
+    fn an_older_record_attests_only_the_session_the_pane_was_started_to_resume() {
+        let old = |h: &OmpHost| {
+            let rec = h.agent.join("terminal-sessions").join(format!("pts-{PTS}"));
+            set_mtime(&rec, BOOT - 3_600);
+        };
+        let input = |h: &OmpHost, to: &str| {
+            let fd = h.proc.join(PID.to_string()).join("fd");
+            let _ = std::fs::remove_dir_all(&fd);
+            std::fs::create_dir_all(&fd).unwrap();
+            std::os::unix::fs::symlink(to, fd.join("0")).unwrap();
+        };
+        let run = |h: &OmpHost, resumed: Option<&str>| {
+            let mut e = entry("omp", Some(PID), Some(CWD));
+            e.resume_sid = resumed.map(str::to_string);
+            attest_all_with(&[e], None, Some(&h.agent), &h.proc)
+                .remove(0)
+                .session_id
+        };
+        let device = format!("/dev/pts/{PTS}");
+        let h = good_omp();
+        old(&h);
+        input(&h, &device);
+        assert_eq!(run(&h, Some(OSID)).as_deref(), Some(OSID), "resumed");
+        // The record alone, or a launch that says another session.
+        assert_eq!(run(&h, None), None, "not a resume");
+        assert_eq!(run(&h, Some(SID)), None, "resumed another session");
+        // omp would name its record otherwise, so a switch would not show here.
+        input(&h, "/dev/null");
+        assert_eq!(run(&h, Some(OSID)), None, "another input");
+        input(&h, &format!("/dev/pts/{}", PTS + 1));
+        assert_eq!(run(&h, Some(OSID)), None, "another device");
+        // The other checks stay.
+        let h = omp_host(dev(136, PTS), 50, "/else\n{S}\n");
+        old(&h);
+        input(&h, &device);
+        assert_eq!(run(&h, Some(OSID)), None, "cwd");
+        let h = good_omp();
+        old(&h);
+        input(&h, &device);
+        std::fs::remove_file(&h.session).unwrap();
+        assert_eq!(run(&h, Some(OSID)), None, "session file missing");
+        // A switch after the resume rewrites the record: it wins over the launch.
+        let h = good_omp();
+        input(&h, &device);
+        assert_eq!(run(&h, Some(SID)).as_deref(), Some(OSID), "switched since");
     }
 
     #[cfg(unix)]

@@ -123,10 +123,11 @@ describe("convphone.css", () => {
     expect(copy).toContain("height: var(--touch-min)");
   });
 
-  it("a fold run and the output disclosure are 44 px rows; code blocks have no header row", () => {
+  it("a fold run and the output disclosure are 44 px rows; a code block's head is a row above the code", () => {
     expect(block(".kb-convview[data-phone] .kb-convview__fold--run")).toContain("min-height: var(--touch-min)");
     expect(block(".kb-convview[data-phone] .kb-convview__disc")).toContain("min-height: var(--touch-min)");
-    expect(block(".kb-convview[data-phone] .kb-cvmd__codehead")).toContain("height: 0");
+    expect(block(".kb-convview[data-phone] .kb-cvmd__codehead")).not.toContain("position: absolute");
+    expect(css).not.toContain(".kb-convview[data-phone] .kb-cvmd__copywrap");
     expect(block(".kb-convview[data-phone] .kb-cvmd__copy")).toContain("height: var(--touch-min)");
     expect(css).toContain("mask-image: linear-gradient(to right");
   });
