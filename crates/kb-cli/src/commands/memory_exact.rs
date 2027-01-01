@@ -76,6 +76,31 @@ impl Patience {
     }
 }
 
+/// One thing the owner said about a memory, as the census gives it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Said {
+    verdict: String,
+    /// The project a `not_here` is about; absent on the others.
+    project: Option<String>,
+    note: Option<String>,
+}
+
+/// The verdicts in a census row or in the answer of the verdict route, sorted.
+fn said(value: &Value) -> Vec<Said> {
+    let text = |v: &Value, k: &str| v[k].as_str().map(str::to_string);
+    let list = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut out: Vec<Said> = list
+        .iter()
+        .map(|v| Said {
+            verdict: text(v, "verdict").unwrap_or_default(),
+            project: text(v, "project"),
+            note: text(v, "note"),
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// One live memory: its census row and the text read for it.
 #[derive(Debug, Clone, Default)]
 struct Memory {
@@ -93,6 +118,7 @@ struct Memory {
     /// names it.
     supersedes: Option<String>,
     commented: bool,
+    verdicts: Vec<Said>,
     recalls: u64,
     last_recalled_at: i64,
     created: i64,
@@ -136,6 +162,7 @@ impl Memory {
             pinned: row["pinned"].as_bool().unwrap_or(false),
             supersedes: row["supersedes"].as_str().map(str::to_string),
             commented: false,
+            verdicts: said(&row["verdicts"]),
             recalls: row["recall_count"].as_u64().unwrap_or(0),
             last_recalled_at: row["last_recalled_at"].as_i64().unwrap_or(0),
             created: row["created_unix"].as_i64().unwrap_or(0),
@@ -154,14 +181,32 @@ impl Memory {
         }
     }
 
-    /// Why this memory stays beside `kept`, when it does. A copy that replaced
-    /// an older memory is needed only while no kept copy replaced the same one:
-    /// forgetting the last of them would bring the older memory back.
-    fn protected<'a>(&self, mut kept: impl Iterator<Item = &'a Memory>) -> Option<&'static str> {
-        self.guarded().or_else(|| {
-            (self.supersedes.is_some() && !kept.any(|k| k.supersedes == self.supersedes))
-                .then_some("supersedes another memory")
+    /// Is each thing the owner said of this memory also said of a kept copy?
+    /// A note of his counts: the same verdict without those words is not it.
+    fn judgement_carried(&self, kept: &[&Memory]) -> bool {
+        self.verdicts.iter().all(|mine| {
+            kept.iter().flat_map(|k| &k.verdicts).any(|theirs| {
+                theirs.verdict == mine.verdict
+                    && theirs.project == mine.project
+                    && (mine.note.is_none() || theirs.note == mine.note)
+            })
         })
+    }
+
+    /// Why this memory stays beside `kept`, when it does. A verdict of the
+    /// owner that no kept copy carries would be lost with it. A copy that
+    /// replaced an older memory is needed only while no kept copy replaced the
+    /// same one: forgetting the last of them would bring the older memory back.
+    fn protected(&self, kept: &[&Memory]) -> Option<&'static str> {
+        self.guarded()
+            .or_else(|| {
+                (!self.judgement_carried(kept))
+                    .then_some("has a verdict of the owner that no kept copy has")
+            })
+            .or_else(|| {
+                (self.supersedes.is_some() && !kept.iter().any(|k| k.supersedes == self.supersedes))
+                    .then_some("supersedes another memory")
+            })
     }
 
     fn named(&self) -> Value {
@@ -205,6 +250,13 @@ struct Set {
     also_kept: Vec<(Memory, &'static str)>,
 }
 
+impl Set {
+    /// Every copy that stays.
+    fn kept(&self) -> impl Iterator<Item = &Memory> {
+        std::iter::once(&self.keep).chain(self.also_kept.iter().map(|(m, _)| m))
+    }
+}
+
 #[derive(Debug, Default)]
 struct Plan {
     sets: Vec<Set>,
@@ -215,8 +267,8 @@ struct Plan {
 }
 
 /// Pure. `members` carry their body and summary. The copy kept is the first by: pinned
-/// or commented, supersedes another memory, most recalls, latest recall, newest,
-/// smallest id.
+/// or commented, most verdicts of the owner (then most with his words),
+/// supersedes another memory, most recalls, latest recall, newest, smallest id.
 fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
     let in_scope = |g: &[Memory]| only_kb.is_none_or(|k| g.iter().any(|m| m.kb == k));
     let mut by_text: BTreeMap<(String, String), Vec<Memory>> = BTreeMap::new();
@@ -260,6 +312,8 @@ fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
                 same.sort_by_cached_key(|m| {
                     (
                         m.guarded().is_none(),
+                        Reverse(m.verdicts.len()),
+                        Reverse(m.verdicts.iter().filter(|v| v.note.is_some()).count()),
                         m.supersedes.is_none(),
                         Reverse(m.recalls),
                         Reverse(m.last_recalled_at),
@@ -271,8 +325,10 @@ fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
                 let mut also_kept: Vec<(Memory, &'static str)> = Vec::new();
                 let mut forget = Vec::new();
                 for m in same {
-                    let kept = std::iter::once(&keep).chain(also_kept.iter().map(|(k, _)| k));
-                    match m.protected(kept) {
+                    let kept: Vec<&Memory> = std::iter::once(&keep)
+                        .chain(also_kept.iter().map(|(k, _)| k))
+                        .collect();
+                    match m.protected(&kept) {
                         Some(why) => also_kept.push((m, why)),
                         None => forget.push(m),
                     }
@@ -444,6 +500,63 @@ async fn still_uncommented(
     Ok(())
 }
 
+/// Does this daemon give the verdicts with each census row? `false`: it is from
+/// before verdicts, so there are none. A daemon that has verdicts and does not
+/// give them (it could not read them) ends the run.
+async fn census_has_verdicts(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    base: &str,
+    rows: &[(String, Value)],
+) -> Result<bool> {
+    if rows.iter().all(|(_, r)| r["verdicts"].is_array()) {
+        return Ok(true);
+    }
+    let url = format!("{base}/api/memory/verdicts?limit=1");
+    let resp = patience
+        .send(client.get(&url))
+        .await
+        .with_context(|| format!("GET {url}"))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    Err(anyhow!(
+        "this daemon cannot say which memories carry a verdict of the owner, \
+         so no copy can be chosen; see its log, or upgrade it"
+    ))
+}
+
+/// The owner may have pressed since the census was read: his verdicts on `m` are
+/// asked once more right before it is forgotten. What he said of `m` goes on only
+/// in the copies that stay, so those are asked too when he said anything.
+async fn still_judged_as_planned(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    base: &str,
+    set: &Set,
+    m: &Memory,
+) -> Result<()> {
+    let relied_on = set
+        .kept()
+        .filter(|k| !m.verdicts.is_empty() && !k.verdicts.is_empty());
+    for m in std::iter::once(m).chain(relied_on) {
+        let url = format!("{}/verdict", kb_url(base, &m.kb, "memories", &m.id));
+        let now: Value = get_ok(client, patience, &url).await?.json().await?;
+        if !now["verdicts"].is_array() {
+            return Err(anyhow!("GET {url}: expected verdicts"));
+        }
+        if said(&now["verdicts"]) != m.verdicts {
+            return Err(anyhow!(
+                "{} {} has other verdicts of the owner now, so nothing more is forgotten; \
+                 run again",
+                m.kb,
+                m.id
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn forget(
     client: &reqwest::Client,
     patience: &mut Patience,
@@ -541,6 +654,7 @@ pub async fn run(
     let client = http::client_with_timeout_and_bearer(30, bearer)?;
     let mut patience = Patience::new();
     let rows = census_rows(&client, &mut patience, base, &kbs).await?;
+    let judging = census_has_verdicts(&client, &mut patience, base, &rows).await?;
 
     let mut members = Vec::new();
     let mut masked = 0;
@@ -567,11 +681,18 @@ pub async fn run(
     let plan = plan(members, kb);
     if apply {
         let mut done: Vec<&Memory> = Vec::new();
-        for m in plan.sets.iter().flat_map(|s| &s.forget) {
+        let doomed = plan
+            .sets
+            .iter()
+            .flat_map(|s| s.forget.iter().map(move |m| (s, m)));
+        for (set, m) in doomed {
             // Checked one at a time, not all first: that route is rate limited,
             // and a plan too large for one run's waiting must still shrink.
             let step = async {
                 still_uncommented(&client, &mut patience, base, m).await?;
+                if judging {
+                    still_judged_as_planned(&client, &mut patience, base, set, m).await?;
+                }
                 forget(&client, &mut patience, base, m).await
             };
             if let Err(e) = step.await {
@@ -620,11 +741,16 @@ mod tests {
 
     /// A daemon that answers each request with the next of `statuses`.
     fn stub(statuses: Vec<&'static str>) -> String {
+        stub_saying(statuses.into_iter().map(|s| (s, "")).collect())
+    }
+
+    /// The same with a body for each answer.
+    fn stub_saying(answers: Vec<(&'static str, &'static str)>) -> String {
         use std::io::{BufRead, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
-            for (stream, status) in listener.incoming().zip(statuses) {
+            for (stream, (status, body)) in listener.incoming().zip(answers) {
                 let Ok(mut stream) = stream else { return };
                 let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
@@ -633,8 +759,9 @@ mod tests {
                 }
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status}\r\nretry-after: 1\r\ncontent-length: 0\r\n\
-                     connection: close\r\n\r\n"
+                    "HTTP/1.1 {status}\r\nretry-after: 1\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n{body}",
+                    body.len()
                 );
             }
         });
@@ -659,6 +786,54 @@ mod tests {
         };
         let e = forget(&client, &mut patience, &url, &m).await.unwrap_err();
         assert!(e.to_string().contains("429"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_daemon_without_verdicts_is_told_from_one_that_cannot_read_them() {
+        let client = reqwest::Client::new();
+        let row = |v: Value| vec![("a".to_string(), v)];
+        let mut patience = Patience::new();
+
+        let given = row(json!({"verdicts": []}));
+        let has = census_has_verdicts(&client, &mut patience, "http://unused", &given).await;
+        assert!(has.unwrap());
+
+        let url = stub(vec!["404 Not Found"]);
+        let has = census_has_verdicts(&client, &mut patience, &url, &row(json!({}))).await;
+        assert!(!has.unwrap());
+
+        let url = stub(vec!["200 OK"]);
+        let has = census_has_verdicts(&client, &mut patience, &url, &row(json!({}))).await;
+        assert!(has.unwrap_err().to_string().contains("cannot say"));
+    }
+
+    #[tokio::test]
+    async fn a_verdict_that_changed_since_the_plan_stops_the_run() {
+        let client = reqwest::Client::new();
+        let useful = r#"{"verdicts":[{"verdict":"useful","by":"x","at":1}]}"#;
+        let none = r#"{"verdicts":[]}"#;
+        let marked = |id: &str| judged(id, &json!([{"verdict": "useful"}]));
+        let keep = marked("9");
+        // The answers in the order asked: the copy to forget, then the kept one.
+        for (m, answers, stands) in [
+            (mem("a", "1"), vec![none], true),
+            (mem("a", "1"), vec![useful], false),
+            (mem("a", "1"), vec!["{}"], false),
+            (marked("2"), vec![useful, useful], true),
+            (marked("2"), vec![none, useful], false),
+            (marked("2"), vec![useful, none], false),
+        ] {
+            let set = Set {
+                keep: keep.clone(),
+                forget: vec![m.clone()],
+                also_kept: Vec::new(),
+            };
+            let case = format!("{} {answers:?}", m.id);
+            let url = stub_saying(answers.into_iter().map(|a| ("200 OK", a)).collect());
+            let mut patience = Patience::new();
+            let asked = still_judged_as_planned(&client, &mut patience, &url, &set, &m).await;
+            assert_eq!(asked.is_ok(), stands, "{case}");
+        }
     }
 
     #[test]
@@ -708,6 +883,82 @@ mod tests {
         assert_eq!(p.sets[0].keep.id, "1");
         assert_eq!(also_kept(&p.sets[0]), vec!["2"]);
         assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
+    }
+
+    fn judged(id: &str, verdicts: &Value) -> Memory {
+        Memory {
+            verdicts: said(verdicts),
+            ..mem("a", id)
+        }
+    }
+
+    #[test]
+    fn a_judged_copy_is_kept_for_its_unjudged_double() {
+        for verdict in ["useful", "wrong"] {
+            let p = plan(
+                vec![
+                    Memory {
+                        recalls: 50,
+                        created: 9,
+                        ..mem("a", "1")
+                    },
+                    judged("2", &json!([{"verdict": verdict}])),
+                ],
+                None,
+            );
+            assert_eq!(p.sets[0].keep.id, "2", "{verdict}");
+            assert_eq!(ids(&p.sets[0].forget), vec!["1"], "{verdict}");
+        }
+        // It also stays beside a pinned copy, which is kept anyway.
+        let p = plan(
+            vec![
+                Memory {
+                    pinned: true,
+                    ..mem("a", "1")
+                },
+                judged("2", &json!([{"verdict": "useful"}])),
+                mem("a", "3"),
+            ],
+            None,
+        );
+        assert_eq!(also_kept(&p.sets[0]), vec!["2"]);
+        assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
+    }
+
+    #[test]
+    fn no_verdict_and_no_word_of_the_owner_is_forgotten() {
+        let here = |project: &str| json!({"verdict": "not_here", "project": project});
+        // Two different judgements: both stay. The same one twice: one stays.
+        let p = plan(
+            vec![
+                judged("1", &json!([here("alpha")])),
+                judged("2", &json!([here("beta")])),
+                judged("3", &json!([here("alpha")])),
+            ],
+            None,
+        );
+        assert_eq!(p.sets[0].keep.id, "1");
+        assert_eq!(also_kept(&p.sets[0]), vec!["2"]);
+        assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
+
+        // His words go with the copy that has them.
+        let p = plan(
+            vec![
+                judged("1", &json!([{"verdict": "useful"}])),
+                judged("2", &json!([{"verdict": "useful", "note": "yes"}])),
+            ],
+            None,
+        );
+        assert_eq!(p.sets[0].keep.id, "2");
+        assert_eq!(ids(&p.sets[0].forget), vec!["1"]);
+        let p = plan(
+            vec![
+                judged("1", &json!([{"verdict": "useful", "note": "one"}])),
+                judged("2", &json!([{"verdict": "useful", "note": "two"}])),
+            ],
+            None,
+        );
+        assert!(p.sets[0].forget.is_empty());
     }
 
     #[test]

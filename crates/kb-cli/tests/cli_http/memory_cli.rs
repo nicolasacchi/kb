@@ -756,6 +756,81 @@ async fn memory_dupes_exact_forgets_the_extra_copies_only_with_apply() {
     }
 }
 
+/// The owner judged one of the copies: that one is kept and the others go,
+/// whatever the order of the copies would have said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_dupes_exact_keeps_the_copy_the_owner_judged() {
+    let (_tmp, addr) = boot_memory().await;
+    let url = format!("http://{addr}");
+    for _ in 0..3 {
+        Command::cargo_bin("kb")
+            .unwrap()
+            .args([
+                "remember",
+                "the egret counts reed stems",
+                "--kb",
+                "gmem",
+                "--no-session",
+                "--daemon",
+                &url,
+            ])
+            .assert()
+            .success();
+    }
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gmem_forgotten_flags(&client, addr).await.len() < 3 {
+        assert!(Instant::now() < deadline, "memories never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let run = |extra: &[&str]| -> serde_json::Value {
+        let out = Command::cargo_bin("kb")
+            .unwrap()
+            .args(["memory", "dupes", "--exact", "--json", "--daemon", &url])
+            .args(extra)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).unwrap()
+    };
+
+    // One that would be forgotten as things stand.
+    let before = run(&[]);
+    let judged = before["sets"][0]["forget"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let address = format!("{url}/api/kb/gmem/memories/{judged}/verdict");
+    let put = client
+        .put(&address)
+        .json(&serde_json::json!({"verdict": "useful"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(put.status().is_success());
+    let read: serde_json::Value = client
+        .get(&address)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["verdicts"][0]["verdict"], "useful", "{read}");
+
+    let applied = run(&["--apply"]);
+    assert_eq!(
+        applied["sets"][0]["keep"]["id"],
+        judged.as_str(),
+        "{applied}"
+    );
+    let forgotten = applied["sets"][0]["forget"].as_array().unwrap();
+    assert_eq!(forgotten.len(), 2, "{applied}");
+    assert!(forgotten.iter().all(|m| m["id"] != judged.as_str()));
+}
+
 /// Two corpora: the resurface lane needs exactly one, so it is off, which is
 /// not the same as unavailable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

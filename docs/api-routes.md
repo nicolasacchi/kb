@@ -175,6 +175,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/kb/{kb}/memories/{artifact_id}/replaces` | `routes::memory::correction::undo` |
 | PATCH | `/api/kb/{kb}/memories/{artifact_id}/salience` | `routes::memory::patch_salience` |
 | DELETE | `/api/kb/{kb}/memories/{artifact_id}/verdict` | `routes::memory::verdicts::remove` |
+| GET | `/api/kb/{kb}/memories/{artifact_id}/verdict` | `routes::memory::verdicts::read` |
 | PUT | `/api/kb/{kb}/memories/{artifact_id}/verdict` | `routes::memory::verdicts::put` |
 | GET | `/api/kb/{kb}/notes` | `routes::notes::list` |
 | POST | `/api/kb/{kb}/notes` | `routes::notes::create` |

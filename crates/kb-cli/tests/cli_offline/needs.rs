@@ -24,6 +24,8 @@ struct Kb {
     started_at: String,
     streams: Vec<TcpStream>,
     asked: Vec<String>,
+    /// The answer of `/api/groups`; none is a daemon without groups.
+    groups: Option<Value>,
 }
 
 /// A daemon with the three routes the verb may use.
@@ -108,6 +110,14 @@ fn answer(mut conn: TcpStream, state: &Mutex<Kb>) {
         kb.page
             .clone()
             .unwrap_or_else(|| json!({ "sessions": kb.rows }).to_string())
+    } else if path.starts_with("/api/groups") {
+        match &kb.groups {
+            Some(groups) => groups.to_string(),
+            None => {
+                status = "404 Not Found";
+                "{}".to_string()
+            }
+        }
     } else {
         json!({ "name": "default", "started_at": kb.started_at }).to_string()
     };
@@ -227,6 +237,70 @@ fn claude_and_omp_count_alike_and_no_word_of_a_session_gets_out() {
             "{path}"
         );
     }
+}
+
+/// `--groups` asks for the group of a waiting session in a kb terminal, and of
+/// no other; without the flag nothing is asked and nothing is named.
+#[test]
+fn a_named_group_is_told_only_when_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut in_term = asks("claude", "shop", 200);
+    in_term["term"] = json!("t1");
+    let mut outside = asks("omp", "kb", 100);
+    outside["session_id"] = json!("33333333-aaaa-bbbb-cccc-000000000003");
+    let stub = Stub::new(json!([in_term, outside]));
+    stub.with(|kb| {
+        kb.groups = Some(json!({
+            "rev": 1, "groups": [],
+            "of_session": {"group": "g7", "name": "Release", "by": "you", "at_unix": 1}
+        }));
+    });
+    let line = |extra: &[&str]| {
+        let out = needs(tmp.path(), &stub.url)
+            .args(extra)
+            .assert()
+            .code(3)
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(!line(&["--json", "--projects"]).contains("Release"));
+    assert!(!stub
+        .kb
+        .lock()
+        .unwrap()
+        .asked
+        .iter()
+        .any(|p| p.starts_with("/api/groups")));
+
+    let said = line(&["--json", "--groups"]);
+    let doc: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(
+        doc["groups"],
+        json!([{"id": "g7", "name": "Release", "waiting": 1, "waiting_since": 200}])
+    );
+    let asked: Vec<String> = stub.kb.lock().unwrap().asked.clone();
+    let asked: Vec<&String> = asked
+        .iter()
+        .filter(|p| p.starts_with("/api/groups"))
+        .collect();
+    assert_eq!(
+        asked,
+        ["/api/groups?session=11111111-aaaa-bbbb-cccc-000000000001"]
+    );
+    let file = tmp.path().join("line.json");
+    std::fs::write(&file, &said).unwrap();
+    Command::cargo_bin("kb")
+        .unwrap()
+        .arg("validate")
+        .arg(&file)
+        .assert()
+        .success();
+
+    // A kb without groups has none.
+    stub.with(|kb| kb.groups = None);
+    assert!(line(&["--json", "--groups"]).contains("\"groups\":[]"));
 }
 
 #[test]

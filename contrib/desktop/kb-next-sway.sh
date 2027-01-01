@@ -1,25 +1,47 @@
 #!/bin/sh
-# One key: go to the window of the project that has waited for you the longest.
-# If it has no window, open one. Nobody waits: nothing happens.
+# One key: go to the window of the project that has waited for you the longest,
+# or of its named group. If neither has a window, open one. Nobody waits: nothing
+# happens.
 # Needs kb, jq, swaymsg. KB_URL: another address than http://localhost:4000.
 url=${KB_URL:-http://localhost:4000}
 new_window() { firefox --new-window "$1"; } # or: chromium --app="$1"
 
-out=$(kb sessions needs --json --projects --daemon "$url" 2>/dev/null)
-case $? in
+for tool in jq swaymsg; do
+  command -v "$tool" >/dev/null || { notify-send "kb: the key needs $tool"; exit 1; }
+done
+
+needs() { kb sessions needs --json --projects "$@" --daemon "$url" 2>/dev/null; }
+out=$(needs --groups)
+code=$?
+if [ "$code" = 2 ]; then # a kb from before --groups
+  out=$(needs)
+  code=$?
+fi
+case $code in
   0) exit 0 ;;
   3) ;;
   *) notify-send "kb cannot say who waits"; exit 1 ;;
 esac
 first() { printf '%s\n' "$out" | jq -r ".projects[0].project // empty | $1"; }
+# The named group of the one who waits the longest, if that one is in a group.
+group() {
+  printf '%s\n' "$out" | jq -r ".waiting_since as \$top | .groups[0] // empty |
+    select(\$top != null and .waiting_since == \$top) | $1"
+}
+# A browser shows several spaces of a title as one. Every sign in the name gets a
+# backslash, so it stands for itself.
+plain='gsub("\\s+"; " ") | gsub("(?<c>[^A-Za-z0-9 _-])"; "\\\(.c)")'
+focus() { [ -n "$1" ] && swaymsg "[title=\"^$1: \"] focus" >/dev/null 2>&1; }
+
+focus "$(first "$plain")" && exit 0
+focus "$(group ".name | $plain")" && exit 0
 
 name=$(first '@uri')
-if [ -z "$name" ]; then # it runs in no project
+id=$(group '.id | @uri')
+if [ -n "$name" ]; then
+  new_window "$url/w/p/$name?needs=1"
+elif [ -n "$id" ]; then
+  new_window "$url/w/g/$id?needs=1"
+else # in no project and no group
   new_window "$url/terminals?needs=1"
-  exit
 fi
-page="$url/w/p/$name?needs=1"
-
-# Every sign in the name gets a backslash, so it stands for itself.
-title=$(first 'gsub("(?<c>[^A-Za-z0-9 _-])"; "\\\(.c)")')
-swaymsg "[title=\"^$title: \"] focus" >/dev/null 2>&1 || new_window "$page"

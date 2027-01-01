@@ -2202,6 +2202,13 @@ pub struct CensusRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub source_anchor: Option<kb_core::review::Anchor>,
+    /// What the owner said of it, so that `kb memory dupes --exact` does not
+    /// forget a judged memory for an unjudged copy. An empty list: nothing.
+    /// Absent: the verdicts could not be read. Display only, never a scoring
+    /// input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub verdicts: Option<Vec<verdicts::MemoryVerdict>>,
 }
 
 #[cfg_attr(
@@ -2351,6 +2358,14 @@ pub async fn census(
 
     let pinned = ctx.storage.pinned_memories_set().await.unwrap_or_default();
     let links = ctx.storage.memory_links_all().await.unwrap_or_default();
+    // Not `unwrap_or_default`: "he said nothing" and "nobody can say" differ.
+    let said = match ctx.storage.memory_verdicts_all().await {
+        Ok(rows) => Some(verdicts::Verdicts::of(rows)),
+        Err(e) => {
+            tracing::warn!(kb = %kb_name, error = %e, "census: verdicts unreadable");
+            None
+        }
+    };
 
     // Recall-usage fan-out (invariant #28): every kb's `memory_recalls`
     // table MAY hold rows naming (this kb, one of this page's ids) — sum
@@ -2412,6 +2427,7 @@ pub async fn census(
                 source_kb: d.kb_source_kb.clone(),
                 source_anchor: parse_source_anchor(d.kb_source_anchor.as_deref()),
                 source_artifact: d.kb_source_artifact.clone(),
+                verdicts: said.as_ref().map(|s| s.on(&d.id).to_vec()),
             }
         })
         .collect();

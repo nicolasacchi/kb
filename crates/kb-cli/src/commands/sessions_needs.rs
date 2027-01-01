@@ -54,6 +54,12 @@ struct Row {
     since_unix: Option<i64>,
     #[serde(default)]
     project: Option<String>,
+    /// Only to ask in which named group it stands; never printed.
+    #[serde(default)]
+    session_id: String,
+    /// The kb terminal it runs in, if any.
+    #[serde(default)]
+    term: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +94,19 @@ struct Needs {
     /// wait first.
     #[serde(skip_serializing_if = "Option::is_none")]
     projects: Option<Vec<ProjectNeeds>>,
+    /// Only with `--groups`: the named groups where somebody waits, the longest
+    /// wait first. Absent also when kb could not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    groups: Option<Vec<GroupNeeds>>,
+}
+
+/// A named group of terminals where somebody waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct GroupNeeds {
+    id: String,
+    name: String,
+    waiting: u64,
+    waiting_since: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -109,6 +128,7 @@ impl Needs {
             just_started: false,
             not_known: None,
             projects: None,
+            groups: None,
         }
     }
 
@@ -146,6 +166,38 @@ fn earlier(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
+impl Row {
+    fn waits(&self) -> bool {
+        self.blocked && !matches!(self.state.as_str(), "presumed_ended" | "finished")
+    }
+
+    fn asked_unix(&self) -> Option<i64> {
+        self.blocked_since_unix.or(self.since_unix)
+    }
+}
+
+/// One entry for each group, from each waiting row and the group it stands in.
+fn by_group(placed: &[(&Row, String, String)]) -> Vec<GroupNeeds> {
+    let mut groups: Vec<GroupNeeds> = Vec::new();
+    for (row, id, name) in placed {
+        let asked = row.asked_unix();
+        match groups.iter_mut().find(|g| &g.id == id) {
+            Some(g) => {
+                g.waiting += 1;
+                g.waiting_since = earlier(g.waiting_since, asked);
+            }
+            None => groups.push(GroupNeeds {
+                id: id.clone(),
+                name: name.clone(),
+                waiting: 1,
+                waiting_since: asked,
+            }),
+        }
+    }
+    groups.sort_by_cached_key(|g| (g.waiting_since.unwrap_or(i64::MAX), g.name.clone()));
+    groups
+}
+
 /// A row waits while it asks and is not presumed ended (the rule of
 /// `live-status?blocked=1`), and works while the daemon says `working`. One that
 /// has been silent for long (`stalled`) is in neither number: nobody knows.
@@ -155,9 +207,9 @@ fn count(rows: &[Row], just_started: bool, with_projects: bool) -> Needs {
     let mut working = 0;
     let mut since = None;
     for row in rows {
-        if row.blocked && !matches!(row.state.as_str(), "presumed_ended" | "finished") {
+        if row.waits() {
             waiting += 1;
-            let asked = row.blocked_since_unix.or(row.since_unix);
+            let asked = row.asked_unix();
             since = earlier(since, asked);
             match projects.iter_mut().find(|p| p.project == row.project) {
                 Some(p) => {
@@ -185,6 +237,7 @@ fn count(rows: &[Row], just_started: bool, with_projects: bool) -> Needs {
         just_started,
         not_known: None,
         projects: with_projects.then_some(projects),
+        groups: None,
     }
 }
 
@@ -241,6 +294,22 @@ where
     if !names.is_empty() {
         line.push_str(&format!(" ({})", names.join(", ")));
     }
+    let groups: Vec<String> = needs
+        .groups
+        .iter()
+        .flatten()
+        .map(|g| {
+            g.name
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect()
+        })
+        .collect();
+    match groups.len() {
+        0 => {}
+        1 => line.push_str(&format!(", in the group {}", groups[0])),
+        _ => line.push_str(&format!(", in the groups {}", groups.join(", "))),
+    }
     if working > 0 {
         line.push_str(&format!(", {working} working"));
     }
@@ -272,6 +341,7 @@ struct Asker<'a> {
     base: &'a str,
     bearer: Option<&'a str>,
     projects: bool,
+    groups: bool,
 }
 
 impl Asker<'_> {
@@ -284,8 +354,36 @@ impl Asker<'_> {
         };
         let age = started.map(|at| chrono::Utc::now().timestamp() - at);
         let just_started = age.is_some_and(|secs| secs < JUST_STARTED_SECS);
-        let needs = count(&status.sessions, just_started, self.projects);
+        let mut needs = count(&status.sessions, just_started, self.projects);
+        if self.groups {
+            needs.groups = self.waiting_groups(&status.sessions).await;
+        }
         Ok(needs.after_start(status.after_start))
+    }
+
+    /// The named groups of the waiting sessions that run in a kb terminal: only
+    /// those show in the window of a group. A kb without groups has none;
+    /// `None` when kb could not say.
+    async fn waiting_groups(&self, rows: &[Row]) -> Option<Vec<GroupNeeds>> {
+        let url = format!("{}/api/groups", self.base);
+        let mut placed = Vec::new();
+        for row in rows.iter().filter(|r| r.waits() && r.term.is_some()) {
+            let query = [("session", row.session_id.as_str())];
+            let answer = self.client.get(&url).query(&query).send().await.ok()?;
+            if answer.status().as_u16() == 404 {
+                return Some(Vec::new());
+            }
+            if !answer.status().is_success() {
+                return None;
+            }
+            let body: serde_json::Value = answer.json().await.ok()?;
+            body["groups"].as_array()?;
+            let place = &body["of_session"];
+            if let (Some(id), Some(name)) = (place["group"].as_str(), place["name"].as_str()) {
+                placed.push((row, id.to_string(), name.to_string()));
+            }
+        }
+        Some(by_group(&placed))
     }
 
     async fn status(&self) -> Result<LiveStatus, String> {
@@ -317,7 +415,13 @@ impl Asker<'_> {
     }
 
     async fn stream(&self) -> Option<FrameReader> {
-        let open = open_events_stream(self.base, self.bearer, None, "types=session.state");
+        // A terminal moved to another group changes what `--groups` says.
+        let types = if self.groups {
+            "types=session.state,groups.changed"
+        } else {
+            "types=session.state"
+        };
+        let open = open_events_stream(self.base, self.bearer, None, types);
         let answer = timeout(STREAM_CONNECT, open).await.ok()?.ok()?;
         Some(FrameReader::from_response(answer))
     }
@@ -415,6 +519,7 @@ async fn news(stream: &mut FrameReader, look_anyway: Duration) -> bool {
 
 pub async fn run(
     projects: bool,
+    groups: bool,
     follow: bool,
     json: bool,
     daemon: Option<&str>,
@@ -427,6 +532,7 @@ pub async fn run(
             .trim_end_matches('/'),
         bearer,
         projects,
+        groups,
     };
     if follow {
         return asker.follow(json).await;
@@ -454,6 +560,7 @@ mod tests {
             blocked_since_unix: asked,
             since_unix: Some(9_999),
             project: project.map(str::to_string),
+            ..Row::default()
         }
     }
 
@@ -505,6 +612,28 @@ mod tests {
             golden(&count(&[], false, false).after_start(at(false, 0))),
             r#"{"schema":"kb-needs/1","reached":true,"waiting":null,"working":0,"waiting_since":null,"just_started":true,"not_known":null}"#
         );
+    }
+
+    /// `--groups` adds its own key, by the longest wait, and names the group.
+    #[test]
+    fn the_groups_are_counted_like_the_projects() {
+        let rows = [
+            row("working", Some(300), Some("kb")),
+            row("working", Some(200), Some("shop")),
+            row("working", Some(400), None),
+        ];
+        let placed = [
+            (&rows[0], "g1".to_string(), "Release".to_string()),
+            (&rows[1], "g2".to_string(), "Docs".to_string()),
+            (&rows[2], "g1".to_string(), "Release".to_string()),
+        ];
+        let mut needs = count(&rows, false, false);
+        needs.groups = Some(by_group(&placed));
+        assert!(golden(&needs).ends_with(
+            r#""groups":[{"id":"g2","name":"Docs","waiting":1,"waiting_since":200},{"id":"g1","name":"Release","waiting":2,"waiting_since":300}]}"#
+        ));
+        let says = text(&needs, &at("2026-03-02T15:00:00Z"));
+        assert!(says.contains(", in the groups Docs, Release"), "{says}");
     }
 
     #[test]

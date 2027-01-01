@@ -2,6 +2,7 @@
 //! gets it any more) and `not_here` (the agents of one project do not).
 //!
 //! * `PUT|DELETE /api/kb/{kb}/memories/{id}/verdict`: one press and its Undo.
+//! * `GET` of the same address: what stands on one memory.
 //! * `GET /api/memory/verdicts?project=`: what is set aside for a project.
 //!
 //! `wrong` and `not_here` are filters of recall, on the footing of forget and
@@ -188,6 +189,23 @@ fn stored_project(verdict: MemoryVerdictKind, project: Option<&str>) -> kb_core:
         (_, None) => Ok(String::new()),
         (_, Some(_)) => refuse("only not_here takes a project"),
     }
+}
+
+/// `GET /api/kb/{kb}/memories/{id}/verdict`: what the owner says about one
+/// memory now. A caller that is about to forget it asks right before.
+pub async fn read(
+    State(state): State<Arc<KbHandles>>,
+    Path((kb, id)): Path<(String, String)>,
+) -> Response<Body> {
+    let (kb_name, ctx) = match resolve_kb(&state, &kb) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if ctx.memory_scope.is_none() {
+        return error_to_problem_json(&not_memories(kb_name.as_str()));
+    }
+    // Nothing changed, so nothing is said on the bus.
+    answer(ctx, kb_name.as_str(), id, Ok(false)).await
 }
 
 /// `PUT /api/kb/{kb}/memories/{id}/verdict` `{verdict, project?, note?}`.

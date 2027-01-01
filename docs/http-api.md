@@ -7211,6 +7211,10 @@ GET    /api/memory/census?kb=NAME[&offset=N&limit=N&type=TYPE&sort=unverified]
                                             parsed back and surfaced (display
                                             only, never a scoring input) on
                                             both /recall and /census rows.
+                                            Each row also has verdicts, what
+                                            the owner said of it (an empty
+                                            list: nothing; absent: they could
+                                            not be read).
                                             CT-C3 adds failed (bool, omitted
                                             when false): true when the row
                                             carries the outcome:failed tag
@@ -7541,6 +7545,8 @@ PUT    /api/kb/{kb}/memories/{id}/verdict   KNOW2: what the owner says about a m
                                             beside each other. Answers {verdicts}.
                                             Emits `memory.verdict` {kb, id} on a
                                             change only.
+GET    /api/kb/{kb}/memories/{id}/verdict   What stands on one memory now,
+                                            `{verdicts}`. Changes nothing.
 DELETE /api/kb/{kb}/memories/{id}/verdict?verdict=V[&project=P]
                                             the Undo of one press. Idempotent; the
                                             memory is given again at its old rank.

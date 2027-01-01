@@ -29,6 +29,7 @@ $ kb sessions needs
 |---|---|
 | `--json` | The same as one line of JSON, for a program |
 | `--projects` | Also the names of the projects where somebody waits |
+| `--groups` | Also the named groups where somebody waits in a kb terminal |
 | `--follow` | Stays, and prints a new line when something changed |
 | `--daemon URL` | Another kb |
 
@@ -63,6 +64,10 @@ The JSON (`kb-needs/1`, [protocols.md](protocols.md)):
 - With `--projects` there is also `projects`: `[{"project", "waiting",
   "waiting_since"}]`, the longest wait first. `project` is `null` for a session
   that runs in no project.
+- With `--groups` there is also `groups`: `[{"id", "name", "waiting",
+  "waiting_since"}]`, the longest wait first. Only a session in a kb terminal is
+  counted, because only that one shows in the window of a group. The key is absent
+  when kb could not say.
 
 What it counts:
 
@@ -77,11 +82,12 @@ What it counts:
   `not_known` ([live-sessions.md](live-sessions.md#after-a-restart-of-the-daemon)).
 
 It never prints a title, a question or a path, so nothing private shows on a
-shared screen. Project names come only with `--projects`.
+shared screen. Names of projects come only with `--projects`, names of groups only
+with `--groups`.
 
-It reads `GET /api/sessions/live-status` with your usual token, and nothing from a
-terminal. With `--follow` it looks again when kb reports a change, and once a
-minute.
+It reads `GET /api/sessions/live-status` with your usual token (with `--groups`
+also `GET /api/groups`), and nothing from a terminal. With `--follow` it looks again
+when kb reports a change, and once a minute.
 
 ## The recipes
 
@@ -110,15 +116,18 @@ your file replaces it whole.
 ### One key: go to who waits
 
 The key takes you to the window of the project that has waited the longest. If
-there is no such window, it opens one. If nobody waits, nothing happens.
+that project has no window, it takes you to the window of the
+[named group](kb-term.md#named-groups) that session is in. If there is neither, it
+opens the project's window (the group's for a session in no project). If nobody
+waits, nothing happens. If a program it needs is missing, a notification names it.
 
 | Desktop | Files |
 |---|---|
 | sway | [`kb-next-sway.sh`](../contrib/desktop/kb-next-sway.sh), key in [`sway.conf`](../contrib/desktop/sway.conf) |
 | Hyprland, Omarchy | [`kb-next-hyprland.sh`](../contrib/desktop/kb-next-hyprland.sh), key in [`hyprland.lua`](../contrib/desktop/hyprland.lua) |
 
-The script finds a window by its title, `<project>: ...`. Only a window that is about
-that project has it; one that shows everything does not.
+The script finds a window by its title, `<project>: ...` or `<group>: ...`. Only a
+window that is about that project or group has it; one that shows everything does not.
 
 ### Each project on its own desktop
 
@@ -129,18 +138,44 @@ By itself: the window rules in
 [`sway.conf`](../contrib/desktop/sway.conf) (by title) and
 [`hyprland.lua`](../contrib/desktop/hyprland.lua) (by the class of a Chromium app
 window, because Hyprland decides before there is a title). With Firefox, keep kb
-as the only tab of its window: the title is the one of the tab in front. When you
-choose another project in that window its title changes, and another rule can move it.
-Choose with Shift+click to get a new window instead.
+as the only tab of its window: the title is the one of the tab in front. A rule for a
+named group is written like one for a project, with the group's name (for Hyprland, with
+its id in the class).
 
-### Each project in the applications menu
+**A rule moves a window once.** When you choose another project in a window, what
+happens depends on the window manager.
+
+- **sway.** `for_window` applies once: when a window first matches that line. The
+  title changes with the project, so the line of the new project can move the window
+  the first time. A window that changed its project and came back does not move again:
+  its line has run for it (sway 1.12, `view_execute_criteria` in `sway/tree/view.c`).
+- **Hyprland.** Its documentation calls `workspace` a static effect: it is evaluated
+  once, when the window is opened, and never again, and `title` and `class` are then
+  the first ones. A rule does not move a window that changed. For that the page names
+  a listener, `hl.on("window.title", ...)`, that gives the window a command.
+
+What to do: choose the other project with Shift+click, which gives a new window and
+leaves this one alone. A window that stands in the wrong place you move yourself, or
+you close it and open the address again: a new window is judged anew. On sway a
+command acts now, on every window that matches, and can be put on a key:
+
+```
+swaymsg '[title="^shop: "] move container to workspace "shop"'
+```
+
+### Each project or group in the applications menu
 
 [`kb-desktop-entry.sh`](../contrib/desktop/kb-desktop-entry.sh) prints a
 `.desktop` file, the format that menus on Linux read:
 
 ```
 sh kb-desktop-entry.sh shop > ~/.local/share/applications/kb-shop.desktop
+sh kb-desktop-entry.sh --group Release > ~/.local/share/applications/kb-release.desktop
 ```
+
+For a group the script asks kb for its id (`kb group --json`), so the entry keeps
+working when you rename the group; make it again to change its label. A closed group
+is not found.
 
 Opened twice, it gives two windows.
 

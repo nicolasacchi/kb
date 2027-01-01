@@ -9,6 +9,8 @@ hl.bind("SUPER + ALT + N", hl.dsp.exec_cmd("~/.config/kb-desktop/kb-next-hyprlan
 -- yet, so this goes by the class, which Chromium makes from the address. Read the
 -- exact one with: hyprctl clients
 -- Open it with: chromium --app=http://localhost:4000/w/p/shop
+-- A named group: /w/g/<group id>, and that id in the class. The rule is applied
+-- once, when the window opens: it does not move a window later.
 hl.window_rule({
     match = { class = "^chrome-localhost__w_p_shop-Default$" },
     workspace = "3",

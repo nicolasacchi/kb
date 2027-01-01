@@ -2227,6 +2227,11 @@ nothing else: "Not useful" alone writes none, it asks which of the two he means,
 second press of a double click is dropped. Its search never names the session, or kb would
 take it for something it gave to the agent. A guessed session is never written into a memory that he saves there.
 
+**KNOW2 amendment (2027-01-01): a judged copy is not lost.** The census gives the verdicts of
+each row (absent: unreadable). `kb memory dupes --exact` keeps a copy whose verdict, or words
+of his, no other kept copy has, asks `GET …/verdict` once more right before it forgets one,
+and stops when a daemon with verdicts cannot give them. It writes no verdict and ranks nothing.
+
 ### 11. Sessions: `<meta name="kb-session">` is the canonical session id
 
 A "session" is one memory-session artifact (`kb-category=memory-session`) in a

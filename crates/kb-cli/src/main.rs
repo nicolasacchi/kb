@@ -3349,11 +3349,15 @@ enum SessionsAction {
     /// for you, how many work, and since when the longest one waits. Exit 0
     /// nobody waits, 3 somebody waits, 1 nobody can say (kb does not answer, or
     /// has just started and cannot know it yet), 2 usage. Never a title, a
-    /// question or a path; project names only with --projects.
+    /// question or a path; names of projects and groups only with --projects
+    /// and --groups.
     Needs {
         /// Also name the projects where somebody waits, the longest wait first.
         #[arg(long)]
         projects: bool,
+        /// Also name the named groups where somebody waits in a kb terminal.
+        #[arg(long)]
+        groups: bool,
         /// Stay, and print a new line only when something changed. A restart of
         /// kb does not end it.
         #[arg(long)]
@@ -7699,6 +7703,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             SessionsAction::Needs {
                 projects,
+                groups,
                 follow,
                 json,
                 daemon,
@@ -7706,6 +7711,7 @@ async fn run(cli: Cli) -> Result<()> {
                 let bearer = read_bearer();
                 commands::sessions_needs::run(
                     projects,
+                    groups,
                     follow,
                     json,
                     daemon.as_deref(),

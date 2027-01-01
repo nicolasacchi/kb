@@ -49,6 +49,36 @@
       ],
       "minimum": 0
     },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "waiting",
+          "waiting_since"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "waiting": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "waiting_since": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    },
     "projects": {
       "type": "array",
       "items": {

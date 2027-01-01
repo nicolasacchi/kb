@@ -1296,7 +1296,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         )
         .route(
             "/kb/{kb}/memories/{artifact_id}/verdict",
-            put(routes::memory::verdicts::put).delete(routes::memory::verdicts::remove),
+            get(routes::memory::verdicts::read)
+                .put(routes::memory::verdicts::put)
+                .delete(routes::memory::verdicts::remove),
         )
         .route(
             "/kb/{kb}/memories/{artifact_id}/replaces",

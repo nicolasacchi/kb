@@ -770,9 +770,17 @@ kb memory dupes --exact [--apply] [--kb NAME] [--daemon URL] [--json]
                                     tags, failed mark, decay and salience are
                                     equal too. Each set keeps
                                     one: first a pinned or openly commented
-                                    (or flagged) copy, then a superseding
+                                    (or flagged) copy, then the one with the
+                                    most verdicts of the owner (`kb memory
+                                    verdict`), then a superseding
                                     one, most recalls, latest recall,
-                                    newest, smallest id. No pinned or
+                                    newest, smallest id. A copy with a
+                                    verdict, or words of his, that no kept
+                                    copy has is not forgotten; so of a judged
+                                    and an unjudged copy the judged one stays
+                                    (if it says `wrong` or `not-here`, the
+                                    text then stays away from those agents).
+                                    No pinned or
                                     commented copy is ever forgotten, a
                                     superseding one only when a kept copy
                                     supersedes the same memory, and
@@ -1715,13 +1723,15 @@ kb sessions status [--local] [--json] [--no-color]
                                     on an indented `request:` line (kind, question or summary, options). `--json`
                                     includes `name`, `name_source`, `request`.
                                     See docs/live-sessions.md.
-kb sessions needs [--projects] [--follow] [--json] [--daemon URL]
+kb sessions needs [--projects] [--groups] [--follow] [--json] [--daemon URL]
                                     One status line for a bar or a script: how
                                     many sessions wait for you (they ask
                                     something), how many work, and since when the
                                     longest one waits. --json prints one line of
                                     `kb-needs/1`, --projects adds the names of the
-                                    projects where somebody waits, --follow stays
+                                    projects where somebody waits, --groups the
+                                    named groups (id and name) where somebody
+                                    waits in a kb terminal, --follow stays
                                     and prints a new line only on a change, also
                                     through a restart of kb. Never a title, a
                                     question or a path. Exit 0 nobody waits, 3

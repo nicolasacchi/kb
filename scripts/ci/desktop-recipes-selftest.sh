@@ -25,6 +25,8 @@ stub() { cat > "$work/bin/$1"; chmod +x "$work/bin/$1"; }
 stub kb <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$LOG.kb"
+case "$1 ${2:-}" in group*) [ -n "$GROUPS_NOW" ] || exit 1; printf '%s\n' "$GROUPS_NOW"; exit 0 ;; esac
+case "$OLD_KB $*" in "1 "*--groups*) exit 2 ;; esac
 [ -z "$NEEDS" ] || printf '%s\n' "$NEEDS"
 exit "$CODE"
 SH
@@ -34,10 +36,14 @@ for browser in firefox chromium notify-send; do
 { basename "$0"; printf '%s\n' "$@"; } >> "$LOG"
 SH
 done
+# $HAVE: then only a command that holds it finds a window.
 stub swaymsg <<'SH'
 #!/bin/sh
 printf '%s\n' "$#" "$1" > "$LOG.sway"
-exit "$NO_WINDOW"
+printf '%s\n' "$1" >> "$LOG.sways"
+[ -z "$HAVE" ] && exit "$NO_WINDOW"
+case $1 in *"$HAVE"*) exit 0 ;; esac
+exit 2
 SH
 # $OLD: before the Lua configuration (0.54), which refuses the Lua form in words
 # and ends with 0 all the same.
@@ -50,7 +56,7 @@ esac
 printf '%s\n' "$@" >> "$LOG.hypr"
 echo ok
 SH
-export PATH="$work/bin:$PATH" LOG="$work/log" NEEDS="" CODE=0 NO_WINDOW=0 WINDOWS="[]" OLD=""
+export PATH="$work/bin:$PATH" LOG="$work/log" NEEDS="" CODE=0 NO_WINDOW=0 WINDOWS="[]" OLD="" HAVE="" OLD_KB="" GROUPS_NOW=""
 unset KB_URL
 fresh() { rm -f "$LOG" "$LOG".*; }
 
@@ -162,6 +168,67 @@ done
 fresh; KB_URL=http://localhost:4100 NEEDS="$(waits_in '"shop"')" CODE=3 NO_WINDOW=2 sh "$recipes/kb-next-sway.sh"
 grep -q -- '--daemon http://localhost:4100$' "$LOG.kb" || fail "KB_URL does not reach kb"
 grep -q '^http://localhost:4100/' "$LOG" || fail "KB_URL does not reach the browser"
+
+# A browser shows several spaces of a title as one, and so does the window.
+fresh; NEEDS="$(waits_in '"two   words"')" CODE=3 sh "$recipes/kb-next-sway.sh"
+same "sway, several spaces" "$(cat "$LOG.sways")" '[title="^two words: "] focus'
+fresh; NEEDS="$(waits_in '"two   words"')" CODE=3 WINDOWS='[{"address":"0x5","title":"two words: a"}]' sh "$recipes/kb-next-hyprland.sh"
+same "hyprland, several spaces" "$(tail -n 1 "$LOG.hypr" 2>/dev/null)" 'hl.dsp.focus({ window = "address:0x5" })'
+
+# A program that is missing is named, instead of a wrong page or a second window.
+mkdir "$work/few"
+for tool in sh basename cat; do ln -s "$(command -v "$tool")" "$work/few/$tool"; done
+for tool in kb firefox chromium notify-send; do ln -s "$work/bin/$tool" "$work/few/$tool"; done
+for wm in sway hyprland; do
+  case $wm in sway) ask=swaymsg ;; *) ask=hyprctl ;; esac
+  for missing in jq "$ask"; do
+    rm -f "$work/few/jq"
+    [ "$missing" = jq ] || ln -s "$(command -v jq)" "$work/few/jq"
+    fresh; if NEEDS="$(waits_in '"shop"')" CODE=3 PATH="$work/few" sh "$recipes/kb-next-$wm.sh" 2>/dev/null; then fail "$wm: no $missing, exit 0"; fi
+    same "$wm: no $missing" "$(cat "$LOG")" $'notify-send\nkb: the key needs '"$missing"
+  done
+done
+rm -f "$work/few/jq"
+if PATH="$work/few" sh "$recipes/kb-desktop-entry.sh" shop > "$work/none" 2>/dev/null; then fail "entry: no jq, exit 0"; fi
+[ ! -s "$work/none" ] || fail "entry: no jq, and an entry with a wrong address"
+
+# --- a named group ------------------------------------------------------------
+# The one who waits the longest (since 200) is in the group "Rel. 2".
+in_group() { jq -c --argjson since "$2" '. + {groups: [{id: "g7", name: "Rel. 2", waiting: 1, waiting_since: $since}]}' <<<"$(waits_in "$1")"; }
+grouped="$(in_group '"shop"' 200)"
+windows='[{"address":"0x7","title":"Rel. 2: build"}]'
+# The project has no window, its group has one: that one gets the focus.
+fresh; NEEDS="$grouped" CODE=3 HAVE='Rel' sh "$recipes/kb-next-sway.sh"
+same "sway, the group's window" "$(tail -n 1 "$LOG.sways")" '[title="^Rel\. 2: "] focus'
+[ ! -e "$LOG" ] || fail "sway: a browser started although the group has a window"
+fresh; NEEDS="$grouped" CODE=3 WINDOWS="$windows" sh "$recipes/kb-next-hyprland.sh"
+same "hyprland, the group's window" "$(cat "$LOG.hypr")" $'dispatch\nhl.dsp.focus({ window = "address:0x7" })'
+[ ! -e "$LOG" ] || fail "hyprland: a browser started although the group has a window"
+# The project's window goes first.
+fresh; NEEDS="$grouped" CODE=3 HAVE='shop' sh "$recipes/kb-next-sway.sh"
+same "sway, the project before the group" "$(cat "$LOG.sways")" '[title="^shop: "] focus'
+fresh; NEEDS="$grouped" CODE=3 WINDOWS="$(jq -c '. + [{address: "0x1", title: "shop: a"}]' <<<"$windows")" sh "$recipes/kb-next-hyprland.sh"
+same "hyprland, the project before the group" "$(tail -n 1 "$LOG.hypr")" 'hl.dsp.focus({ window = "address:0x1" })'
+for wm in sway hyprland; do
+  # Somebody else's group is not where the longest wait is.
+  fresh; NEEDS="$(in_group '"shop"' 300)" CODE=3 NO_WINDOW=2 WINDOWS="$windows" sh "$recipes/kb-next-$wm.sh"
+  same "$wm, a later group" "$(tail -n 1 "$LOG" | sed 's/^--app=//')" "http://localhost:4000/w/p/shop?needs=1"
+  # No project: the window of the group, and one is opened when there is none.
+  fresh; NEEDS="$(in_group null 200)" CODE=3 NO_WINDOW=2 sh "$recipes/kb-next-$wm.sh"
+  same "$wm, only a group" "$(tail -n 1 "$LOG" | sed 's/^--app=//')" "http://localhost:4000/w/g/g7?needs=1"
+  fresh; NEEDS="$(waits_in '"shop"')" CODE=3 NO_WINDOW=2 OLD_KB=1 sh "$recipes/kb-next-$wm.sh"
+  same "$wm, a kb without --groups" "$(tail -n 1 "$LOG" | sed 's/^--app=//')" "http://localhost:4000/w/p/shop?needs=1"
+done
+
+# The menu entry of a group: its id is in the address, its name on the label.
+listed='{"rev":1,"groups":[{"id":"old","name":"Release","closed_unix":5},{"id":"g7","name":"Release"}]}'
+GROUPS_NOW="$listed" sh "$recipes/kb-desktop-entry.sh" --group Release > "$work/kb.desktop" || fail "entry, a group"
+same "entry, a group: label" "$(grep '^Name=' "$work/kb.desktop")" "Name=kb: Release"
+same "entry, a group: address" "$(grep '^Exec=' "$work/kb.desktop")" 'Exec=firefox --new-window "http://localhost:4000/w/g/g7"'
+for bad in "Nothing" "release"; do
+  if GROUPS_NOW="$listed" sh "$recipes/kb-desktop-entry.sh" --group "$bad" >/dev/null 2>&1; then fail "entry: group $bad is taken"; fi
+done
+if sh "$recipes/kb-desktop-entry.sh" --group Release >/dev/null 2>&1; then fail "entry: a group without kb"; fi
 
 # --- the snippets -------------------------------------------------------------
 jq -e '.type == "command"' "$recipes/omarchy-bar.json" >/dev/null || fail "omarchy-bar.json"
