@@ -1516,7 +1516,11 @@ kb backup research --out /backups/kb.tgz
   persisted on shutdown so hot hybrid/semantic searches stay warm across a
   restart (incl. the in-process config restart) — is a **regenerable perf
   cache**: not part of a kb backup, and safe to delete (the next searches
-  just re-embed and re-warm it). Only words typed into a search are in it.
+  just re-embed and re-warm it). After a start the daemon also loads the
+  embedding models one after the other (the next one after two minutes at the
+  latest) and asks each one question, so the first
+  search does not wait for a large model to be read from the disk; until then it
+  answers by keyword. Only words typed into a search are in it.
   Memory recall, the context pack and the search in past sessions get whole
   messages, and those stay in memory. A file from an older version can hold
   messages: the first start of the new version deletes it.

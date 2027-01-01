@@ -20,6 +20,116 @@ pub async fn detect_daemon(explicit: Option<&str>, bearer: Option<&str>) -> Opti
     }
 }
 
+/// How long [`find_daemon`] waits for a daemon that is there and busy.
+const FIND_WAIT: Duration = Duration::from_secs(5);
+
+/// The address of the daemon that answers, or the sentence that says why there
+/// is none. Nobody listening and no answer in time are two things: a daemon that
+/// was just started is slow while its disk is busy.
+pub(crate) async fn find_daemon(
+    explicit: Option<&str>,
+    bearer: Option<&str>,
+) -> std::result::Result<String, String> {
+    find_daemon_within(explicit, bearer, FIND_WAIT).await
+}
+
+async fn find_daemon_within(
+    explicit: Option<&str>,
+    bearer: Option<&str>,
+    wait: Duration,
+) -> std::result::Result<String, String> {
+    let base = explicit.unwrap_or(DEFAULT_DAEMON);
+    let client = client_with_exact_timeout(wait, bearer).map_err(|e| e.to_string())?;
+    match client.get(format!("{base}/api/identity")).send().await {
+        Ok(r) if r.status().is_success() => Ok(base.to_string()),
+        Ok(r) => Err(format!(
+            "daemon at {base} answered HTTP {}; check the address and the token",
+            r.status().as_u16()
+        )),
+        Err(e) => Err(no_answer(&e, base, wait.as_secs())),
+    }
+}
+
+/// What a request that got no answer says about the daemon at `base`.
+pub(crate) fn no_answer(e: &reqwest::Error, base: &str, secs: u64) -> String {
+    match transport_kind(e) {
+        TransportKind::Timeout => late(base, secs),
+        _ if base == DEFAULT_DAEMON => {
+            format!("daemon at {base} not reachable; start it with `kb daemon`")
+        }
+        _ => format!("daemon at {base} not reachable"),
+    }
+}
+
+/// The daemon is there and did not answer in time.
+pub(crate) fn late(base: &str, secs: u64) -> String {
+    format!(
+        "kb at {base} did not answer in {secs} seconds; it may just have started, \
+         so try again in a moment"
+    )
+}
+
+/// The daemon a verb was pointed at, and the token that may go there.
+pub(crate) struct Address {
+    /// `None`: the default one.
+    pub daemon: Option<String>,
+    pub bearer: Option<String>,
+    /// The token was kept back.
+    pub withheld: bool,
+}
+
+impl Address {
+    /// The `--daemon` of the commands that are printed. An address the token was
+    /// kept from is not in them: one that is typed gets the token.
+    pub(crate) fn in_commands(&self) -> Option<&str> {
+        self.daemon.as_deref().filter(|_| !self.withheld)
+    }
+}
+
+/// `--daemon`, then `KB_DAEMON_URL`, then the default.
+pub(crate) fn daemon_address(flag: Option<&str>, bearer: Option<&str>) -> Address {
+    let env = std::env::var("KB_DAEMON_URL").ok();
+    let stored = crate::commands::token::token_path()
+        .ok()
+        .and_then(|token| std::fs::read_to_string(token.with_file_name("daemon-url")).ok());
+    choose_address(flag, env.as_deref(), stored.as_deref(), bearer)
+}
+
+/// The token goes to an address of the environment by the rule of the hooks
+/// (`hook_daemon_init` in plugins/kb-memory/hooks/kb-hook-lib.sh): a repository
+/// can set a variable, so only to this host or to the address in `stored`, the
+/// file `daemon-url` beside the token. `--daemon` was typed and needs no rule.
+fn choose_address(
+    flag: Option<&str>,
+    env: Option<&str>,
+    stored: Option<&str>,
+    bearer: Option<&str>,
+) -> Address {
+    let base = |url: &str| url.trim().trim_end_matches('/').to_string();
+    let bearer = bearer.map(str::to_string);
+    let plain = |daemon| Address {
+        daemon,
+        bearer: bearer.clone(),
+        withheld: false,
+    };
+    if let Some(flag) = flag {
+        return plain(Some(flag.to_string()));
+    }
+    let url = env.map(base).unwrap_or_default();
+    if url.is_empty() || url == DEFAULT_DAEMON {
+        return plain(None);
+    }
+    let stored = stored.and_then(|text| text.lines().next()).map(base);
+    if crate::term_lane::acceptable(&url) || stored.as_ref() == Some(&url) {
+        return plain(Some(url));
+    }
+    Address {
+        daemon: Some(url),
+        withheld: bearer.is_some(),
+        bearer: None,
+    }
+}
+
 pub fn client_with_timeout(secs: u64) -> Result<reqwest::Client> {
     client_with_timeout_and_bearer(secs, None)
 }
@@ -902,6 +1012,69 @@ pub(crate) mod tests {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn a_slow_daemon_is_told_from_none() {
+        let wait = std::time::Duration::from_secs(1);
+        let slow = silent_stub();
+        let said = find_daemon_within(Some(&slow), None, wait).await;
+        assert_eq!(
+            said.unwrap_err(),
+            format!(
+                "kb at {slow} did not answer in 1 seconds; it may just have started, \
+                 so try again in a moment"
+            )
+        );
+        let gone = dead_origin();
+        let said = find_daemon_within(Some(&gone), None, wait).await;
+        assert_eq!(said.unwrap_err(), format!("daemon at {gone} not reachable"));
+    }
+
+    #[test]
+    fn the_flag_then_the_environment_then_the_default() {
+        let at = |flag, env| {
+            let address = choose_address(flag, env, None, Some("tok"));
+            assert!(!address.withheld);
+            assert_eq!(address.bearer.as_deref(), Some("tok"));
+            address.daemon
+        };
+        let other = "http://127.0.0.1:4010";
+        assert_eq!(at(None, None), None);
+        assert_eq!(at(None, Some(" ")), None);
+        // The default one by name is the default one: the disk is still read
+        // when it does not run.
+        assert_eq!(at(None, Some("http://127.0.0.1:4000/")), None);
+        assert_eq!(at(None, Some("http://127.0.0.1:4010/")).unwrap(), other);
+        assert_eq!(at(Some(other), Some("http://127.0.0.1:9")).unwrap(), other);
+        assert_eq!(
+            at(Some("https://kb.example"), None).unwrap(),
+            "https://kb.example"
+        );
+    }
+
+    #[test]
+    fn an_address_of_the_environment_gets_the_token_only_when_it_is_known() {
+        let far = "https://kb.example";
+        let known = choose_address(None, Some(far), Some("https://kb.example/\n"), Some("tok"));
+        assert_eq!(known.bearer.as_deref(), Some("tok"));
+        for stored in [
+            None,
+            Some(""),
+            Some("https://kb.example.org\nhttps://kb.example"),
+        ] {
+            let unknown = choose_address(None, Some(far), stored, Some("tok"));
+            assert_eq!(unknown.daemon.as_deref(), Some(far));
+            assert_eq!(
+                (unknown.bearer, unknown.withheld),
+                (None, true),
+                "{stored:?}"
+            );
+        }
+        let disguised = choose_address(None, Some("http://127.0.0.1@kb.example"), None, Some("t"));
+        assert!(disguised.withheld);
+        // Without a token there is nothing to keep back.
+        assert!(!choose_address(None, Some(far), None, None).withheld);
     }
 
     fn short_client() -> reqwest::Client {

@@ -965,7 +965,13 @@ fn spawn_metrics_ticker(handles: Arc<crate::state::KbHandles>) -> tokio::task::J
             let mut embedder_respawn_count: u64 = 0;
             for emb in handles.unique_embedders() {
                 let model = crate::embed_cache::embedder_model_name(&emb);
+                // One that waits for its turn in `start_embedders` must not be
+                // started here, beside the one that loads.
+                let starting = handles.embed_cache.is_starting(model);
                 let probe = tokio::task::spawn_blocking(move || {
+                    if starting {
+                        return None;
+                    }
                     let mut guard = match emb.try_lock() {
                         Ok(guard) => guard,
                         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -976,10 +982,7 @@ fn spawn_metrics_ticker(handles: Arc<crate::state::KbHandles>) -> tokio::task::J
                 if let Ok(Some(state)) = probe.await {
                     probed.insert(model, state);
                 }
-                let (alive, respawns) = probed
-                    .get(model)
-                    .copied()
-                    .unwrap_or((!handles.embed_cache.is_starting(model), 0));
+                let (alive, respawns) = probed.get(model).copied().unwrap_or((!starting, 0));
                 if !alive {
                     embedder_degraded = true;
                 }
@@ -2124,7 +2127,9 @@ async fn serve_fixture(
         })
         .await??;
     }
-    warm_memory_models(&config, &embedders, &handles.embed_cache).await;
+    for model in memory_models(&config) {
+        warm_memory_model(model, &embedders, &handles.embed_cache).await;
+    }
 
     let handles = Arc::new(handles);
     // SW1 — run the 1Hz metrics ticker in the test fixture too, so
@@ -2348,71 +2353,156 @@ fn make_embedders(config: &KbConfig, paths: &KbPaths) -> Result<Embedders> {
     Ok(embedders)
 }
 
-/// Load every model, each on a thread of its own, then warm the memory
-/// queries. A model that does not load leaves its kbs on keyword search; the
-/// metrics ticker goes on trying. The threads are plain ones because the
-/// runtime does not end before its own blocking threads have.
+/// The models the kbs embed with, the one most kbs use first.
+fn models_by_use(config: &KbConfig) -> Vec<&'static str> {
+    let mut uses = std::collections::BTreeMap::<&'static str, usize>::new();
+    for model in config.kb.values().filter_map(|kb| model_of(config, kb)) {
+        *uses.entry(model.name).or_default() += 1;
+    }
+    let mut models: Vec<_> = uses.into_iter().collect();
+    // Stable: models used alike stay in the order of their names.
+    models.sort_by_key(|&(_, kbs)| std::cmp::Reverse(kbs));
+    models.into_iter().map(|(model, _)| model).collect()
+}
+
+/// What each model is asked once, right after it is loaded.
+const FIRST_QUESTION: &str = "test";
+
+/// How long a model is waited for before the next one is loaded beside it: one
+/// that hangs takes minutes to fail, and must not keep the others from a search.
+const MODEL_TURN: Duration = Duration::from_secs(120);
+
+/// Load the models one after the other, the one most kbs use first, and ask
+/// each a first question. A start alone is not enough: the subprocess says it
+/// is ready once its model file is open, and the weights of a large one are
+/// read from the disk by the first question, which took seconds. Until that
+/// question is answered a search is answered by keyword and does not wait.
+///
+/// This takes no memory that the first search would not take anyway, and it
+/// fetches nothing that a start would not. The reranker is not here: it is off
+/// unless a kb names one, and is loaded when that kb is opened.
+///
+/// A model that does not load leaves its kbs on keyword search and is not asked
+/// anything; the metrics ticker goes on trying, less and less often. The threads
+/// are plain ones because the runtime does not end before its own blocking
+/// threads have. The returned task also warms the memory queries of each model
+/// that answered. It ends with `shutdown` and starts no further model then.
 fn start_embedders(
     config: &KbConfig,
     embedders: &Embedders,
     embed_cache: &Arc<crate::embed_cache::QueryEmbedCache>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let mut loading = Vec::new();
-    for (&model, embedder) in embedders {
-        let loading_model = embed_cache.model_starts(model);
-        let embedder = embedder.clone();
-        let (done, loaded) = tokio::sync::oneshot::channel::<()>();
-        loading.push(loaded);
-        std::thread::spawn(move || {
-            let started = embedder.lock().unwrap_or_else(|e| e.into_inner()).start();
-            drop(loading_model);
-            match started {
-                Ok(()) => {
-                    let _ = done.send(());
+    let (answered, mut ready) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+    let stop = shutdown.clone();
+    // All of them count as loading from now on, also those that wait.
+    let loads: Vec<_> = models_by_use(config)
+        .into_iter()
+        .filter_map(move |model| {
+            let embedder = embedders.get(model)?.clone();
+            let loading = embed_cache.model_starts(model);
+            let (answered, stop) = (answered.clone(), stop.clone());
+            Some(move || {
+                if load_and_ask(model, &embedder, loading, &stop) {
+                    let _ = answered.send(model);
                 }
-                Err(e) => tracing::error!(
-                    model,
-                    error = %e,
-                    "the embedding model did not load; search answers by keyword until it does"
-                ),
-            }
-        });
-    }
-    let (config, embedders, embed_cache) = (config.clone(), embedders.clone(), embed_cache.clone());
+            })
+        })
+        .collect();
+    let of_memories = memory_models(config);
+    let (embedders, embed_cache) = (embedders.clone(), embed_cache.clone());
     tokio::spawn(async move {
-        tokio::select! {
-            _ = shutdown.wait_for(|&d| d) => {}
-            _ = async {
-                for loaded in loading {
-                    let _ = loaded.await;
+        let warm = async {
+            while let Some(model) = ready.recv().await {
+                if of_memories.contains(model) {
+                    warm_memory_model(model, &embedders, &embed_cache).await;
                 }
-                warm_memory_models(&config, &embedders, &embed_cache).await;
-            } => {}
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|&d| d) => {}
+            _ = async { tokio::join!(in_turn(loads, MODEL_TURN), warm) } => {}
         }
     })
 }
 
-/// Pay the first memory-recall embeds now and not on the first
-/// `/api/memory/recall`: once for each model a memory-scoped kb uses.
-async fn warm_memory_models(
-    config: &KbConfig,
-    embedders: &Embedders,
-    embed_cache: &Arc<crate::embed_cache::QueryEmbedCache>,
-) {
-    let models: std::collections::BTreeSet<&'static str> = config
+/// Run each of `loads` on a thread of its own, the next one when the one before
+/// is done or has had its `turn`.
+async fn in_turn(loads: Vec<impl FnOnce() + Send + 'static>, turn: Duration) {
+    for load in loads {
+        let (over, done) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            load();
+            drop(over);
+        });
+        let _ = tokio::time::timeout(turn, done).await;
+    }
+}
+
+/// Whether `model` is loaded and answered its first question. `loading` is
+/// dropped when that is known.
+fn load_and_ask(
+    model: &'static str,
+    embedder: &Mutex<Embedder>,
+    loading: Arc<()>,
+    stop: &tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    let asked = {
+        // Every search on this model waits for the thread: an indexer with a
+        // long queue lets it in between two batches, as it does a search.
+        let _lane = kb_core::embed::QueryLaneGuard::enter(model);
+        let mut embedder = embedder.lock().unwrap_or_else(|e| e.into_inner());
+        if *stop.borrow() {
+            return false;
+        }
+        let started = embedder.start();
+        if *stop.borrow() {
+            return false;
+        }
+        started.map(|()| embedder.embed_one(FIRST_QUESTION).map(drop))
+    };
+    drop(loading);
+    match asked {
+        Ok(Ok(())) => {
+            tracing::debug!(model, "the embedding model is loaded and answers");
+            return true;
+        }
+        Ok(Err(e)) => tracing::info!(
+            model,
+            error = %e,
+            "the embedding model is loaded but did not answer its first question"
+        ),
+        Err(e) => tracing::error!(
+            model,
+            error = %e,
+            "the embedding model did not load; search answers by keyword until it does"
+        ),
+    }
+    false
+}
+
+/// The models that a memory-scoped kb uses.
+fn memory_models(config: &KbConfig) -> std::collections::BTreeSet<&'static str> {
+    config
         .kb
         .values()
         .filter(|kb| kb.memory_scope.is_some())
         .filter_map(|kb| model_of(config, kb))
         .map(|model| model.name)
-        .collect();
-    for model in models {
-        if let Some(embedder) = embedders.get(model) {
-            if let Err(e) = crate::embed_cache::warm_memory_query_cache(embed_cache, embedder).await
-            {
-                tracing::warn!(model, error = %e, "memory query-cache warm-start failed");
-            }
+        .collect()
+}
+
+/// Pay the first memory-recall embeds now and not on the first
+/// `/api/memory/recall`.
+async fn warm_memory_model(
+    model: &'static str,
+    embedders: &Embedders,
+    embed_cache: &Arc<crate::embed_cache::QueryEmbedCache>,
+) {
+    if let Some(embedder) = embedders.get(model) {
+        if let Err(e) = crate::embed_cache::warm_memory_query_cache(embed_cache, embedder).await {
+            tracing::warn!(model, error = %e, "memory query-cache warm-start failed");
         }
     }
 }
@@ -3610,6 +3700,90 @@ mod tests {
         config.defaults.disable_embedder_fallback = true;
         let embedders = make_embedders(&config, &paths).unwrap();
         assert_eq!(embedders.keys().collect::<Vec<_>>(), [&"bge-small-en-v1.5"]);
+    }
+
+    /// The model most kbs use is loaded first; a kb without a name of its own
+    /// counts for the default one.
+    #[test]
+    fn the_model_most_kbs_use_comes_first() {
+        let mut text = String::from(
+            "[defaults]\nembedding_model = \"bge-small-en-v1.5\"\n[kb.a]\npath = \"/a\"\n",
+        );
+        for (kb, model) in [
+            ("b", "bge-m3"),
+            ("c", "bge-m3"),
+            ("d", "bge-large-en-v1.5"),
+            ("e", "bge-m3"),
+            ("f", "bge-small-en-v1.5"),
+        ] {
+            text += &format!("[kb.{kb}]\npath = \"/{kb}\"\nembedding_model = \"{model}\"\n");
+        }
+        let config = KbConfig::from_toml_str(&text).unwrap();
+        assert_eq!(
+            models_by_use(&config),
+            ["bge-m3", "bge-small-en-v1.5", "bge-large-en-v1.5"]
+        );
+        assert!(memory_models(&config).is_empty());
+    }
+
+    /// The first load ends only after the second one has begun.
+    #[tokio::test]
+    async fn a_model_that_hangs_does_not_keep_the_next_one_waiting() {
+        let (free, hangs) = std::sync::mpsc::channel::<()>();
+        let (ran, mut order) = tokio::sync::mpsc::unbounded_channel();
+        let first = ran.clone();
+        let loads: Vec<Box<dyn FnOnce() + Send>> = vec![
+            Box::new(move || {
+                let _ = hangs.recv();
+                first.send("first").unwrap();
+            }),
+            Box::new(move || {
+                ran.send("second").unwrap();
+                drop(free);
+            }),
+        ];
+        let all = async {
+            in_turn(loads, Duration::from_millis(50)).await;
+            [order.recv().await, order.recv().await]
+        };
+        let order = tokio::time::timeout(Duration::from_secs(30), all).await;
+        assert_eq!(order.unwrap(), [Some("second"), Some("first")]);
+    }
+
+    /// An indexer that holds the embedder batch after batch sees the load in
+    /// the lane of the searches. Nothing is started: the stop comes first.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_load_goes_before_the_batches_of_an_indexer() {
+        let model = "bge-large-en-v1.5";
+        let config = KbConfig::from_toml_str(&format!(
+            "[kb.a]\npath = \"/a\"\nembedding_model = \"{model}\"\n"
+        ))
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let embedders = make_embedders(&config, &KbPaths::rooted_at(tmp.path(), "t")).unwrap();
+        let cache = Arc::new(crate::embed_cache::QueryEmbedCache::new(4));
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let waiting = |some: bool| async move {
+            for _ in 0..3000 {
+                if (kb_core::embed::pending_query_count(model) > 0) == some {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the load is waiting: not {some}");
+        };
+        let task = {
+            let _indexer = embedders[model].lock().unwrap();
+            let task = start_embedders(&config, &embedders, &cache, stopped);
+            waiting(true).await;
+            assert!(cache.is_starting(model));
+            stop.send(true).unwrap();
+            task
+        };
+        task.await.unwrap();
+        waiting(false).await;
+        assert_eq!(embedders[model].lock().unwrap().respawn_count(), 0);
     }
 
     /// A wedged drain (server future that never completes, like an SSE

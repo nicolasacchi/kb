@@ -31,9 +31,11 @@ request carries the bearer token via `client_with_timeout_and_bearer`. So
 every other machine's `kb` (and browser, for the SPA) at that host's
 `https://kb.<you>.example.com` with the shared token. Put the token in
 `~/.config/kb/token` and pass `--daemon https://kb.<you>.example.com` on each
-command. `KB_DAEMON_URL` is read by `kb status` and the plugin hooks only
-(`crates/kb-cli/src/commands/status.rs`); other verbs default to loopback
-(`crates/kb-cli/src/http.rs`). `kb tell`, `kb idea`, `kb group` and
+command. `KB_DAEMON_URL` is read by `kb search`, `kb status`,
+`kb sessions handoff` and the plugin hooks only; other verbs default to loopback
+(`crates/kb-cli/src/http.rs`). `kb search` and the hooks send the token to such
+an address only when it is on this host or stored in `daemon-url` beside the
+token ([the rule](live-sessions.md)). `kb tell`, `kb idea`, `kb group` and
 `kb dispatch` go to `KB_TERM_DAEMON_URL` when that is set
 ([Terminals on a daemon of their own](kb-term-install.md#terminals-on-a-daemon-of-their-own)).
 

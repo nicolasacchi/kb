@@ -5,7 +5,7 @@
 //! `--read-to` name the search over documents that was here before; with one of
 //! them everything is as it was. That one tries the daemon first and falls back
 //! to a lance read-only open if the daemon isn't reachable. `--offline` forces
-//! lance, `--daemon URL` forces HTTP.
+//! lance, `--daemon URL` or `KB_DAEMON_URL` forces HTTP.
 
 use super::search_groups::{self, quoted, Kind, Question, Since};
 use super::search_words::{self, AboutWords, Searched, FEW};
@@ -29,6 +29,8 @@ const OFFLINE_FILTER_POOL: u32 = 400;
 /// What the search over documents uses when nothing is said.
 const MODE: &str = "hybrid";
 const LIMIT: u32 = 20;
+/// Longest wait for one answer of the daemon.
+const WAIT_SECS: u64 = 10;
 
 /// The choices of the search over the four kinds.
 #[derive(Default)]
@@ -150,13 +152,25 @@ fn resolve_scope(
     }
 }
 
-/// How many kbs the daemon serves (config-only listing).
-async fn daemon_kb_count(daemon: &str, bearer: Option<&str>) -> Option<usize> {
-    let url = format!("{}/api/kbs?counts=false", daemon.trim_end_matches('/'));
-    let client = http::client_with_timeout_and_bearer(5, bearer).ok()?;
-    let resp = client.get(&url).send().await.ok()?;
-    let body: serde_json::Value = resp.error_for_status().ok()?.json().await.ok()?;
-    body.as_array().map(|a| a.len())
+/// How many kbs the daemon serves (config-only listing). An error only when it
+/// did not answer in time: the search would then ask for one kb by mistake.
+async fn daemon_kb_count(daemon: &str, bearer: Option<&str>) -> Result<Option<usize>> {
+    let base = daemon.trim_end_matches('/');
+    let client = http::client_with_timeout_and_bearer(WAIT_SECS, bearer)?;
+    let asked = client.get(format!("{base}/api/kbs?counts=false"));
+    let listed = async {
+        asked
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await
+    };
+    match listed.await {
+        Ok(serde_json::Value::Array(kbs)) => Ok(Some(kbs.len())),
+        Err(e) if e.is_timeout() => Err(anyhow!(http::no_answer(&e, base, WAIT_SECS))),
+        _ => Ok(None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -176,6 +190,23 @@ pub async fn run(
     read_to: Option<&str>,
     choices: Choices,
 ) -> Result<()> {
+    let address = if offline {
+        // No daemon is asked.
+        http::Address {
+            daemon: daemon.map(str::to_string),
+            bearer: None,
+            withheld: false,
+        }
+    } else {
+        http::daemon_address(daemon, bearer)
+    };
+    if address.withheld {
+        eprintln!(
+            "note: KB_DAEMON_URL is not an address of this host and is not the one in the file \
+             daemon-url beside the kb token, so the token is not sent to it, and the \
+             commands printed here do not name it"
+        );
+    }
     let result = run_inner(
         config_path,
         q,
@@ -185,8 +216,7 @@ pub async fn run(
         limit,
         category,
         offline,
-        daemon,
-        bearer,
+        &address,
         json,
         read_from,
         read_to,
@@ -201,7 +231,7 @@ pub async fn run(
         if let Err(ref e) = result {
             let envelope = serde_json::json!({
                 "error": e.to_string(),
-                "source": daemon.unwrap_or("(auto-detect)"),
+                "source": address.daemon.as_deref().unwrap_or("(auto-detect)"),
             });
             println!(
                 "{}",
@@ -224,13 +254,13 @@ async fn run_inner(
     limit: Option<u32>,
     category: Option<&str>,
     offline: bool,
-    daemon: Option<&str>,
-    bearer: Option<&str>,
+    address: &http::Address,
     json: bool,
     read_from: Option<&str>,
     read_to: Option<&str>,
     choices: Choices,
 ) -> Result<()> {
+    let (daemon, bearer) = (address.daemon.as_deref(), address.bearer.as_deref());
     let old = given(&[
         ("--kb", kb.is_some()),
         ("--scope", scope.is_some()),
@@ -241,7 +271,7 @@ async fn run_inner(
         ("--read-to", read_to.is_some()),
     ]);
     if !documents_only(&old, q, &choices)? {
-        return search_kinds(config_path, q, limit, choices, daemon, bearer, json).await;
+        return search_kinds(config_path, q, limit, choices, address, json).await;
     }
     let mode = mode.unwrap_or(MODE);
     let limit = limit.unwrap_or(LIMIT);
@@ -269,27 +299,30 @@ async fn run_inner(
         ));
     }
     if !offline {
-        if let Some(url) = http::detect_daemon(daemon, bearer).await {
-            return search_via_http(
-                &url,
-                q,
-                kb,
-                scope,
-                mode,
-                limit,
-                category,
-                read_from_unix,
-                read_to_unix,
-                bearer,
-                json,
-                daemon,
-            )
-            .await;
+        let why = match http::find_daemon(daemon, bearer).await {
+            Ok(url) => {
+                return search_via_http(
+                    &url,
+                    q,
+                    kb,
+                    scope,
+                    mode,
+                    limit,
+                    category,
+                    read_from_unix,
+                    read_to_unix,
+                    bearer,
+                    json,
+                    address.in_commands(),
+                )
+                .await;
+            }
+            Err(why) => why,
+        };
+        if daemon.is_some() {
+            return Err(anyhow!(why));
         }
-        if let Some(forced) = daemon {
-            return Err(anyhow!("daemon at {forced} not reachable"));
-        }
-        eprintln!("daemon not reachable — falling back to offline lance read");
+        eprintln!("{why} — falling back to offline lance read");
     }
 
     search_offline(config_path, q, kb, limit, category, json).await
@@ -302,10 +335,10 @@ async fn search_kinds(
     q: &str,
     limit: Option<u32>,
     choices: Choices,
-    daemon: Option<&str>,
-    bearer: Option<&str>,
+    address: &http::Address,
     json: bool,
 ) -> Result<()> {
+    let (daemon, bearer) = (address.daemon.as_deref(), address.bearer.as_deref());
     let now = chrono::Utc::now().timestamp();
     let since = choices.since.as_deref().map(|s| Since::parse(s, now));
     let project = choices.project.map(|p| p.trim().to_string());
@@ -324,18 +357,16 @@ async fn search_kinds(
         limit,
     };
     let plain = question.is_plain();
-    let Some(url) = http::detect_daemon(daemon, bearer).await else {
-        if let Some(forced) = daemon {
-            return Err(anyhow!("daemon at {forced} not reachable"));
+    let url = match http::find_daemon(daemon, bearer).await {
+        Ok(url) => url,
+        Err(why) if daemon.is_some() || !plain => return Err(anyhow!(why)),
+        Err(why) => {
+            eprintln!("{why} — falling back to offline lance read");
+            return search_offline(config_path, q, None, limit.unwrap_or(LIMIT), None, json).await;
         }
-        if !plain {
-            return Err(anyhow!("daemon not reachable; start it with `kb daemon`"));
-        }
-        eprintln!("daemon not reachable — falling back to offline lance read");
-        return search_offline(config_path, q, None, limit.unwrap_or(LIMIT), None, json).await;
     };
     let hits = (json && plain).then(|| hits_as_before(&url, q, limit, bearer));
-    search_groups::run(question, &url, daemon, bearer, hits, json).await
+    search_groups::run(question, &url, address.in_commands(), bearer, hits, json).await
 }
 
 /// `hits`, `ms` and `source` as `--json` had them before there were kinds.
@@ -458,7 +489,7 @@ async fn search_via_http(
     read_to: Option<i64>,
     bearer: Option<&str>,
     json: bool,
-    // `--daemon` as it was given.
+    // The `--daemon` of the printed commands.
     forced: Option<&str>,
 ) -> Result<()> {
     let body = fetch_hits(
@@ -551,7 +582,7 @@ async fn fetch_hits(
 ) -> Result<SearchResp> {
     // Only probe the kb count when the answer can change the request.
     let kb_count = if scope.is_none() && kb.is_none() {
-        daemon_kb_count(daemon, bearer).await
+        daemon_kb_count(daemon, bearer).await?
     } else {
         None
     };
@@ -570,16 +601,22 @@ async fn fetch_hits(
         read_from,
         read_to,
     );
-    let client = http::client_with_timeout_and_bearer(10, bearer)?;
+    let client = http::client_with_timeout_and_bearer(WAIT_SECS, bearer)?;
     // The address has the words in it; an error does not repeat them.
-    let sent = client.get(&url).send().await;
-    let resp = sent.map_err(reqwest::Error::without_url)?;
+    let failed = |e: reqwest::Error| {
+        if e.is_timeout() || e.is_connect() {
+            anyhow!(http::no_answer(&e, daemon, WAIT_SECS))
+        } else {
+            anyhow!(e.without_url())
+        }
+    };
+    let resp = client.get(&url).send().await.map_err(failed)?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         return Err(anyhow!("daemon returned {status}: {body}"));
     }
-    resp.json().await.map_err(|e| anyhow!(e.without_url()))
+    resp.json().await.map_err(failed)
 }
 
 async fn search_offline(

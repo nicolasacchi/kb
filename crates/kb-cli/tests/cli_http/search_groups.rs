@@ -484,6 +484,33 @@ async fn a_word_with_a_typing_error_is_named_and_the_nearest_one_offered() {
     );
 }
 
+/// `--daemon` sends the token, so no printed command may name an address that
+/// the token was kept from. One with a user in it is not trusted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_printed_command_does_not_name_an_address_the_token_was_kept_from() {
+    let f = boot().await;
+    let token = f.home.join("config/token");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, "made-up-token").unwrap();
+    for (address, trusted) in [
+        (f.url.clone(), true),
+        (f.url.replace("http://", "http://somebody@"), false),
+    ] {
+        for form in [&[][..], &["--scope", "all"]] {
+            let mut cmd = command(&f.home);
+            cmd.env("KB_DAEMON_URL", &address)
+                .args(["search", "walrsu"]);
+            let out = cmd.args(form).output().unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            let note = String::from_utf8(out.stderr).unwrap();
+            assert!(out.status.success(), "{address} {form:?}: {note}");
+            assert!(said.contains("kb search 'walrus'"), "{said}");
+            assert_eq!(said.contains("--daemon"), trusted, "{said}");
+            assert_eq!(note.contains("the token is not sent"), !trusted, "{note}");
+        }
+    }
+}
+
 /// Without its `hits` a script must not go on; the rest is printed all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn json_without_its_hits_is_not_a_success() {

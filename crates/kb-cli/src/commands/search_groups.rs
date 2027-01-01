@@ -1254,6 +1254,11 @@ impl Report {
         !self.groups.is_empty() || !self.opens.is_empty()
     }
 
+    /// Nothing answered, and only because the time was up.
+    fn only_late(&self) -> bool {
+        !self.answered() && !self.late.is_empty() && self.failed.is_empty()
+    }
+
     /// The same search again, for one kind.
     fn again(&self, kind: Kind, limit: Option<usize>) -> String {
         self.with(kind, self.question.runs, limit)
@@ -1579,7 +1584,7 @@ impl Report {
 
 /// Ask the daemon at `base` and print the answer. `hits`: the answer `--json`
 /// had before there were kinds, or why there is none; it is asked for beside the
-/// rest. `daemon` is `--daemon` as it was given.
+/// rest. `daemon` is the `--daemon` of the printed commands.
 pub async fn run(
     question: Question,
     base: &str,
@@ -1620,7 +1625,14 @@ pub async fn run(
         );
     }
     if !report.answered() {
-        bail!("no part of the search answered. {}", report.coverage());
+        let late = match report.only_late() {
+            true => format!("{}. ", http::late(base, WAIT_SECS)),
+            false => String::new(),
+        };
+        bail!(
+            "{late}no part of the search answered. {}",
+            report.coverage()
+        );
     }
     if let Some(searched) = report.asks_about_words() {
         let text = &report.question.text;
@@ -2285,6 +2297,17 @@ Searched: documents, {COVERED}, memories, 39 boards. Not searched: open terminal
         let text = report.text();
         assert!(!text.contains("Nothing in: documents"), "{text}");
         assert_eq!(report.json()["projects"], json!([]));
+    }
+
+    #[test]
+    fn only_a_search_of_which_every_part_is_late_blames_the_time() {
+        assert!(told(paint(), |_| Part::Late).only_late());
+        assert!(!told(paint(), |_| Part::Failed("no answer".into())).only_late());
+        let some = told(paint(), |r| match r.kind {
+            Some(Kind::Memories) => Part::Answer(nothing(r.kind)),
+            _ => Part::Late,
+        });
+        assert!(!some.only_late());
     }
 
     #[test]

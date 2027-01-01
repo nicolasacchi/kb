@@ -471,6 +471,19 @@ kb search <words> [--also WORDS]... [--kind documents|conversations|memories|boa
                                     reference, or without a daemon.
                                     It never narrows to the current project by
                                     itself, and it reads no open terminal.
+                                    The daemon is the one of --daemon, else of
+                                    KB_DAEMON_URL, else the default one. One of
+                                    the first two is asked or nothing is: the
+                                    documents on the disk stand in only for the
+                                    default one. An address of KB_DAEMON_URL
+                                    that is not on this host gets the token only
+                                    when it is the first line of the file
+                                    `daemon-url` beside the token, as with the
+                                    hooks; else the printed commands do not name
+                                    it, because --daemon would send the token. "not reachable" means that nobody
+                                    listens there; a daemon that is there and
+                                    slow is said to have not answered in N
+                                    seconds, and may just have started.
 kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
    [--scope one|all] [--limit N] [--category C] [--offline] [--daemon URL]
    [--read-from D] [--read-to D] [--json]

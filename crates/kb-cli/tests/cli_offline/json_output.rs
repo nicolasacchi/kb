@@ -81,3 +81,31 @@ fn status_json_help_lists_flag() {
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("--json"), "missing --json in help: {text}");
 }
+
+/// `kb search` asks the daemon of `--daemon`, else that of `KB_DAEMON_URL`, and
+/// says which one it could not reach. Both forms of the search.
+#[test]
+fn search_asks_the_daemon_of_the_environment_unless_one_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    for form in [&["--scope", "all"][..], &[]] {
+        for (flag, asked) in [
+            (None, "http://127.0.0.1:1"),
+            (Some("http://127.0.0.1:2"), "http://127.0.0.1:2"),
+        ] {
+            let mut cmd = Command::cargo_bin("kb").unwrap();
+            cmd.env("KB_HOME", tmp.path())
+                .env("KB_DAEMON_URL", "http://127.0.0.1:1")
+                .args(["search", "anything"])
+                .args(form);
+            if let Some(flag) = flag {
+                cmd.args(["--daemon", flag]);
+            }
+            let out = cmd.assert().failure().get_output().stderr.clone();
+            let said = String::from_utf8(out).unwrap();
+            assert!(
+                said.contains(&format!("daemon at {asked} not reachable")),
+                "{form:?} {flag:?}: {said}"
+            );
+        }
+    }
+}

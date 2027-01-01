@@ -49,7 +49,7 @@ the `kb-artifact`/`kb-audit` skills automatically when a task matches
 
 None beyond the ordinary `kb` CLI daemon resolution: the CLI reaches the
 daemon on loopback, `--daemon URL` points a verb that has the flag at
-another (only `kb status` also reads `KB_DAEMON_URL`), and the daemon's own
+another (`kb search` and `kb status` also read `KB_DAEMON_URL`), and the daemon's own
 bearer token is read from `~/.config/kb/token` if it's running non-loopback. `kb-audit` defaults to auditing `docs/research/`
 relative to the repo you run it in; pass a different corpus directory as its
 argument.

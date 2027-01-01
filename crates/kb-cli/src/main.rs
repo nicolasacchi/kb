@@ -139,7 +139,7 @@ enum Cmd {
         /// `--mode keyword` since offline mode has no embedder.
         #[arg(long)]
         offline: bool,
-        /// Force HTTP against this daemon URL.
+        /// Ask this daemon. Without it: `$KB_DAEMON_URL`, else the default one.
         #[arg(long)]
         daemon: Option<String>,
         /// Emit pretty-printed JSON instead of the

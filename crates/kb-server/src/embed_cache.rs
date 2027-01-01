@@ -30,7 +30,8 @@
 //! **While a model loads** ([`QueryEmbedCache::model_starts`]) a query that
 //! is not cached fails at once and its route answers by keyword: the daemon
 //! serves from the moment its kbs are open, and a large model takes a minute
-//! more on a busy disk.
+//! more on a busy disk. It counts as loading until it has answered one
+//! question, which is what reads the weights of a large one from the disk.
 //!
 //! **Boot warm-start** ([`warm_memory_query_cache`]) embeds a tiny fixed
 //! set of memory-recall probes once per model as soon as it is loaded, so
