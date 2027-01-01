@@ -164,7 +164,8 @@ test.describe("FILESTAB on a phone", () => {
       return box === null || box === el ? "the tab itself scrolls" : box.scrollWidth - box.clientWidth;
     });
     expect(wider).toBe(0);
-    await expect(rail.locator('[data-testid="files-all"]')).toBeInViewport({ ratio: 1 });
+    // Chromium 161 counts the third of a pixel that the sheet's fractional height leaves out.
+    await expect(rail.locator('[data-testid="files-all"]')).toBeInViewport({ ratio: 0.99 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 
     await nameOf(written(page)).click();

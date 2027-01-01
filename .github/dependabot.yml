@@ -65,6 +65,17 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "parking_lot_core"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # flate2 from 1.1.10 on needs miniz_oxide 0.9, and png 0.18 (kb-ebook,
+      # through resvg and tiny-skia) still needs 0.8. deny.toml sets
+      # multiple-versions=deny, so the grouped PR was red (#1030). Drop this
+      # once a png release on miniz_oxide 0.9 is in the lock.
+      - dependency-name: "flate2"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      # tokio-tungstenite is pinned to the version axum's `ws` feature
+      # resolves (kb-server's tests and kb-term); ahead of axum (#281) it is a
+      # second copy in the graph. Move it when axum moves it.
+      - dependency-name: "tokio-tungstenite"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # fastembed 5 -> 7 (#198) re-pins ort and the model-loading surface that
       # kb-embedder links statically; it is its own migration unit, not a
       # dependency bump.
@@ -85,6 +96,14 @@ updates:
       web-minor-patch:
         update-types: ["minor", "patch"]
     ignore:
+      # @tanstack/react-virtual 3.15.4 (virtual-core 3.22) loses the reader's
+      # place in the Conversation list of a terminal when older turns load:
+      # the row that was read is no longer drawn (spa-terminal-conv-page, red
+      # twice, #815 and #1093). The list restores its own place and reads the
+      # library's measurementsCache, so it is the list that must change. Drop
+      # this together with that change. /web-code is not affected.
+      - dependency-name: "@tanstack/react-virtual"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
       # @types/node must track the Node RUNTIME major (22: setup-node 22,
       # node:22 Dockerfile stages, engines ^22.22.2 || >=24.15.0), or
       # typecheck passes on APIs that do not exist at runtime. Dependabot

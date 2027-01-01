@@ -9,10 +9,10 @@ binaries and the full text of each license that governs them.
 
 ## Overview
 
-- MIT License: 567
+- MIT License: 568
 - Apache License 2.0: 94
 - ISC License: 24
-- Unicode License v3: 23
+- Unicode License v3: 24
 - BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License: 17
 - Mozilla Public License 2.0: 10
 - BSD 2-Clause &quot;Simplified&quot; License: 3
@@ -1681,7 +1681,7 @@ Used by:
 - [prost-types 0.14.3](https://github.com/tokio-rs/prost)
 - [prost 0.14.3](https://github.com/tokio-rs/prost)
 - [ring 0.17.14](https://github.com/briansmith/ring)
-- [similar 3.2.1](https://github.com/mitsuhiko/similar)
+- [similar 3.3.0](https://github.com/mitsuhiko/similar)
 - [sqlparser 0.62.0](https://github.com/apache/datafusion-sqlparser-rs)
 - [sqlparser_derive 0.5.0](https://github.com/sqlparser-rs/sqlparser-rs)
 
@@ -2105,9 +2105,9 @@ Apache License
 
 Used by:
 
-- [aws-lc-sys 0.45.0](https://github.com/aws/aws-lc-rs)
-- [blake3 1.8.7](https://github.com/BLAKE3-team/BLAKE3)
-- [constant_time_eq 0.4.2](https://github.com/cesarb/constant_time_eq)
+- [aws-lc-sys 0.48.0](https://github.com/aws/aws-lc-rs)
+- [blake3 1.8.9](https://github.com/BLAKE3-team/BLAKE3)
+- [constant_time_eq 0.6.2](https://codeberg.org/cesarb/constant_time_eq)
 - [flatbuffers 25.12.19](https://github.com/google/flatbuffers)
 - [fsst 11.0.0](https://github.com/lance-format/lance)
 - [lance-arrow-scalar 58.0.0](https://github.com/lance-format/lance)
@@ -2687,7 +2687,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Used by:
 
-- [aws-lc-sys 0.45.0](https://github.com/aws/aws-lc-rs)
+- [aws-lc-sys 0.48.0](https://github.com/aws/aws-lc-rs)
 - [sha1_smol 1.0.1](https://github.com/mitsuhiko/sha1-smol)
 
 ```
@@ -3639,8 +3639,8 @@ third-party/chromium/LICENSE.
 
 Used by:
 
-- [aws-lc-rs 1.18.1](https://github.com/aws/aws-lc-rs)
-- [aws-lc-sys 0.45.0](https://github.com/aws/aws-lc-rs)
+- [aws-lc-rs 1.20.0](https://github.com/aws/aws-lc-rs)
+- [aws-lc-sys 0.48.0](https://github.com/aws/aws-lc-rs)
 
 ```
 ISC License:
@@ -4240,7 +4240,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [mime 0.3.17](https://github.com/hyperium/mime)
+- [mime 0.3.18](https://github.com/hyperium/mime)
 
 ```
 Copyright (c) 2014 Sean McArthur
@@ -4279,9 +4279,9 @@ Used by:
 - [num-complex 0.4.6](https://github.com/rust-num/num-complex)
 - [num-integer 0.1.46](https://github.com/rust-num/num-integer)
 - [num-traits 0.2.19](https://github.com/rust-num/num-traits)
-- [regex-automata 0.4.18](https://github.com/rust-lang/regex)
-- [regex-syntax 0.8.11](https://github.com/rust-lang/regex)
-- [regex 1.13.1](https://github.com/rust-lang/regex)
+- [regex-automata 0.4.19](https://github.com/rust-lang/regex)
+- [regex-syntax 0.8.12](https://github.com/rust-lang/regex)
+- [regex 1.13.2](https://github.com/rust-lang/regex)
 
 ```
 Copyright (c) 2014 The Rust Project Developers
@@ -4316,7 +4316,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [uuid 1.23.1](https://github.com/uuid-rs/uuid)
+- [uuid 1.30.1](https://github.com/uuid-rs/uuid)
 
 ```
 Copyright (c) 2014 The Rust Project Developers
@@ -4514,7 +4514,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [hyper 1.12.0](https://github.com/hyperium/hyper)
+- [hyper 1.13.1](https://github.com/hyperium/hyper)
 
 ```
 Copyright (c) 2014-2026 Sean McArthur
@@ -4761,7 +4761,7 @@ Used by:
 - [heck 0.5.0](https://github.com/withoutboats/heck)
 - [unicode-bidi 0.3.18](https://github.com/servo/unicode-bidi)
 - [unicode-normalization-alignments 0.1.12](https://github.com/n1t0/unicode-normalization)
-- [unicode-normalization 0.1.25](https://github.com/unicode-rs/unicode-normalization)
+- [unicode-normalization 0.1.26](https://github.com/unicode-rs/unicode-normalization)
 - [unicode-segmentation 1.13.2](https://github.com/unicode-rs/unicode-segmentation)
 - [unicode-width 0.2.2](https://github.com/unicode-rs/unicode-width)
 
@@ -5020,7 +5020,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [ammonia 4.2.7](https://github.com/rust-ammonia/ammonia)
+- [ammonia 4.2.9](https://github.com/rust-ammonia/ammonia)
 
 ```
 Copyright (c) 2015-2022 The ammonia Developers
@@ -5634,7 +5634,7 @@ Used by:
 
 - [md-5 0.11.0](https://github.com/RustCrypto/hashes)
 - [sha1 0.11.0](https://github.com/RustCrypto/hashes)
-- [sha2 0.11.1](https://github.com/RustCrypto/hashes)
+- [sha2 0.11.3](https://github.com/RustCrypto/hashes)
 
 ```
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -5941,6 +5941,35 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Used by:
 
+- [tikv-jemalloc-ctl 0.8.0](https://github.com/tikv/jemallocator)
+
+```
+Copyright (c) 2017 Steven Fackler
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+## MIT License (`MIT`)
+
+Used by:
+
 - [bytecount 0.6.9](https://github.com/llogiq/bytecount)
 
 ```
@@ -6216,7 +6245,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [bytes 1.12.1](https://github.com/tokio-rs/bytes)
+- [bytes 1.12.2](https://github.com/tokio-rs/bytes)
 
 ```
 Copyright (c) 2018 Carl Lerche
@@ -6755,7 +6784,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [zeroize 1.9.1](https://github.com/RustCrypto/utils)
+- [zeroize 1.9.2](https://github.com/RustCrypto/utils)
 
 ```
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -6790,7 +6819,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [getrandom 0.4.3](https://github.com/rust-random/getrandom)
+- [getrandom 0.4.4](https://github.com/rust-random/getrandom)
 
 ```
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -7120,13 +7149,13 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [tracing-appender 0.2.5](https://github.com/tokio-rs/tracing)
-- [tracing-attributes 0.1.31](https://github.com/tokio-rs/tracing)
+- [tracing-appender 0.2.6](https://github.com/tokio-rs/tracing)
+- [tracing-attributes 0.1.32](https://github.com/tokio-rs/tracing)
 - [tracing-core 0.1.36](https://github.com/tokio-rs/tracing)
 - [tracing-log 0.2.0](https://github.com/tokio-rs/tracing)
 - [tracing-serde 0.2.0](https://github.com/tokio-rs/tracing)
-- [tracing-subscriber 0.3.23](https://github.com/tokio-rs/tracing)
-- [tracing 0.1.44](https://github.com/tokio-rs/tracing)
+- [tracing-subscriber 0.3.24](https://github.com/tokio-rs/tracing)
+- [tracing 0.1.45](https://github.com/tokio-rs/tracing)
 
 ```
 Copyright (c) 2019 Tokio Contributors
@@ -7376,6 +7405,41 @@ Used by:
 
 ```
 Copyright (c) 2019-2025 Sean McArthur &amp; Hyper Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the &quot;Software&quot;), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+## MIT License (`MIT`)
+
+Used by:
+
+- [zeroize_derive 1.5.0](https://github.com/RustCrypto/utils)
+
+```
+Copyright (c) 2019-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -8011,9 +8075,9 @@ Used by:
 - [anstyle-parse 1.0.0](https://github.com/rust-cli/anstyle.git)
 - [anstyle-query 1.1.5](https://github.com/rust-cli/anstyle.git)
 - [anstyle 1.0.14](https://github.com/rust-cli/anstyle.git)
-- [clap 4.6.7](https://github.com/clap-rs/clap)
-- [clap_builder 4.6.7](https://github.com/clap-rs/clap)
-- [clap_derive 4.6.7](https://github.com/clap-rs/clap)
+- [clap 4.6.10](https://github.com/clap-rs/clap)
+- [clap_builder 4.6.10](https://github.com/clap-rs/clap)
+- [clap_derive 4.6.9](https://github.com/clap-rs/clap)
 - [clap_lex 1.1.0](https://github.com/clap-rs/clap)
 - [colorchoice 1.0.5](https://github.com/rust-cli/anstyle.git)
 - [is_terminal_polyfill 1.70.2](https://github.com/polyfill-rs/is_terminal_polyfill)
@@ -8110,7 +8174,7 @@ SOFTWARE.
 
 Used by:
 
-- [libc 0.2.191](https://github.com/rust-lang/libc)
+- [libc 0.2.192](https://github.com/rust-lang/libc)
 
 ```
 Copyright (c) The Rust Project Developers
@@ -8180,7 +8244,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [tar 0.4.46](https://github.com/composefs/tar-rs)
+- [tar 0.4.47](https://github.com/composefs/tar-rs)
 
 ```
 Copyright (c) The tar-rs Project Contributors
@@ -8977,7 +9041,7 @@ SOFTWARE.
 
 Used by:
 
-- [crc32fast 1.5.0](https://github.com/srijs/rust-crc32fast)
+- [crc32fast 1.5.6](https://github.com/srijs/rust-crc32fast)
 
 ```
 MIT License
@@ -10074,7 +10138,7 @@ Used by:
 - [kb-server 0.0.0](https://github.com/nicolasacchi/kb)
 - [kb-term 0.0.0](https://github.com/nicolasacchi/kb)
 - [chrono-tz 0.10.4](https://github.com/chronotope/chrono-tz)
-- [chrono 0.4.45](https://github.com/chronotope/chrono)
+- [chrono 0.4.46](https://github.com/chronotope/chrono)
 - [jieba-macros 0.10.3](https://github.com/messense/jieba-rs)
 - [jieba-rs 0.10.3](https://github.com/messense/jieba-rs)
 - [kanaria 0.2.0](https://github.com/sam-osamu/com.kanaria)
@@ -10121,7 +10185,7 @@ Used by:
 
 - [tokio-stream 0.1.19](https://github.com/tokio-rs/tokio)
 - [tokio-util 0.7.20](https://github.com/tokio-rs/tokio)
-- [tokio 1.54.1](https://github.com/tokio-rs/tokio)
+- [tokio 1.54.2](https://github.com/tokio-rs/tokio)
 
 ```
 MIT License
@@ -10530,7 +10594,7 @@ DEALINGS IN THE SOFTWARE.
 Used by:
 
 - [adler2 2.0.1](https://github.com/oyvindln/adler2)
-- [anyhow 1.0.104](https://github.com/dtolnay/anyhow)
+- [anyhow 1.0.105](https://github.com/dtolnay/anyhow)
 - [async-channel 2.5.0](https://github.com/smol-rs/async-channel)
 - [async-lock 3.4.2](https://github.com/smol-rs/async-lock)
 - [async-trait 0.1.89](https://github.com/dtolnay/async-trait)
@@ -10564,8 +10628,8 @@ Used by:
 - [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite)
 - [pin-project 1.1.12](https://github.com/taiki-e/pin-project)
 - [portable-atomic 1.13.1](https://github.com/taiki-e/portable-atomic)
-- [proc-macro2 1.0.106](https://github.com/dtolnay/proc-macro2)
-- [quote 1.0.45](https://github.com/dtolnay/quote)
+- [proc-macro2 1.0.113](https://github.com/dtolnay/proc-macro2)
+- [quote 1.0.47](https://github.com/dtolnay/quote)
 - [ref-cast-impl 1.0.25](https://github.com/dtolnay/ref-cast)
 - [ref-cast 1.0.25](https://github.com/dtolnay/ref-cast)
 - [rustix 1.1.6](https://github.com/bytecodealliance/rustix)
@@ -10584,9 +10648,9 @@ Used by:
 - [syn 2.0.117](https://github.com/dtolnay/syn)
 - [syn 3.0.10](https://github.com/dtolnay/syn)
 - [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror)
-- [thiserror-impl 2.0.21](https://github.com/dtolnay/thiserror)
+- [thiserror-impl 2.0.28](https://github.com/dtolnay/thiserror)
 - [thiserror 1.0.69](https://github.com/dtolnay/thiserror)
-- [thiserror 2.0.21](https://github.com/dtolnay/thiserror)
+- [thiserror 2.0.28](https://github.com/dtolnay/thiserror)
 - [typed-path 0.13.0](https://github.com/chipsenkbeil/typed-path)
 - [unicode-ident 1.0.24](https://github.com/dtolnay/unicode-ident)
 - [unsafe-libyaml 0.2.11](https://github.com/dtolnay/unsafe-libyaml)
@@ -10805,7 +10869,7 @@ SOFTWARE.
 Used by:
 
 - [tracing-core 0.1.36](https://github.com/tokio-rs/tracing)
-- [zip 9.1.3](https://github.com/zip-rs/zip2)
+- [zip 9.10.1](https://github.com/zip-rs/zip2)
 
 ```
 The MIT License (MIT)
@@ -10978,7 +11042,7 @@ Used by:
 - [csv 1.4.0](https://github.com/BurntSushi/rust-csv)
 - [encoding_rs_io 0.1.7](https://github.com/BurntSushi/encoding_rs_io)
 - [fst 0.4.7](https://github.com/BurntSushi/fst)
-- [grep-matcher 0.1.9](https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher)
+- [grep-matcher 0.1.10](https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher)
 - [grep-regex 0.1.14](https://github.com/BurntSushi/ripgrep/tree/master/crates/regex)
 - [grep-searcher 0.1.17](https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher)
 - [jiff-tzdb 0.1.10](https://github.com/BurntSushi/jiff)
@@ -11176,7 +11240,7 @@ SOFTWARE.
 
 Used by:
 
-- [aws-lc-sys 0.45.0](https://github.com/aws/aws-lc-rs)
+- [aws-lc-sys 0.48.0](https://github.com/aws/aws-lc-rs)
 
 ```
 The MIT License (MIT)
@@ -11526,7 +11590,7 @@ Used by:
 - [tree-sitter-css 0.25.0](https://github.com/tree-sitter/tree-sitter-css)
 - [tree-sitter-embedded-template 0.25.0](https://github.com/tree-sitter/tree-sitter-embedded-template)
 - [tree-sitter-language 0.1.9](https://github.com/tree-sitter/tree-sitter)
-- [tree-sitter 0.27.1](https://github.com/tree-sitter/tree-sitter)
+- [tree-sitter 0.27.3](https://github.com/tree-sitter/tree-sitter)
 
 ```
 The MIT License (MIT)
@@ -12164,35 +12228,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-```
-
-## MIT License (`MIT`)
-
-Used by:
-
-- [tikv-jemalloc-ctl 0.8.0](https://github.com/tikv/jemallocator)
-
-```
-Copyright (c) 2017 Steven Fackler
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the &quot;Software&quot;), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ```
 
@@ -13384,6 +13419,7 @@ Exhibit B - &quot;Incompatible With Secondary Licenses&quot; Notice
 Used by:
 
 - [unicode-ident 1.0.24](https://github.com/dtolnay/unicode-ident)
+- [unicode-normalization 0.1.26](https://github.com/unicode-rs/unicode-normalization)
 
 ```
 UNICODE LICENSE V3
@@ -13541,7 +13577,7 @@ Except as contained in this notice, the name of a copyright holder shall not be 
 
 Used by:
 
-- [zlib-rs 0.6.6](https://github.com/trifectatechfoundation/zlib-rs)
+- [zlib-rs 0.6.10](https://github.com/trifectatechfoundation/zlib-rs)
 
 ```
 (C) 2024 Trifecta Tech Foundation 
