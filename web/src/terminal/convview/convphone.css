@@ -340,6 +340,10 @@
   min-height: var(--touch-min);
 }
 
+.kb-convview[data-phone] .kb-convview__peerhead {
+  min-height: var(--touch-min);
+}
+
 /* ---- the turn list: 12 px sides, no right gutter, a tighter block rhythm ---- */
 .kb-convview[data-phone] .kb-convview__block {
   padding-bottom: 0.3em;

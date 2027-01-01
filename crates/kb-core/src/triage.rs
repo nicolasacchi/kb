@@ -209,6 +209,11 @@ pub struct TriageCandidate {
     /// simply mapping every census row never has to special-case this.
     pub pinned: bool,
     pub forgotten: bool,
+    /// The owner set it aside (`wrong`, or `not_here` of any project): he has
+    /// decided, so nothing is asked about it.
+    pub set_aside: bool,
+    /// The owner marked it useful: nobody asks him whether he still needs it.
+    pub useful: bool,
     pub salience: Option<f32>,
     pub recall_count: u32,
     pub last_recalled_at: Option<i64>,
@@ -259,7 +264,7 @@ pub struct TriageItem {
 /// item on demand without duplicating this matching logic.
 pub fn reasons_for(c: &TriageCandidate, now_unix: i64, floor: Option<f32>) -> Vec<TriageReason> {
     let mut out = Vec::new();
-    if c.pinned || c.forgotten {
+    if c.pinned || c.forgotten || c.set_aside {
         return out;
     }
     if let Some(reason) = &c.flagged_reason {
@@ -279,7 +284,7 @@ pub fn reasons_for(c: &TriageCandidate, now_unix: i64, floor: Option<f32>) -> Ve
         }
     }
     if let Some(salience) = c.salience {
-        if salience >= HIGH_SALIENCE_THRESHOLD {
+        if salience >= HIGH_SALIENCE_THRESHOLD && !c.useful {
             let dormant_days = c
                 .last_recalled_at
                 .map(|t| (now_unix - t).max(0) as f32 / 86_400.0);
@@ -309,7 +314,11 @@ pub fn reasons_for(c: &TriageCandidate, now_unix: i64, floor: Option<f32>) -> Ve
     let old_enough = c
         .created_unix
         .is_some_and(|t| (now_unix - t).max(0) as f32 / 86_400.0 >= NEVER_USED_MIN_AGE_DAYS);
-    if c.recall_checked_count >= NEVER_USED_MIN_RECALLS && c.recall_used_count == 0 && old_enough {
+    if !c.useful
+        && c.recall_checked_count >= NEVER_USED_MIN_RECALLS
+        && c.recall_used_count == 0
+        && old_enough
+    {
         out.push(TriageReason::RecalledNeverUsed {
             recall_count: c.recall_checked_count,
         });
@@ -411,6 +420,8 @@ mod tests {
             title: format!("title-{id}"),
             pinned: false,
             forgotten: false,
+            set_aside: false,
+            useful: false,
             salience: None,
             recall_count: 0,
             last_recalled_at: None,
@@ -441,6 +452,40 @@ mod tests {
             q.is_empty(),
             "pinned candidate leaked into the queue: {q:?}"
         );
+    }
+
+    // invariant:10 what the owner said is not asked again
+    #[test]
+    fn what_the_owner_judged_is_not_asked_again() {
+        let floors = std::collections::HashMap::from([("g".to_string(), Some(0.15))]);
+        let mut judged = candidate("judged");
+        judged.salience = Some(0.9);
+        judged.created_unix = Some(NOW - 30 * DAY);
+        let kinds = |c: &TriageCandidate| -> Vec<&'static str> {
+            let said = reasons_for(c, NOW, Some(0.15));
+            said.iter().map(TriageReason::kind).collect()
+        };
+        assert_eq!(kinds(&judged), ["high_salience_dormant"]);
+        judged.recall_count = NEVER_USED_MIN_RECALLS;
+        judged.recall_checked_count = NEVER_USED_MIN_RECALLS;
+        judged.last_recalled_at = Some(NOW - 90 * DAY);
+        assert_eq!(
+            kinds(&judged),
+            ["high_salience_dormant", "recalled_never_used"]
+        );
+
+        // Useful: no question whether he still needs it. A double, a report and
+        // the floor are still asked.
+        judged.useful = true;
+        assert!(kinds(&judged).is_empty());
+        judged.dupe_of = Some(("other".into(), 0.95));
+        judged.flagged_reason = Some("wrong".into());
+        judged.salience = Some(0.05);
+        assert_eq!(kinds(&judged), ["flagged", "below_floor_now", "duplicate"]);
+
+        // Set aside: nothing at all.
+        judged.set_aside = true;
+        assert!(build_queue(&[judged], NOW, &floors, 10).is_empty());
     }
 
     #[test]

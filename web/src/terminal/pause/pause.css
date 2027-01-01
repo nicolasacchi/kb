@@ -301,6 +301,14 @@
   opacity: 0.6;
   cursor: default;
 }
+.kb-pausecard__primary[aria-disabled="true"],
+.kb-pausecard__btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+.kb-pausecard__actions > .kb-pausecard__failure {
+  flex-basis: 100%;
+}
 /* Conversation banner (rail) */
 .kb-pause__banner {
   margin: 0 0 var(--pad-2);

@@ -6,6 +6,7 @@
 
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{DegradedLane, QueryErrorClass};
+use crate::routes::memory::verdicts::{asking_name, Verdicts};
 use crate::routes::search_place::mark_places;
 use crate::routes::search_project::{FoundProject, OfProject};
 use crate::state::{KbContext, KbHandles};
@@ -16,8 +17,9 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use kb_core::config::CorpusKind;
+use kb_core::config::{CorpusKind, SearchRanking};
 use kb_core::docs_query::DocRow;
+use kb_core::fusion::{one_list, CorpusLanes, LaneWeights};
 use kb_core::storage::lance::{DocSummary, RowFilter};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
@@ -624,17 +626,16 @@ pub struct Hit {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
     pub by_meaning: bool,
-    /// Q-track (board B1) — honest arm decomposition: this hit's 0-based
-    /// rank within the BM25 arm's OWN result order, captured before RRF
-    /// fusion overwrites `score` with the fused value. `None` when the
-    /// mode never ran a keyword arm (`mode=semantic`) or the arm simply
-    /// didn't return this hit.
+    /// Where this hit stands (from 0) in the list of the hits by words, which
+    /// `score` was made of. With `scope=all` that list is the one of all
+    /// corpora, after the filters; under `[server] search_ranking =
+    /// "per-corpus"` it is the one of its own corpus. Absent when the search by
+    /// words did not run (`mode=semantic`) or did not find it.
     #[cfg_attr(feature = "ts-export", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bm25_rank: Option<u32>,
-    /// Same as `bm25_rank`, for the vector arm. Both are additive and
-    /// independent — `?mode=keyword` never carries `vec_rank`,
-    /// `?mode=semantic` never carries `bm25_rank`.
+    /// Same as `bm25_rank`, for the hits by meaning. Corpora on different
+    /// models have a list each. `?mode=keyword` never carries it.
     #[cfg_attr(feature = "ts-export", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vec_rank: Option<u32>,
@@ -736,6 +737,12 @@ pub struct Hit {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<ReplacedBy>,
+    /// The owner said that this memory is wrong, or, when the request names a
+    /// `project`, that it is not for that one. Agents do not get it; a search
+    /// still finds it, in its place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub set_aside: bool,
 }
 
 /// A heading of a served document. `id` is its address there: the reader opens
@@ -896,6 +903,7 @@ pub async fn get(
     };
 
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).min(SEARCH_MAX_LIMIT);
+    let ranking = state.config.read().await.server.search_ranking;
     // Track F — opt-in rich hit payload (the full search page).
     let rich = params.detail.as_deref() == Some("full");
 
@@ -1047,7 +1055,7 @@ pub async fn get(
             (sort, desc)
         };
         filtered.sort_by(|a, b| cmp_search(a, &a.id, b, &b.id, bsort, bdesc, &rollup));
-        let hits: Vec<Hit> = filtered
+        let mut hits: Vec<Hit> = filtered
             .into_iter()
             .take(limit as usize)
             .map(|r| {
@@ -1068,13 +1076,23 @@ pub async fn get(
                 hit
             })
             .collect();
+        let mut degraded = unread_links;
+        mark_set_aside(
+            &state,
+            params.asked_project(),
+            Some(&kb_name),
+            None,
+            &mut hits,
+            &mut degraded,
+        )
+        .await;
         let ms = started.elapsed().as_millis() as u64;
         return Json(SearchResponse {
             hits,
             ms,
             embed_ms: 0,
             cache_hit: false,
-            degraded: unread_links,
+            degraded,
             narrowed,
         })
         .into_response();
@@ -1119,13 +1137,21 @@ pub async fn get(
         if let Err(e) = ensure_vec {
             return error_to_problem_json(&e);
         }
-        match crate::embed_cache::embed_query(&state.embed_cache, emb, &params.q).await {
-            Ok(out) => {
+        if ctx.re_embedding().await {
+            embed_miss = Some(crate::routes::context::QueryErrorClass::Reembed);
+        }
+        let embedded = match embed_miss {
+            Some(_) => None,
+            None => Some(crate::embed_cache::embed_query(&state.embed_cache, emb, &params.q).await),
+        };
+        match embedded {
+            None => {}
+            Some(Ok(out)) => {
                 embed_ms = out.embed_ms;
                 cache_hit = out.cache_hit;
                 query_vec = Some(out.vec);
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 // v0.44 X6 — a dead query embedder degrades to BM25 and is
                 // NAMED in `degraded[]`, exactly like the federated path
                 // (it used to be a hard problem+json on scope=one only).
@@ -1135,7 +1161,7 @@ pub async fn get(
         }
         // TM-track — record the query-side embed stage (only on a real
         // embed; a cache hit did no model work).
-        if !cache_hit {
+        if !cache_hit && query_vec.is_some() {
             state
                 .metrics
                 .observe_search_stage(crate::state::SearchStage::Embed, embed_ms);
@@ -1211,6 +1237,39 @@ pub async fn get(
                 .bm25_query(params.q.clone(), pool, ctx.typo_tolerance)
                 .await;
             let fused = match (vec_res, bm_res) {
+                // ONERANK: one corpus is a list of one, so a search here and a
+                // search everywhere weigh a document the same way.
+                (Ok(meaning), Ok(words)) if ranking == SearchRanking::OneList => {
+                    let corpus = CorpusLanes {
+                        kb: (),
+                        space: (!meaning.is_empty()).then(|| (String::new(), ctx.chunked)),
+                        bonus: graph_bonus(ctx, &meaning, &words).await,
+                        meaning,
+                        words,
+                        docs: 0,
+                    };
+                    let mut listed = one_list(
+                        vec![corpus],
+                        LaneWeights::for_search(&params.q),
+                        Some(&params.q),
+                    );
+                    // Nothing is cut before the filters: a hit by words only
+                    // stands behind many near ones, and must still be there
+                    // when they are filtered out. Another order than relevance
+                    // is made of the best ones, as always.
+                    if sort != SearchSort::Relevance && narrowed.is_none() {
+                        listed.truncate(pool as usize);
+                    }
+                    for l in &listed {
+                        if let Some(rank) = l.words_rank {
+                            bm25_rank_by_id.insert(l.doc.id.clone(), rank);
+                        }
+                        if let Some(rank) = l.meaning_rank {
+                            vec_rank_by_id.insert(l.doc.id.clone(), rank);
+                        }
+                    }
+                    Ok(listed.into_iter().map(|l| l.doc).collect::<Vec<_>>())
+                }
                 (Ok(vec_hits), Ok(bm_hits)) => {
                     // Q-track (board B1) — capture each arm's OWN rank
                     // before fusion overwrites `DocSummary::score` with
@@ -1286,7 +1345,14 @@ pub async fn get(
     // (append-only) history table. Empty (no fetch) when nothing needs it, so
     // the popup path does zero extra work.
     let rollup = if needs_rollup {
-        let ids: Vec<String> = filtered.iter().map(|r| r.id.clone()).collect();
+        // In the order of relevance only the head can be on the page: the
+        // reranker moves nothing from below `RERANK_CANDIDATES`.
+        let head = if sort == SearchSort::Relevance && read_filter.is_empty() {
+            (limit as usize).max(RERANK_CANDIDATES)
+        } else {
+            filtered.len()
+        };
+        let ids: Vec<String> = filtered.iter().take(head).map(|r| r.id.clone()).collect();
         ctx.storage
             .reading_rollup_for_ids(ids, user.clone())
             .await
@@ -1342,6 +1408,16 @@ pub async fn get(
 
     // PLACE — for exactly the returned page: never widens the candidate pool.
     let unplaced = mark_places(&state, &params.q, Some(&kb_name), None, &mut hits).await;
+    let mut unread_verdicts = Vec::new();
+    mark_set_aside(
+        &state,
+        params.asked_project(),
+        Some(&kb_name),
+        None,
+        &mut hits,
+        &mut unread_verdicts,
+    )
+    .await;
 
     // Emit query event on the kb's bus.
     ctx.bus.emit(
@@ -1369,13 +1445,79 @@ pub async fn get(
             .into_iter()
             .chain(unplaced)
             .chain(unread_links)
+            .chain(unread_verdicts)
             .collect(),
         narrowed,
     })
     .into_response()
 }
 
-/// RANK1/RANK3 — may the federated fuse weight by raw per-corpus scores?
+/// What the graph boost adds to the hits of one corpus; nothing when it is off.
+async fn graph_bonus(
+    ctx: &KbContext,
+    meaning: &[DocSummary],
+    words: &[DocSummary],
+) -> HashMap<String, f32> {
+    let Some(weight) = ctx.graph_boost else {
+        return HashMap::new();
+    };
+    let degrees = ctx.storage.edge_counts().await.unwrap_or_default();
+    let ids = meaning.iter().chain(words).map(|d| d.id.as_str());
+    kb_core::fusion::graph_bonuses(ids, &degrees, weight)
+}
+
+/// What one corpus gives to a `scope=all` search.
+enum ArmHits {
+    /// `search_ranking = "one-list"`: the hits of the two searches as they came,
+    /// for [`one_list`]. The order is made when every corpus has answered.
+    Lanes {
+        meaning: Vec<DocSummary>,
+        words: Vec<DocSummary>,
+        space: Option<(String, bool)>,
+        bonus: HashMap<String, f32>,
+    },
+    /// `search_ranking = "per-corpus"`: already in this corpus's own order.
+    Ordered(Vec<DocSummary>),
+}
+
+impl ArmHits {
+    fn by_words(ranking: SearchRanking, words: Vec<DocSummary>) -> Self {
+        match ranking {
+            SearchRanking::OneList => Self::Lanes {
+                meaning: Vec::new(),
+                words,
+                space: None,
+                bonus: HashMap::new(),
+            },
+            SearchRanking::PerCorpus => Self::Ordered(words),
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&DocSummary) -> bool) {
+        match self {
+            Self::Lanes { meaning, words, .. } => {
+                meaning.retain(&keep);
+                words.retain(&keep);
+            }
+            Self::Ordered(hits) => hits.retain(&keep),
+        }
+    }
+
+    /// Every document once.
+    fn ids(&self) -> Vec<String> {
+        let ids: std::collections::BTreeSet<&str> = match self {
+            Self::Lanes { meaning, words, .. } => {
+                let both = meaning.iter().chain(words);
+                both.map(|d| d.id.as_str()).collect()
+            }
+            Self::Ordered(hits) => hits.iter().map(|d| d.id.as_str()).collect(),
+        };
+        ids.into_iter().map(str::to_string).collect()
+    }
+}
+
+/// RANK1/RANK3 — may the fuse of `search_ranking = "per-corpus"` weight by raw
+/// per-corpus scores?
 ///
 /// What an arm's `DocSummary::score` actually is, per mode:
 /// * `keyword` — raw BM25 (corpus-local IDF: a bounded heuristic across
@@ -1445,7 +1587,7 @@ pub(super) struct MemoryRows<'a> {
 /// The rows of every memory corpus, from the shared gallery memos (#15), or
 /// nothing when `wanted` is false. All of them, also one that the request
 /// leaves out: a memory is often replaced from another corpus.
-async fn memory_rows(
+pub(super) async fn memory_rows(
     state: &KbHandles,
     wanted: bool,
     deadline: Option<Instant>,
@@ -1534,6 +1676,26 @@ impl<'a> Replacements<'a> {
         }
         standing.or(last)
     }
+
+    /// The end of that chain ([`Self::newest`]) as it goes on the wire.
+    pub(super) fn replaced_by(
+        &self,
+        corpora: &[MemoryRows<'_>],
+        kb: &'a str,
+        id: &'a str,
+    ) -> Option<ReplacedBy> {
+        self.newest(kb, id).map(|(by, d)| ReplacedBy {
+            kb: by.to_string(),
+            id: d.id.clone(),
+            title: d.title.clone(),
+            source_relative: corpora
+                .iter()
+                .find(|c| c.kb == by)
+                .map(|c| kb_core::paths::doc_rel_path(&d.path, c.source_path))
+                .unwrap_or_else(|| d.path.clone()),
+            forgotten: is_forgotten(d),
+        })
+    }
 }
 
 /// Names the successor on every memory that was replaced. A corpus whose rows
@@ -1563,21 +1725,68 @@ fn mark_replaced(
         let Some(kb) = hit.kb.as_deref() else {
             continue;
         };
-        let by = replacements.newest(kb, &hit.id).map(|(by, d)| ReplacedBy {
-            kb: by.to_string(),
-            id: d.id.clone(),
-            title: d.title.clone(),
-            source_relative: corpora
-                .iter()
-                .find(|c| c.kb == by)
-                .map(|c| kb_core::paths::doc_rel_path(&d.path, c.source_path))
-                .unwrap_or_else(|| d.path.clone()),
-            forgotten: is_forgotten(d),
-        });
+        let by = replacements.replaced_by(corpora, kb, &hit.id);
         hit.replaced_by = by;
     }
     if last {
         hits.sort_by_key(|h| h.replaced_by.is_some());
+    }
+}
+
+/// Marks the memories the owner set aside: `wrong` always, `not_here` only for
+/// the `project` the search names. `one` is the corpus of hits that name none. It
+/// moves and removes nothing. Where what he said cannot be read, the corpus is
+/// named as `search.verdicts`.
+async fn mark_set_aside(
+    state: &KbHandles,
+    project: Option<&str>,
+    one: Option<&KbName>,
+    deadline: Option<Instant>,
+    hits: &mut [Hit],
+    degraded: &mut Vec<DegradedLane>,
+) {
+    let corpus_of = |hit: &Hit| match one {
+        Some(kb) => Some(kb.to_string()),
+        None => hit.kb.clone(),
+    };
+    let shown: HashSet<String> = hits.iter().filter_map(corpus_of).collect();
+    let mut futs: Vec<super::CorpusFut<'_, (&str, Result<Verdicts, QueryErrorClass>)>> = Vec::new();
+    for (name, ctx) in &state.kbs {
+        if ctx.memory_scope.is_none() || !shown.contains(name.as_str()) {
+            continue;
+        }
+        futs.push(Box::pin(async move {
+            let read = ctx.storage.memory_verdicts_all();
+            let said = match crate::routes::context::within_deadline(deadline, read).await {
+                Ok(Ok(rows)) => Ok(Verdicts::of(rows)),
+                Ok(Err(e)) => {
+                    tracing::warn!(kb = %name, error = %e, "search: what is set aside could not be read");
+                    Err(QueryErrorClass::Storage)
+                }
+                Err(()) => Err(QueryErrorClass::Timeout),
+            };
+            (name.as_str(), said)
+        }));
+    }
+    let project = project.and_then(asking_name);
+    let project = project.as_deref();
+    for (kb, said) in super::buffered_join(futs, state.fanout_cap).await {
+        let said = match said {
+            Ok(said) => said,
+            Err(class) => {
+                degraded.push(crate::routes::context::degraded_of(
+                    kb,
+                    "search.verdicts",
+                    class,
+                ));
+                continue;
+            }
+        };
+        for hit in hits.iter_mut() {
+            if corpus_of(hit).as_deref() == Some(kb) {
+                hit.set_aside = said.sets_aside(&hit.id, project);
+            }
+        }
     }
 }
 
@@ -1598,11 +1807,13 @@ fn parse_holds(s: Option<&str>) -> Result<Vec<CorpusKind>, String> {
 /// SQ3 — federated search across every kb on the daemon (`scope=all`).
 /// Mirrors the memory-recall fan-out: per-corpus over-fetch, embed once
 /// per model via the shared cache, keyword fallback for embedder-less
-/// corpora, then a cross-kb Reciprocal Rank Fusion. Artifact ids are a
+/// corpora, then one order over all of them ([`one_list`], or under `[server]
+/// search_ranking = "per-corpus"` a cross-kb Reciprocal Rank Fusion of the
+/// corpora's own lists). Artifact ids are a
 /// hash of the source-relative path (`ArtifactId::from_path`), NOT
 /// globally unique — two kbs sharing a rel path (e.g. a shared root
 /// `index.html` template) hash to the SAME id, so every cross-corpus
-/// merge below (`rrf_fuse_keyed`, and the rollup/`bm25_rank`/`vec_rank`
+/// merge below (the order itself, and the rollup/`bm25_rank`/`vec_rank`
 /// maps via `hit_key`) is keyed on `(kb, id)`, never `id`
 /// alone — otherwise a later corpus's same-id hit silently overwrites an
 /// earlier corpus's entry instead of surfacing as its own row.
@@ -1621,11 +1832,14 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // unless the request asks for it, by its name (`kb=`) or by its kind
     // (`holds=files`), or `[terminal.files] federated` is on. Read once,
     // clone, drop the guard before any fan-out await (#15).
-    let files_kb: Option<String> = if holds.contains(&CorpusKind::Files) {
-        None
-    } else {
+    let (files_kb, ranking): (Option<String>, SearchRanking) = {
         let cfg = state.config.read().await;
-        federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
+        let excluded = if holds.contains(&CorpusKind::Files) {
+            None
+        } else {
+            federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
+        };
+        (excluded, cfg.server.search_ranking)
     };
     let except = split_csv(params.except.as_deref());
     let deadline = crate::routes::context::deadline_at(params.deadline_ms);
@@ -1730,8 +1944,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         limit.saturating_mul(4).clamp(20, 50)
     };
 
-    // FF-B / DCB — arms are TAGGED (owning kb name) so `rrf_fuse_keyed`
-    // dedups on (kb, id), never `id` alone (see the doc comment above).
+    // FF-B / DCB — arms are TAGGED (owning kb name) so the order is made
+    // over (kb, id), never `id` alone (see the doc comment above).
     let mut arms: Vec<(String, Vec<kb_core::storage::lance::DocSummary>)> = Vec::new();
     let mut src_paths: std::collections::HashMap<String, std::path::PathBuf> =
         std::collections::HashMap::new();
@@ -1985,6 +2199,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             .collect();
         let last = sort == SearchSort::Relevance;
         mark_replaced(&mut hits, &memories, last, &mut degraded);
+        let asked = params.asked_project();
+        mark_set_aside(state, asked, None, deadline, &mut hits, &mut degraded).await;
         let ms = started.elapsed().as_millis() as u64;
         return Json(SearchResponse {
             hits,
@@ -2068,7 +2284,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     struct HybridArm {
         source_path: std::path::PathBuf,
         rollup: Option<std::collections::HashMap<String, kb_core::reading::ReadRollup>>,
-        hits: Option<Vec<kb_core::storage::lance::DocSummary>>,
+        hits: Option<ArmHits>,
+        /// ONERANK — how many documents this corpus has; 0 with `per-corpus`.
+        docs: u64,
         /// Q-track (board B1) — this corpus's own per-arm ranks, captured
         /// before fusion (empty when the mode never ran that arm here).
         bm25_rank: std::collections::HashMap<String, u32>,
@@ -2107,6 +2325,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         source_path: ctx.source_path.clone(),
                         rollup: None,
                         hits: None,
+                        docs: 0,
                         bm25_rank: std::collections::HashMap::new(),
                         vec_rank: std::collections::HashMap::new(),
                         vector_model: None,
@@ -2136,6 +2355,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                                 source_path: ctx.source_path.clone(),
                                 rollup: None,
                                 hits: None,
+                                docs: 0,
                                 bm25_rank: std::collections::HashMap::new(),
                                 vec_rank: std::collections::HashMap::new(),
                                 vector_model: None,
@@ -2148,9 +2368,15 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         );
                     }
                     let model = crate::embed_cache::embedder_model_name(emb).to_string();
-                    let v = vec_by_model.get(&model).cloned();
+                    let re_embedding = ctx.re_embedding().await;
+                    let v = vec_by_model
+                        .get(&model)
+                        .filter(|_| !re_embedding)
+                        .cloned();
                     arm_model = Some(model.clone());
-                    if v.is_none() {
+                    if re_embedding {
+                        embed_miss = Some(crate::routes::context::QueryErrorClass::Reembed);
+                    } else if v.is_none() {
                         embed_miss = Some(
                             embed_failures
                                 .get(&model)
@@ -2173,6 +2399,12 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             let mut vec_rank: std::collections::HashMap<String, u32> =
                 std::collections::HashMap::new();
             let vector_ran = query_vec.is_some();
+            // A corpus that has no vectors yet says so by finding nothing: the
+            // search by meaning always finds the nearest ones.
+            let space_of = |meaning: &[DocSummary]| {
+                let model = arm_model.as_ref().filter(|_| !meaning.is_empty())?;
+                Some((model.clone(), ctx.chunked))
+            };
             let result = match (params.mode.as_str(), query_vec) {
                 ("semantic", Some(v)) => {
                     let r = if ctx.chunked {
@@ -2189,7 +2421,15 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     if let Ok(h) = &r {
                         vec_rank = rank_map(h);
                     }
-                    r
+                    r.map(|meaning| match ranking {
+                        SearchRanking::OneList => ArmHits::Lanes {
+                            space: space_of(&meaning),
+                            meaning,
+                            words: Vec::new(),
+                            bonus: HashMap::new(),
+                        },
+                        SearchRanking::PerCorpus => ArmHits::Ordered(meaning),
+                    })
                 }
                 ("hybrid", Some(v)) => {
                     let vr = if ctx.chunked {
@@ -2213,6 +2453,16 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         )
                         .await;
                     match (vr, br) {
+                        (Ok(vh), Ok(bh)) if ranking == SearchRanking::OneList => {
+                            vec_rank = rank_map(&vh);
+                            bm25_rank = rank_map(&bh);
+                            Ok(ArmHits::Lanes {
+                                space: space_of(&vh),
+                                bonus: graph_bonus(ctx, &vh, &bh).await,
+                                meaning: vh,
+                                words: bh,
+                            })
+                        }
                         (Ok(vh), Ok(bh)) => {
                             vec_rank = rank_map(&vh);
                             bm25_rank = rank_map(&bh);
@@ -2233,7 +2483,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                                 let degrees = ctx.storage.edge_counts().await.unwrap_or_default();
                                 kb_core::fusion::apply_graph_boost(&mut f, &degrees, w);
                             }
-                            Ok(f)
+                            Ok(ArmHits::Ordered(f))
                         }
                         (Err(e), _) | (_, Err(e)) => Err(e),
                     }
@@ -2252,11 +2502,18 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     if let Ok(h) = &r {
                         bm25_rank = rank_map(h);
                     }
-                    r
+                    r.map(|words| ArmHits::by_words(ranking, words))
                 }
             };
 
-            let mut hits = match result {
+            // Read from memory while the corpus does not change.
+            let result = match result {
+                Ok(hits) if ranking == SearchRanking::OneList => {
+                    ctx.storage.count_rows().await.map(|docs| (hits, docs))
+                }
+                other => other.map(|hits| (hits, 0)),
+            };
+            let (mut hits, docs) = match result {
                 Ok(h) => h,
                 // A corpus that errors is skipped, not fatal to the fan-out.
                 Err(e) => {
@@ -2269,6 +2526,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                             // looked up in the merged rollup, so skip the scan.
                             rollup: None,
                             hits: None,
+                            docs: 0,
                             bm25_rank: std::collections::HashMap::new(),
                             vec_rank: std::collections::HashMap::new(),
                             vector_model: None,
@@ -2324,7 +2582,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             // which came from some arm's hits), so scoping per arm keeps each
             // window scan proportional to the page, not the whole history table.
             let rollup = if needs_rollup {
-                let ids: Vec<String> = hits.iter().map(|r| r.id.clone()).collect();
+                let ids = hits.ids();
                 ctx.storage.reading_rollup_for_ids(ids, user).await.ok()
             } else {
                 None
@@ -2335,6 +2593,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     source_path: ctx.source_path.clone(),
                     rollup,
                     hits: Some(hits),
+                    docs,
                     bm25_rank,
                     vec_rank,
                     vector_model: if vector_ran { arm_model } else { None },
@@ -2354,6 +2613,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         source_path: ctx.source_path.clone(),
                         rollup: None,
                         hits: None,
+                        docs: 0,
                         bm25_rank: std::collections::HashMap::new(),
                         vec_rank: std::collections::HashMap::new(),
                         vector_model: None,
@@ -2383,6 +2643,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     let mut contributing = 0usize;
     let mut vector_arms = 0usize;
     let mut vector_models: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut lanes: Vec<CorpusLanes<String>> = Vec::new();
     for (name, arm) in arms_out {
         let kb = name.to_string();
         if let Some(d) = arm.degraded {
@@ -2400,32 +2661,50 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         if let Some(r) = arm.rollup {
             rollup.extend(r.into_iter().map(|(id, rr)| (hit_key(&kb, &id), rr)));
         }
-        bm25_rank_by_id.extend(
-            arm.bm25_rank
-                .into_iter()
-                .map(|(id, r)| (hit_key(&kb, &id), r)),
-        );
-        vec_rank_by_id.extend(
-            arm.vec_rank
-                .into_iter()
-                .map(|(id, r)| (hit_key(&kb, &id), r)),
-        );
+        if ranking == SearchRanking::PerCorpus {
+            bm25_rank_by_id.extend(
+                arm.bm25_rank
+                    .into_iter()
+                    .map(|(id, r)| (hit_key(&kb, &id), r)),
+            );
+            vec_rank_by_id.extend(
+                arm.vec_rank
+                    .into_iter()
+                    .map(|(id, r)| (hit_key(&kb, &id), r)),
+            );
+        }
         // RANK3 — an arm with no hits has no score kind: it must not count as
         // contributing (an empty corpus or a sessions corpus whose transcripts
         // R0 excluded used to zero the weight for the whole fleet).
-        if let Some(hits) = arm.hits {
-            if !hits.is_empty() {
-                contributing += 1;
-                if let Some(m) = arm.vector_model {
-                    vector_arms += 1;
-                    vector_models.insert(m);
+        match arm.hits {
+            Some(ArmHits::Lanes {
+                meaning,
+                words,
+                space,
+                bonus,
+            }) => lanes.push(CorpusLanes {
+                kb,
+                meaning,
+                words,
+                docs: arm.docs,
+                space,
+                bonus,
+            }),
+            Some(ArmHits::Ordered(hits)) => {
+                if !hits.is_empty() {
+                    contributing += 1;
+                    if let Some(m) = arm.vector_model {
+                        vector_arms += 1;
+                        vector_models.insert(m);
+                    }
                 }
+                arms.push((kb, hits));
             }
-            arms.push((kb, hits));
+            None => {}
         }
     }
 
-    // Cross-kb RRF: each corpus is a TAGGED arm contributing 1/(K+rank) —
+    // `search_ranking = "per-corpus"`: each corpus is a TAGGED arm contributing 1/(K+rank) —
     // `rrf_fuse_keyed` dedups on (kb, id), so two corpora's same-id hits
     // never merge into one row (DCB / ARTIFACT HOST GRAMMAR v2: ids are
     // NOT globally unique). Fuse to a deeper pool when a read facet /
@@ -2450,8 +2729,31 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         vector_arms,
         vector_models.len(),
     );
-    let mut fused: Vec<(String, kb_core::storage::lance::DocSummary)> =
-        kb_core::fusion::rrf_fuse_keyed_scored(
+    let mut fused: Vec<(String, DocSummary)> = match ranking {
+        // ONERANK: every hit of every corpus in one order. The places it was
+        // made of are what the hit says of itself.
+        SearchRanking::OneList => {
+            let (weights, title_of) = match params.mode.as_str() {
+                "semantic" => (LaneWeights::MEANING_ONLY, None),
+                "keyword" => (LaneWeights::WORDS_ONLY, None),
+                _ => (LaneWeights::for_search(&params.q), Some(params.q.as_str())),
+            };
+            one_list(lanes, weights, title_of)
+                .into_iter()
+                .take(fuse_arm_to(fuse_to as u32, narrowed.is_some()))
+                .map(|l| {
+                    let key = hit_key(&l.kb, &l.doc.id);
+                    if let Some(rank) = l.words_rank {
+                        bm25_rank_by_id.insert(key.clone(), rank);
+                    }
+                    if let Some(rank) = l.meaning_rank {
+                        vec_rank_by_id.insert(key, rank);
+                    }
+                    (l.kb, l.doc)
+                })
+                .collect()
+        }
+        SearchRanking::PerCorpus => kb_core::fusion::rrf_fuse_keyed_scored(
             arms,
             kb_core::fusion::RRF_K,
             fuse_to,
@@ -2460,7 +2762,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             } else {
                 0.0
             },
-        );
+        ),
+    };
     // Q-track — whole-library read-state facet + sort over the merged list.
     if !read_filter.is_empty() {
         fused.retain(|(kb, r)| {
@@ -2521,6 +2824,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // at its end. An order the person chose is kept.
     let last = sort == SearchSort::Relevance;
     mark_replaced(&mut hits, &memories, last, &mut degraded);
+    let asked = params.asked_project();
+    mark_set_aside(state, asked, None, deadline, &mut hits, &mut degraded).await;
 
     let ms = started.elapsed().as_millis() as u64;
     Json(SearchResponse {

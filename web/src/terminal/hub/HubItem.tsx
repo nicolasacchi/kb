@@ -25,6 +25,8 @@ import { focusOnOpen } from "../focusIntent";
 import { stopNote } from "../goOn/goOn";
 import { useLookedAt } from "../looked";
 import { ManyCheck, ManyNote } from "../many/ManyRow";
+import { keepsOrder } from "../order/ownOrder";
+import { ORDER_KEYS } from "../order/useRowOrder";
 import { usePeekTrigger } from "../peek";
 import { pauseCopy } from "../pause/pauseCopy";
 import { canResume, endedKind, endedLine } from "../pause/pauseModel";
@@ -117,6 +119,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         data-tier={row.tier}
         data-run={run}
         data-term={term.id}
+        aria-keyshortcuts={live && keepsOrder(row) ? ORDER_KEYS : undefined}
         {...peek}
         onPointerDown={(e) => {
           // A touch press is as often the start of a scroll over the list as a tap: no ticket for it

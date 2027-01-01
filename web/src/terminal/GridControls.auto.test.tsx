@@ -940,11 +940,11 @@ describe("the grid follows the window: a window resize and the reader's side pan
     expect(takes()).toEqual([take(NORMAL)]);
   });
 
-  it("a pane beside this one opened, closed or came to rest: followed once where the box stands, and in silence", async () => {
+  it.each(["panes", "left-edge"] as const)("a pane beside this one, or the edge of the left column, at rest (%s): followed once where the box stands, and in silence", async (cause) => {
     render();
     // Told after the change: the box is the new one already.
     box = { w: 440, h: 614 };
-    act(() => announceLayout("panes"));
+    act(() => announceLayout(cause));
     await frame(3);
     expect(takes()).toEqual([take({ w: 440, h: 614 })]);
     expect(said).toEqual([]);

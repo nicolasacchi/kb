@@ -66,7 +66,7 @@ const WAITS: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
 
 const NOT_SENT: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
   closed: "Not sent: the terminal was closed.",
-  restarted: "Not sent: the machine restarted.",
+  restarted: "Not sent: the machine restarted or you logged out.",
   paused: "Not sent: the terminal was paused.",
   "other-session": "Not sent: another session is in the terminal.",
   "session-ended": "Not sent: the session ended.",

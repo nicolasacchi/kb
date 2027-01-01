@@ -44,4 +44,15 @@ describe("navCommands", () => {
     cmd.run({ navigate, onClose: vi.fn(), kb: "k" });
     expect(navigate).toHaveBeenCalledWith("/terminals");
   });
+
+  it("a door's state goes with it, by the page it was chosen on; in a window of everything on a phone it has none", () => {
+    const state = (p: string) => (p === "/search" ? { asked: true } : undefined);
+    const [cmd] = navCommands(resolveNavItems([item("a", { cmdk: { label: "Go A", hint: "/a" }, state })], S));
+    const navigate = vi.fn();
+    const run = (o: { pathname?: string; everything?: boolean }) => cmd.run({ navigate, onClose: vi.fn(), kb: null, ...o });
+    run({ pathname: "/search" });
+    run({ pathname: "/terminals" });
+    run({ pathname: "/search", everything: true });
+    expect(navigate.mock.calls).toEqual([["/a", { state: { asked: true } }], ["/a"], ["/a"]]);
+  });
 });

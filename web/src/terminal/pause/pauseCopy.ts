@@ -75,10 +75,10 @@ export const pauseCopy = {
   resumeAllDone: (n: number): string => `Resumed ${n} of ${n}`,
   resumeAllPartial: (ok: number, n: number): string => `Resumed ${ok} of ${n}`,
 
-  // Terminals that ran when the machine restarted.
-  groupRestarted: (n: number): string => `Running when the machine restarted (${n})`,
-  restartNote: "Each one comes back with its conversation. A server or a build that ran inside it does not.",
-  restartedLine: (when: string): string => (when === "" ? "Ended when the machine restarted" : `Ended when the machine restarted, ${when}`),
+  // Terminals that were open when the machine restarted, or when the login they ran under ended: the words fit both.
+  groupRestarted: (n: number): string => (n === 1 ? "1 terminal was open" : `${n} terminals were open`),
+  restartNote: "The conversations are all there. A server or a build that ran inside a terminal does not come back.",
+  restartedLine: (when: string): string => (when === "" ? "Closed by a restart or a log out" : `Closed by a restart or a log out, ${when}`),
   reopenAll: (n: number): string => `Reopen all (${n})`,
   reopening: (done: number, n: number): string => `Reopening ${done} of ${n}`,
   reopened: (n: number): string => (n === 1 ? "Reopened 1 terminal" : `Reopened ${n} terminals`),
@@ -179,7 +179,7 @@ export const pauseCopy = {
   cardTitle: {
     paused: "Paused to free memory",
     killed: "Stopped by the out-of-memory killer",
-    restarted: "The machine restarted",
+    restarted: "Closed by a restart or a log out",
     ended: "Session ended",
   },
   yourLastMessage: (text: string): string => `Your last message: "${text}"`,
@@ -190,7 +190,7 @@ export const pauseCopy = {
   reasonKilled: (used: string): string =>
     `The host ran out of memory and chose this session.${used === "" ? "" : ` It was using ${used}.`}`,
   reasonRestarted: (when: string): string =>
-    `It was running when the machine restarted${when === "" ? "" : ` (${when})`}. A server or a build that ran inside it does not come back.`,
+    `It was open when the machine restarted or you logged out${when === "" ? "" : ` (${when})`}. The conversation is all there. A server or a build that ran inside it does not come back.`,
   reasonExited: (how: string): string => `It ${how}.`,
   dirtyCwd: (cwd: string): string => `It left uncommitted changes in ${cwd}.`,
   notClean: "It did not exit cleanly; the last turn may be incomplete.",
@@ -215,11 +215,11 @@ export const pauseCopy = {
   announce: {
     paused: "Paused to free memory, resume available",
     killed: "Stopped by the out-of-memory killer, resume available",
-    restarted: "The machine restarted",
+    restarted: "Closed by a restart or a log out",
     ended: "Session ended",
   },
   announceEndedResumable: "Session ended, resume available",
-  announceRestartedResumable: "The machine restarted, resume available",
+  announceRestartedResumable: "Closed by a restart or a log out, resume available",
   notAnswering: "Not answering",
   textKept: "Paused. Your text is kept. Resume to send it",
 

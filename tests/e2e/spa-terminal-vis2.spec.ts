@@ -7,13 +7,13 @@ import { agentsAnswer, mockAgents } from "./fixtures/agents-mock";
 
 // VIS2 -- the second visual pass on the web terminal. The BSNAP goldens pin the
 // pixels; these geometry and DOM assertions pin each defect those goldens
-// showed (V1 rail tabs, V2 Now link, V3 hub row actions, V4 phone grip, V6
+// showed (V1 rail tabs, V3 hub row actions, V4 phone grip, V6
 // header fold, V7 duplicate "live"; V5 lives in spa-terminal-visual.spec.ts).
 // Every read is synthetic. CHROMIUM only.
 
 const T0 = Math.floor(Date.now() / 1000);
 const id = (t: string) => `[data-testid="${t}"]`;
-const TABS = ["now", "conversation", "agents", "changes", "files", "knowledge", "board", "commands"] as const;
+const TABS = ["now", "conversation", "agents", "changes", "files", "knowledge"] as const;
 
 async function box(page: Page | Locator, selector?: string): Promise<Box> {
   const loc = selector === undefined ? (page as Locator) : (page as Page).locator(selector);
@@ -134,16 +134,16 @@ for (const vp of [
   test.describe(`VIS2 desktop ${vp.w}x${vp.h}`, () => {
     test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
 
-    // V1: all eight tabs are visible inside the rail at once, whichever is open, with and without a count, at the
+    // V1: all six tabs are visible inside the rail at once, whichever is open, with and without a count, at the
     // narrowest and the widest rail. No sideways scroll, no name cut off, no count on another tab.
     for (const width of [300, 340]) {
       for (const running of [true, false]) {
-        test(`V1 all eight rail tabs sit side by side in a ${width} px rail, ${running ? "with" : "without"} agents at work`, async ({ page }) => {
+        test(`V1 all six rail tabs sit side by side in a ${width} px rail, ${running ? "with" : "without"} agents at work`, async ({ page }) => {
           await mockAgents(page, agentsAnswer(running ? "workflow-open" : "workflow-completed"));
           await openShell(page, "desktop");
           await page.addStyleTag({ content: `.kb-termshell__body { grid-template-columns: minmax(0, 1fr) ${width}px !important; }` });
           await expect(page.locator(id("term-tab-agents"))).toHaveAccessibleName(running ? "Agents, 5 running" : "Agents", { timeout: 20_000 });
-          await expect(page.locator(id("term-tab-board"))).toHaveAccessibleName("Board, 1 pending", { timeout: 20_000 });
+          await expect(page.locator(id("term-tab-now"))).toHaveAccessibleName("Now, 1 pending", { timeout: 20_000 });
           const boxes = Object.fromEntries(TABS.map((t) => [t, id(`term-tab-${t}`)]));
           for (const open of TABS) {
             await page.locator(id(`term-tab-${open}`)).click();
@@ -174,20 +174,6 @@ for (const vp of [
         });
       }
     }
-
-    // V2: Open in Board is a small link on the asks header row.
-    test("V2 Open in Board is a quiet link on the section's header row", async ({ page }) => {
-      await openShell(page, "desktop");
-      await page.locator(id("term-tab-now")).click();
-      const link = page.locator(id("now-open-board"));
-      await expect(link).toBeVisible({ timeout: 25_000 });
-      await expect(async () => {
-        const parts = { lb: id("now-open-board"), sec: id("now-sec-asks"), head: `${id("now-sec-asks")} .kb-nowrail__sechead` };
-        const { lb, sec, head } = await boxesOf(page, parts, { first: true });
-        expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
-        expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
-      }).toPass(SETTLE);
-    });
   });
 }
 
@@ -358,7 +344,7 @@ for (const vp of [
 
     // V1 on the phone: the sheet's tabs are all inside the sheet, in one row, each a finger wide; the open one's name
     // stands in the handle's row.
-    test("V1 all eight sheet tabs sit in one row of the open sheet", async ({ page }) => {
+    test("V1 all six sheet tabs sit in one row of the open sheet", async ({ page }) => {
       await mockAgents(page, agentsAnswer("workflow-open"));
       await openShell(page, "phone", "agents");
       await page.locator(id("term-sheet-handle")).click();
@@ -387,10 +373,10 @@ for (const vp of [
 test.describe("VIS2 phone 320x640", () => {
   test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
 
-  test("V1 the eight sheet tabs share a narrow phone with no sideways scroll", async ({ page }) => {
+  test("V1 the six sheet tabs share a narrow phone with no sideways scroll", async ({ page }) => {
     await openShell(page, "phone", "agents");
     await page.locator(id("term-sheet-handle")).click();
-    await expect(page.locator(id("term-tab-commands"))).toBeVisible();
+    await expect(page.locator(id("term-tab-knowledge"))).toBeVisible();
     await expect(async () => {
       const sheet = await box(page, id("term-sheet"));
       for (const t of TABS) expect(inside(await box(page, id(`term-tab-${t}`)), sheet, 1), `tab ${t} inside the sheet`).toBe(true);

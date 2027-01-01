@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kb_term::runner::changes::{fs_changes_in, FOLDER_FILES_MAX, MAX_FILES};
+use kb_term::runner::changes::{changed_in, fs_changes_in, FOLDER_FILES_MAX, MAX_FILES};
 use kb_term::wire::{FsBase, FsChangeStatus, FsChangedFile, FsChangesData, FsChangesState};
 
 fn real_path() -> OsString {
@@ -307,6 +307,28 @@ fn the_stamp_changes_when_a_file_is_written_again() {
     assert_eq!(stamp(&head(&r.root)), first, "nothing was written");
     write(&r.root, "a.txt", "one\nTWO!\nthree\n");
     assert_ne!(stamp(&head(&r.root)), first);
+}
+
+/// For a terminal that is closed: a number and no name.
+#[test]
+fn the_changed_files_of_a_folder_are_counted() {
+    let r = repo();
+    let count = |cwd: &Path| changed_in(cwd).map(|d| d.files);
+    assert_eq!(count(&r.root).unwrap(), Some(0));
+    write(&r.root, "a.txt", "one\nTWO\nthree\n");
+    std::fs::remove_file(r.root.join("gone.txt")).unwrap();
+    write(&r.root, "new/1.txt", "1\n");
+    write(&r.root, "new/2.txt", "2\n");
+    assert_eq!(
+        count(&r.root).unwrap(),
+        Some(4),
+        "each file of a new folder"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(count(tmp.path()).unwrap(), None, "in no repository");
+    let err = count(&tmp.path().join("gone")).unwrap_err();
+    assert_eq!(err.code(), "not-found");
+    assert!(count(Path::new("not/absolute")).is_err());
 }
 
 #[test]

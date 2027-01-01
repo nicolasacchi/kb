@@ -1,0 +1,191 @@
+/* What a restart of the machine closed (RestartBox): its head, its filters and its foot. The rows are
+ * hub/restartRow.css. Tokens only. Nothing here changes its height while terminals come back. */
+.kb-rbox {
+  min-width: 0;
+  padding: var(--pad-3);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-rbox--phone {
+  padding: var(--pad-2h);
+}
+.kb-rbox p {
+  margin: 0;
+}
+.kb-rbox__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-xl);
+}
+.kb-rbox__muted {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+/* The sentence keeps the room of the longest one on this width. */
+.kb-rbox .kb-rbox__say {
+  min-height: 1lh;
+  margin-top: var(--pad-2);
+  font-size: var(--fs-md);
+}
+.kb-rbox--phone .kb-rbox__say {
+  min-height: 2lh;
+}
+.kb-rbox__failure {
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.kb-rbox__cells {
+  display: flex;
+  gap: var(--pad-1);
+  margin: var(--pad-2h) 0;
+}
+.kb-rbox__cells > i {
+  flex: 1 1 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--rule-hi);
+}
+.kb-rbox__cells > i[data-cell="opening"] {
+  background: var(--accent);
+}
+.kb-rbox__cells > i[data-cell="back"] {
+  background: var(--ink-mute);
+}
+.kb-rbox__cells > i[data-cell="waits"] {
+  background: var(--warn);
+}
+.kb-rbox__cells > i[data-cell="went"] {
+  background: var(--ok);
+}
+.kb-rbox__cells > i[data-cell="failed"] {
+  background: var(--red);
+}
+.kb-rbox__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-rbox__all,
+.kb-rbox__btn,
+.kb-rbox__chip {
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-rbox__all,
+.kb-rbox__btn {
+  min-height: 2.5rem;
+  padding: 0 var(--pad-3);
+}
+.kb-rbox__all {
+  min-width: 13rem;
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  font-weight: 600;
+}
+.kb-rbox__all[aria-disabled="true"] {
+  border-style: dashed;
+  background: none;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-rbox__btn[aria-pressed="true"],
+.kb-rbox__chip.is-on {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+}
+.kb-rbox__leave {
+  min-width: 6rem;
+  margin-left: auto;
+}
+.kb-rbox__leave[data-off] {
+  visibility: hidden;
+}
+.kb-rbox__all:hover:not([aria-disabled="true"]),
+.kb-rbox__btn:hover,
+.kb-rbox__chip:hover {
+  background: var(--bg-card-hi);
+}
+.kb-rbox__all:focus-visible,
+.kb-rbox__btn:focus-visible,
+.kb-rbox__chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-rbox__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  margin: var(--pad-2h) 0;
+}
+.kb-rbox__chip {
+  min-height: 2rem;
+  padding: 0 var(--pad-2h);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-sm);
+}
+.kb-rbox__grouphead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  min-height: 2.25rem;
+  color: var(--ink-mute);
+}
+.kb-rbox__grouphead > h3 {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+.kb-rbox__pick {
+  min-height: 2rem;
+  margin-left: auto;
+  font-size: var(--fs-sm);
+}
+.kb-rbox__foot {
+  margin-top: var(--pad-3);
+  padding-top: var(--pad-2h);
+  border-top: 1px solid var(--rule);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-alone {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  color: var(--ink);
+}
+.kb-alone input {
+  flex: none;
+  margin-top: 0.2em;
+}
+.kb-rbox__foot p + .kb-alone {
+  margin-top: var(--pad-2h);
+}
+/* A phone: the button for all takes the line, everything is as high as a finger, the filters are one line that
+ * scrolls in itself. */
+.kb-rbox--phone .kb-rbox__all {
+  flex: 1 1 100%;
+  min-height: 3rem;
+}
+.kb-rbox--phone :is(.kb-rbox__btn, .kb-rbox__chip) {
+  min-height: var(--touch-min);
+}
+.kb-rbox--phone .kb-rbox__chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kb-rbox--phone .kb-rbox__chip {
+  flex: none;
+}
+.kb-rbox--phone .kb-alone {
+  align-items: center;
+  min-height: var(--touch-min);
+}

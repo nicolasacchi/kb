@@ -155,7 +155,7 @@ for (const vp of [
   });
 }
 
-test("the longest name does not widen the column beside an open terminal, whose heading says This group", async ({ page }) => {
+test("the longest name does not widen the column beside an open terminal, whose heading says it", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.addInitScript(() => window.localStorage.setItem("kb-term-switch-open", "1"));
   await installFakeTerminal(page, { total: 10, seedLines: 10 });
@@ -164,7 +164,7 @@ test("the longest name does not widen the column beside an open terminal, whose 
   s.rows = [row(TERM_ID), row("t-1", { cwd: "/synthetic/beta" })].map((r) => ({ ...r, group: "g1", group_name: LONG, group_by: "you", group_at_unix: AT }));
   await page.goto(`${BASE}/terminals/${TERM_ID}`);
   const column = page.getByTestId("hub-switcher");
-  await expect(column.getByRole("heading", { name: "This group" })).toBeVisible({ timeout: 30_000 });
+  await expect(column.getByRole("heading", { name: LONG })).toBeVisible({ timeout: 30_000 });
   await expect(column.getByTestId("switch-row")).toHaveCount(2);
   expect(await column.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });

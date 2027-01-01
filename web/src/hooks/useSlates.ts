@@ -91,6 +91,8 @@ export function useSlatesAttention(): number {
 export type SlateBoardResult = {
   /// The last good answer; it stays while a later read fails.
   board: SlateBoardResponse | undefined;
+  /// When it was last read (ms); the wire's ages count back from it.
+  updatedAt: number;
   loading: boolean;
   error: string | null;
   retry: () => void;
@@ -138,6 +140,7 @@ export function useSlateBoard(
   });
   return {
     board: q.data ?? undefined,
+    updatedAt: q.dataUpdatedAt,
     loading: q.isPending,
     error: q.error
       ? String(q.error)
@@ -192,6 +195,29 @@ export function useInvalidateSlate(slug: string): () => void {
     void qc.invalidateQueries({ queryKey: slateKey(slug) });
     void qc.invalidateQueries({ queryKey: SLATES_KEY });
   }, [qc, slug]);
+}
+
+/// What became of one post: its number, or why the daemon did not take it.
+export type SlateWriteResult = { ok: true; seq: number } | { ok: false; code: string | null; why: string };
+
+/// One post to a named board, for a place that says a refusal itself (`useSlatePost` says it in a toast and offers
+/// a way past it). It answers once the board on the page has been read again, so what the caller draws next is not
+/// drawn from the board as it was before.
+export function useSlateWrite(): (slug: string, body: SlatePostBody) => Promise<SlateWriteResult> {
+  const qc = useQueryClient();
+  return useCallback(
+    async (slug: string, body: SlatePostBody): Promise<SlateWriteResult> => {
+      try {
+        const res = await appendSlatePost(slug, body);
+        void qc.invalidateQueries({ queryKey: SLATES_KEY });
+        await qc.invalidateQueries({ queryKey: slateKey(slug) });
+        return { ok: true, seq: res.post.seq };
+      } catch (e) {
+        return e instanceof SlateApiError ? { ok: false, code: e.code, why: e.title } : { ok: false, code: null, why: "" };
+      }
+    },
+    [qc],
+  );
 }
 
 /// The ONE write path, with the design's friction attached.

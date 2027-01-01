@@ -676,6 +676,11 @@ const KEPT_LIST_MAX: usize = 200;
 /// held: the bound is memory and allocation, not scan I/O.
 pub const KEPT_ROWS_CAP: usize = 1000;
 
+/// The same bound for `?term=`: the files of one terminal are looked for
+/// among this many of the newest rows (an id, a path and a time each). Only
+/// the stubs in that terminal's own folder are then opened.
+const KEPT_TERM_SCAN: usize = 100_000;
+
 // One kept file, read from its stub artifact's own `<meta>` head. No blob
 // byte is read or hashed to build it. The stub records the terminal id and,
 // when one was verified at the time, the session; there is no project here.
@@ -721,6 +726,17 @@ pub struct KeptFilesAnswer {
 pub struct KeptQuery {
     limit: Option<String>,
     cursor: Option<String>,
+    /// Only the files of this terminal. It need not run, nor be known.
+    term: Option<String>,
+}
+
+/// The store keeps every file at `<year>/<month>/<terminal>/`, so a row's
+/// folder tells the terminal without opening the stub.
+fn in_folder_of(path: &str, term: &str) -> bool {
+    std::path::Path::new(path)
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .is_some_and(|name| name == term)
 }
 
 /// An opaque cursor: the hex of `"{mtime}:{id}"` of the last row returned.
@@ -816,8 +832,9 @@ fn read_kept_row(
     })
 }
 
-/// `GET /api/terms/files/kept?limit=&cursor=` — the files kept in the files
-/// corpus, newest first. Rows come from the files kb's own storage (category
+/// `GET /api/terms/files/kept?limit=&cursor=&term=` — the files kept in the
+/// files corpus, newest first; with `term`, those of that terminal alone,
+/// however many newer ones others have. Rows come from the files kb's own storage (category
 /// `upload`) and each stub's `<meta>` head; nothing new is stored. Gated by
 /// `gate_read` like every terminal GET (token callers refused, no loopback
 /// bypass). An unset or unloaded `[terminal.files] kb` is the keep route's
@@ -848,6 +865,15 @@ pub async fn kept_list(
             None => return bad_request("invalid cursor"),
         },
     };
+    let term = q.term;
+    if term.as_deref().is_some_and(|t| !is_valid_term_id(t)) {
+        return bad_request("invalid terminal id");
+    }
+    let cap = if term.is_some() {
+        KEPT_TERM_SCAN
+    } else {
+        KEPT_ROWS_CAP
+    };
     let kb = state
         .config
         .read()
@@ -869,11 +895,7 @@ pub async fn kept_list(
             "no files corpus is configured ([terminal.files] kb)".to_string(),
         ));
     };
-    let Ok(newest) = ctx
-        .storage
-        .list_newest_by_category("upload", KEPT_ROWS_CAP)
-        .await
-    else {
+    let Ok(newest) = ctx.storage.list_newest_by_category("upload", cap).await else {
         return no_store(crate::terminal::gate::Problem::response(
             ERR_TERMINAL_KEPT_LIST_FAILED,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -886,6 +908,9 @@ pub async fn kept_list(
     // cut-off region is an empty page that still says `truncated`.
     let truncated = newest.truncated;
     let mut rows = newest.rows;
+    if let Some(term) = &term {
+        rows.retain(|(_, _, path)| in_folder_of(path, term));
+    }
     if let Some((cm, cid)) = after {
         rows.retain(|(m, id, _)| *m < cm || (*m == cm && id.as_str() > cid.as_str()));
     }
@@ -899,6 +924,9 @@ pub async fn kept_list(
             let Some(item) = read_kept_row(&root, id, path, *mtime, &mut dirs) else {
                 continue;
             };
+            if term.is_some() && item.term_id != term {
+                continue;
+            }
             if items.len() == limit {
                 more = true;
                 break;

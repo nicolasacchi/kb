@@ -52,6 +52,8 @@ function entriesOf(turn: Turn, item: Item, i: number, includeTools: boolean): In
       return [text(item.args ? `${item.name} ${item.args}` : item.name)];
     case "Decision":
       return [text([item.prompt, item.answer ?? ""].filter(Boolean).join("\n"))];
+    case "PeerMessage":
+      return [text(item.text)];
     default:
       break;
   }

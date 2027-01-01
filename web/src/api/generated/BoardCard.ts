@@ -52,6 +52,13 @@ to?: string,
  */
 last_answer?: AnswerBrief, 
 /**
+ * Asks only: the question still waits for the operator. It is addressed
+ * to `you`, no `done` closed it, no person answered it, and this is its
+ * newest version. An agent's answer takes it from nobody. The one
+ * definition behind the page, the menu, the list and `kb inbox`.
+ */
+waits_for_you?: boolean, 
+/**
  * The seq this post replaced, rendered `(was #n)`.
  */
 was?: number, 

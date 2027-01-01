@@ -514,6 +514,145 @@ pub fn store_file(input: StoreInput<'_>) -> Result<StoredFile, FileStoreError> {
     })
 }
 
+/// The copy of one upload in the files corpus, relative to its root: the page
+/// and the originals beside it (one, or one per ending the same bytes came with).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadCopy {
+    pub stub_rel: String,
+    pub blob_rels: Vec<String>,
+}
+
+impl UploadCopy {
+    /// The id of the page.
+    pub fn id(&self) -> ArtifactId {
+        ArtifactId::from_path(&self.stub_rel)
+    }
+
+    /// Whether the copy is of the stored upload `stored_name` too: the same
+    /// bytes sent under names that differ only in their ending share one page.
+    pub fn is_of(&self, stored_name: &str) -> bool {
+        let page = self.stub_rel.rsplit('/').next().unwrap_or("");
+        page.strip_suffix(".html")
+            .is_some_and(|stem| stem_is_of(stem, stored_name))
+    }
+
+    /// Delete it, the originals first: when one cannot go, the page still tells
+    /// of what is left. A file that is not there is no failure.
+    pub fn remove(&self, source_root: &Path) -> std::io::Result<()> {
+        for rel in self.blob_rels.iter().chain([&self.stub_rel]) {
+            match std::fs::remove_file(source_root.join(rel)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A stem this long in a stored name may have been cut by the runner, which
+/// counts other characters than [`name_parts`] does.
+const STORED_STEM_LONG: usize = 40;
+
+/// Whether `stem` (`<sha12>-<slug>`, a page of [`store_file`]) was made from the
+/// terminal's stored upload `stored_name` (`<sha12>-<name>.<ext>`, or
+/// `<sha256>.<ext>`): the same bytes, and the slug of the name it was sent with
+/// or of the stored name itself (a Keep of the stored file).
+fn stem_is_of(stem: &str, stored_name: &str) -> bool {
+    let (Some(sha12), Some(page_sha12)) = (stored_name.get(..12), stem.get(..12)) else {
+        return false;
+    };
+    let Some(slug) = stem[12..].strip_prefix('-') else {
+        return false;
+    };
+    if page_sha12 != sha12 || !sha12.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    if slug == name_parts(stored_name).1 {
+        return true;
+    }
+    let Some(sent) = stored_name[12..].strip_prefix('-') else {
+        return false;
+    };
+    let sent_slug = name_parts(sent).1;
+    let sent_stem = sent.rsplit_once('.').map_or(sent, |(stem, _)| stem);
+    slug == sent_slug || (sent_stem.len() >= STORED_STEM_LONG && slug.starts_with(&sent_slug))
+}
+
+/// The copies [`store_file`] made for terminal `term_id` of its stored upload
+/// `stored_name`, over every month. Only that terminal's own folders are read:
+/// the same bytes sent to another terminal have a copy of their own there. No
+/// link is followed.
+pub fn copies_of_upload(
+    source_root: &Path,
+    term_id: &str,
+    stored_name: &str,
+) -> std::io::Result<Vec<UploadCopy>> {
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    if !valid_term_id(term_id) {
+        return Ok(Vec::new());
+    }
+    for year in numbered_dirs(source_root, 4)? {
+        for month in numbered_dirs(&source_root.join(&year), 2)? {
+            let dir_rel = format!("{year}/{month}/{term_id}");
+            let dir = source_root.join(&dir_rel);
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            for ent in std::fs::read_dir(&dir)? {
+                let ent = ent?;
+                let Ok(name) = ent.file_name().into_string() else {
+                    continue;
+                };
+                if !ent.file_type()?.is_file() {
+                    continue;
+                }
+                let blob = name
+                    .strip_suffix(&format!(".{BLOB_EXT}"))
+                    .and_then(|n| n.rsplit_once('.'))
+                    .map(|(stem, _)| stem);
+                let Some(stem) = blob.or_else(|| name.strip_suffix(".html")) else {
+                    continue;
+                };
+                if !stem_is_of(stem, stored_name) {
+                    continue;
+                }
+                let blobs = found.entry(format!("{dir_rel}/{stem}.html")).or_default();
+                if blob.is_some() {
+                    blobs.push(format!("{dir_rel}/{name}"));
+                }
+            }
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(|(stub_rel, mut blob_rels)| {
+            blob_rels.sort();
+            UploadCopy {
+                stub_rel,
+                blob_rels,
+            }
+        })
+        .collect())
+}
+
+/// The real directories of `dir` whose names are `digits` digits.
+fn numbered_dirs(dir: &Path, digits: usize) -> std::io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for ent in std::fs::read_dir(dir)? {
+        let ent = ent?;
+        let Ok(name) = ent.file_name().into_string() else {
+            continue;
+        };
+        if name.len() == digits
+            && name.bytes().all(|b| b.is_ascii_digit())
+            && ent.file_type()?.is_dir()
+        {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,5 +1245,123 @@ mod tests {
         let page = read(t.path(), &b.stub_rel);
         assert!(page.contains("content=\"second-session\""), "{page}");
         assert!(!page.contains("first-session"), "{page}");
+    }
+
+    /// The name the runner gives an upload of `bytes` sent as `slug`.
+    fn stored_as(bytes: &[u8], slug: &str) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{}-{slug}", &hex::encode(Sha256::digest(bytes))[..12])
+    }
+
+    #[test]
+    fn the_copy_of_an_upload_is_found_by_its_bytes_and_name_and_removed_whole() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let copy = put(root, "My Notes_v2.MD", b"notes", true).unwrap();
+        let other_name = put(root, "else.md", b"notes", false).unwrap();
+        let other_bytes = put(root, "My Notes_v2.md", b"others", false).unwrap();
+        let found = copies_of_upload(root, "ab12", &stored_as(b"notes", "my-notes_v2.md")).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].stub_rel, copy.stub_rel);
+        assert_eq!(
+            found[0].blob_rels.as_slice(),
+            std::slice::from_ref(&copy.blob_rel)
+        );
+        assert_eq!(found[0].id().as_str(), copy.id.as_str());
+        found[0].remove(root).unwrap();
+        assert!(!root.join(&copy.stub_rel).exists() && !root.join(&copy.blob_rel).exists());
+        for left in [&other_name, &other_bytes] {
+            assert!(root.join(&left.stub_rel).exists() && root.join(&left.blob_rel).exists());
+        }
+        // Gone already: no failure, and nothing is found any more.
+        found[0].remove(root).unwrap();
+        let again = copies_of_upload(root, "ab12", &stored_as(b"notes", "my-notes_v2.md"));
+        assert!(again.unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_copy_of_another_terminal_is_never_this_uploads() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = put(t.path(), "a.md", b"same", false).unwrap();
+        let store = |term_id: &str, now_unix: i64| {
+            store_file(StoreInput {
+                source_root: t.path(),
+                term_id,
+                session_id: None,
+                original_name: "a.md",
+                bytes: b"same",
+                tags: &[],
+                index_content: false,
+                scrub: None,
+                now_unix,
+                quota_bytes: BIG,
+            })
+            .unwrap()
+        };
+        store("zz99", NOW);
+        store("share", NOW);
+        // The same upload in the month before is this terminal's too.
+        let before = store("ab12", NOW - 40 * 86_400);
+        let found = copies_of_upload(t.path(), "ab12", &stored_as(b"same", "a.md")).unwrap();
+        let stubs: Vec<_> = found.iter().map(|c| c.stub_rel.clone()).collect();
+        assert_eq!(stubs, [before.stub_rel, mine.stub_rel]);
+        for bad in ["", "../x", "nobody"] {
+            let found = copies_of_upload(t.path(), bad, &stored_as(b"same", "a.md")).unwrap();
+            assert!(found.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_endings_of_the_same_bytes_share_a_copy_and_a_kept_upload_is_found() {
+        let t = tempfile::tempdir().unwrap();
+        put(t.path(), "a.md", b"same", false).unwrap();
+        put(t.path(), "a.txt", b"same", false).unwrap();
+        let md = stored_as(b"same", "a.md");
+        let found = copies_of_upload(t.path(), "ab12", &md).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].blob_rels.len(), 2);
+        assert!(found[0].is_of(&stored_as(b"same", "a.txt")));
+        assert!(!found[0].is_of(&stored_as(b"same", "b.txt")));
+        assert!(!found[0].is_of(&stored_as(b"diff", "a.txt")));
+
+        // Kept from the upload folder, under the name it has there.
+        let kept = put(t.path(), &md, b"same", false).unwrap();
+        let found = copies_of_upload(t.path(), "ab12", &md).unwrap();
+        assert!(found.iter().any(|c| c.stub_rel == kept.stub_rel));
+        assert_eq!(found.len(), 2);
+
+        // A picture stored under its whole hash.
+        use sha2::{Digest, Sha256};
+        let whole = format!("{}.png", hex::encode(Sha256::digest(b"pic")));
+        let pic = put(t.path(), &whole, b"pic", false).unwrap();
+        let found = copies_of_upload(t.path(), "ab12", &whole).unwrap();
+        assert_eq!(found[0].stub_rel, pic.stub_rel);
+    }
+
+    #[test]
+    fn a_long_name_the_runner_cut_is_still_found() {
+        let t = tempfile::tempdir().unwrap();
+        // The runner counts `_`, the store does not: its cut comes earlier.
+        let name = format!("{}{}.md", "a_-".repeat(10), "b".repeat(40));
+        let kept = put(t.path(), &name, b"long", false).unwrap();
+        let cut = format!("{}{}.md", "a_-".repeat(10), "b".repeat(18));
+        let found = copies_of_upload(t.path(), "ab12", &stored_as(b"long", &cut)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].stub_rel, kept.stub_rel);
+        // A short one is taken whole.
+        let found = copies_of_upload(t.path(), "ab12", &stored_as(b"long", "a.md")).unwrap();
+        assert!(found.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_corpus_is_not_followed_to_a_copy() {
+        let (t, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let real = put(out.path(), "a.md", b"same", false).unwrap();
+        std::fs::create_dir_all(t.path().join("2026/11")).unwrap();
+        let dir = Path::new(&real.stub_rel).parent().unwrap();
+        std::os::unix::fs::symlink(out.path().join(dir), t.path().join("2026/11/ab12")).unwrap();
+        let found = copies_of_upload(t.path(), "ab12", &stored_as(b"same", "a.md")).unwrap();
+        assert!(found.is_empty(), "{found:?}");
     }
 }

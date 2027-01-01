@@ -128,7 +128,7 @@ function hasStringT(value: unknown): value is { t: string } {
 
 type FieldObj = Record<string, unknown>;
 
-const HARNESSES = new Set(['claude', 'codex', 'opencode', 'grok', 'omp']);
+const HARNESSES = new Set(['claude', 'codex', 'opencode', 'grok', 'omp', 'run']);
 
 function badField(t: string, key: string, want: string): never {
   throw new FrameError(`bad-frame: ${t}.${key} must be ${want}`);

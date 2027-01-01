@@ -4,7 +4,7 @@ import type { Conversation } from "../../../api/generated/Conversation";
 import type { SessionStats } from "../../../api/generated/SessionStats";
 import type { SessionCard } from "../../../api/sessions";
 import type { TermRow } from "../../../api/terms";
-import { card as slateCard } from "../board/boardRows.testkit";
+import { card as slateCard, who } from "./boardRows.testkit";
 import { captureMtime } from "../../needs/needsYou";
 import { NOW_SECTION_ORDER, buildNow, deriveStats, nowBadge, type NowInput, type NowSection } from "./nowModel";
 
@@ -120,9 +120,9 @@ const sec = <K extends NowSection["id"]>(m: ReturnType<typeof buildNow>, id: K):
 
 describe("buildNow sections", () => {
   it("emits every section in the fixed order with a freshness label", () => {
-    const m = buildNow(base({ row: row({ blocked: true, blocked_since_unix: NOW - 60 }), asks: [] }));
+    const m = buildNow(base({ row: row({ blocked: true, blocked_since_unix: NOW - 60 }), terms: [term("t1"), term("t2")], notes: true }));
     expect(m.sections.map((s) => s.id)).toEqual([...NOW_SECTION_ORDER]);
-    for (const s of m.sections.filter((x) => x.id !== "queue")) expect(s.fresh).not.toBe("");
+    for (const s of m.sections.filter((x) => x.id !== "queue" && x.id !== "notes")) expect(s.fresh).not.toBe("");
   });
 
   it("omits needs-you when the session is not blocked", () => {
@@ -132,7 +132,7 @@ describe("buildNow sections", () => {
   });
 
   it("an unbound terminal derives only siblings and the queue seam", () => {
-    const m = buildNow(base({ sid: undefined, row: null, card: null }));
+    const m = buildNow(base({ sid: undefined, row: null, card: null, terms: [term("t1"), term("t2")] }));
     expect(m.linked).toBe(false);
     expect(m.sections.map((s) => s.id)).toEqual(["siblings", "queue"]);
   });
@@ -283,8 +283,9 @@ describe("siblings", () => {
   it("excludes self, ended terminals and other projects", () => {
     const m = buildNow(base({ terms, marks: { t2: { asks: true, finishedUnseen: false } } }));
     const s = sec(m, "siblings")!.siblings;
-    expect(s.map((x) => x.id)).toEqual(["t2"]);
-    expect(s[0]).toMatchObject({ harness: "omp", mark: "asks", state: "working" });
+    expect(s.rows.map((x) => x.id)).toEqual(["t2"]);
+    expect(s.rows[0]).toMatchObject({ mark: "asks", state: "waiting for you", tone: "wait", line: "omp", lineTone: "calm" });
+    expect([s.more, s.project]).toEqual([0, "proj"]);
   });
   it("a stale terminal (its holder does not answer) is not a live sibling, blocked or not", () => {
     const withStale = [
@@ -294,11 +295,51 @@ describe("siblings", () => {
       term("t7", { cwd: "/g/proj", blocked: true }),
     ];
     const s = sec(buildNow(base({ terms: withStale })), "siblings")!.siblings;
-    expect(s.map((x) => x.id)).toEqual(["t2", "t7"]);
-    expect(s[1].blocked).toBe(true);
+    expect(s.rows.map((x) => [x.id, x.state])).toEqual([["t2", "working"], ["t7", "waiting for you"]]);
   });
   it("is dropped when the terminal list could not be read", () => {
     expect(sec(buildNow(base({ terms, termsOk: false })), "siblings")).toBeUndefined();
+  });
+  it("is dropped when nobody else is there", () => {
+    expect(sec(buildNow(base()), "siblings")).toBeUndefined();
+  });
+
+  const at = (sid: string, over: Record<string, unknown> = {}) => slateCard(3, "take", { line: "the total", subject: "order.ts", age_secs: 7_200, who: who({ session_id: sid }), ...over });
+  const lines = (over: Partial<NowInput>) => sec(buildNow(base({ terms: [term("t1"), term("t2", { session_id: "s-2" })], boardUnix: NOW, ...over })), "siblings")!.siblings.rows.map((r) => [r.line, r.lineTone]);
+
+  it("the second line: a question first, then what it took, then its program", () => {
+    const asks = [slateCard(9, "ask", { to: "you", who: who({ session_id: "s-2" }) })];
+    expect(lines({})).toEqual([["Claude Code", "calm"]]);
+    expect(lines({ takes: [at("s-2")] })).toEqual([["Took 2 h ago: the total", "calm"]]);
+    expect(lines({ takes: [at("s-2", { contested: true })] })).toEqual([["Taken twice: order.ts", "wait"]]);
+    expect(lines({ takes: [at("s-2")], waits: asks })).toEqual([["Has a question for you", "wait"]]);
+  });
+
+  it("a take is matched by the whole session id, and only while it is held", () => {
+    for (const other of [at("s-22"), at("s-2", { liveness: "expired" }), slateCard(4, "take", { who: who({ session_short: "s-2" }) })]) {
+      expect(lines({ takes: [other] })).toEqual([["Claude Code", "calm"]]);
+    }
+  });
+
+  it("a session outside kb with a take has a row at the end, only while it is known to run there and has no terminal", () => {
+    const outside = { session_id: "s-9", harness: "omp", state: "working", blocked: false, since_unix: 1, place: "outside", name: "Prices" } as unknown as LiveStatusRow;
+    const rowsOf = (over: Partial<NowInput>) => sec(buildNow(base({ takes: [at("s-9")], live: [outside], boardUnix: NOW, terms: [term("t1"), term("t2")], ...over })), "siblings")!.siblings.rows;
+    expect(rowsOf({}).at(-1)).toMatchObject({ id: null, sid: "s-9", title: "Prices", state: "outside kb", line: "Took 2 h ago: the total" });
+    const paused = { reason: "paused_manual", at_unix: 1, resume: { resume_sid: "s-9" } } as unknown as TermRow["ended"];
+    const none: Partial<NowInput>[] = [
+      { live: [] },
+      { takes: [] },
+      { live: [{ ...outside, state: "finished" }] },
+      { live: [{ ...outside, place: "terminal" }] },
+      { terms: [term("t1"), term("t2"), term("t3", { stale: true, ended: paused })] },
+    ];
+    for (const over of none) expect(rowsOf(over).map((r) => r.id)).toEqual(["t2"]);
+  });
+
+  it("shows eight and says how many more there are", () => {
+    const many = Array.from({ length: 12 }, (_, i) => term(`t${i + 1}`));
+    const s = sec(buildNow(base({ terms: many })), "siblings")!.siblings;
+    expect([s.rows.length, s.more, s.project]).toEqual([8, 3, "proj"]);
   });
 });
 
@@ -363,13 +404,7 @@ describe("stats", () => {
   });
 });
 
-describe("asks and badge", () => {
-  it("lists only the asks it is given and drops the section without a board", () => {
-    expect(sec(buildNow(base({ asks: null })), "asks")).toBeUndefined();
-    const m = buildNow(base({ asks: [slateCard(4, "ask", { to: "you" })] }));
-    expect(sec(m, "asks")!.open).toHaveLength(1);
-    expect(sec(m, "asks")!.fresh).toBe("as of board update");
-  });
+describe("badge", () => {
   it("badges 1 only for a blocked row", () => {
     expect(nowBadge(row({ blocked: true }))).toBe(1);
     expect(nowBadge(row())).toBeUndefined();

@@ -51,6 +51,7 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useSessionReplay } from "../hooks/useSessionReplay";
 import { useArtifactHostSuffix } from "../hooks/useArtifactHost";
 import { artifactOrigin, isOriginOfArtifact } from "../lib/artifactHost";
+import { ARTIFACT_SANDBOX } from "../lib/artifactSandbox";
 import { isEditableTarget } from "../lib/keymap";
 import { plainMarkdown } from "../lib/plainMarkdown";
 import {
@@ -70,12 +71,6 @@ import { sessionTurnUrl } from "../lib/sessionsUrl";
 import type { ReplayBeatOut } from "../api/client";
 import "../styles/replay.css";
 
-// Mirrors `kb_core::iframe::SANDBOX_FLAGS` (and `ArtifactPane`'s copy): the
-// artifact origin is a distinct `<id>.artifacts.<root>` origin, and
-// allow-same-origin here means "same origin as ITSELF", not as the parent.
-const SANDBOX =
-  "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox " +
-  "allow-forms allow-modals allow-downloads";
 
 /// Playhead position lives in the URL (`?b=`) so a replay stop is linkable
 /// and survives a reload — written with `replace` so stepping a beat doesn't
@@ -629,7 +624,7 @@ function ReplayStage({
         // message listener was attached. Whichever arrives first wins; the
         // post is idempotent (the runtime just scrolls to the id again).
         onLoad={() => setReady(target.artifactId)}
-        sandbox={SANDBOX}
+        sandbox={ARTIFACT_SANDBOX}
       />
     </div>
   );

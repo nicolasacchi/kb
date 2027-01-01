@@ -40,7 +40,7 @@
 //! the fix going forward.
 
 use crate::sessions::view::{
-    self, image_label, Item, MinimapKind, Role, SessionView, TailBlocks, ViewOptions,
+    self, image_label, peer_label, Item, MinimapKind, Role, SessionView, TailBlocks, ViewOptions,
 };
 
 const STYLE: &str = include_str!("session_render.css");
@@ -705,6 +705,7 @@ fn item_byte_estimate(i: &Item) -> usize {
         }
         Item::Raw { .. } => 80,
         Item::Image { .. } => 80,
+        Item::PeerMessage { text, .. } => text.len() + 60,
     }
 }
 
@@ -766,7 +767,21 @@ fn render_item(item: &Item) -> String {
             inline_bytes,
             ..
         } => render_image(mime, sha256.as_deref(), *inline_bytes),
+        Item::PeerMessage {
+            sent, name, text, ..
+        } => render_peer_message(&peer_label(*sent, name.as_deref()), text),
     }
+}
+
+/// PEERMSG: a message between this session and another one. One line that says
+/// whose it is, with its beginning; the whole text is inside.
+fn render_peer_message(label: &str, text: &str) -> String {
+    format!(
+        r#"<details class="ses-peer"><summary><b>{}</b> {}</summary><div class="ses-peer__body">{}</div></details>"#,
+        esc(label),
+        esc(&truncate(text.trim(), 80)),
+        render_prose(text)
+    )
 }
 
 fn render_chip(label: &str) -> String {

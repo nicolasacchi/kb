@@ -1,57 +1,57 @@
-// HUBSWITCH — the switcher's pure grouping and stepping, shared by the hub's
-// switcher column and any other surface that lists terminals "This project" (or
-// "This group", when the open terminal stands in a named one) / "Everywhere". No React, no DOM, no clock: rows in, rows or an id out. The
-// input is HUBCORE's `orderHub` output; nothing here re-sorts beyond a stable
-// "needs you leads" partition inside each group. The one exception is "Open"
-// (the terminals this browser tab keeps alive): it is in the order they were
-// opened, so a row or a mark there never moves by itself.
+// HUBSWITCH — the switcher's pure stepping, and the grouping of the phone's sheet of terminals ("This project", or
+// "This group" when the open terminal stands in a named one, then "Everywhere"). No React, no DOM, no clock: rows in,
+// rows or an id out. The order of the column, of the desktop list and of the keys is `columnOrder.ts`; the sheet's
+// follows the open terminal and puts who needs you first. The sheet's "Open" (the terminals this browser tab keeps
+// alive) has those in an order of the operator's first, then the rest as they were opened. Once he moved a whole
+// project or group, each of these lists goes through them in that order (`order/blockOrder.ts`).
 //
 // "Ended" is the row's run state (`run === "ended"`: the pane died or its
 // holder does not answer), the same reading the Terminals page files under
-// Completed. HUBCORE keeps `tier === "ended"` exactly in step with it, so the
-// ended rows are also the tail of `orderHub` and never among `needsYouIds`.
+// Completed. HUBCORE keeps `tier === "ended"` exactly in step with it, so
+// `needsYouIds` never has one.
 
 import { standsWith } from "../groups/groupPlace";
+import { inBlockOrder } from "../order/blockOrder";
+import { bySeat } from "../order/openSeats";
+import { byOwnOrder, isFixed } from "../order/ownOrder";
+import { columnOrder } from "./columnOrder";
 import { needsYouIds, type HubRow } from "./termHub";
 
 export const SWITCH_OPEN_KEY = "kb-term-switch-open";
 
-/** Below this many held terminals there is no "Open" group: the lists read as if nothing were kept. */
+/** Below this many held terminals nothing says which are open: the lists read as if nothing were kept. */
 export const OPEN_GROUP_MIN = 2;
 
-export interface SwitcherGroups {
-  /**
-   * The terminals this browser tab holds, in opening order, ended ones included; empty under
-   * `OPEN_GROUP_MIN`. A row here is in no other group.
-   */
-  open: HubRow[];
+export interface SheetGroups {
   /**
    * Live rows that stand with the open terminal: in its named group, else those of its project that are in none.
    */
   thisProject: HubRow[];
   /** Every other live row. */
   everywhere: HubRow[];
-  /** Rows whose run state is ended, and only those (never in the two live groups). */
-  ended: HubRow[];
 }
 
-/** Stable partition: rows needing the operator first, relative order kept. */
+/** Stable partition: what stands still, then rows needing the operator, relative order kept. */
 function needsFirst(rows: HubRow[]): HubRow[] {
-  return [...rows.filter((r) => r.tier === "needs"), ...rows.filter((r) => r.tier !== "needs")];
+  const free = rows.filter((r) => !isFixed(r));
+  return [...rows.filter(isFixed), ...free.filter((r) => r.tier === "needs"), ...free.filter((r) => r.tier !== "needs")];
 }
 
-/** The rows of the held terminals, in the order of `held` (opening order). An id with no row is left out. */
+/**
+ * The rows of the held terminals: the ones in an order of the operator's, then the others in the order of `held`
+ * (opening order), where one that was started again keeps its seat. An id with no row is left out.
+ */
 export function heldRows(rows: readonly HubRow[], held: readonly string[]): HubRow[] {
   const out: HubRow[] = [];
   for (const id of held) {
     const r = rows.find((x) => x.term.id === id);
     if (r !== undefined) out.push(r);
   }
-  return out;
+  return inBlockOrder([...out.filter(isFixed).sort(byOwnOrder), ...bySeat(out.filter((r) => !isFixed(r)))], rows);
 }
 
 /**
- * The accessible name of each Open row's Disconnect control, by terminal id. A title is not always one
+ * The accessible name of the Disconnect control of each open row, by terminal id. A title is not always one
  * terminal's ("starting…" is every new one's), so where two rows share it the project is said too, and the
  * terminal's id where the project is the same as well.
  */
@@ -68,40 +68,15 @@ export function disconnectNames(open: readonly HubRow[]): ReadonlyMap<string, st
 }
 
 /**
- * Split ordered hub rows into the switcher's groups. A null `currentProject`
+ * Split ordered hub rows into the groups of the phone's sheet, ended ones left out. A null `currentProject`
  * (hub page, unknown id) yields no "This project" group. The open terminal
- * stays in its group; the component flags it. `held` is the ids of the
- * terminals this tab keeps alive, in opening order. `currentGroup` is the named
+ * stays in its group; the component flags it. `currentGroup` is the named
  * group the open terminal is drawn in: that then takes the place of its project.
  */
-export function groupSwitcher(
-  rows: readonly HubRow[],
-  currentProject: string | null,
-  held: readonly string[] = [],
-  currentGroup: string | null = null,
-): SwitcherGroups {
-  const kept = heldRows(rows, held);
-  const open = kept.length >= OPEN_GROUP_MIN ? kept : [];
-  const thisProject: HubRow[] = [];
-  const everywhere: HubRow[] = [];
-  const ended: HubRow[] = [];
-  for (const r of rows) {
-    if (open.includes(r)) continue;
-    if (r.run === "ended") ended.push(r);
-    else if (standsWith(r, currentProject, currentGroup)) thisProject.push(r);
-    else everywhere.push(r);
-  }
-  return { open, thisProject: needsFirst(thisProject), everywhere: needsFirst(everywhere), ended };
-}
-
-/**
- * The order the keys walk: this group or project, then everywhere; ended excluded. It does not look at which terminals
- * are held, so a step never changes what the next step means (the open ones have keys of their own).
- */
-export function flattenSwitcher(rows: readonly HubRow[], currentId: string | null): HubRow[] {
-  const cur = currentId === null ? undefined : rows.find((r) => r.term.id === currentId);
-  const g = groupSwitcher(rows, cur?.project ?? null, [], cur?.placeId ?? null);
-  return [...g.thisProject, ...g.everywhere];
+export function groupSheet(rows: readonly HubRow[], currentProject: string | null, currentGroup: string | null = null): SheetGroups {
+  const live = rows.filter((r) => r.run !== "ended");
+  const mine = (r: HubRow): boolean => standsWith(r, currentProject, currentGroup);
+  return { thisProject: needsFirst(live.filter(mine)), everywhere: inBlockOrder(needsFirst(live.filter((r) => !mine(r))), rows) };
 }
 
 function stepIn(ids: readonly string[], currentId: string | null, dir: 1 | -1): string | null {
@@ -114,7 +89,7 @@ function stepIn(ids: readonly string[], currentId: string | null, dir: 1 | -1): 
 
 /**
  * The id one step from `currentId`, or null when there is nowhere to go.
- * `live` walks the display order (wrapping, ended excluded); `needs` walks the
+ * `live` walks the column's order (wrapping, ended excluded); `needs` walks the
  * needs-you rows oldest block first (wrapping) and from a row that does not
  * need you jumps to the first of them. An ended row is in neither walk.
  */
@@ -126,7 +101,7 @@ export function stepTerm(
 ): string | null {
   if (mode === "live") {
     return stepIn(
-      flattenSwitcher(rows, currentId).map((r) => r.term.id),
+      columnOrder(rows).map((r) => r.term.id),
       currentId,
       dir,
     );

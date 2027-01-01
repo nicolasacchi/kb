@@ -481,6 +481,22 @@ pub(super) async fn first_prompt(
     say(state, term, text).await.map_err(NotSaid::words)
 }
 
+/// Link `term` to the session its program runs. Its one `start` beat may have come
+/// before the terminal was known here.
+pub(super) async fn bind(state: &Arc<KbHandles>, term: &str, harness: &str, now: i64) {
+    super::dir_refresh::refresh_term_dir(state).await;
+    let Some(pid) = state.terminals.term_dir.pane_pid(term) else {
+        return;
+    };
+    let bound = state
+        .live_registry
+        .bind_by_pane_pid(term, pid, harness, now);
+    if let Some(sid) = bound {
+        super::groups::follow(state, &sid, term);
+        super::events::emit_row_changed(state, term);
+    }
+}
+
 /// Wait until the agent in `term` takes a prompt or asks something, for as long
 /// as a dispatch `start` does. `None`: it was not ready in time.
 async fn ready(state: &Arc<KbHandles>, term: &str, harness: &str) -> Option<()> {
@@ -502,18 +518,7 @@ async fn ready(state: &Arc<KbHandles>, term: &str, harness: &str) -> Option<()> 
                 }
             }
             None => {
-                // Its one `start` beat may have come before the terminal was
-                // known here.
-                super::dir_refresh::refresh_term_dir(state).await;
-                if let Some(pid) = state.terminals.term_dir.pane_pid(term) {
-                    let bound = state
-                        .live_registry
-                        .bind_by_pane_pid(term, pid, harness, now);
-                    if let Some(sid) = bound {
-                        super::groups::follow(state, &sid, term);
-                        super::events::emit_row_changed(state, term);
-                    }
-                }
+                bind(state, term, harness, now).await;
             }
         }
         if now >= give_up {

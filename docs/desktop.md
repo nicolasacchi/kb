@@ -9,12 +9,14 @@ one, change it, or write your own for another desktop.
 | Piece | What it gives |
 |---|---|
 | `kb sessions needs` | One status line: how many sessions wait for you |
-| The address of a page | A project opens at `/terminals?project=<name>` |
+| The address of a window | A project opens at `/w/p/<project>`, a named group at `/w/g/<group id>` |
+| The title of that window | It begins with the name: `<project>: ...` |
 | The notification of the browser | You turn it on in kb; your desktop shows it |
 
-Two more are planned: a short address for each window (`/w/p/<project>`,
-`/w/g/<group id>`), and a window title that begins with the project's name. Where
-a recipe waits for them, it says **later**.
+What such a window shows and keeps is in
+[kb-term.md](kb-term.md#one-window-per-project-or-group). A group that is called like
+a project has the same beginning of the title: give it another name when a rule
+reads it.
 
 ## The status line
 
@@ -115,20 +117,21 @@ there is no such window, it opens one. If nobody waits, nothing happens.
 | sway | [`kb-next-sway.sh`](../contrib/desktop/kb-next-sway.sh), key in [`sway.conf`](../contrib/desktop/sway.conf) |
 | Hyprland, Omarchy | [`kb-next-hyprland.sh`](../contrib/desktop/kb-next-hyprland.sh), key in [`hyprland.lua`](../contrib/desktop/hyprland.lua) |
 
-**Later:** the script finds a window by its title, `<project>: ...`. kb does not
-write that title yet, so **today every press opens a new window**. When kb has the
-window addresses, change the one line the script marks.
+The script finds a window by its title, `<project>: ...`. Only a window that is about
+that project has it; one that shows everything does not.
 
 ### Each project on its own desktop
 
-Works today, with any window manager: go to the desktop you want, then open the
+With any window manager: go to the desktop you want, then open the
 project's address in a new window. New windows open where you are.
 
-**Later**, by itself: the window rules in
+By itself: the window rules in
 [`sway.conf`](../contrib/desktop/sway.conf) (by title) and
 [`hyprland.lua`](../contrib/desktop/hyprland.lua) (by the class of a Chromium app
 window, because Hyprland decides before there is a title). With Firefox, keep kb
-as the only tab of its window: the title is the one of the tab in front.
+as the only tab of its window: the title is the one of the tab in front. When you
+choose another project in that window its title changes, and another rule can move it.
+Choose with Shift+click to get a new window instead.
 
 ### Each project in the applications menu
 
@@ -149,9 +152,47 @@ Opened twice, it gives two windows.
    it already; for plain Hyprland see the end of
    [`hyprland.lua`](../contrib/desktop/hyprland.lua). Both apply to all programs.
 
-One limit: kb asks for a notification when its page is hidden. A browser may not
-learn that its window is on another desktop, and then none comes. The number on
-the bar does not depend on that.
+It comes when you are in no kb window, also when your desktop does not tell the
+browser that its windows are out of sight. With a window for each project it comes
+once, from the window of the project it is about, so a click takes you to that one.
+This needs kb over https or on the machine itself (`localhost`).
+
+### After the machine was off
+
+kb starts no browser and moves no window. These are settings of your own system.
+**None of them was tried here**: they come from the documentation of the programs.
+
+**Let the browser open its last windows.** Chrome and Chromium: Settings, "On
+startup", "Continue where you left off". Firefox: Settings, "Open previous windows
+and tabs".
+
+**Start the browser when kb answers**, so the pages do not open on an error. For
+example, a script that your desktop runs at login:
+
+```sh
+#!/bin/sh
+# Waits up to two minutes for kb, then starts the browser.
+for i in $(seq 60); do
+  curl -sfo /dev/null http://localhost:4000/ && break
+  sleep 2
+done
+exec xdg-open http://localhost:4000/terminals
+```
+
+**Put the windows in their places by title.** A window of one project or one group
+has an address (`/w/p/<project>`, `/w/g/<group id>`) and a title that begins with
+its name, then the count: `shop: (2) Fix the login`. Those come with the windows
+per project; a kb without them titles every window alike. Then a rule on the title
+does it: the `for_window` line of [`sway.conf`](../contrib/desktop/sway.conf), or
+for Hyprland a rule on the class of a Chromium app window
+([`hyprland.lua`](../contrib/desktop/hyprland.lua)), because Hyprland decides
+before there is a title. On KDE Plasma a window rule can match the title; on GNOME
+this needs an extension.
+
+**A server that must always run** does not belong in a terminal. Give it a systemd
+user unit with `Restart=on-failure`, or a compose service with
+`restart: unless-stopped`. On a machine nobody logs in to, user units start at boot
+only with `loginctl enable-linger`.
 
 ## Another desktop
 

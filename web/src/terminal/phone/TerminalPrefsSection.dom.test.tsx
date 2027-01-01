@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TerminalPrefsSection from "./TerminalPrefsSection";
 import { getPhoneDirectPref, getPhoneSuggestOff, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest } from "./phoneDirectPref";
 import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
+import { resetJumpChordForTest } from "../switcher/jumpChord";
+import { resetSideArrowsForTest, sideArrowsOn } from "../switcher/sideArrows";
 import { getContextLimit } from "../notify/contextFull";
 import { getNotifySays } from "../notify/notifyPref";
 import { resetOpenAsForTest } from "../openAs";
@@ -16,6 +18,7 @@ beforeEach(() => {
   window.localStorage.clear();
   resetPhoneDirectPrefForTest();
   resetPaletteChordForTest();
+  resetJumpChordForTest();
   resetPhoneSuggestForTest();
 });
 afterEach(() => {
@@ -50,7 +53,7 @@ describe("TerminalPrefsSection", () => {
     const caption = byId(m.host, "settings-phone-direct-caption").textContent;
     expect(caption).toBe("On by default. Browser-local. If typing misbehaves on your keyboard, untick this to use the message composer instead.");
     expect(caption).not.toContain("Experimental");
-    expect(maybeById(m.host, "settings-terminal-prefs")?.querySelectorAll('input[type="checkbox"]').length).toBe(2);
+    expect(maybeById(m.host, "settings-terminal-prefs")?.querySelectorAll('input[type="checkbox"]').length).toBe(3);
   });
 });
 
@@ -109,12 +112,84 @@ describe("CMDKEYS: the palette chord select", () => {
     expect([...sel.options].map((o) => o.value)).toEqual([...PALETTE_CHORDS]);
     expect(sel.value).toBe("alt+k");
     act(() => {
-      sel.value = "alt+j";
+      sel.value = "alt+p";
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(window.localStorage.getItem("kb.term.paletteChord")).toBe("alt+j");
-    expect(sel.value).toBe("alt+j");
+    expect(window.localStorage.getItem("kb.term.paletteChord")).toBe("alt+p");
+    expect(sel.value).toBe("alt+p");
     expect(byId(m.host, "settings-palette-chord-caption").textContent).toContain("choose Off");
+  });
+});
+
+describe("KEYJUMP: the key of the list of terminals", () => {
+  const two = (): { palette: HTMLSelectElement; jump: HTMLSelectElement } => {
+    m = mount(<TerminalPrefsSection />);
+    return {
+      palette: byId(m.host, "settings-palette-chord") as HTMLSelectElement,
+      jump: byId(m.host, "settings-jump-chord") as HTMLSelectElement,
+    };
+  };
+  const pick = (sel: HTMLSelectElement, v: string) =>
+    act(() => {
+      sel.value = v;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  const off = (sel: HTMLSelectElement): string[] => [...sel.options].filter((o) => o.disabled).map((o) => o.value);
+
+  it("is Alt+J, can be another of the set or Off, and is kept in this browser", () => {
+    const { jump } = two();
+    expect(jump.value).toBe("alt+j");
+    expect([...jump.options].map((o) => o.value)).toEqual([...PALETTE_CHORDS]);
+    pick(jump, "alt+/");
+    expect(jump.value).toBe("alt+/");
+    expect(window.localStorage.getItem("kb.term.jumpChord")).toBe("alt+/");
+    pick(jump, "off");
+    expect(jump.value).toBe("off");
+    pick(jump, "alt+j");
+    expect(window.localStorage.getItem("kb.term.jumpChord")).toBeNull();
+  });
+
+  it("neither select offers the key of the other, says who has it, and a choice of it changes nothing", () => {
+    const { palette, jump } = two();
+    expect(off(palette)).toEqual(["alt+j"]);
+    expect(off(jump)).toEqual(["alt+k"]);
+    expect([...palette.options].find((o) => o.disabled)!.textContent).toBe("Alt+J (opens the list of terminals)");
+    expect([...jump.options].find((o) => o.disabled)!.textContent).toBe("Alt+K (opens the commands)");
+    pick(jump, "alt+k");
+    pick(palette, "alt+j");
+    expect([palette.value, jump.value]).toEqual(["alt+k", "alt+j"]);
+    // A key that the other leaves is free.
+    pick(jump, "alt+p");
+    expect(off(palette)).toEqual(["alt+p"]);
+    pick(palette, "alt+j");
+    expect([palette.value, jump.value]).toEqual(["alt+j", "alt+p"]);
+  });
+
+  it("commands that had Alt+J keep it; the list says which key it took, and takes Alt+J back once it is free", () => {
+    window.localStorage.setItem("kb.term.paletteChord", "alt+j");
+    const { palette, jump } = two();
+    const caption = (): string => byId(m!.host, "settings-jump-chord-caption").textContent ?? "";
+    expect([palette.value, jump.value]).toEqual(["alt+j", "alt+;"]);
+    expect(caption()).toContain("Alt+J opens the commands, so the list has Alt+;.");
+    pick(palette, "alt+k");
+    expect(jump.value).toBe("alt+j");
+    expect(caption()).not.toContain("so the list has");
+  });
+});
+
+describe("SIDEARROWS: Alt+Left and Alt+Right change terminal", () => {
+  it("is on by default; unticking gives the keys back and is kept, and the caption names the other word keys", () => {
+    resetSideArrowsForTest();
+    m = mount(<TerminalPrefsSection />);
+    const box = byId(m.host, "settings-side-arrows") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(box.closest("label")!.textContent).toContain("Alt+Left and Alt+Right change terminal");
+    expect(byId(m.host, "settings-side-arrows-caption").textContent).toContain("Alt+B and Alt+F");
+    expect(byId(m.host, "settings-side-arrows-caption").textContent).toContain("On a Mac, Option+B and Option+F write a character");
+    act(() => box.click());
+    expect([box.checked, sideArrowsOn(), window.localStorage.getItem("kb.term.sideArrows")]).toEqual([false, false, "0"]);
+    act(() => box.click());
+    expect([box.checked, sideArrowsOn(), window.localStorage.getItem("kb.term.sideArrows")]).toEqual([true, true, null]);
   });
 });
 

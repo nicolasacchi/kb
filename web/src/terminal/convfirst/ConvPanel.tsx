@@ -40,6 +40,7 @@ import { chipText, trustedOwner } from "../gridOwner";
 import { agentName } from "../harnessCaps";
 import { KeepsColours } from "../KeepsColours";
 import { SwitchedWay } from "../SwitchedWay";
+import { GoOnHere } from "../restart/GoOnHere";
 import { WaysMenuContext } from "../ways/context";
 import { WayStartLine } from "../ways/WayStartLine";
 import { useSwitchRows } from "../hub/useSwitchRows";
@@ -421,6 +422,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       <WhenDoneBar termId={termId} count={row.when_done} goOn={row.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
       <SwitchedWay term={row} place="foot" />
+      <GoOnHere termId={termId} place="foot" />
       <WayStartLine term={row} place="foot" />
       {phone ? <AttachStatus termId={termId} inFlow asks={blocked} /> : null}
       <Composer

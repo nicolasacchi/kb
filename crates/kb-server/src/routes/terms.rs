@@ -54,6 +54,7 @@ use crate::terminal::launch_guard::{
     at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, model_unsupported,
     renderer_unsupported, runner_predates_model, runner_predates_renderer, Outcome,
 };
+use crate::terminal::order;
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::ticket::TicketFor;
 use crate::terminal::way;
@@ -371,6 +372,47 @@ pub(crate) struct TermItem {
         ts(optional, type = "\"idle\" | \"agent\" | \"person\"")
     )]
     pub(crate) browser: Option<String>,
+    // Where it stands in the operator's own order (`terminal::order`). `order_id`:
+    // the chain of terminals that go on from one another, and when the first of them
+    // started. `order_at`: its place, absent for one that has none. `order_fixed`:
+    // its block stands still; absent while the order is not known, and from an older
+    // daemon. `order_block`: the place of its block among the blocks, absent while
+    // nobody moved one. Never taken from the runner's reply.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub(crate) order_id: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub(crate) order_since_unix: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub(crate) order_at: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) order_fixed: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub(crate) order_block: Option<u64>,
     // Present (as `true`) while a first message waits for a page that writes it: it
     // was given before the terminal could start (`terminal::clones`).
     #[serde(
@@ -471,6 +513,10 @@ struct TermsList {
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_count: Option<u64>,
+    /// There is something to open again after a restart of the machine; another
+    /// number, and `GET /api/terms/restart` says something else. `null`: there is
+    /// nothing. It is always said, so a page knows an older daemon by its absence.
+    restart_rev: Option<u64>,
     // How many repositories are being fetched or ask to be looked at
     // (`terminal::clones`). Absent for none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -499,6 +545,10 @@ struct LaunchRenderers {
     /// move_in` is on and the runner can do it. Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     move_in: bool,
+    /// A file sent into a terminal can be deleted (`DELETE
+    /// /api/terms/{id}/files/{name}`). Absent for a runner that cannot.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    file_delete: bool,
 }
 
 async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
@@ -527,6 +577,7 @@ async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
         }),
         launch_look: capable(crate::terminal::look::CAPABILITY),
         move_in: capable(crate::terminal::move_in::CAPABILITY),
+        file_delete: capable(crate::terminal::file_delete::CAPABILITY),
     }
 }
 
@@ -1106,6 +1157,7 @@ pub async fn list(
                     let rule = super::sessions::project_rule(&state).await;
                     name_projects(&mut items, &rule, &state.terminals.places);
                     crate::terminal::groups::name_rows(&state, &mut items).await;
+                    crate::terminal::order::name_rows(&state, &mut items).await;
                     session_links::name_rows(&state, &mut items).await;
                     show_given_names(&state, &mut items);
                     state.terminals.clones.name_rows(&mut items);
@@ -1121,6 +1173,7 @@ pub async fn list(
                     dropped_rows,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
+                    restart_rev: state.terminals.restart.rev(),
                     clones: state.terminals.clones.to_show(),
                     renderers,
                 })
@@ -1191,6 +1244,10 @@ struct LaunchBody {
     /// `true`: start although the session runs already ("Go on here anyway").
     /// Absent is `false`: such a start is refused.
     second_copy: Option<bool>,
+    /// The terminal this new one is started in place of, or as a copy of: it stands
+    /// where that one does in the list. Only for a start that names no session.
+    /// Kept by the daemon, never sent to the runner.
+    place_of: Option<String>,
 }
 
 pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
@@ -1432,6 +1489,9 @@ async fn launch_admitted(
     if parsed.group.as_deref().is_some_and(bad_group) {
         return bad(bad_request("invalid group id"));
     }
+    if parsed.place_of.as_deref().is_some_and(|t| !check_id(t)) {
+        return bad(bad_request("invalid place_of"));
+    }
     // HUBGUARD: `max_terms = 0` refuses every launch before the lock or the
     // runner is touched.
     let cap = state.config.read().await.terminal.max_terms();
@@ -1545,7 +1605,12 @@ async fn launch_on_runner(
                 return (runner_err(&code, &message), Outcome::RunnerError)
             }
             Ok(RunnerReply::Ok { data }) => match parse_term_items(&data) {
-                Some(items) => count_live(&items),
+                Some(items) => {
+                    // What ended since the last list gives its place to this start.
+                    let now = chrono::Utc::now().timestamp();
+                    crate::terminal::open_terms::note_list(state, &data, now);
+                    count_live(&items)
+                }
                 None => return (runner_bad_reply(), Outcome::RunnerError),
             },
         };
@@ -1629,6 +1694,17 @@ async fn launch_on_runner(
                 if let Some(answer) = data.as_object_mut() {
                     answer.insert("group_not_saved".to_string(), true.into());
                 }
+            }
+            let copied = parsed.started_from.as_deref();
+            let from = match (way, goes_on) {
+                // A copy up to one message stands next to its origin.
+                (None, Some(sid)) => Some((sid, order::Start::GoesOn)),
+                _ => copied.map(|sid| (sid, order::Start::Beside)),
+            };
+            if let Some((sid, how)) = from {
+                order::started(state, &new_id, sid, how).await;
+            } else if let Some(of) = parsed.place_of.as_deref() {
+                order::in_place(state, &new_id, of).await;
             }
             if let Some(way) = way {
                 way.opened(state, &new_id, &mut data).await;
@@ -1754,47 +1830,57 @@ pub(crate) async fn mint_ticket(
     match terminal_exists(state, id).await {
         Err(e) => e,
         Ok(false) => not_found("no such terminal"),
-        Ok(true) => {
-            let ttl_secs = state.config.read().await.terminal.ticket_ttl_secs();
-            match state.terminals.tickets.mint_for(
-                what,
-                id,
-                &identity.user,
-                Duration::from_secs(ttl_secs),
-                Instant::now(),
-            ) {
-                Ok(token) => {
-                    let browser = browser_of(headers);
-                    state.terminals.tickets.name_browser(&token, browser);
-                    no_store(
-                        axum::Json(TicketResponse {
-                            ticket: token,
-                            expires_in: ttl_secs,
-                            term: id.to_string(),
-                        })
-                        .into_response(),
-                    )
-                }
-                Err(crate::terminal::ticket::TicketError::Full) => no_store(Problem::response(
-                    ERR_TERMINAL_TICKET_FULL,
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too Many Requests",
-                    "ticket table is full".to_string(),
-                )),
-                Err(crate::terminal::ticket::TicketError::Rng) => no_store(Problem::response(
-                    ERR_TERMINAL_TICKET_UNAVAILABLE,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal Server Error",
-                    "ticket mint failed".to_string(),
-                )),
-                Err(_) => no_store(Problem::response(
-                    ERR_TERMINAL_TICKET_UNAVAILABLE,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal Server Error",
-                    "ticket mint failed".to_string(),
-                )),
-            }
+        Ok(true) => ticket_of(state, identity, headers, id, id, what).await,
+    }
+}
+
+/// A ticket for `what`, bound to `key`. Asks nobody whether that is there.
+pub(crate) async fn ticket_of(
+    state: &Arc<KbHandles>,
+    identity: &Identity,
+    headers: &axum::http::HeaderMap,
+    id: &str,
+    key: &str,
+    what: TicketFor,
+) -> Response<Body> {
+    let ttl_secs = state.config.read().await.terminal.ticket_ttl_secs();
+    match state.terminals.tickets.mint_for(
+        what,
+        key,
+        &identity.user,
+        Duration::from_secs(ttl_secs),
+        Instant::now(),
+    ) {
+        Ok(token) => {
+            let browser = browser_of(headers);
+            state.terminals.tickets.name_browser(&token, browser);
+            no_store(
+                axum::Json(TicketResponse {
+                    ticket: token,
+                    expires_in: ttl_secs,
+                    term: id.to_string(),
+                })
+                .into_response(),
+            )
         }
+        Err(crate::terminal::ticket::TicketError::Full) => no_store(Problem::response(
+            ERR_TERMINAL_TICKET_FULL,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too Many Requests",
+            "ticket table is full".to_string(),
+        )),
+        Err(crate::terminal::ticket::TicketError::Rng) => no_store(Problem::response(
+            ERR_TERMINAL_TICKET_UNAVAILABLE,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "ticket mint failed".to_string(),
+        )),
+        Err(_) => no_store(Problem::response(
+            ERR_TERMINAL_TICKET_UNAVAILABLE,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "ticket mint failed".to_string(),
+        )),
     }
 }
 
@@ -2518,6 +2604,7 @@ pub async fn kill(
         if matches!(reply, RunnerReply::Ok { .. }) {
             // The leftovers are gone: the same `term.ended` a stale kill
             // emits. No viewer exists for a holder that did not answer.
+            state.terminals.pause.open.note_end(&id);
             crate::terminal::events::emit_ended(&state, &id, None);
         }
         return relay(reply);
@@ -2532,6 +2619,7 @@ pub async fn kill(
             .and_then(|v| v.as_i64())
             // Out of range: skip the code, never wrap it.
             .and_then(|c| i32::try_from(c).ok());
+        state.terminals.pause.open.note_end(&id);
         crate::terminal::events::emit_ended(&state, &id, exit_code);
         // Best-effort: the kill path closes viewers server-side,
         // but an explicit close keeps a stale hidden client from

@@ -1,7 +1,8 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
 // End / Remove button (Remove for a pane reported dead or a stale row, which is
 // removed reap-only so one that answers is never ended; a live row reads End), and an "Actions" menu with
-// Restart (ended rows), Review changes, Open beside, Move to group, Duplicate, Rename and Copy attach command.
+// Restart (ended rows), Review changes, Open beside, Move up / down (in a list
+// that can be put in order), Move to group, Duplicate, Rename and Copy attach command.
 // Open beside puts this terminal on one page with the one this tab looked at
 // last (`split/`), and is disabled while there is none. Labels and pins are
 // saved on the runner and show on every device; for a runner that cannot keep
@@ -17,7 +18,7 @@
 // the terminal's title ("End <title>"); the visible word stays first in it. The
 // pin is ONE toggle with one name: its state is `aria-pressed`, never the label.
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
@@ -25,6 +26,8 @@ import { openChanges } from "../changesview/changesUrl";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen, pressOf, type Press } from "../focusIntent";
 import { besideAnchor, openBeside } from "../split/splitPage";
+import { isFixed, keepsOrder } from "../order/ownOrder";
+import { RowOrderContext } from "../order/useRowOrder";
 import { formatBytes, pauseCopy } from "../pause/pauseCopy";
 import { canPauseNow, canResume, endedKind } from "../pause/pauseModel";
 import { GO_ON_LABEL, GO_ON_OFF_LABEL, GO_ON_TITLE, saysThatItFailed, useGoOnSwitch } from "../goOn/goOn";
@@ -45,6 +48,12 @@ import "./hubActions.css";
  * ~12 wide, so the box is drawn larger than the 14 px default to match its visual weight.
  */
 const PIN_PX = 18;
+
+/** Up or down in the list the row is in. */
+const MOVES = [
+  [-1, "Move up", "hub-act-up"],
+  [1, "Move down", "hub-act-down"],
+] as const;
 
 /** The menu hangs under its row. It opens upwards when the window ends before it does and there is more room above. */
 function placeMenu(menu: HTMLDivElement | null): void {
@@ -98,6 +107,17 @@ export function HubRowActions({
   // A resumable row restarts through Resume, not through the old Restart.
   const showRestart = ended && !resumable;
   const endWord = acts.remove ? "Remove" : "End";
+  const list = useContext(RowOrderContext);
+  const order = list !== null && !ended && keepsOrder(row) ? list : null;
+  const moveRow = (dir: 1 | -1): void => {
+    order?.move(term.id, dir);
+    focusRowMenu(term.id);
+  };
+  const pin = (): void => {
+    // Its list stands still, so a pin alone would leave it where it is.
+    if (!row.pinned && isFixed(row)) order?.toTop(term.id);
+    ctl.pin();
+  };
   const phone = useIsMobile();
   // A holder that is not answering cannot hear End or Remove: both stay out of the menu while it is so.
   const canEnd = ctl.canEnd && (acts.end || acts.remove) && term.unresponsive !== true;
@@ -235,7 +255,7 @@ export function HubRowActions({
             aria-pressed={row.pinned}
             aria-label={`Pin ${row.title}`}
             title={row.term.pinned === undefined ? "Pin to the top (this browser only)" : "Pin to the top"}
-            onClick={ctl.pin}
+            onClick={pin}
           >
             <Icon.Pin aria-hidden="true" width={PIN_PX} height={PIN_PX} />
           </button>
@@ -375,12 +395,27 @@ export function HubRowActions({
                 data-pinned={row.pinned ? "1" : "0"}
                 onClick={() => {
                   dismiss();
-                  ctl.pin();
+                  pin();
                 }}
               >
                 <Icon.Pin aria-hidden="true" />
                 <span>{row.pinned ? "Unpin" : "Pin to the top"}</span>
               </button>
+              {order === null
+                ? null
+                : MOVES.map(([dir, label, id]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="kb-hubsheet__item"
+                      data-testid={id}
+                      disabled={!order.canMove(term.id, dir)}
+                      onClick={() => dismiss(() => moveRow(dir))}
+                    >
+                      {dir === -1 ? <Icon.ArrowUp aria-hidden="true" /> : <Icon.ArrowDown aria-hidden="true" />}
+                      <span>{label}</span>
+                    </button>
+                  ))}
               {hasGroups ? (
                 <button
                   type="button"
@@ -583,6 +618,21 @@ export function HubRowActions({
             Open beside
             {anchor === null ? <span className="kb-hubact__why"> (open another terminal first)</span> : null}
           </button>
+          {order === null
+            ? null
+            : MOVES.map(([dir, label, id]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="menuitem"
+                  className="kb-hubact__item"
+                  data-testid={id}
+                  disabled={!order.canMove(term.id, dir)}
+                  onClick={pick(() => moveRow(dir))}
+                >
+                  {label}
+                </button>
+              ))}
           {hasGroups ? (
             <button
               type="button"

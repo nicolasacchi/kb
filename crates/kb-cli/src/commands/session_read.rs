@@ -1065,6 +1065,15 @@ pub(super) fn render_item(it: &serde_json::Value) -> Option<String> {
             "⌁ memories: {} injected",
             it["items"].as_array().map(|a| a.len()).unwrap_or(0)
         )),
+        // PEERMSG: another session's words, or words to one.
+        "PeerMessage" => Some(format!(
+            "{}: {}",
+            kb_core::sessions::view::peer_label(
+                it["sent"].as_bool().unwrap_or(false),
+                it["name"].as_str(),
+            ),
+            truncate(it["text"].as_str().unwrap_or("").trim(), 90)
+        )),
         "SystemReminder" => Some(format!(
             "ⓘ {}",
             truncate(it["preview"].as_str().unwrap_or(""), 60)
@@ -1586,6 +1595,27 @@ mod tests {
         });
         let line = render_item(&valid).expect("Image renders a line");
         assert_eq!(line, "▣ [image image/png]");
+    }
+
+    #[test]
+    fn a_message_between_sessions_says_whose_it_is() {
+        let wire = view_wire_for_fixture("peer-messages");
+        let turns = wire["turns"].as_array().unwrap();
+        let lines: Vec<String> = turns
+            .iter()
+            .flat_map(|t| t["items"].as_array().unwrap())
+            .filter(|i| i["item"] == "PeerMessage")
+            .filter_map(render_item)
+            .collect();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert!(
+            lines[0].starts_with("Message from Fence <b>plan</b>: The fence is dry."),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"Message to Garden path: The shed is done.".to_string()),
+            "{lines:?}"
+        );
     }
 
     #[test]

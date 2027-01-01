@@ -49,6 +49,7 @@ import {
 import { fetchSession } from "../../api/sessions";
 import { sse } from "../../api/sse";
 import { artifactOrigin, isOriginOfArtifact } from "../../lib/artifactHost";
+import { ARTIFACT_SANDBOX } from "../../lib/artifactSandbox";
 import { artifactHref } from "../../lib/artifactHref";
 import { artifactSrcAt } from "../../lib/asOf";
 import {
@@ -79,16 +80,6 @@ import PeekCard, {
   type PeekTarget,
 } from "../PeekCard";
 
-// Iframe sandbox flags — must match kb_core::iframe::SANDBOX_FLAGS so
-// the artifact origin's own probe behaves consistently with the daemon's
-// injected probe. allow-same-origin lets localStorage work; the
-// `<id>.artifacts.<root>` origin is kept distinct from the parent.
-// allow-popups-to-escape-sandbox is what lets a ctrl/⌘/middle-clicked link
-// inside an artifact open a *clean* (non-sandbox-inheriting) top-level tab,
-// which the daemon-injected bounce then redirects to the kb SPA wrapper.
-const SANDBOX =
-  "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox " +
-  "allow-forms allow-modals allow-downloads";
 
 // link-flow — how long a plain hover inside the artifact must settle before
 // the peek card appears. Longer than the Alt-hover trigger's 300ms
@@ -2174,7 +2165,7 @@ export default function ArtifactPane({
               className="detail__frame"
               title={doc?.title || `artifact ${id}`}
               src={artifactUrl}
-              sandbox={SANDBOX}
+              sandbox={ARTIFACT_SANDBOX}
               onLoad={() => {
                 // A new document: the old ack described a page that is gone.
                 reading.onFrameLoad();

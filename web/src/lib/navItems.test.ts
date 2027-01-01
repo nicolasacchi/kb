@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { keepScope } from "../terminal/hub/scopeHere";
 import {
   LISTS_TABS,
   NAV_ITEMS,
@@ -76,6 +77,24 @@ describe("NAV_ITEMS (MENU5: five doors)", () => {
       terminals: "/terminals",
     });
     expect(NAV_ITEMS.find((i) => i.id === "library")!.href({ kb: null })).toBe("/");
+  });
+
+  it("Terminals keeps what this window is about, and leads to its last terminal from a page that shows none", () => {
+    const door = NAV_ITEMS.find((i) => i.id === "terminals")!;
+    expect(door.state?.("/search")).toBeUndefined();
+    keepScope("/terminals", "?project=kb");
+    try {
+      expect(door.href({ kb: null })).toBe("/terminals?project=kb");
+      expect(door.state?.("/search")).toEqual({ openLast: true });
+      expect(door.state?.("/terminals/_review")).toEqual({ openLast: true });
+      // From a terminal the door is the way to the list.
+      expect(door.state?.("/terminals/t1")).toBeUndefined();
+      expect(door.state?.("/terminals")).toBeUndefined();
+      // On a phone a project is a filter of one page.
+      expect(door.href({ kb: null, everything: true })).toBe("/terminals");
+    } finally {
+      keepScope("/terminals", "");
+    }
   });
 
   it("keeps the e2e hooks the old tabs carried", () => {

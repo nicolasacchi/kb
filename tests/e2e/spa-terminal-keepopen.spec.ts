@@ -77,7 +77,7 @@ async function live(page: Page): Promise<void> {
 }
 
 async function switchTo(page: Page, id: string): Promise<void> {
-  await page.locator(`[data-testid="hub-rail-mark"][data-term="${id}"]`).click();
+  await page.locator(`[data-testid="switch-row"][data-term="${id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`/terminals/${id}$`));
   await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-term", id);
 }

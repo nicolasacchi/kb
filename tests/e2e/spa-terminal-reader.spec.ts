@@ -786,6 +786,33 @@ test.describe("READER covers the page, desktop shell 1440x720", () => {
     await closeReader(page);
     await expect.poll(pageTakesFocus).toEqual([true, true]);
   });
+
+  test("KEYJUMP: over the whole window, where there is no title bar, the key opens the list of terminals above it; Escape gives the keyboard back", async ({ page }) => {
+    const { stats } = await open(page, { shell: true, mode: "full" });
+    await openReader(page);
+    expect(await readerMode(page)).toBe("full");
+    const pop = page.getByTestId("kb-term-switcher-pop");
+    const field = page.getByTestId("kb-term-switcher-field");
+    for (const at of [page.locator(READER_CLOSE), page.locator(TEXTAREA)]) {
+      await at.focus();
+      await page.keyboard.press("Alt+j");
+      await expect(field).toBeFocused();
+      await expect(pop).toBeInViewport({ ratio: 1 });
+      // Nothing of the reader lies over it, and nothing else of the title bar came with it.
+      const hit = await field.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === el;
+      });
+      expect(hit).toBe(true);
+      await expect(page.getByTestId("kb-term-switcher-btn")).toBeHidden();
+      await expect(page.locator(BAR_CONVERSATION)).toBeHidden();
+      await page.keyboard.press("Escape");
+      await expect(pop).toHaveCount(0);
+      await expect(at).toBeFocused();
+    }
+    expect(await readerMode(page)).toBe("full");
+    expect(typedInto(stats)).toBe("");
+  });
 });
 
 test.describe("READER coming back, desktop shell 1280x720", () => {

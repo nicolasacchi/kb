@@ -3,5 +3,7 @@
 /**
  * Closed class of a swallowed per-corpus query failure.
  * The raw lance/io message is never echoed — it carries fragment ids and paths.
+ * `reembed`: nothing failed. The corpus got another model and most of its
+ * vectors are still from the one before, so it answered by words.
  */
-export type QueryErrorClass = "index_fragment" | "timeout" | "storage" | "embed" | "other";
+export type QueryErrorClass = "index_fragment" | "timeout" | "storage" | "embed" | "reembed" | "other";

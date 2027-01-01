@@ -14,6 +14,9 @@ vi.mock("../../lib/toast", () => ({ toast: { info, ok: vi.fn(), err: vi.fn() } }
 import { PAUSE_BATCH_MS, PauseNotifier } from "./usePauseNotifications";
 import { TERM_MEMORY_KEY } from "./usePause";
 import { endedOf } from "./pauseTestKit";
+import { FakeLocks, installLocks } from "../notify/pageLocksKit";
+import { notePlaces } from "../notify/places";
+import { __resetPages, sayPage } from "../notify/windows";
 
 const mem = (o: Partial<TermMemoryView>): TermMemoryView => ({
   mode: "on",
@@ -113,5 +116,25 @@ describe("PauseNotifier", () => {
     await setMem({ notify: false });
     await batch();
     expect(info).not.toHaveBeenCalled();
+  });
+
+  it("with a window for each project, each says its own pauses, and one of them that memory is short", async () => {
+    const locks = new FakeLocks();
+    const uninstall = installLocks(locks);
+    notePlaces([
+      { term: { id: "a" }, project: "alpha", group: null },
+      { term: { id: "b" }, project: "beta", group: null },
+    ]);
+    sayPage({ here: false, hub: true, terms: [], scope: "project:alpha", covers: false, seen: true });
+    locks.open({ id: "0", hub: true, scope: "project:beta", covers: false, seen: true });
+    start(true);
+    show([row("a", true), row("b", true)]);
+    await batch();
+    expect(info).toHaveBeenCalledTimes(1);
+    await setMem({ state: "tight", nothing_idle: true });
+    expect(info).toHaveBeenCalledTimes(1);
+    __resetPages();
+    uninstall();
+    notePlaces([]);
   });
 });

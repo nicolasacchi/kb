@@ -121,6 +121,8 @@ pub async fn serve(
             None if is_client_route(trimmed) => {
                 serve_artifact_shell(spa_dist, &state, trimmed, query, view()).await
             }
+            // A project can be named after a folder with a dot in it.
+            None if is_window_entry(trimmed) => plain_shell(spa_dist).await,
             None => not_found(),
         }
     } else if is_client_route(trimmed) {
@@ -494,6 +496,12 @@ fn refuse_framing(headers: &mut HeaderMap) {
 /// sub-page filename like `01-timeline.html`.
 fn is_client_route(trimmed: &str) -> bool {
     trimmed.starts_with("a/")
+}
+
+/// `/w/p/{project}` and `/w/g/{group}`: the way into a window that is about
+/// one project or one named group. The page goes on at `/terminals` at once.
+fn is_window_entry(trimmed: &str) -> bool {
+    trimmed.starts_with("w/p/") || trimmed.starts_with("w/g/")
 }
 
 fn read_asset(root: &Path, candidate: &Path, request: &HeaderMap) -> Option<Response<Body>> {

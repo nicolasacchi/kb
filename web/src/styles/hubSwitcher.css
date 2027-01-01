@@ -1,12 +1,12 @@
-/* HUBSWITCH - the switcher column on /terminals/:id and the attention marks.
-   Tokens only; sizes in rem/tokens. */
+/* HUBSWITCH - the left column of terminals on /terminals/:id and the attention marks.
+   Tokens only. The column's own widths are px, not rem or --pad: `columnLevels.ts` says what fits at which px. */
 .kb-hubframe {
-  --hub-switch-w: 18rem;
   position: relative;
   display: grid;
-  grid-template-columns: var(--hub-switch-w) minmax(0, 1fr);
+  /* `--hub-col-w` is written by HubFrame, and by ColumnEdge while the edge is dragged. Nothing here has a
+     transition: the column is where the pointer is, or at once where a control puts it. */
+  grid-template-columns: var(--hub-col-w, 84px) minmax(0, 1fr);
   align-items: start;
-  gap: var(--pad-2);
   min-width: 0;
 }
 /* The browser gives a button or an input its own font: on a terminal's page they take the page's. `:where`
@@ -18,278 +18,35 @@
 .kb-hubframe[data-phone="1"] {
   display: block;
 }
-
-/* Collapsed (every desktop width): a 44 px rail in its OWN first column (never laid over the shell): the
-   handle, one tile per terminal (each a link that switches), one button for the ended ones and two links at
-   the foot. */
-.kb-hubframe[data-rail="1"] {
-  grid-template-columns: 44px minmax(0, 1fr);
-  gap: 0;
-}
-.kb-hubframe[data-rail="1"] > .kb-hubframe__side {
-  align-items: center;
-  width: 44px;
-  padding: var(--pad-2) 0;
-}
-/* The rail is 19 px wider than the 25 px handle it replaced, and the shell pays that back from its own
-   gutters so a wide grid keeps its room (201x48 at font 9 is 1005 px: it must fit beside the open panel at
-   1440 wide). The rail's column is the left gutter (a tile's box ends 4 px before the shell), the right
-   gutter is --pad-2, and so is the gap to the open panel: 20 px back with the panel open, 12 without. */
-.kb-hubframe[data-rail="1"] .kb-termshell {
+/* At every width the column is the shell's left gutter: its rows end 4 px before the terminal. The right gutter
+   and the gap to an open panel are --pad-2 (paneRoom.ts counts with these). */
+.kb-hubframe:not([data-phone="1"]) .kb-termshell {
   padding-right: var(--pad-2);
   padding-left: 0;
 }
-.kb-hubframe[data-rail="1"] .kb-termshell[data-rail="open"] .kb-termshell__body {
+.kb-hubframe:not([data-phone="1"]) .kb-termshell[data-rail="open"] .kb-termshell__body {
   gap: var(--pad-2);
-}
-.kb-hubrail {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--pad-1);
-  min-height: 0;
-  width: 44px;
-}
-/* Only the marks scroll: the needs count above and the links at the foot stay in sight. The scrollbar is
-   hidden (it would squeeze a 44 px column), so an edge with more marks beyond it fades out instead: HubRail
-   sets data-fade-top / data-fade-bottom from the scroll position. The mask's colour is never seen (only its
-   alpha is used); the fade is as long as RAIL_FADE_PX in railModel.ts. */
-.kb-hubrail__marks {
-  --hubrail-fade: 24px;
-  display: flex;
-  flex: 0 1 auto;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--pad-1);
-  width: 100%;
-  min-height: 0;
-  padding: var(--pad-1) 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scroll-padding-block: var(--hubrail-fade);
-  scrollbar-width: none;
-}
-.kb-hubrail__marks[data-fade-top] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--ink) var(--hubrail-fade));
-  mask-image: linear-gradient(to bottom, transparent, var(--ink) var(--hubrail-fade));
-}
-.kb-hubrail__marks[data-fade-bottom] {
-  -webkit-mask-image: linear-gradient(to top, transparent, var(--ink) var(--hubrail-fade));
-  mask-image: linear-gradient(to top, transparent, var(--ink) var(--hubrail-fade));
-}
-.kb-hubrail__marks[data-fade-top][data-fade-bottom] {
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    var(--ink) var(--hubrail-fade),
-    var(--ink) calc(100% - var(--hubrail-fade)),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    var(--ink) var(--hubrail-fade),
-    var(--ink) calc(100% - var(--hubrail-fade)),
-    transparent
-  );
-}
-/* A terminal's tile: its two letters at the top on a quiet tint of its project's colour (`--hubrail-hue`, set
-   by HubRail), the state mark in the bottom corner. The letters are in the text ink, 4.5:1 or more on every
-   tint in every theme (railTiles.contrast.test.ts reads the share below). */
-.kb-hubrail__mark {
-  position: relative;
-  box-sizing: border-box;
-  display: inline-flex;
-  flex: none;
-  align-items: flex-start;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding-top: 4px;
-  border: 1px solid color-mix(in srgb, var(--hubrail-hue) 45%, var(--bg));
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--hubrail-hue) 16%, var(--bg));
-  color: var(--ink);
-  text-decoration: none;
-}
-.kb-hubrail__letters {
-  font-size: var(--fs-md);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-/* The state stands on the page ground, cut out of the tile: there every mark is at 3:1 or more. */
-.kb-hubrail__state {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  padding: 1px;
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  line-height: 0;
-}
-.kb-hubrail__link,
-.kb-hubrail__ended {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--ink-mute);
-  text-decoration: none;
-}
-/* The ended terminals, all in one: their mark over how many they are. */
-.kb-hubrail__ended {
-  flex-direction: column;
-  gap: 2px;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  background: transparent;
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  cursor: pointer;
-}
-.kb-hubrail__link:hover,
-.kb-hubrail__ended:hover {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-/* The tile keeps its colour under the pointer; its outline answers. */
-.kb-hubrail__mark:hover {
-  border-color: var(--ink-mute);
-  text-decoration: none;
-}
-/* An ended terminal that keeps its tile has no colour. */
-.kb-hubrail__mark[data-run="ended"] {
-  background: transparent;
-  color: var(--ink-mute);
-}
-/* The open terminal: the one tile in the accent, with a frame around it and a bar on its outer edge. */
-.kb-hubrail__mark[aria-current="page"] {
-  border-color: var(--accent-bor);
-  background: var(--accent-bg);
-  box-shadow:
-    inset 3px 0 0 var(--accent),
-    0 0 0 1px var(--accent);
-}
-/* The other terminal of the page: the outline of the open one, with neither its fill nor its bar. */
-.kb-hubrail__mark[data-beside] {
-  border-color: var(--accent);
-  border-style: dashed;
-}
-/* Keyboard focus is a 2 px ring standing clear of the box. On the open terminal's mark, whose box is
-   already accent, the ring is the text ink, so focus never reads as "selected a little more". */
-.kb-hubrail__mark:focus-visible,
-.kb-hubrail__ended:focus-visible,
-.kb-hubrail__link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.kb-hubrail__mark[aria-current="page"]:focus-visible {
-  outline-color: var(--ink);
-}
-/* Attention on the tile's top corner, clear of its letters and of the state below: asks is a solid disc,
-   finished a hollow ring (shape, then colour). */
-.kb-hubrail__dot {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  box-sizing: border-box;
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--warn);
-  border-radius: var(--radius-pill);
-  background: var(--warn);
-  /* A gap of ground between the dot and the tile's outline or the open one's frame. */
-  box-shadow: 0 0 0 1px var(--bg);
-}
-.kb-hubrail__dot[data-kind="finished"] {
-  border-color: var(--accent);
-  background: var(--bg);
-}
-.kb-hubrail__sep {
-  flex: none;
-  width: 20px;
-  height: 1px;
-  margin: var(--pad-1) 0;
-  background: var(--rule-hi);
-}
-/* The terminals this tab holds, as one labelled group. A column of its own keeps the marks on the axis and
-   the spacing of the others; the hairline after it is the ordinary separator. */
-.kb-hubrail__open {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--pad-1);
-}
-.kb-hubrail__foot {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--pad-1);
-  margin-top: auto;
-  padding-top: var(--pad-1);
-  border-top: 1px solid var(--rule);
-}
-.kb-hubrail__needs {
-  min-width: 20px;
-  padding: 0 var(--pad-1);
-  border: 1px solid var(--warn);
-  border-radius: var(--radius-pill);
-  color: var(--warn);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  line-height: 1.6;
-  text-align: center;
-}
-.kb-hubrail__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 .kb-hubframe__side {
   position: sticky;
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--pad-1);
   max-height: 100dvh;
   min-width: 0;
-  padding: var(--pad-2) 0 var(--pad-2) var(--pad-3);
-}
-.kb-hubframe__panel {
-  min-height: 0;
-  overflow-y: auto;
-}
-.kb-hubframe__panel[hidden] {
-  display: none;
+  padding: var(--pad-2) 0;
 }
 .kb-hubframe__main {
   min-width: 0;
 }
-/* The handle is an icon button in every mode (never rotated text). It is exactly as wide as the rotated
-   tab it replaced (25 px), so the shell keeps the room it had: the terminal-page caps in the desktop
-   probe and the panel's "Fit to window" grid at 1440 wide are both functions of that width. */
+/* The handle: an icon button that goes to the next size. */
 .kb-hubframe__toggle {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  align-self: flex-start;
-  width: 25px;
-  height: 32px;
-  min-height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
@@ -297,151 +54,165 @@
   color: var(--ink);
   cursor: pointer;
 }
-/* Over the rail the handle sits on the marks' axis. */
-.kb-hubframe[data-rail="1"] .kb-hubframe__toggle {
-  align-self: center;
-}
-
 .kb-hubframe__toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-/* A row fills the scrolling panel edge to edge, so its ring is drawn inside the box (an outer one would be
-   clipped): 2 px over the 1 px border. On the open terminal's row, whose border and fill are already
-   accent, the ring is the text ink. */
-.kb-hubsw__row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+/* The edge that is dragged: the column's gutter, and one px of the row and of the terminal's frame beside it. Not more
+   of the terminal: a wheel over its frame scrolls the terminal. */
+.kb-hubframe__edge {
+  position: absolute;
+  z-index: var(--z-bar);
+  top: 0;
+  bottom: 0;
+  left: calc(var(--hub-col-w, 84px) - 5px);
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
 }
-.kb-hubsw__row[aria-current="page"]:focus-visible {
-  outline-color: var(--ink);
+.kb-hubframe__edge::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 22px);
+  left: 1px;
+  width: 3px;
+  height: 44px;
+  border-radius: var(--radius-pill);
+  background: var(--ink-mute);
+}
+.kb-hubframe__edge:hover::after,
+.kb-hubframe__edge[data-dragging]::after {
+  background: var(--accent);
+}
+.kb-hubframe__edge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+@media (pointer: coarse) {
+  /* Around the grip only: along the whole edge it would take the taps of the rows. */
+  .kb-hubframe__edge::before {
+    content: "";
+    position: absolute;
+    top: calc(50% - 48px);
+    left: -9px;
+    width: 24px;
+    height: 96px;
+  }
 }
 
 .kb-hubsw {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--pad-2);
+  gap: var(--pad-1);
   min-width: 0;
+  min-height: 0;
 }
 .kb-hubsw__head {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--pad-1) var(--pad-2);
-}
-/* An open row's Disconnect control: over the row's top right corner, always drawn (never on hover only), with
-   the name line kept clear of it. It is a sibling of the row's link, so pressing it never opens the terminal. */
-.kb-hubsw__item--open,
-.kb-hubsw__item--beside {
-  position: relative;
-}
-.kb-hubsw__item--open > .kb-hubsw__row > :first-child,
-.kb-hubsw__item--beside > .kb-hubsw__row > :first-child {
-  padding-right: 24px;
-}
-.kb-hubsw__item--open.kb-hubsw__item--beside > .kb-hubsw__row > :first-child {
-  padding-right: 48px;
-}
-.kb-hubsw__close {
-  position: absolute;
-  top: var(--pad-1);
-  right: var(--pad-1);
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
+  gap: var(--pad-1) 6px;
+  padding: 0 4px;
+}
+.kb-hubsw__count {
+  margin-left: auto;
   color: var(--ink-mute);
-  cursor: pointer;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
 }
-/* "Open beside" stands in the same corner, to the left of Disconnect where a row has both. */
-.kb-hubsw__item--open > .kb-hubsw__close--beside {
-  right: calc(var(--pad-1) + 24px);
-}
-/* On a tinted row the muted ink is too quiet: the same rule as --hubsw-quiet below. */
-.kb-hubsw__row[aria-current="page"] ~ .kb-hubsw__close,
-.kb-hubsw__row[data-run="needs"] ~ .kb-hubsw__close {
-  color: var(--ink);
-}
-.kb-hubsw__close:hover {
-  background: var(--bg-card-hi);
-  color: var(--ink);
-}
-.kb-hubsw__close:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: -2px;
-}
-@media (pointer: coarse) {
-  .kb-hubsw__item--open > .kb-hubsw__row,
-  .kb-hubsw__item--beside > .kb-hubsw__row {
-    padding-right: var(--touch-min);
-  }
-  .kb-hubsw__item--open.kb-hubsw__item--beside > .kb-hubsw__row {
-    padding-right: calc(2 * var(--touch-min));
-  }
-  .kb-hubsw__item--open > .kb-hubsw__row > :first-child,
-  .kb-hubsw__item--beside > .kb-hubsw__row > :first-child,
-  .kb-hubsw__item--open.kb-hubsw__item--beside > .kb-hubsw__row > :first-child {
-    padding-right: 0;
-  }
-  .kb-hubsw__close {
-    top: 0;
-    right: 0;
-    width: var(--touch-min);
-    height: var(--touch-min);
-  }
-  .kb-hubsw__item--open > .kb-hubsw__close--beside {
-    right: var(--touch-min);
-  }
+.kb-hubsw__count.is-needs {
+  color: var(--warn);
 }
 /* How many live terminals are in each state, under the title line. */
 .kb-hubsw__tally {
   flex: 1 0 100%;
   min-width: 0;
 }
-.kb-hubsw__title {
-  font-size: var(--fs-md);
-  font-weight: 600;
+
+/* Only the rows scroll: the head above and the links at the foot stay in sight. The scrollbar is hidden (it would
+   squeeze a small column), so an edge with more rows beyond it fades out instead: useRailScroll sets data-fade-top /
+   data-fade-bottom from the scroll position. The mask's colour is never seen (only its alpha is used); the fade is as
+   long as RAIL_FADE_PX in railModel.ts. */
+.kb-hubsw__scroll {
+  --hubsw-fade: 24px;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-height: 0;
+  padding: 4px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--hubsw-fade);
+  scrollbar-width: none;
 }
-.kb-hubsw__count {
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
+.kb-hubsw__scroll > * {
+  flex: none;
 }
-.kb-hubsw__count.is-needs {
-  color: var(--warn);
+.kb-hubsw__scroll[data-fade-top] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--ink) var(--hubsw-fade));
+  mask-image: linear-gradient(to bottom, transparent, var(--ink) var(--hubsw-fade));
+}
+.kb-hubsw__scroll[data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(to top, transparent, var(--ink) var(--hubsw-fade));
+  mask-image: linear-gradient(to top, transparent, var(--ink) var(--hubsw-fade));
+}
+.kb-hubsw__scroll[data-fade-top][data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--ink) var(--hubsw-fade),
+    var(--ink) calc(100% - var(--hubsw-fade)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--ink) var(--hubsw-fade),
+    var(--ink) calc(100% - var(--hubsw-fade)),
+    transparent
+  );
+}
+/* An open menu of a heading hangs over the column's foot, where a mask would cut it. */
+.kb-hubframe .kb-hubsw__scroll:is([data-fade-top], [data-fade-bottom]):has([role="menu"]) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.kb-hubsw__group {
+  min-width: 0;
 }
 .kb-hubsw__grouphead {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--pad-2);
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   margin: 0 0 var(--pad-1);
 }
+/* The name of a project or a group, as it is written. */
+.kb-hubsw__heading {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .kb-hubsw__summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.kb-hubsw__heading {
-  flex: none;
-  margin: 0;
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.kb-hubsw__group {
-  min-width: 0;
 }
 .kb-hubsw__list {
   display: flex;
@@ -451,21 +222,28 @@
   padding: 0;
   list-style: none;
 }
-/* --hubsw-quiet is the ink of a row's small secondary text (project and harness, the context reading). It
-   is the muted ink on a plain row and the full ink where the row is tinted or asks for the reader, so that
-   text stays at 4.5:1 or more in every theme (hubSwitcherContrast.test.ts measures the four shipped ones). */
+.kb-hubsw__item {
+  position: relative;
+  min-width: 0;
+}
+.kb-hubsw__item[data-folded] {
+  display: none;
+}
+/* --hubsw-quiet is the ink of a row's small secondary text (state, project, program, the context reading). It is the
+   muted ink on a plain row and the full ink where the row is tinted or asks for the reader, so that text stays at
+   4.5:1 or more in every theme (hubSwitcherContrast.test.ts). --hubsw-hue is the project's colour, set by the row. */
 .kb-hubsw__row {
   --hubsw-quiet: var(--ink-mute);
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--pad-1);
-  padding: var(--pad-2);
+  box-sizing: border-box;
+  padding: 4px 5px;
   border: 1px solid var(--rule);
-  border-left-width: 3px;
   border-radius: var(--radius-md);
   background: var(--bg-card);
   color: var(--ink);
-  /* A right-to-left name or activity starts at the row's edge, under and over its state, not at the far one. */
+  /* A right-to-left name or activity starts at the row's edge, under its state, not at the far one. */
   text-align: left;
   text-decoration: none;
 }
@@ -474,36 +252,21 @@
   background: var(--bg-card-hi);
   text-decoration: none;
 }
-/* The open terminal: outlined and filled. Its left edge still takes the run colour below. */
+/* The open terminal: outlined and filled. */
 .kb-hubsw__row[aria-current="page"] {
   --hubsw-quiet: var(--ink);
   border-color: var(--accent-bor);
   background: var(--accent-bg);
 }
-/* The other terminal of the page: outlined, not filled, and it says so in words. */
+/* The other terminal of the page: outlined, not filled. In the large column it says so in words. */
 .kb-hubsw__row[data-beside] {
-  border-color: var(--accent-bor);
-}
-.kb-hubsw__onpage {
-  padding: 0 var(--pad-2);
-  border: 1px solid var(--accent-bor);
-  border-radius: var(--radius-pill);
-  color: var(--ink);
-  font-size: var(--fs-xs);
-  line-height: 1.6;
-}
-.kb-hubsw__row[aria-current="page"] .kb-hubsw__name {
-  font-weight: 600;
-}
-/* The run state on the row's left edge (the badge beside it says the word). */
-.kb-hubsw__row[data-run="working"] {
-  border-left-color: var(--ok);
+  border-color: var(--accent);
+  border-style: dashed;
 }
 .kb-hubsw__row[data-run="needs"] {
   --hubsw-quiet: var(--ink);
-  border-left-color: var(--warn);
 }
-/* A completed terminal's row is quiet throughout, and never tinted: the muted ink is on the page ground. */
+/* An ended terminal's row is quiet throughout, and never tinted: the muted ink is on the page ground. */
 .kb-hubsw__row[data-run="ended"] {
   --hubsw-quiet: var(--ink-mute);
   background: transparent;
@@ -512,30 +275,125 @@
 .kb-hubsw__row[data-run="ended"]:hover {
   background: var(--bg-card);
 }
-.kb-hubsw__top {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-2);
-  min-width: 0;
+/* A row is 4 px from the column's edges, so its ring is drawn inside the box: 2 px over the 1 px border. On the open
+   terminal's row, whose border and fill are already accent, the ring is the text ink. */
+.kb-hubsw__row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-.kb-hubsw__name {
-  flex: 1 1 auto;
+.kb-hubsw__row[aria-current="page"]:focus-visible {
+  outline-color: var(--ink);
+}
+
+/* The first line: picture, number, project, state. It comes after the name in the page (`order`), for who hears it. */
+.kb-hubsw__first {
+  display: flex;
+  order: -1;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.kb-projicon {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+.kb-hubsw__icon {
+  flex: none;
+  color: var(--hubsw-hue);
+}
+/* On the accent the project's colour alone can be too weak. */
+.kb-hubsw__row[aria-current="page"] .kb-hubsw__icon {
+  color: color-mix(in srgb, var(--hubsw-hue) 60%, var(--ink));
+}
+.kb-hubsw__row[data-run="ended"] .kb-hubsw__icon {
+  color: var(--ink-mute);
+}
+.kb-hubsw__number {
+  flex: none;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.kb-hubsw__project {
+  flex: 0 1 auto;
+  order: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--fs-md);
+  color: var(--hubsw-quiet);
+  font-size: var(--fs-xs);
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+/* The state: its mark, and the words for which there is room, at the line's end. No pill: the row is one already. */
+.kb-hubsw__row .kb-hubsw__state.kb-runbadge {
+  order: 2;
+  gap: 3px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--hubsw-quiet);
 }
 .kb-hubsw__pin {
   display: inline-flex;
   flex: none;
+  order: 3;
 }
-.kb-hubsw__sub {
+/* The name, or one word of it: the same line at the same place. */
+.kb-hubsw__name,
+.kb-hubsw__word {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.kb-hubsw__name {
+  font-size: var(--fs-md);
+  text-overflow: ellipsis;
+}
+.kb-hubsw__word {
+  font-size: var(--fs-sm);
+}
+/* Attention, where the column has no room for its words: a dot on the row's corner. Asks is a solid disc, finished a
+   hollow ring (shape, then colour). */
+.kb-hubsw__dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--warn);
+  border-radius: var(--radius-pill);
+  background: var(--warn);
+  /* A gap of ground between the dot and the row's outline. */
+  box-shadow: 0 0 0 1px var(--bg);
+}
+.kb-hubsw__dot[data-kind="finished"] {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+.kb-hubsw__marks {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--pad-1) var(--pad-2);
+  gap: var(--pad-1);
   min-width: 0;
+  padding: 2px 0;
+}
+.kb-hubsw__marks:empty {
+  display: none;
+}
+.kb-hubsw__onpage {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
 }
 .kb-hubsw__meta,
 .kb-hubsw__line {
@@ -548,7 +406,7 @@
 .kb-hubsw__meta {
   color: var(--hubsw-quiet);
 }
-/* What the terminal is doing: one line in the row's full ink, louder than the muted meta beside the badge. */
+/* What the terminal is doing: one line in the row's full ink, louder than the muted meta under it. */
 .kb-hubsw__line {
   color: var(--ink);
   font-size: var(--fs-sm);
@@ -572,19 +430,186 @@
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
+
+/* What can be done with a terminal, at the end of its name's line: always drawn in the large column (never on hover
+   only), with the name kept clear there. In a smaller column they are not drawn, and the name has its whole line.
+   Siblings of the row's link, so pressing one never opens the terminal. */
+.kb-hubframe[data-level="6"] .kb-hubsw__item--open .kb-hubsw__name,
+.kb-hubframe[data-level="6"] .kb-hubsw__item--beside .kb-hubsw__name {
+  padding-right: 24px;
+}
+.kb-hubframe[data-level="6"] .kb-hubsw__item--open.kb-hubsw__item--beside .kb-hubsw__name {
+  padding-right: 48px;
+}
+.kb-hubsw__close {
+  position: absolute;
+  top: 25px;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+/* "Open beside" stands on the same line, to the left of Disconnect where a row has both. */
+.kb-hubsw__item--open > .kb-hubsw__close--beside {
+  right: 27px;
+}
+/* On a tinted row the muted ink is too quiet: the same rule as --hubsw-quiet above. */
+.kb-hubsw__row[aria-current="page"] ~ .kb-hubsw__close,
+.kb-hubsw__row[data-run="needs"] ~ .kb-hubsw__close {
+  color: var(--ink);
+}
+.kb-hubsw__close:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+.kb-hubsw__close:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.kb-hubsw__picture .kb-hubact__btn {
+  color: var(--hubsw-hue);
+}
+
+/* The ended terminals: one button over their rows. */
+.kb-hubsw__endedbtn {
+  width: 100%;
+  min-height: 28px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kb-hubsw__endedbtn:hover,
+.kb-hubsw__link:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+.kb-hubsw__endedbtn:focus-visible,
+.kb-hubsw__link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .kb-hubsw__empty {
   margin: 0;
   color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
-.kb-hubsw__ended > summary {
-  padding: var(--pad-1) 0;
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
-  cursor: pointer;
+.kb-hubsw__sep {
+  width: 20px;
+  height: 1px;
+  margin: var(--pad-1) auto;
+  background: var(--rule-hi);
 }
-.kb-hubsw__ended .kb-hubsw__list {
-  margin-top: var(--pad-1);
+.kb-hubsw__foot {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin: auto 4px 0;
+  padding-top: var(--pad-1);
+  border-top: 1px solid var(--rule);
+}
+.kb-hubsw__link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--ink-mute);
+  text-decoration: none;
+}
+
+/* What the column shows at which width. `data-level` on the frame is the step (columnLevels.ts); a step only adds,
+   and what it adds stands where it will stand in every wider column.
+     1 word  2 name  3 time, or "needs you"  4 project  5 state in a word  6 everything */
+.kb-hubframe:not([data-level="6"]) .kb-hubsw__more,
+.kb-hubframe[data-level="6"] .kb-hubsw__less {
+  display: none;
+}
+.kb-hubframe[data-level="1"] .kb-hubsw__name,
+.kb-hubframe:not([data-level="1"]) .kb-hubsw__word {
+  display: none;
+}
+.kb-hubframe:is([data-level="1"], [data-level="2"]) .kb-hubsw__state .kb-runbadge__age,
+.kb-hubframe:is([data-level="1"], [data-level="2"], [data-level="3"], [data-level="4"]) .kb-hubsw__state .kb-runbadge__word {
+  display: none;
+}
+.kb-hubframe:is([data-level="1"], [data-level="2"], [data-level="3"]) .kb-hubsw__project,
+.kb-hubframe[data-level="4"] .kb-hubsw__row[data-run="needs"] .kb-hubsw__project {
+  display: none;
+}
+/* A terminal that waits says so before it says anything else. */
+.kb-hubframe:is([data-level="3"], [data-level="4"]) .kb-hubsw__state[data-run="needs"] .kb-runbadge__word {
+  display: inline;
+}
+.kb-hubframe:is([data-level="3"], [data-level="4"]) .kb-hubsw__state[data-run="needs"] .kb-runbadge__age {
+  display: none;
+}
+/* The count of who waits: a number in a pill while its words have no room. */
+.kb-hubframe:not([data-level="6"]) .kb-hubsw__count {
+  min-width: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.6;
+  text-align: center;
+}
+.kb-hubframe:not([data-level="6"]) .kb-hubsw__count-word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kb-hubframe[data-level="6"] .kb-hubsw__scroll {
+  gap: var(--pad-2);
+}
+/* The run state on the left edge of the large column's rows. */
+.kb-hubframe[data-level="6"] .kb-hubsw__row[data-run="working"] {
+  box-shadow: inset 3px 0 0 var(--ok);
+}
+.kb-hubframe[data-level="6"] .kb-hubsw__row[data-run="needs"] {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+@media (pointer: coarse) {
+  .kb-hubframe[data-level="6"] :is(.kb-hubsw__item--open, .kb-hubsw__item--beside) > .kb-hubsw__row {
+    min-height: calc(28px + var(--touch-min));
+  }
+  .kb-hubframe[data-level="6"] .kb-hubsw__item--open .kb-hubsw__row > :is(.kb-hubsw__name, .kb-hubsw__marks, .kb-hubsw__line),
+  .kb-hubframe[data-level="6"] .kb-hubsw__item--beside .kb-hubsw__row > :is(.kb-hubsw__name, .kb-hubsw__marks, .kb-hubsw__line) {
+    padding-right: var(--touch-min);
+  }
+  .kb-hubframe[data-level="6"] .kb-hubsw__item--open.kb-hubsw__item--beside .kb-hubsw__row > :is(.kb-hubsw__name, .kb-hubsw__marks, .kb-hubsw__line) {
+    padding-right: calc(2 * var(--touch-min));
+  }
+  .kb-hubsw__close {
+    right: 0;
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
+  .kb-hubsw__item--open > .kb-hubsw__close--beside {
+    right: var(--touch-min);
+  }
 }
 
 /* Attention marks: asks = solid outline, finished = dashed outline, and each
@@ -615,26 +640,29 @@
   color: var(--ink);
 }
 
-/* Forced colours drop every tint and give every box the same border, so the open terminal (its mark and its
-   row) has a thicker one in the system's own colour, and the two attention dots keep solid and hollow. */
+/* Forced colours drop every tint and give every box the same border, so the open terminal's row has a thicker one in
+   the system's own colour, and the two attention dots keep solid and hollow. */
 @media (forced-colors: active) {
-  .kb-hubrail__mark[aria-current="page"] {
-    border: 3px solid Highlight;
-  }
   .kb-hubsw__row[aria-current="page"] {
     border-color: Highlight;
     outline: 2px solid Highlight;
     outline-offset: -3px;
   }
-  .kb-hubrail__mark[data-beside] {
-    border: 2px dashed Highlight;
+  .kb-hubsw__row[data-beside] {
+    border-color: Highlight;
   }
-  .kb-hubrail__dot {
+  .kb-hubsw__icon {
+    color: CanvasText;
+  }
+  .kb-hubsw__dot {
     border-color: CanvasText;
     background: CanvasText;
   }
-  .kb-hubrail__dot[data-kind="finished"] {
+  .kb-hubsw__dot[data-kind="finished"] {
     border-color: CanvasText;
     background: Canvas;
+  }
+  .kb-hubframe__edge::after {
+    background: CanvasText;
   }
 }

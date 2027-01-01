@@ -1,0 +1,46 @@
+/* The operator's own order of the terminals: the line where a dragged row or project would land. Nothing moves until it is
+   dropped, and then nothing slides. */
+[data-order-drop="before"] {
+  box-shadow: 0 -2px 0 var(--accent);
+}
+[data-order-drop="after"] {
+  box-shadow: 0 2px 0 var(--accent);
+}
+/* A heading that takes its whole project along. */
+@media (hover: hover) {
+  [data-block-grip][draggable="true"] {
+    cursor: grab;
+  }
+}
+/* Read out, never drawn. */
+.kb-order__say {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kb-order__menu {
+  display: inline-flex;
+  flex: none;
+}
+/* In the column it stands on a line of small text. */
+.kb-order__menu--small > * {
+  align-self: center;
+}
+.kb-order__menu--small .kb-hubact__btn {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  border-color: transparent;
+  background: none;
+  color: var(--ink-mute);
+}
+@media (pointer: coarse) {
+  .kb-order__menu--small .kb-hubact__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}

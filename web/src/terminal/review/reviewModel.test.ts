@@ -5,7 +5,8 @@ import type { Item } from "../../api/generated/Item";
 import { mkTurn } from "../convview/convTurnsFixture.testutil";
 import { mkLive, mkTerm, ordered } from "../hub/switchTestKit";
 import { buildHubUrl, parseHubUrl } from "../hub/termHub";
-import { changedFiles, lastExchange } from "./lastAnswer";
+import { lastExchange } from "./lastAnswer";
+import { changedFiles } from "./turnFiles";
 import { REVIEW_PATH, settleMarks } from "./reviewModel";
 
 const says = (text: string): Item => ({ item: "Prose", text });

@@ -18,8 +18,7 @@ if [ -z "$name" ]; then # it runs in no project
   new_window "$url/terminals?needs=1"
   exit
 fi
-# THE LINE TO CHANGE once kb has window addresses: page="$url/w/p/$name"
-page="$url/terminals?needs=1&project=$name"
+page="$url/w/p/$name?needs=1"
 
 # Every sign in the name gets a backslash, so it stands for itself.
 title=$(first 'gsub("(?<c>[^A-Za-z0-9 _-])"; "\\\(.c)")')

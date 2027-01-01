@@ -5,7 +5,7 @@
 import { useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
-import { FROM_HUB_STATE } from "../hub/termHub";
+import { FROM_HUB_STATE, buildHubUrl } from "../hub/termHub";
 import { runTerm, runWords, unreadRuns } from "./timer";
 import { useLaunchActions, useTermLaunches, writeRefusal } from "./useLaunches";
 import "./launches.css";
@@ -40,7 +40,7 @@ export function TimerNews({ now }: { now: number }): ReactElement | null {
               {l.opens !== undefined && (
                 <Link
                   className="kb-timernews__btn"
-                  to={`/terminals/${encodeURIComponent(l.opens)}`}
+                  to={buildHubUrl({ id: l.opens })}
                   state={FROM_HUB_STATE}
                   data-testid="timer-news-open"
                 >

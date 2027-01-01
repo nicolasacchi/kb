@@ -2,9 +2,10 @@
 // no storage (`usePaneRoom.ts` feeds it).
 //
 // The rule: while a terminal would have fewer than ROOM_COLS columns at the text
-// size its grid is planned at, a side panel that is open is SHOWN as its mini
-// strip, first the right panel, then the left column. It is only shrunk, never
-// closed, and what the operator chose is an input here, never an output.
+// size its grid is planned at, the sides give way: first the right panel is SHOWN
+// as its mini strip, then the left column at its medium width, then at its small
+// one. Neither is ever closed, and what the operator chose is an input here, never
+// an output.
 //
 //   * Everything is computed from the window's width and the known widths of the
 //     panels, never from the pane as it is laid out, so a decision cannot feed
@@ -12,9 +13,9 @@
 //   * A panel comes back only with ROOM_BACK_COLS columns to spare, and only
 //     while the window's edge is at rest: during a drag a panel can shrink, once,
 //     and nothing returns until the drag ends.
-//   * A panel the operator opened by a click is PINNED at the window's width of
-//     that moment: it stays open until the window is narrower than that. A pin
-//     also ends when the operator shrinks or closes the panel.
+//   * A panel the operator opened by a click, or a column he made wider than small,
+//     is PINNED at the window's width of that moment: it stays as it is until the
+//     window is narrower than that. A pin also ends when he shrinks the side.
 //   * A panel the operator is typing in (a text field in it has the focus) is not
 //     shrunk by the rule: the other one gives the room if it can. The next decision
 //     after that shrinks it. Text that only waits there does not keep it open: it is
@@ -22,8 +23,9 @@
 
 import { FALLBACK_CELL } from "./cellProbe";
 import { cellSpan, cellsThatFit, renderedCell, type CellRenderer } from "./fitWindow";
+import { COL_MEDIUM, COL_SMALL, maxColumn } from "./hub/columnLevels";
 
-/** What a side panel shows, or what the operator chose for it. The left column is never "closed". */
+/** What the right panel shows, or what the operator chose for it. The left column is a width instead. */
 export type SideMode = "open" | "mini" | "closed";
 export type Side = "left" | "right";
 
@@ -37,19 +39,22 @@ export const PANE_MIN_COLS = 40;
 export const PANE_DIVIDER_PX = 8;
 
 // The widths the style sheets give the page (`paneRoom.test.ts` holds them to the sheets).
-/** `--hub-switch-w`: 18rem of the page's 14 px root size. */
-const LIST_PX = 252;
 /** The right panel, open: it takes the most its column allows before the pane takes the rest. */
 const PANEL_PX = 340;
-/** Either side's mini strip. */
+/** Its mini strip. */
 const MINI_PX = 44;
-/** `--pad-2` and `--pad-3` at density 1. */
+/** `--pad-2` at density 1. */
 const PAD_2 = 8;
-const PAD_3 = 16;
 /** The terminal panel's two borders. */
 const BORDERS_PX = 2;
 /** xterm's own scrollbar, beside the last column. */
 const GUTTER_PX = 14;
+
+/** What the operator chose: the left column's width in px, and how the right panel is shown. */
+export interface Chosen {
+  left: number;
+  right: SideMode;
+}
 
 /** What the widths depend on besides the panels. */
 export interface RoomLook {
@@ -74,15 +79,16 @@ export interface RoomInput extends RoomLook {
   /** The terminals side by side on the page. */
   panes: number;
   /** What the operator chose for each side. */
-  chosen: Readonly<Record<Side, SideMode>>;
+  chosen: Chosen;
   /** A text field in that side has the focus. */
   typing: Readonly<Record<Side, boolean>>;
 }
 
 /** The decision, and what the next one needs of it. */
 export interface Room {
-  /** The side is shown as its mini strip although the operator chose "open". */
-  left: boolean;
+  /** The width the left column is shown at in place of the chosen one; null while it is as chosen. */
+  left: number | null;
+  /** The right panel is shown as its mini strip although the operator chose "open". */
   right: boolean;
   /** The window's width when the operator opened that side by a click (null: no such click holds). */
   pins: Readonly<Record<Side, number | null>>;
@@ -90,7 +96,7 @@ export interface Room {
   two: boolean;
 }
 
-export const ROOM_START: Room = { left: false, right: false, pins: { left: null, right: null }, two: true };
+export const ROOM_START: Room = { left: null, right: false, pins: { left: null, right: null }, two: true };
 
 /**
  * The width of one column in device px, as the terminal renders it. Without a measured glyph it is the wider
@@ -106,20 +112,17 @@ function columnPx(look: RoomLook): number {
 /** The px a pane spends around its columns. */
 const paneChrome = (look: RoomLook): number => 2 * PAD_2 * look.density + BORDERS_PX + GUTTER_PX;
 
-/** The px the page spends beside its panes with the side panels in these modes. */
-function sidesPx(density: number, left: SideMode, right: SideMode): number {
-  const list = left === "open";
-  // The list keeps the shell's wider gutters; beside the mini rail the shell gives them back.
-  const wide = PAD_3 * density;
-  const tight = PAD_2 * density;
-  const column = list ? LIST_PX + tight + 2 * wide : MINI_PX + tight;
+/** The px the page spends beside its panes with the column this wide and the right panel in this mode. */
+function sidesPx(density: number, left: number, right: SideMode): number {
+  // The column is the shell's left gutter too: only its right one is left, and one more between the panes and a panel.
+  const pad = PAD_2 * density;
+  const column = left + pad;
   if (right === "closed") return column;
-  if (right === "mini") return column + tight + MINI_PX;
-  return column + (list ? wide : tight) + PANEL_PX;
+  return column + pad + (right === "mini" ? MINI_PX : PANEL_PX);
 }
 
 /** The columns each of the panes has (equal halves) with the side panels in these modes. */
-export function paneCols(at: Omit<RoomInput, "chosen" | "typing">, left: SideMode, right: SideMode): number {
+export function paneCols(at: Omit<RoomInput, "chosen" | "typing">, left: number, right: SideMode): number {
   const pane = (at.width - sidesPx(at.density, left, right) - (at.panes - 1) * PANE_DIVIDER_PX) / at.panes;
   return cellsThatFit(pane - paneChrome(at), columnPx(at), at.dpr);
 }
@@ -131,11 +134,11 @@ export function minPanePx(look: RoomLook): number {
 
 /**
  * The window can hold `panes` terminals side by side, each at least `minCols`
- * wide, with both side panels as mini strips. It does not depend on how the side
+ * wide, with the column small and the right panel as its mini strip. It does not depend on how the side
  * panels are now, so it and the panels' own rule never answer each other.
  */
 export function holdsPanes(width: number, look: RoomLook, panes: number, minCols: number = PANE_MIN_COLS): boolean {
-  return panes <= 1 || paneCols({ ...look, width, panes }, "mini", "mini") >= minCols;
+  return panes <= 1 || paneCols({ ...look, width, panes }, COL_SMALL, "mini") >= minCols;
 }
 
 /**
@@ -144,25 +147,46 @@ export function holdsPanes(width: number, look: RoomLook, panes: number, minCols
  * when nothing changed.
  */
 export function decideRoom(was: Room, now: RoomInput, moving: boolean): Room {
+  // A narrow window has no room for a very wide column at all: that is its limit, not a side that gives way.
+  const wish = Math.min(now.chosen.left, maxColumn(now.width));
+  const wants = { left: now.chosen.left > COL_SMALL, right: now.chosen.right === "open" };
   const pin = (side: Side): number | null => {
     const at = was.pins[side];
-    return at !== null && now.chosen[side] === "open" && now.width >= at ? at : null;
+    return at !== null && wants[side] && now.width >= at ? at : null;
   };
   const pins = { left: pin("left"), right: pin("right") };
-  /** Whether `side`, chosen open, has to give way when the page looks like this with it open. */
-  const shrinks = (side: Side, left: SideMode, right: SideMode): boolean => {
-    if (now.chosen[side] !== "open" || pins[side] !== null || (now.typing[side] && !was[side])) return false;
-    if (was[side] && moving) return true;
-    return paneCols(now, left, right) < ROOM_COLS + (was[side] ? ROOM_BACK_COLS : 0);
+
+  const rightGives = (): boolean => {
+    if (!wants.right || pins.right !== null || (now.typing.right && !was.right)) return false;
+    if (was.right && moving) return true;
+    return paneCols(now, wish, "open") < ROOM_COLS + (was.right ? ROOM_BACK_COLS : 0);
   };
-  const right = shrinks("right", now.chosen.left, "open");
-  const left = shrinks("left", "open", right ? "mini" : now.chosen.right);
+  const right = rightGives();
+
+  const column = (): number => {
+    const at = Math.min(wish, was.left ?? wish);
+    if (pins.left !== null) return wish;
+    if (now.typing.left) return at;
+    // Wider than it is now only with columns to spare, and never while the window's edge moves.
+    const fits = (px: number): boolean =>
+      (px <= at || !moving) && paneCols(now, px, right ? "mini" : now.chosen.right) >= ROOM_COLS + (px > at ? ROOM_BACK_COLS : 0);
+    const widths = [wish, at, COL_MEDIUM].filter((px) => px <= wish).sort((a, b) => b - a);
+    return widths.find(fits) ?? COL_SMALL;
+  };
+  const px = column();
+  const left = px === now.chosen.left ? null : px;
+
   const two = holdsPanes(now.width, now, 2, was.two ? PANE_MIN_COLS : PANE_MIN_COLS + ROOM_BACK_COLS) && (was.two || !moving);
   const same = left === was.left && right === was.right && two === was.two && pins.left === was.pins.left && pins.right === was.pins.right;
   return same ? was : { left, right, pins, two };
 }
 
-/** The state after the operator chose `mode` for `side` by a click in a window this wide; `decideRoom` follows it. */
-export function chooseInRoom(was: Room, side: Side, mode: SideMode, width: number): Room {
-  return { ...was, [side]: false, pins: { ...was.pins, [side]: mode === "open" ? width : null } };
+/** The state after the operator gave the column this width, in a window this wide; `decideRoom` follows it. */
+export function chooseColumn(was: Room, px: number, width: number): Room {
+  return { ...was, left: null, pins: { ...was.pins, left: px > COL_SMALL ? width : null } };
+}
+
+/** The same for a click on the right panel's control. */
+export function choosePanel(was: Room, mode: SideMode, width: number): Room {
+  return { ...was, right: false, pins: { ...was.pins, right: mode === "open" ? width : null } };
 }

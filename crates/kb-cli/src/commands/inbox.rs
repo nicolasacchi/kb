@@ -321,16 +321,27 @@ fn proposals_lane(body: &Value, base: &str) -> Result<Found, Miss> {
     Ok(f)
 }
 
-/// The asks of one board that are addressed to the operator and unanswered,
-/// one per question (two live edits of one post are one question).
+/// Whether a question waits for the operator. The daemon says it
+/// (`waits_for_you`, left out when it does not); one from before that field
+/// sends it on no card at all, and then a question nobody answered waits.
+fn waits(ask: &Value, daemon_says: bool) -> bool {
+    if daemon_says {
+        return ask["waits_for_you"].as_bool() == Some(true);
+    }
+    ask["to"].as_str() == Some("you") && ask["answers"].as_u64().unwrap_or(0) == 0
+}
+
+/// The asks of one board that wait for the operator, one per question (two
+/// live edits of one post are one question).
 fn board_asks(board: &Value, base: &str, slug: &str, now: i64) -> Result<Vec<Item>, Miss> {
     let asks = board["sections"]["ask"]
         .as_array()
         .ok_or_else(|| Miss::Failed("the board has no `ask` section".to_string()))?;
     let mut seen = std::collections::HashSet::new();
+    let says = asks.iter().any(|a| a.get("waits_for_you").is_some());
     Ok(asks
         .iter()
-        .filter(|a| a["to"].as_str() == Some("you") && a["answers"].as_u64().unwrap_or(0) == 0)
+        .filter(|a| waits(a, says))
         .filter_map(|a| {
             let seq = a["seq"].as_u64()?;
             if !seen.insert(a["supersedes"].as_u64().unwrap_or(seq)) {
@@ -644,6 +655,17 @@ mod tests {
             .into_iter()
             .map(|i| i.id)
             .collect();
+        assert_eq!(ids, ["p#4"]);
+    }
+
+    #[test]
+    fn the_daemon_says_which_question_waits_and_an_agents_answer_does_not_take_it() {
+        let board = json!({"sections": {"ask": [
+            {"seq": 4, "to": "you", "answers": 1, "waits_for_you": true, "age_secs": 9, "line": "a?"},
+            {"seq": 5, "to": "you", "answers": 1, "age_secs": 9, "line": "you answered?"},
+        ]}});
+        let items = board_asks(&board, "http://d", "p", 100).unwrap();
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["p#4"]);
     }
 

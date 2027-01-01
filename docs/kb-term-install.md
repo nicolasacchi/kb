@@ -188,11 +188,15 @@ exact path, so a distro tmux upgrade cannot kill or mismatch any session.
    The source directory must exist **before** `docker compose up` or Docker
    creates it as root. Order is tmpfiles → `kb-termd` → the kb container.
 
-   It also helps to keep the user manager alive across logout:
+   Decide what a logout does. Without linger the user manager ends with your last
+   login, and every terminal with it; kb then offers them again as after a restart.
+   To keep them running, and to have `kb-termd` start at boot before anybody logs in:
 
    ```bash
-   loginctl enable-linger "$(id -un)"
+   loginctl enable-linger
    ```
+
+   `kb-term doctor` says which of the two it is (`logout`).
 
 To end a session from the host, use `kb-term kill <id>`; it goes through the
 runner, so the holder, tap and session files are cleaned up. If you stopped

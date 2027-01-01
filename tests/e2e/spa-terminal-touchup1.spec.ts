@@ -69,13 +69,13 @@ test.describe("TOUCHUP1 geometry", () => {
       }),
     );
     await page.goto(`${BASE}/term/${TERM_ID}`);
-    const tab = page.locator(id("term-tab-board"));
+    const tab = page.locator(id("term-tab-now"));
     await expect(tab.locator(".kb-panel__badge")).toHaveText("1", { timeout: 20_000 });
     // Unselected: the name carries the count.
-    await expect(tab).toHaveAccessibleName("Board, 1 pending");
+    await expect(tab).toHaveAccessibleName("Now, 1 pending");
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
-    await expect(tab).toHaveAccessibleName("Board, 1 pending");
+    await expect(tab).toHaveAccessibleName("Now, 1 pending");
     await expect(async () => {
       // The count is on the tab's upper corner, as on an unselected one: over no letter of the name, and not on the next tab.
       const { label: l, badge: b, t } = await boxesOf(tab, { label: ".kb-panel__tab-label", badge: ".kb-panel__badge", t: ":scope" });

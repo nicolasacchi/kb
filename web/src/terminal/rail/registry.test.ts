@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { RAIL_TAB_ORDER, railTabs, registerRailTab, resetRailTabs, type RailTab } from "./registry";
 
-const IDS = ["now", "conversation", "agents", "changes", "files", "knowledge", "board", "commands"];
+const IDS = ["now", "conversation", "agents", "changes", "files", "knowledge"];
 
 afterEach(() => resetRailTabs());
 
 describe("rail registry", () => {
-  it("ships the eight placeholder tabs in the fixed order", () => {
+  it("ships the six placeholder tabs in the fixed order", () => {
     expect(railTabs().map((t) => t.id)).toEqual(IDS);
     expect(railTabs().map((t) => t.label)).toEqual([
       "Now",
@@ -16,14 +16,12 @@ describe("rail registry", () => {
       "Changes",
       "Files",
       "Knowledge",
-      "Board",
-      "Commands",
     ]);
     expect([...RAIL_TAB_ORDER]).toEqual(IDS);
   });
 
   it("keeps the fixed order whatever the registration order", () => {
-    registerRailTab({ id: "commands", label: "Cmds", node: null });
+    registerRailTab({ id: "knowledge", label: "Facts", node: null });
     registerRailTab({ id: "conversation", label: "Talk", node: null });
     expect(railTabs().map((t) => t.id)).toEqual(IDS);
     expect(railTabs()[1]?.label).toBe("Talk");
@@ -39,19 +37,22 @@ describe("rail registry", () => {
   });
 
   it("every new id accepts a registration", () => {
-    for (const id of ["now", "agents", "changes", "knowledge", "board"] as const) {
+    for (const id of ["now", "agents", "changes", "knowledge"] as const) {
       registerRailTab({ id, label: id, node: null });
     }
-    expect(railTabs().map((t) => t.label)).toEqual(["now", "Conversation", "agents", "changes", "Files", "knowledge", "board", "Commands"]);
+    expect(railTabs().map((t) => t.label)).toEqual(["now", "Conversation", "agents", "changes", "Files", "knowledge"]);
   });
 
   it("a tab may carry a useBadge hook", () => {
     const hook = () => 2;
-    registerRailTab({ id: "board", label: "Board", useBadge: hook, node: null });
-    expect(railTabs().find((t) => t.id === "board")?.useBadge).toBe(hook);
+    registerRailTab({ id: "now", label: "Now", useBadge: hook, node: null });
+    expect(railTabs().find((t) => t.id === "now")?.useBadge).toBe(hook);
   });
 
   it("an unknown id throws", () => {
+    // Board was a tab: what is for the reader stands in Now. Commands too: its list is the command palette's.
+    expect(() => registerRailTab({ id: "board", label: "Board", node: null } as unknown as RailTab)).toThrow(/unknown rail tab/);
+    expect(() => registerRailTab({ id: "commands", label: "Commands", node: null } as unknown as RailTab)).toThrow(/unknown rail tab/);
     expect(() => registerRailTab({ id: "nope", label: "x", node: null } as unknown as RailTab)).toThrow(/unknown rail tab/);
   });
 });

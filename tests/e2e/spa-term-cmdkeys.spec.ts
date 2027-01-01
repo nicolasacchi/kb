@@ -74,7 +74,7 @@ async function installCatalogue(page: Page, shipped: string[]): Promise<{ puts: 
 test.describe("CMDKEYS palette chord", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("Settings > Terminal picks Alt+J; the terminal page opens the palette on Alt+J and not on Alt+K", async ({ page }) => {
+  test("Settings > Terminal picks Alt+P; the terminal page opens the palette on Alt+P and not on Alt+K", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, harness: "claude" });
     await admit(page);
     await installCatalogue(page, ["yes"]);
@@ -82,21 +82,21 @@ test.describe("CMDKEYS palette chord", () => {
     await page.goto(`${BASE}/settings#terminal`);
     const sel = page.getByTestId("settings-palette-chord");
     await expect(sel).toBeVisible({ timeout: 15_000 });
-    await sel.selectOption("alt+j");
+    await sel.selectOption("alt+p");
 
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     const view = page.locator("[data-kb-term]");
     await expect(view).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     const btn = page.getByTestId("kb-term-commands-btn");
-    await expect(btn).toHaveAttribute("aria-keyshortcuts", "Alt+J");
-    await expect(btn).toHaveAttribute("title", "Commands (Alt+J)");
+    await expect(btn).toHaveAttribute("aria-keyshortcuts", "Alt+P");
+    await expect(btn).toHaveAttribute("title", "Commands (Alt+P)");
 
     const dlg = page.getByRole("dialog", { name: "Commands" });
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.press("Alt+k");
     await page.waitForTimeout(300);
     await expect(dlg).toHaveCount(0);
-    await page.keyboard.press("Alt+j");
+    await page.keyboard.press("Alt+p");
     await expect(dlg).toBeVisible();
   });
 });
@@ -223,7 +223,11 @@ test.describe("FLOORS3 palette chord", () => {
   });
 
   test("chord Off: Alt+K, Alt+J and Alt+P open nothing, the button still opens it, with no advertised shortcut", async ({ page }) => {
-    await page.addInitScript(() => window.localStorage.setItem("kb.term.paletteChord", "off"));
+    await page.addInitScript(() => {
+      window.localStorage.setItem("kb.term.paletteChord", "off");
+      // The list of terminals has a key of the same set.
+      window.localStorage.setItem("kb.term.jumpChord", "off");
+    });
     await floors3Open(page);
     const btn = page.getByTestId("kb-term-commands-btn");
     await expect(btn).not.toHaveAttribute("aria-keyshortcuts", /.+/);

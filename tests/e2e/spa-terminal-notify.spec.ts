@@ -12,7 +12,8 @@ const OTHER_SID = "spec-notify-other";
 /** The live-status poll of the page (`POLL_MS` in web/src/hooks/useLiveSessions.ts). */
 const LIVE_POLL_MS = 10_000;
 
-type Fx = { blocked: boolean; state: string };
+/** `since`: since when it is in that state; absent: long ago. */
+type Fx = { blocked: boolean; state: string; since?: number };
 
 async function admit(page: Page | BrowserContext): Promise<void> {
   await page.route("**/api/identity", async (route) => {
@@ -41,14 +42,14 @@ const termRow = (id: string, sid: string) => ({
   session_id: sid,
 });
 
-const liveRow = (sid: string, state: string, blocked: boolean) => ({
+const liveRow = (sid: string, state: string, blocked: boolean, since = 1760000000) => ({
   session_id: sid,
   harness: "claude",
   holder: "agent",
   state,
   source: "hook",
   confidence: "observed",
-  since_unix: 1760000000,
+  since_unix: since,
   since_secs: 10,
   resume: "",
   blocked,
@@ -76,7 +77,7 @@ test.describe("NOTIFYWIRE hidden-tab title", () => {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          sessions: [liveRow(SID, "working", false), liveRow(OTHER_SID, fx.state, fx.blocked)],
+          sessions: [liveRow(SID, "working", false), liveRow(OTHER_SID, fx.state, fx.blocked, fx.since)],
         }),
       });
     });
@@ -130,6 +131,9 @@ test.describe("NOTIFYWIRE hidden-tab title", () => {
 
     // 4. Now it finishes in the background (turn ended, unblocked): the count is back,
     //    observed from a count-free baseline, so only the finished-unseen path can set it.
+    //    It ended now, by the page's clock: a turn that ended before the visit of step 2
+    //    was looked at there, if that visit was long enough to count, and has no count.
+    fx.since = await page.evaluate(() => Math.ceil(Date.now() / 1000));
     fx.state = "waiting";
     await nextPoll();
     await expect.poll(title, { timeout: 30_000 }).toMatch(/^\(1\) /);
@@ -220,6 +224,25 @@ test.describe("AWAYNOTE two windows", () => {
     await page.waitForTimeout(500);
     expect(await made(page)).toHaveLength(1);
     expect(await made(other)).toEqual([]);
+
+    // Each window is about a project now, and he is in the one that is about another: the toast is in the terminal's
+    // own window, and his says who waits elsewhere. No window raises anything.
+    await read(false);
+    await page.goto(`${BASE}/terminals?project=synthetic`);
+    await other.goto(`${BASE}/terminals?project=beta`);
+    await other.evaluate(() => {
+      (window as unknown as { __focus: boolean }).__focus = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect.poll(here, { timeout: 20_000 }).toEqual([false, true]);
+    fx.blocked = true;
+    await page.waitForTimeout(400);
+    for (const p of [other, page]) await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByText(/^Synthetic task \(.+\) needs you$/).first()).toBeVisible({ timeout: 20_000 });
+    await expect(other.getByTestId("elsewhere-line")).toHaveText(/Elsewhere: 1 needs you/, { timeout: 20_000 });
+    await page.waitForTimeout(500);
+    await expect(other.locator("[data-kb-toast]")).toHaveCount(0);
+    expect([...(await made(page)), ...(await made(other))]).toEqual([]);
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await other.close();
   });

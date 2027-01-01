@@ -45,34 +45,129 @@ pub trait Supervisor: Send + Sync {
     fn forget(&self, id: &str) -> impl Future<Output = ()> + Send;
 }
 
-/// The systemd supervisor: one `kb-term@<id>` unit per holder.
-pub struct SystemdSupervisor;
+/// The systemd supervisor: one `kb-term@<id>` unit per holder, or, for the runs
+/// (RUNS), a unit made on the spot, so that nothing has to be installed for them.
+#[derive(Default)]
+pub struct SystemdSupervisor {
+    runs: Option<RunUnits>,
+}
+
+/// What the units of the runs start.
+struct RunUnits {
+    tmux_bin: String,
+    conf: PathBuf,
+    run_dir: PathBuf,
+    tap_bin: PathBuf,
+}
+
+/// The same budget and the same end as `kb-term@.service`.
+const RUN_HOLDER: [&str; 7] = [
+    "--property=Type=exec",
+    "--property=KillMode=control-group",
+    "--property=TimeoutStopSec=10",
+    "--property=MemoryAccounting=yes",
+    "--property=MemoryHigh=16%",
+    "--property=MemoryMax=24%",
+    "--property=OOMPolicy=continue",
+];
+
+impl SystemdSupervisor {
+    /// The supervisor of the runs that live in the run dir of `cfg`.
+    pub(crate) fn for_runs(cfg: &super::RunnerConfig) -> Self {
+        SystemdSupervisor {
+            runs: Some(RunUnits {
+                tmux_bin: cfg.tmux_bin.clone(),
+                conf: cfg.conf.clone(),
+                run_dir: cfg.run_dir.clone(),
+                tap_bin: super::runs::tap_bin(cfg).unwrap_or_default(),
+            }),
+        }
+    }
+
+    /// The units of `id`: the tap, then the holder.
+    fn units(&self, id: &str) -> [String; 2] {
+        match self.runs {
+            None => [
+                format!("kb-tap@{id}.service"),
+                format!("kb-term@{id}.service"),
+            ],
+            Some(_) => [
+                format!("kb-run-tap-{id}.service"),
+                format!("kb-run-{id}.service"),
+            ],
+        }
+    }
+}
+
+impl RunUnits {
+    fn holder(&self, unit: &str, id: &str) -> Vec<String> {
+        let mut argv = vec![format!("--unit={unit}")];
+        argv.extend(RUN_HOLDER.map(String::from));
+        argv.extend(["--", &self.tmux_bin, "-D", "-S"].map(String::from));
+        let sock = self.run_dir.join("s").join(format!("{id}.sock"));
+        argv.push(sock.to_string_lossy().into_owned());
+        argv.push("-f".to_string());
+        argv.push(self.conf.to_string_lossy().into_owned());
+        argv
+    }
+
+    fn tap(&self, unit: &str, holder: &str, id: &str) -> Vec<String> {
+        let mut argv = vec![
+            format!("--unit={unit}"),
+            // It ends with the holder, however that ends.
+            format!("--property=BindsTo={holder}"),
+            format!("--property=After={holder}"),
+            format!("--setenv=KB_TMUX_BIN={}", self.tmux_bin),
+        ];
+        argv.extend(["Restart=on-failure", "RestartSec=1"].map(|p| format!("--property={p}")));
+        argv.push("--".to_string());
+        argv.push(self.tap_bin.to_string_lossy().into_owned());
+        argv.extend(["--session", id, "--harness", super::runs::HARNESS].map(String::from));
+        argv.push("--run-dir".to_string());
+        argv.push(self.run_dir.to_string_lossy().into_owned());
+        argv
+    }
+}
+
+/// `systemd-run` with `argv`: a unit that leaves nothing behind when it ends.
+async fn start_unit(argv: Vec<String>) -> Result<(), RunnerError> {
+    let mut args = vec!["--quiet", "--collect"];
+    args.extend(argv.iter().map(String::as_str));
+    user_tool("systemd-run", SYSTEMCTL_WAIT, &args).await
+}
 
 impl Supervisor for SystemdSupervisor {
     async fn start_holder(&self, id: &str) -> Result<(), RunnerError> {
-        systemctl(&["start", &format!("kb-term@{id}.service")]).await
+        let [_, holder] = self.units(id);
+        match &self.runs {
+            None => systemctl(&["start", &holder]).await,
+            Some(runs) => start_unit(runs.holder(&holder, id)).await,
+        }
     }
 
     async fn start_tap(&self, id: &str) -> Result<(), RunnerError> {
-        systemctl(&["start", &format!("kb-tap@{id}.service")]).await
+        let [tap, holder] = self.units(id);
+        match &self.runs {
+            None => systemctl(&["start", &tap]).await,
+            Some(runs) => start_unit(runs.tap(&tap, &holder, id)).await,
+        }
     }
 
     async fn stop(&self, id: &str, _ctx: StopCtx) -> Result<bool, RunnerError> {
-        let units = [
-            "stop",
-            &format!("kb-tap@{id}.service"),
-            &format!("kb-term@{id}.service"),
-        ];
-        systemctl_within(STOP_WAIT, &units).await?;
+        let [tap, holder] = self.units(id);
+        let stopped = systemctl_within(STOP_WAIT, &["stop", &tap, &holder]).await;
         // systemd reaps the cgroup itself (`KillMode=control-group` +
         // `SendSIGKILL=yes`); there is no runner-side SIGKILL path to
         // report, so the answer is always "not needed".
-        Ok(false)
+        match stopped {
+            // The unit of a run is forgotten as soon as it ends.
+            Err(e) if self.runs.is_some() && e.message().contains("not loaded") => Ok(false),
+            stopped => stopped.map(|()| false),
+        }
     }
 
     async fn forget(&self, id: &str) {
-        let tap = format!("kb-tap@{id}.service");
-        let holder = format!("kb-term@{id}.service");
+        let [tap, holder] = self.units(id);
         // `--no-block`: the call must never wait on a unit's own stop job
         // (the per-id lock is held across it). The tap is stopped first so
         // the failed-state reset below does not race a restart.
@@ -114,20 +209,25 @@ async fn systemctl(args: &[&str]) -> Result<(), RunnerError> {
 }
 
 async fn systemctl_within(wait: Duration, args: &[&str]) -> Result<(), RunnerError> {
-    let mut cmd = Command::new("systemctl");
+    user_tool("systemctl", wait, args).await
+}
+
+/// Run a tool of the user's systemd.
+async fn user_tool(tool: &str, wait: Duration, args: &[&str]) -> Result<(), RunnerError> {
+    let mut cmd = Command::new(tool);
     cmd.arg("--user").args(args);
     for (k, v) in systemctl_env() {
         cmd.env(k, v);
     }
     let out = tokio::time::timeout(wait, cmd.output())
         .await
-        .map_err(|_| RunnerError::TmuxFailed("systemctl timed out".to_string()))?
-        .map_err(|e| RunnerError::TmuxFailed(format!("spawn systemctl: {e}")))?;
+        .map_err(|_| RunnerError::TmuxFailed(format!("{tool} timed out")))?
+        .map_err(|e| RunnerError::TmuxFailed(format!("spawn {tool}: {e}")))?;
     if out.status.success() {
         Ok(())
     } else {
         Err(RunnerError::TmuxFailed(format!(
-            "systemctl {} failed: {}",
+            "{tool} {} failed: {}",
             args.join(" "),
             String::from_utf8_lossy(&out.stderr).trim()
         )))
@@ -146,6 +246,8 @@ pub struct DirectSupervisor {
     conf: PathBuf,
     run_dir: PathBuf,
     tap_bin: Option<PathBuf>,
+    /// What the tap is told about the terminal; `None` leaves it at its own word.
+    harness: Option<&'static str>,
     holders: StdMutex<HashMap<String, Held>>,
     taps: Arc<Taps>,
 }
@@ -234,8 +336,27 @@ impl DirectSupervisor {
             conf,
             run_dir,
             tap_bin,
+            harness: None,
             holders: StdMutex::new(HashMap::new()),
             taps: Arc::default(),
+        }
+    }
+
+    /// The supervisor of a runner with this config.
+    pub(crate) fn of(cfg: &super::RunnerConfig) -> Self {
+        DirectSupervisor::new(
+            cfg.tmux_bin.clone(),
+            cfg.conf.clone(),
+            cfg.run_dir.clone(),
+            cfg.tap_bin.clone(),
+        )
+    }
+
+    /// The supervisor of the runs (RUNS) that live in the run dir of `cfg`.
+    pub(crate) fn for_runs(cfg: &super::RunnerConfig) -> Self {
+        DirectSupervisor {
+            harness: Some(super::runs::HARNESS),
+            ..DirectSupervisor::of(cfg)
         }
     }
 
@@ -283,6 +404,9 @@ impl Supervisor for DirectSupervisor {
             .arg(id)
             .arg("--run-dir")
             .arg(&self.run_dir);
+        if let Some(harness) = self.harness {
+            cmd.arg("--harness").arg(harness);
+        }
         cmd.env_clear();
         cmd.env("LANG", "C.UTF-8");
         cmd.env("HOME", std::env::var("HOME").unwrap_or_default());
@@ -592,6 +716,38 @@ mod tests {
         let _sup = logging_tap(dir.path(), "exit 0").await;
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(starts(dir.path()), 1);
+    }
+
+    /// RUNS: units made on the spot, with the names, the budget and the files of
+    /// the runs, and a tap that is told what it watches.
+    #[test]
+    fn the_units_of_a_run_are_its_own() {
+        let mut cfg = crate::runner::RunnerConfig::test_config(
+            PathBuf::from("/run/x/runs"),
+            "/opt/tmux".to_string(),
+            PathBuf::from("/opt/kb-term.conf"),
+        );
+        cfg.tap_bin = Some(PathBuf::from("/opt/kb-tap"));
+        let runs = SystemdSupervisor::for_runs(&cfg);
+        let [tap, holder] = runs.units("abcd1234");
+        assert_eq!(tap, "kb-run-tap-abcd1234.service");
+        assert_eq!(holder, "kb-run-abcd1234.service");
+        let units = runs.runs.as_ref().unwrap();
+        let line = units.holder(&holder, "abcd1234").join(" ");
+        assert!(line.starts_with("--unit=kb-run-abcd1234.service --property="));
+        assert!(line.contains("--property=KillMode=control-group"));
+        assert!(line.contains("--property=MemoryMax=24%"));
+        assert!(
+            line.ends_with("-- /opt/tmux -D -S /run/x/runs/s/abcd1234.sock -f /opt/kb-term.conf")
+        );
+        let line = units.tap(&tap, &holder, "abcd1234").join(" ");
+        assert!(line.contains("--property=BindsTo=kb-run-abcd1234.service"));
+        assert!(line.contains("--setenv=KB_TMUX_BIN=/opt/tmux"));
+        assert!(
+            line.ends_with("-- /opt/kb-tap --session abcd1234 --harness run --run-dir /run/x/runs")
+        );
+        let own = SystemdSupervisor::default().units("abcd1234");
+        assert_eq!(own, ["kb-tap@abcd1234.service", "kb-term@abcd1234.service"]);
     }
 
     /// `systemctl --user` needs HOME + XDG_RUNTIME_DIR (+ the bus address

@@ -20,27 +20,7 @@
   flex-wrap: wrap;
   gap: var(--pad-2);
 }
-/* VIS2: the quiet link-button on a section's header row (not a full-width card). */
-.kb-nowrail__link {
-  align-self: center;
-  margin-left: auto;
-  min-height: 28px;
-  padding: 0 var(--pad-2);
-  background: transparent;
-  color: var(--accent);
-  border: 0;
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-}
-.kb-nowrail__link:hover {
-  text-decoration: underline;
-}
-.kb-nowrail__link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-/* The way to the documents of the project, under everything else. */
+/* The ways to the documents of the project and to its board, under everything else. */
 .kb-nowrail__docs {
   margin: 0;
   font-size: var(--fs-sm);
@@ -87,23 +67,221 @@
   list-style: none;
   font-size: var(--fs-sm);
 }
+/* Another session: two lines, whatever they say, so one that takes something moves nothing. */
 .kb-nowrail__sib {
+  --sib-h: 58px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  justify-content: center;
   gap: var(--pad-1);
+  box-sizing: border-box;
   width: 100%;
-  min-height: 40px;
+  height: var(--sib-h);
   padding: var(--pad-1) var(--pad-2);
   background: var(--bg-card);
   color: var(--ink);
   border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
+}
+[data-kb-term-layout="phone"] .kb-nowrail__sib {
+  --sib-h: 62px;
 }
 .kb-nowrail__sib:hover {
   border-color: var(--accent);
+}
+.kb-nowrail__sibline {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-nowrail__sibtitle,
+.kb-nowrail__sibwhat {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-nowrail__sibstate {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-nowrail__sibstate[data-tone="run"] {
+  color: var(--ok);
+}
+.kb-nowrail__sibwhat {
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-nowrail__sibstate[data-tone="wait"],
+.kb-nowrail__sibwhat[data-tone="wait"] {
+  color: var(--warn);
+}
+.kb-nowrail__more {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  font-size: var(--fs-sm);
+  color: var(--accent);
+}
+/* NOW2: a question that waits, and a note for all agents. */
+.kb-nowq2__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--pad-2);
+  background: var(--bg-card);
+  border: 1px solid var(--rule-hi);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-sm);
+}
+.kb-nowq2__text {
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+/* One line, or two where there is more to say (--two), whatever it says: the row does not grow when it says something else. */
+.kb-nowq2__line {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-nowq2__quiet {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-nowq2__line .kb-nowq2__quiet {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-nowq2__line .kb-nowq2__quiet--two {
+  display: -webkit-box;
+  min-height: 2lh;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.kb-nowq2__quiet--warn {
+  color: var(--warn);
+}
+.kb-nowq2__more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+}
+[data-kb-term-layout="phone"] .kb-nowq2__more {
+  min-height: var(--touch-min);
+}
+.kb-nowq2__act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-nowq2__said {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-nowq2__field {
+  box-sizing: border-box;
+  width: 100%;
+  resize: none;
+}
+.kb-nowq2__row .kb-panel__btn,
+.kb-nownote .kb-panel__btn,
+.kb-nownote__add {
+  min-height: 32px;
+}
+[data-kb-term-layout="phone"] :is(.kb-nowq2__row, .kb-nownote, .kb-nowrail__section, .kb-nowrail__docs) .kb-panel__btn {
+  min-height: var(--touch-min);
+}
+/* iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-nowq2__field {
+  font-size: var(--fs-input);
+}
+.kb-nownote {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-2);
+  background: var(--bg-card);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+}
+.kb-nownote__main {
+  flex: 1;
+  min-width: 0;
+}
+.kb-nownote[data-removed] .kb-nowq2__text {
+  color: var(--ink-mute);
+  text-decoration: line-through;
+}
+/* As wide and as high for the bin as for Undo. */
+.kb-nownote__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 60px;
+  min-height: 34px;
+}
+.kb-nownote__bin {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-mute);
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.kb-nownote__bin:hover {
+  color: var(--ink);
+}
+[data-kb-term-layout="phone"] .kb-nownote__end {
+  min-height: var(--touch-min);
+}
+[data-kb-term-layout="phone"] .kb-nownote__bin {
+  width: var(--touch-min);
+  height: var(--touch-min);
+}
+.kb-nownote__add {
+  width: 100%;
+  text-align: left;
+}
+/* For a screen reader only; without questions it takes no room in the column either. */
+.kb-nowq2__none {
+  position: absolute;
+}
+.kb-nowq2__said-aloud {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .kb-nowrail__stats {
   display: flex;

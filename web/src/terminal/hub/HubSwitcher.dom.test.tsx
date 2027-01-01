@@ -3,6 +3,7 @@
 // HUBSWITCH — the switcher column through the real component with mocked data hooks.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -18,6 +19,7 @@ vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => m.live })
 vi.mock("../../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 vi.mock("../enginePool", async () => ({ ...(await import("./openTestKit")), prepareTerminal: m.prepare }));
 vi.mock("../useOpenTerminals", () => import("./openTestKit"));
+vi.mock("../starts/useTermStarts", () => ({ useTermStarts: () => undefined }));
 vi.mock("../peek", () => ({
   usePeekTrigger: (...args: unknown[]) => {
     m.peek(...args);
@@ -27,8 +29,10 @@ vi.mock("../peek", () => ({
 
 import { HubSwitcher } from "./HubSwitcher";
 import { closedIds, hold, resetOpen, setLastShown } from "./openTestKit";
+import { resetPlacesForTest } from "../groups/heldPlaces";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { fixtureTerms, mkLive, mkTerm } from "./switchTestKit";
+import { keepScope, resetScopeForTest } from "./scopeHere";
 import { fromHubState } from "./termHub";
 import { togglePin } from "./termPrefs";
 
@@ -45,20 +49,23 @@ function Where() {
   );
 }
 
-const tree = (currentId: string | null, state?: unknown) => (
-  <MemoryRouter initialEntries={[{ pathname: currentId ? `/terminals/${currentId}` : "/terminals", state }]}>
-    <Routes>
-      <Route
-        path="*"
-        element={
-          <>
-            <HubSwitcher currentId={currentId} />
-            <Where />
-          </>
-        }
-      />
-    </Routes>
-  </MemoryRouter>
+let qc: QueryClient;
+const tree = (currentId: string | null, state?: unknown, search = "") => (
+  <QueryClientProvider client={qc}>
+    <MemoryRouter initialEntries={[{ pathname: currentId ? `/terminals/${currentId}` : "/terminals", search, state }]}>
+      <Routes>
+        <Route
+          path="*"
+          element={
+            <>
+              <HubSwitcher currentId={currentId} />
+              <Where />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>
+  </QueryClientProvider>
 );
 
 const mount = (currentId: string | null, state?: unknown) => render(tree(currentId, state));
@@ -66,11 +73,24 @@ const mount = (currentId: string | null, state?: unknown) => render(tree(current
 const rowIds = (root: HTMLElement): string[] =>
   [...root.querySelectorAll("[data-switch-row]")].map((e) => e.getAttribute("data-term") ?? "");
 
+/** The blocks of the list, each with its heading and its rows. */
+const blocks = (): [string, string[]][] =>
+  screen.queryAllByTestId("switch-block").map((b) => [within(b).getByRole("heading").textContent ?? "", rowIds(b)]);
+const block = (project: string): HTMLElement => {
+  const el = screen.getAllByTestId("switch-block").find((b) => b.dataset.block === `project:${project}`);
+  if (!el) throw new Error(`no block for ${project}`);
+  return el;
+};
+
 const get = (id: string): HTMLElement => {
   const el = document.querySelector<HTMLElement>(`[data-switch-row][data-term="${id}"]`);
   if (!el) throw new Error(`no switcher row for ${id}`);
   return el;
 };
+
+const endedButton = (): HTMLElement => screen.getByTestId("switch-ended-toggle");
+/** Not on show: the style sheet hides it. */
+const folded = (id: string): boolean => get(id).closest("[data-folded]") !== null;
 
 const setData = (terms: TermRow[], live: LiveStatusRow[] = []): void => {
   m.terms = { terms, isLoading: false, isError: false };
@@ -78,31 +98,60 @@ const setData = (terms: TermRow[], live: LiveStatusRow[] = []): void => {
 };
 
 beforeEach(() => {
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  resetPlacesForTest();
   setData(fixtureTerms());
   m.prepare.mockClear();
   m.peek.mockClear();
   window.localStorage.clear();
+  resetScopeForTest();
 });
 afterEach(() => {
   cleanup();
   resetOpen();
   act(() => __resetMarks());
+  vi.unstubAllGlobals();
 });
 
 describe("HubSwitcher", () => {
-  it("groups This project / Everywhere, needs first, completed collapsed", () => {
+  it("lists the projects by name and in each the oldest first; completed collapsed", () => {
     mount("b");
-    const this_ = screen.getByTestId("switch-this");
-    const every = screen.getByTestId("switch-everywhere");
-    expect(within(this_).getByRole("heading").textContent).toBe("This project");
-    expect(within(every).getByRole("heading").textContent).toBe("Everywhere");
-    expect(rowIds(this_)).toEqual(["a", "b"]);
-    expect(rowIds(every)).toEqual(["e", "c"]);
-    const ended = screen.getByTestId("switch-ended") as HTMLDetailsElement;
-    expect(ended.open).toBe(false);
-    expect(within(ended).getByText("Ended (1)")).toBeTruthy();
-    expect(rowIds(ended)).toEqual(["d"]);
+    expect(blocks()).toEqual([
+      ["p1", ["a", "b"]],
+      ["p2", ["e", "c"]],
+    ]);
+    expect(screen.getByRole("region", { name: "p1" })).toBe(block("p1"));
+    expect(endedButton().textContent).toBe("Ended (1)");
+    expect(endedButton().getAttribute("aria-expanded")).toBe("false");
+    expect(rowIds(screen.getByTestId("switch-ended"))).toEqual(["d"]);
+    expect(folded("d")).toBe(true);
     expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
+  });
+
+  it("every row stands where it stood whichever terminal is open, held or in need, and on the hub page", () => {
+    const list = (): string[] => rowIds(screen.getByTestId("hub-switcher"));
+    const { rerender } = mount("b");
+    const before = list();
+    expect(before).toEqual(["a", "b", "e", "c", "d"]);
+    for (const id of ["a", "e", "c", null]) {
+      if (id !== null) act(() => hold([id, "b", "c"]));
+      rerender(tree(id));
+      expect(list(), `${id}`).toEqual(before);
+    }
+    setData(fixtureTerms().map((t) => ({ ...t, blocked: t.id === "c", state: "working" as const })));
+    rerender(tree("b"));
+    expect(list()).toEqual(before);
+  });
+
+  it("a named group leads, under its own name, and is no project", () => {
+    setData(fixtureTerms().map((t) => (t.id === "c" ? { ...t, group: "g1", group_name: "Zebra work" } : t)));
+    mount("b");
+    expect(blocks()).toEqual([
+      ["Zebra work", ["c"]],
+      ["p1", ["a", "b"]],
+      ["p2", ["e"]],
+    ]);
   });
 
   it("each group heading summarises its rows' run states, non-zero only, in attention order", () => {
@@ -112,10 +161,10 @@ describe("HubSwitcher", () => {
       mkTerm("g", { cwd: "/w/p1", started_unix: 150 }),
     ]);
     mount("b");
-    expect(within(screen.getByTestId("switch-this")).getByTestId("switch-group-summary").textContent).toBe(
+    expect(within(block("p1")).getByTestId("switch-group-summary").textContent).toBe(
       "1 needs you · 2 working · 1 idle",
     );
-    expect(within(screen.getByTestId("switch-everywhere")).getByTestId("switch-group-summary").textContent).toBe(
+    expect(within(block("p2")).getByTestId("switch-group-summary").textContent).toBe(
       "1 needs you · 1 working",
     );
   });
@@ -145,12 +194,6 @@ describe("HubSwitcher", () => {
     ]);
   });
 
-  it("on the hub page (no open terminal) there is no This project group", () => {
-    mount(null);
-    expect(screen.queryByTestId("switch-this")).toBeNull();
-    expect(rowIds(screen.getByTestId("switch-everywhere"))).toEqual(["e", "a", "b", "c"]);
-  });
-
   it("a row shows the name, the run state as a word with its elapsed time, project, harness and what it is doing", () => {
     setData(
       [mkTerm("x", { cwd: "/w/p9", harness: "omp", state: "working" })],
@@ -173,7 +216,8 @@ describe("HubSwitcher", () => {
     expect(badge.getAttribute("data-run")).toBe("working");
     expect(badge.querySelector(".kb-runbadge__word")?.textContent).toBe("working");
     expect(badge.querySelector(".kb-runbadge__age")?.textContent).toBe("5m");
-    expect(row.textContent).toContain("p9 · omp");
+    expect(row.querySelector(".kb-hubsw__project")?.textContent).toBe("p9");
+    expect(row.querySelector(".kb-hubsw__meta")?.textContent).toBe("omp");
     // A working terminal says the tool in flight, not the last line of an earlier turn.
     expect(within(row).getByTestId("switch-headline").textContent).toBe("Last tool started: Bash");
     // The link's name reads title, run word, project and harness, in that order.
@@ -188,12 +232,13 @@ describe("HubSwitcher", () => {
     setData([mkTerm("x", { cwd: "/w/p9", harness: "omp" }), mkTerm("fs", { cwd: "/w/p9", renderer: "fullscreen" }), nv1]);
     mount("x");
     const meta = (id: string): string | null => get(id).querySelector(".kb-hubsw__meta")?.textContent ?? null;
-    expect(meta("nv1")).toBe("Not answering");
+    expect(meta("nv1")).toBeNull();
+    expect(get("nv1").querySelector(".kb-hubsw__project")?.textContent).toBe("Not answering");
     expect(get("nv1").textContent).not.toMatch(/\u00b7\s*(Nothing|$)/);
     expect(within(get("nv1")).getByTestId("switch-headline").textContent).toBe("Nothing else is known about this terminal");
     // Rows whose facts are known read as before.
-    expect(meta("x")).toBe("p9 \u00b7 omp");
-    expect(meta("fs")).toBe("p9 \u00b7 claude \u00b7 own screen");
+    expect(meta("x")).toBe("omp");
+    expect(meta("fs")).toBe("claude \u00b7 own screen");
   });
 
   it("an idle row's headline is the last line of its turn", () => {
@@ -365,13 +410,6 @@ describe("HubSwitcher", () => {
       [...document.querySelectorAll<HTMLElement>("[data-switch-row]")]
         .filter((e) => e.tabIndex === 0)
         .map((e) => e.getAttribute("data-term") ?? "");
-    const summary = (): HTMLElement => screen.getByTestId("switch-ended").querySelector("summary") as HTMLElement;
-    const setOpen = (open: boolean): void => {
-      const details = screen.getByTestId("switch-ended") as HTMLDetailsElement;
-      details.open = open;
-      fireEvent(details, new Event("toggle"));
-    };
-
     it("is the open terminal's row when it is visible, also after focus was on another row and left", () => {
       mount("b");
       expect(stops()).toEqual(["b"]);
@@ -381,40 +419,41 @@ describe("HubSwitcher", () => {
       expect(stops()).toEqual(["b"]);
     });
 
-    it("is the first visible row while the open terminal is folded away under Completed", () => {
+    it("is the open terminal's row also once it has ended: that one is not folded away with the others", () => {
       const { rerender } = mount("b");
       setData(fixtureTerms().map((t) => (t.id === "b" ? { ...t, pane_dead: true } : t)));
       rerender(tree("b"));
       expect(rowIds(screen.getByTestId("switch-ended"))).toContain("b");
-      const first = screen.getAllByTestId("switch-row")[0].getAttribute("data-term");
-      expect(stops()).toEqual([first]);
-      expect(get(first ?? "").closest("details")).toBeNull();
-      // Unfolded, the open terminal's row is visible and takes the stop; folded again, it gives it back.
-      setOpen(true);
+      expect([folded("b"), folded("d")]).toEqual([false, true]);
       expect(stops()).toEqual(["b"]);
-      setOpen(false);
-      expect(stops()).toEqual([first]);
+      // Another terminal is opened: it is one of the ended ones now.
+      rerender(tree("a"));
+      expect(folded("b")).toBe(true);
+      expect(stops()).toEqual(["a"]);
     });
 
-    it("is the Completed summary when no row is visible", () => {
+    it("is the button of the ended ones when no row is in sight, and the first of them once they are", () => {
       setData([mkTerm("d", { pane_dead: true }), mkTerm("f", { pane_dead: true })]);
-      mount("d");
+      mount(null);
       expect(stops()).toEqual([]);
-      expect(summary().tabIndex).toBe(0);
-      setOpen(true);
-      expect(stops()).toEqual(["d"]);
+      expect(endedButton().tabIndex).toBe(0);
+      fireEvent.click(endedButton());
+      expect(endedButton().getAttribute("aria-expanded")).toBe("true");
+      expect(stops()).toEqual([rowIds(screen.getByTestId("switch-ended"))[0]]);
+      fireEvent.click(endedButton());
+      expect(stops()).toEqual([]);
     });
   });
 
   describe("focus after a switch", () => {
-    it("a focused row that moves group on the switch keeps focus, as the open terminal's row", () => {
+    it("the focused row that is opened keeps the focus and its place", () => {
       const { rerender } = mount("b");
-      const before = get("c"); // in Everywhere; opening it makes p2 "This project"
+      const before = get("c");
       act(() => before.focus());
       rerender(tree("c"));
-      expect(rowIds(screen.getByTestId("switch-this"))).toContain("c");
-      expect(document.activeElement).toBe(get("c"));
-      expect(get("c").getAttribute("aria-current")).toBe("page");
+      expect(get("c")).toBe(before);
+      expect(document.activeElement).toBe(before);
+      expect(before.getAttribute("aria-current")).toBe("page");
     });
 
     it("with focus on another row of the column, focus moves to the newly open terminal's row", () => {
@@ -424,17 +463,16 @@ describe("HubSwitcher", () => {
       expect(document.activeElement).toBe(get("a"));
     });
 
-    it("a focused row that joins Open, or leaves it, keeps focus", () => {
+    it("a focused row that this tab holds, or lets go of, is the same row with the focus", () => {
       hold(["b"]);
       mount("b");
-      act(() => get("c").focus());
       const before = get("c");
+      act(() => before.focus());
       act(() => hold(["b", "c"]));
-      expect(get("c")).not.toBe(before);
-      expect(document.activeElement).toBe(get("c"));
+      expect(get("c")).toBe(before);
       act(() => hold(["c"]));
-      expect(screen.queryByTestId("switch-open")).toBeNull();
-      expect(document.activeElement).toBe(get("c"));
+      expect(get("c")).toBe(before);
+      expect(document.activeElement).toBe(before);
     });
 
     it("focus outside the column is left where it is", () => {
@@ -464,8 +502,10 @@ describe("HubSwitcher", () => {
   });
 
   // Fixture: p1 has a (needs) and b (working); p2 has e (needs), c (working) and d (ended).
-  describe("the Open group", () => {
-    const openIds = (): string[] => rowIds(screen.getByTestId("switch-open"));
+  describe("the terminals this tab holds", () => {
+    /** The rows with a control that disconnects, in the list's order. */
+    const heldIds = (): string[] =>
+      rowIds(screen.getByTestId("hub-switcher")).filter((id) => get(id).parentElement?.querySelector('[data-testid="switch-disconnect"]') != null);
     const nameOf = (id: string): string => get(id).querySelector(".kb-hubsw__name")?.textContent ?? "";
     const closeOf = (id: string): HTMLElement => {
       const el = get(id).parentElement?.querySelector<HTMLElement>('[data-testid="switch-disconnect"]');
@@ -478,43 +518,34 @@ describe("HubSwitcher", () => {
       fireEvent.click(closeOf(id));
     };
 
-    it("leads the list, in opening order, and its terminals are in no other group", () => {
+    it("stay in their place; there is no group for them", () => {
       hold(["c", "b"]);
       mount("b");
-      const open = screen.getByTestId("switch-open");
-      expect(within(open).getByRole("heading").textContent).toBe("Open");
-      expect(within(open).getByTestId("switch-group-summary").textContent).toBe("2 working");
-      expect(rowIds(screen.getByTestId("hub-switcher"))).toEqual(["c", "b", "a", "e", "d"]);
-      expect(openIds()).toEqual(["c", "b"]);
-      expect(rowIds(screen.getByTestId("switch-this"))).toEqual(["a"]);
-      expect(rowIds(screen.getByTestId("switch-everywhere"))).toEqual(["e"]);
+      expect(blocks()).toEqual([
+        ["p1", ["a", "b"]],
+        ["p2", ["e", "c"]],
+      ]);
+      expect(heldIds()).toEqual(["b", "c"]);
+      expect(screen.queryByText("Open")).toBeNull();
       const current = screen.getAllByTestId("switch-row").filter((r) => r.getAttribute("aria-current") === "page");
       expect(current).toEqual([get("b")]);
-      // The header still counts every live terminal.
-      expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
-      expect(screen.getByTestId("switch-tally").textContent?.replace(/\s+/g, " ")).toContain("working 2");
     });
 
-    it("is not there while fewer than two terminals are held, and no row has a disconnect control", () => {
+    it("no row has a disconnect control while fewer than two are held", () => {
       hold(["b"]);
       mount("b");
-      expect(screen.queryByTestId("switch-open")).toBeNull();
       expect(screen.queryByTestId("switch-disconnect")).toBeNull();
-      expect(rowIds(screen.getByTestId("hub-switcher"))).toEqual(["a", "b", "e", "c", "d"]);
     });
 
-    it("keeps a held terminal that ended until it is dropped, without counting it as live", () => {
+    it("one that ended is with the ended ones and can be disconnected there; it is not counted as live", () => {
       hold(["d", "b"]);
       mount("b");
-      expect(openIds()).toEqual(["d", "b"]);
-      expect(screen.queryByTestId("switch-ended")).toBeNull();
-      expect(within(screen.getByTestId("switch-open")).getByTestId("switch-group-summary").textContent).toBe("1 working \u00b7 1 ended");
-      expect(screen.getByTestId("switch-tally").textContent).not.toContain("ended");
-      act(() => hold(["b"]));
       expect(rowIds(screen.getByTestId("switch-ended"))).toEqual(["d"]);
+      expect(heldIds()).toEqual(["b", "d"]);
+      expect(screen.getByTestId("switch-tally").textContent).not.toContain("ended");
     });
 
-    it("only its rows have a disconnect control, named for the terminal and outside the link", () => {
+    it("only their rows have a disconnect control, named for the terminal and outside the link", () => {
       hold(["c", "b"]);
       mount("b");
       expect(screen.getAllByTestId("switch-disconnect")).toHaveLength(2);
@@ -535,18 +566,19 @@ describe("HubSwitcher", () => {
       expect(get("c").tabIndex).toBe(0);
     });
 
-    it("disconnecting another terminal stays on this page; focus goes to the row beside it", () => {
+    it("disconnecting another terminal stays on this page; its row stays and has the focus", () => {
       hold(["c", "b", "e"]);
       mount("b");
+      const order = rowIds(screen.getByTestId("hub-switcher"));
       press("c");
       expect(closedIds()).toEqual(["c"]);
-      expect(openIds()).toEqual(["b", "e"]);
-      expect(document.activeElement).toBe(get("b"));
-      // The last row has none after it: the one before. One terminal is left, so the group goes with it.
+      expect(heldIds()).toEqual(["b", "e"]);
+      expect(document.activeElement).toBe(get("c"));
+      // One terminal is left after this, so no row has the control any more.
       press("e");
-      expect(screen.queryByTestId("switch-open")).toBeNull();
-      expect(rowIds(screen.getByTestId("switch-this"))).toContain("b");
-      expect(document.activeElement).toBe(get("b"));
+      expect(heldIds()).toEqual([]);
+      expect(document.activeElement).toBe(get("e"));
+      expect(rowIds(screen.getByTestId("hub-switcher"))).toEqual(order);
       expect(screen.getByTestId("where").textContent).toBe("/terminals/b");
       expect(screen.getByTestId("where").getAttribute("data-nav")).toBe("POP");
     });
@@ -580,7 +612,7 @@ describe("HubSwitcher", () => {
       expect(m.peek).not.toHaveBeenCalled();
       act(() => hold(["a", "b", "c"]));
       expect(new Set(m.peek.mock.calls.map((call) => call[0]))).toEqual(new Set(["c"]));
-      expect(openIds()).toEqual(["a", "b", "c"]);
+      expect(heldIds()).toEqual(["a", "b", "c"]);
     });
   });
 
@@ -592,7 +624,7 @@ describe("HubSwitcher", () => {
     expect(screen.queryByTestId("switch-tally")).toBeNull();
   });
 
-  it("Up/Down/Home/End move focus between rows (roving) and skip the collapsed Completed group", () => {
+  it("Up/Down/Home/End move focus between rows (roving) and skip the ended ones that are folded away", () => {
     mount("b");
     // roving tabindex: the open row is the one tab stop
     expect(get("b").tabIndex).toBe(0);
@@ -602,7 +634,7 @@ describe("HubSwitcher", () => {
     expect(document.activeElement).toBe(get("e"));
     fireEvent.keyDown(get("e"), { key: "ArrowDown" });
     expect(document.activeElement).toBe(get("c"));
-    fireEvent.keyDown(get("c"), { key: "ArrowDown" }); // d is inside the closed Completed group
+    fireEvent.keyDown(get("c"), { key: "ArrowDown" }); // d is folded away
     expect(document.activeElement).toBe(get("c"));
     fireEvent.keyDown(get("c"), { key: "ArrowUp" });
     expect(document.activeElement).toBe(get("e"));
@@ -612,5 +644,48 @@ describe("HubSwitcher", () => {
     expect(document.activeElement).toBe(get("a"));
     fireEvent.keyDown(get("a"), { key: "End" });
     expect(document.activeElement).toBe(get("c"));
+  });
+
+  describe("in a window of one project or group", () => {
+    // As the app does it, before anything that makes a link.
+    const at = (id: string | null, search: string) => {
+      keepScope(id ? `/terminals/${id}` : "/terminals", search);
+      return render(tree(id, null, search));
+    };
+
+    it("lists its terminals alone, also the ended ones, and counts them; every link keeps the choice", () => {
+      at("c", "?project=p2");
+      expect(blocks()).toEqual([["p2", ["e", "c"]]]);
+      expect(rowIds(screen.getByTestId("switch-ended"))).toEqual(["d"]);
+      expect(screen.getByTestId("switch-needs-count").textContent).toBe("1 needs you");
+      expect(get("e").getAttribute("href")).toBe("/terminals/e?project=p2");
+      expect(screen.getByTestId("hub-rail-all").getAttribute("href")).toBe("/terminals?project=p2");
+      expect(screen.getByTestId("hub-rail-new").getAttribute("href")).toBe("/terminals?project=p2&launch=1&from=c");
+    });
+
+    it("a group: its terminals of every project under its one heading", () => {
+      const G = "g_0123456789ab";
+      setData(fixtureTerms().map((t) => (["a", "c"].includes(t.id) ? { ...t, group: G, group_name: "Fonts" } : t)));
+      at("a", `?group=${G}`);
+      expect(blocks()).toEqual([["Fonts", ["a", "c"]]]);
+      expect(get("c").getAttribute("href")).toBe(`/terminals/c?group=${G}`);
+    });
+
+    it("a visitor from elsewhere has no row, and an empty choice says so", () => {
+      const { unmount } = at("a", "?project=p2");
+      expect(rowIds(screen.getByTestId("hub-switcher"))).toEqual(["e", "c", "d"]);
+      expect(screen.queryAllByTestId("switch-row").some((r) => r.getAttribute("aria-current") === "page")).toBe(false);
+      unmount();
+      at("a", "?project=p3");
+      expect(screen.getByTestId("switch-empty").textContent).toBe("No terminals in this window.");
+    });
+
+    it("disconnecting the one on screen never leads to one from elsewhere", () => {
+      hold(["a", "b", "c", "e"]);
+      setLastShown("a");
+      at("c", "?project=p2");
+      fireEvent.click(within(get("c").parentElement as HTMLElement).getByTestId("switch-disconnect"));
+      expect(screen.getByTestId("where").textContent).toBe("/terminals?project=p2");
+    });
   });
 });

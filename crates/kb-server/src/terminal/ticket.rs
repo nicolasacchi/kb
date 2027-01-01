@@ -44,6 +44,9 @@ pub(crate) enum TicketFor {
     Terminal,
     /// The view of its browser (`super::browser_ws`).
     Browser,
+    /// One of its small terminals (`super::runs_ws`): it is minted for the
+    /// terminal and the run together ([`super::runs_routes::ticket_key`]).
+    Run,
 }
 
 #[derive(Debug, Clone)]

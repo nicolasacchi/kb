@@ -5,6 +5,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 
 const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
+vi.mock("./useNowBoard", () => ({ useNowBoard: () => ({ waits: [] }) }));
 
 import { useNowBadge } from "./useNowBadge";
 import { TermRailContext } from "../context";

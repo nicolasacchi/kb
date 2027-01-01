@@ -5,17 +5,18 @@
 import { currentDaemonBase } from "../../api/base";
 import type { SessionMemoryHit } from "../../api/generated/SessionMemoryHit";
 import type { TermRecentAnswer } from "../../api/generated/TermRecentAnswer";
-import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import { listRecent } from "../files/agentRecentApi";
 import { MediaCache, type MediaCacheOptions } from "../gfx/media";
-import { driveError, url } from "../phone/driveApi";
+import { url } from "../phone/driveApi";
 import { fetchKnowledgeMemories } from "../rail/knowledge/knowledgeApi";
 import type { SeeLooked, SeePicture, SeeShown } from "./toSeeModel";
 
 /** A larger picture is not loaded for a preview, only when it is opened. */
 export const PICTURE_MAX = 3 * 1024 * 1024;
-/** A longer text is not drawn; it can be downloaded. */
+/** So much of a text is shown; the rest is in the download. */
 export const TEXT_MAX = 512 * 1024;
+/** A web page is drawn whole or not at all, and often carries its pictures with it. */
+export const PAGE_MAX = 4 * 1024 * 1024;
 
 export interface SeeAnswer {
   /** Null when the runner did not say: an old one cannot. */
@@ -46,18 +47,6 @@ export const folderHref = (termId: string, path: string): string => `${url(termI
 
 export const pictureHref = (termId: string, e: SeePicture | SeeShown | SeeLooked): string =>
   e.kind === "picture" ? folderHref(termId, e.path) : `${currentDaemonBase()}/api/terms/media/${e.sha}`;
-
-/** The file at `href` (a terminal's file door) as text; null when it is too long to be drawn. */
-export async function readText(href: string, signal: AbortSignal): Promise<string | null> {
-  const res = await fetch(href, { headers: { [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE }, signal });
-  if (!res.ok) throw await driveError(res);
-  if (Number(res.headers.get("Content-Length")) > TEXT_MAX) {
-    res.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  const text = await res.text();
-  return text.length > TEXT_MAX ? null : text;
-}
 
 export interface SeePictures {
   /** Keyed by the picture's address. */

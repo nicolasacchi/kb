@@ -98,6 +98,7 @@ import { useGroups } from "../groups/useGroups";
 import { copyRefusal, MAKING, MAKING_LONG, withNote, worksIn } from "../owncopy/ownCopy";
 import { copyLine, OwnCopyTick } from "../owncopy/OwnCopyTick";
 import { useOwnCopy } from "../owncopy/useOwnCopy";
+import { joinsWindow, sessionPlaceQuery } from "../groups/windowGroup";
 import { ignoreHeldPress } from "../pressGuards";
 import { LaunchRules } from "../rules/LaunchRules";
 import { folderRefusal, makeFolder, placeRefused, type TermFolder } from "../starts/foldersApi";
@@ -148,6 +149,9 @@ export type LaunchDialogProps = {
   busy?: ReadonlyMap<string, BusyPlace>;
   /// The id of the named group whose heading asked for a new session: it starts there.
   group?: string;
+  /// The id of the named group that the window is about: what is started joins it, and so does a session that goes on
+  /// when it never had a place.
+  joins?: string;
 };
 
 /// `start`: the projects, or the form when there are none. `all`: every project. `change`: the form as a row filled it
@@ -179,7 +183,7 @@ export function LaunchDialog(props: LaunchDialogProps) {
   return <LaunchBody {...props} />;
 }
 
-function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: LaunchDialogProps) {
+function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group, joins }: LaunchDialogProps) {
   const phone = usePhonePanel();
   const [page, setPage] = useState<Page>(past === true ? "past" : "start");
   // The view that Back leads to: a row can be changed from the full list too.
@@ -273,13 +277,16 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   // An empty list that comes from a read that failed says nothing.
   const termsKnown = !termsLoading && !(termsError && terms.length === 0);
   // The named groups, where the daemon has any: one line, filled in for a heading's or a terminal's own New session.
-  const { open: openGroups } = useGroups();
+  const qc = useQueryClient();
+  const { open: openGroups, pending: groupsPending } = useGroups();
   const [groupPick, setGroupPick] = useState<string | undefined>(group);
   const [groupDoor] = useState(first);
   const doorGroup = groupDoor !== undefined && "term" in groupDoor ? terms.find((t) => t.id === groupDoor.term)?.group : undefined;
   const openGroup = (id: string | undefined) => openGroups.find((g) => g.id === id);
-  /** Where `t` starts. A session that goes on stays where it is unless a group was chosen here. */
-  const groupFor = (t: LaunchTarget) => openGroup(groupPick ?? (t.sid === undefined ? doorGroup : undefined));
+  /** Where a new one starts, until a group is chosen here. */
+  const newIn = joins ?? doorGroup;
+  /** Where `t` starts. A session that goes on stays where it is unless a group was chosen here, or it has no place. */
+  const groupFor = (t: LaunchTarget) => openGroup(groupPick ?? (t.sid === undefined ? newIn : qc.getQueryData(sessionPlaceQuery(t.sid).queryKey) === null ? joins : undefined));
   const { atCap } = useAtCap();
   const groups = useMemo(() => groupCwdsByProject(sessionsQ.data?.sessions ?? []), [sessionsQ.data]);
   const suggestions = useMemo(
@@ -298,7 +305,9 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   // The project of a terminal is looked up in the list of terminals, and the saved launches stand above the projects
   // and hide those they start just the same: wait for both, or rows would move later. A form being filled in stays.
   const needed = starts.data !== undefined && starts.data.projects.length > 0 && ((door !== undefined && termsLoading) || saved.loading);
-  const waiting = held === null && !typed && (starts.loading || needed);
+  // In a group's window nothing starts before it is known where it goes.
+  const joining = joins !== undefined && groupsPending;
+  const waiting = held === null && !typed && (starts.loading || needed || joining);
   if (held === null && starts.data !== undefined && !waiting) {
     setHeld({ answer: starts.data, door: doorProject(door, starts.data, terms), saved: saved.items });
   }
@@ -326,7 +335,6 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const fresh = useNewProject(usual);
   const repo = useFromRepo(page === "repo", usual);
   // The repository that is fetched since the last press here, as it was then and as it is now.
-  const qc = useQueryClient();
   const [begun, setBegun] = useState<TermClone | null>(null);
   const clones = useClones(begun !== null);
   const clone = begun === null ? null : (clones?.find((c) => c.key === begun.key) ?? begun);
@@ -437,6 +445,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
         ? { harness, cwd: cwdTrim, ...(fs ? { renderer: "fullscreen" as const } : {}), ...on }
         : null;
   }
+
+  // The session that is about to go on: whether it joins the window's group is said before it starts.
+  const goesOn = joins !== undefined && groupPick === undefined && view === "confirm" ? target?.sid : undefined;
+  const placeQ = useQuery({ ...sessionPlaceQuery(goesOn ?? ""), enabled: goesOn !== undefined, retry: false });
+  const placing = joining || (goesOn !== undefined && placeQ.isPending);
 
   const abort = () => {
     inflight.current?.abort();
@@ -630,8 +643,12 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
     setGoneStart(null);
     const ctl = new AbortController();
     inflight.current = ctl;
-    const into = groupFor(t);
-    startTerminal(into === undefined ? t : { ...t, group: into.id }, text, press, ctl.signal).then(
+    const go = (into: { id: string } | null | undefined) => startTerminal(into ? { ...t, group: into.id } : t, text, press, ctl.signal);
+    const started =
+      joins === undefined || groupPick !== undefined || (goesOn === t.sid && placeQ.isError)
+        ? go(groupFor(t))
+        : whileUnderWay(ctl.signal, joinsWindow(qc, joins, t.sid)).then((into) => (ctl.signal.aborted ? null : go(into)));
+    started.then(
       (id) => {
         if (id === null || ctl.signal.aborted) return;
         onLaunched(id, t.harness);
@@ -921,7 +938,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
   const groupLine = openGroups.length > 0 && prefillSid === undefined && page !== "past" && (
     <label className="kb-launch__group">
       <span>Group</span>
-      <select data-testid="launch-group" value={openGroup(groupPick ?? doorGroup)?.id ?? ""} onChange={(e) => setGroupPick(e.target.value)}>
+      <select data-testid="launch-group" value={openGroup(groupPick ?? newIn)?.id ?? ""} onChange={(e) => setGroupPick(e.target.value)}>
         <option value="">None (by project)</option>
         {openGroups.map((g) => (
           <option key={g.id} value={g.id}>
@@ -1136,7 +1153,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past, first, busy, group }: 
           type="button"
           className="kb-launch__btn kb-launch__btn--go"
           data-testid="launch-confirm"
-          disabled={launching || promptIssue !== null || atCap}
+          disabled={launching || placing || promptIssue !== null || atCap}
           onClick={isNew ? createAndStart : isRepo ? cloneAndStart : launch}
         >
           {goLabel}

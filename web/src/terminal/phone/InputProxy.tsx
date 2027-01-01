@@ -25,6 +25,8 @@ import { LEAVE_HINT, isLeaveKey, leaveTerminal } from "../barFocus";
 import type { ConfirmFn } from "./driveApi";
 import type { DirectLine } from "./directLine";
 import type { StickyMods } from "./stickyMods";
+import { sampleKeyboardBaseline } from "./keyboardOpen";
+import { focusForTyping, releaseWhenHidden } from "./softKeyboard";
 import { usePhoneSuggestOff } from "./phoneDirectPref";
 import "./inputProxy.css";
 
@@ -253,7 +255,10 @@ export function InputProxy(props: InputProxyProps) {
       const text = (e as ClipboardEvent).clipboardData?.getData("text/plain") ?? "";
       core.onPaste(text, termRef.current.modes?.bracketedPasteMode === true);
     };
+    // The keyboard is brought back to this same element: the typed line and a latched Ctrl stand.
+    let returning = false;
     const onBlur = (): void => {
+      if (returning) return;
       core.reset();
       modsRef.current?.release();
       focusRef.current?.(false);
@@ -271,13 +276,23 @@ export function InputProxy(props: InputProxyProps) {
     ];
     for (const [n, f] of on) el.addEventListener(n, f);
     handleRef.current = {
-      focus: () => el.focus({ preventScroll: true }),
+      focus: () => {
+        returning = true;
+        try {
+          focusForTyping(el, { preventScroll: true });
+        } finally {
+          returning = false;
+        }
+      },
       blur: () => el.blur(),
       reset: () => core.reset(),
     };
+    sampleKeyboardBaseline();
+    const stopRelease = releaseWhenHidden(() => el);
     // A variant change re-attaches while the element may still hold focus: no focus event follows.
     if (document.activeElement === el) focusRef.current?.(true);
     return () => {
+      stopRelease();
       for (const [n, f] of on) el.removeEventListener(n, f);
       handleRef.current = null;
       focusRef.current?.(false);

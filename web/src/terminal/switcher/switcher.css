@@ -33,13 +33,16 @@
   right: 0;
   z-index: var(--z-popover);
   margin-top: var(--pad-1);
-  /* As wide as its rows need, between the floor and the cap: at the floor alone a long row
-   * could only take its room out of the title. */
-  width: max-content;
-  min-width: 260px;
-  max-width: min(360px, calc(100vw - 16px));
+  /* One width whatever is listed: a text that leaves fewer rows moves nothing. */
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 16px));
+  /* A title bar that Find has taken over hides what is in it; the list its key opened is there all the same. */
+  visibility: visible;
+  pointer-events: auto;
   max-height: min(60dvh, 420px);
   overflow-y: auto;
+  /* A row is brought into view under the search field, which stays at the top. */
+  scroll-padding-top: 52px;
   background: var(--bg-card);
   color: var(--ink);
   /* One surface look with Menu: its border, radius and padding. */
@@ -47,6 +50,74 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card-hover);
   padding: var(--pad-1);
+}
+
+/* KEYJUMP: no button, the list alone, in the middle of the window's top. The box itself takes no room. */
+.kb-term-switcher--key {
+  position: absolute;
+}
+/* A conversation that fills the window has no title bar (convview.css). While the list its key opened is there, the
+ * bar is too: as wide as ever, with no height and nothing drawn but the list, which stands where it does without one. */
+.kb-term[data-kb-reader="full"] .kb-term__bar:has(.kb-term-switcher__pop) {
+  position: absolute;
+  top: 0;
+  right: var(--pad-2);
+  left: var(--pad-2);
+  z-index: var(--z-popover-hi);
+  display: flex;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* "Hide bar" moves it away by a transform, which would take the list along. */
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+.kb-term-switcher--key .kb-term-switcher__pop,
+.kb-term[data-kb-reader="full"] .kb-term__bar .kb-term-switcher__pop {
+  position: fixed;
+  top: 12dvh;
+  right: 0;
+  left: 0;
+  z-index: var(--z-popover-hi);
+  margin: 0 auto;
+}
+
+/* KEYJUMP: the search field, over the rows that scroll under it. */
+.kb-term-switcher__find {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-bar);
+  margin: calc(-1 * var(--pad-1)) calc(-1 * var(--pad-1)) 0;
+  padding: var(--pad-2);
+  background: var(--bg-card);
+}
+.kb-term-switcher__field {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+.kb-term-switcher__field::placeholder {
+  color: var(--ink-mute);
+  opacity: 1;
+}
+.kb-term-switcher__field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  .kb-term-switcher__field {
+    min-height: 40px;
+    font-size: var(--fs-input);
+  }
 }
 
 /* TERMUI: the live terminals by state, above the list (desktop popover only). */
@@ -66,8 +137,11 @@
 }
 
 .kb-term-switcher__group {
+  overflow: hidden;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: var(--pad-2) var(--pad-2) var(--pad-1);
 }
 
@@ -88,13 +162,39 @@
   cursor: pointer;
 }
 
+/* KEYJUMP: the digit that opens the row, in room that every row of the popover keeps for it. */
+.kb-term-switcher__pop .kb-term-switcher__row {
+  grid-template-columns: 1ch auto minmax(10ch, 1fr) auto auto;
+  grid-template-areas:
+    "num lead title meta mark"
+    "num lead doing doing mark";
+}
+.kb-term-switcher__num {
+  grid-area: num;
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.kb-term-switcher__pop .kb-term-switcher__row--act {
+  grid-template-areas: "num lead title title key";
+  min-height: 32px;
+}
+.kb-term-switcher__key {
+  grid-area: key;
+}
+@media (pointer: coarse) {
+  .kb-term-switcher__pop .kb-term-switcher__row--act {
+    min-height: 40px;
+  }
+}
+
 /* A row that can open beside the terminal: a mark at its end for the pointer, drawn while the row is
  * pointed at or active, in room every such row keeps for it. */
-.kb-term-switcher__row--beside {
-  grid-template-columns: auto minmax(10ch, 1fr) auto auto auto;
+.kb-term-switcher__pop .kb-term-switcher__row--beside {
+  grid-template-columns: 1ch auto minmax(10ch, 1fr) auto auto auto;
   grid-template-areas:
-    "lead title meta mark beside"
-    "lead doing doing mark beside";
+    "num lead title meta mark beside"
+    "num lead doing doing mark beside";
 }
 
 .kb-term-switcher__beside {
@@ -125,6 +225,14 @@
 .kb-term-switcher__row[data-active="true"],
 .kb-term-switcher__row:hover {
   background: var(--bg-panel);
+}
+
+/* It ended while the list is open: it keeps its place and opens nothing. */
+.kb-term-switcher__row[aria-disabled="true"] {
+  cursor: default;
+}
+.kb-term-switcher__row[aria-disabled="true"] .kb-term-switcher__title {
+  color: var(--ink-mute);
 }
 
 .kb-term-switcher__row[aria-current="true"] .kb-term-switcher__title,
@@ -179,6 +287,10 @@
   font-size: var(--fs-xs);
   margin: 0;
   padding: var(--pad-2);
+}
+/* Empty, it takes no room; it is there all the same, so that its first words are announced. */
+.kb-term-switcher__says:empty {
+  padding: 0;
 }
 
 /* Marks differ by SHAPE and text, never colour alone: a filled diamond for

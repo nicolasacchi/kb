@@ -164,14 +164,6 @@ export function transitions(
   return found;
 }
 
-export function deriveAttention(
-  prev: readonly AttnRow[] | null,
-  next: readonly AttnRow[],
-  viewed: ReadonlySet<string>,
-): { events: AttnEvent[] } {
-  return { events: fold(transitions(prev, next, viewed)) };
-}
-
 /** One notice for each, or one for all of a burst. */
 export function fold(found: readonly TermEvent[]): AttnEvent[] {
   if (found.length <= MAX_INDIVIDUAL) return [...found];

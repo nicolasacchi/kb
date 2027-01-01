@@ -16,17 +16,16 @@ export function endingOf(name: string): string {
 }
 
 /**
- * picture: the picture layer. document: drawn (Markdown, SVG as an image). page: a web page, shown as its text and
- * never run. plain: text as it is. save: it can only be downloaded.
+ * picture: as it is. document: drawn (Markdown, SVG as an image). page: a web page, drawn so that it can do nothing.
+ * text: all the rest. Its bytes say whether it is one (`fileBytes.ts`), whatever its name.
  */
-export type OpenKind = "picture" | "document" | "page" | "plain" | "save";
+export type OpenKind = "picture" | "document" | "page" | "text";
 
 export function openKind(name: string): OpenKind {
   const ext = endingOf(name);
   if (PICTURE.has(ext)) return "picture";
   if (DOCUMENT.has(ext)) return "document";
-  if (PAGE.has(ext)) return "page";
-  return ext === "" || PLAIN.has(ext) ? "plain" : "save";
+  return PAGE.has(ext) ? "page" : "text";
 }
 
 /** The kind the runner gives a file with this ending (`attach/promptRef.ts` reads it). */

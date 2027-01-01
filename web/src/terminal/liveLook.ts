@@ -28,6 +28,9 @@ export function withLook<B extends Omit<LaunchBody, "cwd">>(body: B, look: Look 
   return takesLook() ? { ...body, ...ask(look) } : body;
 }
 
+/** The look this page draws a terminal in that is opened from here, or null for a runner that takes none. */
+export const pageLook = (): LookAsk | null => (takesLook() ? ask(settingKind()) : null);
+
 /** What a resume of `termId` says, or null for a runner that takes no look. */
 export function resumeLook(termId: string, look: Look = nextKind(termId)): LookAsk | null {
   return takesLook() ? ask(look) : null;

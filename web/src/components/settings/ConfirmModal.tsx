@@ -13,6 +13,7 @@ export default function ConfirmModal({
   body,
   expectedToken,
   confirmLabel,
+  cancelLabel = "Cancel",
   danger = true,
   busy = false,
   onConfirm,
@@ -24,6 +25,8 @@ export default function ConfirmModal({
   /// a plain yes/no prompt (no token field; confirm enabled immediately).
   expectedToken?: string;
   confirmLabel: string;
+  /// What the way out is called ("Keep it"). Default "Cancel".
+  cancelLabel?: string;
   danger?: boolean;
   busy?: boolean;
   onConfirm: () => void;
@@ -33,7 +36,9 @@ export default function ConfirmModal({
   const [typed, setTyped] = useState("");
   // PH2SHELLB: on a phone the same prompt is a slim bottom sheet (the LaunchDialog precedent); the
   // desktop <dialog> below is unchanged. Hooks run in the same order on both paths.
-  const phone = useIsMobile();
+  // Over an open modal dialog the sheet would lie behind it, out of reach: there it is a dialog on a phone too.
+  const [overDialog] = useState(() => document.querySelector("dialog[open]") !== null);
+  const phone = useIsMobile() && !overDialog;
   const [detent, setDetent] = useState<Detent>("peek");
   const tokenRef = useRef<HTMLInputElement | null>(null);
   // The keyboard for the typed word may lie over the page: the sheet then ends where the visual viewport does
@@ -97,7 +102,7 @@ export default function ConfirmModal({
       )}
       <div className="confirm__actions">
         <button type="button" className="confirm__cancel" onClick={onClose} disabled={busy}>
-          Cancel
+          {cancelLabel}
         </button>
         <button
           ref={goRef}

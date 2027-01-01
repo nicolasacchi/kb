@@ -284,7 +284,7 @@ export function fakeTermMeta(opts = {}) {
  * controls. `drive: true` also fakes `POST /api/terms/*\/{paste,enter,keys,
  * take-size,release-size,upload}` and `GET /api/sessions/live-status`, recording every
  * Drive request in `stats.drive` (`{op, headers, json, bytes, contentType}`).
- * Options: `harness` (term row, card, hello), `project` (the card's
+ * Options: `fileDelete` (the list says a file sent into the terminal can be deleted), `harness` (term row, card, hello), `project` (the card's
  * `summary.project_slug`; absent = a session without a project), `bracketPaste` (the row's
  * `bracket_paste_flag`), `gridOwner` (the row's `grid_owner`; the default is `"local:1"`, a local
  * attach: the fake's stream is a fixed 120x40 one, and the desktop panel fits a grid the web owns
@@ -421,6 +421,7 @@ export async function installFakeTerminal(page, opts = {}) {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
+          ...(opts.fileDelete ? { file_delete: true } : {}),
           terms: [
             {
               id: TERM_ID,

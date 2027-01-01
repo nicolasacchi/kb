@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // HUBSWITCH — the `terminals` key scope's dispatcher.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
@@ -14,8 +14,10 @@ import { setSingleKeys, useSingleKeyGate } from "../../lib/singleKeys";
 
 const ROWS = ordered(fixtureTerms()); // e a b c | d ; from b: a b e c
 
+let rows = ROWS;
+let elsewhere: (() => boolean) | undefined;
 function Probe({ current }: { current: string | null }) {
-  useSwitchKeys(ROWS, current);
+  useSwitchKeys(rows, current, elsewhere);
   const l = useLocation();
   return (
     <>
@@ -176,5 +178,40 @@ describe("useSwitchKeys", () => {
     unmount();
     const removed = remove.mock.calls.filter((c) => c[0] === "keydown").map((c) => c[1]);
     for (const [, fn] of added) expect(removed).toContain(fn);
+  });
+});
+
+describe("useSwitchKeys in a window of one project", () => {
+  // Nobody here needs him: b and c have no question.
+  beforeEach(() => void (rows = ROWS.filter((r) => ["b", "c"].includes(r.term.id))));
+  afterEach(() => {
+    rows = ROWS;
+    elsewhere = undefined;
+  });
+
+  it.each(["n", "N"])("%s asks who waits elsewhere, and stays on the page", (key) => {
+    elsewhere = vi.fn(() => true);
+    mount("b");
+    expect(fireEvent.keyDown(document.body, { key })).toBe(false);
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(where()).toBe("/terminals/b");
+  });
+
+  it("with nobody there either the key is not taken; the brackets never ask", () => {
+    elsewhere = vi.fn(() => false);
+    mount("b");
+    expect(fireEvent.keyDown(document.body, { key: "n" })).toBe(true);
+    fireEvent.keyDown(document.body, { key: "]" });
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(where()).toBe("/terminals/c");
+  });
+
+  it("one inside is gone to without a question", () => {
+    elsewhere = vi.fn(() => true);
+    rows = ROWS;
+    mount("b");
+    fireEvent.keyDown(document.body, { key: "n" });
+    expect(elsewhere).not.toHaveBeenCalled();
+    expect(where()).not.toBe("/terminals/b");
   });
 });

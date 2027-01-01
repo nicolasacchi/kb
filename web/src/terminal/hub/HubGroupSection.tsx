@@ -3,9 +3,11 @@
 // terminals per state), its running terminals, and its completed terminals
 // folded underneath. A project with nothing running shows its completed
 // terminals at once. A named group (`groups/`) is drawn the same, with its own
-// icon and a menu; its rows say their project.
+// icon and a menu; its rows say their project. Its running rows can be put in
+// an order of the operator's own (`order/`), and so can the headings: by the mouse,
+// the keys or the menu.
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
@@ -16,12 +18,16 @@ import { GroupMenu } from "../groups/GroupMenu";
 import { changeGroup, groupRefusal } from "../groups/groupMoves";
 import { groupNameIssue } from "../groups/groupPlace";
 import { ManyAll } from "../many/ManyRow";
+import { OrderMenu } from "../order/OrderMenu";
+import { BlockOrderContext } from "../order/useBlockOrder";
+import { ORDER_KEYS, RowOrderContext, useRowOrder } from "../order/useRowOrder";
 import type { SlateSummary } from "../../api/slateTypes";
 import { questionsForYouOn } from "../../lib/slateLanes";
 import { questionsText } from "./boards";
 import { HubItem } from "./HubItem";
 import { groupSummary, type HubGroup } from "./hubGroups";
 import { RUN_LABEL } from "./runState";
+import { useSwitchRows } from "./useSwitchRows";
 
 /** The name of a named group as a field; a refused name stays in it. */
 function RenameGroup({
@@ -78,9 +84,15 @@ export function HubGroupSection({
   /** New session in this named group. */
   onNew: (group: string) => void;
 }): ReactElement {
-  const { project, live, ended, run, named } = group;
+  const { key, project, live, ended, run, named } = group;
+  // On a phone only the menu moves a heading, as a row.
+  const grip = useContext(BlockOrderContext)?.movable(key) === true && !phone;
   const [renaming, setRenaming] = useState(false);
   const head = useRef<HTMLElement | null>(null);
+  const list = useRef<HTMLUListElement | null>(null);
+  const all = useSwitchRows();
+  const lists = useMemo(() => [live], [live]);
+  const { order, onKey, handlers } = useRowOrder(list, all, lists, "li");
   const setField = (on: boolean): void => {
     setRenaming(on);
     if (!on) queueMicrotask(() => head.current?.querySelector<HTMLElement>('[data-testid="group-menu"]')?.focus());
@@ -88,14 +100,14 @@ export function HubGroupSection({
   const Mark = named === null ? Icon.Folder : Icon.Group;
   const item = { now, phone, onBusy, inGroup: named !== null };
   return (
-    <section className="kb-hub__group" data-testid="hub-group" {...(named === null ? { "data-project": project } : { "data-group": named })} data-run={run} aria-label={named === null ? project : `Group ${project}`}>
+    <section className="kb-hub__group" data-testid="hub-group" data-block={key} {...(named === null ? { "data-project": project } : { "data-group": named })} data-run={run} aria-label={named === null ? project : `Group ${project}`}>
       <header ref={head} className="kb-hub__group-head">
         {renaming && named !== null ? (
           <RenameGroup id={named} name={project} onBusy={onBusy} onDone={() => setField(false)} />
         ) : (
-          <div className="kb-hub__group-title">
+          <div className="kb-hub__group-title" data-block-grip="" draggable={grip || undefined}>
             <Mark className="kb-hub__group-icon" aria-hidden="true" width={16} height={16} />
-            <h2 className="kb-hub__group-name" dir="auto">
+            <h2 className="kb-hub__group-name" dir="auto" data-block-head="" tabIndex={grip ? 0 : undefined} aria-keyshortcuts={grip ? ORDER_KEYS : undefined}>
               {project}
             </h2>
           </div>
@@ -113,14 +125,16 @@ export function HubGroupSection({
         </span>
         {board === null ? null : <BoardLink board={board} />}
         <ManyAll project={project} rows={live} noun={named === null ? "project" : "group"} />
-        {named === null ? null : <GroupMenu id={named} now={now} onNew={onNew} onRename={() => setField(true)} />}
+        {named === null ? <OrderMenu rows={live} title={project} block={key} /> : <GroupMenu id={named} now={now} onNew={onNew} onRename={() => setField(true)} />}
       </header>
       {live.length > 0 ? (
-        <ul className="kb-hub__list" data-testid="hub-group-live">
-          {live.map((r) => (
-            <HubItem key={r.term.id} row={r} {...item} />
-          ))}
-        </ul>
+        <RowOrderContext value={order}>
+          <ul ref={list} className="kb-hub__list" data-testid="hub-group-live" onKeyDown={onKey} {...handlers}>
+            {live.map((r) => (
+              <HubItem key={r.term.id} row={r} {...item} />
+            ))}
+          </ul>
+        </RowOrderContext>
       ) : null}
       {ended.length > 0 ? (
         // `open` only moves when the group gains or loses its last running terminal; in between

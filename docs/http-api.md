@@ -96,8 +96,10 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             `kb doctor --hooks` reads it.
                                             `exec` is true only when the tier
                                             is enabled and `[terminal] exec`
-                                            is true (`POST
-                                            /api/terms/{id}/exec` is on); a
+                                            is true (the commands of an
+                                            answer can be run: `POST
+                                            /api/terms/{id}/runs`, and the
+                                            older `/exec`); a
                                             config flag, never a grant, and
                                             absent on an older daemon.
                                             `browser` is the same for
@@ -143,6 +145,11 @@ GET  /api/kbs[?counts=false]                list configured kbs. Default: with
                                             (bool, read from memory): nothing
                                             is indexed until resume. An older
                                             daemon sends no `paused`.
+                                            With counts, `vectors_behind`: how many
+                                            documents still have the vector of an
+                                            earlier model after the model was
+                                            changed. `kb reindex` makes them again.
+                                            Omitted at 0.
                                             Both forms carry `kind`: what the
                                             corpus holds, one of `documents`,
                                             `memory`, `sessions`, `files`. For
@@ -924,6 +931,13 @@ GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             but what it replaces is not known. A search without
                                             holds=memory still finds forgotten memories and
                                             marks nothing.
+                                            A memory the owner set aside is found like
+                                            any other, in its place, and carries
+                                            `set_aside: true`: one he called wrong
+                                            always, one that is "not here" only when
+                                            `project` names that project.
+                                            `search.verdicts` in degraded[]: a corpus
+                                            whose verdicts could not be read.
                                             Every scope=all hit carries kb and kind
                                             (documents|files|memory|sessions).
                                             project keeps what is of a project, by its id
@@ -949,6 +963,10 @@ GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             of what is left of it, at most 2.5 s; after
                                             that the corpora answer from keywords and
                                             degraded[] names `search.vector` (timeout).
+                                            A corpus whose model was changed and whose
+                                            vectors are not made again yet (more than
+                                            one document in twenty) answers from
+                                            keywords too: `search.vector` (reembed).
                                             The same holds for deadline_ms on
                                             /api/memory/recall, /api/context and
                                             /api/sessions/recollect.
@@ -983,16 +1001,23 @@ GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             there. They may take one second more than
                                             deadline_ms, and five seconds at most without
                                             one. A conversation is never by_meaning: only
-                                            its digest is looked at. Also bm25_rank/vec_rank
-                                            (pre-RRF per-arm positions, additive).
-                                            RANK1: with scope=all, Hit.score is a
-                                            FUSED value (score-weighted RRF over the
-                                            corpora's post-filter hits) - meaningful
-                                            only within one response, not comparable
-                                            across requests or with a scope=one score. It is a
-                                            bounded heuristic: keyword = BM25 (IDF is
-                                            corpus-local), hybrid = already rank-based
-                                            RRF (arm agreement, not magnitude).
+                                            its digest is looked at. Also bm25_rank/vec_rank:
+                                            the places (from 0) in the list of the hits by words
+                                            and in that of the hits by meaning, which score was
+                                            made of. ONERANK: all corpora are ranked as one, so
+                                            with scope=all these are places in the lists of all
+                                            corpora, after the filters (corpora on another model
+                                            have a list by meaning of their own). A search of
+                                            four words or more counts meaning three times as
+                                            much as words; a shorter one, or one that names
+                                            an identifier (retry_limit, ERR42), both the same. A corpus
+                                            without vectors counts its words for both; without
+                                            any vectors the order is that of mode=keyword.
+                                            Hit.score is meaningful only within one response,
+                                            not across requests or with a scope=one score.
+                                            [server] search_ranking = "per-corpus" brings back
+                                            the order before: each corpus its own list, put
+                                            together by place.
 GET  /api/stats                             cross-kb summary
 GET  /api/kb/{kb}/stats                     per-kb stats
 GET  /api/kb/{kb}/slo                       CT-F5 corpus-health SLOs: five
@@ -1297,7 +1322,9 @@ GET  /api/kb/{kb}/atlas/similar/{id}[?limit=N]
                                             W2.3a: true cosine neighbors from the
                                             ORIGINAL embedding space (in-route
                                             cosine over real vectors, self-hit
-                                            dropped; honest no-embedding shape,
+                                            dropped; honest no-embedding shape, and
+                                            reason `re-embedding` while the vectors
+                                            are from an earlier model;
                                             404 for an id no doc has;
                                             atlas coords per neighbor back the
                                             SPA's 2-D-vs-high-D honesty badge).
@@ -2170,7 +2197,12 @@ GET  /api/sessions/{session_id}/recalls     MI-W4.2c — the PULL side of
                                             row still stands regardless).
                                             {recalls:[{kb, id, title?,
                                             source_relative?, turn_id?,
-                                            recalled_at?}]}.
+                                            recalled_at?, about?}]}. `about` is
+                                            the one of GET /api/kb/{kb}/memories/{id},
+                                            also on each row of /memories. A session
+                                            that no capture holds yet answers too,
+                                            with what live recalls served it; 404 only
+                                            when there is no such row either.
 GET  /api/sessions/{session_id}/touches     Artifact ids the transcript body
                                             references (12-hex literal hits =
                                             confidence=exact;
@@ -2324,6 +2356,15 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             not_listed}]}`, `state` one of
                                             finished|failed|retried|stopped|open.
                                             `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels.
+                                            `item: "PeerMessage"` `{sent, name, text,
+                                            at, msg_id}` is a message between this
+                                            session and another one (PEERMSG): never
+                                            the person's words, always in an
+                                            assistant turn. `sent`: from this session.
+                                            `name` null: the transcript has only an
+                                            address, which is not given.
+                                            `msg_id` null (always for omp): the other
+                                            session cannot be known surely.
                                             A tool call (`item: "ToolCall"`)
                                             may carry a typed `view`
                                             (TOOLVIEW; the key is omitted
@@ -3109,7 +3150,11 @@ GET    /api/terms                           Relay the runner's session
                                             "live_count":N,
                                             "launch_renderers":[...],
                                             "fullscreen_harnesses":[...]}`
-                                            (`max_terms`/`live_count`
+                                            (`restart_rev` is the number
+                                            of `/api/terms/restart`,
+                                            null when there is nothing
+                                            to reopen;
+                                            `max_terms`/`live_count`
                                             omitted on a malformed
                                             runner list;
                                             `launch_renderers` is the
@@ -3136,6 +3181,11 @@ GET    /api/terms                           Relay the runner's session
                                             moved here (`[terminal]
                                             move_in` is on and the runner
                                             can do it); omitted otherwise.
+                                            `file_delete: true` means that
+                                            a file sent into a terminal can
+                                            be deleted (`DELETE
+                                            .../files/{name}`); omitted for
+                                            a runner that cannot.
                                             `launch_look: true` means the
                                             runner takes a `look` at
                                             launch and later
@@ -3223,7 +3273,23 @@ GET    /api/terms                           Relay the runner's session
                                             group gets no heading: an
                                             agent made it, nobody kept
                                             it and nothing else stands
-                                            in it.
+                                            in it. `order_id`,
+                                            `order_since_unix`,
+                                            `order_at?` and `order_fixed`
+                                            are the operator's own order:
+                                            the chain of terminals that
+                                            go on from one another, when
+                                            its first one started, its
+                                            place in the one sequence of
+                                            all, and whether its project
+                                            or group stands still.
+                                            `order_block?`: the place of
+                                            that project or group among
+                                            all of them, absent while
+                                            nobody moved one. No
+                                            `order_at`: no place yet; no
+                                            `order_fixed`: the order
+                                            cannot be read.
                                             Each row is the generated
                                             `TermItem` (the runner's
                                             facts, plus `session_id`,
@@ -3277,7 +3343,7 @@ POST   /api/terms                           Launch: body `{harness,
                                             renderer?, rules?, model?,
                                             look?, own_theme?, group?,
                                             started_from?, way_from?,
-                                            second_copy?}`.
+                                            second_copy?, place_of?}`.
                                             `way_from` `{session_id,
                                             turn_id?, request}` opens
                                             another way of a conversation
@@ -3317,6 +3383,16 @@ POST   /api/terms                           Launch: body `{harness,
                                             the terminal starts all the
                                             same and the answer has
                                             `group_not_saved: true`.
+                                            `place_of` is the id of a
+                                            terminal (400 when it is
+                                            none), for a start that names
+                                            no session: the new one takes
+                                            its place in the list, or
+                                            stands next to it while it
+                                            runs (`/api/terms/order`).
+                                            One kb does not know changes
+                                            nothing. Never sent to the
+                                            runner.
                                             A start with `resume_sid` or
                                             `handoff_from` that would put a
                                             second program on a session
@@ -3665,6 +3741,32 @@ POST   /api/terms/{id}/files/keep           Keep a file of the working
                                             session verified in the
                                             terminal, never a guess.
                                             Terminal-tier POST gate.
+DELETE /api/terms/{id}/files/{name}         Delete one file that was sent into
+                                            a terminal, and its copy in kb.
+                                            `name` is the stored name, as
+                                            `/ls?root=up` lists it, never a
+                                            path (400). Runner op
+                                            `upload_remove`: only a terminal
+                                            that runs and only its own upload
+                                            folder; a paused or ended terminal,
+                                            and a file that is not there, are
+                                            404 and nothing changes. Answer
+                                            `{"name","kb"}`; `kb` is `removed`,
+                                            `none` (there was no copy),
+                                            `needed` (a link, a reading list, a
+                                            comment file, or another file of
+                                            this terminal with the same bytes
+                                            needs it, so it stays) or `failed`
+                                            (it could not be deleted, or it
+                                            could not be known whether
+                                            something needs it, so it stays).
+                                            Another terminal's copy is never
+                                            touched. No undo, no event. 422 not
+                                            a regular file, 501
+                                            `terminal-runner-too-old`, 503
+                                            runner down.
+                                            `Cache-Control: no-store`.
+                                            Terminal-tier gate, as a POST.
 POST   /api/terms/files/keep                Keep a document a session made and
                                             left in its folder (the card's
                                             `files.left`), also when the session
@@ -3694,6 +3796,11 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             corpus, newest first. Query
                                             `?limit=` (1-200, default 50)
                                             and an opaque `?cursor=`.
+                                            `?term=<id>`: only the files of
+                                            that terminal, running or not,
+                                            looked for among the newest
+                                            100,000 rows; 400 for what is no
+                                            terminal id.
                                             `gate_read`. Answer `{"items":
                                             [{"id","name","size","kept_at",
                                             "term_id","session_id","mime",
@@ -3702,8 +3809,8 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             "next_cursor","kb"}`
                                             plus `"truncated": true` (absent
                                             otherwise) on every page when
-                                            only the newest 1000 rows were
-                                            walked
+                                            only the newest 1000 rows (with
+                                            `term` 100,000) were walked
                                             (`next_cursor` is `null` on
                                             the last page; `term_id` and
                                             `mime` may be `null`;
@@ -4129,6 +4236,96 @@ GET    /api/terms/{id}/browser              The hidden browser of the
                                             event, and no picture, address
                                             or typed text in a log line or
                                             an error.
+GET    /api/terms/{id}/runs                 The small terminals in which the
+                                            person runs the commands of an
+                                            answer (RUNS), the oldest first.
+                                            Off unless `[terminal] exec =
+                                            true`. Answer: `TermRuns`. This
+                                            and the nine routes below are
+                                            described in docs/kb-term.md,
+                                            "Running the commands of an
+                                            answer". Order of checks: the
+                                            terminal gate first (`gate` on
+                                            every POST, `gate_read` on the
+                                            list and the text;
+                                            the socket as the terminal
+                                            socket), then the switch (404
+                                            `urn:kb:errors:terminal-exec-disabled`),
+                                            the ids, the size (413) and the
+                                            shape of the body (400, unknown
+                                            fields included). A refused or
+                                            malformed request never dials
+                                            the runner. The refusals of the
+                                            runner are 409
+                                            `urn:kb:errors:terminal-run-*`
+                                            with one plain sentence; a
+                                            runner from before the runs is a
+                                            409 `terminal-runner-too-old`.
+                                            `Cache-Control: no-store`;
+                                            nothing persisted, no SSE event,
+                                            and no command, output or typed
+                                            text in a log line or an error.
+POST   /api/terms/{id}/runs                 Run commands in ONE shell, in
+                                            the launch directory of the
+                                            terminal, up to the first that
+                                            fails. Body `TermRunStart`
+                                            `{block, shell, script, steps,
+                                            cols, rows, look?}`: `block` is
+                                            a key of the page (1 to 120 of
+                                            `A-Za-z0-9._:-`), `shell` is
+                                            `sh`, `bash` or `zsh`, `steps`
+                                            are 1 to 20 lines under the rule
+                                            of `exec`, or with `script:
+                                            true` one text of at most 32 KiB
+                                            that may have line breaks. 80
+                                            KiB at most. Answer: `TermRun`.
+POST   /api/terms/{id}/runs/programs        `{"names":["a","b"]}`: whether
+                                            programs of these names are on
+                                            the PATH of a run. 1 to 64 names
+                                            of at most 64 characters, no
+                                            paths, 8 KiB at most. It changes
+                                            nothing; the names are words of
+                                            an answer, so they stand in no
+                                            address that a proxy logs.
+                                            Answer: `{"found":[bool]}`, one
+                                            for each name in its order, and
+                                            nothing else about them.
+POST   /api/terms/{id}/runs/{run}/go        Go on in the shell of a run
+                                            whose command failed. Body
+                                            `{from, steps}`: the number of
+                                            the first command to run and the
+                                            texts of that one and of all
+                                            after it; other texts than those
+                                            of the run are a 409
+                                            `terminal-run-changed`. Answer:
+                                            `TermRun`.
+POST   /api/terms/{id}/runs/{run}/stop      Ctrl-C into its terminal, then
+                                            signals. Its output stays.
+                                            Answer: `TermRun`;
+                                            `still_running` is true when a
+                                            program would not end. The relay
+                                            waits up to 60 s.
+POST   /api/terms/{id}/runs/{run}/close     Stop it if it is at work, and
+                                            forget it with its output.
+                                            Answer: `{"closed":bool}`; false
+                                            when a program would not end: it
+                                            stays in the list.
+POST   /api/terms/{id}/runs/{run}/size      `{cols, rows}`, 20 to 500 and 5
+                                            to 200. Answer: `{}`.
+GET    /api/terms/{id}/runs/{run}/text      The end of the output for a
+                                            message to the agent: at most
+                                            200 lines and 7 KiB, without the
+                                            secrets that can be told by
+                                            their form. Answer:
+                                            `{"text","cut"}`.
+POST   /api/terms/{id}/runs/{run}/ticket    A single-use ticket for the
+                                            socket below, and for nothing
+                                            else.
+GET    /api/terms/{id}/runs/{run}/ws        The terminal of a run: query,
+                                            frames and close codes of `GET
+                                            /api/terms/{id}/ws`. No event is
+                                            emitted for it. At most 12 for
+                                            the daemon (503).
 POST   /api/terms/{id}/exec                 Run ONE command line on the
                                             terminal's host, in the
                                             terminal's launch directory,
@@ -4147,10 +4344,22 @@ POST   /api/terms/{id}/exec                 Run ONE command line on the
                                             U+2029, the direction marks
                                             and overrides U+200E, U+200F,
                                             U+061C, U+202A..U+202E and
-                                            U+2066..U+2069, the
-                                            zero-width U+200B..U+200D,
-                                            U+2060 and U+FEFF, and the
-                                            tag block U+E0000..U+E007F);
+                                            U+2066..U+206F, what has no
+                                            width: U+00AD, U+034F, U+17B4,
+                                            U+17B5, U+180B..U+180F,
+                                            U+200B..U+200D,
+                                            U+2060..U+2065, U+FEFF,
+                                            U+FFF0..U+FFFB,
+                                            U+1BCA0..U+1BCA3 and
+                                            U+1D173..U+1D17A, what looks
+                                            like a space and is none to a
+                                            shell: U+00A0, U+115F, U+1160,
+                                            U+1680, U+2000..U+200A, U+202F,
+                                            U+205F, U+2800, U+3000, U+3164
+                                            and U+FFA0, and the variation
+                                            selectors and tags
+                                            U+FE00..U+FE0F and
+                                            U+E0000..U+E0FFF);
                                             `shell`
                                             is `sh`, `bash` or `zsh`;
                                             `timeout_secs` is the time
@@ -5068,7 +5277,9 @@ POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, oper
                                             for a paused terminal, including a
                                             ledger-only row after a host reboot.
                                             A terminal that RAN when the machine
-                                            restarted is such a row too: `ended`
+                                            restarted, or when its user logged out
+                                            and the user manager went, is such a
+                                            row too: `ended`
                                             with `reason` `host_restart`, its label
                                             and pin, and `resume` when its session
                                             is known.
@@ -5090,7 +5301,10 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
                                             back with the one it had.
                                             Idempotent:
                                             a running terminal answers 200
-                                            `already_running: true`. 200 `{id,
+                                            `already_running: true`; that is only
+                                            ever said when the runner's own list has
+                                            it, never because its end was not seen
+                                            yet. 200 `{id,
                                             already_running, advisory?}` with
                                             `advisory: "memory-tight"` when the
                                             host is short on memory (a resume
@@ -5108,8 +5322,8 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
                                             `resume-cwd-missing`, 409
                                             `pause-in-progress`, 409
                                             `runner-too-old`. Nothing resumes by
-                                            itself, including after a reboot.
-                                            [terminal]
+                                            itself, including after a reboot
+                                            (`/api/terms/restart`). [terminal]
 PUT    /api/terms/{id}/keep                 Pin: the policy never pauses this
                                             terminal. 204. [terminal]
 DELETE /api/terms/{id}/keep                 Unpin. 204. [terminal]
@@ -5134,6 +5348,70 @@ PUT    /api/terms/{id}/look                 Tell a running terminal whether it i
                                             program could not be told: 502
                                             `terminal-bad-reply`, the look stays as
                                             it was, and a new try does it all again.
+                                            [terminal]
+GET    /api/terms/typed?ids=a,b             Whether each named terminal's input box
+                                            holds text: `{available, terms[{id,
+                                            typed}]}`, `typed` true, false or null
+                                            (the screen is not one that is known).
+                                            One runner `memory` call with those ids
+                                            (at most 64). No text is sent.
+                                            `available: false`: the runner is too
+                                            old. 400 any other query. [terminal]
+
+GET    /api/terms/restart                   What the last restart of the machine, or a
+                                            log out, closed: `{rev, auto, alone,
+                                            round?}`. `round` is absent when there is
+                                            none or it was put away: `{started_unix?,
+                                            stopped_unix?, logout, seen_unix, mem_bytes?,
+                                            hold?, low, run?, rows[]}`. Without
+                                            `stopped_unix` the machine stopped without
+                                            warning, shortly after `seen_unix`; `logout`:
+                                            it ran on, and the login ended. A row:
+                                            `{id, step, why?, was?, since_unix?, told?,
+                                            went_on, go_on, line?}`. `step` is
+                                            `closed|queued|opening|open|failed`, `why`
+                                            of a failed one
+                                            `folder|session|program|elsewhere|ended|other`;
+                                            `was`
+                                            (how the agent stood)
+                                            `asked|working|command|finished`, absent
+                                            when kb cannot tell; `line` the one thing it
+                                            says, scrubbed. `run` is `{n, of}` while
+                                            they are opened; `low`: stopped because
+                                            memory is short; `hold`
+                                            (`unfinished|crashed`): the last reopening
+                                            did not end well. Read again when
+                                            `restart_rev` of `GET /api/terms` is another
+                                            number. [terminal]
+GET    /api/terms/restart/{id}              One of them in full, for the opened row:
+                                            the open questions, the last message and the
+                                            last answer, the tool, the command, the
+                                            helpers that ran, how many files, the branch
+                                            and what is not committed. Read up to the
+                                            stop, scrubbed, kept nowhere on the disk.
+                                            404 when it is not in the round. [terminal]
+POST   /api/terms/restart/reopen            Body `{ids?, look?, own_theme?, auto?}`
+                                            (32 KiB, at most 512 ids; unknown fields are
+                                            400): open these again in this order, or all
+                                            that are left. One after the other, in the
+                                            daemon; what is in line or open is passed
+                                            over, so a second press starts nothing
+                                            twice. `auto: true` is a page that asks by
+                                            itself: it does nothing unless the switch is
+                                            on and the round has not begun so once. 200
+                                            with the body of the GET, as for every press
+                                            here. [terminal]
+POST   /api/terms/restart/go-on             Body `{ids?}`: tell those that stopped in
+                                            the middle to go on, once each, only into an
+                                            empty input line. Those that had finished or
+                                            were asking are passed over. [terminal]
+PUT    /api/terms/restart/auto              Body `{on}`: after the next restart a page
+                                            he looks at asks by itself. Off at first;
+                                            it never touches the round that stands. 500
+                                            `term-restart-io` when it was not saved.
+                                            [terminal]
+POST   /api/terms/restart/done              Put the round away. Opens and closes
+                                            nothing; what is in line stays closed.
                                             [terminal]
 GET    /api/terms/memory                    The pause policy's view: `{mode,
                                             notify, state
@@ -5452,11 +5730,22 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             `groups.changed` `{rev}` (a
                                             named group, or who stands
                                             in one, changed),
+                                            `term.order` `{rev}` (the
+                                            operator's own order of the
+                                            terminals changed, or one took
+                                            the place of the one before it),
                                             `session.link` `{rev}` (which session came
                                             from which changed),
                                             `session.named` `{session_id}` (a
                                             person gave a session a name or
-                                            took it back)
+                                            took it back),
+                                            `memory.verdict` `{kb, id}` (the
+                                            owner said something of a memory,
+                                            or took it back),
+                                            `session.memory_served`
+                                            `{session_id, n}` (a live turn got
+                                            n memories; after they are
+                                            recorded)
                                             and `term.quiet` `{rev}` (the
                                             quiet hours of the push
                                             devices changed; read them
@@ -5557,6 +5846,19 @@ POST /api/sessions/find                     search in past conversations.
                                             `kb-sessions-find/1`; see "Past
                                             conversations" under "One search,
                                             three questions" below.
+POST /api/sessions/other-end                PEERMSG — the session at the other end of a
+                                            message. Body `{msg_id, sent, at_unix,
+                                            name?}` as the item `PeerMessage` has them
+                                            (`at_unix`: when it stands there), 200
+                                            `{session: {session_id, title} | null}`.
+                                            Only the newest capture of a session whose
+                                            own record has the same `msg_id` counts; a
+                                            copy leads to the conversation it is a copy
+                                            of. `null`: not saved yet, or not here.
+                                            Looks at sessions of that time, those of
+                                            that name first, at most 40 captures or
+                                            256 MiB. Keeps nothing. 400 for any other
+                                            body.
 GET  /api/sessions/recollect?q=…            R3 — episodic "has this been done?"
      [&folder=&project=&since=day|week|      semantic search over session
       month|year&harness=&limit=N&tree=]     DIGESTS (not raw JSONL), re-ranked
@@ -5859,17 +6161,17 @@ POST /api/sessions/threads/save                                         P8 — s
 # and pin reserved to `origin: human`) are the human-vs-agent role split kb
 # already has, NOT an ACL. Reads never lock and never write — the cursor is
 # client-side and `?since=` only drives the `seen` header.
-GET  /api/slates                            every slate: {slug, head_seq, generation, updated_unix, closed, topics[], counts{now,warn,hand_unack,ask_open,take_live,take_stale,take_contested,found,idea,tried}, ask_for_you, sessions_served, generation_posts, live_takes?[{seq, subject?, line, session_id, age_secs}]}. `live_takes` = up to 20 takes that are still held (the ones `take_live` and `take_stale` count; a session silent for over 8 hours holds none), newest first, only those whose post carries a session id (join it to a live session by that exact id); the key is absent when there are none. `ask_for_you` = open asks with `to == "you"` and zero answers (the operator's unanswered addressed asks). `generation_posts` = posts written in the CURRENT generation, those a rotation carried over not counted (drops to 0 on `rotate`; `head_seq` never resets). The per-row "waiting" number = hand_unack + ask_open + take_contested + take_stale, summed CLIENT-side — the daemon never sums an attention number for you; the nav badge is the sum of `ask_for_you` over the slates that are not closed (absent counts 0).
+GET  /api/slates                            every slate: {slug, head_seq, generation, updated_unix, closed, topics[], counts{now,warn,hand_unack,ask_open,take_live,take_stale,take_contested,found,idea,tried}, ask_for_you, sessions_served, generation_posts, live_takes?[{seq, subject?, line, session_id, age_secs}]}. `live_takes` = up to 20 takes that are still held (the ones `take_live` and `take_stale` count; a session silent for over 8 hours holds none), newest first, only those whose post carries a session id (join it to a live session by that exact id); the key is absent when there are none. `ask_for_you` = the asks that carry `waits_for_you` on the board: `to == "you"`, not closed, not answered by a person (since 2026-12-31 an agent's answer no longer takes one from the operator). `generation_posts` = posts written in the CURRENT generation, those a rotation carried over not counted (drops to 0 on `rotate`; `head_seq` never resets). The per-row "waiting" number = hand_unack + ask_open + take_contested + take_stale, summed CLIENT-side — the daemon never sums an attention number for you; the nav badge is the sum of `ask_for_you` over the slates that are not closed (absent counts 0).
 GET  /api/slates/{slug}                     the digest (THE projection, `kb_core::slate::project`). `text` is byte-identical to what `kb slate open` prints. `?mode=full|hybrid` (hybrid = the session-start injection block), `?budget=` CHARACTERS not tokens (default 6,000 full / 2,000 hybrid — the daemon links no tokenizer, so a token budget would be a character budget in costume), `?topic=`, `?all=1` (no truncation), `?session=` (marks "your own asks with new answers"; NEVER written), `?since=` (the client-side cursor; drives the `seen #a → #b` header only). Response = SlateDigest + {generation, closed, carry_left_out?} (`carry_left_out`: posts still in play that did not fit in the last rotation and are in its archive only; absent at 0).
 GET  /api/slates/{slug}?view=board[&topic=][&all=1] the SPA board projection: every shown post as a BoardCard = Projected + {body, marks_by[], has_sketch}. NEVER budget-truncated — the board scrolls. SLATE2: found/idea posts older than 14 days (unpinned, unmarked) are folded out of `sections.found_idea` and counted in `folded_found_idea`; `all=1` lists them. The digest read carries the same fold as `found_idea_folded` (off under `?all=1`). `has_sketch` is a ```mermaid fence in the body (D21: there is no `sketch` kind).
 FOLDS (read time, nothing written; off under `?all=1`, in the delta and in an append's `displaced`): beside aged found/idea, a `now` posted 48 hours ago or more (its own time, not the chain root's; the newest one stays and carries `Projected.may_be_over`), an `ask` 7 days old or more whose asker's session is not live (never one addressed to `you`, nor the reading `?session=`'s own) and a `hand` unacknowledged for 14 days or more leave their section and its total. Pinned posts and warns never fold. Counted as `now_folded` / `ask_folded` / `hand_folded` on the digest and `folded_now` / `folded_ask` / `folded_hand` on the board. The counts `now`, `ask_open` and `hand_unack` of `GET /api/slates` and the append caps (20 asks, 10 hands) leave them out; `ask_for_you`, take conflicts, answer, done and accept do not change. `mode=hybrid` lists up to 6 live takes, contested first, then newest activity, one line of at most 120 characters each; `echo` is empty for three or more NOW lines (except under `?all=1`).
-ASK ADDRESSING (AW): an `ask` may carry `to` (`you` · a harness from the closed six · `any`); `Projected.to` (ask/hand) and `Projected.last_answer {seq, line, who, age_secs}` (newest undropped answer over the edit chain; `answers` is counted over the chain too) ride the digest and board reads. An UNACKNOWLEDGED hand that a later post of another session names (`re`, a `post:#n` ref, or `#n` in its line or body; marks, dropped posts and replaced versions do not count) carries `Projected.mentioned_by {seq, who, age_secs}` and renders `mentioned by claude/4b7e, 14 min ago`; `acknowledged` stays false, only `take #n` accepts. Read-only `kb slate wait` is a CLI loop over the slate SSE stream (`/api/events?filter=slug:<slug>`) plus the ledger read (`…/posts`). `ask_for_you` is 0 on a closed slate and counts a logical ask once (edit chain); a `done` on any version of an ask closes every version. The per-prompt delta carries new answers and dones on the reading session's OWN asks in full. every `who` object (a post's author, `last_answer`) carries an additive `session_id` — the author's full session id, present only when the post's provenance carries one; the digest `text`, the author tag and the ledger are unchanged.
+ASK ADDRESSING (AW): an `ask` may carry `to` (`you` · a harness from the closed six · `any`); `Projected.to` (ask/hand) and `Projected.last_answer {seq, line, who, age_secs}` (newest undropped answer over the edit chain; `answers` is counted over the chain too) ride the digest and board reads. `Projected.waits_for_you` (true or absent) marks an ask that still waits for the operator: to `you`, its newest version, no `done`, and no undropped answer of `origin: human`; absent from an older daemon, where a reader falls back to "to `you` with no answer". An UNACKNOWLEDGED hand that a later post of another session names (`re`, a `post:#n` ref, or `#n` in its line or body; marks, dropped posts and replaced versions do not count) carries `Projected.mentioned_by {seq, who, age_secs}` and renders `mentioned by claude/4b7e, 14 min ago`; `acknowledged` stays false, only `take #n` accepts. Read-only `kb slate wait` is a CLI loop over the slate SSE stream (`/api/events?filter=slug:<slug>`) plus the ledger read (`…/posts`). `ask_for_you` is 0 on a closed slate and counts a logical ask once (edit chain); a `done` on any version of an ask closes every version. The per-prompt delta carries new answers and dones on the reading session's OWN asks in full. every `who` object (a post's author, `last_answer`) carries an additive `session_id` — the author's full session id, present only when the post's provenance carries one; the digest `text`, the author tag and the ledger are unchanged.
 GET  /api/slates/{slug}/posts[?since=&limit=]   RAW Post[] after a sequence number — the watch loop's refetch, the one read that hands back the ledger as written (minus the scrub floor).
 GET  /api/slates/{slug}/posts/{id-or-seq}   one post unfolded: the body, its refs as display strings, and the thread beneath it (answers, done, drops, the edit that replaced it). `post:#n` resolves to that post's line, `kb:<kb>/<id>` and `mem:<id>` to a title, `session:<sid>` to the newest capture's title; `path:`/`job:`/`commit:`/`plan:` render verbatim with `resolved:false` — the daemon has no tree and never guesses.
 GET  /api/slates/{slug}/delta[?since=&session=&budget=&limit=&kinds=]   the per-prompt lane: `{posts, hides:[{hide,by,reason,who,why}], text, truncated, filtered}`. `?kinds=` (D26) is a csv over the twelve kind words that narrows the posts AND the hides (a hide passes when its TARGET carries one of the kinds) and renders `text` from the narrowed set — the push adapters ask for `now,warn,hand,ask,answer` and leave found/idea/tried pull-only; an unknown word is a 400 `bad-kind`, never a silently empty delta, and an absent/empty `?kinds=` is `filtered:false`. `hides` is what makes a delta consumer's fold agree with a full projection (a later post can hide an earlier one). NO echo line and no digest header (the full digest's job); a non-empty `text` opens with the two-line untrusted-data frame — the digest's own sentence without its legend, counted inside `budget` — and an empty delta is still `""`. With `?session=`, new answers and other sessions' non-abandoned dones on that session's OWN asks (resolved over the edit chain) render in full right after the frame as `ANSWER #n → your ask #m · [who age · operator's answer|input to weigh]: <line>` (body capped at 600 chars) and `DONE #n closed your ask #m · [who age]: <line>`; the session's own posts are excluded and `?kinds=` narrows them too. Hooks and `kb slate delta` read this, never `…/posts`.
 GET  /api/slates/{slug}/history[?since=&limit=] dropped and SUPERSEDED posts only, newest first, each naming the hiding post, its author and its reason. A `done` closes an item, it does not tombstone it, so it is never here. Current generation only; only `slates-search` and distill read the archives.
 POST /api/slates-search                      search in the posts of every board. Body `{text, board?, tool?, since_unix?, until_unix?, limit?}`; answers `{posts, some, more, boards, unreadable, late, ms}`; see "One search, three questions" and "What a search on boards answers" below.
-POST /api/slates/{slug}/posts               append any of the twelve kinds (now·warn·take·done·hand·ask·answer·found·idea·tried·drop·mark). Creates the slate on first post — there is no create verb. UNDER THE PER-SLUG LOCK: read meta → mint seq → validate → conflict + live-author checks against the #11 live registry → O_APPEND + fsync → atomic meta → project before/after at the DEFAULT budget → 201 `{post, displaced[≤5], displaced_total, nudge, head_seq}`. `displaced` is the poster's only feedback loop with the finite surface and never blocks the write (D18: room is never a reason to refuse a post); NOW, WARN, unacknowledged HAND and pinned posts are never displaced. Refusals are problem+json carrying `code` as an RFC 7807 extension member AND as `detail`'s `<code>: <text>` prefix: 409 slate-taken (with `holder{seq,line,harness,session_short,age_secs,liveness}`) · 409 slate-live-author · 409 slate-closed · 413 for the size/count caps · 429 slate-rate · 400 bad-to (an `ask` whose `to` is not `you`, a harness or `any`; `hand --to` is not validated) / pin-is-human / no-ascii-art / already-done / kind-mismatch / bad-ref / ask-needs-question / found-needs-ref / self-mark / unknown-harness / control-char (a line break, a tab or another control character in any text field but `body`, which may hold line breaks and tabs only). The size caps, in characters: `line` 200, `body` 2,000, `topic`, `to` and `prov.harness` 40, `subject` 200, each ref 512, `failed` and `abandoned` 500, `prov.session_id`, `prov.model` and `prov.job_id` 200, `prov.cwd` 1,024 (413 line-too-long / body-too-long / field-too-long). A FULL SLATE REFUSES NOBODY: when an accepted post would take the ledger past 2,000 posts or 2 MiB, the daemon rotates first, inside the same request and lock (see `rotate`), then appends; the answer is the ordinary 201, and `slate.updated` tells `rotate` before the post (413 `slate-full` comes only from an older daemon). `re`, `supersedes` and `over` may name an older version of a post that a rotation carried over: they are stored as its current number. A duplicate plain `mark` by the same session returns 200 with the EXISTING post and writes nothing. A post with no session id is stamped `origin: unattributed`, never refused; `prov.user` comes from the resolved Identity (attribution, not authorization).
+POST /api/slates/{slug}/posts               append any of the twelve kinds (now·warn·take·done·hand·ask·answer·found·idea·tried·drop·mark). Creates the slate on first post — there is no create verb. UNDER THE PER-SLUG LOCK: read meta → mint seq → validate → conflict + live-author checks against the #11 live registry → O_APPEND + fsync → atomic meta → project before/after at the DEFAULT budget → 201 `{post, displaced[≤5], displaced_total, nudge, head_seq}`. `displaced` is the poster's only feedback loop with the finite surface and never blocks the write (D18: room is never a reason to refuse a post); NOW, WARN, unacknowledged HAND and pinned posts are never displaced. Refusals are problem+json carrying `code` as an RFC 7807 extension member AND as `detail`'s `<code>: <text>` prefix: 409 slate-taken (with `holder{seq,line,harness,session_short,age_secs,liveness}`) · 409 slate-live-author (also for a drop, an edit or a closing `done` by an agent on a `now`/`warn` the operator wrote on the page, `origin: human` with no `session_id`, live or not; `anyway` passes) · 409 slate-closed · 413 for the size/count caps (open warns: 5, and beside them 3 of the operator's page) · 429 slate-rate · 400 bad-to (an `ask` whose `to` is not `you`, a harness or `any`; `hand --to` is not validated) / pin-is-human / no-ascii-art / already-done / kind-mismatch / bad-ref / ask-needs-question / found-needs-ref / self-mark / unknown-harness / control-char (a line break, a tab or another control character in any text field but `body`, which may hold line breaks and tabs only). The size caps, in characters: `line` 200, `body` 2,000, `topic`, `to` and `prov.harness` 40, `subject` 200, each ref 512, `failed` and `abandoned` 500, `prov.session_id`, `prov.model` and `prov.job_id` 200, `prov.cwd` 1,024 (413 line-too-long / body-too-long / field-too-long). A FULL SLATE REFUSES NOBODY: when an accepted post would take the ledger past 2,000 posts or 2 MiB, the daemon rotates first, inside the same request and lock (see `rotate`), then appends; the answer is the ordinary 201, and `slate.updated` tells `rotate` before the post (413 `slate-full` comes only from an older daemon). `re`, `supersedes` and `over` may name an older version of a post that a rotation carried over: they are stored as its current number. A duplicate plain `mark` by the same session returns 200 with the EXISTING post and writes nothing. A post with no session id is stamped `origin: unattributed`, never refused; `prov.user` comes from the resolved Identity (attribution, not authorization).
 POST /api/slates/{slug}/asks/close         v0.44 F10: body `{ref, line, prov}` — append a `done` for EVERY open ask carrying the typed `ref` (a distill ask is `session:<sid>`), the open set decided INSIDE the per-slug lock (an ask is closed by a `done` that is not `--abandoned`, by an `answer`, or by a drop; a dropped closer closes nothing). Answers `{closed:[{ask_seq,done_seq}], head_seq}`; nothing open, or no such slate, is `closed:[]` with 200 — never an error, so concurrent callers all succeed and exactly one `done` lands. One `slate.updated` per appended done. CLI: `kb sessions distilled`. 409 slate-closed only when something WOULD be closed; 400 bad-ref. If a later `done` fails after earlier ones committed, the earlier ones are still announced and answered: the error status carries `{closed:[…committed…], head_seq, error}` and re-running the call closes the rest.
 POST /api/slates/{slug}/close               append a terminal `now` (topic null) with `{line, prov}` and set `closed_unix` — appends refuse 409 slate-closed until reopen.
 POST /api/slates/{slug}/reopen              clear `closed_unix`; appends NOTHING.
@@ -6238,7 +6540,7 @@ GET  /api/events/schema/{kind}/{version}    per-type payload schema
 
 # v0.44 F6 — the per-prompt turn block
 GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
-                    &project=CORPUS[,CORPUS…]&visible_to=CSV
+                    &project=CORPUS[,CORPUS…]&visible_to=CSV&here=SLUG
                     &lanes=recall,context,slate&slate=SLUG&slate_since=SEQ
                     &dedup_session=1&served_after=UNIX]
                                             SG-Q3: `dedup_session=1` (with
@@ -6307,13 +6609,15 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             A lane that misses the deadline or
                                             fails is named in degraded[]
                                             (error_class timeout|storage|
-                                            embed|index_fragment|other); a
+                                            embed|reembed|index_fragment|other); a
                                             corpus that answered keyword-only is
                                             named with its vector lane
                                             (`recall.vector`, `recollect.vector`,
                                             `artifacts.vector`): `embed` when the
                                             query embedder is down, `timeout`
-                                            when it was too slow. The embed (one
+                                            when it was too slow, `reembed` when the
+                                            model was changed and `kb reindex` has not
+                                            made the vectors again. The embed (one
                                             per embedding model) gets half of
                                             what is left of the deadline, at most
                                             2.5 s, and one that was too slow is
@@ -6535,7 +6839,7 @@ GET  /api/changes?since=<unix>[&until=<unix>&detail=day&fold=short
 
 # v0.38 CT-D1 — the ONE context pack
 GET  /api/context?q=…[&cwd=PATH&budget=N&session=SID&no_floor=true
-                    &memory_project=SLUG&memory_visible_to=CSV]
+                    &memory_project=SLUG&memory_visible_to=CSV&here=SLUG]
                                             the deterministic, budgeted,
                                             provenance-annotated context pack
                                             for a task. COMPOSES existing
@@ -6557,7 +6861,8 @@ GET  /api/context?q=…[&cwd=PATH&budget=N&session=SID&no_floor=true
                                             per-id link filter documented on
                                             /api/memory/recall above) — both
                                             absent ⇒ byte-identical to
-                                            pre-MS,
+                                            pre-MS, `here` is the one of
+                                            /api/memory/recall,
                                             `sessions` = /api/sessions/
                                             recollect narrowed to POINTERS
                                             (id, name, ONE-line digest
@@ -6600,14 +6905,16 @@ GET  /api/context?q=…[&cwd=PATH&budget=N&session=SID&no_floor=true
                                             passes through to recall's floor
                                             bypass (dedup-oracle use only,
                                             ranking math unchanged) and is
-                                            echoed on the response. CLI:
+                                            echoed on the response. A memory the
+                                            owner set aside is there only then,
+                                            with `set_aside: true`. CLI:
                                             `kb context <query> [--cwd]
                                             [--budget] [--session]
                                             [--no-floor] [--json]`.
 
 # v0.9+ M — agent memory (Claude Code's persistent memory)
-GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to=CSV&limit=N
-                       &session=SID&dedup_session=1&served_after=UNIX]
+GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to=CSV&here=SLUG&limit=N
+                       &with_set_aside=true&session=SID&dedup_session=1&served_after=UNIX]
                                             SG-Q3: with `session=SID`,
                                             `dedup_session=1` EXCLUDES hits
                                             already served to that logical
@@ -6804,6 +7111,22 @@ GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to
                                             UNCHANGED (`scope=all`, no
                                             `visible_to`) for compatibility
                                             with every existing caller.
+                                            KNOW2 adds `here=SLUG`, the project that
+                                            asks. What the owner set aside is left out
+                                            before scoring: `wrong` for everybody,
+                                            `not_here` for that project alone, also
+                                            with `scope=all`. Absent, the first name
+                                            of `visible_to` counts. It goes before a
+                                            pin. `with_set_aside=true` (a person who
+                                            looks for a memory) and `no_floor=true` (a
+                                            check for doubles) return such rows with
+                                            `set_aside: true`; every hit carries
+                                            `verdicts` when there are any. SURFACED,
+                                            NEVER SCORED: `useful` reaches no rank and
+                                            no filter. When the verdicts of a corpus
+                                            cannot be read nothing is filtered there
+                                            and `degraded` names it as
+                                            `recall.verdicts`.
 GET    /api/memory/recall?sort=ORDER[&cursor=…&limit=N&scope=…&project=…&for_kb=…&visible_to=…]
                                             every memory recall may return, one
                                             page at a time (the /memory page's
@@ -7041,11 +7364,19 @@ GET    /api/memory/triage[?kb=NAME&limit=N&reasons=CSV]
                                             or closed: {opened, confirmed,
                                             kept, waiting, by_tool:[{tool,
                                             opened, confirmed}]}. Confirmed =
-                                            the memory was forgotten or
-                                            superseded; `tool` comes from the
+                                            the memory was forgotten,
+                                            superseded or set aside as wrong;
+                                            `tool` comes from the
                                             comment tag `tool-<harness>`,
                                             `you` for the operator, `unknown`
                                             when not recorded.
+                                            KNOW2-C: a memory with a verdict
+                                            `wrong` or `not_here` is in no item
+                                            and no pair; a `useful` one has no
+                                            `high_salience_dormant` and no
+                                            `recalled_never_used`. `verdicts`
+                                            (absent without any) counts them:
+                                            {useful, wrong, not_here}.
                                             {items:[{kb, id, title,
                                             source_relative, reason_kind,
                                             reason, urgency, …the ranking
@@ -7108,6 +7439,16 @@ POST   /api/kb/{kb}/artifacts               write a memory artifact (write-only;
                                             the answer, new or replayed, carries
                                             `paused: true` (omitted when false):
                                             nothing finds it until resume.
+                                            KNOW2: with `supersedes` naming a memory
+                                            of the same corpus, what the body leaves
+                                            out comes from that one: who gets it
+                                            (`global`, `linked_kbs`), tags, salience,
+                                            decay and pin. `by_default` (a list of
+                                            `reach`, `tags`) names what the caller
+                                            filled in without being told to; it counts
+                                            as left out. `source: fetched-web` takes
+                                            over neither the pin nor "every project".
+                                            Verdicts stay with the old memory.
                                             U3: four ADDITIVE optional
                                             provenance fields — author ("you" |
                                             "claude", the ROLE split, not an
@@ -7175,6 +7516,52 @@ DELETE /api/kb/{kb}/artifacts/{id}[?purge=true]
                                             ?purge=true: the pre-W2.3 HARD
                                             delete (file + row gone, no
                                             trace). {id, purged}.
+GET    /api/kb/{kb}/memories/{id}           KNOW2: one memory with its whole text:
+                                            {kb, id, title, source_relative, text,
+                                            about}. `about` says what a person needs
+                                            to judge it: {sentence, created_unix?,
+                                            reach {every_project, projects},
+                                            only_when_named?, pinned?, below_floor?,
+                                            forgotten?, replaced_by?, reports?
+                                            [{comment_id, reason, by, at}],
+                                            verdicts?}. Writes no history: a look is
+                                            no visit.
+PUT    /api/kb/{kb}/memories/{id}/verdict   KNOW2: what the owner says about a memory.
+                                            Body {verdict, project?, note?}. `useful`
+                                            is a mark and moves nothing. `wrong` keeps
+                                            it from every agent. `not_here` keeps it
+                                            from the agents of ONE project and needs
+                                            `project`, the slug (`memory-x` is `x` and
+                                            `My_App` is `my-app`, as agents ask; no
+                                            kb has to exist); the others take none
+                                            (400). `note` is at most 280 characters,
+                                            longer is 400; absent keeps the one that
+                                            is there, empty removes it. Agents may
+                                            read it. Idempotent; the verdicts stand
+                                            beside each other. Answers {verdicts}.
+                                            Emits `memory.verdict` {kb, id} on a
+                                            change only.
+DELETE /api/kb/{kb}/memories/{id}/verdict?verdict=V[&project=P]
+                                            the Undo of one press. Idempotent; the
+                                            memory is given again at its old rank.
+GET    /api/memory/verdicts[?project=P&limit=N&cursor=…]
+                                            KNOW2: the memories that are set aside,
+                                            the newest press first: {memories [{kb,
+                                            id, title, source_relative, verdict,
+                                            about}], total, next_cursor?, degraded?}.
+                                            With `project`: its `not_here` ones, and
+                                            the `wrong` ones it would have got.
+                                            `limit` is 50, at most 200.
+DELETE /api/kb/{kb}/memories/{id}/replaces  KNOW2: the Undo of a correction, on the
+                                            NEW memory: in one write of its file it is
+                                            forgotten and replaces nothing, so the old
+                                            one stands again as it was before (still
+                                            set aside, if it was). {id, restored?}; a
+                                            second call has no `restored`. 409 when it
+                                            was replaced itself, or replaces nothing.
+                                            Forgetting a correction (DELETE
+                                            …/artifacts/{id}) is NOT this: the old one
+                                            stays away.
 POST   /api/kb/{kb}/memories/{id}/pin       M2: pin a memory above the decay floor
 DELETE /api/kb/{kb}/memories/{id}/pin       unpin
 POST   /api/kb/{kb}/memories/{id}/promote   promote a project memory to global
@@ -7425,18 +7812,26 @@ POST   /api/terms/{id}/ticket               mint single-use WS ticket [terminal]
 POST   /api/terms/{id}/upload               store a picture, answer its path [terminal]
 POST   /api/terms/{id}/files                upload any file, answer its path + kb id [terminal]
 POST   /api/terms/{id}/files/keep           keep a working-area file in the files corpus [terminal]
+DELETE /api/terms/{id}/files/{name}         delete a file that was sent, and its kb copy [terminal]
 POST   /api/terms/{id}/paste                paste text [terminal]
 POST   /api/terms/{id}/enter                mark entered [terminal]
 POST   /api/terms/{id}/keys                 send keys [terminal]
 POST   /api/terms/{id}/kill                 kill terminal [terminal]
 POST   /api/terms/{id}/pause                pause terminal (BPH-S2) [terminal]
 POST   /api/terms/{id}/resume               resume a paused terminal, same id [terminal]
+GET    /api/terms/restart                   what a restart of the machine closed [terminal]
+GET    /api/terms/restart/{id}              one of them in full [terminal]
+POST   /api/terms/restart/reopen            open them again, all or these [terminal]
+POST   /api/terms/restart/go-on             tell those that stopped in the middle [terminal]
+PUT    /api/terms/restart/auto              after the next one, by itself or not [terminal]
+POST   /api/terms/restart/done              put that round away [terminal]
 PUT    /api/terms/{id}/keep                 pin against the policy [terminal]
 DELETE /api/terms/{id}/keep                 unpin [terminal]
 PUT    /api/terms/{id}/look                 light or dark, told to the program [terminal]
 PUT    /api/terms/{id}/go-on                go on by itself after a failed turn [terminal]
 DELETE /api/terms/{id}/go-on                not by itself [terminal]
 GET    /api/terms/memory                    pause policy view [terminal]
+GET    /api/terms/typed                     whether input boxes hold text [terminal]
 PATCH  /api/terms/{id}                      write the label and the pin [terminal]
 POST   /api/terms/search                    one text in every terminal, in the body [terminal]
 POST   /api/terms/search/past               the same text in the captured conversations [terminal]
@@ -7461,6 +7856,16 @@ POST   /api/terms/{id}/browser/keep         keep its logins for the project, or 
 POST   /api/terms/{id}/browser/forget       close it and delete its logins [terminal]
 POST   /api/terms/{id}/browser/ticket       single-use ticket of its socket, and of no other [terminal]
 GET    /api/terms/{id}/browser/ws           the live view: states and pictures [terminal]
+GET    /api/terms/{id}/runs                 the small terminals of an answer's commands, off unless `[terminal] exec` [terminal]
+POST   /api/terms/{id}/runs                 run the confirmed commands in one, up to the first that fails [terminal]
+POST   /api/terms/{id}/runs/programs        whether programs of these names are there, yes or no [terminal]
+POST   /api/terms/{id}/runs/{run}/go        go on in its shell after a failure [terminal]
+POST   /api/terms/{id}/runs/{run}/stop      stop what is at work, keep the output [terminal]
+POST   /api/terms/{id}/runs/{run}/close     stop it and forget it [terminal]
+POST   /api/terms/{id}/runs/{run}/size      give it another size [terminal]
+GET    /api/terms/{id}/runs/{run}/text      the end of its output without secrets, for a message [terminal]
+POST   /api/terms/{id}/runs/{run}/ticket    single-use ticket of its socket, and of no other [terminal]
+GET    /api/terms/{id}/runs/{run}/ws        its terminal, the frames of `/api/terms/{id}/ws` [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/agents               the agents of the session: state, open tool call, figures, kb-agents/1 [terminal]
 GET    /api/terms/{id}/agents/{agent}/about  one agent at a glance: asked, did, gave, kb-agent-about/1 [terminal]
@@ -7993,6 +8398,42 @@ PATCH  /api/groups/{id}                     {name?, open?, keep?}: rename it (40
                                             be read is left untouched: 500
                                             `groups-corrupt` (`groups-io`), and the
                                             list of terminals is by project
+POST   /api/terms/order                     {term, before|after: ID, rows:[{term,
+                                            block}]}: the operator puts a terminal
+                                            directly before or after another one.
+                                            `rows` is what the page showed, in its
+                                            order, both of them in it: 2 to 500. A
+                                            `block` is `project:<name>` or
+                                            `group:<id>`. The rows without a place
+                                            get the one they were shown at, the
+                                            others keep theirs, so of two moves at
+                                            the same time both are kept. From then
+                                            on the block stands still. 200 {rev}
+                                            [terminal]. Or {block, before|after:
+                                            BLOCK, blocks:[...]}: a whole project or
+                                            group goes before or after another one,
+                                            by the same rule; `blocks` is what the
+                                            page showed, 2 to 500. From then on all
+                                            blocks stand still, a new one goes to
+                                            the end, and the place of one without a
+                                            terminal is kept (at most 1000, those
+                                            seen longest ago go first)
+POST   /api/terms/order/automatic           {blocks:[...]}: these order themselves
+                                            again. With `by_name: true` the blocks
+                                            stand by name again (`blocks` may be
+                                            empty). 200 {rev} [terminal]. Kept in one
+                                            0600 file (`kb-term-order/1`), packed by
+                                            backup; the places themselves are the
+                                            `order_*` fields of `GET /api/terms`. At
+                                            most 2000 sessions are remembered: over
+                                            it those without a place go first, then
+                                            the ones seen longest ago; a terminal is
+                                            forgotten when nothing lists it. A change
+                                            emits `term.order` `{rev}`, never a name.
+                                            A file that cannot be read is left
+                                            untouched: 500 `term-order-corrupt`
+                                            (`term-order-io`), and the pages order
+                                            the rows by themselves
 GET    /api/term-rules[?cwd=/abs/path]      the operator's rules for new sessions:
                                             {rev, everywhere, projects:[{project,
                                             text}], runner_takes?, main?} + ETag
@@ -8683,7 +9124,8 @@ can be:
   `ref` is the reference as kb prints it, to paste again. A hit also has, where
   they are known, `kb` or `board`, `place` (the section or message the text
   named; nobody looked whether it is there), `project`, `tool`, `at_unix` and
-  `parent` (the session that started this one as a helper). A post that a person
+  `parent` (the session that started this one as a helper). `set_aside: true` is a
+  memory the owner called wrong: it is opened like any other. A post that a person
   wrote has no `tool`. Secrets are taken out of the titles.
 - **Document**: by id, by its page address, by its path in a corpus, or by its
   whole file name, also without the ending. Without a corpus every corpus is

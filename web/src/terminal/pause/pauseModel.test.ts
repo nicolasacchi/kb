@@ -116,8 +116,8 @@ describe("rows", () => {
       "Stopped by the out-of-memory killer 14:20 · was using 6.1 GB",
     );
     const restarted = term("a", { ended: ended({ reason: "host_restart", at_unix: at }) });
-    expect(endedLine(restarted, now)).toBe("Ended when the machine restarted, 14:20");
-    expect(endedLine(restarted, now + 86_400_000)).toBe("Ended when the machine restarted, Dec 23, 14:20");
+    expect(endedLine(restarted, now)).toBe("Closed by a restart or a log out, 14:20");
+    expect(endedLine(restarted, now + 86_400_000)).toBe("Closed by a restart or a log out, Dec 23, 14:20");
     expect(endedLine(term("a"), now)).toBeNull();
     expect(endedLine(term("a", { ended: ended({ reason: "exited" }) }), now)).toBeNull();
   });

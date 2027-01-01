@@ -8,7 +8,7 @@ import { composeHere } from "../composeHere";
 import { __resetToasts, peekToasts } from "../../lib/toast";
 import type { TransportRequest, TransportResponse } from "../files/filesApi";
 import { recentFor, resetRecent } from "../files/recentStore";
-import { cancelUploads, clearUploads, resetUploads, setUploadTransport } from "../files/uploadRunner";
+import { cancelUploads, removeUpload, resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { answered, ASKING, idle, INPUT_BOX, kindOf, okAnswer, until } from "./attach.testkit";
 import { attachFiles, filesLabel, namePasted, tellPrompt, writeRefs, writtenSentence } from "./attach";
 
@@ -143,13 +143,13 @@ describe("attachFiles", () => {
     expect(recentFor(T).map((f) => f.name)).toEqual(["b.txt", "a.txt"]);
   });
 
-  it("rows cleared from the list before the end change nothing", async () => {
+  it("a row taken off the list before the end change nothing", async () => {
     const gates: Array<() => void> = [];
     setUploadTransport((r) => new Promise<TransportResponse>((res) => gates.push(() => res(okAnswer(answered(nameOf(r)))))));
     const all = attachFiles(T, [file("a.txt"), file("b.txt")], { harness: "claude" });
     gates[0]();
     await until(() => expect(gates).toHaveLength(2));
-    clearUploads(T);
+    removeUpload(T, 1);
     gates[1]();
     await all;
     expect(texts()).toEqual(["@/up/a.txt @/up/b.txt "]);

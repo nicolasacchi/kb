@@ -327,6 +327,12 @@ impl KbPaths {
         self.state.join("ideas.json")
     }
 
+    /// `<state>/term-order.json` — the operator's own order of the terminals, and
+    /// which of them go on from one another (`kb-term-order/1`).
+    pub fn term_order_file(&self) -> PathBuf {
+        self.state.join("term-order.json")
+    }
+
     /// `<state>/groups.json` — the named groups of terminals, and which session or
     /// terminal stands in which (`kb-groups/1`).
     pub fn groups_file(&self) -> PathBuf {
@@ -388,6 +394,12 @@ impl KbPaths {
     /// (`kb-term-open/1`), read once after a restart of it.
     pub fn term_open_file(&self) -> PathBuf {
         self.state.join("term-open.json")
+    }
+
+    /// `<state>/term-restart.json` — the terminals the last restart of this
+    /// machine closed and how far they were opened again (`kb-term-restart/1`).
+    pub fn term_restart_file(&self) -> PathBuf {
+        self.state.join("term-restart.json")
     }
 
     /// `<state>/guest/` — the guest tier's daemon-wide state (GCONF): the
@@ -646,6 +658,12 @@ impl KbPaths {
             member("ideas.json", self.ideas_file(), Daemon, Persistent(Copy)),
             member("groups.json", self.groups_file(), Daemon, Persistent(Copy)),
             member(
+                "term-order.json",
+                self.term_order_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
                 "session-links.jsonl",
                 self.session_links_file(),
                 Daemon,
@@ -668,8 +686,15 @@ impl KbPaths {
                 Daemon,
                 Persistent(Copy),
             ),
-            // Not packed: it says what runs on this machine at this moment.
+            // Not packed, both: they say what runs on this machine at this moment,
+            // and what its last restart closed.
             member("term-open.json", self.term_open_file(), Daemon, Regenerable),
+            member(
+                "term-restart.json",
+                self.term_restart_file(),
+                Daemon,
+                Regenerable,
+            ),
             // Not packed, for the same reason.
             member(
                 "term-go-on.json",

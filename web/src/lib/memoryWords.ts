@@ -2,6 +2,7 @@
 
 import type { RecallHit } from "../api/client";
 import type { MemoryReach } from "../api/generated/MemoryReach";
+import type { MemoryVerdict } from "../api/generated/MemoryVerdict";
 import { groupedNumber } from "./numberText";
 
 export const projectName = (kb: string): string => kb.replace(/^memory-(?=.)/, "");
@@ -17,6 +18,13 @@ export function lostText(lost: MemoryReach | undefined): string {
   if (!lost) return "Every project that gets it now still gets it.";
   if (lost.every_project) return "Other projects will no longer get it.";
   return `No longer given to: ${lost.projects.join(", ")}.`;
+}
+
+/** What the owner took from the agents, for the facts of a row. "" when nothing; "useful" is not said here. */
+export function setAsideText(verdicts: MemoryVerdict[] | undefined): string {
+  if (verdicts?.some((v) => v.verdict === "wrong")) return "set aside";
+  const projects = (verdicts ?? []).flatMap((v) => (v.verdict === "not_here" && v.project ? [v.project] : []));
+  return projects.length === 0 ? "" : `set aside in ${projects.sort().join(", ")}`;
 }
 
 /** "3 days ago". Empty when the age is not known. */

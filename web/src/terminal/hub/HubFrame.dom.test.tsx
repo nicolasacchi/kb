@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 //
-// HUBSWITCH — the frame: desktop column in two modes (open list / mini rail) with
-// a persisted toggle, the rail's marks as links that switch, phone = children
+// HUBSWITCH — the frame: the desktop column in its three sizes and between them, what
+// is kept of a choice, the small column's rows as links that switch, phone = children
 // only, and the shell child is not remounted when the terminal id changes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
 const m = vi.hoisted(() => ({
@@ -28,14 +29,21 @@ vi.mock("../peek", () => ({
 
 import { HubFrame } from "./HubFrame";
 import { hold, resetOpen } from "./openTestKit";
+import { resetPlacesForTest } from "../groups/heldPlaces";
 import { __resetMarks, setMarks } from "../notify/attention";
-import { __resetRailLetters } from "./railLetters";
+import { __resetProjectIcons } from "./projectIcons";
+import { __resetShortWords } from "./shortWords";
 import { RAIL_FADE_PX } from "./railModel";
 import { onLayout } from "../layoutSignal";
 import { publishSplit } from "../split/splitPage";
+import { COLUMN_KEY } from "../sideChoice";
 import { SWITCH_OPEN_KEY } from "./switchModel";
 import { fromHubState } from "./termHub";
+import { __resetPaneRoom } from "../usePaneRoom";
+import { setJumpChord } from "../switcher/jumpChord";
+import { useColumnSize } from "./columnSize";
 import { fixtureTerms } from "./switchTestKit";
+import type { TermRow } from "../../api/terms";
 
 function stubMedia(matches: boolean): void {
   vi.stubGlobal(
@@ -59,11 +67,14 @@ function Where() {
   );
 }
 
+const qc = new QueryClient();
 const frame = (id: string, child: React.ReactNode, state?: unknown) => (
-  <MemoryRouter initialEntries={[{ pathname: `/terminals/${id}`, state }]}>
-    <HubFrame termId={id}>{child}</HubFrame>
-    <Where />
-  </MemoryRouter>
+  <QueryClientProvider client={qc}>
+    <MemoryRouter initialEntries={[{ pathname: `/terminals/${id}`, state }]}>
+      <HubFrame termId={id}>{child}</HubFrame>
+      <Where />
+    </MemoryRouter>
+  </QueryClientProvider>
 );
 
 const widthBefore = window.innerWidth;
@@ -71,135 +82,354 @@ const setWidth = (w: number): void => {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: w });
 };
 
-const marks = (): HTMLElement[] => screen.getAllByTestId("hub-rail-mark");
-const ended = (): HTMLElement => screen.getByTestId("hub-rail-ended");
+/** The rows in sight. */
+const marks = (): HTMLElement[] => screen.getAllByTestId("switch-row").filter((el) => el.closest("[data-folded]") === null);
+const ended = (): HTMLElement => screen.getByTestId("switch-ended-toggle");
+const theFrame = (): HTMLElement => screen.getByTestId("hub-frame");
+/** The width the page is laid out with, and the step it shows. */
+const col = (): string => `${theFrame().style.getPropertyValue("--hub-col-w")} ${theFrame().dataset.level}`;
+const SMALL = "84px 1";
+const MEDIUM = "176px 4";
+const LARGE = "252px 6";
+const handleOf = (): HTMLElement => screen.getByTestId("hub-switch-toggle");
 const mark = (id: string): HTMLElement => {
   const el = marks().find((mk) => mk.getAttribute("data-term") === id);
-  if (!el) throw new Error(`no rail mark for ${id}`);
+  if (!el) throw new Error(`no row in sight for ${id}`);
   return el;
 };
 
 beforeEach(() => {
+  resetPlacesForTest();
   m.terms = { terms: fixtureTerms(), isLoading: false, isError: false };
   m.prepare.mockClear();
   m.peek.mockClear();
   m.starts.mockClear();
   window.localStorage.clear();
+  __resetProjectIcons();
+  __resetPaneRoom();
+  setWidth(1920);
   stubMedia(false);
 });
 afterEach(() => {
   cleanup();
   resetOpen();
-  __resetRailLetters();
+  __resetShortWords();
   act(() => __resetMarks());
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   setWidth(widthBefore);
 });
 
-describe("HubFrame modes", () => {
-  it("with no stored choice the column is the mini rail at every width, and storage is untouched", () => {
+describe("the column's sizes", () => {
+  it("with no stored choice the column is small at every width, and storage is untouched", () => {
     for (const w of [1024, 1280, 1599, 1600, 1920]) {
       setWidth(w);
       const r = render(frame("b", <Child tag="x" />));
-      expect(screen.getByTestId("hub-rail"), `${w}`).toBeTruthy();
-      expect(screen.queryByTestId("hub-switcher"), `${w}`).toBeNull();
-      const f = screen.getByTestId("hub-frame");
-      expect(f.getAttribute("data-rail"), `${w}`).toBe("1");
-      expect(f.getAttribute("data-open"), `${w}`).toBe("0");
-      expect(screen.getByTestId("hub-switch-toggle").getAttribute("aria-expanded"), `${w}`).toBe("false");
+      expect(col(), `${w}`).toBe(SMALL);
       expect(window.localStorage.getItem(SWITCH_OPEN_KEY), `${w}`).toBeNull();
+      expect(window.localStorage.getItem(COLUMN_KEY), `${w}`).toBeNull();
       r.unmount();
     }
   });
 
-  it("a stored 0 is the rail and a stored 1 the open list, at any width", () => {
-    for (const w of [1280, 1920]) {
-      setWidth(w);
-      window.localStorage.setItem(SWITCH_OPEN_KEY, "0");
-      const a = render(frame("b", <Child tag="x" />));
-      expect(screen.getByTestId("hub-rail"), `${w}`).toBeTruthy();
-      expect(screen.queryByTestId("hub-switcher"), `${w}`).toBeNull();
-      a.unmount();
-      window.localStorage.setItem(SWITCH_OPEN_KEY, "1");
-      const b = render(frame("b", <Child tag="x" />));
-      expect(screen.getByTestId("hub-switcher"), `${w}`).toBeTruthy();
-      expect(screen.queryByTestId("hub-rail"), `${w}`).toBeNull();
-      const f = screen.getByTestId("hub-frame");
-      expect(f.getAttribute("data-open"), `${w}`).toBe("1");
-      expect(f.getAttribute("data-rail"), `${w}`).toBeNull();
-      b.unmount();
-    }
-  });
-
-  it("the handle toggles between the list and the rail and persists to kb-term-switch-open", () => {
-    const { unmount } = render(frame("b", <Child tag="x" />));
-    fireEvent.click(screen.getByTestId("hub-switch-toggle"));
-    expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("1");
-    expect(screen.getByTestId("hub-switcher")).toBeTruthy();
-    expect(screen.queryByTestId("hub-rail")).toBeNull();
-    expect(screen.getByTestId("hub-switch-toggle").getAttribute("aria-expanded")).toBe("true");
-    unmount();
-    // The choice survives a remount.
+  it("a choice stored before there were sizes: an open list is the large column, a closed one the small", () => {
+    window.localStorage.setItem(SWITCH_OPEN_KEY, "0");
+    const a = render(frame("b", <Child tag="x" />));
+    expect(col()).toBe(SMALL);
+    a.unmount();
+    window.localStorage.setItem(SWITCH_OPEN_KEY, "1");
     render(frame("b", <Child tag="x" />));
-    expect(screen.getByTestId("hub-switcher")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("hub-switch-toggle"));
-    expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("0");
-    expect(screen.queryByTestId("hub-switcher")).toBeNull();
-    expect(screen.getByTestId("hub-rail")).toBeTruthy();
-    expect(screen.getByTestId("hub-switch-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(col()).toBe(LARGE);
   });
 
-  it("the handle tells the layout signal about each toggle (the left column); mounting in either mode tells it nothing", () => {
+  it("the handle goes from size to size, says where to, and keeps the choice", () => {
+    const { unmount } = render(frame("b", <Child tag="x" />));
+    const stored = (): (string | null)[] => [COLUMN_KEY, SWITCH_OPEN_KEY].map((k) => window.localStorage.getItem(k));
+    expect(handleOf().getAttribute("aria-label")).toBe("Make the left column medium");
+    fireEvent.click(handleOf());
+    expect([col(), ...stored()]).toEqual([MEDIUM, "176", "0"]);
+    expect(handleOf().getAttribute("aria-label")).toBe("Make the left column large");
+    fireEvent.click(handleOf());
+    // An older kb in this browser still opens its list.
+    expect([col(), ...stored()]).toEqual([LARGE, "252", "1"]);
+    expect(handleOf().getAttribute("aria-label")).toBe("Make the left column small");
+    unmount();
+    render(frame("b", <Child tag="x" />));
+    expect(col()).toBe(LARGE);
+    fireEvent.click(handleOf());
+    expect([col(), ...stored()]).toEqual([SMALL, "84", "0"]);
+  });
+
+  it("a change of the size makes no row anew", () => {
+    render(frame("b", <Child tag="x" />));
+    const before = marks();
+    fireEvent.click(handleOf());
+    fireEvent.click(handleOf());
+    expect(marks()).toEqual(before);
+  });
+
+  it("the handle tells the layout signal about each change; mounting at any size tells it nothing", () => {
     const heard: string[] = [];
     const stop = onLayout((cause) => heard.push(cause));
     try {
       const { unmount } = render(frame("b", <Child tag="x" />));
       expect(heard).toEqual([]);
-      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
+      fireEvent.click(handleOf());
       expect(heard).toEqual(["left-column"]);
       unmount();
-      // Mounted again with the list stored open.
       render(frame("b", <Child tag="x" />));
       expect(heard).toEqual(["left-column"]);
-      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
-      expect(heard).toEqual(["left-column", "left-column"]);
     } finally {
       stop();
     }
   });
 
-  it("the handle is an icon button in both modes: no text, a name that says what it will do", () => {
-    window.localStorage.setItem(SWITCH_OPEN_KEY, "1");
+  it("the handle is an icon button, and its tooltip has the key", () => {
     render(frame("b", <Child tag="x" />));
-    let t = screen.getByTestId("hub-switch-toggle");
-    expect(t.textContent).toBe("");
-    expect(t.querySelector("svg")).not.toBeNull();
-    expect(t.className).toBe("kb-hubframe__toggle");
-    expect(t.getAttribute("aria-label")).toBe("Collapse terminals");
-    expect(t.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(t);
-    t = screen.getByTestId("hub-switch-toggle");
-    expect(t.getAttribute("aria-label")).toBe("Expand terminals");
-    expect(t.getAttribute("aria-expanded")).toBe("false");
-    expect(t.textContent).toBe("");
+    expect(handleOf().textContent).toBe("");
+    expect(handleOf().querySelector("svg")).not.toBeNull();
+    expect(handleOf().title).toBe("Make the left column medium (Alt+Shift+J)");
+    expect(handleOf().getAttribute("aria-keyshortcuts")).toBe("Alt+Shift+J");
   });
 
-  it("a collapsed column keeps the key listener (the keys do not depend on the column)", () => {
+  describe("its key", () => {
+    const press = (init: KeyboardEventInit, on: Element = document.body): boolean => fireEvent.keyDown(on, init);
+    const J = { key: "J", code: "KeyJ", altKey: true, shiftKey: true };
+    afterEach(() => void setJumpChord("alt+j"));
+
+    it("goes to the next size, and the terminal does not get it", () => {
+      const got = vi.fn();
+      render(frame("b", <textarea data-testid="pane" onKeyDown={got} />));
+      const pane = screen.getByTestId("pane");
+      act(() => pane.focus());
+      expect(press(J, pane)).toBe(false);
+      expect(col()).toBe(MEDIUM);
+      expect(got).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(pane);
+      // Held down it does not run through the sizes, and without Shift it is the list's.
+      press({ ...J, repeat: true }, pane);
+      press({ ...J, shiftKey: false }, pane);
+      expect(col()).toBe(MEDIUM);
+    });
+
+    it("follows the key of the list, and is off with it", () => {
+      render(frame("b", <Child tag="x" />));
+      act(() => void setJumpChord("alt+/"));
+      press(J);
+      expect(col()).toBe(SMALL);
+      press({ key: "?", code: "Slash", altKey: true, shiftKey: true });
+      expect(col()).toBe(MEDIUM);
+      act(() => void setJumpChord("off"));
+      press({ key: "?", code: "Slash", altKey: true, shiftKey: true });
+      expect(col()).toBe(MEDIUM);
+      expect(handleOf().title).toBe("Make the left column large");
+    });
+
+    it("is a dialog's while one has the focus", () => {
+      render(
+        frame(
+          "b",
+          <div role="dialog">
+            <button data-testid="in">x</button>
+          </div>,
+        ),
+      );
+      press(J, screen.getByTestId("in"));
+      expect(col()).toBe(SMALL);
+    });
+  });
+
+  it("the list of terminals and the palette have the same change to offer, while there is a column", () => {
+    const Elsewhere = (): React.ReactElement => {
+      const size = useColumnSize();
+      return <button data-testid="elsewhere" onClick={size?.go}>{size?.next ?? "none"}</button>;
+    };
+    const { unmount } = render(frame("b", <Elsewhere />));
+    expect(screen.getByTestId("elsewhere").textContent).toBe("medium");
+    fireEvent.click(screen.getByTestId("elsewhere"));
+    expect(col()).toBe(MEDIUM);
+    expect(screen.getByTestId("elsewhere").textContent).toBe("large");
+    unmount();
+    stubMedia(true);
+    render(frame("b", <Elsewhere />));
+    expect(screen.getByTestId("elsewhere").textContent).toBe("none");
+  });
+
+  it("a control that goes with the large size hands its focus to its row", () => {
+    window.localStorage.setItem(COLUMN_KEY, "252");
+    hold(["b", "c"]);
+    render(frame("b", <Child tag="x" />));
+    act(() => mark("c").parentElement?.querySelector<HTMLElement>('[data-testid="switch-disconnect"]')?.focus());
+    fireEvent.keyDown(document.activeElement as Element, { key: "J", code: "KeyJ", altKey: true, shiftKey: true });
+    expect(col()).toBe(SMALL);
+    expect(document.activeElement).toBe(mark("c"));
+  });
+});
+
+describe("the column's edge", () => {
+  const edge = (): HTMLElement => screen.getByTestId("hub-column-edge");
+  let frames: FrameRequestCallback[] = [];
+  const runFrames = (): void => {
+    const due = frames;
+    frames = [];
+    act(() => due.forEach((cb) => cb(0)));
+  };
+  const at = (clientX: number): object => ({ clientX, button: 0, pointerId: 1 });
+  let heard: string[] = [];
+  let stop: () => void = () => undefined;
+  let writes: string[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    frames = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", (n: number) => void frames.splice(n - 1, 1));
+    // jsdom has no PointerEvent: its fields come through a mouse event.
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    heard = [];
+    stop = onLayout((cause) => heard.push(`${cause} ${col()}`));
+    writes = [];
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k !== "kb-term-project-icons") writes.push(`${k}=${v}`);
+      set.call(this, k, v);
+    });
+  });
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("follows a drag without drawing a row, once a frame, and is told and kept once at the end", () => {
+    render(frame("b", <Child tag="x" />));
+    m.peek.mockClear();
+    fireEvent.pointerDown(edge(), at(84));
+    for (let x = 90; x <= 150; x += 1) fireEvent.pointerMove(edge(), at(x));
+    expect(frames).toHaveLength(1);
+    expect(col()).toBe(SMALL);
+    runFrames();
+    expect(col()).toBe("150px 3");
+    expect(edge().getAttribute("aria-valuenow")).toBe("150");
+    expect([writes, heard, m.peek.mock.calls]).toEqual([[], [], []]);
+    fireEvent.pointerMove(edge(), at(204));
+    // The last place counts, also when its frame never came.
+    fireEvent.pointerUp(edge(), at(204));
+    expect(col()).toBe("204px 4");
+    expect(writes).toEqual([`${COLUMN_KEY}=204`, `${SWITCH_OPEN_KEY}=0`]);
+    // Told when the page is laid out for it already.
+    expect(heard).toEqual(["left-edge 204px 4"]);
+    // The rows say the same at 204 as at 84: none was drawn for the drag either.
+    expect(m.peek).not.toHaveBeenCalled();
+  });
+
+  it("takes one of the three sizes when it is near it, and stops at the least and the most", () => {
+    render(frame("b", <Child tag="x" />));
+    const dragTo = (x: number): string => {
+      const from = parseInt(theFrame().style.getPropertyValue("--hub-col-w"), 10);
+      fireEvent.pointerDown(edge(), at(from));
+      fireEvent.pointerMove(edge(), at(x));
+      runFrames();
+      fireEvent.pointerUp(edge(), at(x));
+      return col();
+    };
+    expect(dragTo(169)).toBe(MEDIUM);
+    expect(dragTo(246)).toBe(LARGE);
+    expect(dragTo(900)).toBe("420px 6");
+    expect(dragTo(10)).toBe(SMALL);
+    setWidth(700);
+    expect(dragTo(900)).toBe("280px 6");
+  });
+
+  it("a press that does not move, or comes back, changes nothing", () => {
+    render(frame("b", <Child tag="x" />));
+    fireEvent.pointerDown(edge(), at(84));
+    fireEvent.pointerMove(edge(), at(86));
+    fireEvent.pointerUp(edge(), at(86));
+    fireEvent.pointerDown(edge(), at(84));
+    fireEvent.pointerMove(edge(), at(140));
+    runFrames();
+    fireEvent.pointerMove(edge(), at(84));
+    fireEvent.pointerUp(edge(), at(84));
+    expect(col()).toBe(SMALL);
+    expect([writes, heard]).toEqual([[], []]);
+  });
+
+  it("a double click goes to the next size, and from the largest to the smallest", () => {
+    render(frame("b", <Child tag="x" />));
+    const twice = (): string => {
+      for (const _ of [1, 2]) {
+        fireEvent.pointerDown(edge(), at(84));
+        fireEvent.pointerUp(edge(), at(85));
+      }
+      fireEvent.doubleClick(edge());
+      return col();
+    };
+    expect([twice(), twice(), twice()]).toEqual([MEDIUM, LARGE, SMALL]);
+    expect(writes.filter((w) => w.startsWith(COLUMN_KEY))).toEqual([`${COLUMN_KEY}=176`, `${COLUMN_KEY}=252`, `${COLUMN_KEY}=84`]);
+  });
+
+  it("the arrow keys move it, Home and End go to the ends; told once after the run", () => {
+    render(frame("b", <Child tag="x" />));
+    for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "ArrowLeft"]) fireEvent.keyDown(edge(), { key });
+    expect(col()).toBe("100px 1");
+    expect([writes, heard]).toEqual([[], []]);
+    act(() => void vi.advanceTimersByTime(300));
+    expect(writes[0]).toBe(`${COLUMN_KEY}=100`);
+    expect(heard).toEqual(["left-edge 100px 1"]);
+    fireEvent.keyDown(edge(), { key: "End" });
+    expect(col()).toBe("420px 6");
+    fireEvent.keyDown(edge(), { key: "Home" });
+    expect(col()).toBe(SMALL);
+  });
+
+  it("a control that asks for the width the keys have just reached tells the terminal that its box has moved", () => {
+    window.localStorage.setItem(COLUMN_KEY, "252");
+    render(frame("b", <Child tag="x" />));
+    writes = [];
+    fireEvent.keyDown(edge(), { key: "Home" });
+    fireEvent.click(handleOf());
+    act(() => void vi.advanceTimersByTime(300));
+    // Not "left-column": that one is told before the box moves, and waits for a move that would not come.
+    expect(heard).toEqual(["left-edge 84px 1"]);
+    expect(col()).toBe(SMALL);
+    expect(writes).toEqual([`${COLUMN_KEY}=84`, `${SWITCH_OPEN_KEY}=0`]);
+  });
+
+  it("keys not told yet are kept when the page goes", () => {
+    const { unmount } = render(frame("b", <Child tag="x" />));
+    fireEvent.keyDown(edge(), { key: "ArrowRight" });
+    stop(); // it reads the page, which is gone by then
+    unmount();
+    expect(writes).toEqual([`${COLUMN_KEY}=92`, `${SWITCH_OPEN_KEY}=0`]);
+  });
+
+  it("says what it is, where it stands and how far it goes", () => {
+    window.localStorage.setItem(COLUMN_KEY, "176");
+    render(frame("b", <Child tag="x" />));
+    const said = (): (string | null)[] => ["aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"].map((a) => edge().getAttribute(a));
+    expect(screen.getByRole("separator", { name: "Width of the left column" })).toBe(edge());
+    expect(said()).toEqual(["84", "420", "176", "176 px, medium"]);
+    fireEvent.keyDown(edge(), { key: "ArrowRight" });
+    expect(said()).toEqual(["84", "420", "184", "184 px"]);
+  });
+});
+
+describe("the frame", () => {
+  it("a small column keeps the key listener (the keys do not depend on the size)", () => {
     window.localStorage.setItem(SWITCH_OPEN_KEY, "0");
     const add = vi.spyOn(document, "addEventListener");
     render(frame("t1", <Child tag="x" />));
     expect(add.mock.calls.filter((c) => c[0] === "keydown").length).toBe(1);
   });
 
-  it("phone: children only, no column, no rail, no toggle, no key listener", () => {
+  it("phone: children only, no column, no edge, no toggle, no key listener", () => {
     stubMedia(true);
     const add = vi.spyOn(document, "addEventListener");
     render(frame("t1", <Child tag="x" />));
     expect(screen.getByTestId("child")).toBeTruthy();
     expect(screen.queryByTestId("hub-frame")).toBeNull();
     expect(screen.queryByTestId("hub-switcher")).toBeNull();
-    expect(screen.queryByTestId("hub-rail")).toBeNull();
+    expect(screen.queryByTestId("hub-column-edge")).toBeNull();
     expect(screen.queryByTestId("hub-switch-toggle")).toBeNull();
     expect(add.mock.calls.filter((c) => c[0] === "keydown")).toEqual([]);
   });
@@ -245,67 +475,54 @@ describe("HubFrame modes", () => {
   });
 });
 
-// Fixture, open terminal b (project p1): this project = a (needs), b (working);
-// everywhere = e (needs), c (working); ended = d.
-describe("HubFrame mini rail", () => {
-  /** The rail in order: a terminal's id, "|" for a separator, "+n" for the button of n ended ones. */
+// Fixture: p1 = a (needs), b (working); p2 = e (needs), c (working); ended = d. In each project the oldest is first.
+describe("the small column", () => {
+  /** What is in sight, in order: a terminal's id, "|" for a separator, "+n" for the button of n ended ones. */
   const kinds = (): string[] =>
-    [...screen.getByTestId("hub-rail").querySelectorAll("[data-rail-mark], [role='separator'], [data-rail-ended]")].map(
-      (el) => el.getAttribute("data-term") ?? (el.tagName === "BUTTON" ? `+${el.textContent}` : "|"),
-    );
+    [...screen.getByTestId("hub-rail-marks").querySelectorAll("[data-switch-row], [role='separator'], [data-rail-ended]")]
+      .filter((el) => el.closest("[data-folded]") === null)
+      .map((el) => el.getAttribute("data-term") ?? (el.tagName === "BUTTON" ? `+${parseInt(el.getAttribute("aria-label") ?? "", 10)}` : "|"));
 
-  it("shows one mark per live terminal in the list's order: this project, everywhere; then the ended ones as one button", () => {
+  it("shows one mark per live terminal in the list's order, then the ended ones as one button", () => {
     render(frame("b", <Child tag="x" />));
-    expect(marks().map((mk) => mk.getAttribute("data-term"))).toEqual(["a", "b", "e", "c"]);
     expect(marks().map((mk) => mk.getAttribute("data-run"))).toEqual(["needs", "working", "needs", "working"]);
-    // One separator between the two live groups, one before the ended button.
-    expect(kinds()).toEqual(["a", "b", "|", "e", "c", "|", "+1"]);
+    // The pictures tell the projects apart: the one line is before the ended ones.
+    expect(kinds()).toEqual(["a", "b", "e", "c", "|", "+1"]);
   });
 
-  describe("the Open group", () => {
-    it("leads the rail in opening order, then a separator; its marks are nowhere else", () => {
-      hold(["c", "b"]);
-      render(frame("b", <Child tag="x" />));
-      expect(kinds()).toEqual(["c", "b", "|", "a", "|", "e", "|", "+1"]);
-      const open = screen.getByRole("group", { name: "Open" });
-      expect([...open.querySelectorAll("[data-rail-mark]")]).toEqual([mark("c"), mark("b")]);
-      expect(marks().filter((mk) => mk.getAttribute("aria-current") === "page")).toEqual([mark("b")]);
-      // 44 px have no room for a second control: no button hides beside a mark.
-      expect([...screen.getByTestId("hub-rail-marks").querySelectorAll("button")]).toEqual([ended()]);
+  it("a named group leads and a line ends it: its rows have the pictures of their projects", () => {
+    const grouped = (ids: string[]): void => {
+      m.terms = {
+        terms: fixtureTerms().map((t) => (ids.includes(t.id) ? { ...t, group: "g1", group_name: "Zebra" } : t)),
+        isLoading: false,
+        isError: false,
+      };
+    };
+    grouped(["b", "c"]);
+    const { rerender } = render(frame("b", <Child tag="x" />));
+    expect(kinds()).toEqual(["c", "b", "|", "a", "e", "|", "+1"]);
+    // With nothing after it but the ended ones there is one line, not two.
+    grouped(["a", "b", "c", "e"]);
+    act(() => resetPlacesForTest()); // a row waits for the next opening before it follows its group
+    rerender(frame("b", <Child tag="x" />));
+    expect(kinds()).toEqual(["e", "a", "c", "b", "|", "+1"]);
+  });
+
+  describe("the terminals this tab holds", () => {
+    it("stay in their place, whichever is open", () => {
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      const before = kinds();
+      act(() => hold(["c", "b"]));
+      expect(kinds()).toEqual(before);
+      rerender(frame("c", <Child tag="x" />));
+      expect(kinds()).toEqual(before);
+      expect(marks().filter((mk) => mk.getAttribute("aria-current") === "page")).toEqual([mark("c")]);
     });
 
-    it("the arrow keys walk it like the rest of the rail, from the one tab stop", () => {
-      hold(["c", "b"]);
-      render(frame("b", <Child tag="x" />));
-      expect(marks().filter((mk) => mk.tabIndex === 0)).toEqual([mark("b")]);
-      act(() => mark("b").focus());
-      fireEvent.keyDown(mark("b"), { key: "ArrowDown" });
-      expect(document.activeElement).toBe(mark("a"));
-      fireEvent.keyDown(mark("a"), { key: "Home" });
-      expect(document.activeElement).toBe(mark("c"));
-    });
-
-    it("one held terminal makes no group", () => {
-      hold(["c"]);
-      render(frame("b", <Child tag="x" />));
-      expect(screen.queryByTestId("hub-rail-open")).toBeNull();
-      expect(kinds()).toEqual(["a", "b", "|", "e", "c", "|", "+1"]);
-    });
-
-    it("no separator dangles when every terminal is held", () => {
+    it("one that ended keeps its mark, after the live ones", () => {
       hold(["a", "b", "c", "d", "e"]);
       render(frame("b", <Child tag="x" />));
-      expect(kinds()).toEqual(["a", "b", "c", "d", "e"]);
-    });
-
-    it("a terminal that parks or falls asleep renders no mark again; one that opens renders its own only", () => {
-      hold(["a", "b"]);
-      render(frame("b", <Child tag="x" />));
-      m.peek.mockClear();
-      act(() => hold(["a", "b"], { asleep: true }));
-      expect(m.peek).not.toHaveBeenCalled();
-      act(() => hold(["a", "b", "c"]));
-      expect(new Set(m.peek.mock.calls.map((call) => call[0]))).toEqual(new Set(["c"]));
+      expect(kinds()).toEqual(["a", "b", "e", "c", "|", "d"]);
     });
   });
 
@@ -325,7 +542,7 @@ describe("HubFrame mini rail", () => {
     expect(marks().filter((mk) => mk.getAttribute("aria-current") === "page").map((mk) => mk.getAttribute("data-term"))).toEqual(["b"]);
   });
 
-  it("a click on a mark switches to its terminal (a push) and does not open the list", () => {
+  it("a click on a mark switches to its terminal (a push) and leaves the size alone", () => {
     render(frame("b", <Child tag="x" />));
     expect(mark("c").getAttribute("href")).toBe("/terminals/c");
     fireEvent.click(mark("c"));
@@ -333,9 +550,8 @@ describe("HubFrame mini rail", () => {
     expect(where.textContent).toBe("/terminals/c");
     expect(where.getAttribute("data-nav")).toBe("PUSH");
     expect(where.getAttribute("data-state")).toBe("null");
-    expect(screen.queryByTestId("hub-switcher")).toBeNull();
-    expect(screen.getByTestId("hub-rail")).toBeTruthy();
-    expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBeNull();
+    expect(col()).toBe(SMALL);
+    expect(window.localStorage.getItem(COLUMN_KEY)).toBeNull();
   });
 
   it("a switch from an entry reached from the hub carries the marker one deeper", () => {
@@ -360,18 +576,19 @@ describe("HubFrame mini rail", () => {
     expect(JSON.parse(where.getAttribute("data-state") ?? "null")).toEqual(fromHubState(2));
   });
 
-  it("shows how many terminals need you, and no badge when none does", () => {
+  it("shows how many terminals need you, and shows no count when none does", () => {
     const { unmount } = render(frame("b", <Child tag="x" />));
-    expect(screen.getByTestId("hub-rail-needs").textContent).toBe("2 need you");
+    expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
     unmount();
     m.terms = { terms: fixtureTerms().filter((t) => t.id !== "e"), isLoading: false, isError: false };
     const one = render(frame("b", <Child tag="x" />));
-    expect(screen.getByTestId("hub-rail-needs").textContent).toBe("1 needs you");
-    expect(screen.getByTestId("hub-rail-needs").title).toBe("1 needs you");
+    expect(screen.getByTestId("switch-needs-count").textContent).toBe("1 needs you");
+    expect(screen.getByTestId("switch-needs-count").title).toBe("1 needs you");
     one.unmount();
     m.terms = { terms: fixtureTerms().filter((t) => !t.blocked), isLoading: false, isError: false };
     render(frame("b", <Child tag="x" />));
-    expect(screen.queryByTestId("hub-rail-needs")).toBeNull();
+    // In the page for the large column only.
+    expect(screen.getByTestId("switch-needs-count").className).toContain("kb-hubsw__more");
   });
 
   it("the open terminal's mark is the one tab stop; arrows, Home and End move focus between marks", () => {
@@ -390,7 +607,7 @@ describe("HubFrame mini rail", () => {
     expect(ended().tabIndex).toBe(0);
     fireEvent.keyDown(mark("c"), { key: "Home" });
     expect(document.activeElement).toBe(mark("a"));
-    // The tab stop follows focus while focus is in the rail...
+    // The tab stop follows focus while focus is in the column...
     expect(marks().filter((mk) => mk.tabIndex === 0).map((mk) => mk.getAttribute("data-term"))).toEqual(["a"]);
     // ...and returns to the open terminal once focus leaves it.
     fireEvent.focusOut(mark("a"), { relatedTarget: screen.getByTestId("hub-switch-toggle") });
@@ -416,11 +633,10 @@ describe("HubFrame mini rail", () => {
     expect(mark("c").querySelector('[data-testid="hub-rail-dot"]')).toBeNull();
   });
 
-  describe("tiles", () => {
-    const letters = (): Record<string, string> =>
-      Object.fromEntries(
-        marks().map((mk) => [mk.getAttribute("data-term"), mk.querySelector('[data-testid="hub-rail-letters"]')?.textContent ?? ""]),
-      );
+  describe("a row", () => {
+    const word = (id: string): string => mark(id).querySelector('[data-testid="switch-word"]')?.textContent ?? "";
+    const icon = (id: string): string | undefined => mark(id).querySelector<SVGElement>(".kb-projicon")?.dataset.icon;
+    const words = (): Record<string, string> => Object.fromEntries(marks().map((mk) => [mk.dataset.term ?? "", word(mk.dataset.term ?? "")]));
     const label = (names: Record<string, string>): void => {
       m.terms = {
         terms: fixtureTerms().map((t) => ({ ...t, label: names[t.id] ?? null, pinned: false })),
@@ -429,52 +645,75 @@ describe("HubFrame mini rail", () => {
       };
     };
 
-    it("each has two letters of its own, from its title or else its project, hidden from the name", () => {
+    it("has one word of its own, from its name or else its program, and its number; neither is read out", () => {
       label({ a: "Fix the login", b: "Fix login" });
       render(frame("b", <Child tag="x" />));
-      // e and c have no name of their own: both take their project's letters, and still differ.
-      expect(letters()).toEqual({ a: "FL", b: "F2", e: "P2", c: "P3" });
+      // e and c have no name of their own: both take their program's, and still differ.
+      expect(words()).toEqual({ a: "Login", b: "Login 2", e: "Claude", c: "Claude 2" });
+      expect(marks().map((mk) => mk.querySelector('[data-testid="switch-number"]')?.textContent)).toEqual(["1", "2", "3", "4"]);
       for (const mk of marks()) {
-        expect(mk.querySelector('[data-testid="hub-rail-letters"]')?.getAttribute("aria-hidden")).toBe("true");
+        for (const part of ["switch-word", "switch-number"]) {
+          expect(mk.querySelector(`[data-testid="${part}"]`)?.getAttribute("aria-hidden")).toBe("true");
+        }
       }
       expect(mark("a").getAttribute("aria-label")).toBe("Fix the login, needs you, p1");
     });
 
-    it("one that changes its place keeps its letters", () => {
-      label({ a: "Fix the login", b: "Fix login" });
-      const { rerender } = render(frame("b", <Child tag="x" />));
-      const before = letters();
-      act(() => hold(["c", "b"]));
-      rerender(frame("c", <Child tag="x" />));
-      expect(marks()[0]).toBe(mark("c"));
-      expect(letters()).toEqual(before);
-    });
-
-    it("one keeps its letters when the list was open meanwhile, also when its twin has ended", () => {
-      label({ a: "Fix login", b: "Fix login" });
-      const { rerender } = render(frame("b", <Child tag="x" />));
-      expect(letters()).toMatchObject({ a: "FL", b: "F2" });
+    it("has no number from the tenth on, and none once it ended", () => {
+      const one = fixtureTerms()[1];
       m.terms = {
-        terms: fixtureTerms().map((t) => ({ ...t, label: t.id < "c" ? "Fix login" : null, pinned: false, pane_dead: t.pane_dead || t.id === "a" })),
+        terms: [...Array.from({ length: 11 }, (_, i) => ({ ...one, id: `t${i}`, session_id: `s${i}`, started_unix: 100 + i })), { ...one, id: "z", session_id: "sz", pane_dead: true }],
         isLoading: false,
         isError: false,
       };
-      rerender(frame("b", <Child tag="x" />));
-      expect(letters()).toMatchObject({ b: "F2" });
-      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
-      expect(screen.queryByTestId("hub-rail")).toBeNull();
-      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
-      expect(letters()).toMatchObject({ b: "F2" });
-      expect(letters().a).toBeUndefined();
+      render(frame("z", <Child tag="x" />));
+      expect(marks().map((mk) => mk.querySelector('[data-testid="switch-number"]')?.textContent ?? "")).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "", ""]);
     });
 
-    it("the terminals of one project share a colour, a token of the theme", () => {
-      render(frame("b", <Child tag="x" />));
-      const hue = (id: string): string => mark(id).style.getPropertyValue("--hubrail-hue");
+    it("one that changes its place keeps its word", () => {
+      label({ a: "Fix the login", b: "Fix login" });
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      const before = words();
+      m.terms = {
+        ...m.terms,
+        terms: (m.terms.terms as TermRow[]).map((t) => ({ ...t, order_fixed: true, order_at: t.id === "b" ? 0 : 1 })),
+      };
+      rerender(frame("b", <Child tag="x" />));
+      expect(marks()[0]).toBe(mark("b"));
+      expect(words()).toEqual(before);
+    });
+
+    it("the terminals of one project share a picture and a colour, and another project has another one", () => {
+      const { unmount } = render(frame("b", <Child tag="x" />));
+      const hue = (id: string): string => mark(id).style.getPropertyValue("--hubsw-hue");
       expect(hue("a")).toMatch(/^var\(--prov-hue-\d\)$/);
-      expect(hue("b")).toBe(hue("a"));
-      expect(hue("e")).toBe(hue("c"));
-      expect(hue("e")).not.toBe(hue("a"));
+      expect([hue("b"), icon("b")]).toEqual([hue("a"), icon("a")]);
+      expect([hue("e"), icon("e")]).toEqual([hue("c"), icon("c")]);
+      expect(icon("e")).not.toBe(icon("a"));
+      const before = [icon("a"), icon("e")];
+      unmount();
+      __resetProjectIcons();
+      render(frame("b", <Child tag="x" />));
+      expect([icon("a"), icon("e")]).toEqual(before);
+    });
+
+    it("in the large column the picture of a project can be changed, for all its terminals and for good", () => {
+      window.localStorage.setItem(COLUMN_KEY, "252");
+      const { unmount } = render(frame("b", <Child tag="x" />));
+      fireEvent.click(screen.getByRole("button", { name: "Picture of p1" }));
+      const free = icon("a") === "anchor" || icon("e") === "anchor" ? "Leaf" : "Anchor";
+      fireEvent.click(screen.getByRole("menuitem", { name: free }));
+      expect([icon("a"), icon("b")]).toEqual([free.toLowerCase(), free.toLowerCase()]);
+      unmount();
+      __resetProjectIcons();
+      render(frame("b", <Child tag="x" />));
+      expect(icon("a")).toBe(free.toLowerCase());
+    });
+
+    it("the large column's row is named by what it shows", () => {
+      window.localStorage.setItem(COLUMN_KEY, "252");
+      render(frame("b", <Child tag="x" />));
+      for (const mk of marks()) expect(mk.hasAttribute("aria-label")).toBe(false);
     });
   });
 
@@ -494,8 +733,8 @@ describe("HubFrame mini rail", () => {
     it("no button when there are none", () => {
       m.terms = { terms: fixtureTerms().filter((t) => !t.pane_dead), isLoading: false, isError: false };
       render(frame("b", <Child tag="x" />));
-      expect(screen.queryByTestId("hub-rail-ended")).toBeNull();
-      expect(kinds()).toEqual(["a", "b", "|", "e", "c"]);
+      expect(screen.queryByTestId("switch-ended-toggle")).toBeNull();
+      expect(kinds()).toEqual(["a", "b", "e", "c"]);
     });
 
     it("the current one, one this tab holds and the one beside the current one keep their own mark", () => {
@@ -517,26 +756,29 @@ describe("HubFrame mini rail", () => {
       }
     });
 
-    it("a click opens the list with the ended ones unfolded and the focus on the first; only the list is stored", () => {
+    it("a click makes the column large with the ended ones unfolded and the focus on the first; only the size is stored", () => {
       allEnded();
       render(frame("b", <Child tag="x" />));
       act(() => ended().focus());
       const before = Object.keys(window.localStorage).sort();
       fireEvent.click(ended());
-      const group = screen.getByTestId("switch-ended") as HTMLDetailsElement;
-      expect(group.open).toBe(true);
+      expect(col()).toBe(LARGE);
+      expect(ended().getAttribute("aria-expanded")).toBe("true");
+      const group = screen.getByTestId("switch-ended");
+      expect(group.querySelector("[data-folded]")).toBeNull();
       expect(document.activeElement).toBe(group.querySelector("[data-switch-row]"));
       expect((document.activeElement as HTMLElement).tabIndex).toBe(0);
-      expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("1");
-      expect(Object.keys(window.localStorage).sort()).toEqual([...before, SWITCH_OPEN_KEY].sort());
+      expect(Object.keys(window.localStorage).sort()).toEqual([...before, COLUMN_KEY, SWITCH_OPEN_KEY].sort());
       expect(screen.getByTestId("where").textContent).toBe("/terminals/b");
-      // It was one wish: the list opened again by the handle has them folded, and takes no focus.
-      const handle = screen.getByTestId("hub-switch-toggle");
-      act(() => handle.focus());
-      fireEvent.click(handle);
-      fireEvent.click(handle);
-      expect((screen.getByTestId("switch-ended") as HTMLDetailsElement).open).toBe(false);
-      expect(document.activeElement).toBe(handle);
+      // It was one wish: smaller they are folded again, and large once more they stay so and take no focus.
+      act(() => handleOf().focus());
+      fireEvent.click(handleOf());
+      expect(kinds()).toEqual(["b", "|", "+4"]);
+      fireEvent.click(handleOf());
+      fireEvent.click(handleOf());
+      expect(col()).toBe(LARGE);
+      expect(ended().getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(handleOf());
     });
 
     it("a terminal that ends while its mark has the focus hands it to the button", () => {
@@ -634,7 +876,7 @@ describe("HubFrame mini rail", () => {
       size(box(), 400, 400);
       fireEvent(window, new Event("resize"));
       fireEvent(window, new Event("resize"));
-      // The rail's one and the page's own (whether the terminal still has its room).
+      // The column's one and the page's own (whether the terminal still has its room).
       expect(frames.pending()).toBe(2);
       frames.run();
       expect(fades()).toBe("none");
@@ -692,7 +934,7 @@ describe("HubFrame mini rail", () => {
       expect(box().scrollTop).toBe(30 - RAIL_FADE_PX);
     });
 
-    it("the open terminal's mark is scrolled into view when its row arrives after the rail", () => {
+    it("the open terminal's mark is scrolled into view when its row arrives after the column", () => {
       layout("d");
       m.terms = { terms: [], isLoading: true, isError: false };
       const { rerender } = render(frame("d", <Child tag="x" />));
@@ -702,16 +944,16 @@ describe("HubFrame mini rail", () => {
       expect(box().scrollTop).toBe(intoView(300));
     });
 
-    it("keeps the open mark in sight while the layout settles, until the reader scrolls the rail", () => {
+    it("keeps the open mark in sight while the layout settles, until the reader scrolls the column", () => {
       const at = layout("d");
       const { rerender } = render(frame("d", <Child tag="x" />));
       expect(box().scrollTop).toBe(intoView(300));
-      // More terminals arrive above it: the mark moved down, the rail follows.
+      // More terminals arrive above it: the mark moved down, the column follows.
       at.farTop = 340;
       changeTerms();
       rerender(frame("d", <Child tag="x" />));
       expect(box().scrollTop).toBe(intoView(340));
-      // The reader wheels the rail: from here a change elsewhere must not pull it back.
+      // The reader wheels the column: from here a change elsewhere must not pull it back.
       fireEvent.wheel(box());
       box().scrollTop = 0;
       at.farTop = 400;
@@ -750,13 +992,15 @@ describe("HubFrame mini rail", () => {
   });
 
   describe("focus after a switch", () => {
-    it("a focused mark that moves group on the switch keeps focus, as the open terminal's mark", () => {
+    it("the focused mark that is opened keeps the focus and its place", () => {
       const { rerender } = render(frame("b", <Child tag="x" />));
-      act(() => mark("c").focus()); // in the second group; opening it makes its project the first
+      const before = mark("c");
+      act(() => before.focus());
+      act(() => hold(["b", "c"]));
       rerender(frame("c", <Child tag="x" />));
-      expect(marks().map((mk) => mk.getAttribute("data-term")).slice(0, 2)).toEqual(["e", "c"]);
-      expect(document.activeElement).toBe(mark("c"));
-      expect(mark("c").getAttribute("aria-current")).toBe("page");
+      expect(mark("c")).toBe(before);
+      expect(document.activeElement).toBe(before);
+      expect(before.getAttribute("aria-current")).toBe("page");
     });
 
     it("with focus on the old open mark, focus moves to the newly open terminal's mark", () => {
@@ -764,15 +1008,6 @@ describe("HubFrame mini rail", () => {
       act(() => mark("b").focus());
       rerender(frame("a", <Child tag="x" />));
       expect(document.activeElement).toBe(mark("a"));
-    });
-
-    it("a focused mark that joins Open keeps focus", () => {
-      hold(["b"]);
-      render(frame("b", <Child tag="x" />));
-      act(() => mark("c").focus());
-      act(() => hold(["b", "c"]));
-      expect(screen.getByTestId("hub-rail-open").contains(mark("c"))).toBe(true);
-      expect(document.activeElement).toBe(mark("c"));
     });
 
     it("focus outside the marks (the handle, a foot link, nothing) is left where it is", () => {

@@ -205,6 +205,8 @@ export interface TermSessionOptions {
   termId: string;
   /** A phone's session: every connect asks for the shorter history. */
   profile?: "phone";
+  /** The small terminal of a run of this one, instead of the terminal itself. */
+  run?: string;
   sink: TermSink;
   effects: SessionEffects;
   callbacks: SessionCallbacks;
@@ -259,6 +261,7 @@ export function nextDelay(attempt: number, random: () => number, max: number = M
 export class TermSession {
   private readonly termId: string;
   private readonly profile: "phone" | undefined;
+  private readonly run: string | undefined;
   private readonly sink: TermSink;
   private readonly fx: SessionEffects;
   private readonly cb: SessionCallbacks;
@@ -349,6 +352,7 @@ export class TermSession {
   constructor(opts: TermSessionOptions) {
     this.termId = opts.termId;
     this.profile = opts.profile;
+    this.run = opts.run;
     this.sink = opts.sink;
     this.fx = opts.effects;
     this.cb = opts.callbacks;
@@ -755,6 +759,7 @@ export class TermSession {
       this.profile,
       inflate !== undefined,
       this.wantsWhole ? undefined : SHORT_HISTORY,
+      this.run,
     );
     const gen = ++this.socketGen;
     // A seed cut short by the previous socket must not swallow this

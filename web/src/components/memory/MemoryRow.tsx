@@ -9,7 +9,7 @@ import { Menu, type MenuEntry, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import type { RecallHit } from "../../api/client";
 import { artifactHref } from "../../lib/artifactHref";
-import { ageText, givenText, linkedText } from "../../lib/memoryWords";
+import { ageText, givenText, linkedText, setAsideText } from "../../lib/memoryWords";
 import { sessionTurnUrl } from "../../lib/sessionsUrl";
 import { useForgetMemory } from "../MemoryActions";
 
@@ -52,6 +52,8 @@ const MemoryRow = memo(function MemoryRow({
   actions,
 }: MemoryRowProps) {
   const facts = [
+    // First: the line is cut at its end.
+    setAsideText(h.verdicts),
     ageText(h.age_days),
     counted ? givenText(h.recall_count) : "",
     pinned ? "pinned" : "",

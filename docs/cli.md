@@ -510,8 +510,9 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     --offline). --read-from/--read-to keep
                                     hits you opened in that window (YYYY-MM-DD
                                     or unix seconds; needs the daemon).
-                                    hybrid (default) = BM25 + vector (RRF
-                                    k=60); --offline reads lance directly
+                                    hybrid (default) = BM25 + vector, all
+                                    corpora in one list (configuration.md,
+                                    "Which order"); --offline reads lance directly
                                     (keyword-only); --json for parseable
                                     stdout. --category filters to an exact
                                     kb-category (R0 escape hatch) — e.g.
@@ -788,6 +789,21 @@ kb memory dupes --exact [--apply] [--kb NAME] [--daemon URL] [--json]
                                     daemon redacts for this caller is not
                                     compared, and an older daemon that cannot
                                     say so is refused.
+kb memory verdict <id> useful|wrong|not-here [--project P] [--note T]
+             [--undo] [--kb NAME] [--daemon URL] [--json]
+                                    KNOW2-C: the OWNER's press from a shell.
+                                    `useful` is a mark, `wrong` (wrong or
+                                    old) takes the memory from every agent,
+                                    `not-here` from the agents of one project
+                                    (--project, default: this folder's).
+                                    --undo takes back the verdict it names.
+                                    In the session of an agent (KB_SESSION_ID,
+                                    KB_HARNESS, CLAUDECODE,
+                                    CLAUDE_CODE_SESSION_ID, GROK_SESSION_ID
+                                    or CODEX_THREAD_ID set) it writes nothing
+                                    and names `kb memory flag`. A guard against
+                                    mistakes, not security. PUT|DELETE
+                                    .../memories/{id}/verdict.
 kb memory triage [--kb NAME] [--limit N] [--daemon URL] [--json]
                                     MI-W4.4: the bounded, DERIVED hygiene
                                     queue — the memories most worth 90
@@ -805,8 +821,16 @@ kb memory triage [--kb NAME] [--limit N] [--daemon URL] [--json]
                                     counts them: how many reports of a wrong
                                     memory there are, from which tool, and
                                     how many were confirmed (the memory was
-                                    forgotten or replaced), kept (closed,
-                                    memory still in use) or wait. Flags from
+                                    forgotten, replaced or set aside as
+                                    wrong), kept (closed, memory still in
+                                    use) or wait. KNOW2-C: a memory the
+                                    owner set aside (`wrong`, or `not_here`
+                                    of any project) is in no item and no
+                                    pair; one he marked `useful` is not asked
+                                    about as dormant or never used (a double,
+                                    a report and the floor still are). His
+                                    verdicts are counted on a line of their
+                                    own (`verdicts` in --json). Flags from
                                     before the tool was noted say so. `flags`
                                     in --json.
                                     Decay never lowers the
@@ -918,8 +942,13 @@ kb model {list,download,set,rm}     manage embedding models
                                     `download <name> [--from TARBALL]`;
                                     `rm <name> [--force]`
 kb model set <name> --kb NAME [--in-place]
-                                    v0.3: --in-place clears the embedding
-                                    column for same-dim swaps
+                                    write the model of one kb to kb.toml. An
+                                    indexed kb then needs `kb reindex` (another
+                                    width: a new index, docs/self-host.md).
+                                    --in-place, daemon stopped, same width:
+                                    also takes out all old vectors, wherever
+                                    the old model was set, so the next start
+                                    embeds everything
 kb comments {list,inbox,notes,tags,show,export,resolve,unresolve,add,reply,edit,reanchor,delete,watch,apply,import,verdict,tag,untag,keep,upload,attach}
                                     show, export, apply, import, resolve,
                                     unresolve and add take <kb> <id>
@@ -1418,6 +1447,10 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
                                     but keeps the old vectors. After such a
                                     change run with --re-embed (sends
                                     re_embed=true; costs one embed per doc).
+                                    After a change of model a plain reindex is
+                                    enough: it embeds what is not from the
+                                    model in use, and goes on where it was
+                                    when it is run again.
                                     Also removes the documents of deleted
                                     files. When the source folder is empty, or
                                     more files are missing at once than are
@@ -1460,7 +1493,7 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     `term-commands.json`,
                                     `term-launches.json`, `term-looked.json`,
                                     `term-rules.json`, `ideas.json`,
-                                    `groups.json`, `session-links.jsonl`, `session-names.json`,
+                                    `groups.json`, `term-order.json`, `session-links.jsonl`, `session-names.json`,
                                     `ebooks.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
@@ -1592,7 +1625,7 @@ kb sessions segment-plan --source <omp.jsonl> --state <file> [--target-bytes N] 
                                     v0.46 SEG-B — the planner for segmented capture of a long omp session (the omp capture adapter's segmented mode reads it: `plugins/kb-memory/hooks/README.md`, off by default behind `KB_CAPTURE_SEGMENTS=1` or the `kb/capture-segments` flag file). Streams the source once (one line at a time, no slurp), resolves the leaf chain with the omp adapter's own TRANSLATE rules (non-title entries; first backward match wins; a null cursor stops the walk; the last `reset_boundary` cuts everything at or before it) and cuts it into ordered parts of `--target-bytes` raw bytes (default 16 MiB, or `$KB_CAPTURE_SEGMENT_BYTES`). A cut is legal only before a user message TRANSLATE would emit (the exact jq predicate: the text parts joined with `\n` are non-empty, so two empty text parts count and one does not); a tool call never straddles a cut because omp records no user message between a call and its result, and a call still unanswered at a user message (interrupt/abort) was abandoned and blocks nothing; inside the `[target/2, target]` window a cut that follows a compaction is preferred, else the last legal one; else the first legal cut within `2*target`; past `2*target` a hard cut at any entry boundary. A cut is only DECIDED once the lines it needs have been seen, so a frozen part never changes while the leaf only grows; the open remainder is the live tail. `--state` is a derived checkpoint (the compact per-line index plus the frozen parts), validated on every run (file size, index checksum, sha of the 4 KiB window before `indexed_bytes`, first-line hash, `--adapter-ver`) and rebuilt by re-streaming the source when any check fails; deleting it costs only a rebuild. Prints one `segment-plan/1` JSON document: `session_id`, `cwd`, `title` (the freshest title slot), `dmodel` (the last live `model_change`, else `"omp"`), `target_bytes`, `source{size,indexed_bytes,lines_indexed}`, `checkpoint{status: absent|valid|rebuilt, reason, scanned_bytes}`, `chain{entries,bytes}`, `parts[{idx (1-based), state: frozen|live, reused, first_id, last_id, n_entries, start_offset, end_offset, bytes, cut: compaction|user|user-late|hard|tail, dmodel (the last `model_change` at or before the part's first entry, else `"omp"`: the value to translate THAT part with, stable under appends)}]`, `divergence` (null, or `{first_mismatch_part, reason, stored_last_id}` when a stored frozen part no longer matches the chain: a rewind behind a frozen boundary, `/clear`, or a changed target; `reused` is false from the first mismatch on), `orphans` (part indexes the previous plan had beyond the new count, for the adapter to delete through kb's own delete path) and, with `--print-chain`, `chain_ids`. `--emit K` prints instead the raw source lines of part K: the session header and title slot first, then the part's chain lines in file order, ready to pipe into TRANSLATE. A final line with no newline that still parses is planned over but never persisted. `--keep-left` (omp only; what the capture adapter asks for) plans over every entry after the last on-chain `/clear` in FILE order, the ones off the leaf chain included, so a go-back across a frozen part leaves that part as it is; `chain` gains `left_behind`, and `--emit K` starts with one line `{"type":"kb-left-behind","left":{"<n>":"<parted after>"|null},"earlier":[ids]}`: `left` counts the emitted non-title lines from 0, `earlier` (the last part only, when a message of the session is left behind) names the messages left behind in the parts before it. When the chain does not reach the first entry nothing beside it is kept. Filesystem-only; never talks to the daemon. `--harness claude` (CAPSEG, default `omp`) plans a Claude Code transcript instead: BYTE-CONTIGUOUS slices of the file (they concatenate back to it exactly), cut only before a human prompt on the live `parentUuid` chain, never between a tool call and its result (a result closes its call also when it is off the chain, as those of parallel calls are) and never by a hard cut: with no legal cut within `2*target` it takes the next one if the part stays under three targets (`cut: user-far`), else the last one below `target/2` (`user-early`), else the next one at any size. A frozen part of the checkpoint of at most three targets is kept while the cut behind it is still legal and the target is the same, even where these rules would cut elsewhere, so deleting the checkpoint of a Claude session can move its cuts; the same `segment-plan/1` envelope plus `"harness":"claude"`, `--emit K` prints slice K verbatim (no header), and each part carries `first_ts` so the adapter can place subagent sidecars. The Claude adapter is `kb-capture.sh` (`KB_CAPTURE_CLAUDE_SEGMENTS`).
 kb sessions drop-part --session-id <raw>-p<NN> --segment-of <raw> [--out DIR] [--json]
                                     v0.46 SEG-PR2 — remove ONE continuation part (NN >= 2) of a segmented omp session from the sessions corpus, so the daemon's own delete cascade (the watcher sees the file leave) clears its index rows, sidecars and comments. Finds the capture the way the writer does and removes it only when it is VERIFIED to be that part (its embedded `sessionId` is `--session-id` and its `segmentOf` is `--segment-of`); part 1, a plain session or any unverified file is refused (non-zero exit, file kept). Idempotent: nothing found is success. The omp adapter calls it when a rewind/fork or `/clear` behind a frozen boundary orphans parts; the adapter itself never removes corpus files. `--json` prints `{session_id, dropped, refused}`. Filesystem-only
-kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys, or the later one that added cloud secret keys (`aws_secret_access_key = …`, `"SecretAccessKey"`, `AccountKey=`), `ASIA…` key ids, URL passwords (`scheme://user:password@host`), `Basic` and `Cookie` headers, `.netrc` logins, quoted passwords with punctuation, and the prefixed tokens of GitLab, npm, Hugging Face, Stripe, SendGrid, DigitalOcean, Slack apps and webhooks, and Google OAuth. A kb daemon token on its own is 64 hex characters, which nothing tells apart from a SHA-256, so it is only redacted behind a label, a `Bearer` or an env name. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
+kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys, or the later one that added cloud secret keys (`aws_secret_access_key = …`, `"SecretAccessKey"`, `AccountKey=`), `ASIA…` key ids, URL passwords (`scheme://user:password@host`), `Basic` and `Cookie` headers, `.netrc` logins, quoted passwords with punctuation, and the prefixed tokens of GitLab, npm, Hugging Face, Stripe, SendGrid, DigitalOcean, Slack apps and webhooks, and Google OAuth, or the later one that added passwords as people write them (`la password è …`, `the password is …`, a short `password: …`, `chiave: …`, `--password …`, `curl -u user:…`, `?key=…` in a URL; a password that is a plain word, as in `the password is swordfish`, is not found). A kb daemon token on its own is 64 hex characters, which nothing tells apart from a SHA-256, so it is only redacted behind a label, a `Bearer` or an env name. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). A run that says which session started it is marked `[started by an agent]`, any other session with at most one request `[short, 1 request]`, the rule of the Worklog's short runs. v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness, over main sessions (subagent captures are counted apart, in their own column; `kb doctor --hooks` does the same): user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
@@ -1940,6 +1973,13 @@ kb remember <text> [--title T] [--summary S]
                                     kb resume --kb <kb>`); --json carries
                                     `paused` and `kb`. The outbox replay and
                                     `kb slate promote --to memory` warn too.
+                                    KNOW2: with --supersedes, what you do not
+                                    name stays as it was on the old memory: who
+                                    gets it, its tags, salience, decay and pin.
+                                    So a correction reaches the same projects.
+                                    --global or --link, and --tags, still win.
+                                    Text with --source fetched-web takes over
+                                    neither the pin nor "every project".
 kb outbox flush [--daemon URL] [--json]
 kb outbox list [--json]
                                     v0.44 X3: replay / show the `kb remember`
@@ -2008,7 +2048,10 @@ kb recall <query> [--scope auto|all|global|project] [--project NAME]
                                     query, ranked across in-scope memory
                                     corpora by recency × salience × decay.
                                     --no-floor bypasses the salience/decay
-                                    floor (a dedup oracle for /kb-reflect).
+                                    floor (a dedup oracle for /kb-reflect); a
+                                    memory the owner set aside is there too,
+                                    with "set aside by the owner" before its
+                                    title (`kb context --no-floor` the same).
                                     --explain prints the per-hit arithmetic
                                     (rel × salience × decay[, MI-W2.1/2.2's
                                     × relevance when scoring_v2_relevance is
@@ -2033,6 +2076,11 @@ kb recall <query> [--scope auto|all|global|project] [--project NAME]
                                     kb-recall hook, whose process cwd may
                                     not be the project directory, passes
                                     the real one through explicitly.
+                                    KNOW2: the slug also goes along as `here=`,
+                                    with every --scope and also when the list of
+                                    the corpora could not be read (`kb turn` and
+                                    `kb context` do the same): what the owner
+                                    set aside for this project stays away.
                                     Explicit --scope all|global|project is
                                     UNCHANGED and always wins over auto's
                                     derivation. A `project_slugs` alias for

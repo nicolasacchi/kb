@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// The Board tab's badge keeps this hook mounted for as long as the rail is
+// The number of the Now tab keeps this hook mounted for as long as the rail is
 // open, so what it asks for is what every session event costs the terminal page.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

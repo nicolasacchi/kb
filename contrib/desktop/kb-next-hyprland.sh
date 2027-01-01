@@ -18,8 +18,7 @@ if [ -z "$name" ]; then # it runs in no project
   new_window "$url/terminals?needs=1"
   exit
 fi
-# THE LINE TO CHANGE once kb has window addresses: page="$url/w/p/$name"
-page="$url/terminals?needs=1&project=$name"
+page="$url/w/p/$name?needs=1"
 
 window=$(hyprctl clients -j | jq -r --arg start "$(first .): " \
   'first(.[] | select(.title | startswith($start)) | .address)')

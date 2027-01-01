@@ -4672,6 +4672,35 @@ enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
+    /// For the owner: mark a memory useful, or set it aside (`wrong`: no agent
+    /// gets it; `not-here`: the agents of one project do not). `--undo` takes
+    /// one of them back. In the session of an agent it writes nothing: an agent
+    /// reports with `kb memory flag`.
+    // Provenance: KNOW2-C
+    Verdict {
+        /// Memory (artifact) id.
+        id: String,
+        /// useful, wrong (or old), not-here (not needed in one project).
+        #[arg(value_enum)]
+        verdict: commands::memory::VerdictWord,
+        /// The project of `not-here`. Default: the one of this folder.
+        #[arg(long)]
+        project: Option<String>,
+        /// Your words, at most 280 characters. Agents may read them.
+        #[arg(long, conflicts_with = "undo")]
+        note: Option<String>,
+        /// Take this verdict back.
+        #[arg(long)]
+        undo: bool,
+        /// The memory corpus the id lives in. Without it, every
+        /// memory-scoped kb on the daemon is searched.
+        #[arg(long)]
+        kb: Option<String>,
+        #[arg(long)]
+        daemon: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// The missing in-session correction verb: an agent that
     /// discovers a recalled memory is WRONG posts an ordinary `[kb-flag]`
     /// comment (kb-comments/1, invariant #6) rather than silently ignoring
@@ -5052,9 +5081,11 @@ enum ModelAction {
         #[arg(long)]
         kb: Option<String>,
         /// When the new model has the SAME embedding
-        /// dimension as the old one, prime the lance table by NULLing
-        /// the embedding column (per-row UPDATE, no table drop). The
-        /// indexer's next pass repopulates them. Different-dim swaps
+        /// dimension as the old one, take out all old vectors (per-row
+        /// UPDATE, no table drop), wherever the old model was set. The
+        /// daemon must be stopped; its next start embeds every document
+        /// again. Without it, `kb reindex` does that once the daemon runs
+        /// with the new model. Different-dim swaps
         /// still require a full reindex; the daemon's `Storage::open`
         /// enforces dim agreement between disk and the configured
         /// model, so a different-dim swap would refuse to open the
@@ -6232,6 +6263,29 @@ async fn run(cli: Cli) -> Result<()> {
                 } => {
                     commands::memory::expand(
                         &id,
+                        kb.as_deref(),
+                        daemon.as_deref(),
+                        bearer.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                MemoryAction::Verdict {
+                    id,
+                    verdict,
+                    project,
+                    note,
+                    undo,
+                    kb,
+                    daemon,
+                    json,
+                } => {
+                    commands::memory::verdict(
+                        &id,
+                        verdict,
+                        project.as_deref(),
+                        note.as_deref(),
+                        undo,
                         kb.as_deref(),
                         daemon.as_deref(),
                         bearer.as_deref(),

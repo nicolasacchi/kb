@@ -417,3 +417,36 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* What the owner set aside (/memory?view=aside): the title, why, and its Undo. */
+.kb-memaside {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-memaside__row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-3);
+  padding: var(--pad-2);
+  border-bottom: 1px solid var(--rule);
+}
+.kb-memaside__text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-memaside__title {
+  color: var(--ink);
+}
+.kb-memaside__facts,
+.kb-memaside__note {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-memaside__act {
+  flex: 0 0 auto;
+  min-width: 8rem;
+  text-align: right;
+}

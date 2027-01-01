@@ -67,7 +67,7 @@ pub(crate) fn turn_scope(
 }
 
 /// One short line naming every degraded lane, or `None` when nothing
-/// degraded. `embed` is a keyword-only fallback (results still came back);
+/// degraded. `embed` and `reembed` are keyword-only fallbacks (results still came back);
 /// every other class means the lane's results were dropped.
 pub(crate) fn degraded_note(resp: &serde_json::Value) -> Option<String> {
     let arr = resp.get("degraded")?.as_array()?;
@@ -80,6 +80,8 @@ pub(crate) fn degraded_note(resp: &serde_json::Value) -> Option<String> {
             .unwrap_or("other");
         let part = if class == "embed" {
             format!("{lane} degraded (embed down, keyword-only)")
+        } else if class == "reembed" {
+            format!("{lane} degraded (new model, still embedding: keyword-only)")
         } else {
             format!("{lane} skipped ({class})")
         };
@@ -257,6 +259,10 @@ pub async fn turn(
     if let Some(v) = &visible_to {
         req = req.query(&[("visible_to", v.as_str())]);
     }
+    // Who asks, also when no scope could be derived.
+    if !slug.is_empty() {
+        req = req.query(&[("here", slug.as_str())]);
+    }
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) if e.is_timeout() => {
@@ -351,6 +357,12 @@ mod tests {
 
     #[test]
     fn degraded_note_calls_an_embed_fallback_a_fallback_not_a_skip() {
+        let r =
+            json!({"degraded": [{"kb": "m", "lane": "recall.vector", "error_class": "reembed"}]});
+        assert_eq!(
+            degraded_note(&r).unwrap(),
+            "kb: recall.vector degraded (new model, still embedding: keyword-only)"
+        );
         let r = json!({"degraded": [{"kb": "m", "lane": "recall", "error_class": "embed"}]});
         assert_eq!(
             degraded_note(&r).as_deref(),

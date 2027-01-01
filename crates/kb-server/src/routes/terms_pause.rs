@@ -1,6 +1,7 @@
 //! BPH-S2 — the terminal-tier routes of "Pause to free memory":
 //! `POST /api/terms/{id}/pause`, `POST /api/terms/{id}/resume`,
-//! `PUT|DELETE /api/terms/{id}/keep` and `GET /api/terms/memory`.
+//! `PUT|DELETE /api/terms/{id}/keep`, `GET /api/terms/memory` and
+//! `GET /api/terms/typed`.
 //!
 //! Terminal tier (invariant #4): every mutation passes `gate`, every read
 //! `gate_read`; token callers are refused, loopback does not bypass, and there
@@ -9,7 +10,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -27,7 +28,8 @@ use crate::state::KbHandles;
 use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::gate::{gate, gate_read, Problem, ERR_TERMINAL_NOT_FOUND};
 use crate::terminal::pause::{self, PauseFail, ResumeFail, RunnerFail, Trigger};
-use crate::terminal::wire::Look;
+use crate::terminal::restart;
+use crate::terminal::wire::{Look, RunnerRequest, TermTyped, TermTypedAnswer};
 
 const ERR_PAUSE_IN_PROGRESS: &str = "urn:kb:errors:pause-in-progress";
 const ERR_NOT_PAUSABLE: &str = "urn:kb:errors:not-pausable";
@@ -322,7 +324,17 @@ pub async fn resume_term(
         Some(_) => crate::terminal::look::for_launch(&state, parsed.look, parsed.own_theme).await,
         None => None,
     };
-    match pause::do_resume(&state, &id, look).await {
+    // Whole, also when the page goes away in the middle: a round after a restart
+    // of the machine must not go on saying that it is being opened.
+    let (owner, term) = (Arc::clone(&state), id.clone());
+    let act = async move {
+        restart::before_resume(&owner, &term).await;
+        let resumed = pause::do_resume(&owner, &term, look, TermEndedBy::Operator).await;
+        restart::after_resume(&owner, &term, &resumed).await;
+        resumed
+    };
+    let resumed = tokio::spawn(act).await;
+    match resumed.unwrap_or_else(|e| Err(ResumeFail::Ledger(e.to_string()))) {
         Ok(done) => {
             let tight = state
                 .terminals
@@ -417,6 +429,82 @@ pub async fn keep_off(
     set_keep(&state, &id, false).await
 }
 
+/// The most terminals one `typed` request may name (the runner's own bound).
+const TYPED_MAX_IDS: usize = 64;
+
+/// The ids of `ids=a,b,c`, which is the whole query. `None` for anything else.
+fn typed_ids(query: Option<&str>) -> Option<Vec<String>> {
+    let list = query?.strip_prefix("ids=")?;
+    let ids: Vec<String> = list.split(',').map(str::to_string).collect();
+    (ids.len() <= TYPED_MAX_IDS && ids.iter().all(|id| is_valid_term_id(id))).then_some(ids)
+}
+
+/// What the runner's `memory` reply says about the input boxes of `ids`, in the
+/// order asked. A terminal the reply does not tell about is `typed: null`.
+fn typed_of(data: &serde_json::Value, ids: Vec<String>) -> Vec<TermTyped> {
+    #[derive(Deserialize)]
+    struct Reply {
+        terms: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+        tmux: Option<Facts>,
+    }
+    #[derive(Deserialize)]
+    struct Facts {
+        composer_empty: Option<bool>,
+    }
+    let rows = Reply::deserialize(data)
+        .map(|r| r.terms)
+        .unwrap_or_default();
+    ids.into_iter()
+        .map(|id| {
+            let empty = rows
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.tmux.as_ref())
+                .and_then(|f| f.composer_empty);
+            TermTyped {
+                id,
+                typed: empty.map(|e| !e),
+            }
+        })
+        .collect()
+}
+
+/// `GET /api/terms/typed?ids=` — whether the input box of each named terminal
+/// holds text, for the page read before the machine is switched off. One runner
+/// call; yes, no or unknown, never a character of the screen.
+pub async fn typed(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: axum::http::HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    if let Err(e) = gate_read(&state, &headers, &identity).await {
+        return e;
+    }
+    let Some(ids) = typed_ids(query.as_deref()) else {
+        return bad_request("typed takes ids=<terminal id>[,..], at most 64");
+    };
+    let req = RunnerRequest::Memory {
+        detail_ids: Some(ids.clone()),
+    };
+    let answer = match pause::run(&state, &req).await {
+        Ok(data) => TermTypedAnswer {
+            available: true,
+            terms: typed_of(&data, ids),
+        },
+        Err(RunnerFail::TooOld) => TermTypedAnswer {
+            available: false,
+            terms: Vec::new(),
+        },
+        Err(f) => return runner_fail(f),
+    };
+    no_store(Json(answer).into_response())
+}
+
 /// `GET /api/terms/memory` — the policy's own view: state, mode, brake, the
 /// ranked candidates with their vetoes, the last acts. Read-only; answers
 /// even when `mode = "off"` (the figures are the runner's, nothing is decided).
@@ -479,4 +567,36 @@ pub async fn memory(
         load: mem.load(),
     };
     no_store(Json(view).into_response())
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+
+    #[test]
+    fn the_query_names_terminal_ids_and_nothing_else() {
+        assert_eq!(
+            typed_ids(Some("ids=ab12,cd34")),
+            Some(vec!["ab12".to_string(), "cd34".to_string()])
+        );
+        for bad in ["", "ids=", "ids=AB", "ids=a,,b", "ids=a&x=1", "other=a"] {
+            assert_eq!(typed_ids(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(typed_ids(None), None);
+        let many = format!("ids={}", vec!["a"; TYPED_MAX_IDS + 1].join(","));
+        assert_eq!(typed_ids(Some(&many)), None);
+    }
+
+    #[test]
+    fn a_screen_nobody_knows_is_never_counted_as_empty() {
+        let data = serde_json::json!({"terms": [
+            {"id": "a", "tmux": {"composer_empty": true}},
+            {"id": "b", "tmux": {"composer_empty": false}},
+            {"id": "c", "tmux": {}},
+            {"id": "d"},
+        ]});
+        let ids = ["a", "b", "c", "d", "gone"].map(str::to_string).to_vec();
+        let got: Vec<Option<bool>> = typed_of(&data, ids).iter().map(|t| t.typed).collect();
+        assert_eq!(got, [Some(false), Some(true), None, None, None]);
+    }
 }

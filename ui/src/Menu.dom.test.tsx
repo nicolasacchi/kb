@@ -77,6 +77,40 @@ for (const variant of ["menu", "listbox"] as const) {
       expect(surface.isConnected).toBe(true);
     });
 
+    it("an item with an address is a link: a plain click and the keyboard choose it, a click with a modifier is the browser's", () => {
+      vi.useFakeTimers();
+      try {
+        const onSelect = vi.fn();
+        const el = mounted({ items: [{ id: "a", label: "Alpha", href: "/alpha", onSelect, hint: "2 wait" }] });
+        open(el);
+        const link = (): HTMLAnchorElement => el.querySelector<HTMLAnchorElement>("[data-kb-menu-item]")!;
+        expect([link().tagName, link().getAttribute("href"), link().getAttribute("role")]).toEqual(["A", "/alpha", itemRole]);
+        expect(document.activeElement).toBe(link());
+        let taken: boolean | null = null;
+        // After the Menu has seen it. jsdom follows no link: what counts is whether the browser would.
+        el.addEventListener("click", (e) => {
+          taken = e.defaultPrevented;
+          e.preventDefault();
+        });
+        const click = (init: MouseEventInit): void => act(() => void link().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init })));
+        click({ shiftKey: true });
+        expect(taken).toBe(false);
+        expect(onSelect).not.toHaveBeenCalled();
+        act(() => vi.runAllTimers());
+        expect(el.querySelector("[data-kb-menu-item]")).toBeNull();
+        open(el);
+        click({});
+        expect(taken).toBe(true);
+        expect(onSelect).toHaveBeenCalledTimes(1);
+        open(el);
+        key(document.activeElement!, " ");
+        expect(onSelect).toHaveBeenCalledTimes(2);
+        expect(el.querySelector("[data-kb-menu-item]")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("Escape closes and returns focus to the trigger", () => {
       const el = mounted();
       open(el);

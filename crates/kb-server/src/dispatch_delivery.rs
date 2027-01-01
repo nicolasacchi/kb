@@ -225,6 +225,10 @@ pub trait TargetProbe: Send + Sync {
         Box::pin(async {})
     }
 
+    /// The terminal was ended on purpose, so a restart right after did not take
+    /// it. Default: nothing.
+    fn killed(&self, _term_id: &str) {}
+
     /// DISPBIND: refresh the binding directory from the runner (rate-limited
     /// by the shared 1 s guard). Default: nothing.
     fn refresh(&self) -> BoxFuture<'_, ()> {
@@ -313,9 +317,10 @@ impl Hooks for LiveHooks {
                     && crate::routes::dispatch_start::sender_verified(&self.0, &act.from.id);
                 vouched.then_some(act.from.id)
             };
-            use crate::terminal::groups;
+            use crate::terminal::{groups, order};
             // It runs either way, under its project then.
             if let Some(session) = resumed {
+                order::started(&self.0, term_id, session, order::Start::GoesOn).await;
                 let _ = groups::resumes(&self.0, session, term_id).await;
             } else if let Some(from) = sender() {
                 let _ = groups::inherit(&self.0, &from, term_id).await;
@@ -444,6 +449,10 @@ impl DeliveryRunner for LiveRunner {
 pub struct LiveProbe(pub Arc<KbHandles>);
 
 impl TargetProbe for LiveProbe {
+    fn killed(&self, term_id: &str) {
+        self.0.terminals.pause.open.note_end(term_id);
+    }
+
     fn seed_term<'a>(&'a self, term_id: &'a str, pane_pid: Option<i64>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             match pane_pid.filter(|p| *p > 0) {
@@ -1969,6 +1978,7 @@ impl DeliveryService {
                     Err(c) => self.refuse(&e, call_reason(c)).await,
                     Ok(RunnerReply::Err { code, .. }) => self.refuse(&e, &map_code(&code)).await,
                     Ok(RunnerReply::Ok { .. }) => {
+                        self.probe.killed(&term);
                         let _ = self
                             .runner
                             .call(&RunnerRequest::ViewerClose {

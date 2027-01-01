@@ -616,6 +616,28 @@ async fn the_sixth_open_warn_is_413() {
     assert_eq!(v["code"], "too-many-open-warns");
     assert!(v["detail"].as_str().unwrap().contains("cap 5"), "{v}");
 
+    // The operator's notes have three places of their own: the full five of
+    // the agents do not keep him out, and his do not take one of theirs.
+    let his = |n: usize| {
+        let mut b = body("warn", &format!("note {n}"), None);
+        b["prov"]["harness"] = json!("spa");
+        b["prov"]["origin"] = json!("human");
+        b
+    };
+    for n in 1..=3 {
+        let (status, v) = post(&client, addr, "orchard", his(n)).await;
+        assert_eq!(status, 201, "{v}");
+    }
+    let (status, v) = post(&client, addr, "orchard", his(4)).await;
+    assert_eq!(status, 413, "{v}");
+    assert_eq!(v["code"], "too-many-open-warns");
+    assert!(v["detail"].as_str().unwrap().contains("cap 3"), "{v}");
+    let mut free = body("drop", "over", Some("sess-old"));
+    free["re"] = json!(1);
+    assert_eq!(post(&client, addr, "orchard", free).await.0, 201);
+    let fifth = body("warn", "his three count for nothing here", Some("sess-new"));
+    assert_eq!(post(&client, addr, "orchard", fifth).await.0, 201);
+
     // A found is unaffected — the cap is per SECTION, not per board.
     assert_eq!(
         post(
@@ -628,6 +650,39 @@ async fn the_sixth_open_warn_is_413() {
         .0,
         201
     );
+}
+
+/// A note the operator wrote on the page stands until he takes it away: an
+/// agent's drop, edit and done are 409, and `anyway` is the way for one he
+/// asked to do it.
+#[tokio::test]
+async fn an_agent_does_not_take_the_operators_note_away_by_itself() {
+    let (_tmp, addr, _paths) = boot().await;
+    let client = reqwest::Client::new();
+    let mut note = body("warn", "leave the shop alone until Friday", None);
+    note["prov"]["harness"] = json!("spa");
+    note["prov"]["origin"] = json!("human");
+    assert_eq!(post(&client, addr, "orchard", note).await.0, 201);
+
+    let mut drop = body("drop", "old", Some("sess-a"));
+    drop["re"] = json!(1);
+    let mut done = body("done", "seen", Some("sess-a"));
+    done["re"] = json!(1);
+    let mut edit = body("warn", "reworded", Some("sess-a"));
+    edit["supersedes"] = json!(1);
+    for b in [&drop, &done, &edit] {
+        let (status, v) = post(&client, addr, "orchard", b.clone()).await;
+        assert_eq!(status, 409, "{v}");
+        assert_eq!(v["code"], "slate-live-author", "{v}");
+        let detail = v["detail"].as_str().unwrap();
+        assert!(detail.contains("the operator's note"), "{v}");
+    }
+    let board = get_json(&client, addr, "/api/slates/orchard?view=board").await;
+    assert_eq!(board["sections"]["warn"][0]["seq"], 1, "{board}");
+
+    drop["anyway"] = json!(true);
+    let (status, v) = post(&client, addr, "orchard", drop).await;
+    assert_eq!(status, 201, "{v}");
 }
 
 /// The caps and the list count what a session still sees: asks of ended
@@ -1301,10 +1356,11 @@ async fn the_slate_list_reports_open_counts_and_topics() {
     assert_eq!(meadow["counts"]["found"], 1);
 }
 
-/// AW2: `ask_for_you` counts the operator's UNANSWERED addressed asks, and
-/// `ask --to` is validated on the wire (`bad-to`).
+/// AW2: `ask_for_you` counts the questions that wait for the operator (another
+/// agent's answer takes none away), and `ask --to` is validated on the wire
+/// (`bad-to`).
 #[tokio::test]
-async fn the_slate_list_counts_unanswered_asks_addressed_to_you() {
+async fn the_slate_list_counts_the_questions_that_wait_for_you() {
     let (_tmp, addr, _paths) = boot().await;
     let client = reqwest::Client::new();
     let ask_to = |line: &str, to: Option<&str>| {
@@ -1352,10 +1408,29 @@ async fn the_slate_list_counts_unanswered_asks_addressed_to_you() {
     assert_eq!(row["ask_for_you"], 2, "{row}");
     assert_eq!(row["counts"]["ask_open"], 4);
 
-    // Answering #1 moves it out of the operator's queue (it now waits on
-    // its asker) but not off the board.
-    let mut ans = body("answer", "yes", Some("sess-b"));
+    // Another agent answers #1: it still waits for him.
+    let mut ans = body("answer", "maybe", Some("sess-b"));
     ans["re"] = json!(1);
+    assert_eq!(post(&client, addr, "orchard", ans).await.0, 201);
+    let row = list(client.clone()).await;
+    assert_eq!(row["ask_for_you"], 2, "{row}");
+    let board = get_json(&client, addr, "/api/slates/orchard?view=board").await;
+    let mut waits: Vec<u64> = board["sections"]["ask"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["waits_for_you"] == true)
+        .map(|c| c["seq"].as_u64().unwrap())
+        .collect();
+    waits.sort_unstable();
+    assert_eq!(waits, [1, 2], "{board}");
+
+    // His own answer moves it out of his queue (it now waits on its asker)
+    // but not off the board.
+    let mut ans = body("answer", "yes", None);
+    ans["re"] = json!(1);
+    ans["prov"]["harness"] = json!("spa");
+    ans["prov"]["origin"] = json!("human");
     assert_eq!(post(&client, addr, "orchard", ans).await.0, 201);
     let row = list(client.clone()).await;
     assert_eq!(row["ask_for_you"], 1, "{row}");

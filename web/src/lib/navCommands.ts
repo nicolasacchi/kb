@@ -8,9 +8,13 @@ export type NavCommand = {
   kbd?: string;
   glyph: ComponentType<SVGProps<SVGSVGElement>>;
   run: (deps: {
-    navigate: (to: string) => void;
+    navigate: (to: string, opts?: { state?: unknown }) => void;
     onClose: () => void;
     kb: NavHrefCtx["kb"];
+    /** The path of the page it was chosen on. */
+    pathname?: string;
+    /** As in `NavHrefCtx`. */
+    everything?: boolean;
   }) => void;
 };
 
@@ -26,8 +30,9 @@ export function navCommands(items: ResolvedNavItem[]): NavCommand[] {
       hint: item.cmdk.hint,
       kbd: item.cmdk.kbd,
       glyph: item.Glyph as NavCommand["glyph"],
-      run: ({ navigate, onClose, kb }) => {
-        navigate(item.href({ kb }));
+      run: ({ navigate, onClose, kb, pathname, everything }) => {
+        const state = pathname === undefined || everything === true ? undefined : item.state?.(pathname);
+        navigate(item.href({ kb, ...(everything === undefined ? {} : { everything }) }), ...(state === undefined ? [] : [{ state }]));
         onClose();
       },
     });

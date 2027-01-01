@@ -22,6 +22,12 @@ import "./sidepanel.css";
 
 type Attrs = Record<string, string>;
 
+export interface PanelMark {
+  tone: "err" | "warn" | "new";
+  text: string;
+  attrs?: Attrs;
+}
+
 export interface PanelTab<Id extends string> {
   id: Id;
   label: string;
@@ -36,7 +42,9 @@ export interface PanelTab<Id extends string> {
   badgeTone?: "warn" | "ok";
   badgeAttrs?: Attrs;
   /** A dot, for something that went wrong in this tab, or that came a moment ago and was not seen (`new`). */
-  mark?: { tone: "err" | "warn" | "new"; text: string; attrs?: Attrs };
+  mark?: PanelMark;
+  /** A live dot: a hook, called inside the tab's own component. `mark` wins over it. */
+  useMark?: () => PanelMark | undefined;
   attrs?: Attrs;
 }
 
@@ -48,6 +56,14 @@ function usePending<Id extends string>(t: PanelTab<Id>): number | undefined {
   const live = (t.useBadge ?? NO_BADGE)();
   const n = t.useBadge ? live : t.badge;
   return n !== undefined && n > 0 ? n : undefined;
+}
+
+const NO_MARK = (): PanelMark | undefined => undefined;
+
+/** The tab with the dot it has now. */
+function useMarked<Id extends string>(t: PanelTab<Id>): PanelTab<Id> {
+  const live = (t.useMark ?? NO_MARK)();
+  return t.mark || !live ? t : { ...t, mark: live };
 }
 
 /** What follows the label in a tab's name; empty when there is nothing to say. */
@@ -72,7 +88,7 @@ function Signs<Id extends string>({ t, n, inline = false, drawn = false }: { t: 
 }
 
 function TabButton<Id extends string>({
-  t,
+  t: tab,
   on,
   idBase,
   press,
@@ -86,6 +102,7 @@ function TabButton<Id extends string>({
   register: (el: HTMLButtonElement | null) => void;
   onSelect: (id: Id) => void;
 }): ReactElement {
+  const t = useMarked(tab);
   const n = usePending(t);
   const rest = restOfName(t, n);
   return (
@@ -125,6 +142,7 @@ export function PanelTabs<Id extends string>({
   label,
   end,
   longPress = false,
+  tight = false,
   className,
 }: {
   tabs: readonly PanelTab<Id>[];
@@ -137,6 +155,8 @@ export function PanelTabs<Id extends string>({
   end?: ReactNode;
   /** A long press on a tab shows its name. */
   longPress?: boolean;
+  /** For many tabs with long names: they stand edge to edge, and the open one's count on its corner. */
+  tight?: boolean;
   /** On the tablist. */
   className?: string;
 }): ReactElement {
@@ -161,7 +181,7 @@ export function PanelTabs<Id extends string>({
     refs.current.get(next.id)?.focus();
   };
   const list = (
-    <div className={cx("kb-panel__tabs", className)} role="tablist" aria-orientation="horizontal" aria-label={label} onKeyDown={onKey}>
+    <div className={cx("kb-panel__tabs", className)} role="tablist" aria-orientation="horizontal" aria-label={label} data-tight={tight ? "" : undefined} onKeyDown={onKey}>
       {tabs.map((t) => (
         <TabButton
           key={t.id}
@@ -216,7 +236,8 @@ export function PanelBody({ idBase, active, fill = false, className, children }:
 }
 
 /** One tab of the closed panel. Its own component so that the badge hook runs in a stable order. */
-function MiniTab<Id extends string>({ t, onOpen }: { t: PanelTab<Id>; onOpen: (id: Id) => void }): ReactElement {
+function MiniTab<Id extends string>({ t: tab, onOpen }: { t: PanelTab<Id>; onOpen: (id: Id) => void }): ReactElement {
+  const t = useMarked(tab);
   const n = usePending(t);
   return (
     <button type="button" className="kb-panel__mini-btn" aria-label={`Open ${t.label}${restOfName(t, n)}`} title={tipOf(t)} onClick={() => onOpen(t.id)} {...t.attrs}>
@@ -284,12 +305,18 @@ export function PanelMini<Id extends string>({
   );
 }
 
-/** The head row of a phone's sheet: all of it opens and closes. `name` is the open tab's, for a strip without room for it. */
-export function PanelHandle({ open, onToggle, label, controls, name, attrs, className }: { open: boolean; onToggle: () => void; label: string; controls: string; name?: string; attrs?: Attrs; className?: string }): ReactElement {
+/** The head row of a phone's sheet: all of it opens and closes. `name` is the open tab's, for a strip without room for it; `badge` how many
+ * things wait behind the closed sheet, which `label` says too. */
+export function PanelHandle({ open, onToggle, label, controls, name, badge = 0, attrs, className }: { open: boolean; onToggle: () => void; label: string; controls: string; name?: string; badge?: number; attrs?: Attrs; className?: string }): ReactElement {
   return (
     <button type="button" className={cx("kb-panel__handle", className)} aria-expanded={open} aria-controls={controls} aria-label={label} onClick={onToggle} {...attrs}>
       {name ? <span className="kb-panel__handle-name">{name}</span> : null}
       <span className="kb-panel__grip" aria-hidden="true" />
+      {badge > 0 ? (
+        <span className="kb-panel__badge kb-panel__badge--inline kb-panel__handle-count" aria-hidden="true" data-tone="warn">
+          {badge}
+        </span>
+      ) : null}
     </button>
   );
 }

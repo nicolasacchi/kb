@@ -1,6 +1,6 @@
-// FXKEPT — the read side of "Kept in kb": `GET /api/terms/files/kept`, one
+// FXKEPT — the read side of the files kept in kb: `GET /api/terms/files/kept`, one
 // page at a time (newest first, opaque cursor). Imperative fetch wrapped by
-// the TanStack query in `KeptSection`; the answer is metadata only, file
+// the TanStack queries of `FromKb` and `YouSent`; the answer is metadata only, file
 // bytes never pass through here. Same-origin, the terminal intent header, no
 // token.
 
@@ -17,9 +17,15 @@ export const KEPT_PAGE = 50;
 export const KEPT_ROWS_CAP = 1000;
 export const KEPT_NOT_CONFIGURED = "urn:kb:errors:terminal-files-not-configured";
 
-/** `GET …/files/kept?limit=&cursor=`. A non-2xx answer is a typed `DriveError`. */
-export async function fetchKeptPage(cursor: string | null, signal?: AbortSignal): Promise<KeptFilesAnswer> {
-  const q = new URLSearchParams({ limit: String(KEPT_PAGE) });
+/** So many files of one ended terminal are listed. */
+export const KEPT_OF_TERM = 200;
+/** The kept files of one terminal: below `KEPT_KEY`, so what refreshes the list refreshes it too. */
+export const keptOfKey = (termId: string) => [...KEPT_KEY, "term", termId] as const;
+
+/** `GET …/files/kept?limit=&cursor=&term=`. A non-2xx answer is a typed `DriveError`. */
+export async function fetchKeptPage(cursor: string | null, signal?: AbortSignal, term?: string): Promise<KeptFilesAnswer> {
+  const q = new URLSearchParams({ limit: String(term === undefined ? KEPT_PAGE : KEPT_OF_TERM) });
+  if (term !== undefined) q.set("term", term);
   if (cursor !== null) q.set("cursor", cursor);
   const res = await fetch(`${currentDaemonBase()}/api/terms/files/kept?${q.toString()}`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },

@@ -383,10 +383,10 @@ fi
 desk_block=""
 if [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   && desk_home="$(run_to 1 kb desk where </dev/null 2>/dev/null)" && [ -n "$desk_home" ]; then
-  desk_block='To show him a page or a note: `kb desk offer FILE --as NAME` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
+  desk_block='To show him a page or a note: `kb desk offer FILE --as NAME` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and name it in your answer, and it appears there too.'
 elif [ -n "$in_term" ] && command -v kb >/dev/null 2>&1 \
   && run_to 1 kb desk --help </dev/null >/dev/null 2>&1; then
-  desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
+  desk_block='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and name it in your answer, and it appears there too.'
 fi
 
 # The named groups of terminals (`kb group`, docs/kb-term.md): the CLI writes the

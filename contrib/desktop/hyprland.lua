@@ -8,7 +8,7 @@ hl.bind("SUPER + ALT + N", hl.dsp.exec_cmd("~/.config/kb-desktop/kb-next-hyprlan
 -- project. Hyprland chooses the workspace when the window opens and has no title
 -- yet, so this goes by the class, which Chromium makes from the address. Read the
 -- exact one with: hyprctl clients
--- LATER: works once kb has window addresses (/w/p/shop).
+-- Open it with: chromium --app=http://localhost:4000/w/p/shop
 hl.window_rule({
     match = { class = "^chrome-localhost__w_p_shop-Default$" },
     workspace = "3",

@@ -252,6 +252,20 @@ describe("PhoneTerminal", () => {
     expect(f.textarea.tabIndex).toBe(-1);
   });
 
+  it("xterm's own textarea cannot take the focus from the input that has the soft keyboard, until the view is gone", () => {
+    const f = fakeTerm(false);
+    mount(f.term);
+    document.body.appendChild(f.textarea);
+    // What xterm does on every press.
+    f.textarea.focus();
+    expect(document.activeElement).not.toBe(f.textarea);
+    act(() => root!.unmount());
+    root = createRoot(host!);
+    f.textarea.focus();
+    expect(document.activeElement).toBe(f.textarea);
+    f.textarea.remove();
+  });
+
   it("never resizes the grid: mount, pinch, mode switch and font buttons", () => {
     const f = fakeTerm(false);
     const socket = { send: vi.fn() };
@@ -1309,6 +1323,18 @@ describe("PHUI-TERM More sheet in the panel", () => {
     expect(sheet()).toBeNull();
     click('[data-testid="kb-term-phone-more"]');
     click('[data-testid="kb-term-more-commands"]');
+    expect(commands).toHaveBeenCalledTimes(1);
+  });
+
+  it("Commands from Read mode goes to the terminal first: its sheet stands over the dock, which Read hides", () => {
+    const commands = vi.fn();
+    extraProps = { renderDrive: () => createElement(Registrar, { fit: vi.fn(), release: vi.fn(), commands, replies: vi.fn() }) };
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-mode"]');
+    expect(host!.querySelector('[data-testid="kb-term-read-text"]')).not.toBeNull();
+    click('[data-testid="kb-term-phone-more"]');
+    click('[data-testid="kb-term-more-commands"]');
+    expect(host!.querySelector('[data-testid="kb-term-read-text"]')).toBeNull();
     expect(commands).toHaveBeenCalledTimes(1);
   });
 });

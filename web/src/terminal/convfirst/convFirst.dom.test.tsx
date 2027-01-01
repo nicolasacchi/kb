@@ -648,7 +648,8 @@ describe("agents open as terminals (the default)", () => {
     expect(terminal()!.dataset.first).toBe("false");
     expect(conversation()).toBeNull();
     expect(sent("ticket")).toHaveLength(1);
-    expect(wire.srv.calls.filter((c) => /fields=turns/.test(c))).toEqual([]);
+    // The mark on the Files tab reads the end of the conversation; the turns to be read are asked for with their own query.
+    expect(wire.srv.calls.filter((c) => /fields=turns/.test(c) && !c.endsWith("turns=60"))).toEqual([]);
   });
 
   it("one terminal can be shown as its conversation, and the setting stays", async () => {

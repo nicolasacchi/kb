@@ -31,7 +31,7 @@ describe("Files tab fields", () => {
 
 describe("previews of pictures", () => {
   it.each([
-    ["./files/filesRail.css", ".kb-filesrail__preview", /height:\s*160px/],
+    ["./rail/shared/railLists.css", ".kb-rlist__pic", /height:\s*36px/],
     ["./files/justAttached.css", ".kb-justpic__pic", /height:\s*min\(160px, 20dvh\)/],
     ["./files/justAttached.css", ".kb-justpic__small", /height:\s*var\(--touch-min\)/],
   ])("%s: %s has its height before the picture is there", (file, sel, height) => {
@@ -45,11 +45,8 @@ describe("previews of pictures", () => {
     expect(rule(read("./files/justAttached.css"), ".kb-justpic--line")).toMatch(/padding:\s*var\(--pad-1\);[^}]*border:\s*1px/);
   });
 
-  it("the whole picture is seen, and the small one of a row is larger than an icon", () => {
-    const rail = read("./files/filesRail.css");
-    expect(rule(rail, ".kb-filesrail__preview img")).toMatch(/object-fit:\s*contain/);
+  it("the whole picture is seen", () => {
     expect(read("./files/justAttached.css")).toMatch(/\.kb-justpic__pic img,\s*\.kb-justpic__small img \{[^}]*object-fit:\s*contain/);
-    expect(rule(rail, ".kb-filesrail__thumb")).toMatch(/width:\s*48px;\s*height:\s*48px/);
   });
 
   it("the card keeps its height at the foot of the panel: the tab above gives way", () => {
@@ -62,10 +59,10 @@ describe("fields in the phone's sheets", () => {
   it.each([
     ["./files/filesRail.css", '[data-kb-term-layout="phone"] .kb-filesrail .kb-panel__field'],
     ["./rail/conversationRail.css", '[data-kb-term-layout="phone"] .kb-convrail__input'],
-    ["./rail/board/boardRail.css", '[data-kb-term-layout="phone"] .kb-boardrail__input'],
+    ["./rail/now/nowRail.css", '[data-kb-term-layout="phone"] .kb-nowq2__field'],
     ["./rail/now/nowQueue.css", '[data-kb-term-layout="phone"] .kb-nowq__input'],
-    ["./rail/knowledge/knowledge.css", '[data-kb-term-layout="phone"] .kb-knowrail__input'],
-    ["./commands/palette/palette.css", ':is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__field textarea'],
+    ["./rail/knowledge/knowledge.css", '[data-kb-term-layout="phone"] .kb-know .kb-panel__field'],
+    ["./commands/palette/palette.css", '.kb-cmdp--sheet .kb-cmdp__field textarea'],
     ["./hub/LaunchDialog.css", "#kb-launch-sheet .kb-launch__grow::after"],
   ])("%s: %s has the 16 px floor", (file, sel) => {
     const esc = sel.replace(/[.*+?^${}()|[\]\\#>~]/g, "\\$&");
@@ -126,5 +123,18 @@ describe("Conversation tab height", () => {
 
   it("the phone's sheet, which has no rail, keeps the list's own limit", () => {
     expect(rule(css, ".kb-convrail__scroll")).toMatch(/max-height:\s*min\(60dvh, 40rem\)/);
+  });
+});
+
+describe("the Files tab beside the rest of the app", () => {
+  it("what is said in a layer has a class of its own: sessions.css has a box named kb-said", () => {
+    const own = [...read("./files/said.css").matchAll(/\.(kb-[a-z-]+said[a-z_-]*)/g)].map((m) => m[1]);
+    expect(new Set(own)).toEqual(new Set(["kb-layersaid"]));
+    expect(raw("../styles/sessions.css")).not.toContain("kb-layersaid");
+  });
+
+  it("the tab clips nothing on a phone: its foot stands in the sheet", () => {
+    expect(rule(read("./files/filesRail.css"), '[data-kb-term-layout="phone"] .kb-filesrail')).toMatch(/max-width/);
+    expect(rule(read("./files/filesRail.css"), '[data-kb-term-layout="phone"] .kb-filesrail')).not.toMatch(/overflow/);
   });
 });

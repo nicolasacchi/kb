@@ -635,6 +635,10 @@ pub async fn serve_with_paths(
     // the shutdown signal and is joined in `teardown_tasks` (#13); one cut off on
     // its way out counts as told, and the next daemon looks whether it was heard.
     tasks.push(terminal::go_on::spawn_task(handles.clone()));
+    // Opens again what a restart of the machine closed, when the operator asks.
+    // Watches the shutdown signal and is joined in `teardown_tasks` (#13); a start
+    // cut off on its way out is looked for by the next daemon.
+    tasks.push(terminal::restart::spawn_task(handles.clone()));
     // The merges the operator waits for. Watches the shutdown signal and is joined
     // in `teardown_tasks` (#13).
     tasks.push(terminal::pulls::spawn_task(handles.clone()));
@@ -2153,6 +2157,7 @@ async fn serve_fixture(
     drop(terminal::when_done::spawn_task(handles.clone()));
     drop(terminal::asks::spawn_task(handles.clone()));
     drop(terminal::timers::spawn_task(handles.clone()));
+    drop(terminal::restart::spawn_task(handles.clone()));
     drop(terminal::idea_queue::spawn_task(handles.clone()));
     // Many tests count what reaches the runner: this one asks when it is woken.
     drop(terminal::clones::spawn_task(handles.clone(), false));
@@ -3166,69 +3171,78 @@ async fn bring_up_kb(
         }
     }
 
-    Ok((
-        KbContext {
-            kb_name: kb_name.clone(),
-            source_path,
-            source_slug,
-            storage,
-            bus,
-            ingest,
-            _watcher: Arc::new(watcher),
-            embedder,
-            reranker,
-            chunked: kb_section.chunked_embeddings,
-            graph_boost: kb_section.graph_boost,
-            typo_tolerance: kb_section.search.typo_tolerance,
-            outbound,
-            atlas,
-            resurface: kb_core::resurface::ResurfaceWeights::from_section(
-                kb_section.resurface.as_ref(),
-            ),
-            runs,
-            queries,
-            skip_patterns: kb_section.skip_patterns.clone(),
-            last_reconcile,
-            reconcile_secs,
-            memory_scope: kb_section.memory_scope.clone(),
-            kind: config.corpus_kind(kb_name.as_str()),
-            default_search_category: kb_section.default_search_category.clone(),
-            // CT-F5 — an absent `[kb.*.slo]` resolves to the all-`None`
-            // default, which still yields a full report (measured, unjudged).
-            slo_targets: kb_section.slo.unwrap_or_default().targets(),
-            slo_recall_window_days: kb_section.slo.unwrap_or_default().recall_window_days(),
-            code_url: kb_section.code_url.clone(),
-            code_repos: kb_section.code_repos.clone(),
-            project_slugs: kb_section.project_slugs.clone(),
-            memory_decay_policy: kb_section.decay_policy.as_deref().and_then(|s| {
-                let parsed = kb_core::memory::DecayPolicy::parse(s);
-                if parsed.is_none() {
-                    tracing::warn!(
-                        kb = %kb_name,
-                        value = s,
-                        "ignoring unknown [kb.*] decay_policy; expected strict|balanced|loose"
-                    );
-                }
-                parsed
-            }),
-            git_root,
-            git_binding,
-            versions_mode,
-            reading_progress: kb_section.reading_progress_enabled(),
-            gallery_cache: Arc::new(std::sync::Mutex::new(None)),
-            links_cache: Arc::new(std::sync::Mutex::new(None)),
-            edges_cache: Arc::new(std::sync::Mutex::new(None)),
-            facets_cache: Arc::new(std::sync::Mutex::new(None)),
-            atlas_points_cache: Arc::new(std::sync::Mutex::new(None)),
-            atlas_recompute: Arc::new(std::sync::Mutex::new(None)),
-            // SC5 — same resolved map already installed on `ingest` +
-            // `ext_map_for_indexer` above; last use, so moved (not cloned).
-            ext_map,
-            // FU1 — shared with indexer task (clone already moved into spawn).
-            dedup,
-        },
-        tasks,
-    ))
+    let ctx = KbContext {
+        kb_name: kb_name.clone(),
+        source_path,
+        source_slug,
+        storage,
+        bus,
+        ingest,
+        _watcher: Arc::new(watcher),
+        embedder,
+        vectors_current: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        reranker,
+        chunked: kb_section.chunked_embeddings,
+        graph_boost: kb_section.graph_boost,
+        typo_tolerance: kb_section.search.typo_tolerance,
+        outbound,
+        atlas,
+        resurface: kb_core::resurface::ResurfaceWeights::from_section(
+            kb_section.resurface.as_ref(),
+        ),
+        runs,
+        queries,
+        skip_patterns: kb_section.skip_patterns.clone(),
+        last_reconcile,
+        reconcile_secs,
+        memory_scope: kb_section.memory_scope.clone(),
+        kind: config.corpus_kind(kb_name.as_str()),
+        default_search_category: kb_section.default_search_category.clone(),
+        // CT-F5 — an absent `[kb.*.slo]` resolves to the all-`None`
+        // default, which still yields a full report (measured, unjudged).
+        slo_targets: kb_section.slo.unwrap_or_default().targets(),
+        slo_recall_window_days: kb_section.slo.unwrap_or_default().recall_window_days(),
+        code_url: kb_section.code_url.clone(),
+        code_repos: kb_section.code_repos.clone(),
+        project_slugs: kb_section.project_slugs.clone(),
+        memory_decay_policy: kb_section.decay_policy.as_deref().and_then(|s| {
+            let parsed = kb_core::memory::DecayPolicy::parse(s);
+            if parsed.is_none() {
+                tracing::warn!(
+                    kb = %kb_name,
+                    value = s,
+                    "ignoring unknown [kb.*] decay_policy; expected strict|balanced|loose"
+                );
+            }
+            parsed
+        }),
+        git_root,
+        git_binding,
+        versions_mode,
+        reading_progress: kb_section.reading_progress_enabled(),
+        gallery_cache: Arc::new(std::sync::Mutex::new(None)),
+        links_cache: Arc::new(std::sync::Mutex::new(None)),
+        edges_cache: Arc::new(std::sync::Mutex::new(None)),
+        facets_cache: Arc::new(std::sync::Mutex::new(None)),
+        atlas_points_cache: Arc::new(std::sync::Mutex::new(None)),
+        atlas_recompute: Arc::new(std::sync::Mutex::new(None)),
+        // SC5 — same resolved map already installed on `ingest` +
+        // `ext_map_for_indexer` above; last use, so moved (not cloned).
+        ext_map,
+        // FU1 — shared with indexer task (clone already moved into spawn).
+        dedup,
+    };
+    let (behind, docs) = ctx.vectors_behind().await;
+    if behind > 0 {
+        tracing::warn!(
+            kb = %kb_name,
+            behind,
+            docs,
+            "documents still have vectors of another model; `kb reindex --kb {kb_name}` makes \
+             them again. While there are many, this corpus is searched by words"
+        );
+    }
+    Ok((ctx, tasks))
 }
 
 #[cfg(test)]

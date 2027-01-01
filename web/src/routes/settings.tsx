@@ -34,6 +34,7 @@ import ColoursSection from "../terminal/colours/ColoursSection";
 import TerminalPrefsSection from "../terminal/phone/TerminalPrefsSection";
 import MemorySettings from "../terminal/pause/MemorySettings";
 import PushSection from "../terminal/push/PushSection";
+import { AloneSetting } from "../terminal/restart/AloneSwitch";
 import RulesSection from "../terminal/rules/RulesSection";
 import { relTime } from "../lib/commentFmt";
 import { censusRead, censusReset, CENSUS_LABELS, type Census } from "../lib/census";
@@ -298,6 +299,7 @@ export default function Settings() {
               body: () => (
                 <>
                   <TerminalPrefsSection />
+                  <AloneSetting />
                   <ColoursSection />
                   <RulesSection />
                   <PushSection />

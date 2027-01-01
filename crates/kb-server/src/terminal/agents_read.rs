@@ -259,6 +259,17 @@ async fn agents_of(state: &Arc<KbHandles>, term: &str, asked: Option<&str>) -> T
         Ok(session) => session,
         Err((reason, sid)) => return TermAgentsAnswer::unavailable(reason, sid, now_unix),
     };
+    agents_in(state, term, session, asked).await
+}
+
+/// The agents of `session`, which runs in `term`, or ran in it when the machine
+/// stopped ([`super::restart_api`]). Never a session a client named.
+pub(super) async fn agents_in(
+    state: &Arc<KbHandles>,
+    term: &str,
+    session: Bound,
+    asked: Option<&str>,
+) -> TermAgentsAnswer {
     let slot = state.terminals.agents.terms.slot(term);
     let mut slot = slot.lock().await;
     let runner = runner_for(state).await;

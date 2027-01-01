@@ -56,7 +56,7 @@
   align-items: center;
   justify-content: center;
   min-height: 32px;
-  /* Icon-only tabs are narrow: 4 px sides keep seven of them inside a 280 px panel. */
+  /* Icon-only tabs are narrow: 4 px sides keep the terminal's inside a 280 px panel. */
   padding: var(--pad-1);
   background: var(--bg-card);
   color: var(--ink);
@@ -155,52 +155,46 @@
   position: static;
   flex: none;
 }
-/* Eight tabs stand edge to edge. A closed one is its glyph, 24 px at the least, and has its card when it is pointed
+/* A strip with many tabs (`tight`) has them edge to edge. A closed one is its glyph, 24 px at the least, and has its card when it is pointed
  * at. The open one is as wide as its name; after the name there is no room, so its count stands on its corner like
  * the others', and every count ends at its own tab's edge. Beside a trailing control the strip is the container the
  * tabs measure themselves against: at 300 px the open tab is its name alone. */
-.kb-panel__tabs:has(> :nth-child(8)) {
+.kb-panel__tabs[data-tight] {
   gap: 0;
 }
-.kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab {
+.kb-panel__tabs[data-tight] > .kb-panel__tab {
   min-width: 24px;
 }
-.kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab:not([aria-selected="true"], :hover) {
+.kb-panel__tabs[data-tight] > .kb-panel__tab:not([aria-selected="true"], :hover) {
   border-color: transparent;
   background: transparent;
 }
-.kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab[aria-selected="true"] {
+.kb-panel__tabs[data-tight] > .kb-panel__tab[aria-selected="true"] {
   flex: 0 1 auto;
 }
-.kb-panel__tabs:has(> :nth-child(8)) .kb-panel__badge {
+.kb-panel__tabs[data-tight] .kb-panel__badge {
   position: absolute;
   right: -1px;
   padding-inline: calc(var(--pad-1) / 2);
 }
-.kb-panel__tabs:has(> :nth-child(8)) .kb-panel__mark--inline {
+.kb-panel__tabs[data-tight] .kb-panel__mark--inline {
   position: absolute;
 }
-.kb-panel__strip:has(> .kb-panel__tabs > :nth-child(8)) {
+.kb-panel__strip:has(> .kb-panel__tabs[data-tight]) {
   container-type: inline-size;
 }
 @container (max-width: 320px) {
-  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) + .kb-panel__strip-end {
+  .kb-panel__strip > .kb-panel__tabs[data-tight] + .kb-panel__strip-end {
     padding-inline: calc(var(--pad-1) / 2);
   }
-  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) {
+  .kb-panel__strip > .kb-panel__tabs[data-tight] {
     padding-inline: calc(var(--pad-1) / 2);
   }
-  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab[aria-selected="true"] {
+  .kb-panel__strip > .kb-panel__tabs[data-tight] > .kb-panel__tab[aria-selected="true"] {
     padding-inline: var(--pad-1);
   }
-  .kb-panel__strip > .kb-panel__tabs:has(> :nth-child(8)) > .kb-panel__tab[aria-selected="true"] > .kb-panel__tab-icon {
+  .kb-panel__strip > .kb-panel__tabs[data-tight] > .kb-panel__tab[aria-selected="true"] > .kb-panel__tab-icon {
     display: none;
-  }
-}
-/* Eight of a touch target's width are nearly as wide as a small phone. */
-@media (max-width: 399px) {
-  .kb-panel__tabs:has(> :nth-child(8)) {
-    padding-inline: 0;
   }
 }
 
@@ -301,7 +295,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Beside the grip, which stays where it is. */
+.kb-panel__handle-count {
+  grid-row: 1;
+  grid-column: 3;
+  justify-self: start;
+  margin-left: var(--pad-2);
+}
 .kb-panel__grip {
+  grid-row: 1;
   grid-column: 2;
   width: 36px;
   height: 4px;

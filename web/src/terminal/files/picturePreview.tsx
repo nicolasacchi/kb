@@ -5,7 +5,6 @@
 import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import type { MediaCacheOptions, MediaResult } from "../gfx/media";
 import { makePictures, type SeePictures } from "../review/seeApi";
-import { displayName } from "./displayName";
 import { openKind } from "./fileKinds";
 
 /** A larger attached picture is loaded only when it is opened. A photo of a phone is often between 3 and 10 MiB. */
@@ -26,8 +25,8 @@ export function usePictures(mediaOptions?: MediaCacheOptions): SeePictures | nul
   return pictures;
 }
 
-/** True once `box` is within a screen of the visible part of the panel; at once where a browser cannot say. */
-export function useNear(box: RefObject<HTMLElement | null>, on: boolean): boolean {
+/** True once `box` is within a screen of the visible part of what scrolls it (`scroller`, the panel); at once where a browser cannot say. */
+export function useNear(box: RefObject<HTMLElement | null>, on: boolean, scroller = ".kb-termshell__panel"): boolean {
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const el = box.current;
@@ -37,11 +36,11 @@ export function useNear(box: RefObject<HTMLElement | null>, on: boolean): boolea
         if (entries.some((e) => e.isIntersecting)) setNear(true);
       },
       // The box that scrolls is the root: a margin counts only there.
-      { root: el.closest(".kb-termshell__panel"), rootMargin: "100% 0px" },
+      { root: el.closest(scroller), rootMargin: "100% 0px" },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [box, near, on]);
+  }, [box, near, on, scroller]);
   return near;
 }
 
@@ -87,25 +86,4 @@ export function usePicture(file: { name: string; bytes: number; href: string }, 
 /** The picture itself. Its name stands beside it. */
 export function PictureImg({ look }: { look: PictureLook }): ReactElement | null {
   return typeof look === "object" ? <img src={look.url} alt="" decoding="async" draggable={false} /> : null;
-}
-
-/** A small picture beside a row. */
-export function Thumb({ look }: { look: PictureLook }): ReactElement {
-  return (
-    <span className="kb-filesrail__thumb" aria-hidden="true">
-      <PictureImg look={look} />
-    </span>
-  );
-}
-
-/** The whole picture across a row, in a box that has its height from the start. A press opens it large. */
-export function Preview({ look, name, onOpen }: { look: PictureLook; name: string; onOpen: () => void }): ReactElement {
-  if (typeof look === "object") {
-    return (
-      <button type="button" className="kb-filesrail__preview" data-act="preview" aria-label={`Large view of ${displayName(name)}`} onClick={onOpen}>
-        <PictureImg look={look} />
-      </button>
-    );
-  }
-  return <div className="kb-filesrail__preview">{pictureNote(look)}</div>;
 }

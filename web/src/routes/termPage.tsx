@@ -19,6 +19,12 @@ import { browserOf, closeBrowser } from "../terminal/browser/browserUrl";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
 import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
+import { OPEN_LAST } from "../terminal/hub/openLast";
+import { scopeRows } from "../terminal/hub/scope";
+import { useScope } from "../terminal/hub/scopeHere";
+import { useNoteLast } from "../terminal/hub/useOpenLast";
+import { useScopeFacts } from "../terminal/hub/useScopeFacts";
+import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { HubFrame } from "../terminal/hub/HubFrame";
 import { useTermTitle } from "../terminal/useTermTitle";
 import { clearDrafts, forgetDrafts } from "../terminal/drafts";
@@ -32,6 +38,9 @@ import { SplitPanes } from "../terminal/split/SplitPanes";
 import { TermPane } from "../terminal/split/TermPane";
 import { activePane, otherPane, panesOf, splitUrl, swapPanes, type ActivePane, type PaneIds } from "../terminal/split/splitModel";
 import { paneOfState, publishSplit } from "../terminal/split/splitPage";
+import TermSwitcher from "../terminal/switcher/TermSwitcher";
+import { useNoBrowserBack } from "../terminal/switcher/sideArrowsPage";
+import { noteVisit } from "../terminal/switcher/visits";
 import { useOtherPaneKey } from "../terminal/split/useOtherPaneKey";
 
 const BrowserView = lazy(() => import("../terminal/browser/BrowserView").then((m) => ({ default: m.BrowserView })));
@@ -51,18 +60,31 @@ function launchHint(state: unknown): LaunchHint | undefined {
 const keptState = (state: unknown): object | null => (hubDepth(state) > 0 ? fromHubState(hubDepth(state)) : null);
 
 /** `typed`: the operator was typing in the terminal that went, and what comes next is no shortcut of the page. */
-function NotFound({ title, typed }: { title: string; typed: boolean }): ReactElement {
+function NotFound({ title, typed, termId }: { title: string; typed: boolean; termId: string | null }): ReactElement {
   const box = useRef<HTMLDivElement>(null);
+  const phone = useIsMobile();
+  // In a window of one project or group the way on is that window, at its last terminal.
+  const scope = useScope();
+  const { name } = useScopeFacts(scope, scopeRows(useSwitchRows(), scope));
+  const mine = scope !== null && termId !== null;
   useLayoutEffect(() => {
     if (typed) box.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the terminal went
   }, []);
   return (
     <div data-testid="term-not-found" ref={box} tabIndex={typed ? -1 : undefined} onKeyDown={(e) => (e.target === e.currentTarget ? muteKey(e) : undefined)}>
-      <StateCard kind="empty" title={title} reason="It may have ended." />
+      <StateCard kind="empty" title={mine ? "This terminal has ended." : title} reason={mine ? undefined : "It may have ended."} />
       <p>
-        <Link to="/sessions">Back to sessions</Link>
+        {mine ? (
+          <Link to={buildHubUrl()} state={OPEN_LAST} data-testid="term-back-to-scope">
+            Back to {name === null ? "this window" : <bdi>{name}</bdi>}
+          </Link>
+        ) : (
+          <Link to="/sessions">Back to sessions</Link>
+        )}
       </p>
+      {/* The way on by the keyboard: the list of terminals opens by its key. */}
+      {termId === null ? null : <TermSwitcher currentId={termId} keyOnly sheet={phone} />}
     </div>
   );
 }
@@ -144,6 +166,12 @@ export default function TermPageRoute(): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- another layout of the page moves no focus
   }, [active]);
   useLayoutEffect(() => void (wasAt.current = shownAt), [shownAt]);
+  // The list of terminals offers the one that was open before this one.
+  useEffect(() => {
+    if (active !== null && !refused) noteVisit(active);
+  }, [active, refused]);
+  // And its window opens at it again, from an address that names no terminal.
+  useNoteLast(refused ? null : active);
 
   const pair = ids?.length === 2;
   const both = useHoldsTwo() && pair;
@@ -156,6 +184,7 @@ export default function TermPageRoute(): ReactElement {
   }, [idKey, active, both, phonePanel, refused, termId, activate]);
   useLayoutEffect(() => () => publishSplit(null), []);
   useOtherPaneKey(pair, activate);
+  useNoBrowserBack(!refused);
   // Full screen is this page's: a change of what it shows keeps it, and it ends when nothing can be shown.
   const lost = refused || (identity !== null && active === null && !isLoading);
   usePageFullscreenOwner(!lost, phonePanel);
@@ -218,7 +247,7 @@ export default function TermPageRoute(): ReactElement {
       />
     );
   }
-  const notFound = (title: string): ReactElement => <NotFound title={title} typed={place.current?.inTerminal === true && !phonePanel} />;
+  const notFound = (title: string): ReactElement => <NotFound title={title} termId={termId} typed={place.current?.inTerminal === true && !phonePanel} />;
   if (panes === null || ids === null || active === null) {
     if (termId === null) return notFound("Not a terminal id");
     if (isLoading) return <StateCard kind="loading" title="Loading terminal" reason={termId} />;

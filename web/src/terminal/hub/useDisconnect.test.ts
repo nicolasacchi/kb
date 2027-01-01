@@ -26,6 +26,14 @@ describe("disconnectShown", () => {
     expect(navigate.mock.calls).toEqual([["/terminals/c", { replace: true, state: fromHubState(3) }]]);
   });
 
+  it("in a window of one project only its own ones follow; without one it leads to the list", () => {
+    hold(["a", "b", "c"]);
+    setLastShown("c");
+    const navigate = vi.fn();
+    expect(disconnectShown("a", navigate, null, (id) => id === "a")).toBeNull();
+    expect(navigate.mock.calls).toEqual([["/terminals", { replace: true }]]);
+  });
+
   it("with no other open terminal it leads to the hub, back to the entry it came from when there is one", () => {
     const navigate = vi.fn();
     expect(disconnectShown("a", navigate, null)).toBeNull();

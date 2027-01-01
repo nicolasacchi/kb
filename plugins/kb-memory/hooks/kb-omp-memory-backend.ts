@@ -235,15 +235,15 @@ function capString(s: string, cap: number): string {
 // types.ts:118-121).
 const KB_DEVELOPER_INSTRUCTIONS = [
   "## kb memory",
-  "- Durable facts (decisions, gotchas, hard-won knowledge) persist via `kb remember`.",
+  "- Durable facts (decisions, gotchas) persist via `kb remember`.",
   "  ALWAYS pass a one-line `--summary` distinct from the memory text — it is",
   "  what every recall hit shows first.",
   "- Recall (`kb recall <query>`) is ranked and DETERMINISTIC — no LLM in the",
   "  ranking loop — combining relevance, salience, and time-decay.",
   "- Look up: `kb search \"<words>\"` (documents, conversations, memories, boards;",
   "  --also: other language); open: `kb show <ref>`; why: `kb why <file>`.",
-  "- Recall before you remember: check for an existing memory before writing",
-  "  a near-duplicate.",
+  "- Recall before you remember, to write no near-duplicate.",
+  "- \"set aside by the owner\": do not use or save it.",
 ].join("\n");
 
 // ======================================================================= kb

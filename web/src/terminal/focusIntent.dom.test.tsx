@@ -4,6 +4,7 @@
 // terminals column, the hub's row, the switcher and the page keys, over a page whose terminals are inputs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 const m = vi.hoisted(() => ({ terms: [] as unknown[] }));
@@ -14,6 +15,10 @@ vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admi
 vi.mock("./enginePool", async () => ({ ...(await import("./hub/openTestKit")), prepareTerminal: () => {} }));
 vi.mock("./useOpenTerminals", () => import("./hub/openTestKit"));
 vi.mock("./starts/useTermStarts", () => ({ useTermStarts: () => {} }));
+vi.mock("./pause/usePause", async (orig) => ({
+  ...(await orig<typeof import("./pause/usePause")>()),
+  usePauseActions: () => ({ pause: vi.fn() }),
+}));
 vi.mock("./peek", () => ({
   usePeekTrigger: () => ({ onPointerEnter() {}, onPointerLeave() {}, onFocus() {}, onBlur() {} }),
 }));
@@ -50,13 +55,16 @@ function HubPage() {
     </ul>
   );
 }
+const qc = new QueryClient();
 const app = (path: string, ready: boolean) => (
-  <MemoryRouter initialEntries={[path]}>
-    <Routes>
-      <Route path="/terminals" element={<HubPage />} />
-      <Route path="/terminals/:id" element={<TermPage ready={ready} />} />
-    </Routes>
-  </MemoryRouter>
+  <QueryClientProvider client={qc}>
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/terminals" element={<HubPage />} />
+        <Route path="/terminals/:id" element={<TermPage ready={ready} />} />
+      </Routes>
+    </MemoryRouter>
+  </QueryClientProvider>
 );
 /** The page at `path`. `live()` makes the terminal on it live. */
 function open(path: string, ready = true): { live: () => void } {
@@ -65,7 +73,7 @@ function open(path: string, ready = true): { live: () => void } {
 }
 
 const input = (id: string): HTMLElement => screen.getByTestId(`input-${id}`);
-const entry = (kind: "hub-rail-mark" | "switch-row" | "hub-row" | "kb-term-switcher-row", id: string): HTMLElement => {
+const entry = (kind: "switch-row" | "hub-row" | "kb-term-switcher-row", id: string): HTMLElement => {
   const el = screen.getAllByTestId(kind).find((e) => e.getAttribute("data-term") === id);
   if (!el) throw new Error(`no ${kind} for ${id}`);
   return el;
@@ -100,9 +108,9 @@ afterEach(() => {
 });
 
 describe("the keyboard goes into the terminal", () => {
-  it("a click on a mark of the rail", () => {
+  it("a click on a row of the small column", () => {
     open("/terminals/b");
-    click(entry("hub-rail-mark", "c"));
+    click(entry("switch-row", "c"));
     expect(document.activeElement).toBe(input("c"));
   });
 
@@ -121,14 +129,14 @@ describe("the keyboard goes into the terminal", () => {
 
   it("a click on the mark of the terminal on screen", () => {
     open("/terminals/b");
-    click(entry("hub-rail-mark", "b"));
+    click(entry("switch-row", "b"));
     expect(document.activeElement).toBe(input("b"));
   });
 
   it("a terminal that is not live yet gets it when it is; until then its mark has the focus", () => {
     const page = open("/terminals/b", false);
-    click(entry("hub-rail-mark", "c"));
-    expect(document.activeElement).toBe(entry("hub-rail-mark", "c"));
+    click(entry("switch-row", "c"));
+    expect(document.activeElement).toBe(entry("switch-row", "c"));
     page.live();
     expect(document.activeElement).toBe(input("c"));
   });
@@ -203,12 +211,12 @@ describe("a terminal that does not take the keyboard yet", () => {
     const note = (e: KeyboardEvent): void => void heard.push(e.key);
     window.addEventListener("keydown", note);
     try {
-      const mark = entry("hub-rail-mark", "c");
+      const mark = entry("switch-row", "c");
       click(mark);
       for (const key of ["]", "2"]) fireEvent.keyDown(document.activeElement!, { key });
       page.live();
       expect(fireEvent.keyDown(document.activeElement!, { key: "Enter" })).toBe(false);
-      expect(document.activeElement).toBe(entry("hub-rail-mark", "c"));
+      expect(document.activeElement).toBe(entry("switch-row", "c"));
       act(() => void vi.advanceTimersByTime(TYPING_REST_MS));
       expect(document.activeElement).toBe(input("c"));
       expect(heard).toEqual([]);
@@ -265,7 +273,7 @@ describe("a terminal that waits for a permission hears no key of the gesture tha
 
   it.each([
     ["Enter in the switcher", "Enter", "Enter", null],
-    ["Space in the switcher", " ", "Space", null],
+    ["a digit in the switcher", "1", "Digit1", null],
     ["Alt+N", "n", "KeyN", ALT],
     ["Alt+Up", "ArrowUp", "ArrowUp", ALT],
   ] as const)("%s", (_name, key, code, mod) => {
@@ -292,9 +300,9 @@ describe("the focus stays where it is", () => {
 
   it("Enter on a mark: the focus is on the open terminal's mark", () => {
     open("/terminals/b");
-    enter(entry("hub-rail-mark", "c"));
-    expect(document.activeElement).toBe(entry("hub-rail-mark", "c"));
-    expect(entry("hub-rail-mark", "c").getAttribute("aria-current")).toBe("page");
+    enter(entry("switch-row", "c"));
+    expect(document.activeElement).toBe(entry("switch-row", "c"));
+    expect(entry("switch-row", "c").getAttribute("aria-current")).toBe("page");
   });
 
   it("Enter on a row of the list, or of the Terminals page: on the open terminal's entry in the column", async () => {
@@ -311,20 +319,20 @@ describe("the focus stays where it is", () => {
 
   it("the page keys, also after Enter on a mark whose terminal was not live yet", () => {
     const page = open("/terminals/b", false);
-    enter(entry("hub-rail-mark", "a"));
+    enter(entry("switch-row", "a"));
     fireEvent.keyDown(document.activeElement!, { key: "]" });
     expect(screen.queryByTestId("input-a")).toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: "[" });
     page.live();
-    expect(document.activeElement).toBe(entry("hub-rail-mark", "a"));
+    expect(document.activeElement).toBe(entry("switch-row", "a"));
   });
 
   it("Alt+Down from the column", () => {
     open("/terminals/b");
-    act(() => entry("hub-rail-mark", "b").focus());
+    act(() => entry("switch-row", "b").focus());
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown", code: "ArrowDown", altKey: true });
     expect(screen.queryByTestId("input-b")).toBeNull();
-    expect(document.activeElement).toBe(screen.getAllByTestId("hub-rail-mark").find((e) => e.getAttribute("aria-current") === "page"));
+    expect(document.activeElement).toBe(screen.getAllByTestId("switch-row").find((e) => e.getAttribute("aria-current") === "page"));
   });
 
   it.each([
@@ -335,14 +343,14 @@ describe("the focus stays where it is", () => {
   ])("a click with %s opens elsewhere", (_name, init) => {
     open("/terminals/b");
     // The mark of the terminal on screen: a request would be taken at once.
-    const mark = entry("hub-rail-mark", "b");
+    const mark = entry("switch-row", "b");
     click(mark, init);
     expect(document.activeElement).toBe(mark);
   });
 
   it("a finger's tap, and every gesture on a touch device", () => {
     open("/terminals/b");
-    const mark = entry("hub-rail-mark", "b");
+    const mark = entry("switch-row", "b");
     act(() => mark.focus());
     tap(mark);
     expect(document.activeElement).toBe(mark);
@@ -355,7 +363,7 @@ describe("the focus stays where it is", () => {
 
   it("the operator has gone into a field, or to another mark, before the terminal was live", () => {
     const page = open("/terminals/b", false);
-    click(entry("hub-rail-mark", "c"));
+    click(entry("switch-row", "c"));
     act(() => screen.getByTestId("field").focus());
     page.live();
     expect(document.activeElement).toBe(screen.getByTestId("field"));
@@ -366,10 +374,10 @@ describe("the focus stays where it is", () => {
     cleanup();
 
     const again = open("/terminals/b", false);
-    click(entry("hub-rail-mark", "c"));
-    act(() => entry("hub-rail-mark", "a").focus());
+    click(entry("switch-row", "c"));
+    act(() => entry("switch-row", "a").focus());
     again.live();
-    expect(document.activeElement).toBe(entry("hub-rail-mark", "a"));
+    expect(document.activeElement).toBe(entry("switch-row", "a"));
   });
 
   it("Back or Forward before the terminal was live", () => {

@@ -393,7 +393,8 @@ with a warning. For an offline/air-gapped Docker build, pass
 the image is ~1.8 GB (the ~1.34 GB bge-large model plus ~130 MB for
 bge-small). To bake fewer models instead — e.g. a bge-small-only image
 for a memory-constrained deployment — delete the
-`kb model download bge-large-en-v1.5` line in `Dockerfile`.
+`kb model download bge-large-en-v1.5` line in `Dockerfile`. To bake more,
+name them: `--build-arg KB_EXTRA_MODELS=bge-m3`.
 
 ```bash
 KB_GIT_SHA=$(git rev-parse --short HEAD)
@@ -426,9 +427,10 @@ sections point at corpus paths visible inside the container (e.g.
 `/corpus`). A kb with no `embedding_model` uses the baked
 `bge-small-en-v1.5` (384-dim). To use the baked `bge-large-en-v1.5`
 instead, set `[defaults] embedding_model = "bge-large-en-v1.5"` once
-for every kb, or pin per-kb via `[kb.<name>].embedding_model`. Switching
-the model of an existing kb changes the vector dimension and re-embeds
-it. `kb model list` inside the container reports the resolved daemon
+for every kb, or pin per-kb via `[kb.<name>].embedding_model`. For a kb
+that is indexed already, read
+[Changing the model](#changing-the-model-of-an-existing-kb) first.
+`kb model list` inside the container reports the resolved daemon
 default and flags both baked models as `downloaded`. A dockerised Traefik reaching the daemon over the
 docker bridge connects from a non-loopback peer, so bearer auth + rate
 limiting always apply to it: have Traefik send the token. List that bridge
@@ -445,9 +447,21 @@ corpus. On technical-English prose, bge-large lifts hybrid Recall@1 by
 +15.6pp over bge-small; bge-base barely moves the needle. The Docker
 image bakes in both bge-small (the registry default, ~130 MB) and
 bge-large (the bake-off-recommended pick, ~1.34 GB); opt into bge-large
-with `[defaults] embedding_model = "bge-large-en-v1.5"` (this re-embeds
-an existing kb). For a memory-constrained image, delete the bge-large
+with `[defaults] embedding_model = "bge-large-en-v1.5"` (an existing kb has
+to be embedded again, see below). For a memory-constrained image, delete the bge-large
 `kb model download` line in `Dockerfile`.
+
+**Texts in more than one language: `bge-m3`.** The bge models above know
+English. `bge-m3` (MIT, 1024-dim) reads about a hundred languages, and finds a
+text in one of them for a question in another. On a library of about 2,000
+documents and 161 questions, half Italian and half English, it found the right
+document among the first five more often than bge-large. It costs more: 2.3 GB
+of disk, about as much memory while it runs, and more time for each document.
+Before you choose, `kb bench` can tell you what it does on your documents.
+
+It is not the default and nothing carries it: it is not in the published image,
+and the daemon never fetches it by itself. Until you download it, a kb that
+names it is searched by words and the log says which command is missing.
 
 Three layers compose to pick the model at daemon startup (highest
 precedence first):
@@ -473,31 +487,99 @@ embedding_model = "bge-large-en-v1.5"
 `kb model list` prints the resolved daemon default above the table so
 the operator can confirm which model fires for unconfigured kbs.
 
-**Switching the model for an existing kb.** Daemon startup compares
-the on-disk lance dim against the resolved model's dim (architecture
-kb-core invariant 4 in `crates/kb-core/CLAUDE.md`); a mismatch fails with `Error::Config` naming both
-dims, and the failing kb is skipped while siblings come up. Recovery
-for a dim change on an existing kb:
+### Changing the model of an existing kb
+
+Vectors of two models do not compare, so every document has to be embedded
+again. What you do depends on the width of the two models (`kb model list`
+prints it as DIM). Best is one model for all corpora: only then does a search
+over all of them compare every document with every other.
+
+**The same width** (bge-large and bge-m3 are both 1024, bge-base and
+jina-v2-base-code both 768):
+
+1. Make a backup with `kb backup --all`, and note the model you have now.
+2. Get the new model. The daemon can keep running.
+
+   ```bash
+   kb model download bge-m3
+   ```
+
+   In Docker, give the published image a folder for this model only, so the
+   models inside the image stay as they are. The folder must belong to uid 1000:
+
+   ```bash
+   mkdir -p /srv/kb/models/bge-m3
+   docker run --rm \
+     -v /srv/kb/models/bge-m3:/var/lib/kb/cache/kb/models/models--BAAI--bge-m3 \
+     kb:latest model download bge-m3
+   ```
+
+   Then add the same `-v` to the container of the daemon. Or build an image of
+   your own with `--build-arg KB_EXTRA_MODELS=bge-m3`.
+3. Set the model in `kb.toml` and restart the daemon. A `[kb.<name>]` with an
+   `embedding_model` line of its own keeps that one.
+
+   ```toml
+   [defaults]
+   embedding_model = "bge-m3"
+   ```
+
+4. Embed the corpora again, one after the other:
+
+   ```bash
+   kb reindex --kb research
+   ```
+
+   This makes only the vectors that are not from the model in use. You can stop
+   it and run it again, and it goes on where it was. It takes long: about two
+   hours for 6,000 documents on a machine with four old cores.
+
+**Until a corpus is done it is searched by words only**, because the old vectors
+would bring up anything. The answers name it in `degraded` with the reason
+`reembed`, `GET /api/kbs` counts what is left in `vectors_behind`, and the log
+says it at every start. The search by meaning comes back when no more than one
+document in twenty is left. If the number does not go down to zero, a file
+cannot be read or the corpus is paused: `kb reindex` again after you put it right.
+
+Going back:
+
+- **Before step 4** the old vectors are all still there. Put the old line back
+  into `kb.toml` and restart. If documents changed in the meantime, a
+  `kb reindex` makes the few vectors of the new model again.
+- **After it**, put the old line back, restart and run `kb reindex --kb …`
+  again. For a model without records (bge-large, when the corpus was indexed
+  long ago) that works too: every vector made since has its model written down.
+- Or `kb restore <tarball> --kb <name> --force` with the daemon stopped and the
+  old line in `kb.toml`. It is quicker, but comments, reading history and all
+  the rest of that kb go back to the day of the backup too.
+
+`kb model set <name> --kb <kb>` writes the line for one kb instead of step 3.
+With `--in-place`, and the daemon stopped, it also takes out all old vectors, so
+the next start embeds everything by itself, without step 4. It does so also when
+the old model came from `[defaults]`. There is no way back from it without
+embedding again.
+
+What else changes: `kb memory dupes` and the "same memory" checks compare
+vectors with a fixed threshold. With bge-m3 the distances are larger, so they
+find fewer pairs.
+
+**Another width** (for example bge-small to bge-m3): the daemon compares the
+width of the index on disk with the one of the model at the start (invariant 4
+in `crates/kb-core/CLAUDE.md`). If they differ it says so and leaves that kb out,
+while the others come up. The index has to be built again:
 
 ```bash
 # 1. Stop the daemon.
 systemctl stop kb-daemon        # or docker stop kb / kill <pid>
 
-# 2. Wipe the lance state for the kb whose model is being upgraded.
-#    Other kbs in the same daemon are untouched.
+# 2. Remove the index of this kb. The others are not touched, and neither are
+#    comments and history. The way back is this again with the old model, or
+#    `kb restore` of a backup made before.
 rm -rf /var/lib/kb/state/kb/<daemon-name>/<kb-name>/lance/
 
-# 3. Restart. The indexer rebuilds the lance dataset at the new dim
-#    and re-embeds every doc — proportional to N_docs × bge-<size>
-#    throughput (~5.6 emb/s on i7-7700 Kaby Lake; faster on newer
-#    cores with AVX-VNNI).
+# 3. Set the new model and start. Every document is indexed and embedded again.
 systemctl start kb-daemon
 ```
-
-For **same-dim** model swaps (e.g. bge-base ↔ jina-v2-base-code, both
-768-dim), use `kb model set <name> --kb <kb> --in-place` to clear the
-embedding column in place — no lance wipe needed, indexer just
-re-embeds.
 
 ## Local-dev with mkcert
 
@@ -1384,6 +1466,18 @@ older daemon **refuses to boot** on a migrated `index.db`. To roll back, follow 
 same three steps as for V0054, with the `kb backup` taken before the upgrade. Nothing
 is lost: the next upgrade reads it from the captures again.
 
+## Rolling back across V0056 (what the owner says about a memory)
+
+V0056 adds one table, `memory_verdicts`: one row for each thing the owner said about a
+memory (useful, wrong, not needed in this project), with his note, his name and the time.
+No row is changed by the migration, and no memory file.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db`. To roll back, follow the
+same three steps as for V0054, with the `kb backup` taken before the upgrade. The rows
+said since then are lost, because nothing else holds them: on the older version agents
+get those memories again. A memory that must stay away needs `kb forget` first.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent
@@ -1392,9 +1486,9 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-`term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `session-links.jsonl`, `session-names.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
+`term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `term-order.json`, `session-links.jsonl`, `session-names.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
 `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, the devices that
-get push messages, which is a secret, nor `term-open.json`, `term-go-on.json`
+get push messages, which is a secret, nor `term-open.json`, `term-restart.json`, `term-go-on.json`
 and `term-merges.json`, which say what runs on this machine) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
@@ -1422,7 +1516,10 @@ kb backup research --out /backups/kb.tgz
   persisted on shutdown so hot hybrid/semantic searches stay warm across a
   restart (incl. the in-process config restart) — is a **regenerable perf
   cache**: not part of a kb backup, and safe to delete (the next searches
-  just re-embed and re-warm it).
+  just re-embed and re-warm it). Only words typed into a search are in it.
+  Memory recall, the context pack and the search in past sessions get whole
+  messages, and those stay in memory. A file from an older version can hold
+  messages: the first start of the new version deletes it.
 
 **Backups must leave the box.** `kb backup` writes its tarball under the
 same host's `<state>/exports/`, so a local-only backup shares every
@@ -1884,7 +1981,7 @@ artifacts. When a release touches the terminal tier, update them in this order:
 
 A new daemon talking to an older runner does not break: a runner that predates
 an op or a request field answers with a typed refusal the SPA shows as "update the
-runner". Seven cases exist today: the per-file diff (`GET /api/terms/{id}/diff`,
+runner". Eight cases exist today: the per-file diff (`GET /api/terms/{id}/diff`,
 also when only its `base` or `copy` is unknown), the list of changed files
 (`GET /api/terms/{id}/changes`, also when only its `copy` is) and the list of copies
 (`GET /api/terms/{id}/copies`) answer 200 `{"state":"runner-too-old"}`, running a command
@@ -1894,7 +1991,10 @@ also when only its `base` or `copy` is unknown), the list of changed files
 (`GET /api/terms/{id}/ls?recent=1`) answer 501
 `urn:kb:errors:terminal-runner-too-old`, and writing a terminal's label or pin
 (`PATCH /api/terms/{id}`) answers 409 with that same type (the web app does not get
-that far: the old runner lists no label, so it keeps labels and pins in the browser);
+that far: the old runner lists no label, so it keeps labels and pins in the browser).
+Deleting a file that was sent into a terminal (`DELETE /api/terms/{id}/files/{name}`)
+answers 501 with it too, and the web app shows no bin with such a runner. The commands of
+an answer (`/api/terms/{id}/runs`, the same switch as `exec`) answer 501 with it as well;
 no other new operation has a typed old-runner answer.
 Only the old runner's own refusal messages map to these (a runner `bad-request`
 that is anything else stays a 400 with the runner's message).

@@ -64,6 +64,7 @@ import { ConvGrowingContext } from "./tailContext";
 import { ConvQuoteContext } from "../quote/quoteContext";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { useConvRunControl } from "./ConvRun";
+import { hidesSomething, RunBox, useRunOffer } from "./RunBox";
 import { ConvHighlightContext, ConvMarked, ConvText, copyTextOk, keepFocus, LinkHost, linkTitle, safeHref } from "./ConvText";
 import { looksLikeDiff } from "./convDiff";
 import type { LinkCtx } from "./convLinks";
@@ -81,6 +82,8 @@ type HNode = {
   value?: string;
   properties?: Record<string, unknown>;
   children?: HNode[];
+  /** Where it stands in the text: known for what the parser made. */
+  position?: { start?: { line?: number } };
 };
 
 const NO_TEXT_PARENTS = new Set(["table", "thead", "tbody", "tfoot", "tr", "ul", "ol"]);
@@ -447,18 +450,23 @@ function CodePanel({ node, children }: { node?: HNode; children?: ReactNode }): 
       {children}
     </FigurePanel>
   ) : (
-    <CodeBox code={code} lang={lang}>
+    <CodeBox code={code} lang={lang} line={node?.position?.start?.line ?? 0}>
       {children}
     </CodeBox>
   );
 }
 
-function CodeBox({ code, lang, children }: { code: string; lang: string; children?: ReactNode }): ReactElement {
+function CodeBox({ code, lang, line, children }: { code: string; lang: string; line: number; children?: ReactNode }): ReactElement {
   const pre = useOverflowTab<HTMLPreElement>();
   // RUN: null unless a host offers Run and this is a shell block of a finished turn. The item key is
   // `${turn.id}:${i}`, so what precedes its last colon is the turn.
   const itemKey = useContext(MdMetaContext)?.hitKey;
-  const run = useConvRunControl(code, lang, itemKey === undefined ? null : itemKey.slice(0, Math.max(0, itemKey.lastIndexOf(":"))));
+  const turnId = itemKey === undefined ? null : itemKey.slice(0, Math.max(0, itemKey.lastIndexOf(":")));
+  const run = useConvRunControl(code, lang, turnId);
+  // RUNS: what stands in its place where the daemon runs commands itself. A command that hides a character is not
+  // copied either.
+  const offer = useRunOffer(code, lang, turnId, line);
+  const hides = hidesSomething(offer);
   const growing = useContext(ConvGrowingContext);
   const quote = useContext(ConvQuoteContext);
   const px = useContext(ConvPhoneContext) ? 20 : 14;
@@ -473,6 +481,11 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
       timer.current = window.setTimeout(() => setCopied(false), COPIED_MS);
     });
   };
+  const body = (
+    <pre className="kb-cvmd__pre" ref={pre.ref} tabIndex={pre.tabIndex}>
+      {children}
+    </pre>
+  );
   return (
     <div className="kb-cvmd__codebox" data-testid="convmd-codebox" {...(run ? { "data-run": "" } : {})}>
       <div className="kb-cvmd__codehead">
@@ -482,7 +495,7 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
           <span className="kb-cvmd__copied" role="status" aria-live="polite" data-testid="convmd-copied">
             {copied ? "Copied" : ""}
           </span>
-          {quote !== null && !growing ? (
+          {quote !== null && !growing && !hides ? (
             <button
               type="button"
               className="kb-cvmd__copy"
@@ -495,24 +508,23 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
               <Icon.Quote width={px} height={px} aria-hidden="true" focusable={false} />
             </button>
           ) : null}
-          <button
-            type="button"
-            className="kb-cvmd__copy"
-            data-testid="convmd-copy"
-            aria-label="Copy code"
-            title="Copy code"
-            onMouseDown={keepFocus}
-            onClick={onCopy}
-          >
-            <CopyIcon done={copied} />
-          </button>
+          {hides ? null : (
+            <button
+              type="button"
+              className="kb-cvmd__copy"
+              data-testid="convmd-copy"
+              aria-label="Copy code"
+              title="Copy code"
+              onMouseDown={keepFocus}
+              onClick={onCopy}
+            >
+              <CopyIcon done={copied} />
+            </button>
+          )}
         </span>
       </div>
       {run?.status}
-      <pre className="kb-cvmd__pre" ref={pre.ref} tabIndex={pre.tabIndex}>
-        {children}
-      </pre>
-      {run?.result}
+      {offer === null ? body : <RunBox offer={offer}>{body}</RunBox>}
     </div>
   );
 }

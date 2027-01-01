@@ -10,7 +10,7 @@ import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { invalidateNow } from "../../api/eventRefresh";
 import type { KeptFile } from "../../api/generated/KeptFile";
-import { termHarness } from "../hub/termHub";
+import { buildHubUrl, termHarness } from "../hub/termHub";
 import { isOpen, termLabel } from "../termRow";
 import { toast } from "../../lib/toast";
 import { useTerms } from "../useTerms";
@@ -93,7 +93,7 @@ function SharedRow({ id, item, termId, harness }: { id: string; item: KeptFile |
           <p className="kb-sendfile__meta" role="status" data-testid="shared-note">
             {note.text}
           </p>
-          <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={`/terminals/${encodeURIComponent(note.to)}`} data-testid="shared-open-terminal">
+          <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={buildHubUrl({ id: note.to })} data-testid="shared-open-terminal">
             Open the terminal
           </Link>
         </>
@@ -166,7 +166,7 @@ export function SharedKept({ ids, of = null, skipped = null }: { ids: readonly s
       ) : (
         <p className="kb-sendfile__meta" data-testid="shared-no-terminal">
           No terminal is open. The files are kept; start a terminal to send them.{" "}
-          <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to="/terminals">
+          <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={buildHubUrl()}>
             Open Terminals
           </Link>
         </p>

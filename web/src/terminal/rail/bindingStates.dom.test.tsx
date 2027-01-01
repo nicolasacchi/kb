@@ -27,9 +27,8 @@ import { NowQueueSeam } from "./now/NowQueueSeam";
 import { ConversationRail } from "./ConversationRail";
 import { ChangesRail } from "./changes/ChangesRail";
 import { KnowledgeRail } from "./knowledge/KnowledgeRail";
-import { BoardRail } from "./board/BoardRail";
 import { TermRailContext, type TermRailContextValue } from "./context";
-import { board, card as slateCard } from "./board/boardRows.testkit";
+import { board, card as slateCard } from "./now/boardRows.testkit";
 import { clearDrafts } from "../drafts";
 
 const SID = "sid-verified-1";
@@ -124,11 +123,13 @@ function installFetch(): void {
       if (/\/api\/slates\/[^/?]+\/posts$/.test(url)) {
         return res(201, { post: { seq: 10 }, displaced: [], displaced_total: 0, nudge: null, head_seq: 10 });
       }
-      if (/\/api\/slates\/[^/?]+\?/.test(url)) return res(200, board({ ask: [slateCard(5, "ask", { to: "you", line: "question for you" })] }));
+      if (/\/api\/slates\/[^/?]+\?/.test(url)) return res(200, board({ ask: [slateCard(5, "ask", { to: "you", waits_for_you: true, line: "question for you" })] }));
+      if (/\/api\/slates(\?|$)/.test(url)) return res(200, []);
       if (/\/api\/term-prompts\//.test(url)) {
         const items = method === "POST" ? [{ id: "q_000000000001", text: "saved", created_at: 1, done_at: null, order: 0 }] : [];
         return res(method === "POST" ? 201 : 200, { project: "demo", rev: method === "POST" ? 1 : 0, items });
       }
+      if (url.includes("/ls?recent=1")) return res(200, { since_unix: 0, entries: [], truncated: false, skipped: 0 });
       if (/\/api\/terms\/[^/]+\/paste$/.test(url)) return res(200, {});
       if (url.includes("/api/memory/recall")) return res(200, { ms: 1, hits: [] });
       return res(404, {});
@@ -136,13 +137,12 @@ function installFetch(): void {
   );
 }
 
-type Tab = "now" | "conversation" | "changes" | "knowledge" | "board" | "queue";
+type Tab = "now" | "conversation" | "changes" | "knowledge" | "queue";
 const TABS: Record<Tab, () => ReactElement> = {
   now: () => <NowRail />,
   conversation: () => <ConversationRail />,
   changes: () => <ChangesRail />,
   knowledge: () => <KnowledgeRail />,
-  board: () => <BoardRail />,
   queue: () => <NowQueueSeam />,
 };
 
@@ -210,11 +210,10 @@ describe("rail tabs x session state: never a red error", () => {
 });
 
 describe("what each tab shows", () => {
-  it("Now: S0 says not linked yet and still offers the queue; no asks section", async () => {
+  it("Now: S0 says not linked yet and still offers the queue", async () => {
     mount("now", S0);
     await settled();
     expect(screen.getByText("Not linked to a session yet")).toBeTruthy();
-    expect(screen.queryByTestId("now-sec-asks")).toBeNull();
     expect(await screen.findByTestId("queue-input")).toBeTruthy();
   });
   it("Now: S1 keeps live sections, stats and answer say they appear after the first capture", async () => {
@@ -240,9 +239,9 @@ describe("what each tab shows", () => {
     mount("conversation", S2);
     expect(await screen.findAllByTestId("conv-row")).toHaveLength(1);
   });
-  it("Changes: S0 no session, S1 not captured yet, S2 no changes", async () => {
+  it("Changes: S0 what was written in the folder, S1 not captured yet, S2 no changes", async () => {
     mount("changes", S0);
-    expect(screen.getByText("No session linked yet")).toBeTruthy();
+    expect(screen.getByText("Written in this folder")).toBeTruthy();
     cleanup();
     mount("changes", S1);
     expect(await screen.findByText("Not captured yet")).toBeTruthy();
@@ -251,33 +250,29 @@ describe("what each tab shows", () => {
     mount("changes", S2);
     expect(await screen.findByText("No changes recorded")).toBeTruthy();
   });
-  it("Knowledge: S0 no session, S1 every captured lane says it appears after the first capture", async () => {
+  it("Knowledge: S0 both lists have nothing yet, S1 says what it has without waiting for a capture", async () => {
     mount("knowledge", S0);
-    expect(screen.getAllByText("No session linked yet").length).toBeGreaterThan(0);
+    expect(screen.getByText("Nothing yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Saved" }));
+    expect(screen.getByText("Nothing yet.")).toBeTruthy();
     cleanup();
     mount("knowledge", S1);
-    const lane = await screen.findByTestId("kn-state-injected-not-captured");
-    expect(lane.textContent).toContain("Appears after the first capture");
-    expect(screen.getByTestId("kn-state-written-not-captured").textContent).toContain("Appears after the first capture");
-    expect(screen.getByTestId("kn-state-research-not-captured").textContent).toContain("Appears after the first capture");
+    fireEvent.click(screen.getByRole("tab", { name: "Given" }));
+    expect(await screen.findByText("kb has given nothing to this agent yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Saved" }));
+    expect(await screen.findByText("This agent has saved nothing yet.")).toBeTruthy();
   });
-  it("Board: S0 shows the project board from the cwd and omits this session's posts", async () => {
-    mount("board", S0);
-    expect(await screen.findByTestId("board-sec-asks")).toBeTruthy();
-    expect(screen.getAllByTestId("board-ask")).toHaveLength(1);
-    expect(screen.queryByTestId("board-sec-mine")).toBeNull();
-    expect(world.calls.some((c) => c.url.includes("/api/slates/demo"))).toBe(true);
-  });
-  it("Board: S1 shows the project board and the own-posts section waits for the first capture", async () => {
-    mount("board", S1);
-    expect(await screen.findByTestId("board-sec-asks")).toBeTruthy();
-    expect(screen.getByTestId("board-mine-pending").textContent).toBe("Appears after the first capture");
-  });
-  it("Board: S2 shows this session's posts section", async () => {
-    world.sessions[SID] = "s2";
-    mount("board", S2);
-    expect(await screen.findByTestId("board-sec-mine")).toBeTruthy();
-    expect(screen.queryByTestId("board-mine-pending")).toBeNull();
+  it("Now: the questions and the notes of the project's board stand in every state", async () => {
+    for (const [ctx, mode] of [[S0, null], [S1, "s1"], [S2, "s2"], [PRESUMED, "s2"]] as const) {
+      if (mode && ctx.sid) world.sessions[ctx.sid] = mode;
+      world.calls = [];
+      mount("now", ctx);
+      expect((await screen.findByTestId("now-q-text")).textContent).toBe("question for you");
+      expect(screen.getByTestId("now-note-add")).toBeTruthy();
+      expect(world.calls.some((c) => c.url.includes("/api/slates/demo?"))).toBe(true);
+      expect(world.calls.some((c) => c.url.includes("/api/slates/guessed-proj"))).toBe(false);
+      cleanup();
+    }
   });
   it("Queue: usable from the cwd project in every state, before any capture", async () => {
     for (const [ctx, mode] of [[S0, null], [S1, "s1"], [S2, "s2"]] as const) {
@@ -319,11 +314,10 @@ describe("a presumed session id never reaches a write", () => {
   });
   it("a board answer posts to the cwd project's slate", async () => {
     world.sessions[GUESS] = "s2";
-    mount("board", PRESUMED);
-    await screen.findByTestId("board-sec-asks");
-    fireEvent.click(screen.getAllByTestId("board-ask")[0].querySelector('[data-act="answer"]') as HTMLElement);
-    fireEvent.change(screen.getByTestId("board-answer-input"), { target: { value: "go" } });
-    fireEvent.click(screen.getByTestId("board-answer-send"));
+    mount("now", PRESUMED);
+    fireEvent.click(await screen.findByTestId("now-q-write"));
+    fireEvent.change(screen.getByTestId("now-q-field"), { target: { value: "go" } });
+    fireEvent.click(screen.getByTestId("now-q-send"));
     await waitFor(() => expect(writes().some((w) => w.url.includes("/api/slates/demo/posts"))).toBe(true));
     clean();
   });

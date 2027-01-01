@@ -54,7 +54,8 @@ const endTyping = (): void => {
 };
 
 const nowhere = (el: Element | null): boolean => el === null || el === document.body;
-const coarse = (): boolean => window.matchMedia?.("(pointer: coarse)").matches === true;
+/** The main pointer is a finger: focus on a text field brings the soft keyboard up. */
+export const coarsePointer = (): boolean => window.matchMedia?.("(pointer: coarse)").matches === true;
 
 /** The pane whose frame `el` is. */
 const frameOf = (el: Element | null): string | undefined => (el as HTMLElement | null)?.dataset?.kbPane;
@@ -121,8 +122,8 @@ export function focusPlace(): FocusPlace {
   };
 }
 
-/** The frame takes the focus. It can be focused only while it has it: a press on its empty space is no request. */
-function focusFrame(frame: HTMLElement): boolean {
+/** The frame of a pane takes the focus. It can be focused only while it has it: a press on its empty space is no request. */
+export function focusFrame(frame: HTMLElement): boolean {
   endTyping();
   frame.tabIndex = -1;
   frame.setAttribute(
@@ -172,7 +173,7 @@ export function moveKeyboard(id: string, was: FocusPlace, byItself = false): voi
   };
   if (!was.types && !asked) return leave();
   // A touch device's soft keyboard comes up only for one who was typing.
-  frameTypes = asked || (!byItself && (was.inTerminal || !coarse()));
+  frameTypes = asked || (!byItself && (was.inTerminal || !coarsePointer()));
   const frame = document.querySelector<HTMLElement>(`[data-kb-pane="${id}"]`);
   if (frame === null || focusFrame(frame)) return;
   leave();
@@ -189,7 +190,7 @@ export function askFocus(id: string, press: Press = { from: document.activeEleme
   dropFocusIntent();
   const at = document.activeElement;
   if (press.touch || !(nowhere(at) || at === press.from)) return;
-  if (!typed && coarse()) return;
+  if (!typed && coarsePointer()) return;
   intent = { id, from: press.from, timer: window.setTimeout(dropFocusIntent, FOCUS_INTENT_MS) };
   window.addEventListener("popstate", dropFocusIntent);
   window.addEventListener("keydown", muteWaiting, true);
@@ -249,6 +250,14 @@ function ignoreHeldKey(e: KeyboardEvent): void {
   } else if (!MODIFIERS.has(e.key)) window.removeEventListener("keydown", ignoreHeldKey, true);
 }
 
+/** The keyboard is about to go to a terminal by a key that may still be down: its repeats are not typed there. */
+export function dropHeldKey(): void {
+  window.addEventListener("keydown", ignoreHeldKey, true);
+}
+
+/** Whether terminal `id` was opened by a gesture that asked for the keyboard, and has not taken it yet. */
+export const awaitsKeyboard = (id: string): boolean => intent?.id === id;
+
 /** The panel's side: while `ready`, a request for terminal `id` is taken by calling `focus`, once. */
 export function useFocusIntent(id: string, ready: boolean, focus: () => void): void {
   const latest = useRef(focus);
@@ -259,7 +268,7 @@ export function useFocusIntent(id: string, ready: boolean, focus: () => void): v
     const take = (): void => {
       if (!takeFocusIntent(id)) return;
       latest.current();
-      window.addEventListener("keydown", ignoreHeldKey, true);
+      dropHeldKey();
     };
     take();
     panels.add(take);

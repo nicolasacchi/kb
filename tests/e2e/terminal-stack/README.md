@@ -55,6 +55,9 @@ default `e2e` lane is unchanged.
   decodes, so each case asserts what the program received.
 * `../spa-terminal-stack-holder.spec.ts` (BPH-B3): SIGKILLs a terminal's tmux holder and asserts the runner lists it
   stale, the SPA still renders (no uncaught page error) and Remove reaps it.
+* `../spa-terminal-stack-runs.spec.ts` (RUNS): the commands of an answer run from the Conversation view in a real
+  small terminal: one shell for two commands, a hidden password, the output after a reload, going on after a failure,
+  Stop. The conversation is mocked; the main server's config has `exec = true`.
 * `stack.ts`: addresses, REST helpers, scenario launching, beats, socket
   recording, scrollback read.
 * `fixtures/numbered_harness.py`: numbered lines, ED2+ED3 rebuild frames (each

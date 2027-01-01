@@ -4,9 +4,14 @@
 // The runner stores a file as `<first 12 hex digits of its sha256>-<name>`.
 
 import type { FsEntry } from "../../api/generated/FsEntry";
-import type { KeptFile } from "../../api/generated/KeptFile";
 
 const STORED = /^([0-9a-f]{12})-/;
+
+/** Every name the runner gives; a picture sent the old way is `<sha256>.<ext>`. */
+const GIVEN = /^(?:[0-9a-f]{12}-|[0-9a-f]{64}\.)[A-Za-z0-9._-]+$/;
+
+/** Whether this file was sent into the terminal: a program can write into that folder too. */
+export const wasSent = (name: string): boolean => GIVEN.test(name);
 
 /** The name without the runner's prefix. */
 export function shortName(name: string): string {
@@ -21,12 +26,5 @@ export function attachedFiles(entries: readonly FsEntry[] | undefined): FsEntry[
     .sort((a, b) => b.mtime_unix - a.mtime_unix || (a.name < b.name ? -1 : 1));
 }
 
-/**
- * What the kept list leaves out while the attached files are shown: the ones of this terminal that are among them, by
- * their contents. "wait": the listing is on its way, so every file of this terminal is expected there.
- */
-export function withoutAttached(kept: readonly KeptFile[], termId: string, attached: readonly FsEntry[] | "wait"): KeptFile[] {
-  if (attached === "wait") return kept.filter((f) => f.term_id !== termId);
-  const there = new Set(attached.flatMap((e) => STORED.exec(e.name)?.[1] ?? []));
-  return kept.filter((f) => f.term_id !== termId || !there.has(f.sha256.slice(0, 12)));
-}
+/** The start of the sha256 of its contents; null for a name the runner did not give this way. */
+export const shaOf = (stored: string): string | null => STORED.exec(stored)?.[1] ?? (/^[0-9a-f]{64}\./.test(stored) ? stored.slice(0, 12) : null);

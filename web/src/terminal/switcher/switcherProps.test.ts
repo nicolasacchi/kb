@@ -4,7 +4,7 @@ import type { TermSwitcherProps } from "./switcherProps";
 
 describe("TermSwitcherProps", () => {
   it("requires currentId and leaves iconOnly and sheet optional booleans", () => {
-    expectTypeOf<TermSwitcherProps>().toHaveProperty("currentId").toEqualTypeOf<string>();
+    expectTypeOf<TermSwitcherProps>().toHaveProperty("currentId").toEqualTypeOf<string | null>();
     expectTypeOf<TermSwitcherProps["iconOnly"]>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<TermSwitcherProps["sheet"]>().toEqualTypeOf<boolean | undefined>();
     const minimal: TermSwitcherProps = { currentId: "t1" };

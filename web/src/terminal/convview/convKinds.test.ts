@@ -70,11 +70,38 @@ const FIXTURES: { [V in Item["item"]]: Extract<Item, { item: V }> } = {
   TimeGap: { item: "TimeGap", secs: 1 },
   Raw: { item: "Raw", reason: "r" },
   Image: { item: "Image", mime: "image/png", sha256: null, inline_bytes: null, width: null, height: null },
+  PeerMessage: { item: "PeerMessage", sent: false, name: "Garden path", text: "The path\nis open.", at: null, msg_id: null },
 };
 
+describe("a message between two sessions", () => {
+  const got = FIXTURES.PeerMessage;
+
+  it("is a kind of its own in either turn: not mine, not the agent's, and no filter counts or hides it", () => {
+    expect(kindOf(human, got)).toBe("peer");
+    expect(kindOf(asst, got)).toBe("peer");
+    expect(KIND_CHIPS).not.toContain("peer");
+    const n = countByKind(groupTurns([turn(0, "human", [prose()]), turn(1, "assistant", [got])]).blocks);
+    expect(n).toEqual({ mine: 1, claude: 0, thinking: 0, shell: 0, tools: 0 });
+    expect(isVisible("peer", DEFAULT_KIND_STATES)).toBe(true);
+  });
+
+  it("is one line that says who wrote it, until it is opened", () => {
+    expect(isOpen("peer", DEFAULT_KIND_STATES)).toBe(false);
+    expect(effectiveOpen("peer", DEFAULT_KIND_STATES, "open")).toBe(true);
+    expect(foldLine("peer", got).text).toBe("Message from Garden path: The path is open.");
+    expect(foldLine("peer", { ...got, sent: true, name: null }).text).toBe("Message to another session: The path is open.");
+  });
+
+  it("does not disappear in a run of work", () => {
+    const t = turn(1, "assistant", [tool("file"), tool("file"), got, tool("file"), tool("file")]);
+    const spans = workLayout([t], DEFAULT_KIND_STATES, new Map(), new Set(), null).get(t.id)?.spans ?? [];
+    expect(spans.map((x) => [x.from, x.to])).toEqual([[0, 1], [3, 4]]);
+  });
+});
+
 describe("kindOf", () => {
-  it("covers all 14 Item variants", () => {
-    expect(Object.keys(FIXTURES)).toHaveLength(14);
+  it("covers all 15 Item variants", () => {
+    expect(Object.keys(FIXTURES)).toHaveLength(15);
   });
 
   it("is exhaustive: an unknown variant is not assignable to Item", () => {

@@ -4,6 +4,7 @@
 // Node environment (it reads source files), like hubCss.test.ts.
 
 import { describe, expect, it } from "vitest";
+import { FLOOR_NONTEXT, PROV_HUES, contrastRatio, deriveTheme, type Rgb as ThemeRgb, type ThemeDef } from "@kb/ui/themes/derive";
 
 interface NodeFs {
   readFileSync(path: string, enc: "utf8"): string;
@@ -102,6 +103,8 @@ describe("hubSwitcher.css text contrast (WCAG 1.4.3, 4.5:1)", () => {
   it("the row's small secondary text takes its ink from --hubsw-quiet", () => {
     expect(decl(".kb-hubsw__meta", "color")).toBe("var(--hubsw-quiet)");
     expect(decl(".kb-hubsw__ctx-text", "color")).toBe("var(--hubsw-quiet)");
+    expect(decl(".kb-hubsw__project", "color")).toBe("var(--hubsw-quiet)");
+    expect(decl(".kb-hubsw__row .kb-hubsw__state.kb-runbadge", "color")).toBe("var(--hubsw-quiet)");
   });
 
   it.each(THEMES)("%s: secondary text on a plain row, hovered or not", (theme) => {
@@ -146,15 +149,31 @@ describe("hubSwitcher.css focus ring on the open terminal (WCAG 2.4.7 / 1.4.11, 
     expect(ratio(ring, tokenOf(decl(OPEN_ROW, "border-color")))).toBeGreaterThanOrEqual(3);
     expect(ratio(ring, tokenOf(decl(OPEN_ROW, "background")))).toBeGreaterThanOrEqual(3);
   });
+});
 
-  it.each(THEMES)("%s: the open mark's ring stands clear of the box and is told from its border and fill", (theme) => {
-    const { ratio } = palette(theme);
-    const open = '.kb-hubrail__mark[aria-current="page"]';
-    const ring = tokenOf(decl(`${open}:focus-visible`, "outline-color"));
-    expect(Number.parseFloat(decl(".kb-hubrail__mark:focus-visible", "outline-offset"))).toBeGreaterThanOrEqual(2);
-    expect(ratio(ring, tokenOf(decl(open, "border-color")))).toBeGreaterThanOrEqual(3);
-    expect(ratio(ring, tokenOf(decl(open, "background")))).toBeGreaterThanOrEqual(3);
-    // The ring sits on the page ground, outside the box.
-    expect(ratio(ring, "--bg")).toBeGreaterThanOrEqual(3);
+describe("the picture of a project (WCAG 1.4.11, 3:1), in every registered theme", () => {
+  const registry = JSON.parse(read("../../../../crates/kb-code-server/themes/registry.json")) as { themes: ThemeDef[] };
+  const open = '.kb-hubsw__row[aria-current="page"] .kb-hubsw__icon';
+  const share = Number(/^color-mix\(in srgb, var\(--hubsw-hue\) (\d+)%, var\(--ink\)\)$/.exec(decl(open, "color"))?.[1]) / 100;
+  const mix = (a: ThemeRgb, b: ThemeRgb, t: number): ThemeRgb => ({ r: a.r * t + b.r * (1 - t), g: a.g * t + b.g * (1 - t), b: a.b * t + b.b * (1 - t) });
+
+  it.each(registry.themes.map((def) => [def.id, def] as const))("%s", (id, def) => {
+    const { colors, accentGrounds } = deriveTheme(def);
+    const need = (role: string): ThemeRgb => {
+      const c = colors[role];
+      if (!c) throw new Error(`${id}: no --${role}`);
+      return c;
+    };
+    expect(decl(".kb-hubsw__icon", "color")).toBe("var(--hubsw-hue)");
+    expect(share).toBeGreaterThan(0);
+    for (let i = 0; i < PROV_HUES; i += 1) {
+      const hue = need(`prov-hue-${i}`);
+      for (const ground of ["bg-card", "bg-card-hi"]) {
+        expect(contrastRatio(hue, need(ground)), `${id}: hue ${i} on --${ground}`).toBeGreaterThanOrEqual(FLOOR_NONTEXT);
+      }
+      for (const [name, ground] of Object.entries(accentGrounds)) {
+        expect(contrastRatio(mix(hue, need("ink"), share), ground), `${id}: hue ${i} on ${name}`).toBeGreaterThanOrEqual(FLOOR_NONTEXT);
+      }
+    }
   });
 });

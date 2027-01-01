@@ -1,7 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { DRAFTS_MAX, DRAFTS_MAX_CHARS, clearDrafts, forgetDrafts, moveDrafts, useDraft, useSending } from "./drafts";
+import {
+  DRAFTS_KEEP_MS,
+  DRAFTS_MAX,
+  DRAFTS_MAX_CHARS,
+  DRAFTS_STORE,
+  clearDrafts,
+  draftOf,
+  endDraft,
+  forgetDrafts,
+  moveDraft,
+  moveDrafts,
+  reloadDrafts,
+  useDraft,
+  useDraftTerms,
+  useSending,
+} from "./drafts";
 
 afterEach(() => {
   cleanup();
@@ -51,9 +66,28 @@ describe("useDraft", () => {
     expect(h.result.current[0]).toBe("sent, and more typed");
   });
 
-  it("writes nothing to the browser's storage", () => {
+  it("a text goes along when what it answers gets a new number, and never over one that is there", () => {
+    type("a", "answer 5", "the long one");
+    act(() => moveDraft("a", "answer 5", "answer 8"));
+    expect([draftOf("a", "answer 5"), draftOf("a", "answer 8")]).toEqual(["", "the long one"]);
+    type("a", "answer 9", "typed there");
+    act(() => moveDraft("a", "answer 8", "answer 9"));
+    expect([draftOf("a", "answer 8"), draftOf("a", "answer 9")]).toEqual(["the long one", "typed there"]);
+  });
+
+  it("what was sent ends only the text it was", () => {
+    type("a", "answer 5", "sent, and more");
+    act(() => endDraft("a", "answer 5", (text) => text === "sent"));
+    expect(draftOf("a", "answer 5")).toBe("sent, and more");
+    act(() => endDraft("a", "answer 5", (text) => text === "sent, and more"));
+    expect(draftOf("a", "answer 5")).toBe("");
+  });
+
+  it("writes nothing to the browser's storage for what is not typed words", () => {
     const set = vi.spyOn(Storage.prototype, "setItem");
-    type("a", "queue", "a secret");
+    type("a", "kept-filter", "png");
+    type("a", "files-browse-path", "src");
+    type("a", "conversation-find", "word");
     expect(set).not.toHaveBeenCalled();
   });
 });
@@ -143,5 +177,61 @@ describe("a terminal that left the list", () => {
     const h = renderHook(() => useDraft("a", "queue"));
     act(() => clearDrafts());
     expect(h.result.current[0]).toBe("");
+  });
+});
+
+describe("typed words kept in this browser", () => {
+  const stored = (): string[] => Object.keys(window.localStorage).filter((k) => k.startsWith(DRAFTS_STORE));
+
+  it("are there after a new page load, and gone once sent", () => {
+    type("a", "queue-new", "not sent yet");
+    act(() => reloadDrafts());
+    expect(read("a", "queue-new")).toBe("not sent yet");
+    type("a", "queue-new", "");
+    expect(stored()).toEqual([]);
+  });
+
+  it("are dropped after fourteen days", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    type("a", "remember", "old");
+    now.mockReturnValue(1_000_000 + DRAFTS_KEEP_MS + 1);
+    act(() => reloadDrafts());
+    expect(read("a", "remember")).toBe("");
+    expect(stored()).toEqual([]);
+  });
+
+  it("stay while their terminal was never listed, and go with it once it was", () => {
+    type("a", "remember", "kept");
+    act(() => reloadDrafts());
+    forgetDrafts(new Set(["b"]));
+    expect(read("a", "remember")).toBe("kept");
+    forgetDrafts(new Set(["a"]));
+    forgetDrafts(new Set(["b"]));
+    expect(read("a", "remember")).toBe("");
+    expect(stored()).toEqual([]);
+  });
+
+  it("go from the storage with every draft", () => {
+    type("a", "file-text", "x");
+    clearDrafts();
+    expect(stored()).toEqual([]);
+  });
+
+  it("name the terminals that have some", () => {
+    type("a", "queue-new", "x");
+    type("b", "kept-filter", "png");
+    expect([...renderHook(() => useDraftTerms()).result.current]).toEqual([["a", true]]);
+  });
+
+  it("are not said to be kept when the browser refuses to store them", () => {
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    type("a", "queue-new", "x");
+    set.mockRestore();
+    const terms = renderHook(() => useDraftTerms());
+    expect([...terms.result.current]).toEqual([["a", false]]);
+    type("a", "queue-new", "xy");
+    expect([...terms.result.current]).toEqual([["a", true]]);
   });
 });

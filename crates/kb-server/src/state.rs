@@ -252,6 +252,11 @@ pub struct KbContext {
     /// Per-kb embedder. `None` if the kb has no `embedding_model` set in
     /// kb.toml — in that case, mode=hybrid|semantic search returns 400.
     pub embedder: Option<Arc<Mutex<Embedder>>>,
+    /// Every vector here is from `embedder`'s model. Only ever goes from
+    /// `false` to `true`: a vector made while the daemon runs is from that
+    /// model, and a change of model restarts the daemon (#13).
+    /// Read through [`KbContext::vectors_behind`].
+    pub vectors_current: Arc<AtomicBool>,
     /// SQ4 — optional cross-encoder reranker (opt-in per kb via
     /// `reranker_model`). `None` when unconfigured or when the model failed
     /// to load; the search route then skips the rerank stage. Driven over
@@ -433,6 +438,47 @@ pub struct KbContext {
     /// pre-gate without a redundant re-embed (invariant #27). Hold the
     /// mutex only in short synchronous scopes (invariant #15).
     pub dedup: kb_core::indexer::DedupCache,
+}
+
+impl KbContext {
+    /// How many documents still have the vector of an earlier model, and how
+    /// many documents there are. `(0, 0)` without an embedder, or once it was
+    /// none. A count that cannot be read says none: then a search does what it
+    /// would do without this.
+    pub async fn vectors_behind(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering;
+        let Some(embedder) = &self.embedder else {
+            return (0, 0);
+        };
+        if self.vectors_current.load(Ordering::Relaxed) {
+            return (0, 0);
+        }
+        let model = crate::embed_cache::embedder_model_name(embedder);
+        let Some(info) = kb_core::embed::model_info(model) else {
+            return (0, 0);
+        };
+        match self.storage.vectors_behind(info).await {
+            Ok((behind, docs)) => {
+                if behind == 0 {
+                    self.vectors_current.store(true, Ordering::Relaxed);
+                }
+                (behind, docs)
+            }
+            Err(e) => {
+                tracing::warn!(kb = %self.kb_name, error = %e, "cannot tell which model made the vectors");
+                (0, 0)
+            }
+        }
+    }
+
+    /// The model was changed and most vectors are still from the one before.
+    /// Two models do not agree on what is near, so a search by meaning would
+    /// find anything but what was asked for: it answers by words until the
+    /// corpus has been embedded again.
+    pub async fn re_embedding(&self) -> bool {
+        let (behind, docs) = self.vectors_behind().await;
+        kb_core::embed::too_many_behind(docs, behind)
+    }
 }
 
 /// The gallery memo slot: the newest snapshot, and the lock a caller holds

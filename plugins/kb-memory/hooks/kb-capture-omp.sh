@@ -114,6 +114,10 @@
 #         absent or not a string), status the task status cut to 32 chars
 #         ("" when absent or not a string). details.op/storage/
 #         firstChangedLine are never copied.
+#     PEERMSG: a write to `agent://<n>` whose details.message says it was sent
+#     (op "send") and has a toLabel went to ANOTHER session, whose title that
+#     is: {ompSentTo: <toLabel, 300 chars>}. A message to a helper of this
+#     session has no toLabel and stays a plain write.
 #     Every other tool, an error result, and an edit/todo without those
 #     details add NO toolUseResult key: the line is byte-identical to before.
 #   model_change                            → fallback .model for assistant
@@ -153,7 +157,15 @@
 #     sidecar uses its own header id. No `parentUuid` is emitted. The
 #     kb.recall attachment keeps its own `uuid` (the bare entry id) and the
 #     synthetic [session-exit] line has none.
-#   custom_message / role=custom entries    → dropped (kb's own injected
+#   custom_message/irc:incoming (leaf chain) → PEERMSG: when details.fromLabel
+#     is there, ANOTHER session sent it (the label is its title; a helper of
+#     this session has none, and its messages have their place already). It
+#     becomes the attachment record Claude Code writes for the same thing:
+#     attachment {type:"queued_command", isMeta:true, origin:{kind:"peer",
+#     name, body}}. The number omp knows the other session by is a process id
+#     and is not copied. An attachment closes no turn: it can come between a
+#     call and its result.
+#   every other custom_message / role=custom → dropped (kb's own injected
 #     recall/wake context must not echo back into the sessions corpus)
 #   title_change, thinking_level_change, ... → dropped
 #
@@ -504,6 +516,10 @@ TRANSLATE='
                     | select((.content | type) == "string")
                     | {phase: $ph, content: (.content[0:200]),
                        status: ((.status // "") | if type == "string" then .[0:32] else "" end)})]}
+             elif $rn == "write" and (($dt.message // null) | type) == "object"
+                 and $dt.message.op == "send"
+                 and (($dt.message.toLabel // null) | type) == "string" and $dt.message.toLabel != ""
+             then {ompSentTo: ($dt.message.toLabel[0:300])}
              else null end
         else null end) as $tur |
        # OMP-CAP-B - the exit status omp records for a FAILED bash call.
@@ -546,6 +562,15 @@ TRANSLATE='
      select($bs != "") |
      {sessionId: $sid, timestamp: (.timestamp // "unknown"), cwd: $cwd,
       type: "system", subtype: "branch_summary", content: $bs}
+     + luuid($utail)
+   elif .type == "custom_message" and (has("kb~left") | not) and .customType == "irc:incoming" then
+     # PEERMSG - what another session sent. Only that has a label for the sender.
+     ((.details // null) | if type == "object" then . else {} end) as $pm |
+     select((($pm.fromLabel // null) | type) == "string" and $pm.fromLabel != ""
+            and (($pm.message // null) | type) == "string" and $pm.message != "") |
+     {sessionId: $sid, timestamp: (.timestamp // "unknown"), cwd: $cwd, type: "attachment",
+      attachment: {type: "queued_command", isMeta: true,
+        origin: {kind: "peer", name: ($pm.fromLabel[0:300]), body: $pm.message}}}
      + luuid($utail)
    elif .type == "custom" and (has("kb~left") | not) and (.customType | endswith("kb.recall")) then
      # OK4 — reconstruct the EXACT Claude-shaped hook_additional_context

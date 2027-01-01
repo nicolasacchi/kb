@@ -9,7 +9,8 @@ const toastErr = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
 vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: true }) }));
 
-import { rigFetch, wrap, type Rig } from "../commands/palette/paletteTestkit";
+import { clearDrafts } from "../drafts";
+import { CATALOGUE, installDialogPolyfill, rigFetch, wrap, type Rig } from "../commands/palette/paletteTestkit";
 import { CommandSheet } from "./CommandSheet";
 import type { Drive } from "./driveApi";
 
@@ -20,6 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
 });
@@ -215,6 +217,94 @@ describe("CommandSheet closes without dropping the soft keyboard", () => {
   });
 });
 
+// The phone's own list of commands: the panels' Commands tab, which kept these texts, is gone.
+describe("CommandSheet keeps what is typed and not sent", () => {
+  const search = (): HTMLInputElement => document.querySelector(".kb-cmdp__search") as HTMLInputElement;
+  const field = (): HTMLTextAreaElement => screen.getByPlaceholderText("A file") as HTMLTextAreaElement;
+  const again = (d: Drive = drive(), onClose = vi.fn()) => render(wrap(<CommandSheet drive={d} onClose={onClose} />));
+
+  it("a search waits while the sheet is closed, for its own terminal, and takes no focus when it is back", async () => {
+    const { proxy } = mountSheet();
+    await ready();
+    fireEvent.change(search(), { target: { value: "comp" } });
+    cleanup();
+    const other = again(drive({ termId: "t10" }));
+    expect(search().value).toBe("");
+    other.unmount();
+    again();
+    await ready();
+    expect(search().value).toBe("comp");
+    expect(screen.getAllByTestId("kb-cmdp-row")).toHaveLength(1);
+    expect(document.activeElement).toBe(proxy);
+  });
+
+  it("arguments wait too, take no focus when they are back, and are gone with the search once sent", async () => {
+    const { proxy } = mountSheet();
+    await ready();
+    fireEvent.change(search(), { target: { value: "add" } });
+    fireEvent.click(screen.getAllByTestId("kb-cmdp-row")[0]);
+    fireEvent.change(field(), { target: { value: "notes.md" } });
+    cleanup();
+    proxy.focus();
+    const onClose = vi.fn();
+    again(drive(), onClose);
+    await screen.findByPlaceholderText("A file");
+    expect(field().value).toBe("notes.md");
+    expect(document.activeElement).toBe(proxy);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(rig.drive().map((c) => c.body?.text)).toEqual(["/add notes.md"]);
+    cleanup();
+    again();
+    await ready();
+    expect(screen.queryByPlaceholderText("A file")).toBeNull();
+    expect(search().value).toBe("");
+  });
+
+  it("arguments on their way cannot be sent again by a sheet that comes back", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => {
+      answer = r;
+    });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const reply = await real(url, init);
+      if (url.endsWith("/paste")) await held;
+      return reply;
+    });
+    mountSheet();
+    await ready();
+    fireEvent.click(screen.getByText("/add"));
+    fireEvent.change(field(), { target: { value: "notes.md" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(rig.drive()).toHaveLength(1));
+    cleanup();
+    again();
+    expect(((await screen.findByRole("button", { name: "Send" })) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(field().closest("form")!);
+    answer();
+    await waitFor(() => expect(screen.queryByPlaceholderText("A file")).toBeNull());
+    expect(rig.drive()).toHaveLength(1);
+  });
+
+  it("arguments stay when the Claude warning is declined", async () => {
+    const catalogue = structuredClone(CATALOGUE);
+    catalogue.harnesses.claude.groups[1].items[0].text = "/{path}";
+    rig = rigFetch({ catalogue });
+    installDialogPolyfill();
+    const { onClose } = mountSheet();
+    await ready();
+    fireEvent.click(screen.getByText("/add"));
+    fireEvent.change(field(), { target: { value: "bg" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(field().value).toBe("bg");
+    expect(rig.drive()).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
 // BPHONE (c): the landscape sheet keeps the search field behind a toggle.
 describe("CommandSheet search toggle (landscape phone)", () => {
   function landscape(on: boolean): void {
@@ -223,6 +313,20 @@ describe("CommandSheet search toggle (landscape phone)", () => {
       vi.fn(() => ({ matches: on, media: "", addEventListener: vi.fn(), removeEventListener: vi.fn() })),
     );
   }
+
+  it("landscape: a kept search is shown with its field open, and takes no focus", async () => {
+    landscape(true);
+    const { proxy } = mountSheet();
+    await ready();
+    fireEvent.click(screen.getByTestId("kb-cmdp-searchtoggle"));
+    fireEvent.change(document.querySelector(".kb-cmdp__search")!, { target: { value: "comp" } });
+    cleanup();
+    proxy.focus();
+    render(wrap(<CommandSheet drive={drive()} onClose={vi.fn()} />));
+    expect(screen.getByTestId("kb-cmdp-searchtoggle").getAttribute("aria-expanded")).toBe("true");
+    expect((document.querySelector(".kb-cmdp__search") as HTMLInputElement).value).toBe("comp");
+    expect(document.activeElement).toBe(proxy);
+  });
 
   it("portrait: no toggle, the field is there", async () => {
     landscape(false);

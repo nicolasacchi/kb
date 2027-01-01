@@ -1,4 +1,4 @@
-// CMDPALETTE: shared jsdom rig for the palette and rail tests. Not a test file.
+// CMDPALETTE: shared jsdom rig for the palette and phone sheet tests. Not a test file.
 
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

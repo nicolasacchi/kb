@@ -9,7 +9,7 @@ const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
 const cardMock = vi.hoisted(() => ({ card: null as unknown, sids: [] as string[] }));
 const convMock = vi.hoisted(() => ({ data: undefined as unknown, calls: [] as unknown[] }));
 const detailMock = vi.hoisted(() => ({ detail: null as unknown }));
-const boardMock = vi.hoisted(() => ({ board: null as unknown }));
+const boardMock = vi.hoisted(() => ({ board: null as unknown, error: null as string | null, slates: [] as unknown[], retry: vi.fn() }));
 const termsMock = vi.hoisted(() => ({ terms: [] as unknown[], isError: false }));
 const pulseMock = vi.hoisted(() => ({ series: null as unknown, sids: [] as (string | undefined)[] }));
 
@@ -22,7 +22,12 @@ vi.mock("../../../hooks/useConversation", () => ({
   },
 }));
 vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
-vi.mock("../../../hooks/useSlates", () => ({ useSlateBoard: () => ({ board: boardMock.board, loading: false, error: null }) }));
+vi.mock("../../../hooks/useSlates", () => ({
+  SPA_PROV: { harness: "spa", origin: "human" },
+  useSlateBoard: () => ({ board: boardMock.board ?? undefined, updatedAt: 1_700_000_000_000, loading: false, error: boardMock.error, retry: boardMock.retry }),
+  useSlates: () => ({ slates: boardMock.slates, loading: false }),
+  useSlateWrite: () => vi.fn(),
+}));
 vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: termsMock.terms, isLoading: false, isError: termsMock.isError }) }));
 // The browser of the agent has its own test (`../../browser/BrowserDoor.dom.test.tsx`).
 vi.mock("../../../hooks/useArtifactHost", () => ({ useIdentity: () => null, useArtifactHostSuffix: () => "" }));
@@ -46,11 +51,12 @@ import { NowRail } from "./NowRail";
 import { useNowBadge } from "./useNowBadge";
 import { TermRailContext } from "../context";
 import { __resetMarks, setMarks } from "../../notify/attention";
-import { board, card as slateCard } from "../board/boardRows.testkit";
+import { board, card as slateCard, who } from "./boardRows.testkit";
 import { stubAgents, wire } from "../../agents/agentsFixture.testutil";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
+const ASK = slateCard(5, "ask", { to: "you", waits_for_you: true, line: "question for you" });
 
 function Loc() {
   return <span data-testid="loc">{useLocation().pathname}</span>;
@@ -100,7 +106,10 @@ beforeEach(() => {
   convMock.data = undefined;
   convMock.calls = [];
   detailMock.detail = { project_slug: "demo" };
-  boardMock.board = board({ ask: [slateCard(5, "ask", { to: "you", line: "question for you" })] });
+  boardMock.board = board({ ask: [ASK] });
+  boardMock.error = null;
+  boardMock.slates = [];
+  boardMock.retry.mockClear();
   termsMock.terms = [term("t1"), term("t2", { harness: "omp" })];
   termsMock.isError = false;
   pulseMock.series = null;
@@ -112,7 +121,7 @@ afterEach(cleanup);
 describe("NowRail", () => {
   it("renders every section with its freshness label, in order", () => {
     render(<NowRail />, { wrapper: wrap(SID) });
-    const ids = ["activity", "answer", "asks", "siblings", "stats"];
+    const ids = ["activity", "answer", "siblings", "stats"];
     const secs = screen.getAllByTestId(/^now-sec-/).map((e) => e.getAttribute("data-testid"));
     expect(secs).toEqual(ids.map((i) => `now-sec-${i}`));
     for (const i of ids) expect(screen.getByTestId(`now-fresh-${i}`).textContent).not.toBe("");
@@ -120,7 +129,10 @@ describe("NowRail", () => {
     expect(screen.getByTestId("now-answer").textContent).toBe("Final answer text");
     expect(screen.getByTestId("now-last-tool").textContent).toContain("Edit");
     expect(screen.getByTestId("agents-line").textContent).toBe("Agents: 2 in the last save");
-    expect(screen.getByTestId("now-asks-count").textContent).toContain("1 open ask");
+    // The questions stand above all of it, the notes between the other sessions and the numbers.
+    const order = [...screen.getByTestId("now-rail").children].map((e) => e.getAttribute("data-testid")).filter((id) => id !== null);
+    expect(order).toEqual(["now-questions", "now-pulse", "now-sec-activity", "now-sec-answer", "now-sec-siblings", "now-notes", "now-sec-stats", "now-queue"]);
+    expect(screen.getByTestId("now-q-text").textContent).toBe("question for you");
     expect(within(screen.getByTestId("now-stats")).getByText(/Context/)).toBeTruthy();
     expect(screen.queryByTestId("now-sec-needs")).toBeNull();
   });
@@ -134,9 +146,12 @@ describe("NowRail", () => {
       cost: [],
       tools: [{ name: "Bash", at: NOW - 120 }],
     };
+    boardMock.board = board();
     render(<NowRail />, { wrapper: wrap(SID) });
     const pulse = screen.getByTestId("now-pulse");
-    expect(screen.getByTestId("now-rail").firstElementChild).toBe(pulse);
+    // Without a question nothing of it takes room above the pulse.
+    expect(screen.getByTestId("now-questions").className).toBe("kb-nowq2__none");
+    expect(screen.getByTestId("now-rail").children[1]).toBe(pulse);
     expect(pulseMock.sids.length).toBeGreaterThan(0);
     expect(pulseMock.sids.every((s) => s === SID)).toBe(true);
     const blocks = [...pulse.querySelectorAll('[data-testid^="pulse-"]')].map((e) => e.getAttribute("data-testid"));
@@ -149,7 +164,7 @@ describe("NowRail", () => {
     // The textual sections are all still there, after the pulse and in their order.
     const secs = screen.getAllByTestId(/^now-sec-/);
     expect(secs.map((e) => e.getAttribute("data-testid"))).toEqual(
-      ["activity", "answer", "asks", "siblings", "stats"].map((i) => `now-sec-${i}`),
+      ["activity", "answer", "siblings", "stats"].map((i) => `now-sec-${i}`),
     );
     expect(pulse.compareDocumentPosition(secs[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(pulse.querySelector('[data-testid^="now-sec-"]')).toBeNull();
@@ -190,25 +205,43 @@ describe("NowRail", () => {
     expect(screen.queryByTestId("agents")).toBeNull();
   });
 
-  it("Open in Board selects the board tab through the rail's selectTab seam; no seam, no button", () => {
-    const selectTab = vi.fn();
-    const seam = ({ children }: { children: ReactNode }) => (
-      <MemoryRouter>
-        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, selectTab }}>{children}</TermRailContext.Provider>
-      </MemoryRouter>
-    );
-    const { unmount } = render(<NowRail />, { wrapper: seam });
-    // VIS2: the link sits on the section's header row, not in the body as a card.
-    const link = screen.getByTestId("now-open-board");
-    expect(link.closest(".kb-nowrail__sechead")).not.toBeNull();
-    expect(link.className).toBe("kb-nowrail__link");
-    expect(link.closest('[data-testid="now-sec-asks"]')?.querySelector(".kb-nowrail__sib")).toBeNull();
-    fireEvent.click(link);
-    expect(selectTab).toHaveBeenCalledExactlyOnceWith("board");
+  it("the board is one press away at the end; a closed one says so and has no questions and no notes", () => {
+    const { unmount } = render(<NowRail />, { wrapper: wrap(SID) });
+    const door = screen.getByTestId("now-board");
+    expect([door.textContent, door.getAttribute("href")]).toEqual(["Everything on the board", "/slates/demo"]);
+    expect(screen.getByTestId("now-rail").lastElementChild?.contains(door)).toBe(true);
     unmount();
+    boardMock.slates = [{ slug: "demo", closed: true }];
     render(<NowRail />, { wrapper: wrap(SID) });
-    expect(screen.queryByTestId("now-open-board")).toBeNull();
-    expect(screen.getByTestId("now-asks-count").textContent).toContain("Open the Board tab to answer.");
+    expect(screen.getByTestId("now-board").textContent).toBe("Everything on the board (closed)");
+    expect([screen.queryByTestId("now-q"), screen.queryByTestId("now-notes")]).toEqual([null, null]);
+  });
+
+  it("no board yet: the first note can be written, and no board is offered", () => {
+    boardMock.board = null;
+    boardMock.error = 'slate-unknown: no slate "demo"';
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-note-add").textContent).toBe("+ Note for all agents");
+    expect(screen.queryByTestId("now-board")).toBeNull();
+    expect(screen.queryByTestId("now-board-unreadable")).toBeNull();
+  });
+
+  it("a board that cannot be read says so once, at the end, and reads again on a press", () => {
+    boardMock.board = null;
+    boardMock.error = "TypeError: Failed to fetch";
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-board-unreadable").textContent).toContain("Could not read the board.");
+    expect(screen.queryByTestId("now-notes")).toBeNull();
+    fireEvent.click(screen.getByTestId("now-board-retry"));
+    expect(boardMock.retry).toHaveBeenCalledOnce();
+  });
+
+  it("a question of a session that has a row here stands in its own terminal; the row says so", () => {
+    termsMock.terms = [term("t1"), term("t2", { harness: "omp", session_id: "sid-2" })];
+    boardMock.board = board({ ask: [slateCard(5, "ask", { to: "you", waits_for_you: true, who: who({ session_id: "sid-2" }) })] });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.queryByTestId("now-q")).toBeNull();
+    expect(screen.getByTestId("now-sibling-line").textContent).toMatch(/question/i);
   });
 
   it("shows the needs-you section with the pending question only when blocked", () => {
@@ -259,13 +292,13 @@ describe("NowRail", () => {
     const evil = '<img src=x onerror="alert(1)">';
     live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 5, detail_reason: evil, last_line: evil, last_tool: evil })];
     cardMock.card = fullCard({ outcome: { available: true, last_assistant_text: evil } });
-    boardMock.board = board({ ask: [slateCard(5, "ask", { to: "you", line: evil })] });
+    boardMock.board = board({ ask: [{ ...ASK, line: evil }] });
     termsMock.terms = [term("t1"), term("t2", { harness: evil })];
     const { container } = render(<NowRail />, { wrapper: wrap(SID) });
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByTestId("now-needs-text").textContent).toBe(evil);
     expect(screen.getByTestId("now-answer").textContent).toBe(evil);
-    expect(screen.getByTestId("now-ask").textContent).toBe(evil);
+    expect(screen.getByTestId("now-q-text").textContent).toBe(evil);
     const sib = screen.getByTestId("now-sibling");
     expect(sib.textContent).toContain(evil);
     expect(sib.querySelector("img")).toBeNull();
@@ -332,7 +365,9 @@ describe("NowRail", () => {
     expect(seam.hidden).toBe(false);
     expect(seam.textContent).toContain("Prompt queue");
     expect(seam.textContent).toContain("synced by the daemon");
-    expect(container.querySelector('[data-testid="now-rail"]')?.lastElementChild).toBe(seam);
+    // After it only the way to the board.
+    expect(seam.nextElementSibling).toBe(container.querySelector('[data-testid="now-rail"]')?.lastElementChild);
+    expect(seam.nextElementSibling?.contains(screen.getByTestId("now-board"))).toBe(true);
   });
 
   it("shows no cost for a session whose harness reported none", () => {
@@ -411,7 +446,20 @@ describe("AGENTSUI: the agents in the Activity section", () => {
 });
 
 describe("useNowBadge", () => {
+  it("counts the questions of the board beside the session that waits, and one that does both once", () => {
+    const n = () => renderHook(() => useNowBadge(), { wrapper: wrap(SID) }).result.current;
+    expect(n()).toBe(1);
+    live.rows = [liveRow({ blocked: true })];
+    expect(n()).toBe(2);
+    boardMock.board = board({ ask: [{ ...ASK, who: who({ session_id: SID }) }] });
+    expect(n()).toBe(1);
+    boardMock.slates = [{ slug: "demo", closed: true }];
+    live.rows = [liveRow()];
+    expect(n()).toBeUndefined();
+  });
+
   it("is 1 only while the bound session is blocked", () => {
+    boardMock.board = board();
     live.rows = [liveRow({ blocked: true })];
     const on = renderHook(() => useNowBadge(), { wrapper: wrap(SID) });
     expect(on.result.current).toBe(1);
@@ -423,6 +471,7 @@ describe("useNowBadge", () => {
   });
 
   it("BINDFIX: a presumed session never earns a badge, even while blocked", () => {
+    boardMock.board = board();
     live.rows = [liveRow({ blocked: true })];
     const guess = ({ children }: { children: ReactNode }) => (
       <MemoryRouter>
@@ -442,7 +491,9 @@ describe("the documents of the project", () => {
     render(<NowRail />, { wrapper: wrap(SID) });
     const link = screen.getByTestId("now-project-docs");
     expect([link.textContent, link.getAttribute("href")]).toEqual(["Documents of garden", "/?kb=plans"]);
-    expect(screen.getByTestId("now-rail").lastElementChild?.contains(link)).toBe(true);
+    // The queue, the documents, the board.
+    expect(screen.getByTestId("now-queue").nextElementSibling?.contains(link)).toBe(true);
+    expect(screen.getByTestId("now-rail").lastElementChild?.contains(screen.getByTestId("now-board"))).toBe(true);
   });
 
   it("are not offered beside another terminal, or without a corpus", () => {

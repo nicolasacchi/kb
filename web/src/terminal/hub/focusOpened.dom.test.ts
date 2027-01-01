@@ -5,11 +5,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { focusOpenedTerminal } from "./focusOpened";
 
-/** One entry of the opened page's left column: a list row, or a rail mark. */
-function entry(id: string, kind: "data-switch-row" | "data-rail-mark" = "data-switch-row"): HTMLAnchorElement {
+/** One row of the opened page's left column. */
+function entry(id: string): HTMLAnchorElement {
   const a = document.createElement("a");
   a.href = `/terminals/${id}`;
-  a.setAttribute(kind, "");
+  a.setAttribute("data-switch-row", "");
   a.dataset.term = id;
   return a;
 }
@@ -35,14 +35,6 @@ describe("focusOpenedTerminal", () => {
     document.body.append(other, mine);
     await observed();
     expect(document.activeElement).toBe(mine);
-  });
-
-  it("focuses its mark when the column is the mini rail", async () => {
-    focusOpenedTerminal("t1");
-    const mark = entry("t1", "data-rail-mark");
-    document.body.append(entry("t2", "data-rail-mark"), mark);
-    await observed();
-    expect(document.activeElement).toBe(mark);
   });
 
   it("waits through unrelated changes and never focuses another terminal's entry", async () => {

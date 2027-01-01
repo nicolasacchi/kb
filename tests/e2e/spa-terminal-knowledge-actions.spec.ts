@@ -1,242 +1,104 @@
 import { test, expect, type Page } from "./test";
-import { BASE } from "./helpers";
-import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
+import { admitFiles, NOW, reopenSheet } from "./fixtures/files-tab";
+import { act, knowledge, memoryRow, mockKnowledge, mockPrompt, openKnowledge, openMemory, type KnowledgeWorld } from "./fixtures/knowledge-tab";
 
-// KNOWACT — Remember + Flag in the terminal Knowledge tab, the daemon mocked
-// at the network edge. Desktop rail and the 390x844 sheet.
+// KNOW2 - what goes on the prompt from the Knowledge tab, and the two ways to write a memory there: a new one from the
+// field, and the correction of an old one. Desktop rail and the 390x844 sheet. CHROMIUM only.
 
-async function admit(page: Page): Promise<void> {
-  await page.route("**/api/identity", async (route) => {
-    const res = await route.fetch();
-    const j = (await res.json()) as Record<string, unknown>;
-    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+async function stub(page: Page): Promise<KnowledgeWorld> {
+  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, harness: "omp" });
+  stats.listRow({ harness: "omp", cwd: "/w/webshop" });
+  await admitFiles(page);
+  const w = await mockKnowledge(page, NOW, (w) => {
+    w.mems.port.title = 'The tests\nuse "port" 5433';
   });
-}
-
-const json = (body: unknown, status = 200) => ({
-  status,
-  contentType: status >= 400 ? "application/problem+json" : "application/json",
-  body: JSON.stringify(body),
-});
-
-interface Seen {
-  remember: Array<Record<string, unknown>>;
-  flags: Array<Record<string, unknown>>;
-}
-
-// A BINDFIX-era terminal: bound to a captured session AND carrying its own cwd, whose folder
-// name is what the composer reads the project from. Registered after installFakeTerminal so it
-// wins over the fixture's `/synthetic` cwd.
-async function bindTerminal(page: Page, cwd: string): Promise<void> {
-  await page.route("**/api/terms", (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
-    return route.fulfill(
-      json({
-        terms: [
-          {
-            id: TERM_ID,
-            harness: "omp",
-            cwd,
-            started_unix: 1760000000,
-            resume_sid: null,
-            pane_pid: 1,
-            cols: 120,
-            rows: 40,
-            bracket_paste_flag: false,
-            pane_dead: false,
-            exit_code: null,
-            grid_owner: null,
-            conf_version: 1,
-            anchor_pid: null,
-            stale: false,
-            session_id: SID,
-            state: "working",
-            blocked: false,
-          },
-        ],
-      }),
-    );
-  });
-}
-
-async function mockDaemon(page: Page, opts: { ingestStatus?: number; openFlag?: boolean; slug?: string } = {}): Promise<Seen> {
-  const seen: Seen = { remember: [], flags: [] };
-  const kb = (name: string, memory_scope: string | null) => ({
-    name, path: `/x/${name}`, doc_count: 1, last_index_at: null, memory_scope,
-    default_search_category: null, code_url: null, embedding_model: null,
-  });
-  await page.route(/\/api\/kbs(\?.*)?$/, (r) => r.fulfill(json([kb("memory", "global"), kb("proj", null)])));
-  await page.route(new RegExp(`/api/sessions/${SID}(\\?.*)?$`), (r) =>
-    r.fulfill(json({ project_key: `-w-${opts.slug ?? "proj"}`, project_slug: opts.slug ?? "proj", first_user_prompt: "do the thing" })),
-  );
-  await page.route(new RegExp(`/api/sessions/${SID}/recalls`), (r) =>
-    r.fulfill(json({ recalls: [{ kb: "mem", id: "a", title: "ranked memory", source_relative: "m/a.html", used: false, pos: 2 }] })),
-  );
-  await page.route(new RegExp(`/api/sessions/${SID}/memories`), (r) => r.fulfill(json({ memories: [] })));
-  await page.route(new RegExp(`/api/sessions/${SID}/research`), (r) => r.fulfill(json({ research: [] })));
-  await page.route(/\/api\/sessions\/recollect/, (r) => r.fulfill(json({ ms: 1, sessions: [] })));
-  await page.route(/\/api\/memory\/recall/, (r) => r.fulfill(json({ ms: 1, hits: [] })));
-  await page.route(/\/api\/kb\/memory\/artifacts$/, async (r) => {
-    seen.remember.push(JSON.parse(r.request().postData() ?? "{}") as Record<string, unknown>);
-    if (opts.ingestStatus && opts.ingestStatus >= 400) await r.fulfill(json({ title: "Server error", detail: "index busy" }, opts.ingestStatus));
-    else await r.fulfill(json({ id: "n1", path: "m/n1.html" }, 201));
-  });
-  await page.route(/\/api\/kb\/mem\/reviews\?/, (r) =>
-    r.fulfill(json({ comments: opts.openFlag ? [{ comment_id: "c0", body: "[kb-flag] earlier" }] : [] })),
-  );
-  await page.route(/\/api\/kb\/mem\/review\/a\/comments$/, async (r) => {
-    seen.flags.push(JSON.parse(r.request().postData() ?? "{}") as Record<string, unknown>);
-    await r.fulfill(json({ id: "c1" }, 201));
-  });
-  return seen;
-}
-
-async function openKnowledge(page: Page, phone: boolean): Promise<void> {
-  await page.goto(`${BASE}/terminals/${TERM_ID}`);
-  if (phone) await page.locator('[data-testid="term-sheet-handle"]').click();
-  await page.locator('[data-testid="term-tab-knowledge"]').click();
-  await expect(page.locator('[data-testid="knowledge-rail"]')).toBeVisible({ timeout: 15_000 });
+  await mockPrompt(page, w);
+  return w;
 }
 
 for (const phone of [false, true]) {
-  test.describe(`KNOWACT Knowledge actions (${phone ? "phone 390x844" : "desktop"})`, () => {
-    test.use(phone ? { viewport: { width: 390, height: 844 } } : {});
+  test.describe(`KNOW2 Knowledge actions (${phone ? "phone 390x844" : "desktop"})`, () => {
+    test.use(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : {});
 
-    for (const c of [
-      { name: "project-linked", cwd: "/w/proj", target: "Will save to memory, linked to proj", linked: ["proj"], global: false },
-      { name: "plain global (explicit acknowledgement)", cwd: "/w/elsewhere", target: "Will save to memory (shared), tagged elsewhere", linked: [], global: true },
-    ]) {
-      test(`Remember posts a session-linked ${c.name} memory and clears the draft`, async ({ page }) => {
-        await installFakeTerminal(page, { total: 300, seedLines: 100 });
-        await admit(page);
-        await bindTerminal(page, c.cwd);
-        const seen = await mockDaemon(page, { slug: c.cwd.split("/").pop() });
-        await openKnowledge(page, phone);
-        await expect(page.locator('[data-testid="kn-remember-target"]')).toHaveText(c.target);
-        const save = page.locator('[data-testid="kn-remember-save"]');
-        await expect(save).toBeDisabled();
-        await page.locator('[data-testid="kn-remember-text"]').fill("a durable fact");
-        await page.locator('[data-testid="kn-remember-summary"]').fill("fact summary");
-        if (c.global) {
-          await expect(save).toBeDisabled();
-          await page.locator('[data-testid="kn-remember-global-ack"]').check();
-        }
-        await expect(save).toBeEnabled();
-        if (phone) {
-          for (const id of ["kn-remember-save", "kn-remember-summary"]) {
-            expect((await page.locator(`[data-testid="${id}"]`).boundingBox())?.height ?? 0, id).toBeGreaterThanOrEqual(44);
-          }
-          for (const id of ["kn-remember-text", "kn-remember-summary"]) {
-            const fs = await page.locator(`[data-testid="${id}"]`).evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
-            expect(fs, id).toBeGreaterThanOrEqual(16);
-          }
-        }
-        await save.click();
-        await expect.poll(() => seen.remember.length).toBe(1);
-        expect(seen.remember[0]).toMatchObject({
-          body: "a durable fact",
-          summary: "fact summary",
-          session_id: SID,
-          linked_kbs: c.linked,
-          global: c.global,
-          author: "you",
-        });
-        await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveValue("");
-      });
-    }
-
-    test("a refused Remember shows the error and keeps the draft", async ({ page }) => {
-      await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      await admit(page);
-      await bindTerminal(page, "/w/proj");
-      const seen = await mockDaemon(page, { ingestStatus: 500 });
+    test("Put on the prompt is one line without Enter, and the phone's sheet gives way", async ({ page }) => {
+      const w = await stub(page);
       await openKnowledge(page, phone);
-      await expect(page.locator('[data-testid="kn-remember-target"]')).toBeVisible();
-      await page.locator('[data-testid="kn-remember-text"]').fill("keep this");
-      await page.locator('[data-testid="kn-remember-summary"]').fill("kept");
-      await page.locator('[data-testid="kn-remember-save"]').click();
-      await expect.poll(() => seen.remember.length).toBe(1);
-      await expect(page.getByText("index busy")).toBeVisible();
-      await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveValue("keep this");
+      const row = await openMemory(page, "port");
+      await act(row, "more").click();
+      await page.locator('[data-testid="kn-put"]').click();
+      await expect.poll(() => w.pastes.length).toBe(1);
+      expect(w.pastes[0].enter).toBeUndefined();
+      expect(w.pastes[0].text).toBe('[The tests use "port" 5433] (mem/m/port.html)');
+      if (phone) await reopenSheet(page);
     });
 
-    test("Flag files a [kb-flag] comment from the keyboard and marks the row", async ({ page }) => {
-      await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      await admit(page);
-      const seen = await mockDaemon(page);
+    test("wrong or old: his words go with the verdict and into the line for the agent", async ({ page }) => {
+      const w = await stub(page);
       await openKnowledge(page, phone);
-      const flag = page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flag"]');
-      await flag.focus();
-      await page.keyboard.press("Enter");
-      const reason = page.locator('[data-testid="kn-flag-reason"]');
-      await expect(reason).toBeFocused();
-      if (phone) {
-        for (const id of ["kn-flag-submit", "kn-flag-cancel", "kn-flag-reason"]) {
-          expect((await page.locator(`[data-testid="${id}"]`).boundingBox())?.height ?? 0, id).toBeGreaterThanOrEqual(44);
-        }
-        const fs = await reason.evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
-        expect(fs).toBeGreaterThanOrEqual(16);
-      }
-      await expect(page.locator('[data-testid="kn-flag-submit"]')).toBeDisabled();
-      await reason.fill("out of date");
-      await page.keyboard.press("Enter");
-      await expect.poll(() => seen.flags.length).toBe(1);
-      expect(String(seen.flags[0].body)).toBe("[kb-flag] out of date");
-      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
+      const row = await openMemory(page, "port");
+      await act(row, "not").click();
+      await act(row, "wrong").click();
+      await expect(row).toContainText("This session has already read it.");
+      await row.locator('[data-testid="kn-right"]').fill("it is 5434");
+      await act(row, "ask").click();
+      await expect.poll(() => w.pastes.length).toBe(1);
+      expect(w.pastes[0].enter).toBeUndefined();
+      expect(w.pastes[0].text).not.toMatch(/[\r\n]/);
+      expect(w.pastes[0].text).toBe(
+        'The kb memory port "The tests use \'port\' 5433" is wrong or old. What is right: it is 5434. Check it, then run: kb remember "<text>" --summary "<sentence>" --supersedes port --kb mem',
+      );
+      await expect.poll(() => w.mems.port.about.verdicts?.[0]?.note).toBe("it is 5434");
     });
 
-    test("KNOWMIN: the Flagged chip survives a trip to the Conversation tab and back", async ({ page }) => {
-      await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      await admit(page);
-      const seen = await mockDaemon(page);
+    test("Correct it myself: the new one takes its place, and Undo brings the old one back set aside as it was", async ({ page }) => {
+      const w = await stub(page);
       await openKnowledge(page, phone);
-      await page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flag"]').click();
-      await page.locator('[data-testid="kn-flag-reason"]').fill("out of date");
-      await page.locator('[data-testid="kn-flag-submit"]').click();
-      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
-      await page.locator('[data-testid="term-tab-conversation"]').click();
-      await expect(page.locator('[data-testid="knowledge-rail"]')).toHaveCount(0);
-      await page.locator('[data-testid="term-tab-knowledge"]').click();
-      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
-      expect(seen.flags).toHaveLength(1);
-    });
-
-    test("KNOWMIN: Save stays disabled, with no POST, until the session card answers", async ({ page }) => {
-      await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      await admit(page);
-      await bindTerminal(page, "/w/proj");
-      const seen = await mockDaemon(page, { slug: "proj" });
-      let release: () => void = () => {};
-      const gate = new Promise<void>((r) => {
-        release = r;
-      });
-      await page.route(new RegExp(`/api/sessions/${SID}/card(\\?.*)?$`), async (r) => {
-        await gate;
-        await r.fulfill(json({ schema: "kb-session-card/1", summary: { project_slug: "proj" } }));
-      });
-      await openKnowledge(page, phone);
-      const save = page.locator('[data-testid="kn-remember-save"]');
-      // While the bound session's project is unresolved there is no form at all: no Save, no inputs, no POST.
-      await expect(page.locator('[data-testid="kn-state-remember-loading"]')).toBeVisible();
-      await expect(save).toHaveCount(0);
-      await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveCount(0);
-      expect(seen.remember).toHaveLength(0);
-      release();
-      await expect(page.locator('[data-testid="kn-remember-target"]')).toBeVisible();
+      const row = await openMemory(page, "port");
+      await act(row, "not").click();
+      await act(row, "wrong").click();
+      await act(row, "mine").click();
+      const save = page.locator('[data-testid="kn-form"] [data-act="save"]');
       await expect(save).toBeDisabled();
-      expect(seen.remember).toHaveLength(0);
+      await page.locator('[data-testid="kn-form-text"]').fill("The tests use port 5434.");
+      await save.click();
+      await expect(row.locator('[data-testid="kn-corrected"]')).toContainText("The tests use port 5434.");
+      const posted = w.writes.find((x) => x.what === "POST /api/kb/mem/artifacts")!;
+      expect(posted.body).toEqual({ title: "The tests use port 5434.", body: "The tests use port 5434.", summary: "The tests use port 5434.", session_id: SID, supersedes: "port", author: "you" });
+      await act(row, "undo").click();
+      await expect(row.locator('[data-testid="kn-quiet"]')).toHaveText("set aside, wrong or old");
+      await expect.poll(() => w.writes.at(-1)?.what).toBe("DELETE /api/kb/mem/memories/fresh/replaces");
     });
 
-    test("Flag on an already-flagged memory writes nothing", async ({ page }) => {
-      await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      await admit(page);
-      const seen = await mockDaemon(page, { openFlag: true });
+    test("the field finds, and saves what it does not find; a refusal keeps his words", async ({ page }) => {
+      const w = await stub(page);
       await openKnowledge(page, phone);
-      await page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flag"]').click();
-      await page.locator('[data-testid="kn-flag-reason"]').fill("again");
-      await page.locator('[data-testid="kn-flag-submit"]').click();
-      await expect(page.getByText("Already flagged")).toBeVisible();
-      expect(seen.flags).toHaveLength(0);
+      const find = page.locator('[data-testid="kn-find"]');
+      await find.fill("refunds");
+      await expect(knowledge(page)).toContainText("Nothing found in webshop.");
+      expect(Object.fromEntries(w.asked.at(-1)!)).toMatchObject({ q: "refunds", scope: "all", visible_to: "webshop,memory-webshop", here: "webshop", with_set_aside: "true" });
+      expect(w.asked.at(-1)!.has("session")).toBe(false);
+      await page.getByRole("button", { name: "Save this as a memory" }).click();
+      const text = page.locator('[data-testid="kn-form-text"]');
+      await expect(text).toHaveValue("refunds");
+      await text.fill("Refunds take 14 days. They count from the delivery.");
+      await expect(page.locator('[data-testid="kn-form-sentence"]')).toHaveValue("Refunds take 14 days.");
+      await expect(page.locator('[data-testid="kn-target"]')).toHaveText("For webshop.");
+      await page.route(/\/api\/kb\/mem\/artifacts$/, (r) => r.fulfill({ status: 500, contentType: "application/problem+json", body: JSON.stringify({ title: "Server error", detail: "index busy" }) }), { times: 1 });
+      const save = page.locator('[data-testid="kn-form"] [data-act="save"]');
+      await save.click();
+      await expect(page.getByText("index busy")).toBeVisible();
+      await expect(text).toHaveValue("Refunds take 14 days. They count from the delivery.");
+      await save.click();
+      const row = memoryRow(page, "fresh");
+      await expect(row).toContainText("Saved.");
+      const posted = w.writes.find((x) => x.what === "POST /api/kb/mem/artifacts")!;
+      expect(posted.body).toMatchObject({ body: "Refunds take 14 days. They count from the delivery.", summary: "Refunds take 14 days.", session_id: SID, linked_kbs: ["webshop"], global: false, author: "you" });
+      await act(row, "undo").click();
+      await expect(row).toHaveCount(0);
+      await expect.poll(() => w.writes.at(-1)?.what).toBe("DELETE /api/kb/mem/artifacts/fresh");
+      await find.press("Escape");
+      await expect(page.locator("#knowledge-list-given")).toBeVisible();
     });
   });
 }

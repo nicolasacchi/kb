@@ -2,8 +2,8 @@
 // RUN - the Run button of a shell code block: offered only inside a run context, two steps before
 // anything is sent, switched off with a reason when the command or the agent is not ready, never in
 // the turn still being written or in a thinking row; and the host's send through the drive call.
-// Run here, the block's second action, is pinned in ConvExec.dom.test.tsx; here only where the two
-// meet: what the host offers, and a block that has one without the other.
+// The Run of a daemon that runs commands itself is pinned in RunBox.dom.test.tsx; here only that a
+// block never has both.
 // Everything here is invented.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import type { Item } from "../../api/generated/Item";
 import type * as ArtifactHost from "../../hooks/useArtifactHost";
 import { DriveError } from "../phone/driveApi";
 import type * as DriveApi from "../phone/driveApi";
-import { CONFIRM_DWELL_MS, type ConvExecEntry, type ConvExecValue } from "./ConvExec";
+import { CONFIRM_DWELL_MS } from "./confirmGuard";
 import { __resetConvMarkdownCache, ConvMarkdown } from "./ConvMarkdown";
 import {
   ConvRunContext,
@@ -85,18 +85,6 @@ function view(text: string, value: ConvRunValue | null, provisional: string | nu
 
 const runBtn = (root: ParentNode): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>('[data-testid="convmd-run"]');
 const runStatus = (root: ParentNode): HTMLElement | null => root.querySelector<HTMLElement>('[data-testid="convmd-run-status"]');
-const hereBtn = (root: ParentNode): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>('[data-testid="convmd-exec"]');
-
-/** A Run here host that has run nothing. */
-function fakeExec(): ConvExecValue & { started: string[] } {
-  const started: string[] = [];
-  return { entries: new Map(), started, start: (_key, command, shell) => void started.push(`${shell}: ${command}`), dismiss: () => undefined };
-}
-
-/** The host's entries while the block of `TURN` that holds `command` runs it with bash. */
-const runningHere = (command: string): ReadonlyMap<string, ConvExecEntry> =>
-  new Map<string, ConvExecEntry>([[`${TURN}\nbash\n${command}`, { k: "pending", startedAt: 0 }]]);
-
 const pass = (ms: number): void => {
   act(() => {
     vi.advanceTimersByTime(ms);
@@ -183,53 +171,6 @@ describe("where Run is offered", () => {
     expect(runBtn(container)).not.toBeNull();
     rerender(view(text, fakeRun(), null));
     expect(runBtn(container)).not.toBeNull();
-  });
-
-  it("a context without Run here has only Run; one without the agent shell escape has only Run here", () => {
-    const plain = render(view(fence("bash", "npm test"), fakeRun()));
-    expect(hereBtn(plain.container)).toBeNull();
-    expect(plain.container.querySelector('[data-testid="convmd-exec-result"]')).toBeNull();
-    plain.unmount();
-    const exec = fakeExec();
-    const ctx = fakeRun("busy");
-    const { container } = render(view(fence("zsh", "npm test"), { ...ctx, agentShell: false, exec }));
-    expect(runBtn(container)).toBeNull();
-    expect(runStatus(container)).toBeNull();
-    const here = hereBtn(container)!;
-    expect(here.textContent).toBe("Run here");
-    expect(here.hasAttribute("aria-disabled")).toBe(false);
-    const box = container.querySelector('[data-testid="convmd-codebox"]')!;
-    expect(box.hasAttribute("data-run")).toBe(true);
-    // Its note under the head, its result under the code.
-    expect([...box.children].map((c) => c.tagName)).toEqual(["DIV", "DIV", "PRE", "DIV"]);
-    fireEvent.click(here);
-    expect(exec.started).toEqual([]);
-    dwell();
-    fireEvent.click(here);
-    expect(exec.started).toEqual(["zsh: npm test"]);
-    expect(ctx.calls).toEqual([]);
-  });
-
-  it("with both, the block's running command switches Run off", () => {
-    const ctx = fakeRun();
-    const exec = fakeExec();
-    const text = fence("bash", "npm test");
-    const { container, rerender } = render(view(text, { ...ctx, exec }));
-    const b = runBtn(container)!;
-    fireEvent.click(b);
-    expect(b.textContent).toBe("Confirm");
-    // The host marks the block's entry pending: an armed Run disarms and stays off.
-    rerender(view(text, { ...ctx, exec: { ...exec, entries: runningHere("npm test") } }));
-    expect(b.textContent).toBe("Run");
-    expect(b.getAttribute("aria-disabled")).toBe("true");
-    expect(hereBtn(container)!.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(b);
-    dwell();
-    fireEvent.click(b);
-    expect(ctx.calls).toEqual([]);
-    // Another block's command does not.
-    rerender(view(text, { ...ctx, exec: { ...exec, entries: runningHere("make") } }));
-    expect(b.hasAttribute("aria-disabled")).toBe(false);
   });
 });
 
@@ -606,14 +547,6 @@ describe("in the list", () => {
     expect(boxes[0].querySelector('[data-testid="convmd-run-status"]')).toBeNull();
   });
 
-  it("Run here is not offered in a thinking row either", () => {
-    const { container } = render(list({ ...fakeRun(), exec: fakeExec() }));
-    const boxes = [...container.querySelectorAll('[data-testid="convmd-codebox"]')];
-    expect(boxes.map((b) => b.querySelector("pre")?.textContent)).toEqual(["make clean", "npm test"]);
-    expect([...container.querySelectorAll('[data-testid="convmd-exec"]')].map(codeOf)).toEqual(["npm test"]);
-    expect(boxes[0].querySelector('[data-testid="convmd-exec-result"]')).toBeNull();
-  });
-
   it("the turn in progress has none, and without a context neither row has one", () => {
     const prov = render(list(fakeRun(), turns[1].id));
     expect(prov.container.querySelectorAll('[data-testid="convmd-codebox"]').length).toBe(2);
@@ -698,26 +631,24 @@ describe("in the list", () => {
     }
 
     const frames = (): void => pass(100);
-    const exec = fakeExec();
-    /** The list after a poll of the live tail, with what the block's command has to show. */
-    const polled = (n: number, entries: ConvExecValue["entries"] = exec.entries): ReactElement =>
-      list({ ...fakeRun(), exec: { ...exec, entries } }, null, { onAtEnd: atEnd, followKey: `poll ${n}` });
-    const DONE: ConvExecEntry = {
-      k: "done",
-      shell: "bash",
-      reply: { state: "exited", exit_code: 0, signal: null, output: "ok\n", truncated: false, duration_ms: 12 },
-    };
+    /** The list after a poll of the live tail. */
+    const polled = (n: number, ctx: ConvRunValue = fakeRun()): ReactElement => list(ctx, null, { onAtEnd: atEnd, followKey: `poll ${n}` });
 
-    it("the output of Run here that lands under the fold is reported, and the next poll does not scroll past it", () => {
-      const { rerender } = render(polled(1));
+    it("what Run says under the fold is reported, and the next poll does not scroll past it", async () => {
+      const ctx = fakeRun();
+      const { container, rerender } = render(polled(1, ctx));
       frames();
       expect(top).toBe(700);
       expect(atEnd.mock.calls).toEqual([[true]]);
+      fireEvent.click(runBtn(container)!);
+      dwell();
+      fireEvent.click(runBtn(container)!);
+      frames();
       height = 1200;
-      rerender(polled(1, new Map([[`${turns[1].id}\nbash\nnpm test`, DONE]])));
+      await finish(ctx, { ok: false, message: "The session is waiting for an answer" });
       frames();
       expect(atEnd).toHaveBeenLastCalledWith(false);
-      rerender(polled(2, new Map([[`${turns[1].id}\nbash\nnpm test`, DONE]])));
+      rerender(polled(2, ctx));
       frames();
       expect(top).toBe(700);
     });
@@ -734,17 +665,17 @@ describe("in the list", () => {
       expect(top).toBe(900);
     });
 
-    it.each(["convmd-run", "convmd-exec"])("an armed %s keeps its place while turns arrive; disarmed, the list follows again", (id) => {
+    it("an armed Run keeps its place while turns arrive; disarmed, the list follows again", () => {
       const { container, rerender } = render(polled(1));
       frames();
-      fireEvent.click(container.querySelector(`[data-testid="${id}"]`)!);
+      fireEvent.click(runBtn(container)!);
       height = 1040;
       frames();
       expect(atEnd).toHaveBeenLastCalledWith(false);
       height = 1200;
       rerender(polled(2));
       frames();
-      expect(container.querySelector(`[data-testid="${id}"]`)!.textContent).toBe("Confirm");
+      expect(runBtn(container)!.textContent).toBe("Confirm");
       expect(top).toBe(700);
       height = 1160;
       fireEvent.keyDown(document.body, { key: "Escape" });
@@ -756,7 +687,7 @@ describe("in the list", () => {
     it("a reader who scrolls up while a button is armed is not taken back to the end", () => {
       const { container } = render(polled(1));
       frames();
-      fireEvent.click(hereBtn(container)!);
+      fireEvent.click(runBtn(container)!);
       height = 1040;
       top = 200;
       fireEvent.scroll(scroller(container));
@@ -772,7 +703,7 @@ describe("in the list", () => {
       const { container, rerender } = render(polled(1));
       frames();
       expect(top).toBe(730);
-      fireEvent.click(hereBtn(container)!);
+      fireEvent.click(runBtn(container)!);
       height = 1040;
       frames();
       dropChrome(container);
@@ -796,7 +727,7 @@ describe("in the list", () => {
       chrome = 30;
       const { container } = render(polled(1));
       frames();
-      fireEvent.click(hereBtn(container)!);
+      fireEvent.click(runBtn(container)!);
       top = at;
       fireEvent.scroll(scroller(container));
       frames();
@@ -811,7 +742,7 @@ describe("in the list", () => {
       height = 270;
       const { container } = render(polled(1));
       frames();
-      fireEvent.click(hereBtn(container)!);
+      fireEvent.click(runBtn(container)!);
       height = 310;
       // The list is at its top: there is nothing to take back, and no event.
       dropChrome(container);
@@ -868,25 +799,21 @@ describe("useConvRunHost", () => {
     expect(h.sendText).not.toHaveBeenCalled();
   });
 
-  it("offers Run here only when the daemon says `terminal.exec`, then under every harness", async () => {
+  it("the small terminals are offered only when the daemon says `terminal.exec`, then under every harness", async () => {
     // Off, absent (a daemon from before the field) and an identity without the terminal block.
     for (const identity of [null, { terminal_admitted: true }, { terminal: { enabled: true, files: null } }, { terminal: { enabled: true, files: null, exec: false } }]) {
       h.identity = identity;
       expect(host("codex").current).toBeNull();
-      expect(host("claude").current?.exec).toBeNull();
-      expect(host("claude").current?.agentShell).toBe(true);
+      expect(host("claude").current?.runs).toBeNull();
     }
     h.identity = { terminal: { enabled: true, files: null, exec: true } };
     for (const harness of ["codex", "grok", "opencode", ""]) {
       const value = host(harness, "busy").current!;
-      expect(value.agentShell, harness).toBe(false);
-      expect(value.exec, harness).not.toBeNull();
+      expect(value.runs?.harness).toBe(harness);
       // No shell escape: a `!` line would reach the agent as a prompt, so nothing is typed.
       await expect(value.run("npm test")).resolves.toEqual({ ok: false, message: RUN_FAILED_TEXT });
     }
     expect(h.sendText).not.toHaveBeenCalled();
-    const both = host("omp").current!;
-    expect(both.agentShell).toBe(true);
-    expect(both.exec).not.toBeNull();
+    expect(host("omp").current!.runs).not.toBeNull();
   });
 });

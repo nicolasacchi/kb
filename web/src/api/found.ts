@@ -6,6 +6,8 @@ import { currentDaemonBase } from "./base";
 import { fetchDoc } from "./client";
 import type { LookupAllRequest } from "./generated/LookupAllRequest";
 import type { LookupAllResponse } from "./generated/LookupAllResponse";
+import type { OtherEndReply } from "./generated/OtherEndReply";
+import type { OtherEndRequest } from "./generated/OtherEndRequest";
 import type { ProjectOut } from "./generated/ProjectOut";
 import type { SearchWordsReply } from "./generated/SearchWordsReply";
 import type { SearchWordsRequest } from "./generated/SearchWordsRequest";
@@ -30,6 +32,10 @@ async function ask<T>(what: string, path: string, body: object, signal?: AbortSi
 /** The past conversations that hold the words, each with its lines, and those about the same thing. */
 export const findConversations = (q: SessionsFindRequest, signal?: AbortSignal): Promise<SessionsFindReply> =>
   ask("search in conversations", "/api/sessions/find", q, signal);
+
+/** The session at the other end of a message between two sessions; null when kb does not know it surely. */
+export const findOtherEnd = (q: OtherEndRequest, signal?: AbortSignal): Promise<OtherEndReply> =>
+  ask("other end of a message", "/api/sessions/other-end", q, signal);
 
 /** The posts of every board, archives too. */
 export const findPosts = (q: SlatesSearchRequest, signal?: AbortSignal): Promise<SlatesSearchResponse> =>

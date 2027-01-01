@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DriveError } from "../phone/driveApi";
-import { dirOf, freshness, listRecent } from "./agentRecentApi";
+import { dirOf, listRecent } from "./agentRecentApi";
 
 const ANSWER = {
   since_unix: 1_700_000_000,
@@ -54,12 +54,5 @@ describe("helpers", () => {
   it("dirOf is the directory part", () => {
     expect(dirOf("out.txt")).toBe("");
     expect(dirOf("a/b/out.txt")).toBe("a/b");
-  });
-  it("freshness words", () => {
-    expect(freshness(0)).toBe("Listed now");
-    expect(freshness(59_000)).toBe("Listed now");
-    expect(freshness(120_000)).toBe("Listed 2m ago");
-    expect(freshness(3 * 3600_000)).toBe("Listed 3h ago");
-    expect(freshness(-5)).toBe("Listed now");
   });
 });

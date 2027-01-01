@@ -549,7 +549,10 @@ async fn end_of_file(
 }
 
 /// Whether the prompt of `term` is empty, as the runner reads the screen.
-async fn prompt_is_empty(state: &Arc<KbHandles>, term: &str) -> Result<Option<bool>, TermWayWhy> {
+pub(super) async fn prompt_is_empty(
+    state: &Arc<KbHandles>,
+    term: &str,
+) -> Result<Option<bool>, TermWayWhy> {
     #[derive(Deserialize)]
     struct Reply {
         terms: Vec<Row>,

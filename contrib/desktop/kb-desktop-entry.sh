@@ -8,8 +8,7 @@ case ${1:-} in
   "" | *[[:cntrl:]]*) echo "usage: kb-desktop-entry.sh PROJECT" >&2; exit 2 ;;
 esac
 name=$(jq -rn --arg name "$1" '$name | @uri')
-# THE LINE TO CHANGE once kb has window addresses: page="$url/w/p/$name"
-page="$url/terminals?project=$name"
+page="$url/w/p/$name"
 
 # In a .desktop file a % is written %%, and a backslash \\.
 page=$(printf '%s' "$page" | sed 's/%/%%/g')

@@ -286,7 +286,13 @@ async fn recall_session_id(
     let client = http::client_with_timeout_and_bearer(30, bearer)?;
     let resp = client
         .get(format!("{url}/api/memory/recall"))
-        .query(&[("q", id), ("scope", "all"), ("limit", "50")])
+        .query(&[
+            ("q", id),
+            ("scope", "all"),
+            ("limit", "50"),
+            // Where it comes from can be asked of a set-aside memory too.
+            ("with_set_aside", "true"),
+        ])
         .send()
         .await;
     let resp = match resp {

@@ -22,7 +22,10 @@
 //!    CE-track in-process config restart — so the top `PERSIST_CAP` entries
 //!    are saved on shutdown and reloaded on boot, keeping hot queries warm
 //!    across restarts. A genuinely-novel query's first embed is still
-//!    irreducible; persistence only spares repeats.
+//!    irreducible; persistence only spares repeats. Only a query typed into a
+//!    search is saved. Recall, the context pack and the search in past sessions
+//!    get whole messages, which can hold a secret: those stay in memory
+//!    ([`embed_query_in_memory`]).
 //!
 //! **While a model loads** ([`QueryEmbedCache::model_starts`]) a query that
 //! is not cached fails at once and its route answers by keyword: the daemon
@@ -66,7 +69,8 @@ const PERSIST_CAP: usize = 256;
 
 /// On-disk schema version for the persisted cache file. Bump on a
 /// format-incompatible change so `load_or_new` can reject old files.
-const PERSIST_VERSION: u32 = 1;
+/// 2: a file of version 1 can hold whole messages, so it is deleted.
+const PERSIST_VERSION: u32 = 2;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct CacheKey {
@@ -74,8 +78,16 @@ struct CacheKey {
     query: String,
 }
 
+struct Entry {
+    key: CacheKey,
+    vec: Vec<f32>,
+    /// May be written to the disk. Once true it stays true: the same words
+    /// were typed into a search.
+    keep: bool,
+}
+
 pub struct QueryEmbedCache {
-    inner: Mutex<VecDeque<(CacheKey, Vec<f32>)>>,
+    inner: Mutex<VecDeque<Entry>>,
     capacity: usize,
     /// Models the daemon began to load at its start, each alive until it is
     /// loaded.
@@ -124,20 +136,24 @@ impl QueryEmbedCache {
         g.get(model).is_some_and(|w| w.strong_count() > 0)
     }
 
-    fn get(&self, key: &CacheKey) -> Option<Vec<f32>> {
+    /// `keep`: the caller allows the query on the disk.
+    fn get(&self, key: &CacheKey, keep: bool) -> Option<Vec<f32>> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pos = g.iter().position(|(k, _)| k == key)?;
-        let entry = g.remove(pos).expect("position just located");
-        g.push_front(entry.clone());
-        Some(entry.1)
+        let pos = g.iter().position(|e| e.key == *key)?;
+        let mut entry = g.remove(pos).expect("position just located");
+        entry.keep |= keep;
+        let vec = entry.vec.clone();
+        g.push_front(entry);
+        Some(vec)
     }
 
-    fn put(&self, key: CacheKey, vec: Vec<f32>) {
+    fn put(&self, key: CacheKey, vec: Vec<f32>, keep: bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = g.iter().position(|(k, _)| *k == key) {
-            g.remove(pos);
+        let mut entry = Entry { key, vec, keep };
+        if let Some(pos) = g.iter().position(|e| e.key == entry.key) {
+            entry.keep |= g.remove(pos).is_some_and(|old| old.keep);
         }
-        g.push_front((key, vec));
+        g.push_front(entry);
         while g.len() > self.capacity {
             g.pop_back();
         }
@@ -157,7 +173,8 @@ impl QueryEmbedCache {
     /// without this, previously-hot queries re-pay the full embed after any
     /// restart. Best-effort: a missing file (first boot) or a corrupt/old-
     /// version file → an empty cache + a `warn!`, never fatal (mirrors
-    /// `load_memory_policy`). Called from `KbHandles::new`, before any kb /
+    /// `load_memory_policy`). A file that is not used is deleted, because it
+    /// can hold whole messages. Called from `KbHandles::new`, before any kb /
     /// embedder exists — it needs neither.
     pub fn load_or_new(capacity: usize, path: &Path) -> Self {
         let cache = Self::new(capacity);
@@ -167,10 +184,15 @@ impl QueryEmbedCache {
         };
         let parsed: PersistedCache = match serde_json::from_slice::<PersistedCache>(&bytes) {
             Ok(p) if p.version == PERSIST_VERSION => p,
-            Ok(_) => return cache, // older/newer schema — start clean
+            Ok(_) => {
+                // older/newer schema — start clean
+                drop_file(path);
+                return cache;
+            }
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e,
                     "query-embed cache: unreadable file, starting empty");
+                drop_file(path);
                 return cache;
             }
         };
@@ -187,33 +209,35 @@ impl QueryEmbedCache {
             let Some(model) = model_info(&entry.model).map(|m| m.name) else {
                 continue;
             };
-            g.push_back((
-                CacheKey {
+            g.push_back(Entry {
+                key: CacheKey {
                     model,
                     query: entry.query,
                 },
-                entry.vec,
-            ));
+                vec: entry.vec,
+                keep: true,
+            });
         }
         drop(g);
         cache
     }
 
-    /// Atomically persist the most-recently-used `PERSIST_CAP` entries to
-    /// `path` so they survive a restart. Snapshots under the lock then writes
+    /// Atomically persist the most-recently-used `PERSIST_CAP` entries that may
+    /// be kept to `path` so they survive a restart. Snapshots under the lock then writes
     /// OUTSIDE it (a multi-MB file write must not stall in-flight searches).
-    /// An empty cache writes nothing (leaves any prior file untouched). Uses
+    /// With no such entry it writes nothing (leaves any prior file untouched). Uses
     /// `fsx::write_atomic_private` (tmp + rename + parent fsync), so a crash
     /// mid-write can't leave a torn file the next boot would choke on.
     pub fn save(&self, path: &Path) -> Result<()> {
         let entries: Vec<PersistedEntry> = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.iter()
+                .filter(|e| e.keep)
                 .take(PERSIST_CAP)
-                .map(|(k, v)| PersistedEntry {
-                    model: k.model.to_string(),
-                    query: k.query.clone(),
-                    vec: v.clone(),
+                .map(|e| PersistedEntry {
+                    model: e.key.model.to_string(),
+                    query: e.key.query.clone(),
+                    vec: e.vec.clone(),
                 })
                 .collect()
         };
@@ -227,6 +251,13 @@ impl QueryEmbedCache {
         let bytes = serde_json::to_vec(&doc)
             .map_err(|e| Error::Storage(format!("serialize embed cache: {e}")))?;
         kb_core::fsx::write_atomic_private(path, &bytes)
+    }
+}
+
+fn drop_file(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::warn!(path = %path.display(), error = %e,
+            "query-embed cache: the old file could not be deleted");
     }
 }
 
@@ -291,7 +322,8 @@ pub(crate) fn embedder_model_name(embedder: &Arc<Mutex<Embedder>>) -> &'static s
 /// and a hit takes none at all. On miss, [`kb_core::embed::QueryLaneGuard`]
 /// is entered before that lock; `embed_one` then runs inside `spawn_blocking`
 /// so the IPC round-trip doesn't pin a tokio worker thread, and the vector
-/// is written back to the cache.
+/// is written back to the cache, which writes the query to the disk
+/// ([`QueryEmbedCache::save`]): only for words typed into a search.
 pub async fn embed_query(
     cache: &Arc<QueryEmbedCache>,
     embedder: &Arc<Mutex<Embedder>>,
@@ -300,9 +332,17 @@ pub async fn embed_query(
     embed_query_keeping(cache, embedder, query, true).await
 }
 
-/// [`embed_query`]. Without `keep` a vector made here is not put into the
-/// cache, whose queries are written to the disk ([`QueryEmbedCache::save`]).
-pub(crate) async fn embed_query_keeping(
+/// [`embed_query`] for a text that can be a whole message, or a session: it is
+/// remembered until the daemon stops, and never written to the disk.
+pub(crate) async fn embed_query_in_memory(
+    cache: &Arc<QueryEmbedCache>,
+    embedder: &Arc<Mutex<Embedder>>,
+    query: &str,
+) -> Result<EmbedOutcome> {
+    embed_query_keeping(cache, embedder, query, false).await
+}
+
+async fn embed_query_keeping(
     cache: &Arc<QueryEmbedCache>,
     embedder: &Arc<Mutex<Embedder>>,
     query: &str,
@@ -316,7 +356,7 @@ pub(crate) async fn embed_query_keeping(
         query: query.to_string(),
     };
 
-    if let Some(vec) = cache.get(&key) {
+    if let Some(vec) = cache.get(&key, keep) {
         return Ok(EmbedOutcome {
             vec,
             embed_ms: 0,
@@ -350,9 +390,7 @@ pub(crate) async fn embed_query_keeping(
     .map_err(|e| Error::Storage(format!("embed task join: {e}")))??;
     let embed_ms = started.elapsed().as_millis() as u64;
 
-    if keep {
-        cache.put(key, result.clone());
-    }
+    cache.put(key, result.clone(), keep);
     Ok(EmbedOutcome {
         vec: result,
         embed_ms,
@@ -396,7 +434,7 @@ pub async fn warm_memory_query_cache(
         };
         // Hit: touch the LRU and take no embedder lock. A fully warm cache
         // returns below without entering the query lane.
-        if cache.get(&key).is_none() {
+        if cache.get(&key, true).is_none() {
             pending.push(*query);
         }
     }
@@ -429,6 +467,7 @@ pub async fn warm_memory_query_cache(
                 query: query.to_string(),
             },
             vec,
+            true,
         );
     }
     tracing::info!(
@@ -455,7 +494,7 @@ mod tests {
     fn empty_cache_misses() {
         let c = QueryEmbedCache::new(4);
         assert!(c.is_empty());
-        assert!(c.get(&key("bge-small-en-v1.5", "rust")).is_none());
+        assert!(c.get(&key("bge-small-en-v1.5", "rust"), true).is_none());
     }
 
     /// While a model loads the thread that loads it holds the embedder, so a
@@ -468,7 +507,7 @@ mod tests {
         let embedder = Embedder::deferred_ipc(model, dir.path().to_path_buf(), 19).unwrap();
         let embedder = Arc::new(Mutex::new(embedder));
         embedder_model_name(&embedder);
-        c.put(key(model, "known"), vec![1.0]);
+        c.put(key(model, "known"), vec![1.0], true);
         assert!(!c.is_starting(model));
 
         let loading = c.model_starts(model);
@@ -490,9 +529,9 @@ mod tests {
     #[test]
     fn hit_returns_stored_vector() {
         let c = QueryEmbedCache::new(4);
-        c.put(key("bge-small-en-v1.5", "rust"), vec![1.0, 2.0]);
+        c.put(key("bge-small-en-v1.5", "rust"), vec![1.0, 2.0], true);
         assert_eq!(
-            c.get(&key("bge-small-en-v1.5", "rust")),
+            c.get(&key("bge-small-en-v1.5", "rust"), true),
             Some(vec![1.0, 2.0])
         );
     }
@@ -500,33 +539,33 @@ mod tests {
     #[test]
     fn model_scopes_cache_keys() {
         let c = QueryEmbedCache::new(4);
-        c.put(key("bge-small-en-v1.5", "rust"), vec![1.0]);
+        c.put(key("bge-small-en-v1.5", "rust"), vec![1.0], true);
         // Different model name → cache miss even though the query matches.
-        assert!(c.get(&key("bge-base-en-v1.5", "rust")).is_none());
+        assert!(c.get(&key("bge-base-en-v1.5", "rust"), true).is_none());
     }
 
     #[test]
     fn lru_evicts_least_recently_used() {
         let c = QueryEmbedCache::new(2);
-        c.put(key("m", "a"), vec![1.0]);
-        c.put(key("m", "b"), vec![2.0]);
+        c.put(key("m", "a"), vec![1.0], true);
+        c.put(key("m", "b"), vec![2.0], true);
         // Touch "a" so it's MRU.
-        assert_eq!(c.get(&key("m", "a")), Some(vec![1.0]));
-        c.put(key("m", "c"), vec![3.0]);
+        assert_eq!(c.get(&key("m", "a"), true), Some(vec![1.0]));
+        c.put(key("m", "c"), vec![3.0], true);
         // "b" was LRU → evicted.
-        assert!(c.get(&key("m", "b")).is_none());
-        assert_eq!(c.get(&key("m", "a")), Some(vec![1.0]));
-        assert_eq!(c.get(&key("m", "c")), Some(vec![3.0]));
+        assert!(c.get(&key("m", "b"), true).is_none());
+        assert_eq!(c.get(&key("m", "a"), true), Some(vec![1.0]));
+        assert_eq!(c.get(&key("m", "c"), true), Some(vec![3.0]));
         assert_eq!(c.len(), 2);
     }
 
     #[test]
     fn put_same_key_twice_does_not_grow() {
         let c = QueryEmbedCache::new(4);
-        c.put(key("m", "a"), vec![1.0]);
-        c.put(key("m", "a"), vec![9.0]);
+        c.put(key("m", "a"), vec![1.0], true);
+        c.put(key("m", "a"), vec![9.0], true);
         assert_eq!(c.len(), 1);
-        assert_eq!(c.get(&key("m", "a")), Some(vec![9.0]));
+        assert_eq!(c.get(&key("m", "a"), true), Some(vec![9.0]));
     }
 
     #[test]
@@ -542,19 +581,19 @@ mod tests {
         let path = tmp.path().join("ec.json");
         let c = QueryEmbedCache::new(8);
         // Real model names so the load-time model_info intern keeps them.
-        c.put(key("bge-small-en-v1.5", "alpha"), vec![0.1, 0.2, 0.3]);
-        c.put(key("bge-small-en-v1.5", "beta"), vec![0.4, 0.5, 0.6]);
+        c.put(key("bge-small-en-v1.5", "alpha"), vec![0.1, 0.2, 0.3], true);
+        c.put(key("bge-small-en-v1.5", "beta"), vec![0.4, 0.5, 0.6], true);
         c.save(&path).unwrap();
 
         let loaded = QueryEmbedCache::load_or_new(8, &path);
         assert_eq!(loaded.len(), 2);
         assert_eq!(
-            loaded.get(&key("bge-small-en-v1.5", "alpha")),
+            loaded.get(&key("bge-small-en-v1.5", "alpha"), true),
             Some(vec![0.1, 0.2, 0.3]),
             "f32 vectors round-trip bit-exactly through JSON"
         );
         assert_eq!(
-            loaded.get(&key("bge-small-en-v1.5", "beta")),
+            loaded.get(&key("bge-small-en-v1.5", "beta"), true),
             Some(vec![0.4, 0.5, 0.6])
         );
     }
@@ -572,19 +611,55 @@ mod tests {
         assert!(QueryEmbedCache::load_or_new(4, &oldver).is_empty());
     }
 
+    /// A file of version 1 can hold whole messages. Nothing may be saved again
+    /// for a long time, so the start itself deletes it.
+    #[test]
+    fn a_file_that_can_hold_messages_is_deleted_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ec.json");
+        let entry = r#"{"model":"bge-small-en-v1.5","query":"a whole message","vec":[1.0]}"#;
+        std::fs::write(&path, format!(r#"{{"version":1,"entries":[{entry}]}}"#)).unwrap();
+        assert!(QueryEmbedCache::load_or_new(4, &path).is_empty());
+        assert!(!path.exists());
+
+        let c = QueryEmbedCache::new(4);
+        c.put(key("bge-small-en-v1.5", "typed"), vec![1.0], true);
+        c.save(&path).unwrap();
+        assert_eq!(QueryEmbedCache::load_or_new(4, &path).len(), 1);
+        assert!(path.exists(), "the new file stays");
+    }
+
+    /// Messages take no place of the queries that are saved.
+    #[test]
+    fn messages_do_not_push_a_typed_query_out_of_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ec.json");
+        let c = QueryEmbedCache::new(DEFAULT_CAPACITY);
+        c.put(key("bge-small-en-v1.5", "typed"), vec![1.0], true);
+        for n in 0..PERSIST_CAP {
+            let message = format!("message {n}");
+            c.put(key("bge-small-en-v1.5", &message), vec![2.0], false);
+        }
+        c.save(&path).unwrap();
+        let loaded = QueryEmbedCache::load_or_new(DEFAULT_CAPACITY, &path);
+        assert_eq!(loaded.len(), 1);
+        let typed = key("bge-small-en-v1.5", "typed");
+        assert_eq!(loaded.get(&typed, true), Some(vec![1.0]));
+    }
+
     #[test]
     fn load_skips_entries_for_unknown_models() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("ec.json");
         // A made-up model must be dropped; the valid one kept.
-        let json = r#"{"version":1,"entries":[
+        let json = r#"{"version":2,"entries":[
             {"model":"made-up-model-xyz","query":"q","vec":[1.0]},
             {"model":"bge-small-en-v1.5","query":"q","vec":[2.0]}
         ]}"#;
         std::fs::write(&path, json).unwrap();
         let c = QueryEmbedCache::load_or_new(8, &path);
         assert_eq!(c.len(), 1, "unknown-model entry is dropped on load");
-        assert_eq!(c.get(&key("bge-small-en-v1.5", "q")), Some(vec![2.0]));
+        assert_eq!(c.get(&key("bge-small-en-v1.5", "q"), true), Some(vec![2.0]));
     }
 
     #[test]
@@ -596,20 +671,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("ec.json");
         let c = QueryEmbedCache::new(8);
-        c.put(key("bge-base-en-v1.5", "same query"), vec![1.0; 4]);
+        c.put(key("bge-base-en-v1.5", "same query"), vec![1.0; 4], true);
         c.put(
             key("jina-embeddings-v2-base-code", "same query"),
             vec![2.0; 4],
+            true,
         );
         c.save(&path).unwrap();
 
         let loaded = QueryEmbedCache::load_or_new(8, &path);
         assert_eq!(
-            loaded.get(&key("bge-base-en-v1.5", "same query")),
+            loaded.get(&key("bge-base-en-v1.5", "same query"), true),
             Some(vec![1.0; 4])
         );
         assert_eq!(
-            loaded.get(&key("jina-embeddings-v2-base-code", "same query")),
+            loaded.get(&key("jina-embeddings-v2-base-code", "same query"), true),
             Some(vec![2.0; 4]),
             "same-dim different-model vectors must not collide after reload"
         );
@@ -662,7 +738,7 @@ done
         let model = embedder_model_name(&embedder);
         assert_eq!(model, "bge-small-en-v1.5");
         let cache = Arc::new(QueryEmbedCache::new(4));
-        cache.put(key(model, "cached-query"), vec![9.0]);
+        cache.put(key(model, "cached-query"), vec![9.0], true);
 
         // Hit: hold the embedder mutex. embed_query must return without it.
         let hold = embedder.lock().unwrap_or_else(|e| e.into_inner());
@@ -720,22 +796,35 @@ done
         assert!(!miss.cache_hit);
         assert_eq!(miss.vec, vec![0.1, 0.2, 0.3]);
         assert_eq!(kb_core::embed::pending_query_count(model), before);
-        assert!(cache.get(&key(model, "novel-query")).is_some());
+        assert!(cache.get(&key(model, "novel-query"), true).is_some());
 
-        // A query that is not to be kept is answered, and is in no file.
+        // A message is answered and remembered, and is in no file, until the
+        // same words are typed into a search.
         let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let once = rt.block_on(embed_query_keeping(&cache, &embedder, "said-once", false));
-        assert_eq!(once.expect("embed").vec, vec![0.1, 0.2, 0.3]);
         let file = dir.path().join("ec.json");
-        cache.save(&file).unwrap();
-        let saved = std::fs::read_to_string(&file).unwrap();
-        assert!(saved.contains("novel-query") && !saved.contains("said-once"));
+        let saved = || {
+            cache.save(&file).unwrap();
+            std::fs::read_to_string(&file).unwrap()
+        };
+        let said = |cache_hit: bool| {
+            let once = rt.block_on(embed_query_in_memory(&cache, &embedder, "said-once"));
+            let once = once.expect("embed");
+            assert_eq!(once.vec, vec![0.1, 0.2, 0.3]);
+            assert_eq!(once.cache_hit, cache_hit);
+        };
+        said(false);
+        said(true);
+        assert!(saved().contains("novel-query") && !saved().contains("said-once"));
+        let typed = rt.block_on(embed_query(&cache, &embedder, "said-once"));
+        assert!(typed.expect("embed").cache_hit);
+        said(true);
+        assert!(saved().contains("said-once"));
 
         // Warm-start hits: probes already cached must return without the
         // embedder mutex, and must not enter the query lane.
         let warm_cache = Arc::new(QueryEmbedCache::new(8));
         for q in MEMORY_WARM_QUERIES {
-            warm_cache.put(key(model, q), vec![4.0, 5.0, 6.0]);
+            warm_cache.put(key(model, q), vec![4.0, 5.0, 6.0], true);
         }
         let hold = embedder.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();

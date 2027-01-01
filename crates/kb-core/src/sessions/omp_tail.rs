@@ -81,6 +81,8 @@ const TODO_TASKS: usize = 100;
 const TODO_TEXT_CHARS: usize = 200;
 /// Characters of a todo status kept.
 const TODO_STATUS_CHARS: usize = 32;
+/// Characters of the title of another session kept.
+const PEER_NAME_CHARS: usize = 300;
 /// Tool intents remembered (oldest forgotten first).
 const INTENTS_CAP: usize = 4096;
 /// Response ids remembered (oldest forgotten first).
@@ -485,7 +487,12 @@ impl OmpTailTranslator {
         }
         if !matches!(
             kind,
-            "message" | "compaction" | "custom" | "model_change" | "branch_summary"
+            "message"
+                | "compaction"
+                | "custom"
+                | "custom_message"
+                | "model_change"
+                | "branch_summary"
         ) {
             return;
         }
@@ -496,6 +503,7 @@ impl OmpTailTranslator {
             "message" => self.message(&entry, &ent.id),
             "compaction" => Some(self.compaction(&entry, &ent.id)),
             "custom" => self.custom(&entry, &ent.id),
+            "custom_message" => self.peer_message(&entry, &ent.id),
             "branch_summary" => self.branch_summary(&entry, &ent.id),
             _ => {
                 self.model = field(&entry, "model").cloned();
@@ -777,6 +785,32 @@ impl OmpTailTranslator {
         let mut ev = self.event(entry_ts(entry), "system");
         put(&mut ev, "subtype", Value::from("branch_summary"));
         put(&mut ev, "content", Value::from(text));
+        if let Some(uuid) = self.line_uuid(id) {
+            put(&mut ev, "uuid", Value::String(uuid));
+        }
+        Some(ev)
+    }
+
+    /// PEERMSG: what another session sent, as the attachment Claude Code writes
+    /// for the same thing. Only that has a label for its sender: a helper of
+    /// this session has none. Every other custom message is dropped.
+    fn peer_message(&self, entry: &Value, id: &str) -> Option<Map<String, Value>> {
+        if entry["customType"] != "irc:incoming" {
+            return None;
+        }
+        let details = entry.get("details")?;
+        let text_at = |key: &str| Some(str_field(details, key)).filter(|s| !s.is_empty());
+        let name = cut(text_at("fromLabel")?, PEER_NAME_CHARS);
+        let mut origin = Map::new();
+        put(&mut origin, "kind", Value::from("peer"));
+        put(&mut origin, "name", Value::from(name));
+        put(&mut origin, "body", Value::from(text_at("message")?));
+        let mut att = Map::new();
+        put(&mut att, "type", Value::from("queued_command"));
+        put(&mut att, "isMeta", Value::Bool(true));
+        put(&mut att, "origin", Value::Object(origin));
+        let mut ev = self.event(entry_ts(entry), "attachment");
+        put(&mut ev, "attachment", Value::Object(att));
         if let Some(uuid) = self.line_uuid(id) {
             put(&mut ev, "uuid", Value::String(uuid));
         }
@@ -1445,6 +1479,13 @@ fn typed_result(tool: &str, details: Option<&Value>) -> Option<Value> {
     if tool.eq_ignore_ascii_case("todo") {
         let phases = field(details, "phases")?.as_array()?;
         return Some(one("ompTodos", Value::Array(todo_tasks(phases))));
+    }
+    // PEERMSG: a message that went to another session, by the title of it.
+    if tool.eq_ignore_ascii_case("write") {
+        let message = field(details, "message")?;
+        let to = str_field(message, "toLabel");
+        let sent = str_field(message, "op") == "send" && !to.is_empty();
+        return sent.then(|| one("ompSentTo", Value::from(cut(to, PEER_NAME_CHARS))));
     }
     None
 }

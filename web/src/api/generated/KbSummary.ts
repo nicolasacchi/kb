@@ -53,6 +53,11 @@ code_repos?: { [key in string]: string },
  */
 embedding_model: string | null, 
 /**
+ * Documents that still have the vector of an earlier model, after the
+ * model was changed. `kb reindex` makes them again. OMITTED at 0.
+ */
+vectors_behind?: number, 
+/**
  * ux-01 — `[kb.foo] project_slugs`: repo basenames aliased onto this
  * corpus. Always an array, empty when unset (unlike `code_repos`, which
  * is omitted), so a client can tell "daemon knows no alias" from "daemon

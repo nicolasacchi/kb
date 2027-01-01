@@ -1,7 +1,8 @@
 // RAILNOW — the Now tab of the terminal's right panel: one calm column of
-// labelled sections (needs-you, activity, latest answer, asks for you, sibling
-// terminals, session stats), each from data the page already holds and
-// each stating its freshness. A verified session leads with its pulse, the same
+// labelled sections (the questions that wait for him, needs-you, activity, latest
+// answer, the other sessions of the project, notes for all agents, session
+// stats), each from data the page already holds and stating its freshness where
+// that is not plain. A verified session leads with its pulse, the same
 // facts as graphics (NowPulse). Every string from a session or slate is a text
 // node. No xterm import, no new stream and no timer that fetches (the one
 // client tick only re-words "4m ago" labels). Model, context, cost and branch
@@ -17,13 +18,11 @@ import { useDocsDoor } from "../../../lib/projectHere";
 import { useNowTick } from "../../../hooks/useNowTick";
 import { useSnoozedRows } from "../../../hooks/useSnoozedRows";
 import { useSessionCard } from "../../../hooks/useSessionCard";
-import { useSlateBoard } from "../../../hooks/useSlates";
 import { useTerms } from "../../useTerms";
 import { useTermAttention } from "../../notify/attention";
 import { focusOnOpen } from "../../focusIntent";
 import { BACKGROUND_WORK_LINE } from "../../hub/activity";
 import { PresumedCaption } from "../../BindingChip";
-import { useTermProject } from "../../useTermProject";
 import { openTerminal } from "../../split/splitPage";
 import { AgentsLine, agentsLineParts } from "../../agents/AgentsLine";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
@@ -35,12 +34,17 @@ import { PermissionCard } from "../../../components/permission/PermissionCard";
 import { factsOfRow, type PermissionFacts } from "../../../lib/permissionWords";
 import { useTermRail } from "../context";
 import { BrowserLine } from "../../browser/BrowserDoor";
-import { isOpenAsk, splitAsks } from "../board/boardRows";
-import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection } from "./nowModel";
+import { buildHubUrl } from "../../hub/termHub";
+import { Notes } from "./Notes";
+import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SiblingView } from "./nowModel";
 import { NowPulse } from "./NowPulse";
 import { OmpChecklist } from "./OmpChecklist";
 import { NowQueueSeam } from "./NowQueueSeam";
+import { Questions } from "./Questions";
+import { useNowBoard } from "./useNowBoard";
 import "./nowRail.css";
+
+const NO_CARDS: never[] = [];
 
 const NEEDS_LABEL: Record<NeedsView["kind"], string> = {
   permission: "Permission needed",
@@ -49,17 +53,7 @@ const NEEDS_LABEL: Record<NeedsView["kind"], string> = {
   waiting: "Waiting for you",
 };
 
-function Head({
-  title,
-  fresh,
-  id,
-  action,
-}: {
-  title: string;
-  fresh: string;
-  id: string;
-  action?: ReactElement | null;
-}): ReactElement {
+function Head({ title, fresh, id }: { title: string; fresh: string; id: string }): ReactElement {
   return (
     <header className="kb-nowrail__sechead">
       <h3 className="kb-panel__title">{title}</h3>
@@ -68,7 +62,6 @@ function Head({
           {fresh}
         </span>
       ) : null}
-      {action ?? null}
     </header>
   );
 }
@@ -85,14 +78,12 @@ function Body({
   live,
   permission,
   onOpen,
-  onOpenBoard,
 }: {
   s: NowSection;
   /** PERMCARD: the facts of the permission that is asked; null for any other question. */
   permission: PermissionFacts | null;
   live: LiveAgents;
   onOpen: (e: MouseEvent, termId: string) => void;
-  onOpenBoard?: () => void;
 }): ReactElement | null {
   switch (s.id) {
     case "needs":
@@ -162,53 +153,21 @@ function Body({
           {s.text}
         </p>
       );
-    case "asks":
-      return s.open.length === 0 ? (
-        <p className="kb-nowrail__none" data-testid="now-asks-none">
-          None open.
-        </p>
-      ) : (
-        <div>
-          <p className="kb-nowrail__lead" data-testid="now-asks-count">
-            {s.open.length} open {s.open.length === 1 ? "ask" : "asks"} for you.
-            {onOpenBoard ? null : " Open the Board tab to answer."}
-          </p>
-          <ul className="kb-nowrail__list" role="list">
-            {s.open.map((c) => (
-              <li key={c.seq} data-testid="now-ask">
-                {c.line}
-              </li>
-            ))}
-          </ul>
-        </div>
-      );
     case "siblings":
-      return s.siblings.length === 0 ? (
-        <p className="kb-nowrail__none" data-testid="now-siblings-none">
-          No other terminals on this project.
-        </p>
-      ) : (
+      return (
         <ul className="kb-nowrail__list" role="list">
-          {s.siblings.map((x) => (
-            <li key={x.id}>
-              <button
-                type="button"
-                className="kb-nowrail__sib"
-                data-testid="now-sibling"
-                data-term={x.id}
-                data-mark={x.mark ?? undefined}
-                onClick={(e) => onOpen(e, x.id)}
-              >
-                <span className="kb-nowrail__sibtitle" dir="auto">
-                  {x.title}
-                </span>
-                <span className="kb-nowrail__muted">
-                  {x.harness} - {x.state}
-                  {x.mark === "asks" ? " - asking" : x.mark === "finished" ? " - finished" : ""}
-                </span>
-              </button>
+          {s.siblings.rows.map((x) => (
+            <li key={x.id ?? x.sid}>
+              <Sibling x={x} onOpen={onOpen} />
             </li>
           ))}
+          {s.siblings.more > 0 ? (
+            <li>
+              <Link className="kb-nowrail__more" data-testid="now-siblings-more" to={buildHubUrl({ scope: s.siblings.project === null ? null : { project: s.siblings.project } })}>
+                {s.siblings.more} more
+              </Link>
+            </li>
+          ) : null}
         </ul>
       );
     case "stats":
@@ -229,13 +188,46 @@ function Body({
           ))}
         </dl>
       );
+    case "notes":
     case "queue":
       return null;
   }
 }
 
+/** A session beside this one. Always two lines of one height. */
+function Sibling({ x, onOpen }: { x: SiblingView; onOpen: (e: MouseEvent, termId: string) => void }): ReactElement {
+  const lines = (
+    <>
+      <span className="kb-nowrail__sibline">
+        <span className="kb-nowrail__sibtitle" dir="auto">
+          {x.title}
+        </span>
+        <span className="kb-nowrail__sibstate" data-tone={x.tone}>
+          {x.state}
+        </span>
+      </span>
+      <span className="kb-nowrail__sibwhat" data-testid="now-sibling-line" data-tone={x.lineTone}>
+        {x.line}
+      </span>
+    </>
+  );
+  const { id } = x;
+  if (id === null) {
+    return (
+      <Link className="kb-nowrail__sib" data-testid="now-sibling" data-outside="1" title={x.tip} to={`/sessions/${encodeURIComponent(x.sid ?? "")}`}>
+        {lines}
+      </Link>
+    );
+  }
+  return (
+    <button type="button" className="kb-nowrail__sib" data-testid="now-sibling" data-term={id} data-mark={x.mark ?? undefined} title={x.tip} onClick={(e) => onOpen(e, id)}>
+      {lines}
+    </button>
+  );
+}
+
 export function NowRail(): ReactElement {
-  const { termId, harness, sid, presumed, selectTab } = useTermRail();
+  const { termId, harness, sid, presumed } = useTermRail();
   const navigate = useNavigate();
   const nowMs = useNowTick(30_000);
   const docs = useDocsDoor("terminal", termId);
@@ -248,10 +240,8 @@ export function NowRail(): ReactElement {
   // The conversation is only needed to word a pending question: skip the read
   // unless the session is blocked (the Conversation tab shares the same key).
   const conv = useConversation(rowAsks(needsRow) && !presumed ? sid : undefined);
-  // BINDFIX: the project is the folder's, a verified session's, or the cwd's name (never a presumed session's).
-  const { project } = useTermProject();
-  const { board } = useSlateBoard(project ?? "");
-  const { terms, isError } = useTerms();
+  const { slug, board, readUnix, missing, closed, unreadable, settled, waits, retry } = useNowBoard();
+  const { terms, isLoading: termsLoading, isError } = useTerms();
   const marks = useTermAttention();
   const phone = usePhonePanel();
   const working = isWorkingRow(row ?? undefined);
@@ -259,7 +249,8 @@ export function NowRail(): ReactElement {
   const verified = presumed ? undefined : sid;
   const agents = useTermAgents(termId, verified, { working, background: row?.background?.agent ?? 0 });
 
-  const asks = useMemo(() => (board ? splitAsks(board.sections.ask).forYou.filter(isOpenAsk) : null), [board]);
+  const takes = board?.sections.take ?? NO_CARDS;
+  const notes = board !== undefined || (missing && !closed);
   const nowUnix = Math.floor(nowMs / 1000);
   const model = useMemo(
     () =>
@@ -270,7 +261,10 @@ export function NowRail(): ReactElement {
         needsRow,
         card,
         conv: conv.data?.kind === "ok" ? conv.data.conversation : null,
-        asks,
+        waits,
+        takes,
+        boardUnix: readUnix,
+        notes,
         terms,
         termsOk: !isError,
         live,
@@ -278,8 +272,15 @@ export function NowRail(): ReactElement {
         presumed,
         nowUnix,
       }),
-    [termId, sid, row, needsRow, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
+    [termId, sid, row, needsRow, card, conv.data, waits, takes, readUnix, notes, terms, isError, live, marks, presumed, nowUnix],
   );
+
+  // The sessions whose question a row here points at: it is answered in their own terminal.
+  const elsewhere = useMemo(() => {
+    const beside = model.sections.find((s) => s.id === "siblings");
+    const rows = beside?.id === "siblings" ? beside.siblings.rows : [];
+    return new Set(rows.flatMap((r) => (r.id !== null && r.sid !== null ? [r.sid] : [])));
+  }, [model]);
 
   const permission = useMemo(() => (needsRow !== null && asksPermission(needsRow) ? factsOfRow(needsRow, needsRow.harness) : null), [needsRow]);
 
@@ -291,6 +292,10 @@ export function NowRail(): ReactElement {
   return (
     <div className="kb-nowrail" data-testid="now-rail" data-linked={model.linked ? "1" : "0"}>
       {presumed ? <PresumedCaption className="kb-nowrail__muted" /> : null}
+      {/* Drawn once the terminals are known too: a question of another one would stand here for a moment. */}
+      {slug !== null && settled && !termsLoading ? (
+        <Questions key={slug} termId={termId} slug={slug} waits={waits} readUnix={readUnix} nowUnix={nowUnix} sid={verified} elsewhere={elsewhere} terms={terms} termsOk={!isError} live={live} />
+      ) : null}
       {!model.linked ? (
         <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
@@ -301,22 +306,12 @@ export function NowRail(): ReactElement {
           {s.id === "activity" && harness === "omp" && sid && !presumed ? <OmpChecklist termId={termId} sid={sid} row={row} /> : null}
           {s.id === "queue" ? (
             <NowQueueSeam />
+          ) : s.id === "notes" ? (
+            slug !== null ? <Notes key={slug} termId={termId} slug={slug} board={board} readUnix={readUnix} nowUnix={nowUnix} /> : null
           ) : (
             <section className="kb-nowrail__section" data-testid={`now-sec-${s.id}`} aria-label={s.title}>
-              <Head
-                id={s.id}
-                title={s.title}
-                fresh={s.fresh}
-                action={
-                  // VIS2: the door to the Board is a quiet link on the section's header row.
-                  s.id === "asks" && s.open.length > 0 && selectTab ? (
-                    <button type="button" className="kb-nowrail__link" data-testid="now-open-board" onClick={() => selectTab("board")}>
-                      Open in Board
-                    </button>
-                  ) : null
-                }
-              />
-              <Body s={s} permission={permission} live={{ phone, agents: verified ? agents : NO_AGENTS, nowMs }} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
+              <Head id={s.id} title={s.title} fresh={s.fresh} />
+              <Body s={s} permission={permission} live={{ phone, agents: verified ? agents : NO_AGENTS, nowMs }} onOpen={open} />
             </section>
           )}
         </Fragment>
@@ -326,6 +321,20 @@ export function NowRail(): ReactElement {
         <p className="kb-nowrail__docs">
           <Link to={docs.to} title={docs.title} data-testid="now-project-docs">
             {docs.text}
+          </Link>
+        </p>
+      ) : null}
+      {unreadable ? (
+        <p className="kb-nowrail__docs" data-testid="now-board-unreadable">
+          Could not read the board.{" "}
+          <button type="button" className="kb-panel__btn" data-testid="now-board-retry" onClick={retry}>
+            Try again
+          </button>
+        </p>
+      ) : slug !== null && (board !== undefined || closed) ? (
+        <p className="kb-nowrail__docs">
+          <Link to={`/slates/${encodeURIComponent(slug)}`} data-testid="now-board">
+            Everything on the board{closed ? " (closed)" : ""}
           </Link>
         </p>
       ) : null}

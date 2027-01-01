@@ -7,9 +7,10 @@
 //! transcript record itself.
 //!
 //! What it never prints: thinking, system reminders, raw records, time gaps,
-//! the text of a memory injection (one fixed line instead), a call to one of
-//! kb's own tools, and the result of any other call that asked kb
-//! ([`asked_kb`], best effort) or whose input is too long to tell.
+//! the text of a memory injection or of a message between two sessions (one
+//! fixed line instead), a call to one of kb's own tools, and the result of any
+//! other call that asked kb ([`asked_kb`], best effort) or whose input is too
+//! long to tell.
 //!
 //! Every string is scrubbed BEFORE it is cut, block by block, so a secret
 //! split by a cut cannot survive half-masked.
@@ -25,6 +26,9 @@ use std::borrow::Cow;
 
 /// The line printed in place of a memory injection.
 pub const MEMORY_LINE: &str = "[notes from kb's memory were given to the agent here: not shown]";
+/// The line printed in place of a message between this session and another one:
+/// the guest was not given the other session (PEERMSG).
+pub const PEER_LINE: &str = "[a message between two sessions: not shown]";
 /// The line printed in place of a call to one of kb's own tools: its input can
 /// be the text of a memory, as its output can.
 pub const KB_CALL_LINE: &str = "[kb call: not shown]";
@@ -535,6 +539,10 @@ fn render_item(turn: &Turn, item: &Item, scrub: &dyn Fn(&str) -> String) -> Opti
             label: "note".into(),
             body: MEMORY_LINE.into(),
         },
+        Item::PeerMessage { .. } => Block {
+            label: "message".into(),
+            body: PEER_LINE.into(),
+        },
         // One string for the scrub: "the password?" and its answer are a
         // secret only together.
         Item::Decision { prompt, answer } => Block {
@@ -857,6 +865,13 @@ mod tests {
                     },
                     Item::Raw { reason: "r".into() },
                     Item::TimeGap { secs: 4 },
+                    Item::PeerMessage {
+                        sent: false,
+                        name: Some("Paint the shed".into()),
+                        text: "words of another session".into(),
+                        at: None,
+                        msg_id: None,
+                    },
                 ],
             ),
         ];
@@ -873,7 +888,10 @@ mod tests {
         assert!(r.text.contains(MEMORY_LINE));
         assert!(r.text.contains(KB_CALL_LINE));
         assert!(r.text.contains("--- mode"));
+        assert!(r.text.contains(PEER_LINE));
         for hidden in [
+            "Paint the shed",
+            "words of another session",
             "secret thought",
             "reminder text",
             "a private memory",

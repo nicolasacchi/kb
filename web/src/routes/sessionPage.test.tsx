@@ -315,6 +315,7 @@ describe("SessionPage", () => {
       "session-sec-files",
       "session-sec-decisions",
       "session-sec-commits",
+      "session-sec-similar",
       "session-sec-memory",
       "session-sec-slate",
       "session-sec-comments",
@@ -887,6 +888,35 @@ describe("SessionPage", () => {
     expect(within(sec).getByTestId("session-research").textContent).toContain("how rows are kept");
     expect(sec.textContent).toContain("showing 1 of 4");
     expect(screen.queryByTestId("session-sec-live")).toBeNull();
+  });
+
+  it("KNOW2: Similar sessions is closed, asks nothing until it is opened, and leaves the session itself out", async () => {
+    const page = mockFetch({ card: fullCard(), detail: { ...DETAIL, first_user_prompt: "why is the lock slow", project: "webshop" } });
+    const asked: string[] = [];
+    const row = (session_id: string, more: object = {}) => ({ session_id, kb: "sessions", display_name: `run ${session_id}`, age_days: 4, stale: false, committed: false, ...more });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => {
+        const u = String(url);
+        if (!u.includes("/api/sessions/recollect")) return page(url);
+        asked.push(u);
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ ms: 1, sessions: [row(SID), row("other-1", { committed: true, summary: "the lock was <b>held</b>", helper_session_id: "h1", helper_name: "explore" })] }) } as Response;
+      }),
+    );
+    renderPage();
+    const sec = (await screen.findByTestId("session-sec-similar")) as HTMLDetailsElement;
+    expect(sec.open).toBe(false);
+    await screen.findByTestId("session-page-asked");
+    expect(asked).toEqual([]);
+    sec.open = true;
+    fireEvent(sec, new Event("toggle"));
+    const list = await screen.findByTestId("session-similar");
+    expect(within(list).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/sessions/other-1"]);
+    expect(list.textContent).toContain("4 days ago, committed");
+    expect(list.textContent).toContain("Found in a sub-agent of it: explore");
+    expect(list.textContent).toContain("the lock was <b>held</b>");
+    const q = new URL(asked[0], "http://kb.test").searchParams;
+    expect([q.get("q"), q.get("project")]).toEqual(["why is the lock slow", "webshop"]);
   });
 
   it("FXA4: a failed detail fetch still shows the replay link plus an unavailable caption", async () => {

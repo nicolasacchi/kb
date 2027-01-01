@@ -42,6 +42,7 @@ use crate::runner::meta;
 use crate::runner::outside;
 use crate::runner::own_copy;
 use crate::runner::recent;
+use crate::runner::runs;
 use crate::runner::search;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tail;
@@ -79,12 +80,13 @@ pub fn parse_request(line: &[u8]) -> Result<Request, RunnerError> {
     if !obj.get("id").is_some_and(Value::is_string) {
         obj.remove("id");
     }
-    // An error of serde quotes its input, and here that can be a password. Only
+    // An error of serde quotes its input, and here that can be a password or
+    // a command. Only
     // the name of an op nobody knows is told: kb-server reads "too old" in it.
-    let hush = obj
-        .get("op")
-        .and_then(Value::as_str)
-        .is_some_and(|op| op.starts_with("browser_") && crate::wire::RUNNER_OPS.contains(&op));
+    let hush = obj.get("op").and_then(Value::as_str).is_some_and(|op| {
+        (op.starts_with("browser_") || op.starts_with("run_"))
+            && crate::wire::RUNNER_OPS.contains(&op)
+    });
     serde_json::from_value(v).map_err(|e| {
         RunnerError::BadRequest(if hush {
             "bad request: a field of it is missing, unknown or of another kind".to_string()
@@ -271,6 +273,19 @@ async fn holders_host<S: Supervisor>(runner: &Runner<S>) -> holders::Host {
     }
 }
 
+/// Close the runs of terminal `id` once it is gone, also when it was gone before
+/// anybody asked: no page shows them any more, and they have no time limit. A
+/// holder that is there, or may be, keeps its runs.
+async fn close_runs_of<S: Supervisor, T>(
+    runner: &Runner<S>,
+    id: &str,
+    ended: &Result<T, RunnerError>,
+) {
+    if let (Some(runs), Ok(_) | Err(RunnerError::NotFound(_))) = (&runner.runs, ended) {
+        runs.close_all_of(id).await;
+    }
+}
+
 /// Dispatch one parsed request against the runner.
 pub async fn dispatch<S: Supervisor>(runner: &Runner<S>, req: &Request) -> Response {
     match dispatch_inner(runner, req).await {
@@ -292,7 +307,8 @@ async fn dispatch_inner<S: Supervisor>(
         // choice only for a harness this runner accepts it for. An older
         // runner answers without the second (Claude alone), an even older
         // one `{"pong":true}` alone.
-        Request::Ping {} => Ok(json!({
+        Request::Ping {} => {
+            let mut said = json!({
             "pong": true,
             "launch_renderers": crate::wire::Renderer::ALL.map(crate::wire::Renderer::as_str),
             "fullscreen_harnesses":
@@ -300,7 +316,16 @@ async fn dispatch_inner<S: Supervisor>(
             // BPH-S1: what a newer runner adds (see `RUNNER_CAPABILITIES`).
             // An older runner has no such key.
             "capabilities": capabilities(),
-        })),
+            });
+            // Only where the terminals are units of it. Absent, and in an older
+            // runner always, a caller knows a restart by the boot id alone.
+            if runner.cfg.supervisor == SupervisorKind::Systemd {
+                if let Some(manager) = crate::runner::manager::current(&runner.cfg.proc_root) {
+                    said["manager"] = json!(manager);
+                }
+            }
+            Ok(said)
+        }
         Request::List {} => {
             // The contract promises `SessionInfo`s (`Response::Ok` `data`
             // is an array of them); stale sockets are included with
@@ -345,7 +370,9 @@ async fn dispatch_inner<S: Supervisor>(
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
             }
-            let out = kill::kill_session(runner, id, *grace_secs).await?;
+            let out = kill::kill_session(runner, id, *grace_secs).await;
+            close_runs_of(runner, id, &out).await;
+            let out = out?;
             let mut reply = json!({
                 "exit_code": out.exit_code,
                 "forced": out.forced,
@@ -363,7 +390,9 @@ async fn dispatch_inner<S: Supervisor>(
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
             }
-            kill::reap_session(runner, id).await?;
+            let out = kill::reap_session(runner, id).await;
+            close_runs_of(runner, id, &out).await;
+            out?;
             Ok(json!({"stale_removed": true}))
         }
         // BPH-S1: host and per-terminal memory. Without `detail_ids` this
@@ -639,6 +668,11 @@ async fn dispatch_inner<S: Supervisor>(
             })?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        Request::Changed { cwd } => {
+            let cwd = std::path::PathBuf::from(cwd);
+            let data = blocking(move || changes::changed_in(&cwd)).await?;
+            Ok(serde_json::to_value(data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // Neither the folder nor the name is logged.
         Request::CopyPlan { cwd, name } => {
             let (cwd, name) = (cwd.clone(), name.clone());
@@ -790,6 +824,11 @@ async fn dispatch_inner<S: Supervisor>(
             blocking(move || upload::abort_upload(&dir, &id, &token)).await?;
             Ok(serde_json::to_value(&EmptyData {})
                 .map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        Request::UploadRemove { id, name } => {
+            let (dir, id, name) = (runner.sessions_dir(), id.clone(), name.clone());
+            let data = blocking(move || upload::remove_stored(&dir, &id, &name)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // FXLS: a listing is an ordinary envelope reply. The blocking
         // directory walk runs off the async workers.
@@ -1078,6 +1117,62 @@ async fn dispatch_inner<S: Supervisor>(
         Request::BrowserView { .. } => Err(RunnerError::BadRequest(
             "browser_view is a connection splice, not an RPC".to_string(),
         )),
+        Request::RunPrograms { names } => answer(runs::of(runner)?.programs(names).await),
+        Request::RunStart {
+            id,
+            block,
+            shell,
+            script,
+            steps,
+            cols,
+            rows,
+            look,
+        } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            let cwd = discovery::launch_cwd(runner, id)
+                .await
+                .ok_or_else(|| RunnerError::NoSession(format!("no terminal {id}")))?;
+            let ask = runs::Ask {
+                block,
+                shell: *shell,
+                script: *script,
+                steps,
+                cols: *cols,
+                rows: *rows,
+                look: *look,
+            };
+            answer(runs::of(runner)?.start(id, cwd, ask).await)
+        }
+        Request::RunList { id } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            answer(Ok(runs::of(runner)?.list(id).await))
+        }
+        Request::RunGo {
+            id,
+            run,
+            from,
+            steps,
+        } => answer(runs::of(runner)?.go(id, run, *from, steps).await),
+        Request::RunStop { id, run } => answer(runs::of(runner)?.stop(id, run).await),
+        Request::RunClose { id, run } => answer(runs::of(runner)?.close(id, run).await),
+        Request::RunSize {
+            id,
+            run,
+            cols,
+            rows,
+        } => {
+            runs::of(runner)?.size(id, run, (*cols, *rows)).await?;
+            Ok(json!({}))
+        }
+        Request::RunText { id, run } => answer(runs::of(runner)?.text(id, run).await),
+        // Like `stream` (`server.rs`).
+        Request::RunStream { .. } => Err(RunnerError::BadRequest(
+            "run_stream is a connection splice, not an RPC".to_string(),
+        )),
     }
 }
 
@@ -1102,10 +1197,13 @@ pub(crate) async fn browser_term<S: Supervisor>(
 }
 
 fn browser_answer<T: serde::Serialize>(
-    answer: Result<T, crate::wire::BrowserRefusal>,
+    data: Result<T, crate::wire::BrowserRefusal>,
 ) -> Result<Value, RunnerError> {
-    let data = answer.map_err(RunnerError::Browser)?;
-    serde_json::to_value(data).map_err(|_| RunnerError::Internal("no answer".to_string()))
+    answer(data.map_err(RunnerError::Browser))
+}
+
+fn answer<T: serde::Serialize>(data: Result<T, RunnerError>) -> Result<Value, RunnerError> {
+    serde_json::to_value(data?).map_err(|_| RunnerError::Internal("no answer".to_string()))
 }
 
 /// The queue `kb-term turn` uses on this host.
@@ -1343,10 +1441,58 @@ mod ping_tests {
                         "ways",
                         "outside_end",
                         "browser",
+                        "file_delete",
+                        "runs",
                     ],
                 })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
+        }
+    }
+
+    /// A runner whose terminals are units says whose; one that starts them itself
+    /// (above) has none to name.
+    #[tokio::test]
+    async fn ping_names_the_user_manager_the_terminals_are_units_of() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (dir, line) in [
+            ("self", "800 (kb-termd) S 790"),
+            ("790", "790 (systemd) S 1"),
+        ] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            let rest = " 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 53100 0";
+            std::fs::write(tmp.path().join(dir).join("stat"), format!("{line}{rest}")).unwrap();
+        }
+        let mut cfg = crate::runner::config::RunnerConfig::test_config(
+            std::path::PathBuf::from("/tmp/kb-term-test"),
+            "/pinned/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        cfg.supervisor = SupervisorKind::Systemd;
+        cfg.proc_root = tmp.path().to_path_buf();
+        let runner = crate::runner::Runner::systemd(cfg);
+        match dispatch(&runner, &Request::Ping {}).await {
+            Response::Ok { data } => assert_eq!(data["manager"], json!({"id": "790:53100"})),
+            Response::Err { code, .. } => panic!("ping failed: {code}"),
+        }
+    }
+}
+
+/// What a broken request of a run says: the commands of the person never.
+#[cfg(test)]
+mod runs_tests {
+    use super::*;
+
+    #[test]
+    fn an_error_never_repeats_a_command() {
+        for bad in [
+            r#"{"op":"run_start","id":"abcd1234","steps":"canary"}"#,
+            r#"{"op":"run_go","id":"abcd1234","run":"canary","from":"canary","steps":[]}"#,
+            r#"{"op":"run_stop","id":"abcd1234","run":"r1","canary":1}"#,
+        ] {
+            let err = parse_request(bad.as_bytes()).expect_err("no request");
+            assert_eq!(err.code(), "bad-request");
+            assert!(!err.message().contains("canary"), "{}", err.message());
         }
     }
 }

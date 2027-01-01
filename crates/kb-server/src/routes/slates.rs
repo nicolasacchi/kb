@@ -158,10 +158,10 @@ pub struct SlateSummary {
     /// Distinct non-null topics across the CURRENT generation, sorted.
     pub topics: Vec<String>,
     pub counts: SlateCounts,
-    /// AW2 — asks addressed `to: "you"` that are on the board and still
-    /// UNANSWERED (the operator's queue). Derived at read time from the
-    /// projection; an answered ask is waiting for its asker, not for you.
-    /// Attention sums stay client-side (§9).
+    /// AW2 — the questions that wait for the operator: addressed `to: "you"`,
+    /// not closed, and not answered by a person (`waits_for_you` on the board;
+    /// an agent's answer takes a question from nobody). Derived at read time
+    /// from the projection. Attention sums stay client-side (§9).
     pub ask_for_you: usize,
     /// D27 (v0.42) — how many distinct sessions have REPORTED a cursor
     /// here (`meta.cursors.len()`). Served, never "read": it is
@@ -793,44 +793,14 @@ pub async fn list(
     no_store_json(StatusCode::OK, rows)
 }
 
-/// The operator's unanswered addressed asks, one row per LOGICAL ask, oldest
-/// question first: a branched edit (two live edits of one root) shows two
-/// board rows but is one question, given here by its newest version.
-/// `answers`/`done` are already chain-wide and a `done` on any version hides
-/// every version (kb_core's `ask_done_by_root`), so this is the same
-/// definition the board and `ask_state` use.
-pub(crate) fn asks_for_you<'d>(
-    d: &'d slate::SlateDigest,
-    posts: &[Post],
-) -> Vec<&'d slate::Projected> {
-    let supersedes: std::collections::HashMap<u64, u64> = posts
-        .iter()
-        .filter_map(|p| {
-            // A carried post goes straight to its archived first version.
-            let first = p.carried.as_ref().and_then(|c| c.root);
-            first.or(p.supersedes).map(|t| (p.seq, t))
-        })
-        .collect();
-    let root = |mut seq: u64| {
-        for _ in 0..64 {
-            match supersedes.get(&seq) {
-                Some(&prev) if prev < seq => seq = prev,
-                _ => break,
-            }
-        }
-        seq
-    };
-    let mut by_root: BTreeMap<u64, &'d slate::Projected> = BTreeMap::new();
-    for p in &d.sections.ask {
-        if p.to.as_deref() != Some("you") || p.answers.unwrap_or(0) > 0 {
-            continue;
-        }
-        let newest = by_root.entry(root(p.seq)).or_insert(p);
-        if p.seq > newest.seq {
-            *newest = p;
-        }
-    }
-    by_root.into_values().collect()
+/// The questions that wait for the operator ([`Projected::waits_for_you`], the
+/// one definition), oldest question first: an edited one is as old as its first
+/// version.
+pub(crate) fn asks_for_you(d: &slate::SlateDigest) -> Vec<&Projected> {
+    let waits = d.sections.ask.iter().filter(|p| p.waits_for_you);
+    let mut out: Vec<&Projected> = waits.collect();
+    out.sort_by_key(|p| (std::cmp::Reverse(p.age_secs), p.seq));
+    out
 }
 
 fn summarize(
@@ -872,7 +842,7 @@ fn summarize(
         // keeps counting what the board shows.
         0
     } else {
-        asks_for_you(&d, &loaded.posts).len()
+        asks_for_you(&d).len()
     };
     SlateSummary {
         slug: slug.to_string(),
@@ -1932,8 +1902,9 @@ fn commit_post(
     })
 }
 
-/// The four COUNT caps (§7): open warns ≤5, open asks ≤20, open hands ≤10,
-/// live takes per SESSION ≤3. Measured off the membership projection, not
+/// The four COUNT caps (§7): open warns ≤5 (and, apart from them, the
+/// operator's own notes ≤3), open asks ≤20, open hands ≤10, live takes per
+/// SESSION ≤3. Measured off the membership projection, not
 /// off raw records, so a dropped warn and a superseded ask free their slot
 /// the moment they leave the board, and so does an ask or a hand that folded
 /// for its age: a new one is not refused because of dead ones. An `edit` (a post carrying
@@ -1966,13 +1937,31 @@ fn check_count_caps(
         )
     };
     match body.kind {
-        Kind::Warn if d.warn_total >= slate::MAX_OPEN_WARNS => Err(full(
-            cap_codes::TOO_MANY_OPEN_WARNS,
-            "open warns",
-            d.warn_total,
-            slate::MAX_OPEN_WARNS,
-            "drop one that no longer applies",
-        )),
+        Kind::Warn => {
+            // The operator's notes and the agents' warns never take each
+            // other's places.
+            let his = d
+                .sections
+                .warn
+                .iter()
+                .filter(|w| w.who.origin == Origin::Human && w.who.session_id.is_none());
+            let his = his.count();
+            let (what, have, cap) = if body.prov.is_operator_page() {
+                ("open notes of the operator", his, slate::MAX_OPERATOR_NOTES)
+            } else {
+                ("open warns", d.warn_total - his, slate::MAX_OPEN_WARNS)
+            };
+            if have < cap {
+                return Ok(());
+            }
+            Err(full(
+                cap_codes::TOO_MANY_OPEN_WARNS,
+                what,
+                have,
+                cap,
+                "drop one that no longer applies",
+            ))
+        }
         Kind::Ask if d.ask_total >= slate::MAX_OPEN_ASKS => Err(full(
             cap_codes::TOO_MANY_OPEN_ASKS,
             "open asks",

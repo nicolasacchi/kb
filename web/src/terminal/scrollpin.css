@@ -79,7 +79,6 @@ html[data-kb-scrollpin] body {
 }
 
 /* The rail keeps its own scroll and never chains it to the page: the shared side panel does (sidepanel.css). */
-.kb-hubframe__panel,
 .kb-termshell__sheet-body,
 .kb-termshell__needs {
   overscroll-behavior: contain;

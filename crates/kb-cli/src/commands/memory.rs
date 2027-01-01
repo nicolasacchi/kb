@@ -401,6 +401,9 @@ pub(crate) async fn remember_inner(
     }
     if let Some(sup) = supersedes {
         payload["supersedes"] = serde_json::json!(sup);
+        // The rest of the payload keeps saying what this CLI fills in: it
+        // stands for an older daemon, and where the old memory is not found.
+        payload["by_default"] = serde_json::json!(filled_in_unasked(global, link, tags));
     }
     if let Some(sum) = summary {
         payload["summary"] = serde_json::json!(sum);
@@ -569,13 +572,7 @@ pub async fn recall_with_timeout(
                     body["ms"].as_u64().unwrap_or(0)
                 );
                 for h in hits {
-                    println!(
-                        "  {}  {}  [{}]  score={:.4}",
-                        h["id"].as_str().unwrap_or("-"),
-                        h["title"].as_str().unwrap_or("-"),
-                        h["kb"].as_str().unwrap_or("-"),
-                        h["score"].as_f64().unwrap_or(0.0)
-                    );
+                    println!("{}", recall_line(h));
                     if explain {
                         println!("      = {}", explain_line(h));
                     }
@@ -593,6 +590,21 @@ pub async fn recall_with_timeout(
             Err(e)
         }
     }
+}
+
+/// One memory of a recall. With `--no-floor` it can be one the owner set aside.
+fn recall_line(h: &serde_json::Value) -> String {
+    let aside = match h["set_aside"].as_bool() {
+        Some(true) => format!("{}: ", super::search_groups::SET_ASIDE),
+        _ => String::new(),
+    };
+    format!(
+        "  {}  {aside}{}  [{}]  score={:.4}",
+        h["id"].as_str().unwrap_or("-"),
+        h["title"].as_str().unwrap_or("-"),
+        h["kb"].as_str().unwrap_or("-"),
+        h["score"].as_f64().unwrap_or(0.0)
+    )
 }
 
 /// What a recall for a project found and did not take. `None` when that is
@@ -894,6 +906,31 @@ async fn fetch_kbs_with_client(
     Ok(kbs)
 }
 
+/// What `kb remember` fills in although nobody named it, in the words of
+/// `by_default`: with `--supersedes` the old memory's own stands instead.
+fn filled_in_unasked(global: bool, link: Option<&str>, tags: Option<&str>) -> Vec<&'static str> {
+    let named =
+        |list: Option<&str>| list.is_some_and(|l| l.split(',').any(|w| !w.trim().is_empty()));
+    let mut unasked = Vec::new();
+    if !global && link.is_none() {
+        unasked.push("reach");
+    }
+    if !named(tags) {
+        unasked.push("tags");
+    }
+    unasked
+}
+
+/// The project of the folder `cwd` (absent = this one), as the daemon names it.
+/// `None` where a folder gives no name.
+pub(crate) fn asking_project(cwd: Option<&str>) -> Option<String> {
+    let slug = match cwd {
+        Some(c) => current_repo_slug_in(Path::new(c)),
+        None => current_repo_slug(),
+    };
+    (!slug.is_empty()).then_some(slug)
+}
+
 /// The wire `(scope, project, visible_to)` triple `kb recall` sends, with the
 /// ux-01 `GET /api/kbs` confirmation of a derived project. ONE function for
 /// `recall_inner` and `kb bench recall`, so the bench's "shipped" request is
@@ -963,20 +1000,12 @@ async fn recall_inner(
     served_after: Option<i64>,
 ) -> Result<(String, serde_json::Value)> {
     let url = require_daemon(daemon, bearer).await?;
-    // Shell git ONLY when the caller actually asked for `auto` — every
-    // other scope value must stay byte-identical to before B1, including
-    // never paying for a git invocation it doesn't need.
-    let slug = if scope == "auto" {
-        let s = match cwd {
-            Some(c) => current_repo_slug_in(&std::path::PathBuf::from(c)),
-            None => current_repo_slug(),
-        };
-        (!s.is_empty()).then_some(s)
-    } else {
-        None
-    };
+    // Who asks, for every scope: what the owner set aside for this project
+    // stays away also with `--scope all`. It narrows the corpora only for `auto`.
+    let here = asking_project(cwd);
+    let slug = here.as_deref().filter(|_| scope == "auto");
     let (wire_scope, wire_project, wire_visible_to) =
-        confirmed_recall_wire(&url, bearer, scope, project, slug.as_deref()).await;
+        confirmed_recall_wire(&url, bearer, scope, project, slug).await;
     let mut q = format!(
         "{url}/api/memory/recall?q={}&scope={}&limit={limit}",
         http::encode_path_segment(query),
@@ -1001,6 +1030,7 @@ async fn recall_inner(
     if let Some(vt) = &wire_visible_to {
         q.push_str(&format!("&visible_to={}", http::encode_path_segment(vt)));
     }
+    append_here(&mut q, here.as_deref());
     // Served-recall ledger. Absent / blank session stays this URL —
     // no `session=` param. An old daemon ignores the param; a missing
     // session must not become `session=`.
@@ -1034,6 +1064,15 @@ async fn recall_inner(
         Err(e) => return Err(e.into()),
     };
     Ok((url, body))
+}
+
+/// Append `&here=`: the project that asks. It is a name of its own, because
+/// `visible_to` is absent with `--scope all` and when the list of the corpora
+/// could not be read. An older daemon ignores it.
+fn append_here(q: &mut String, here: Option<&str>) {
+    if let Some(slug) = here {
+        q.push_str(&format!("&here={}", http::encode_path_segment(slug)));
+    }
 }
 
 /// Append `&session=` when `session` is a non-blank id. Blank or absent
@@ -1470,6 +1509,7 @@ fn render_triage(body: &serde_json::Value) -> String {
         items.len()
     );
     out.push_str(&render_flag_counts(&body["flags"]));
+    out.push_str(&render_verdict_counts(&body["verdicts"]));
     if items.is_empty() {
         out.push_str("queue is empty — nothing needs attention right now\n");
         return out;
@@ -1512,12 +1552,27 @@ fn render_flag_counts(flags: &serde_json::Value) -> String {
         })
         .collect();
     format!(
-        "reported as wrong: {} ({})\n  confirmed (forgotten or replaced) {}, kept {}, waiting {}\n",
+        "reported as wrong: {} ({})\n  confirmed (forgotten, replaced or set aside) {}, kept {}, waiting {}\n",
         n(&flags["opened"]),
         tools.join("; "),
         n(&flags["confirmed"]),
         n(&flags["kept"]),
         n(&flags["waiting"]),
+    )
+}
+
+/// What the owner said, counted. Empty when he said nothing, and from a daemon
+/// that has no verdicts.
+fn render_verdict_counts(said: &serde_json::Value) -> String {
+    if !said.is_object() {
+        return String::new();
+    }
+    let n = |name: &str| said[name].as_u64().unwrap_or(0);
+    format!(
+        "said by the owner: useful {}, wrong or old {}, not needed in a project {}\n",
+        n("useful"),
+        n("wrong"),
+        n("not_here"),
     )
 }
 
@@ -1622,6 +1677,147 @@ pub async fn flag(
         created["id"].as_str().unwrap_or("?"),
     );
     Ok(())
+}
+
+/// What `kb memory verdict` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum VerdictWord {
+    Useful,
+    /// Wrong or old: no agent gets it.
+    Wrong,
+    /// Not needed in one project.
+    NotHere,
+}
+
+impl VerdictWord {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Useful => "useful",
+            Self::Wrong => "wrong",
+            Self::NotHere => "not_here",
+        }
+    }
+
+    fn typed(self) -> &'static str {
+        match self {
+            Self::NotHere => "not-here",
+            _ => self.wire(),
+        }
+    }
+}
+
+/// `kb memory verdict <id> useful|wrong|not-here [--undo]`: the owner's press,
+/// from a shell. It refuses in the session of an agent before it asks the
+/// daemon anything: an agent reports with `kb memory flag`.
+#[allow(clippy::too_many_arguments)]
+pub async fn verdict(
+    id: &str,
+    word: VerdictWord,
+    project: Option<&str>,
+    note: Option<&str>,
+    undo: bool,
+    kb: Option<&str>,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    if crate::session_identity::run_by_agent(&|k| std::env::var(k).ok()) {
+        anyhow::bail!(
+            "nothing was written: only the owner says this about a memory. \
+             To report it as wrong: kb memory flag {id} --reason \"<proof>\""
+        );
+    }
+    // Only `not-here` has a project: the daemon refuses one on the others.
+    let project = match (word, project) {
+        (VerdictWord::NotHere, None) => Some(
+            asking_project(None)
+                .ok_or_else(|| anyhow!("this folder names no project: pass --project <name>"))?,
+        ),
+        (_, project) => project.map(str::to_string),
+    };
+    let url = require_daemon(daemon, bearer).await?;
+    let kb = resolve_memory_kb_for_id(&url, kb, id, bearer).await?;
+    let client = http::client_with_timeout_and_bearer(10, bearer)?;
+    let route = format!(
+        "{url}/api/kb/{}/memories/{}/verdict",
+        http::encode_path_segment(&kb),
+        http::encode_path_segment(id),
+    );
+    let request = if undo {
+        let mut asked = vec![("verdict", word.wire())];
+        if let Some(project) = project.as_deref() {
+            asked.push(("project", project));
+        }
+        client.delete(route).query(&asked)
+    } else {
+        let mut body = serde_json::json!({"verdict": word.wire()});
+        if let Some(project) = &project {
+            body["project"] = serde_json::json!(project);
+        }
+        if let Some(note) = note {
+            body["note"] = serde_json::json!(note);
+        }
+        client.put(route).json(&body)
+    };
+    let resp = request.send().await?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "verdict on {kb}/{id} failed: HTTP {status} — {text}"
+        ));
+    }
+    let said: serde_json::Value = serde_json::from_str(&text)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&said)?);
+        return Ok(());
+    }
+    println!(
+        "{}",
+        verdict_line(&said, id, &kb, word, project.as_deref(), undo)
+    );
+    Ok(())
+}
+
+/// What one press did, in words, with the command that takes it back. `said`
+/// is what stands now: after an Undo another verdict can still set it aside.
+fn verdict_line(
+    said: &serde_json::Value,
+    id: &str,
+    kb: &str,
+    word: VerdictWord,
+    project: Option<&str>,
+    undo: bool,
+) -> String {
+    let standing = said["verdicts"].as_array().cloned().unwrap_or_default();
+    if undo {
+        // Named, because `not-here` takes the project of the folder by itself.
+        let of = project.map(|p| format!(" for {p}")).unwrap_or_default();
+        let aside = standing.iter().any(|v| v["verdict"] != "useful");
+        return match aside {
+            true => format!("Taken back{of}. It is still set aside: it has another verdict."),
+            false => format!("Taken back{of}."),
+        };
+    }
+    let place = project
+        .map(|p| format!(" --project {p}"))
+        .unwrap_or_default();
+    let back = format!(
+        "Undo: kb memory verdict {id} {}{place} --kb {kb} --undo",
+        word.typed()
+    );
+    match word {
+        VerdictWord::Useful => {
+            format!("Marked useful. kb will not ask if you still need it.\n{back}")
+        }
+        VerdictWord::Wrong => {
+            format!("Set aside. kb gives it to no agent until it is corrected.\n{back}")
+        }
+        VerdictWord::NotHere => format!(
+            "kb no longer gives it to agents in {}.\n{back}",
+            project.unwrap_or("that project")
+        ),
+    }
 }
 
 /// The tag that says which tool this runs in, for the counts of `triage`.
@@ -2880,6 +3076,75 @@ mod tests {
         }
     }
 
+    /// Only what nobody named is taken from the memory that is replaced.
+    #[test]
+    fn a_correction_says_what_it_filled_in_by_itself() {
+        assert_eq!(filled_in_unasked(false, None, None), ["reach", "tags"]);
+        assert_eq!(
+            filled_in_unasked(false, None, Some(" , ")),
+            ["reach", "tags"]
+        );
+        assert_eq!(filled_in_unasked(true, None, None), ["tags"]);
+        assert_eq!(filled_in_unasked(false, Some("alpha"), Some("a")), [""; 0]);
+    }
+
+    #[test]
+    fn a_verdict_says_what_it_did_and_how_to_take_it_back() {
+        let said = serde_json::json!({"verdicts": []});
+        let line = |word, project, undo| verdict_line(&said, "a1", "memory", word, project, undo);
+        assert_eq!(
+            line(VerdictWord::Wrong, None, false),
+            "Set aside. kb gives it to no agent until it is corrected.\n\
+             Undo: kb memory verdict a1 wrong --kb memory --undo"
+        );
+        assert_eq!(
+            line(VerdictWord::NotHere, Some("alpha"), false),
+            "kb no longer gives it to agents in alpha.\n\
+             Undo: kb memory verdict a1 not-here --project alpha --kb memory --undo"
+        );
+        assert_eq!(line(VerdictWord::Wrong, None, true), "Taken back.");
+        assert_eq!(
+            line(VerdictWord::NotHere, Some("alpha"), true),
+            "Taken back for alpha."
+        );
+        let still = serde_json::json!({"verdicts": [{"verdict": "not_here"}]});
+        let out = verdict_line(&still, "a1", "memory", VerdictWord::Wrong, None, true);
+        assert!(out.contains("still set aside"), "{out}");
+    }
+
+    #[test]
+    fn triage_counts_what_the_owner_said() {
+        let body = serde_json::json!({"items": [], "scanned": 3,
+            "verdicts": {"useful": 2, "wrong": 1, "not_here": 0}});
+        let out = render_triage(&body);
+        assert!(
+            out.contains("said by the owner: useful 2, wrong or old 1, not needed in a project 0"),
+            "{out}"
+        );
+        assert!(!render_triage(&serde_json::json!({"items": []})).contains("by the owner"));
+    }
+
+    #[test]
+    fn a_recalled_memory_that_was_set_aside_says_so() {
+        let mut hit = serde_json::json!({"id": "a1", "title": "Paint", "kb": "memory",
+            "score": 0.5});
+        assert_eq!(recall_line(&hit), "  a1  Paint  [memory]  score=0.5000");
+        hit["set_aside"] = serde_json::json!(true);
+        assert_eq!(
+            recall_line(&hit),
+            "  a1  set aside by the owner: Paint  [memory]  score=0.5000"
+        );
+    }
+
+    #[test]
+    fn append_here_names_the_project_that_asks() {
+        let mut q = "http://x/api/memory/recall?q=a&scope=all".to_string();
+        append_here(&mut q, None);
+        assert!(!q.contains("here="));
+        append_here(&mut q, Some("my app"));
+        assert!(q.ends_with("&scope=all&here=my%20app"), "{q}");
+    }
+
     #[test]
     fn append_recall_session_absent_leaves_the_request_unchanged() {
         let mut q = "http://127.0.0.1:4000/api/memory/recall?q=hi&scope=all&limit=5".to_string();
@@ -3134,6 +3399,7 @@ mod tests {
             "done <n> \"chat: <one-line gist>\" (never drop)",
             "done <n> \"went with <default>\"",
             "Write the number bare (kb slate wait 57, done 57 \"\u{2026}\"): # starts a shell comment",
+            "If only a person can settle it, use ask --to you, not warn.",
         ] {
             assert!(para.contains(needle), "paragraph lost: {needle}");
         }
@@ -3639,7 +3905,7 @@ mod tests {
             out.contains(
                 "reported as wrong: 6 (claude 3, confirmed 2; omp 2, confirmed 0; \
                  tool not recorded 1, confirmed 0)\n  \
-                 confirmed (forgotten or replaced) 2, kept 1, waiting 3\n"
+                 confirmed (forgotten, replaced or set aside) 2, kept 1, waiting 3\n"
             ),
             "{out}"
         );

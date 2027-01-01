@@ -40,7 +40,9 @@ use serde_json::Value;
 /// translated entry kind).
 /// `resultcap-omp-session.jsonl` holds tool results at, one over and well over
 /// the result cap, one of them with multi-byte characters at the cut.
-const FIXTURES: [&str; 8] = [
+/// `peer-omp-session.jsonl` holds messages to and from other sessions and
+/// helpers.
+const FIXTURES: [&str; 9] = [
     "omp-session-ok4.jsonl",
     "omp-session-ask.jsonl",
     "omp-session-images.jsonl",
@@ -49,6 +51,7 @@ const FIXTURES: [&str; 8] = [
     "lineid-omp-session.jsonl",
     "tail-omp-session.jsonl",
     "resultcap-omp-session.jsonl",
+    "peer-omp-session.jsonl",
 ];
 
 fn hooks_dir() -> PathBuf {

@@ -15,10 +15,13 @@
 // field); after a send from inside the sheet focus goes back to the proxy.
 // A command pasted over REST does not feed the direct-typing line mirror
 // (`directLine`): that is the accepted lossy convention for pasted entries.
+//
+// An unsent search and unsent arguments wait in `drafts.ts` while the sheet is closed, per terminal.
 
 import { useRef, type KeyboardEvent } from "react";
 import { Icon } from "@kb/ui/icons";
 import { CommandList, refocusTermInput as refocusProxy } from "../commands/palette/CommandList";
+import { useDraft, useSending } from "../drafts";
 import type { Drive } from "./driveApi";
 import { useLandscapePhone } from "./useLandscapePhone";
 import { usePhoneFind } from "./phoneFind";
@@ -46,6 +49,9 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
   const landscape = useLandscapePhone();
   // PHONEMIN: Find in the terminal's buffer (Watch mode only: the context is absent otherwise).
   const find = usePhoneFind();
+  const search = useDraft(drive.termId, "command-search");
+  const form = useDraft(drive.termId, "command-arguments");
+  const sending = useSending(drive.termId, "command");
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== "Escape") return;
@@ -105,6 +111,9 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
         viewer={drive.viewer}
         variant="sheet"
         searchToggle={landscape}
+        search={search}
+        form={form}
+        sending={sending}
         onNavigate={onClose}
         onSent={() => {
           onTyped?.();

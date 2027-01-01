@@ -50,6 +50,12 @@
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
+/* An item that is a link looks like the others. */
+a.kb-menu__item,
+a.kb-menu__item:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
 .kb-menu__item:hover:not(:disabled),
 .kb-menu__item:focus-visible {
   background: var(--bg-card-hi);

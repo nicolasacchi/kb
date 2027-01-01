@@ -45,6 +45,10 @@ const SOME: &str = "with some of the words:";
 const UNREAD: &str = "may have the words, not read in time:";
 const BY_NAME: &str = "found by the name a person gave it";
 
+/// Before the title of a memory the owner took from the agents. It is still
+/// found, and still opened.
+pub(super) const SET_ASIDE: &str = "set aside by the owner";
+
 /// What can be looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum)]
 pub enum Kind {
@@ -633,7 +637,7 @@ impl Group {
 
 /// What the daemon said of a document, without what only a gallery reads.
 fn slim(hit: &Value) -> Value {
-    const KEPT: [&str; 15] = [
+    const KEPT: [&str; 16] = [
         "id",
         "title",
         "kb",
@@ -649,6 +653,7 @@ fn slim(hit: &Value) -> Value {
         "mtime_unix",
         "created_unix",
         "replaced_by",
+        "set_aside",
     ];
     let kept = |name: &str| hit.get(name).map(|v| (name.to_string(), v.clone()));
     Value::Object(KEPT.into_iter().filter_map(kept).collect())
@@ -700,7 +705,7 @@ fn documents(answer: &Value, kind: Kind, daemon: Option<&str>) -> Option<Vec<Row
                 _ => Match::Words,
             },
             wordings: Vec::new(),
-            name: text_of(&said, "title").unwrap_or(id).to_string(),
+            name: with_verdict(hit, text_of(&said, "title").unwrap_or(id)),
             facts,
             lines,
             note,
@@ -888,7 +893,15 @@ fn things(answer: &Value, daemon: Option<&str>) -> Vec<Row> {
 /// The title of a thing that a reference opens.
 pub(super) fn thing_name(hit: &Value) -> String {
     let id = text_of(hit, "id").unwrap_or("?");
-    clean(text_of(hit, "title").unwrap_or(id))
+    with_verdict(hit, &clean(text_of(hit, "title").unwrap_or(id)))
+}
+
+/// `title`, after the word that the owner took this memory from the agents.
+fn with_verdict(hit: &Value, title: &str) -> String {
+    match hit["set_aside"].as_bool() {
+        Some(true) => format!("{SET_ASIDE}: {title}"),
+        _ => title.to_string(),
+    }
 }
 
 /// Its kind, where it is, its tool and its day.
@@ -1829,6 +1842,30 @@ Searched: documents, {COVERED}, memories, 39 boards. Not searched: open terminal
 "
         );
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_memory_that_was_set_aside_is_found_and_says_so() {
+        let report = told(paint(), |r| {
+            let mut answer = nothing(r.kind);
+            if r.kind == Some(Kind::Memories) {
+                let mut hit = memory();
+                hit["set_aside"] = json!(true);
+                answer["hits"] = json!([hit, memory()]);
+                answer["hits"][1]["id"] = json!("b1b2c3d4e5f6");
+            }
+            Part::Answer(answer)
+        });
+        let text = report.text();
+        assert!(
+            text.contains("1. set aside by the owner: Paint | memory"),
+            "{text}"
+        );
+        assert!(text.contains("2. Paint | memory"), "{text}");
+        assert!(slim(&json!({"set_aside": true}))["set_aside"] == json!(true));
+        let opened = json!({"kind": "memory", "id": "a1b2c3d4e5f6", "title": "Paint",
+            "set_aside": true});
+        assert_eq!(thing_name(&opened), "set aside by the owner: Paint");
     }
 
     #[test]

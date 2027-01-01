@@ -173,12 +173,12 @@ describe("ended with a resumable session", () => {
   });
   it("one the restart of the machine took says so and offers Resume", () => {
     mount(term(ended({ reason: "host_restart", by: "host", at_unix: Math.floor(new Date(2025, 0, 2, 9, 5).getTime() / 1000) })));
-    expect(screen.getByRole("heading").textContent).toBe("The machine restarted");
+    expect(screen.getByRole("heading").textContent).toBe("Closed by a restart or a log out");
     expect(screen.getByTestId("pause-card-reason").textContent).toBe(
-      "It was running when the machine restarted (Jan 2, 09:05). A server or a build that ran inside it does not come back.",
+      "It was open when the machine restarted or you logged out (Jan 2, 09:05). The conversation is all there. A server or a build that ran inside it does not come back.",
     );
     expect(screen.getByTestId("pause-card-resume")).toBeTruthy();
-    expect(screen.getByTestId("pause-card-announce").textContent).toBe("The machine restarted, resume available");
+    expect(screen.getByTestId("pause-card-announce").textContent).toBe("Closed by a restart or a log out, resume available");
   });
   it("a plain exit never offers Resume even when the wire says it could", () => {
     mount(term(ended({ reason: "exited", exit_status: 0 })));
@@ -231,6 +231,25 @@ describe("a terminal in a named group", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/terms")).toBe(true));
     const sent = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url) === "/api/terms" && init?.method === "POST");
     expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({ cwd: "/w/alpha", group: "g1" });
+  });
+});
+
+describe("the place in the list", () => {
+  const shell = (): TermRow =>
+    term(ended({ reason: "exited", exit_status: 0, resume: resumeOf({ available: false, unavailable: "no_sid", cwd: "/w/alpha", resume_sid: null }) }));
+  const sent = (): Record<string, unknown> | null => {
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url) === "/api/terms" && init?.method === "POST");
+    return call === undefined ? null : (JSON.parse(String(call[1]?.body)) as Record<string, unknown>);
+  };
+
+  it.each<[string, boolean | undefined, string | undefined]>([
+    ["a daemon that keeps the order is told whose place the new one takes", false, "t1"],
+    ["an older one is not: it would refuse the body", undefined, undefined],
+  ])("%s", async (_, order_fixed, place) => {
+    mount({ ...shell(), order_fixed });
+    fireEvent.click(screen.getByTestId("pause-card-fresh"));
+    await waitFor(() => expect(sent()).not.toBeNull());
+    expect(sent()?.place_of).toBe(place);
   });
 });
 

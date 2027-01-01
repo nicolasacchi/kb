@@ -29,7 +29,8 @@ pub enum Mode {
 }
 
 pub struct Fake {
-    /// Every connection, whatever the op.
+    /// Every connection, whatever the op, but no ping: the daemon asks one by
+    /// itself once it saw a list.
     pub conns: Arc<AtomicUsize>,
     pub reqs: Arc<Mutex<Vec<serde_json::Value>>>,
     pub mode: Arc<Mutex<Mode>>,
@@ -122,8 +123,14 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
                 Ok(v) => v,
                 Err(_) => return,
             };
-            c.fetch_add(1, Ordering::SeqCst);
-            let (r, m, d, p, list) = (r.clone(), m.clone(), d.clone(), p.clone(), list.clone());
+            let (c, r, m, d, p, list) = (
+                c.clone(),
+                r.clone(),
+                m.clone(),
+                d.clone(),
+                p.clone(),
+                list.clone(),
+            );
             let (ids, exists_delay) = (ids.clone(), exists_delay.clone());
             let kept = kept.clone();
             tokio::spawn(async move {
@@ -133,6 +140,9 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
                     return;
                 }
                 let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
+                if v["op"] != "ping" {
+                    c.fetch_add(1, Ordering::SeqCst);
+                }
                 r.lock().unwrap().push(v.clone());
                 let reply = match v["op"].as_str().unwrap_or_default() {
                     "list" => match &*kept.lock().unwrap() {

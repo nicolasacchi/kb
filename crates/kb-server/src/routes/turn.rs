@@ -82,6 +82,10 @@ pub struct TurnParams {
     /// csv of slugs/corpus names always visible to this project's recall.
     /// Only honoured together with a `project` that narrows.
     pub visible_to: Option<String>,
+    /// The slug of the project that asks: what the owner set aside for it is
+    /// left out. Read also where `project` narrows nothing. Absent = the first
+    /// name of `visible_to`.
+    pub here: Option<String>,
     /// csv subset of `recall,context,slate`. Absent/blank ⇒ recall + context,
     /// plus slate when `slate=` is given.
     pub lanes: Option<String>,
@@ -257,6 +261,13 @@ pub async fn get(
         params.project.as_deref(),
         params.visible_to.as_deref(),
     );
+    // From the request, not from the scope: that one is dropped where it would
+    // read nothing, and the project that asks stays the same.
+    let here = params
+        .here
+        .as_deref()
+        .and_then(non_empty)
+        .or_else(|| params.visible_to.clone());
     // The pack takes the pair by value too; nothing to copy without that lane.
     let (memory_project, memory_visible_to) = if want_context {
         (project.clone(), visible_to.clone())
@@ -297,6 +308,8 @@ pub async fn get(
             limit: Some(RECALL_LIMIT),
             for_kb: None,
             visible_to,
+            here: here.clone(),
+            with_set_aside: false,
             no_floor: false,
             with_weekly: false,
             deadline_ms: remaining_ms(deadline),
@@ -326,6 +339,7 @@ pub async fn get(
             session: session.clone(),
             memory_project,
             memory_visible_to,
+            here,
             deadline_ms: remaining_ms(deadline),
             embed_misses,
             ..ContextParams::default()
@@ -389,10 +403,8 @@ pub async fn get(
             }
         }
     }
-    // Same served-recall rows as GET /api/memory/recall?session=.
-    // routes::memory::record_served_recalls is private; this is the
-    // smallest append. A write failure must not 500 the turn or drop
-    // degraded[].
+    // Same served-recall rows as GET /api/memory/recall?session=. A write
+    // failure must not 500 the turn or drop degraded[].
     if let Some(session_id) = session.as_deref() {
         record_served_turn(&state, session_id, &hits);
     }
@@ -639,7 +651,7 @@ const TURN_SERVED_SESSION_CAP: usize = 128;
 
 /// Record the hits this turn returned. Never fails the response: a bad
 /// id, a missing sessions corpus, or a write error is logged and dropped.
-/// Fire-and-forget (the same `tokio::spawn` `GET /api/memory/recall` uses):
+/// Fire-and-forget (`memory::append_served`, as `GET /api/memory/recall`):
 /// the append queues behind the sessions corpus's write lane, which must
 /// not sit on the turn's request path or outside its deadline.
 /// INSERT only — never `memory_recalls_replace`.
@@ -651,26 +663,7 @@ fn record_served_turn(state: &KbHandles, session_id: &str, hits: &[RecallResult]
     if rows.is_empty() {
         return;
     }
-    let Some(storage) = sessions_storage(state) else {
-        tracing::debug!(
-            session_id,
-            n = rows.len(),
-            "served recall ledger skipped: no sessions corpus"
-        );
-        return;
-    };
-    tokio::spawn(async move {
-        if let Err(e) = storage
-            .memory_recalls_append(session_id.clone(), rows)
-            .await
-        {
-            tracing::debug!(
-                session_id,
-                error = %e,
-                "served recall ledger not written"
-            );
-        }
-    });
+    memory::append_served(state, session_id, rows);
 }
 
 fn accept_turn_session(raw: &str) -> Option<String> {
@@ -718,22 +711,6 @@ fn clip_chars(s: &str, cap: usize) -> String {
     } else {
         s.chars().take(cap).collect()
     }
-}
-
-/// Sessions corpus: `default_search_category = "memory-session"`, else a
-/// kb named `sessions`. Same lookup as the recall route.
-fn sessions_storage(state: &KbHandles) -> Option<kb_core::storage::StorageHandle> {
-    let by_category = state
-        .kbs
-        .iter()
-        .find(|(_, ctx)| ctx.default_search_category.as_deref() == Some("memory-session"));
-    let (_, ctx) = by_category.or_else(|| {
-        state
-            .kbs
-            .iter()
-            .find(|(name, _)| name.as_str() == "sessions")
-    })?;
-    Some(ctx.storage.clone())
 }
 
 #[cfg(test)]
@@ -932,6 +909,8 @@ mod hook_parity_tests {
             drift_open,
             vector_distance: None,
             text_match: None,
+            set_aside: false,
+            verdicts: Vec::new(),
         }
     }
 

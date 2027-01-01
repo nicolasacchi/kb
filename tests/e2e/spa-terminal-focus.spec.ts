@@ -22,7 +22,7 @@ function only(page: Page, id: string) {
 }
 
 /** Terminals of one project; the column lists them in this order. The first one is open. */
-async function openFirst(page: Page, ids: readonly string[]): Promise<Record<string, Tap>> {
+async function openFirst(page: Page, ids: readonly string[], cwds: readonly string[] = [], asks: readonly string[] = []): Promise<Record<string, Tap>> {
   const tap: Record<string, Tap> = {};
   for (const id of ids) tap[id] = (await installFakeTerminal(only(page, id), { total: 100, seedLines: 100 })) as Tap;
   await page.route("**/api/terms", (route) => {
@@ -30,8 +30,8 @@ async function openFirst(page: Page, ids: readonly string[]): Promise<Record<str
     const terms = ids.map((id, i) => ({
       id,
       harness: "omp",
-      cwd: "/synthetic/one",
-      started_unix: 1760000000 - i,
+      cwd: cwds[i] ?? "/synthetic/one",
+      started_unix: 1760000000 + i,
       resume_sid: null,
       pane_pid: 1,
       cols: 120,
@@ -45,7 +45,7 @@ async function openFirst(page: Page, ids: readonly string[]): Promise<Record<str
       stale: false,
       session_id: null,
       state: "working",
-      blocked: false,
+      blocked: asks.includes(id),
     }));
     return route.fulfill({ json: { terms } });
   });
@@ -56,7 +56,7 @@ async function openFirst(page: Page, ids: readonly string[]): Promise<Record<str
   return tap;
 }
 
-const mark = (page: Page, id: string): Locator => page.locator(`[data-testid="hub-rail-mark"][data-term="${id}"]`);
+const mark = (page: Page, id: string): Locator => page.locator(`[data-testid="switch-row"][data-term="${id}"]`);
 const keyboardOf = (page: Page, id: string): Locator => page.locator(`[data-kb-pane="${id}"] .xterm-helper-textarea`);
 
 /** `id` is the page's terminal, live and fitted: whatever moves the focus once it is live has done so. */
@@ -120,8 +120,9 @@ test.describe("The keyboard follows a click into a terminal", () => {
     });
 
     await mark(page, "kb2").click();
-    // The switch is drawn and the column has put the focus back on the mark in its new group.
-    await expect(page.getByTestId("hub-rail-open").locator('[data-term="kb2"]')).toBeFocused();
+    // The switch is drawn, and the focus is where it was: the mark did not move.
+    await expect(mark(page, "kb2")).toHaveAttribute("aria-current", "page");
+    await expect(mark(page, "kb2")).toBeFocused();
     await expect(page.locator('[data-kb-pane="kb2"] [data-kb-term]')).toHaveAttribute("data-kb-term-phase", "connecting");
     await mark(page, "kb3").focus();
 
@@ -134,7 +135,7 @@ test.describe("The keyboard follows a click into a terminal", () => {
   test("Enter held on a row of the switcher types nothing into the terminal that opens", async ({ page }) => {
     const tap = await openFirst(page, ["kb1", "kb2"]);
     await page.getByTestId("kb-term-switcher-btn").click();
-    await expect(page.getByTestId("kb-term-switcher-list")).toBeFocused();
+    await expect(page.getByTestId("kb-term-switcher-field")).toBeFocused();
     await expect(page.locator('[data-testid="kb-term-switcher-row"][data-term="kb2"]')).toHaveAttribute("data-active", "true");
 
     await page.keyboard.down("Enter");
@@ -146,5 +147,55 @@ test.describe("The keyboard follows a click into a terminal", () => {
     await page.keyboard.type("x");
     // A repeat that got through would stand before the letter on the same connection.
     await expect.poll(() => typed(tap)).toEqual({ kb1: "", kb2: "x" });
+  });
+
+  test("KEYJUMP: the key opens the list inside the terminal; a name and Enter go there, the key and Enter back", async ({ page }) => {
+    // The three terminals differ by their project here.
+    const tap = await openFirst(page, ["kb1", "kb2", "kb3"], ["/synthetic/one", "/synthetic/two", "/synthetic/three"]);
+    await keyboardOf(page, "kb1").focus();
+    const field = page.getByTestId("kb-term-switcher-field");
+
+    // Open and shut: the keyboard is back in the terminal, which has seen nothing.
+    await page.keyboard.press("Alt+j");
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Alt+j");
+    await expect(field).toHaveCount(0);
+    await expect(keyboardOf(page, "kb1")).toBeFocused();
+
+    await page.keyboard.press("Alt+j");
+    await page.keyboard.type("THREE");
+    await expect(page.getByTestId("kb-term-switcher-row")).toHaveCount(1);
+    await page.keyboard.press("Enter");
+    await expectLive(page, "kb3");
+    await expect(keyboardOf(page, "kb3")).toBeFocused();
+    await page.keyboard.type("x");
+    await expect.poll(() => typed(tap)).toEqual({ kb1: "", kb2: "", kb3: "x" });
+
+    await page.keyboard.press("Alt+j");
+    await expect(page.locator('[data-testid="kb-term-switcher-row"][data-term="kb1"]')).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await expectLive(page, "kb1");
+    await expect(keyboardOf(page, "kb1")).toBeFocused();
+    await page.keyboard.type("y");
+    await expect.poll(() => typed(tap)).toEqual({ kb1: "y", kb2: "", kb3: "x" });
+  });
+
+  test("SIDEARROWS: Alt+Right goes to the terminal that asks, Alt+Left back to where he was, and no program gets a key", async ({ page }) => {
+    const tap = await openFirst(page, ["kb1", "kb2", "kb3"], [], ["kb3"]);
+    await keyboardOf(page, "kb1").focus();
+
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(page).toHaveURL(`${BASE}/terminals/kb3`);
+    await expectLive(page, "kb3");
+    await expect(keyboardOf(page, "kb3")).toBeFocused();
+    await page.keyboard.type("x");
+    await expect.poll(() => typed(tap)).toEqual({ kb1: "", kb2: "", kb3: "x" });
+
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(page).toHaveURL(`${BASE}/terminals/kb1`);
+    await expectLive(page, "kb1");
+    await expect(keyboardOf(page, "kb1")).toBeFocused();
+    await page.keyboard.type("y");
+    await expect.poll(() => typed(tap)).toEqual({ kb1: "y", kb2: "", kb3: "x" });
   });
 });

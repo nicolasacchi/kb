@@ -2,7 +2,8 @@
 // (batched), an out-of-memory kill, "nothing idle can be paused", and dry-run's "Would pause". It reads the
 // SAME `["terms"]` rows NotifyHost already holds and the shared `["term","memory"]` query; it adds no stream
 // and no fetch of its own beyond that one finite-stale read (#23/#24). `[terminal.pause] notify = false` silences
-// them all; the snapshots still advance, so turning it on again does not replay old events.
+// them all; the snapshots still advance, so turning it on again does not replay old events. With several pages of kb
+// open one of them says each (`notify/windows.ts`).
 
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -13,6 +14,8 @@ import type { TermRow } from "../../api/terms";
 import { toast } from "../../lib/toast";
 import { joinHub, buildHubUrl } from "../hub/termHub";
 import { loadPrefs } from "../hub/termPrefs";
+import { aboutOf } from "../notify/places";
+import { ALONE, pagesKnown, voice, type Voice } from "../notify/windows";
 import { pauseCopy } from "./pauseCopy";
 import {
   INITIAL_MEM_NOTE_STATE,
@@ -27,6 +30,12 @@ import {
 } from "./pauseNotify";
 import { endedKind } from "./pauseModel";
 import { resumeFailureText, runResume, TERM_MEMORY_KEY, useTermMemory } from "./usePause";
+
+/** `say` hears which part is this page's: at once where no other page can be asked. */
+function withVoice(say: (v: Voice) => void): void {
+  if (pagesKnown()) void voice().then(say);
+  else say(ALONE);
+}
 
 /** Pauses landing within this window fold into one line. */
 export const PAUSE_BATCH_MS = 4000;
@@ -54,14 +63,16 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
 
   const flush = (): void => {
     timer.current = null;
-    const notes = foldPauseNotes(buffer.current);
+    const found = buffer.current;
     buffer.current = [];
     if (!notifyRef.current) return;
-    for (const n of notes) {
-      const text = pauseNoteText(n);
-      if (n.kind === "paused_many") toast.info(text, { label: pauseCopy.notifyAction.show, onClick: () => navRef.current(buildHubUrl()) });
-      else toast.info(text, { label: pauseCopy.notifyAction.resume, onClick: () => resume(n.id) });
-    }
+    withVoice((v) => {
+      for (const n of foldPauseNotes(found.filter((f) => f.kind === "paused_many" || v.toast(aboutOf(f.id))))) {
+        const text = pauseNoteText(n);
+        if (n.kind === "paused_many") toast.info(text, { label: pauseCopy.notifyAction.show, onClick: () => navRef.current(buildHubUrl()) });
+        else toast.info(text, { label: pauseCopy.notifyAction.resume, onClick: () => resume(n.id) });
+      }
+    });
   };
 
   useEffect(() => {
@@ -101,23 +112,26 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
     if (!admitted || mem === null) return;
     const { state, notes } = nextMemoryNotes(memState.current, mem, Math.floor(Date.now() / 1000));
     memState.current = state;
-    if (!mem.notify) return;
-    for (const n of notes) {
-      if (n.kind === "nothing_idle") {
-        toast.info(memNoteText(n, ""));
-        continue;
+    if (!mem.notify || notes.length === 0) return;
+    withVoice((v) => {
+      for (const n of notes) {
+        if (!v.toast(n.kind === "nothing_idle" ? null : aboutOf(n.id))) continue;
+        if (n.kind === "nothing_idle") {
+          toast.info(memNoteText(n, ""));
+          continue;
+        }
+        const name = names.current.get(n.id) ?? n.id;
+        toast.info(memNoteText(n, name), {
+          label: pauseCopy.notifyAction.pauseIt,
+          onClick: () => {
+            void pauseTerm(n.id, {})
+              .then(() => qc.invalidateQueries({ queryKey: ["terms"] }))
+              .then(() => qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY }))
+              .catch((e: unknown) => toast.err(`Could not pause: ${e instanceof Error ? e.message : String(e)}`));
+          },
+        });
       }
-      const name = names.current.get(n.id) ?? n.id;
-      toast.info(memNoteText(n, name), {
-        label: pauseCopy.notifyAction.pauseIt,
-        onClick: () => {
-          void pauseTerm(n.id, {})
-            .then(() => qc.invalidateQueries({ queryKey: ["terms"] }))
-            .then(() => qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY }))
-            .catch((e: unknown) => toast.err(`Could not pause: ${e instanceof Error ? e.message : String(e)}`));
-        },
-      });
-    }
+    });
   }, [admitted, mem, qc]);
 }
 

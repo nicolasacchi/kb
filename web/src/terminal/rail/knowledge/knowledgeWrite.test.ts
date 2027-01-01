@@ -3,13 +3,11 @@ import type { KbSummary } from "../../../api/generated/KbSummary";
 import {
   KnowledgeWriteError,
   cwdSlug,
-  findOpenFlag,
-  flagMemory,
+  correctBody,
+  projectCorpus,
   rememberBody,
   rememberToKb,
-  resolveProjectSlug,
   resolveRememberTarget,
-  isPlainGlobal,
   visibilityFor,
   type RememberTarget,
 } from "./knowledgeWrite";
@@ -23,7 +21,13 @@ describe("target ladder", () => {
   it("a memory-<slug> project corpus wins over global", () => {
     const t = resolveRememberTarget([kb("memory", "global"), kb("memory-kb", "project"), kb("kb")], "kb");
     expect(t).toMatchObject({ kind: "ok", kb: "memory-kb", scope: "project", linked_kbs: [] });
-    expect((t as RememberTarget).caption).toBe("Will save to memory-kb (project)");
+    expect((t as RememberTarget).caption).toBe("For kb.");
+  });
+  it("a corpus that names the project in project_slugs is its corpus", () => {
+    const shop = { ...kb("memory-shop", "project"), project_slugs: ["webshop"] };
+    expect(projectCorpus([kb("memory-webshop", "project"), shop], "webshop")).toBe("memory-shop");
+    expect(resolveRememberTarget([kb("memory", "global"), shop], "webshop")).toMatchObject({ kb: "memory-shop", scope: "project", caption: "For webshop." });
+    expect(projectCorpus([shop], "other")).toBeUndefined();
   });
   it("a project-named corpus that is not project-scoped does not win", () => {
     const t = resolveRememberTarget([kb("memory", "global"), kb("memory-kb", "global")], "kb");
@@ -32,12 +36,12 @@ describe("target ladder", () => {
   it("global is linked to a kb named exactly the slug", () => {
     const t = resolveRememberTarget([kb("memory", "global"), kb("kb"), kb("other")], "kb");
     expect(t).toMatchObject({ kind: "ok", kb: "memory", scope: "global", linked_kbs: ["kb"] });
-    expect((t as RememberTarget).caption).toBe("Will save to memory, linked to kb");
+    expect((t as RememberTarget).caption).toBe("For kb.");
   });
   it("plain global when no kb carries the slug", () => {
     const t = resolveRememberTarget([kb("memory", "global"), kb("other")], "kb");
     expect(t).toMatchObject({ kind: "ok", kb: "memory", linked_kbs: [] });
-    expect((t as RememberTarget).caption).toBe("Will save to memory (shared), tagged kb");
+    expect((t as RememberTarget).caption).toBe("For kb. Others get it only when a question names kb.");
     // The project's own sessions find it by that tag.
     expect(rememberBody({ text: "t", summary: "s", target: t as RememberTarget }).tags).toEqual(["kb"]);
   });
@@ -59,18 +63,6 @@ describe("project slug", () => {
     expect(cwdSlug("/home/u/My_App/")).toBe("my-app");
     expect(cwdSlug(undefined)).toBe("");
   });
-  it("cwd wins over the session project key", () => {
-    expect(resolveProjectSlug({ cwd: "/w/proj", projectKey: "-w-other", kbs: [kb("other")] })).toEqual({ kind: "slug", slug: "proj" });
-  });
-  it("the key is accepted only on exactly one trailing-segment match", () => {
-    const kbs = [kb("memory-kb", "project"), kb("memory", "global")];
-    expect(resolveProjectSlug({ projectKey: "-home-u-project-kb", kbs })).toEqual({ kind: "slug", slug: "kb" });
-    // two candidates both match: never guess
-    const two = [kb("memory-kb", "project"), kb("kb"), kb("my-kb")];
-    expect(resolveProjectSlug({ projectKey: "-home-u-my-kb", kbs: two }).kind).toBe("unknown");
-    expect(resolveProjectSlug({ projectKey: "-home-u-nothing", kbs }).kind).toBe("unknown");
-    expect(resolveProjectSlug({ kbs }).kind).toBe("unknown");
-  });
 });
 
 describe("rememberBody", () => {
@@ -86,6 +78,14 @@ describe("rememberBody", () => {
     expect(b.global).toBe(true);
     expect(rememberBody({ text: "t", summary: "s", target: { ...plain, scope: "project", kb: "memory-kb" } }).global).toBe(true);
     expect(rememberBody({ text: "t", summary: "s", target: linked }).global).toBe(false);
+  });
+});
+
+describe("correctBody", () => {
+  it("names the old memory and nothing it should take over from it", () => {
+    const b = correctBody({ text: " The port is 5433.\nNot 5432. ", summary: " The port is 5433. ", sid: "s1", old: "m1" });
+    expect(b).toEqual({ title: "The port is 5433.", body: "The port is 5433.\nNot 5432.", summary: "The port is 5433.", session_id: "s1", supersedes: "m1", author: "you" });
+    expect(Object.keys(correctBody({ text: "t", summary: "s", old: "m1" })).sort()).toEqual(["author", "body", "summary", "supersedes", "title"]);
   });
 });
 
@@ -124,48 +124,11 @@ describe("rememberToKb", () => {
   });
 });
 
-describe("flagMemory", () => {
-  it("files exactly one [kb-flag] comment when none is open", async () => {
-    const calls = stub((url) => (url.includes("/reviews") ? json({ comments: [{ comment_id: "c1", body: "ordinary" }] }) : json({ id: "c2" }, 201)));
-    await flagMemory("mem", "id1", "  stale  ");
-    const posts = calls.filter((c) => c.init?.method === "POST");
-    expect(posts).toHaveLength(1);
-    expect(posts[0].url).toBe("/api/kb/mem/review/id1/comments");
-    expect(JSON.parse(String(posts[0].init?.body))).toEqual({ body: "[kb-flag] stale", anchor: { kind: "file" }, author: "you" });
-    const read = calls.find((c) => c.url.includes("/reviews"))!;
-    expect(read.url).toContain("status=open");
-    expect(read.url).toContain("artifact_id=id1");
-  });
-  it("an open flag means no write and a typed already-flagged", async () => {
-    const calls = stub(() => json({ comments: [{ comment_id: "c9", body: "[kb-flag] earlier" }] }));
-    await expect(flagMemory("mem", "id1", "again")).rejects.toMatchObject({ code: "already-flagged" });
-    expect(calls.filter((c) => c.init?.method === "POST")).toHaveLength(0);
-    await expect(findOpenFlag("mem", "id1")).resolves.toBe("c9");
-  });
-  it("a failed write is a typed error with the detail", async () => {
-    stub((url) => (url.includes("/reviews") ? json({ comments: [] }) : json({ title: "Boom", detail: "disk full" }, 500, "application/problem+json")));
-    await expect(flagMemory("mem", "id1", "r")).rejects.toMatchObject({ name: "KnowledgeWriteError", status: 500, message: "disk full" });
-  });
-  it("a failed dedup read writes nothing", async () => {
-    const calls = stub(() => new Response("x", { status: 500, statusText: "Err" }));
-    await expect(flagMemory("mem", "id1", "r")).rejects.toMatchObject({ status: 500 });
-    expect(calls.filter((c) => c.init?.method === "POST")).toHaveLength(0);
-  });
-  it("refuses an empty reason before any request", async () => {
-    const calls = stub(() => json({}));
-    await expect(flagMemory("mem", "id1", "   ")).rejects.toBeInstanceOf(KnowledgeWriteError);
-    expect(calls).toHaveLength(0);
-  });
-});
-
 describe("visibilityFor (KNOWMIN)", () => {
   it("is global only for a global corpus with nothing linked, and always agrees with the body", () => {
     const t = (scope: "project" | "global", linked_kbs: string[]): RememberTarget => ({ kind: "ok", kb: "m", scope, linked_kbs, caption: "" });
     // CLI parity (resolve_visibility): project corpus, no auto-link -> (true, []).
     expect(visibilityFor(t("project", []))).toEqual({ global: true, linked_kbs: [] });
-    expect(isPlainGlobal(t("project", []))).toBe(false);
-    expect(isPlainGlobal(t("global", []))).toBe(true);
-    expect(isPlainGlobal(t("global", ["kb"]))).toBe(false);
     expect(visibilityFor(t("global", ["kb"]))).toEqual({ global: false, linked_kbs: ["kb"] });
     expect(visibilityFor(t("global", []))).toEqual({ global: true, linked_kbs: [] });
     for (const tg of [t("project", []), t("global", ["kb"]), t("global", [])]) {

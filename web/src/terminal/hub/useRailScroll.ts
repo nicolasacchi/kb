@@ -1,15 +1,15 @@
-// HUBSWITCH — the mini rail's scrolling. Its scrollbar is hidden (it would
-// squeeze a 44 px column), so two things stand in for it:
+// HUBSWITCH — the left column's scrolling. Its scrollbar is hidden (it would
+// squeeze a small column), so two things stand in for it:
 //
 // - `edges`: which edges have more marks beyond them, as React state, so the
-//   rail can fade the edge that continues. State moves only when an edge
+//   column can fade the edge that continues. State moves only when an edge
 //   flips, so scrolling does not re-render.
-// - the open terminal's mark is kept in sight: when the rail mounts, when the
-//   open terminal changes, and while the rail's layout is still settling (the
+// - the open terminal's row is kept in sight: when the column mounts, when the
+//   open terminal changes, and while its layout is still settling (the
 //   rows arrive, the needs count appears, the window resizes). Once the reader
-//   scrolls the rail themselves (`release`), it stays where they put it until
-//   the open terminal changes. Only the rail scrolls, never the page, and the
-//   mark lands clear of the fades.
+//   scrolls the column themselves (`release`), it stays where they put it until
+//   the open terminal changes. Only the column scrolls, never the page, and the
+//   row lands clear of the fades.
 //
 // Scroll, window resize and box resize are coalesced to one animation frame.
 
@@ -24,7 +24,7 @@ export interface ScrollEdges {
 const NONE: ScrollEdges = { top: false, bottom: false };
 
 /**
- * `content` is any value that changes when the rail's marks do (the grouped rows). `release` is for the
+ * `content` is any value that changes when the column's rows do. `release` is for the
  * reader's own scrolling: a wheel, a touch drag, a focus move with the arrow keys.
  */
 export function useRailScroll(

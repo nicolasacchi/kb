@@ -9,7 +9,7 @@ import type { MoreRow } from "@kb/ui/MoreSheet";
 import type { GroupPlace } from "../api/generated/GroupPlace";
 import { sessionsUrl } from "../lib/sessionsUrl";
 import { MOVE_LABEL, MoveToGroup } from "../terminal/groups/MoveToGroup";
-import { GROUPS_KEY, fetchSessionGroup } from "../terminal/groups/groupsApi";
+import { sessionPlaceQuery } from "../terminal/groups/windowGroup";
 import { useGroups } from "../terminal/groups/useGroups";
 
 export interface SessionGroupState {
@@ -26,12 +26,7 @@ export interface SessionGroupState {
  * rest of the line and does not push it later. A daemon without groups answers null.
  */
 export function useSessionPlace(sid: string): GroupPlace | null | undefined {
-  return useQuery({
-    queryKey: [...GROUPS_KEY, "of", sid] as const,
-    queryFn: ({ signal }) => fetchSessionGroup(sid, signal),
-    staleTime: 30_000,
-    enabled: sid !== "",
-  }).data;
+  return useQuery({ ...sessionPlaceQuery(sid), enabled: sid !== "" }).data;
 }
 
 /**

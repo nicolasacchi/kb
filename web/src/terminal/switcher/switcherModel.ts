@@ -1,17 +1,19 @@
 // TERMSWITCH — the header switcher's model, as pure functions. Rows come from
 // HUBCORE (`joinHub` + `orderHub`, nothing re-derived here); the attention
 // marks come from TERMNOTIFY's store, passed in as a plain argument.
+//
+// In a window of one project or group (`hub/scope.ts`) `groups`, `flat`, `open` and the counts are its own terminals,
+// `elsewhere` is the others, and the phone's sheet has all of them.
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { hereLabel } from "../groups/groupPlace";
+import { columnBlocks, columnOrder } from "../hub/columnOrder";
+import { outsideRows } from "../hub/scope";
 import { joinHub, orderHub, termHarness, type HubPrefs, type HubRow } from "../hub/termHub";
-import { groupSwitcher, heldRows } from "../hub/switchModel";
+import { groupSheet, heldRows } from "../hub/switchModel";
 import type { RunState } from "../hub/runState";
 import type { TermMarks } from "../notify/attention";
-
-/** `asks`: the terminal needs the operator. `finished`: a turn ended unseen. */
-export type SwitcherGroupKey = "project" | "group" | "everywhere";
 
 export interface SwitcherRow {
   id: string;
@@ -32,31 +34,35 @@ export interface SwitcherRow {
 }
 
 export interface SwitcherGroup {
-  key: SwitcherGroupKey;
+  key: string;
   label: string;
   rows: SwitcherRow[];
 }
 
 export interface SwitcherModel {
+  /** The blocks of the column, in its order: what the desktop list shows and numbers. */
   groups: SwitcherGroup[];
-  /** Group order, then row order: the order next/prev and the listbox walk. */
+  /** The same rows as one list: what next and previous walk, on a phone too. */
   flat: SwitcherRow[];
-  /**
-   * The terminals this tab keeps alive, in opening order, ended ones included: what the phone sheet's Open
-   * group shows and Alt+Shift+Down / Up walk. The groups above do not depend on it.
-   */
-  held: SwitcherRow[];
+  /** Those of `flat` that this tab keeps alive, for Alt+Shift+Down / Up. */
+  open: SwitcherRow[];
+  /** The live terminals that are not of this window, in the order of the column; none in a window of everything. */
+  elsewhere: SwitcherRow[];
+  /** What the phone's sheet shows. */
+  sheet: {
+    /** This project (or group) and everywhere, needs-you first. */
+    groups: SwitcherGroup[];
+    /** The terminals this tab keeps alive, in opening order, ended ones included: its Open group. */
+    held: SwitcherRow[];
+    /** `count` and `needs` of every terminal, as the sheet has them all: the phone has no other place that says who waits elsewhere. */
+    count: number;
+    needs: number;
+  };
   /** Live (not ended) terminals, the current one included. */
   count: number;
   /** Tier-`needs` live terminals: the same count as the hub door badge. */
   needs: number;
 }
-
-export const GROUP_LABEL: Readonly<Record<SwitcherGroupKey, string>> = {
-  project: hereLabel(null),
-  group: hereLabel(""),
-  everywhere: "Everywhere",
-};
 
 export function buildSwitcher(
   terms: readonly TermRow[],
@@ -67,13 +73,13 @@ export function buildSwitcher(
   held: readonly string[] = [],
   /** Which heading each row is drawn under for now (`holdPlaces`); the rows' own without it. */
   places: (rows: HubRow[]) => HubRow[] = (rows) => rows,
+  /** The rows of this window (`scopeRows`); every one without it. */
+  scoped: (rows: HubRow[]) => HubRow[] = (rows) => rows,
 ): SwitcherModel {
   const ordered = places(orderHub(joinHub(terms, live, prefs)).rows);
+  const inside = scoped(ordered);
   const here = ordered.find((r) => r.term.id === currentId);
   const group = here?.placeId ?? null;
-  // ONE ordering rule: the hub's `groupSwitcher` (this group or project, then everywhere; ended dropped;
-  // needs-you leads each group). `flat` is exactly `flattenSwitcher`'s walk.
-  const g = groupSwitcher(ordered, here?.project ?? null, [], group);
   const toRow = (hub: HubRow): SwitcherRow => {
     const current = hub.term.id === currentId;
     const m = Object.prototype.hasOwnProperty.call(marks, hub.term.id) ? marks[hub.term.id] : undefined;
@@ -93,18 +99,26 @@ export function buildSwitcher(
       hub,
     };
   };
-  const mine = g.thisProject.map(toRow);
-  const rest = g.everywhere.map(toRow);
-  const rows = [...mine, ...rest];
-  const groups: SwitcherGroup[] = [];
+  const groups = columnBlocks(inside).map((b): SwitcherGroup => ({ key: b.key, label: b.name, rows: b.rows.map(toRow) }));
+  const flat = groups.flatMap((g) => g.rows);
+  const near = groupSheet(ordered, here?.project ?? null, group);
+  const listed = [...near.thisProject, ...near.everywhere];
   const own = group === null ? "project" : "group";
-  if (mine.length > 0) groups.push({ key: own, label: GROUP_LABEL[own], rows: mine });
-  if (rest.length > 0) groups.push({ key: "everywhere", label: GROUP_LABEL.everywhere, rows: rest });
   return {
     groups,
-    flat: groups.flatMap((grp) => grp.rows),
-    held: heldRows(ordered, held).map(toRow),
-    count: rows.length,
-    needs: rows.filter((r) => r.tier === "needs").length,
+    flat,
+    open: flat.filter((r) => held.includes(r.id)),
+    elsewhere: columnOrder(outsideRows(ordered, inside)).map(toRow),
+    sheet: {
+      groups: [
+        { key: own, label: hereLabel(group), rows: near.thisProject.map(toRow) },
+        { key: "everywhere", label: "Everywhere", rows: near.everywhere.map(toRow) },
+      ].filter((g) => g.rows.length > 0),
+      held: heldRows(ordered, held).map(toRow),
+      count: listed.length,
+      needs: listed.filter((r) => r.tier === "needs").length,
+    },
+    count: flat.length,
+    needs: flat.filter((r) => r.tier === "needs").length,
   };
 }

@@ -11,7 +11,8 @@ import { captureFailure, isStaleCapture } from "../convview/convState";
 import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "../convview/mergeTail";
 import type { HubRow } from "../hub/termHub";
 import { captureMtime } from "../rail/conversationRows";
-import { CAPTURE_SLACK_SECS, MAX_BACK, TAIL_WAIT_MS } from "../review/lastAnswer";
+import { MAX_BACK, TAIL_WAIT_MS } from "../review/lastAnswer";
+import { CAPTURE_SLACK_SECS } from "../review/turnFiles";
 import { answerTo, beforeAsked, lastText, onItsWay, quietSince, writtenText, type Asked } from "./compareModel";
 
 /** The query cache tells its readers one task after a window of turns lands. */

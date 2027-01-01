@@ -17,6 +17,15 @@ export function addRecent(termId: string, answer: FileUploadAnswer): void {
   for (const l of listeners) l();
 }
 
+/** The file is gone from the terminal. */
+export function dropRecent(termId: string, stored: string): void {
+  const had = recentFor(termId);
+  const next = had.filter((a) => a.name !== stored);
+  if (next.length === had.length) return;
+  byTerm = new Map(byTerm).set(termId, next);
+  for (const l of listeners) l();
+}
+
 export function recentFor(termId: string): readonly FileUploadAnswer[] {
   return byTerm.get(termId) ?? EMPTY;
 }

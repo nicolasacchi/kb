@@ -3,12 +3,13 @@
 // over the generated wire types.
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
+import { peerLabel } from "../../lib/peerMessage";
 import { agentName } from "../harnessCaps";
 import { resultSize } from "./leanTurn";
 
-export type ItemKind = "mine" | "claude" | "thinking" | "shell" | "tools" | "system";
-/** The kinds that own a chip. `system` is always hidden and has none. */
-export type ChipKind = Exclude<ItemKind, "system">;
+export type ItemKind = "mine" | "claude" | "thinking" | "shell" | "tools" | "peer" | "system";
+/** The kinds that own a chip. `system` is always hidden and has none; `peer` is always one line that opens. */
+export type ChipKind = Exclude<ItemKind, "system" | "peer">;
 export type KindState = "open" | "folded";
 export type KindStates = Record<ChipKind, KindState>;
 
@@ -64,6 +65,9 @@ export function kindOf(turn: Pick<Turn, "role">, item: Item): ItemKind {
     case "TaskEvent":
     case "WorkflowCard":
       return "tools";
+    case "PeerMessage":
+      // PEERMSG: another session's words. Not the person's and not the agent's answer.
+      return "peer";
     case "SystemReminder":
     case "MemoryInjection":
     case "ModeChange":
@@ -102,9 +106,9 @@ export function isVisible(kind: ItemKind, _states: KindStates): boolean {
   return kind !== "system";
 }
 
-/** Is the item shown expanded under these states? Never for `system`. */
+/** Is the item shown expanded under these states? Never for `system` and `peer`. */
 export function isOpen(kind: ItemKind, states: KindStates): boolean {
-  return kind !== "system" && states[kind] === "open";
+  return kind !== "system" && kind !== "peer" && states[kind] === "open";
 }
 
 /** CONVFOLD: a per-block fold choice that beats the kind default until the kind chip flips. */
@@ -174,7 +178,7 @@ export function countByKind(blocks: readonly TurnBlock[]): Record<ChipKind, numb
         continue;
       }
       const k = kindOf(t, it);
-      if (k !== "system") out[k] += 1;
+      if (k !== "system" && k !== "peer") out[k] += 1;
     }
   };
   for (const b of blocks) {
@@ -213,6 +217,8 @@ function sourceText(kind: ItemKind, item: Item): { text: string; chars: number }
     case "WorkflowCard":
       s = item.name ?? "";
       break;
+    case "PeerMessage":
+      return { text: `${peerLabel(item.sent, item.name)}: ${item.text}`, chars: item.text.length };
     case "Thinking":
       // The first line that says something; the count is the transcript's own length.
       return { text: /^.*\S.*$/m.exec(item.text ?? "")?.[0] ?? "", chars: item.len };

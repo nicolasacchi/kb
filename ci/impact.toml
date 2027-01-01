@@ -190,6 +190,12 @@ kind = "cfg-test"
 reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
 
 [[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/runs.rs"
+path = "crates/kb-term/tests/golden-runs/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
 file = "crates/kb-server/src/terminal/runner_client.rs"
 path = "crates/kb-term/tests/golden/"
 kind = "cfg-test"
@@ -335,7 +341,7 @@ reason = "a tree of `--suite code-e2e`; the shards of this lane run the default 
 
 # --- term-e2e: the terminal stack end to end --------------------------------------
 # Runs target/fast/kb-server and target/fast/kb-termd, the tap compiled from
-# crates/kb-term/tap, the pinned tmux, the web/ bundle and the three
+# crates/kb-term/tap, the pinned tmux, the web/ bundle and the
 # spa-terminal-stack specs of tests/e2e/.
 [lane.term-e2e]
 unaffected_by = [

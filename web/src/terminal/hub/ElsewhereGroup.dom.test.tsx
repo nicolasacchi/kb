@@ -55,9 +55,18 @@ describe("the group", () => {
     m.rows = [live("a"), live("b")];
     render(ui());
     expect(outside()!.open).toBe(false);
-    expect(outside()!.querySelector("summary")!.textContent).toBe("Running elsewhere (2)");
+    expect(outside()!.querySelector("summary")!.textContent).toBe("Running outside kb (2)");
     expect(outside()!.textContent).toContain("These sessions run outside kb. kb shows their state but cannot type in them.");
     expect(helpers()).toBeNull();
+  });
+
+  it("in a window of one project has its sessions only, and in a group's window none", () => {
+    m.rows = [live("a", { project: "alpha" }), live("b", { project: "beta" })];
+    render(ui({ scope: { project: "alpha" } }));
+    expect(outside()!.querySelector("summary")!.textContent).toBe("Running outside kb (1)");
+    cleanup();
+    const { container } = render(ui({ scope: { group: "g_0123456789ab" } }));
+    expect(container.innerHTML).toBe("");
   });
 
   it("where a session can be moved here, says that instead", () => {

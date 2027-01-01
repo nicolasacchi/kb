@@ -150,7 +150,7 @@ export default function NavList({
         return (
           <Link
             key={item.id}
-            to={item.href({ kb })}
+            to={item.href({ kb, everything: true })}
             className={`kb-navlist__row ${active ? "is-active" : ""}`}
             aria-current={active ? "page" : undefined}
             onClick={onNavigate}

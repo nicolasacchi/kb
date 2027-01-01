@@ -28,6 +28,7 @@
 #   XDG_CONFIG_HOME  systemd user dir parent (default ~/.config)
 #   KB_TERM_SKIP_SYSTEMD=1
 #                CI / tests only: skip the `systemctl --user daemon-reload`
+#                and the question what a logout does
 #   KB_TERM_DISABLE_LEGACY_REAP=1
 #                a drop-in under kb-term@.service.d/ whose ExecStopPost runs
 #                `kb-term kill` deletes the exit record the failure handler
@@ -295,6 +296,14 @@ systemd_env_line() {
   printf 'Environment="%s=%s"' "$1" "$esc"
 }
 
+# Whether logind keeps this user's systemd, and the terminals in it, after the
+# last logout. "No" also when it cannot be asked: the step is then shown.
+keeps_running_after_logout() {
+  [ "${KB_TERM_SKIP_SYSTEMD:-}" = "1" ] && return 1
+  have loginctl || return 1
+  [ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null)" = "yes" ]
+}
+
 # Print (never write) the kb-termd.service drop-in step, pre-filled from the
 # current shell: KB_SESSIONS_DIR, and a PATH that always holds the dir `kb`
 # resolves from plus the dir of every harness found, in the shell's own
@@ -532,7 +541,11 @@ main() {
   say "  3. give the runner its environment (panes inherit kb-termd's, which under systemd has a minimal PATH and no KB_SESSIONS_DIR;"
   say "     without it harnesses in per-user dirs exit 127 and the capture/beat hooks do nothing). Review, then run:"
   print_env_dropin
-  say "  4. loginctl enable-linger \"\$(id -un)\"   # without linger the user manager and its sessions end at logout"
+  if keeps_running_after_logout; then
+    say "  4. nothing to do: terminals keep running when you log out (to change it: loginctl disable-linger)"
+  else
+    say "  4. terminals end when you log out, unless you run: loginctl enable-linger"
+  fi
   say "  5. kb-term doctor"
   say "  6. add a runner dir bind mount to the kb container:"
   say "       - /run/kb-term/runner:/run/kb-term/runner"

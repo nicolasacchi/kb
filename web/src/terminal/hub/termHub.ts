@@ -18,7 +18,9 @@ import { termAsks, termState } from "../asks";
 import { describeActivity, isUnplaced } from "./activity";
 import { resolveTitle, type AutoNameEntry } from "./autoName";
 import { rowGroup, type RowGroup } from "../groups/groupPlace";
+import { byChain, fixedFirst, sinceOf } from "../order/ownOrder";
 import { runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
+import { scopeFrom, scopeHere, type Scope } from "./scopeHere";
 
 export type HubTier = "needs" | "pinned" | "working" | "idle" | "ended";
 
@@ -50,15 +52,19 @@ export interface HubRow extends RowGroup {
   outside?: boolean | undefined;
 }
 
+/** What the Terminals page leaves out by itself, inside the scope of its window. */
 export interface HubFilter {
-  project: string | null;
   harness: string | null;
   needs: boolean;
 }
 
+export const NO_FILTER: HubFilter = { harness: null, needs: false };
+
 export interface HubUrl {
   /** `/terminals/:id` */
   id: string | null;
+  /** `?project=<name>` or `?group=<group id>`: what the window is about; null is everything. */
+  scope: Scope | null;
   filter: HubFilter;
   /** `?launch=1` */
   launch: boolean;
@@ -74,6 +80,8 @@ export interface HubUrl {
 
 export interface HubUrlInput {
   id?: string | null;
+  /** Not given: the one of this tab. Null: everything, said on purpose. */
+  scope?: Scope | null;
   filter?: Partial<HubFilter>;
   launch?: boolean;
   resume?: string | null;
@@ -152,9 +160,6 @@ export const switchNavOptions = (state: unknown): { state?: unknown } =>
 // two against each other); kept local so this module imports no component.
 const TERM_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const RESUME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const PROJECT_MAX = 256;
-// eslint-disable-next-line no-control-regex
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 const TIER_RANK: Readonly<Record<HubTier, number>> = {
   needs: 0,
@@ -267,15 +272,20 @@ function cmpRows(a: HubRow, b: HubRow): number {
     // BPH-S3: ended rows read newest-ended first; a row with no `ended` fact falls back to its start time.
     c = (b.term.ended?.at_unix ?? b.term.started_unix ?? 0) - (a.term.ended?.at_unix ?? a.term.started_unix ?? 0);
   } else {
-    c = (b.term.started_unix ?? 0) - (a.term.started_unix ?? 0); // newest first
+    c = sinceOf(b) - sinceOf(a); // newest first; one that was started again is as old as its first terminal
   }
-  if (c !== 0) return c;
-  return cmpStr(a.term.id, b.term.id);
+  return c !== 0 ? c : byChain(a, b);
+}
+
+/** Of the live rows those that stand still lead, in the operator's own order. */
+function cmpShown(a: HubRow, b: HubRow): number {
+  const own = a.tier === "ended" || b.tier === "ended" ? 0 : fixedFirst(a, b);
+  return own !== 0 ? own : cmpRows(a, b);
 }
 
 /** Total, clock-free order. `rows[0..endedStart)` are live, the rest the ended group. */
 export function orderHub(rows: readonly HubRow[]): { rows: HubRow[]; endedStart: number } {
-  const out = [...rows].sort(cmpRows);
+  const out = [...rows].sort(cmpShown);
   const i = out.findIndex((r) => r.tier === "ended");
   return { rows: out, endedStart: i === -1 ? out.length : i };
 }
@@ -284,21 +294,14 @@ export function orderHub(rows: readonly HubRow[]): { rows: HubRow[]; endedStart:
 export const folderOf = (r: Pick<HubRow, "term" | "project">): string =>
   r.term.project === undefined ? r.project : cwdProject(r.term.cwd);
 
-/** `f.project` names a project. In an address kept from before it can name the folder of a working copy. */
 export function filterHub(rows: readonly HubRow[], f: HubFilter): HubRow[] {
-  const known = rows.some((r) => r.project === f.project);
-  return rows.filter(
-    (r) =>
-      (f.project === null || (known ? r.project : folderOf(r)) === f.project) &&
-      (f.harness === null || r.term.harness === f.harness) &&
-      (!f.needs || r.tier === "needs"),
-  );
+  return rows.filter((r) => (f.harness === null || r.term.harness === f.harness) && (!f.needs || r.tier === "needs"));
 }
 
 /**
  * Chips for the filter bar. `harnesses` lists real row values; the URL grammar only
  * carries LAUNCH_HARNESSES (and a bounded, control-free project), so a consumer must
- * offer only URL-representable chips or keep the other filters in component state.
+ * offer only URL-representable chips.
  */
 export function hubFilterOptions(rows: readonly HubRow[]): {
   projects: string[];
@@ -319,17 +322,6 @@ export function needsYouIds(rows: readonly HubRow[]): string[] {
     .map((r) => r.term.id);
 }
 
-function validProject(v: unknown): string | null {
-  // A project is the basename of a folder: it never contains "/" (except the root's own "/").
-  return typeof v === "string" &&
-    v !== "" &&
-    v.length <= PROJECT_MAX &&
-    !CONTROL_RE.test(v) &&
-    (v === "/" || !v.includes("/"))
-    ? v
-    : null;
-}
-
 function validId(v: unknown): string | null {
   return typeof v === "string" && TERM_ID_RE.test(v) ? v : null;
 }
@@ -339,10 +331,11 @@ function normalise(u: HubUrlInput): HubUrl {
   const launch = u.launch === true;
   const resume = launch && typeof u.resume === "string" && RESUME_RE.test(u.resume) ? u.resume : null;
   const past = launch && resume === null && u.past === true;
+  const given: { project?: unknown; group?: unknown } = u.scope ?? {};
   return {
     id: validId(u.id),
+    scope: scopeFrom(given.project, given.group),
     filter: {
-      project: validProject(u.filter?.project),
       harness: isLaunchHarness(u.filter?.harness as string | null | undefined)
         ? (u.filter?.harness as string)
         : null,
@@ -356,11 +349,17 @@ function normalise(u: HubUrlInput): HubUrl {
   };
 }
 
-/** `/terminals`, `/terminals/<id>`, plus `?project=&harness=&needs=1&launch=1&resume=&anyway=1&past=1&from=` in that order. */
+/**
+ * `/terminals`, `/terminals/<id>`, plus `?project=` or `?group=`, then `&harness=&needs=1&launch=1&resume=&anyway=1&past=1&from=`
+ * in that order. Every link to a terminal is built here, so every one keeps what the window is about.
+ */
 export function buildHubUrl(input: HubUrlInput = {}): string {
-  const u = normalise(input);
+  const u = normalise(input.scope === undefined ? { ...input, scope: scopeHere() } : input);
   const q = new URLSearchParams();
-  if (u.filter.project !== null) q.set("project", u.filter.project);
+  if (u.scope !== null) {
+    if ("group" in u.scope) q.set("group", u.scope.group);
+    else q.set("project", u.scope.project);
+  }
   if (u.filter.harness !== null) q.set("harness", u.filter.harness);
   if (u.filter.needs) q.set("needs", "1");
   if (u.launch) q.set("launch", "1");
@@ -374,7 +373,8 @@ export function buildHubUrl(input: HubUrlInput = {}): string {
 
 const empty = (id: string | null = null): HubUrl => ({
   id,
-  filter: { project: null, harness: null, needs: false },
+  scope: null,
+  filter: { ...NO_FILTER },
   launch: false,
   resume: null,
   anyway: false,
@@ -404,7 +404,8 @@ export function parseHubUrl(pathname: string, search: string | URLSearchParams):
     };
     return normalise({
       id,
-      filter: { project: g("project"), harness: g("harness"), needs: g("needs") === "1" },
+      scope: scopeFrom(g("project"), g("group")),
+      filter: { harness: g("harness"), needs: g("needs") === "1" },
       launch: g("launch") === "1",
       resume: g("resume"),
       anyway: g("anyway") === "1",

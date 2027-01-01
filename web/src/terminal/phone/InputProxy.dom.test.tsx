@@ -3,10 +3,12 @@
 
 import { act, createElement, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentKeys } from "../agentKeys";
 import { fakeDt } from "../upload.testkit";
 import { DEBUG_RING, InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle, type ProxyTerm } from "./InputProxy";
+import { createStickyMods } from "./stickyMods";
+import { fakeTouchScreen, focusLog, pageIs } from "./keyboard.testkit";
 import { resetPhoneSuggestForTest, setPhoneSuggestOff } from "./phoneDirectPref";
 import { DEFAULT_VARIANT, SENTINEL, type DebugEvent, type ProxyVariant } from "./inputProxy";
 
@@ -532,5 +534,90 @@ describe("the agent's own chords", () => {
     send.mockClear();
     press();
     expect(send.mock.calls).toEqual([["\x0f"]]);
+  });
+});
+
+// jsdom has no soft keyboard: what is tested is the order of blur and focus that a browser acts on.
+describe("the soft keyboard comes back", () => {
+  let screen: ReturnType<typeof fakeTouchScreen>;
+  let clock = 0;
+  beforeEach(() => {
+    clock = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    screen = fakeTouchScreen();
+  });
+  afterEach(() => {
+    screen.undo();
+    vi.restoreAllMocks();
+  });
+
+  function live() {
+    host = document.createElement("div");
+    const viewport = document.createElement("div");
+    host.appendChild(viewport);
+    document.body.appendChild(host);
+    root = createRoot(viewport);
+    const handleRef: MutableRefObject<ProxyHandle | null> = { current: null };
+    const send = vi.fn(() => true);
+    const mods = createStickyMods();
+    const onFocusChange = vi.fn();
+    act(() => root!.render(createElement(InputProxy, { term: fakeTerm(), viewport, variant: DEFAULT_VARIANT, send, handleRef, mods, onFocusChange })));
+    const el = viewport.querySelector("[data-kb-term-input]") as HTMLTextAreaElement;
+    return { el, send, mods, onFocusChange, ask: () => act(() => handleRef.current!.focus()) };
+  }
+
+  it("asked again while the keyboard is down: blur, then focus, and a latched Ctrl still stands", () => {
+    const p = live();
+    p.ask();
+    screen.keyboard(true);
+    screen.keyboard(false); // the system's Back button: the element keeps the focus
+    clock += 60_000;
+    p.mods.tap();
+    p.onFocusChange.mockClear();
+    const log = focusLog(p.el);
+    p.ask();
+    expect(log).toEqual(["blur", "focus"]);
+    expect(p.mods.getState()).toBe("armed");
+    expect(p.onFocusChange).not.toHaveBeenCalledWith(false);
+    // An ordinary blur drops it, as before.
+    act(() => p.el.blur());
+    expect(p.mods.getState()).toBe("off");
+  });
+
+  it("a word being composed is sent once when the keyboard is asked for again", () => {
+    const p = live();
+    p.ask();
+    clock += 60_000;
+    act(() => {
+      p.el.dispatchEvent(new CompositionEvent("compositionstart"));
+      p.el.value += "word";
+      p.el.dispatchEvent(new InputEvent("input", { inputType: "insertCompositionText", data: "word", isComposing: true }));
+    });
+    // A browser ends the composition as it takes the focus away.
+    p.el.addEventListener("blur", () => p.el.dispatchEvent(new CompositionEvent("compositionend", { data: "word" })), { once: true, capture: true });
+    p.ask();
+    expect(p.send.mock.calls.map((c) => (c as unknown[])[0]).join("")).toBe("word");
+  });
+
+  it("asked while the keyboard is up: no blur, so it does not flicker", () => {
+    const p = live();
+    p.ask();
+    screen.keyboard(true);
+    clock += 60_000;
+    const log = focusLog(p.el);
+    p.ask();
+    expect(log).toEqual([]);
+  });
+
+  it("the page goes away: the element lets go, and does not take the focus back by itself", () => {
+    const p = live();
+    p.ask();
+    act(() => pageIs("hidden"));
+    expect(document.activeElement).toBe(document.body);
+    act(() => pageIs("visible"));
+    expect(document.activeElement).toBe(document.body);
+    const log = focusLog(p.el);
+    p.ask();
+    expect(log).toEqual(["focus"]);
   });
 });

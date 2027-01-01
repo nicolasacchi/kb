@@ -151,6 +151,10 @@ pub mod links;
 /// several sessions has it once. Pure; surfaced, never scored (#11).
 pub mod shared;
 
+/// Messages between two agent sessions (PEERMSG): what a transcript says of
+/// one it received or sent. Pure; surfaced, never scored (#11).
+pub mod peer;
+
 /// Cross-harness session handoff (omp ⇄ Claude Code), `kb-handoff/1`: the
 /// neutral conversation model, the LLM-free brief, and the transplant
 /// writers. Pure except directory listing in the `locate_*` helpers.

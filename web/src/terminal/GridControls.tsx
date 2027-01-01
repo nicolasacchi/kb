@@ -604,7 +604,8 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     // The side panels are not on screen in full screen: toggling them there moves nothing. A side panel
     // moves the box some frames after the click, or not at all; the reader window leaving full screen
     // has given the box back already, and the window may have been resized under it meanwhile. A pane
-    // that was opened, closed or resized beside this one has moved the box already too. The reader gives the
+    // that was opened, closed or resized beside this one has moved the box already too, and so has the dragged
+    // edge of the left column. The reader gives the
     // box back in full screen as well: a fit that was due while it had it is made up for here.
     const stopLayout = onLayout((cause, about) => {
       if (about !== undefined && about !== latest.current.props.termId) return;
@@ -612,7 +613,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       if (hiddenBehind() && cause === "text-size") missed.current = stronger(missed.current, "follow");
       if (!may() || (latest.current.props.fullscreen === true && cause !== "reader")) return;
       followSince.current = Date.now();
-      if (cause === "reader" || cause === "panes" || cause === "text-size") fitWhenSettledRef.current("follow");
+      if (cause === "reader" || cause === "panes" || cause === "text-size" || cause === "left-edge") fitWhenSettledRef.current("follow");
       else fitWhenSettledRef.current("follow", hostBox());
     });
     // A tab that goes to the background drops what was waiting: nothing is taken behind the reader's back,

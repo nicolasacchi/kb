@@ -15,6 +15,7 @@ export default function DoorStrip({
   pathname: string;
   kb: string | null;
 }) {
+  const states = new Map(items.map((item) => [item.id as string, item.state?.(pathname)]));
   const doors: DoorItem[] = items.map((item) => ({
     id: item.id,
     label: item.label,
@@ -30,7 +31,7 @@ export default function DoorStrip({
       ariaLabel="Primary"
       badgeSr={needsAttentionText}
       renderLink={(item, node, linkProps) => (
-        <Link to={item.href ?? "/"} {...linkProps}>
+        <Link to={item.href ?? "/"} state={states.get(item.id)} {...linkProps}>
           {node}
         </Link>
       )}

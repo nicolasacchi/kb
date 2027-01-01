@@ -639,13 +639,16 @@ test.describe("CVVIEW desktop 1280x720", () => {
     // The terminal list and the side panel both open: the pane is what is left between them.
     await page.addInitScript(() => window.localStorage.setItem("kb-term-switch-open", "1"));
     await openTerm(page, { rich: true, shell: true });
-    // A window this narrow shows both shrunk: opened by a click here, they stay open in every wider one.
+    // A window this narrow has no room for both: opened by a click here, they stay open in every wider one.
     await page.setViewportSize({ width: 1000, height: 720 });
     const list = page.locator('[data-testid="hub-switch-toggle"]');
-    await expect(list).toHaveAttribute("aria-expanded", "false");
+    const frame = page.locator('[data-testid="hub-frame"]');
     await page.locator('[data-testid="term-rail-expand"]').click();
+    await expect(frame).toHaveAttribute("data-level", "1");
+    // Small, medium, large.
     await list.click();
-    await expect(list).toHaveAttribute("aria-expanded", "true");
+    await list.click();
+    await expect(frame).toHaveAttribute("data-level", "6");
     await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-rail", "open");
     await openReader(page);
     const paneWidth = (): Promise<number> => page.locator(".kb-term__pane").evaluate((e) => e.getBoundingClientRect().width);

@@ -328,6 +328,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["groups"], ["terms"]]);
   });
 
+  it("term.order reads the terminals only: the order is in their rows", () => {
+    emit("term.order", { rev: 2 });
+    expect(keys()).toEqual([["terms"]]);
+  });
+
   it("session.link reads what shows a link, and moves no row of a named group", () => {
     emit("session.link", { rev: 4 });
     expect(keys()).toEqual([["terms"], ["sessions", "card"], ["sessions", "conversation"], ["changes"]]);
@@ -1097,6 +1102,10 @@ describe("every bridged family still follows an event", () => {
     ["artifact.indexed", { ...file, kb: "files" }, ["term", "files", "kept"]],
     ["artifact.removed", { ...file, kb: "files" }, ["term", "files", "kept"]],
     ["memory.ingested", {}, ["memories", "rail", "all", ""]],
+    ["memory.verdict", { kb: "memory", id: "m" }, ["memories", "rail", "all", ""]],
+    ["memory.verdict", { kb: "memory", id: "m" }, ["sessions", "knowledge", "memories", "s"]],
+    ["memory.verdict", { kb: "memory", id: "m" }, ["sessions", "knowledge", "recalls", "s"]],
+    ["session.memory_served", { session_id: "s", n: 2 }, ["sessions", "knowledge", "recalls", "s"]],
     ["session.memory_recalls", { count: 1 }, ["memories", { scope: "all" }]],
     ["session.state", { session_id: "s" }, ["sessions", "live"]],
     ["session.captured", capture, ["sessions", "list"]],
@@ -1119,5 +1128,16 @@ describe("every bridged family still follows an event", () => {
     seed(at(...key));
     emit(type, payload);
     expect(stale()).toEqual(json(key));
+  });
+
+  it("a turn that got memories reads only what that session was given", () => {
+    seed(
+      at("sessions", "knowledge", "recalls", "s"),
+      at("sessions", "knowledge", "recalls", "other"),
+      at("sessions", "knowledge", "memories", "s"),
+      at("memories", { scope: "all" }),
+    );
+    emit("session.memory_served", { session_id: "s", n: 2 });
+    expect(stale()).toEqual(json(["sessions", "knowledge", "recalls", "s"]));
   });
 });

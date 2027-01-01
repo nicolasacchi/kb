@@ -1056,7 +1056,9 @@ beat_save_watch_start() {
 
 # first_prompt — the FIRST prompt of a claude session, once (marker under the
 # hook cache keyed by hook_sid_key, cleared at start/end). One line, <=70 chars.
-# KB_BEAT_CONTENT=0 sends no prompt text and never consumes the marker.
+# KB_BEAT_CONTENT=0 sends no prompt text and never consumes the marker. A message
+# of another session fires this hook too: it is not what the person wrote, so it is
+# neither sent nor taken for the first one (PEERMSG).
 first_prompt=""
 _fp_pending=0
 if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1 ] \
@@ -1066,7 +1068,9 @@ if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1
     first_prompt="$(printf '%s' "$input" | jq -r '
       (.prompt | if type == "string" then . else "" end)
       | gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
-      | sub("^ +"; "") | sub(" +$"; "") | .[0:70]' 2>/dev/null)" || first_prompt=""
+      | sub("^ +"; "") | sub(" +$"; "")
+      | if test("^(Another Claude session sent a message: ?)?<cross-session-message[ >]") then "" else . end
+      | .[0:70]' 2>/dev/null)" || first_prompt=""
     # GLANCE5: the marker is written only after a successful send (below), so a failed
     # send does not lose the first prompt. Race: the write happens in the detached send, so two
     # prompt beats fired before the first POST returns (<=2 s) both carry first_prompt; the daemon

@@ -38,6 +38,7 @@ pub mod kill;
 pub mod launch;
 pub mod load;
 pub mod look;
+pub mod manager;
 pub mod media;
 pub mod memory;
 pub mod meta;
@@ -51,6 +52,7 @@ pub mod recent;
 pub mod records;
 pub mod repo_address;
 pub mod rpc;
+pub mod runs;
 pub mod search;
 pub mod server;
 pub mod stream;
@@ -159,6 +161,8 @@ pub enum RunnerError {
     Pausing(String),
     /// Something the shared browser refuses (BROWSER).
     Browser(crate::wire::BrowserRefusal),
+    /// Something a run refuses (RUNS).
+    Run(crate::wire::RunRefusal),
 }
 
 /// The guard that stopped a pause (BPH-S1). Every variant has its own wire
@@ -233,6 +237,7 @@ impl RunnerError {
             RunnerError::Outside(no) => no.code(),
             RunnerError::Pausing(_) => "pausing",
             RunnerError::Browser(why) => why.code(),
+            RunnerError::Run(why) => why.code(),
         }
     }
 
@@ -243,6 +248,7 @@ impl RunnerError {
             RunnerError::InvalidHarness(h) => format!("unknown harness {h}"),
             RunnerError::Outside(no) => no.message().to_string(),
             RunnerError::Browser(why) => why.sentence().to_string(),
+            RunnerError::Run(why) => why.sentence(),
             RunnerError::BadRequest(m)
             | RunnerError::NotFound(m)
             | RunnerError::TapTimeout(m)
@@ -456,82 +462,44 @@ pub struct Runner<S: Supervisor> {
     held: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The shared browsers of the terminals (BROWSER).
     pub browsers: std::sync::Arc<browser::Browsers>,
+    /// The small terminals of the commands of an answer (RUNS): a runner of
+    /// their own, so that nothing here that walks the terminals meets one.
+    pub runs: Option<std::sync::Arc<runs::Runs<S>>>,
 }
 
 impl Runner<DirectSupervisor> {
     /// Build a direct-mode runner (tests and CI: no `systemd --user`).
     pub fn direct(cfg: RunnerConfig) -> Self {
-        let tmux = RealTmux::new(cfg.tmux_bin.clone());
-        let supervisor = DirectSupervisor::new(
-            cfg.tmux_bin.clone(),
-            cfg.conf.clone(),
-            cfg.run_dir.clone(),
-            cfg.tap_bin.clone(),
-        );
-        Runner {
-            browsers: browser::Browsers::new(&cfg),
-            cfg,
-            tmux,
-            supervisor,
-            anchors: std::sync::Arc::new(Mutex::new(HashMap::new())),
-            locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-            viewers: std::sync::Arc::new(Mutex::new(HashMap::new())),
-            stream_slots: StreamSlots::default(),
-            slot_released: std::sync::Arc::default(),
-            old_taps: std::sync::Mutex::default(),
-            paste_only: Mutex::new(HashMap::new()),
-            buffer_seqs: Mutex::new(HashMap::new()),
-            exec_slots: exec::ExecSlots::default(),
-            usage_limits: usage_limits::UsageLimits::default(),
-            places: std::sync::Arc::default(),
-            own_copies: std::sync::Arc::default(),
-            clones: std::sync::Arc::default(),
-            load: load::LoadState::default(),
-            server_uid: unsafe { libc::getuid() },
-            pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
-            held: std::sync::Mutex::default(),
-        }
+        let own = DirectSupervisor::of(&cfg);
+        let runs = runs::config(&cfg);
+        let theirs = DirectSupervisor::for_runs(&runs);
+        Runner::with_supervisor(cfg, own).and_runs(Runner::with_supervisor(runs, theirs))
     }
 }
 
 impl Runner<SystemdSupervisor> {
     /// Build a systemd-mode runner (production on a systemd host).
     pub fn systemd(cfg: RunnerConfig) -> Self {
-        let tmux = RealTmux::new(cfg.tmux_bin.clone());
-        Runner {
-            browsers: browser::Browsers::new(&cfg),
-            cfg,
-            tmux,
-            supervisor: SystemdSupervisor,
-            anchors: std::sync::Arc::new(Mutex::new(HashMap::new())),
-            locks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-            viewers: std::sync::Arc::new(Mutex::new(HashMap::new())),
-            stream_slots: StreamSlots::default(),
-            slot_released: std::sync::Arc::default(),
-            old_taps: std::sync::Mutex::default(),
-            paste_only: Mutex::new(HashMap::new()),
-            buffer_seqs: Mutex::new(HashMap::new()),
-            exec_slots: exec::ExecSlots::default(),
-            usage_limits: usage_limits::UsageLimits::default(),
-            places: std::sync::Arc::default(),
-            own_copies: std::sync::Arc::default(),
-            clones: std::sync::Arc::default(),
-            load: load::LoadState::default(),
-            server_uid: unsafe { libc::getuid() },
-            pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
-            held: std::sync::Mutex::default(),
-        }
+        let runs = runs::config(&cfg);
+        let theirs = SystemdSupervisor::for_runs(&runs);
+        Runner::with_supervisor(cfg, SystemdSupervisor::default())
+            .and_runs(Runner::with_supervisor(runs, theirs))
     }
 }
 
 impl<S: Supervisor> Runner<S> {
-    /// Build a runner around an arbitrary supervisor (unit tests inject a
-    /// recording fake).
-    #[cfg(test)]
+    fn and_runs(mut self, host: Self) -> Self {
+        self.runs = Some(std::sync::Arc::new(runs::Runs::new(host)));
+        self
+    }
+
+    /// Build a runner around a supervisor (unit tests inject a recording fake).
+    /// It has no runs.
     pub(crate) fn with_supervisor(cfg: RunnerConfig, supervisor: S) -> Self {
         let tmux = RealTmux::new(cfg.tmux_bin.clone());
         Runner {
             browsers: browser::Browsers::new(&cfg),
+            runs: None,
             cfg,
             tmux,
             supervisor,

@@ -1,27 +1,22 @@
-// KNOWACT — the two writes of the Knowledge tab, both through routes that
-// already exist: `POST /api/kb/{kb}/artifacts` (what `kb remember` calls) and
-// `POST /api/kb/{kb}/review/{id}/comments` carrying a `[kb-flag] ` body (what
-// `kb memory flag` files). No React here; every function is pure or a single
-// fetch. The target ladder mirrors the CLI's `pick_memory_target`.
+// KNOWACT — saving a memory from the Knowledge tab, a new one or one that takes
+// the place of another, through `POST /api/kb/{kb}/artifacts` (what `kb remember`
+// calls). No React here; every function is pure or a single fetch. The target
+// ladder mirrors the CLI's `pick_memory_target`.
 
 import { currentDaemonBase } from "../../../api/base";
-import { addComment, ApiError, deriveMemoryTitle } from "../../../api/client";
+import { deriveMemoryTitle } from "../../../api/client";
 import type { KbSummary } from "../../../api/generated/KbSummary";
 
-/** The prefix `kb_core::memory::FLAG_COMMENT_PREFIX` recognises. */
-export const FLAG_PREFIX = "[kb-flag] ";
 export const SUMMARY_MAX = 200;
-export const REASON_MAX = 280;
+/** What is kept with "Wrong or old", as the server takes it. */
+export const NOTE_MAX = 280;
 
 export class KnowledgeWriteError extends Error {
   readonly status: number;
-  /** `already-flagged` when an open flag exists and nothing was written. */
-  readonly code?: "already-flagged";
-  constructor(status: number, detail: string, code?: "already-flagged") {
+  constructor(status: number, detail: string) {
     super(detail);
     this.name = "KnowledgeWriteError";
     this.status = status;
-    this.code = code;
   }
 }
 
@@ -42,41 +37,6 @@ export function cwdSlug(cwd: string | undefined): string {
   return slugify(parts[parts.length - 1] ?? "");
 }
 
-export type ProjectSlug = { kind: "slug"; slug: string } | { kind: "unknown"; reason: string };
-
-/**
- * The project the terminal belongs to. The working directory's folder name is
- * the primary signal. A session's `project_key` is a lossy path slug
- * (`-home-x-proj`), so it is only a fallback: it names a project only when it
- * equals or ends with `-<name>` for EXACTLY ONE candidate corpus (a
- * `memory-<name>` project corpus or a kb called `<name>`). Zero or several
- * matches never guess.
- */
-export function resolveProjectSlug(input: {
-  cwd?: string;
-  projectKey?: string | null;
-  kbs: readonly KbSummary[];
-}): ProjectSlug {
-  const fromCwd = cwdSlug(input.cwd);
-  if (fromCwd !== "") return { kind: "slug", slug: fromCwd };
-  const key = (input.projectKey ?? "").trim().toLowerCase();
-  if (key === "") return { kind: "unknown", reason: "The project is not known yet" };
-  const names = new Set<string>();
-  for (const k of input.kbs) {
-    if (k.memory_scope === "project" && k.name.startsWith("memory-") && k.name.length > "memory-".length) {
-      names.add(k.name.slice("memory-".length));
-    } else if (k.memory_scope == null) {
-      names.add(k.name);
-    }
-  }
-  const hits = [...names].filter((n) => n !== "" && (key === n || key.endsWith(`-${n}`)));
-  if (hits.length === 1) return { kind: "slug", slug: hits[0] };
-  return {
-    kind: "unknown",
-    reason: hits.length === 0 ? "Could not tell which project this session belongs to" : "More than one project matches this session",
-  };
-}
-
 // ---- target ladder ---------------------------------------------------------
 
 export interface RememberTarget {
@@ -86,21 +46,27 @@ export interface RememberTarget {
   linked_kbs: string[];
   /** Only for a plain global target: the project, whose name the memory gets as its tag. */
   project?: string;
+  /** Who will get it, for the form. */
   caption: string;
 }
 export type RememberTargetResult = RememberTarget | { kind: "none"; reason: string };
 
+/** The corpus of a project: one that names it in `project_slugs`, else `memory-<slug>`. */
+export function projectCorpus(kbs: readonly KbSummary[], slug: string): string | undefined {
+  const own = kbs.filter((k) => k.memory_scope === "project");
+  return (own.find((k) => (k.project_slugs ?? []).includes(slug)) ?? own.find((k) => k.name === `memory-${slug}`))?.name;
+}
+
 /**
- * Where a new memory lands. (a) a corpus named exactly `memory-<slug>` with
- * `memory_scope === "project"` wins; (b) else the single global corpus (the
+ * Where a new memory lands. (a) the project's own corpus wins (`projectCorpus`); (b) else the single global corpus (the
  * one called `memory` when several exist, as the CLI prefers it), linked to a
  * kb named exactly `<slug>` when one exists, else plain global; (c) none.
  */
 export function resolveRememberTarget(kbs: readonly KbSummary[], slug: string | undefined): RememberTargetResult {
   if (!slug) return { kind: "none", reason: "The project is not known yet" };
-  const project = `memory-${slug}`;
-  if (kbs.some((k) => k.name === project && k.memory_scope === "project")) {
-    return { kind: "ok", kb: project, scope: "project", linked_kbs: [], caption: `Will save to ${project} (project)` };
+  const project = projectCorpus(kbs, slug);
+  if (project !== undefined) {
+    return { kind: "ok", kb: project, scope: "project", linked_kbs: [], caption: `For ${slug}.` };
   }
   const globals = kbs.filter((k) => k.memory_scope === "global").map((k) => k.name);
   let kb: string | undefined;
@@ -113,9 +79,9 @@ export function resolveRememberTarget(kbs: readonly KbSummary[], slug: string | 
     };
   }
   if (kbs.some((k) => k.name === slug)) {
-    return { kind: "ok", kb, scope: "global", linked_kbs: [slug], caption: `Will save to ${kb}, linked to ${slug}` };
+    return { kind: "ok", kb, scope: "global", linked_kbs: [slug], caption: `For ${slug}.` };
   }
-  return { kind: "ok", kb, scope: "global", linked_kbs: [], project: slug, caption: `Will save to ${kb} (shared), tagged ${slug}` };
+  return { kind: "ok", kb, scope: "global", linked_kbs: [], project: slug, caption: `For ${slug}. Others get it only when a question names ${slug}.` };
 }
 
 // ---- remember --------------------------------------------------------------
@@ -125,9 +91,10 @@ export interface IngestWire {
   body: string;
   summary: string;
   session_id?: string;
-  global: boolean;
-  linked_kbs: string[];
+  global?: boolean;
+  linked_kbs?: string[];
   tags?: string[];
+  supersedes?: string;
   author: "you";
 }
 
@@ -138,17 +105,11 @@ export interface IngestWire {
  * `global: true`, INCLUDING for a `memory-<slug>` project corpus (the CLI's
  * `resolve_memory_kb` returns no auto-link there, so it falls to the default
  * `(true, [])`; the corpus itself, not the flag, scopes such a memory). A target
- * linked to the project kb is `(false, [kb])`. The cross-project
- * acknowledgement is a separate question, see `isPlainGlobal`.
+ * linked to the project kb is `(false, [kb])`.
  */
 export function visibilityFor(target: Pick<RememberTarget, "scope" | "linked_kbs">): { global: boolean; linked_kbs: string[] } {
   const linked = [...target.linked_kbs];
   return { global: linked.length === 0, linked_kbs: linked };
-}
-
-/** A global-scope corpus with nothing linked: other projects can get it too, so it needs the explicit ack. */
-export function isPlainGlobal(target: Pick<RememberTarget, "scope" | "linked_kbs">): boolean {
-  return target.scope === "global" && target.linked_kbs.length === 0;
 }
 
 export function rememberBody(input: { text: string; summary: string; sid?: string; target: RememberTarget }): IngestWire {
@@ -168,7 +129,17 @@ export function rememberBody(input: { text: string; summary: string; sid?: strin
   return out;
 }
 
-async function failure(r: Response): Promise<KnowledgeWriteError> {
+/**
+ * A memory that takes the place of `old`. Who gets it, its tags, its pin and its importance are not named: the server
+ * takes them from the old one. Its title is made from the new text.
+ */
+export function correctBody(input: { text: string; summary: string; sid?: string; old: string }): IngestWire {
+  const text = input.text.trim();
+  return { title: deriveMemoryTitle(text), body: text, summary: input.summary.trim(), supersedes: input.old, author: "you", ...(input.sid ? { session_id: input.sid } : {}) };
+}
+
+/** The server's words for a refusal. */
+export async function failure(r: Response): Promise<KnowledgeWriteError> {
   let detail = "";
   try {
     const j = (await r.json()) as { detail?: unknown; title?: unknown } | null;
@@ -188,32 +159,4 @@ export async function rememberToKb(kb: string, body: IngestWire): Promise<{ id: 
   });
   if (!r.ok) throw await failure(r);
   return (await r.json()) as { id: string; path: string };
-}
-
-// ---- flag ------------------------------------------------------------------
-
-/** The id of an open `[kb-flag]` comment on the memory, or null. Throws on a failed read. */
-export async function findOpenFlag(kb: string, id: string): Promise<string | null> {
-  const qs = new URLSearchParams({ status: "open", artifact_id: id });
-  const r = await fetch(`${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/reviews?${qs.toString()}`, {
-    headers: { Accept: "application/json" },
-  });
-  if (!r.ok) throw await failure(r);
-  const j = (await r.json()) as { comments?: Array<{ comment_id?: string; body?: string }> } | null;
-  const hit = (j?.comments ?? []).find((c) => typeof c.body === "string" && c.body.startsWith(FLAG_PREFIX));
-  return hit?.comment_id ?? null;
-}
-
-/** File one `[kb-flag]` comment; an existing open flag means nothing is written. */
-export async function flagMemory(kb: string, id: string, reason: string): Promise<void> {
-  const text = reason.trim();
-  if (text === "") throw new KnowledgeWriteError(400, "A reason is required");
-  const open = await findOpenFlag(kb, id);
-  if (open !== null) throw new KnowledgeWriteError(409, "Already flagged", "already-flagged");
-  try {
-    await addComment(kb, id, { body: `${FLAG_PREFIX}${text}`, anchor: { kind: "file" }, author: "you" });
-  } catch (e) {
-    if (e instanceof ApiError) throw new KnowledgeWriteError(e.status, e.problem?.detail || e.problem?.title || e.message);
-    throw e;
-  }
 }

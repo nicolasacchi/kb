@@ -50,6 +50,7 @@ import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
 import { LISTED, LISTED_WORD, PhoneTitleBar, markFor, stateUnknown, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
 import { useTermRail, type TermRailContextValue } from "./rail/context";
+import { showPanelsLabel, useClosedPanelQuestions } from "./rail/registry";
 import { RUN_LABEL } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
 import { noteTermTitle } from "./termEdits";
@@ -59,6 +60,7 @@ import { foldTakes, layBar, type BarLay, type BarRoom, type FoldItem, type TextP
 import { NOT_FOUND, phaseWord } from "./phaseWord";
 import { inTerminal } from "./barFocus";
 import { PRESUMED_LABEL } from "./BindingChip";
+import { BarConversationContext } from "./switcher/barConversation";
 import { BAR_HINT_MS, barHint, takeBarHint, useBarPeek, useHideBar } from "./barHide";
 import "./termState.css";
 
@@ -336,11 +338,12 @@ const FIXED_BOXES = '.kb-term__harness, .kb-term__state, [data-group="tail"] .kb
 
 /**
  * Whether a change of the tree at `node` can change what the bar's items take. Not the hidden
- * readouts, and not the header's own icons (they come and go with the fold); the host's slot can.
+ * readouts or the open list of terminals, and not the header's own icons (they come and go with the fold); the
+ * host's slot can.
  */
 function takesRoom(node: Node): boolean {
   const el = node instanceof Element ? node : node.parentElement;
-  if (el === null || el.closest(".kb-term__readouts") !== null) return false;
+  if (el === null || el.closest(".kb-term__readouts, .kb-term-switcher__pop") !== null) return false;
   return el.closest(".kb-term__tools") === null || el.closest(".kb-term__actions") !== null;
 }
 
@@ -477,6 +480,7 @@ function foldRows(
   folded: readonly string[],
   toggle: { open: boolean; toggle: () => void } | null,
   bar: { current: HTMLElement | null },
+  questions: number,
 ): MenuItem[] {
   const rows: MenuItem[] = [];
   if (folded.includes("terminals")) {
@@ -494,7 +498,7 @@ function foldRows(
     const G = Icon[barVerb("panels").icon];
     rows.push({
       id: "bar-panels",
-      label: toggle.open ? "Hide panels" : "Show panels",
+      label: toggle.open ? "Hide panels" : showPanelsLabel(questions),
       icon: <G aria-hidden="true" />,
       onSelect: toggle.toggle,
       attrs: { "data-testid": "kb-term-more-panels" },
@@ -554,10 +558,11 @@ const BarButton = memo(function BarButton({ verb, onPress, pressed, disabled, re
 });
 
 /** The toggle of the side panels, from the shell's context. */
-const PanelsButton = memo(function PanelsButton({ toggle }: { toggle: NonNullable<TermRailContextValue["railToggle"]> }) {
+const PanelsButton = memo(function PanelsButton({ toggle, questions }: { toggle: NonNullable<TermRailContextValue["railToggle"]>; questions: number }) {
   return (
     <IconBtn
-      label={toggle.open ? "Hide panels" : "Show panels"}
+      label={toggle.open ? "Hide panels" : showPanelsLabel(questions)}
+      badge={!toggle.open && questions > 0 ? questions : undefined}
       icon={<Icon.Panel aria-hidden="true" />}
       testId="term-rail-toggle"
       size="sm"
@@ -599,6 +604,8 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   const docs = useDocsDoor("terminal", rail.termId);
   // In full screen the panels are not on screen: there is no control for what cannot be seen.
   const toggle = props.fullscreen === true ? undefined : rail.railToggle;
+  // While the panels are closed; an open one, or its strip, has the number itself.
+  const questions = useClosedPanelQuestions();
   const name = named !== null && named.source !== "fallback" ? named.title : null;
   let dup = false;
   let fullName = name;
@@ -769,8 +776,8 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   // The two icons that have no menu row of their own get one while they are folded, after the verbs
   // (before the menu's first rule): the switcher's opens the same list, Panels' is the same toggle.
   const menuItems = useMemo(
-    () => (moreItems ? withFoldRows(moreItems, foldRows(folded, toggle ?? null, barRef)) : undefined),
-    [moreItems, folded, toggle],
+    () => (moreItems ? withFoldRows(moreItems, foldRows(folded, toggle ?? null, barRef, questions)) : undefined),
+    [moreItems, folded, toggle, questions],
   );
 
   const cell = (v: BarVerb): ReactNode => {
@@ -780,13 +787,14 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
         // mounted: it owns the palette and its shortcut, and the menu's Commands row clicks it).
         return actions ? (
           <div className="kb-term__actions" data-testid="kb-term-actions" key="actions">
-            {actions}
+            {/* The list of terminals offers the same action. */}
+            <BarConversationContext.Provider value={acts.get("conversation") ?? null}>{actions}</BarConversationContext.Provider>
           </div>
         ) : null;
       case "terminals":
         return null;
       case "panels":
-        return toggle && !folded.includes(v.id) ? <PanelsButton key={v.id} toggle={toggle} /> : null;
+        return toggle && !folded.includes(v.id) ? <PanelsButton key={v.id} toggle={toggle} questions={questions} /> : null;
       case "more":
         return menuItems ? <MoreMenu key={v.id} items={menuItems} attn={lostAct?.attn} what={lostWhat} /> : null;
       case "close":

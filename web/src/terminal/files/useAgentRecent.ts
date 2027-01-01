@@ -10,11 +10,11 @@ import { FILES_STALE_MS } from "./useFilesListing";
 
 export const agentRecentKey = (termId: string) => ["term", "files", termId, "recent"] as const;
 
-export function useAgentRecent(termId: string) {
+export function useAgentRecent(termId: string, enabled = true) {
   return useQuery<TermRecentAnswer>({
     queryKey: agentRecentKey(termId),
     queryFn: ({ signal }) => listRecent(termId, signal),
-    enabled: termId !== "",
+    enabled: enabled && termId !== "",
     staleTime: FILES_STALE_MS,
     retry: false,
     refetchOnWindowFocus: false,

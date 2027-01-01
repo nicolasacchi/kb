@@ -18,6 +18,7 @@ import type { TermRow } from "../api/terms";
 import { NOT_STALE_MESSAGE, isNotStale, killTerm } from "../api/terms";
 import { toast } from "../lib/toast";
 import { useConfirmOptional, type ConfirmOptions } from "./ConfirmProvider";
+import { openRunsOf } from "../terminal/convview/openRuns";
 import { pauseCopy } from "../terminal/pause/pauseCopy";
 
 export type EndTarget = {
@@ -37,6 +38,9 @@ export type EndTarget = {
   /// What ending a live one loses, when its session is not saved (`unsavedLoss`).
   loss?: string | null;
 };
+
+/** RUNS: the small terminals under its answers go too, with their output. */
+export const RUNS_END_TOO = "The commands that run under its answers end too.";
 
 /** What a terminal that does not answer is, in one sentence, wherever its removal is confirmed. */
 export const NOT_ANSWERING_END = "This terminal is not answering.";
@@ -89,7 +93,10 @@ export function useEndTerm(onEnded?: () => void): {
       busy.current = true;
       setPending(true);
       try {
-        const ok = await confirm(endConfirm(t));
+        const ask = endConfirm(t);
+        // The runner closes them with it.
+        const withRuns = openRunsOf(t.termId) > 0 && t.stale !== true && t.ended !== true;
+        const ok = await confirm(withRuns ? { ...ask, body: `${ask.body} ${RUNS_END_TOO}` } : ask);
         if (!ok) return;
         try {
           // A stale row is removed reap-only: a holder that answers is never ended by it.

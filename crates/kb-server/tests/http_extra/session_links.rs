@@ -350,7 +350,10 @@ async fn what_two_sessions_share_is_counted_and_found_once() {
     assert_eq!(both.len(), 2, "{both:?}");
     let one = search("").await;
     assert_eq!(one.len(), 1, "{one:?}");
-    assert_eq!(one[0]["score"], both[0]["score"], "no score changes");
+    // CI once saw the two differ in the last bit of an f32 (0.016666666 and 0.016666668).
+    let score = |r: &Value| r["score"].as_f64().unwrap();
+    let apart = (score(&one[0]) - score(&both[0])).abs();
+    assert!(apart < 1e-6, "no score changes: {one:?} {both:?}");
     assert_eq!(one[0]["session_id"], both[0]["session_id"]);
     let other = &one[0]["ways"][0];
     assert_eq!(other["session_id"], both[1]["session_id"]);

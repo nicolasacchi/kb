@@ -14,7 +14,8 @@ import { agentAsks } from "../agentAsks";
 import { composerOf } from "../composeHere";
 import { displayName } from "../files/displayName";
 import { singleLine } from "../files/filesApi";
-import { enqueueFiles } from "../files/uploadRunner";
+import { noteOffPrompt, noteOnPrompt } from "../files/offPrompt";
+import { enqueueFiles, retryUploads, type BatchResult } from "../files/uploadRunner";
 import { agentName, harnessCaps } from "../harnessCaps";
 import { DriveError, sendText } from "../phone/driveApi";
 import { canPaste, planPastes, tooLargeAsPicture } from "./promptRef";
@@ -91,6 +92,9 @@ export function writtenSentence(harness: string, files: readonly WrittenFile[]):
 
 // ---- writing ----
 
+/** Its name in the terminal's upload folder: the end of its path. */
+const storedName = (f: WrittenFile): string => f.path.slice(f.path.lastIndexOf("/") + 1);
+
 const why = (e: unknown): string => (e instanceof DriveError ? e.detail : "Could not reach the terminal");
 
 /**
@@ -147,6 +151,7 @@ export async function writeRefs<T extends WrittenFile>(
     written.push(...p.files);
   }
   tell();
+  noteOnPrompt(termId, written.map(storedName));
   return written;
 }
 
@@ -173,11 +178,21 @@ export function useFilesOnTheWay(termId: string): boolean {
 /** Upload `files` into the terminal and write their references on its prompt. Never rejects. */
 export function attachFiles(termId: string, files: readonly File[], opts: AttachOptions): Promise<AttachResult> {
   if (files.length === 0) return Promise.resolve({ written: [], uploaded: [], failed: 0 });
-  const batch = enqueueFiles(termId, files, opts.index === true, opts.qc);
+  return writeOnce(termId, enqueueFiles(termId, files, opts.index === true, opts.qc), opts);
+}
+
+/** Send files of the terminal's list once more, as `attachFiles` does: `ids` are theirs in the queue. */
+export function attachAgain(termId: string, ids: readonly number[], opts: Omit<AttachOptions, "index">): Promise<AttachResult> {
+  return writeOnce(termId, retryUploads(termId, ids, opts.qc), opts);
+}
+
+/** Write the files of `batch` once all of them are through and what came before them is written. */
+function writeOnce(termId: string, batch: Promise<BatchResult>, opts: AttachOptions): Promise<AttachResult> {
   const before = writing.get(termId) ?? Promise.resolve();
   const mine = before.then(async (): Promise<AttachResult> => {
     const { done, failed } = await batch;
     const written = done.length === 0 ? [] : await writeRefs(termId, done, { harness: opts.harness, viewer: opts.viewer, qc: opts.qc });
+    noteOffPrompt(termId, done.filter((f) => !written.includes(f)).map(storedName));
     return { written, uploaded: done, failed };
   });
   writing.set(termId, mine);

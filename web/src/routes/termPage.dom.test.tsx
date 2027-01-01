@@ -75,6 +75,8 @@ import { FROM_HUB_STATE, switchNavOptions } from "../terminal/hub/termHub";
 import { resetFirstPromptStash, stashFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { rememberOscTitle, setLabel } from "../terminal/hub/termPrefs";
 import { acquireEngine, clearPool, openTerminals, releaseEngine } from "../terminal/enginePool";
+import { keepScope, resetScopeForTest } from "../terminal/hub/scopeHere";
+import { lastOf, resetVisitsForTest } from "../terminal/switcher/visits";
 import { fakeEngine } from "../terminal/enginePool.testkit";
 
 const ROW = {
@@ -100,7 +102,7 @@ let listRows: object[] = [ROW];
 
 function Where() {
   const l = useLocation();
-  return <div data-testid="where">{l.pathname}</div>;
+  return <div data-testid="where" data-state={JSON.stringify(l.state)}>{l.pathname}</div>;
 }
 
 function StateProbe() {
@@ -126,6 +128,8 @@ beforeEach(() => {
   resetAttentionForTest();
   document.title = "kb";
   localStorage.clear();
+  resetVisitsForTest();
+  resetScopeForTest();
   admitted = true;
   resetFirstPromptStash();
   listStatus = 200;
@@ -228,6 +232,32 @@ describe("/terminals/:id", () => {
     const nf = await screen.findByTestId("term-not-found");
     expect(nf.querySelector("a")?.getAttribute("href")).toBe("/sessions");
     expect(screen.queryByTestId("mock-panel")).toBeNull();
+  });
+
+  it("in a window of one project an ended terminal leads back to that project's last one", async () => {
+    keepScope("/terminals/zzz", "?project=alpha");
+    mountAt("/terminals/zzz?project=alpha");
+    const box = await screen.findByTestId("term-not-found");
+    expect(box.textContent).toContain("This terminal has ended.");
+    const back = within(box).getByRole("link", { name: "Back to alpha" });
+    expect(back.getAttribute("href")).toBe("/terminals?project=alpha");
+    fireEvent.click(back);
+    expect(JSON.parse(screen.getByTestId("where").dataset.state!)).toEqual({ openLast: true });
+  });
+
+  it("remembers the last terminal of a window's project, not a visitor and not in a window of everything", async () => {
+    listRows = [ROW, { ...ROW, id: "t2", cwd: "/srv/work/beta" }];
+    mountAt("/terminals/t1?project=alpha");
+    await screen.findByTestId("mock-panel");
+    await waitFor(() => expect(lastOf("project:alpha")).toBe("t1"));
+    cleanup();
+    mountAt("/terminals/t2?project=alpha");
+    await screen.findByTestId("mock-panel");
+    cleanup();
+    mountAt("/terminals/t2");
+    await screen.findByTestId("mock-panel");
+    expect(lastOf("project:alpha")).toBe("t1");
+    expect(lastOf("")).toBeNull();
   });
 
   it("a list error keeps the id, shows retry, and does not say not found", async () => {

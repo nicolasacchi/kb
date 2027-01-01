@@ -41,6 +41,7 @@ import { listTerms, type TermRow } from "../api/terms";
 import type { RememberedFacts } from "./hub/autoName";
 import { coerceTermFacts } from "./hub/termHub";
 import { loadTermFacts, rememberFacts, type StorageLike } from "./hub/termPrefs";
+import { holdOrder } from "./order/orderMoves";
 import {
   TERMS_KEY,
   editsOf,
@@ -385,7 +386,7 @@ async function readTerms(client: QueryClient, signal: AbortSignal): Promise<Term
   clearTimeout(s.confirm);
   s.confirm =
     held.size > 0 ? setTimeout(() => void settle(client, s, false), STALE_CONFIRM_MS) : undefined;
-  return overlayWrites(edits, rows, held, read);
+  return holdOrder(client, overlayWrites(edits, rows, held, read), read);
 }
 
 /// The ONE definition of the `["terms"]` query, shared by `useTerms`, the

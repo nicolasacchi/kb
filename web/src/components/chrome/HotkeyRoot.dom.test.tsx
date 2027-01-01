@@ -11,6 +11,8 @@ import { useRovingCursor } from "../../hooks/useRovingCursor";
 import { resetSingleKeysForTest, setSingleKeys } from "../../lib/singleKeys";
 import { fixtureTerms, ordered } from "../../terminal/hub/switchTestKit";
 import { useSwitchKeys } from "../../terminal/hub/useSwitchKeys";
+import { setJumpChord } from "../../terminal/switcher/jumpChord";
+import { setSideArrows } from "../../terminal/switcher/sideArrows";
 import HotkeyRoot from "./HotkeyRoot";
 
 vi.mock("../../hooks/useArtifactHost", () => ({ useArtifactHostSuffix: () => ".artifacts.test" }));
@@ -106,6 +108,38 @@ describe("single-key shortcuts", () => {
 });
 
 describe("the shortcuts sheet", () => {
+  it("names the key of the list of terminals that is set, and none while it is off", () => {
+    const keyOf = (): string | null | undefined =>
+      sheet()!.querySelector('[data-kbc-cmd="terminals.jump"] kbd')?.textContent;
+    const sizeKey = (): string | null | undefined =>
+      sheet()!.querySelector('[data-kbc-cmd="terminals.columnSize"] kbd')?.textContent;
+    mount();
+    toggleSheet();
+    expect(keyOf()).toBe("Alt+J");
+    expect(sizeKey()).toBe("Alt+Shift+J");
+    act(() => void setJumpChord("alt+/"));
+    expect([keyOf(), sizeKey()]).toEqual(["Alt+/", "Alt+Shift+/"]);
+    // Alt+Shift+P is a key of omp's: the left column has none then.
+    act(() => void setJumpChord("alt+p"));
+    expect([keyOf(), sizeKey()]).toEqual(["Alt+P", undefined]);
+    act(() => void setJumpChord("off"));
+    expect(sizeKey()).toBeUndefined();
+    expect(sheet()!.querySelector('[data-kbc-cmd="terminals.jump"]')).toBeNull();
+    act(() => void setJumpChord("alt+j"));
+  });
+
+  it("has Alt+Right, Alt+Left and what a program takes for a word instead, and none of them while they are off", () => {
+    const keys = (): (string | null | undefined)[] =>
+      ["sideNeeds", "sideBack", "sideWord"].map((id) => sheet()!.querySelector(`[data-kbc-cmd="terminals.${id}"] kbd`)?.textContent);
+    mount();
+    toggleSheet();
+    expect(keys()).toEqual(["Alt+Right", "Alt+Left", "Alt+B / Alt+F"]);
+    act(() => setSideArrows(false));
+    expect(keys()).toEqual([undefined, undefined, undefined]);
+    act(() => setSideArrows(true));
+    expect(keys()[0]).toBe("Alt+Right");
+  });
+
   it("takes the keyboard when it opens, so the arrows scroll it", () => {
     mount();
     toggleSheet();

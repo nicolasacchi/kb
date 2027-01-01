@@ -526,6 +526,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     const t = e.target as HTMLElement;
+    // A small terminal and its buttons have their own keys (RunBox.tsx).
+    if (t.closest("[data-runbox]") !== null) return;
     // Keys in the find input are the find's own (its Esc closes find first).
     if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
     if (e.key === "Escape") {
@@ -562,13 +564,15 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const onMouseDown = props.phone
     ? (e: MouseEvent<HTMLDivElement>): void => {
         const t = e.target;
-        if (t instanceof Element && t.closest("input, textarea, [contenteditable], button, a")) return;
+        if (t instanceof Element && t.closest("input, textarea, [contenteditable], button, a, [data-runbox]")) return;
         e.preventDefault();
       }
     : undefined;
 
-  const onMouseUp = (): void => {
+  const onMouseUp = (e: MouseEvent<HTMLDivElement>): void => {
     if (alone) return;
+    // A press there keeps the keyboard where it put it.
+    if (e.target instanceof Element && e.target.closest("[data-runbox]")) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     const a = document.activeElement;

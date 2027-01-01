@@ -14,7 +14,7 @@ import type { SessionMemoryHit } from "../../api/generated/SessionMemoryHit";
 import type { TermRecentAnswer } from "../../api/generated/TermRecentAnswer";
 import type { Turn } from "../../api/generated/Turn";
 import { artifactHref } from "../../lib/artifactHref";
-import { CAPTURE_SLACK_SECS, changedFiles } from "./lastAnswer";
+import { CAPTURE_SLACK_SECS, changedFiles } from "./turnFiles";
 
 /** So many are shown; the rest is behind "and N more". */
 export const SEE_SHOWN = 6;
@@ -79,12 +79,12 @@ const KIND_OF: Readonly<Record<string, SeeFile["kind"] | undefined>> = {
 /** What is few and made to be read comes first, so that twenty screenshots do not hide it. */
 const RANK: Readonly<Record<SeeMade["kind"], number>> = { kb: 0, page: 1, picture: 2, shown: 2, document: 3 };
 
-const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
-function extOf(name: string): string {
+export const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+export function extOf(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
-const kindOf = (ext: string): SeeFile["kind"] | undefined => (Object.hasOwn(KIND_OF, ext) ? KIND_OF[ext] : undefined);
+export const kindOf = (ext: string): SeeFile["kind"] | undefined => (Object.hasOwn(KIND_OF, ext) ? KIND_OF[ext] : undefined);
 
 /** The path below `cwd` of a path as the agent wrote it; null when it is not in there. */
 export function pathIn(cwd: string, path: string): string | null {
@@ -115,19 +115,19 @@ const LISTED_DEPTH = 3;
 const NOT_LISTED: ReadonlySet<string> = new Set([".git", "node_modules", "target"]);
 
 /** A file the listing had to have and has not: it was written in the turn and is gone again. */
-function isGone(recent: TermRecentAnswer | null, path: string, began: number | null): boolean {
+export function isGone(recent: TermRecentAnswer | null, path: string, began: number | null): boolean {
   if (recent === null || recent.truncated || began === null || recent.since_unix > began) return false;
   const parts = path.split("/");
   return parts.length <= LISTED_DEPTH && !parts.slice(0, -1).some((s) => NOT_LISTED.has(s));
 }
 
-function secondsOf(ts: string | null): number | null {
+export function secondsOf(ts: string | null): number | null {
   const ms = ts === null ? Number.NaN : Date.parse(ts);
   return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
 }
 
 /** The time of the turn's first entry: whatever its tools did came after it. */
-function startOf(turns: readonly Turn[]): number | null {
+export function startOf(turns: readonly Turn[]): number | null {
   let first: number | null = null;
   for (const t of turns) {
     const at = secondsOf(t.ts);
@@ -144,7 +144,7 @@ function wordsOf(turns: readonly Turn[]): string[] {
   };
   for (const t of turns) {
     for (const it of t.items) {
-      if (it.item === "Prose") add(it.text);
+      if (it.item === "Prose" || (it.item === "PeerMessage" && it.sent)) add(it.text);
       else if (it.item === "KbCommand") {
         add(it.args);
         add(it.result_view);
@@ -163,7 +163,7 @@ function wordsOf(turns: readonly Turn[]): string[] {
 
 const PART_OF_NAME = /[\p{L}\p{N}_-]/u;
 /** `text` has `name` as a whole name: `a.md` is not in `data.md`. */
-function mentions(text: string, name: string): boolean {
+export function mentions(text: string, name: string): boolean {
   for (let i = text.indexOf(name); i >= 0; i = text.indexOf(name, i + 1)) {
     if (!PART_OF_NAME.test(text.charAt(i - 1)) && !PART_OF_NAME.test(text.charAt(i + name.length))) return true;
   }
@@ -215,7 +215,7 @@ const unnamed = (n: number): string => `Picture ${n} from the conversation`;
  * The pictures the turn's tools gave the agent. Where one of several calls read a file and nobody can say whose picture
  * it is, that the agent looked at it is all that is true.
  */
-function toolPictures(turns: readonly Turn[]): ToolPictures {
+export function toolPictures(turns: readonly Turn[]): ToolPictures {
   const shown = new Map<string, SeeShown>();
   const looks: Look[] = [];
   for (const t of turns) {

@@ -101,7 +101,7 @@ cd "$work" || exit 1
 for name in "${names[@]}"; do
   json="$(jq -cn --arg n "$name" '$n')"
   encoded="$(jq -rn --arg n "$name" '$n | @uri')"
-  page="http://localhost:4000/terminals?needs=1&project=$encoded"
+  page="http://localhost:4000/w/p/$encoded?needs=1"
 
   # The window is there: it is named exactly, and no browser starts.
   fresh; NEEDS="$(waits_in "$json")" CODE=3 sh "$recipes/kb-next-sway.sh"
@@ -139,7 +139,7 @@ PY
 
   # The menu entry: read it back as the Desktop Entry Specification says.
   sh "$recipes/kb-desktop-entry.sh" "$name" > "$work/kb.desktop" || fail "entry, $name"
-  python3 -I - "$name" "http://localhost:4000/terminals?project=$encoded" "$work/kb.desktop" <<'PY' || fail "entry, $name: content"
+  python3 -I - "$name" "http://localhost:4000/w/p/$encoded" "$work/kb.desktop" <<'PY' || fail "entry, $name: content"
 import sys
 name, page, path = sys.argv[1:]
 lines = open(path, encoding="utf-8").read().splitlines()

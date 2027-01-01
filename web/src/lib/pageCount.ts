@@ -50,6 +50,8 @@ export function pageOf(pathname: string, search: string): PageWord {
   if (path === "/") return new URLSearchParams(search).get("kb") ? "library" : "front";
   if (Object.hasOwn(EXACT, path)) return EXACT[path];
   const [head, ...rest] = path.slice(1).split("/");
+  // The way into a window of one project or group: it is the Terminals page a moment later.
+  if (head === "w" && rest.length === 2) return "terminals";
   if (head === "a" && rest.length >= 2) return "document";
   if (head === "sessions" && rest.length === 1) return "session";
   if (head === "slates" && rest.length === 1) return "slate";

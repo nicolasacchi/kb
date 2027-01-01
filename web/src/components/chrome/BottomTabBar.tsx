@@ -72,7 +72,7 @@ export default function BottomTabBar({
 
   const door = (id: NavId & TabId, more: { aria?: string; badge?: ReactNode } = {}) => {
     const item = NAV_ITEMS.find((i) => i.id === id)!;
-    return tab(id, { to: item.href({ kb }), label: item.label, Glyph: item.Glyph, active: item.isActive(p, state), ...more });
+    return tab(id, { to: item.href({ kb, everything: true }), label: item.label, Glyph: item.Glyph, active: item.isActive(p, state), ...more });
   };
 
   const ids = tabBarItems(state);

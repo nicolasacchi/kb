@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { keepScope } from "../hub/scopeHere";
+import { parseHubUrl } from "../hub/termHub";
 import {
   activePane,
   besidePane,
@@ -16,6 +18,14 @@ import {
 const here = (...ids: string[]) => (id: string): boolean => ids.includes(id);
 
 describe("the address", () => {
+  it("can say another choice for the window than the one it has, also everything", () => {
+    keepScope("/terminals", "?project=alpha");
+    expect(splitUrl(["a", "b"])).toBe("/terminals/a?project=alpha&beside=b");
+    expect(splitUrl(["a", "b"], { project: "beta" })).toBe("/terminals/a?project=beta&beside=b");
+    expect(splitUrl(["a"], null)).toBe("/terminals/a");
+    keepScope("/terminals", "");
+  });
+
   it("one id is one terminal; two that exist are two, left first", () => {
     expect(panesOf("a", "", here("a", "b"))).toEqual({ ids: ["a"], problem: null });
     expect(panesOf("a", "?beside=b", here("a", "b"))).toEqual({ ids: ["a", "b"], problem: null });
@@ -43,6 +53,14 @@ describe("the address", () => {
   it("what is written is what is read", () => {
     expect(splitUrl(["a"])).toBe("/terminals/a");
     expect(splitUrl(["a", "b-1"])).toBe("/terminals/a?beside=b-1");
+    keepScope("/terminals", "?project=my+app");
+    const url = splitUrl(["a", "b-1"]);
+    keepScope("/terminals", "");
+    // What the window is about goes along, and neither word swallows the other.
+    expect(url).toBe("/terminals/a?project=my+app&beside=b-1");
+    const [path, search] = url.split("?");
+    expect(parseHubUrl(path, search).scope).toEqual({ project: "my app" });
+    expect(panesOf("a", search, () => true)).toEqual({ ids: ["a", "b-1"], problem: null });
     expect(panesOf("a", "?beside=b-1", here("a", "b-1"))?.ids).toEqual(["a", "b-1"]);
   });
 });

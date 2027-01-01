@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { findUrls, linkAtCell, linkHint, linkSpansRows, linksAtRow, openExternal, openInApp, trimUrl, type RowSource } from "./links";
+import { findUrls, linkAtCell, linkHint, linksAtRow, openExternal, openInApp, trimUrl, type RowSource } from "./links";
 
 describe("findUrls and trimUrl", () => {
   it("finds http and https, not other schemes or a bare scheme", () => {
@@ -96,14 +96,8 @@ describe("FUPHONELINKS linkAtCell", () => {
     const b = linkAtCell(s, cols, 3, 1);
     expect(a?.url).toBe("https://example.com/path");
     expect(b?.url).toBe("https://example.com/path");
-    expect(a && linkSpansRows(a)).toBe(true);
     expect(linkAtCell(s, cols, 4, 0)).toBeNull();
     expect(linkAtCell(s, cols, 9, 1)).toBeNull();
-  });
-
-  it("a single-row link does not span rows", () => {
-    const l = linkAtCell(src([["https://a.dev/x", false]]), 40, 2, 0)!;
-    expect(linkSpansRows(l)).toBe(false);
   });
 });
 
@@ -177,12 +171,6 @@ describe("an address the program broke over rows", () => {
     const s = plain(` ${long.slice(0, 118)}`, ` ${long.slice(118, 236)}`, ` ${long.slice(236)} after.`);
     for (const y of [0, 1, 2]) expect(linksAtRow(s, y, COLS).map((l) => l.url), `row ${y}`).toEqual([long]);
     expect(linksAtRow(s, 2, COLS)[0].end).toEqual({ x: 1 + long.length - 236, y: 3 });
-  });
-
-  it("counts as an address over rows, so a phone shows it whole before it opens", () => {
-    const [l] = linksAtRow(plain(...cases[0][3]), 0, COLS);
-    expect(l.start.y).toBe(l.end.y);
-    expect(linkSpansRows(l)).toBe(true);
   });
 
   it("the full stop behind it is not part of it, and a row that held only that is no link", () => {

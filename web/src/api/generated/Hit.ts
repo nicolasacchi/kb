@@ -40,17 +40,16 @@ section?: HitSection,
  */
 by_meaning?: boolean, 
 /**
- * Q-track (board B1) — honest arm decomposition: this hit's 0-based
- * rank within the BM25 arm's OWN result order, captured before RRF
- * fusion overwrites `score` with the fused value. `None` when the
- * mode never ran a keyword arm (`mode=semantic`) or the arm simply
- * didn't return this hit.
+ * Where this hit stands (from 0) in the list of the hits by words, which
+ * `score` was made of. With `scope=all` that list is the one of all
+ * corpora, after the filters; under `[server] search_ranking =
+ * "per-corpus"` it is the one of its own corpus. Absent when the search by
+ * words did not run (`mode=semantic`) or did not find it.
  */
 bm25_rank?: number, 
 /**
- * Same as `bm25_rank`, for the vector arm. Both are additive and
- * independent — `?mode=keyword` never carries `vec_rank`,
- * `?mode=semantic` never carries `bm25_rank`.
+ * Same as `bm25_rank`, for the hits by meaning. Corpora on different
+ * models have a list each. `?mode=keyword` never carries it.
  */
 vec_rank?: number, summary?: string, tags?: Array<string>, word_count?: number, longread?: boolean, mtime_unix?: number, indexed_at_unix?: number, created_unix?: number, svg_count?: number, table_count?: number, code_block_count?: number, has_canvas?: boolean, has_form?: boolean, has_animation?: boolean, has_details?: boolean, has_math?: boolean, has_drag?: boolean, js_loc?: string, css_loc?: string, 
 /**
@@ -83,4 +82,10 @@ kind?: CorpusKind,
  * to a `scope=all` search whose `holds=` names `memory`. Such a hit stands
  * after all others, unless the request names an order.
  */
-replaced_by?: ReplacedBy, };
+replaced_by?: ReplacedBy, 
+/**
+ * The owner said that this memory is wrong, or, when the request names a
+ * `project`, that it is not for that one. Agents do not get it; a search
+ * still finds it, in its place.
+ */
+set_aside?: boolean, };

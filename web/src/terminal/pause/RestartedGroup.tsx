@@ -1,4 +1,4 @@
-// The terminals that ran when the machine restarted, at the top of the Terminals page: what happened, one button
+// The terminals that were open when the machine restarted or its user logged out, at the top of the Terminals page: what happened, one button
 // that brings them all back, and each of them as an ordinary row with its own Resume.
 
 import { useId, type ReactElement, type ReactNode } from "react";

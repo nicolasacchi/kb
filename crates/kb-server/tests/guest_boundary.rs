@@ -198,6 +198,7 @@ fn fixed_probes() -> Vec<(&'static str, String)> {
         ("GET", "/r/x/"),
         ("DELETE", "/api/kb/beta"),
         ("POST", "/api/sessions/find"),
+        ("POST", "/api/sessions/other-end"),
         ("POST", "/api/slates-search"),
         ("POST", "/api/search/words"),
         ("POST", "/api/lookup"),

@@ -152,7 +152,7 @@ describe("BPHONE landscape command sheet", () => {
     expect(b).toMatch(/\.kb-cmdp--sheet \.kb-cmdp__row \{\s*flex-wrap: nowrap;/);
     expect(b).toMatch(/\.kb-cmdp--sheet \.kb-cmdp__searchtoggle \{\s*position: absolute;/);
     // The row keeps its 44 px touch height (the portrait sheet rule is untouched).
-    expect(rule(FILES.palette, ".kb-cmdp--rail .kb-cmdp__row,\n.kb-cmdp--sheet .kb-cmdp__row")).toContain("min-height: var(--touch-min)");
+    expect(rule(FILES.palette, ".kb-cmdp--sheet .kb-cmdp__row")).toContain("min-height: var(--touch-min)");
   });
 
   it("drive.css drops the sheet title in landscape and keeps the head to one row", () => {

@@ -250,7 +250,7 @@ async function oneCommand(page: Page): Promise<void> {
 /** `id` asks a question, and the page knows it. */
 async function asks(page: Page, t: Terms, id: string): Promise<void> {
   t.asking.add(id);
-  await expect(page.locator(`[data-testid="hub-rail-mark"][data-term="${id}"]`)).toHaveAttribute("data-run", "needs", { timeout: SLOW });
+  await expect(page.locator(`[data-testid="switch-row"][data-term="${id}"]`)).toHaveAttribute("data-run", "needs", { timeout: SLOW });
 }
 
 /** The browser keeps `value` under `key` before the page loads. */
@@ -359,7 +359,7 @@ test.describe("Two terminals side by side", () => {
     await page.goto(url("kb1"));
     await expectFitted(page, "kb1");
     await openBeside(page);
-    await page.locator('[data-testid="hub-rail-mark"][data-term="kb3"]').click();
+    await page.locator('[data-testid="switch-row"][data-term="kb3"]').click();
     await expect(page).toHaveURL(url("kb1?beside=kb3"));
     await expectFitted(page, "kb3");
     await expect(keyboardOf(page, "kb3")).toBeFocused();
@@ -440,7 +440,7 @@ test.describe("Two terminals side by side", () => {
     const left = await nodesOf(page, "kb1");
     const before = takes(t, "kb1").length;
 
-    await page.locator('[data-testid="hub-rail-mark"][data-term="kb3"]').click();
+    await page.locator('[data-testid="switch-row"][data-term="kb3"]').click();
     await expect(page).toHaveURL(url("kb1?beside=kb3"));
     await expectSides(page, { kb1: "left", kb3: "right" });
     await expectActive(page, "kb3");
@@ -991,7 +991,7 @@ test.describe("Two terminals side by side", () => {
     await openTwo(page);
     await expectActive(page, "kb1");
     // The page knows that nobody asks: a question is news from here on.
-    await expect(page.locator('[data-testid="hub-rail-mark"][data-term="kb3"]')).toHaveAttribute("data-run", "working", { timeout: SLOW });
+    await expect(page.locator('[data-testid="switch-row"][data-term="kb3"]')).toHaveAttribute("data-run", "working", { timeout: SLOW });
 
     // The same read says that a terminal that is not on the page asks too: that one raises the only toast.
     t.asking.add("kb2");
@@ -1009,7 +1009,7 @@ test.describe("Two terminals side by side", () => {
       await fullScreenBy(page, how);
       const t = await terminals(page, ["kb1", "kb2"]);
       await openTwo(page);
-      await expect(page.locator('[data-testid="hub-rail-mark"][data-term="kb2"]')).toHaveAttribute("data-run", "working", { timeout: SLOW });
+      await expect(page.locator('[data-testid="switch-row"][data-term="kb2"]')).toHaveAttribute("data-run", "working", { timeout: SLOW });
       await pressMore(page, "kb1", "kb-term-more-fullscreen");
       await expectFull(page, "kb1", how);
       await expect(pane(page, "kb2")).toHaveAttribute("inert", "");
@@ -1062,8 +1062,8 @@ test.describe("Two terminals side by side", () => {
     await expect(entry).toHaveValue("half an entry");
   });
 
-  test("a command of the right panel and an End go to the active terminal only", async ({ page }) => {
-    // Room for the open right panel beside two wide panes.
+  test("a command from the title bar and an End go to the active terminal only", async ({ page }) => {
+    // The right panel had a Commands tab once: a browser that still has it stored gets Conversation.
     await page.setViewportSize({ width: 1920, height: 900 });
     await stored(page, "kb-term-rail-tab", "commands");
     const t = await terminals(page, ["kb1", "kb2"]);
@@ -1072,12 +1072,16 @@ test.describe("Two terminals side by side", () => {
     const shell = page.getByTestId("term-shell");
     const command = page.getByTestId("kb-cmdp-row").filter({ hasText: COMMAND });
     await expect(shell).toHaveAttribute("data-term", "kb1");
+    await expect(page.getByTestId("term-tab-conversation")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("term-tab-commands")).toHaveCount(0);
+    await pressMore(page, "kb1", "kb-term-more-commands");
     await command.click();
     await expect.poll(() => pasted(t, "kb1")).toEqual([COMMAND]);
     expect(pasted(t, "kb2")).toEqual([]);
 
     await pane(page, "kb2").locator(".xterm-screen").click();
     await expect(shell).toHaveAttribute("data-term", "kb2");
+    await pressMore(page, "kb2", "kb-term-more-commands");
     await command.click();
     await expect.poll(() => pasted(t, "kb2")).toEqual([COMMAND]);
     expect(pasted(t, "kb1")).toEqual([COMMAND]);

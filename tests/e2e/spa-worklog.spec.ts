@@ -138,6 +138,8 @@ test.describe("Worklog on a computer", () => {
 
     await page.keyboard.press("[");
     await expect(page).toHaveURL(/\/sessions\?d=2026-05-07$/);
+    // The address is there before the page is: the next key counts from what is drawn.
+    await expect(page.locator(id("worklog-when"))).toHaveText("What was done, May 1 to May 7");
     await page.keyboard.press("]");
     await expect(page).toHaveURL(/\/sessions$/);
     // In the field they are letters.

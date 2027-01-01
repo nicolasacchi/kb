@@ -125,6 +125,13 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-driv
   bottom: 0;
   width: var(--touch-min);
 }
+/* How many questions wait: on the grip's outer corner, so the grip is no wider for it. */
+.kb-termshell__sheet[data-open="0"] .kb-panel__handle-count {
+  position: absolute;
+  top: calc(var(--pad-2) * -1);
+  left: calc(var(--pad-2) * -1);
+  margin: 0;
+}
 /* A short landscape phone puts "Jump to latest" at the grip's height: it stands clear of that area. */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   body:has(.kb-termshell__sheet[data-open="0"]) .kb-term-phone__jump {

@@ -22,7 +22,7 @@ async function admit(page: Page): Promise<void> {
 }
 
 const VIEW = "[data-kb-term]";
-const RAIL_TABS = ["now", "conversation", "agents", "changes", "files", "knowledge", "board", "commands"] as const;
+const RAIL_TABS = ["now", "conversation", "agents", "changes", "files", "knowledge"] as const;
 
 /** One synthetic live-status row for the fixture terminal (bound by session id, named by `term`). */
 async function mockLive(page: Page, extra: Record<string, unknown> = {}): Promise<void> {
@@ -432,9 +432,12 @@ test.describe("BHEAD terminal header", () => {
     const shell = page.locator('[data-testid="term-shell"]');
     const bar = page.locator('[data-testid="kb-term-bar"]');
     await page.locator('[data-testid="term-rail-expand"]').click();
-    await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-expanded", "false");
+    const frame = page.locator('[data-testid="hub-frame"]');
+    await expect(frame).toHaveAttribute("data-level", "1");
+    // Small, medium, large.
     await page.locator('[data-testid="hub-switch-toggle"]').click();
-    await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible();
+    await page.locator('[data-testid="hub-switch-toggle"]').click();
+    await expect(frame).toHaveAttribute("data-level", "6");
     await expect(shell).toHaveAttribute("data-rail", "open");
     await expect(page.locator('[data-testid="kb-term-name"]')).toHaveText("Synthetic parser refactor", { timeout: 25_000 });
     await expect(page.locator('[data-testid="kb-term-status-chips"]')).toContainText("ctx 42%");
@@ -729,7 +732,7 @@ test.describe("TERMSWITCH header switcher", () => {
     };
   }
 
-  test("a blocked terminal shows badge 1 and sorts first; a row click and Alt+ArrowDown with the pane focused both navigate", async ({
+  test("a blocked terminal shows badge 1 and keeps its place; a row click and Alt+ArrowDown with the pane focused both navigate", async ({
     page,
   }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
@@ -750,18 +753,18 @@ test.describe("TERMSWITCH header switcher", () => {
     await btn.click();
     const rows = page.locator('[data-testid="kb-term-switcher-row"]');
     await expect(rows).toHaveCount(2);
-    await expect(rows.first()).toHaveAttribute("data-term", OTHER_ID);
-    await expect(rows.first()).toContainText("needs you");
+    await expect(rows.nth(1)).toHaveAttribute("data-term", OTHER_ID);
+    await expect(rows.nth(1)).toContainText("needs you");
     // TERMUI: every row says what its terminal is doing (run word, then the headline), and the popover
     // opens with a tally of the live terminals by state. A needs-you row's attention mark IS the words
     // "needs you" (asserted above), so its line is the headline alone: the popover never says them twice.
-    await expect(rows.first()).toHaveAttribute("data-run", "needs");
-    await expect(rows.first().locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("Waiting for you");
-    expect(((await rows.first().innerText()).match(/needs you/gi) ?? []).length, "needs you is said once in the row").toBe(1);
-    await expect(rows.nth(1)).toHaveAttribute("data-run", "working");
-    await expect(rows.nth(1).locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("working");
+    await expect(rows.nth(1)).toHaveAttribute("data-run", "needs");
+    await expect(rows.nth(1).locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("Waiting for you");
+    expect(((await rows.nth(1).innerText()).match(/needs you/gi) ?? []).length, "needs you is said once in the row").toBe(1);
+    await expect(rows.first()).toHaveAttribute("data-run", "working");
+    await expect(rows.first().locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("working");
     await expect(page.locator('[data-testid="kb-term-switcher-tally"]')).toBeVisible();
-    await rows.first().click();
+    await rows.nth(1).click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${OTHER_ID}$`));
     await expectLive(page);
     // Pane focused: the chord is taken before xterm sees it.

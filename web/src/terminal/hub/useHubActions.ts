@@ -15,10 +15,12 @@ import { toast } from "../../lib/toast";
 import { unsavedLoss } from "../../lib/unsaved";
 import { moveReview } from "../changesview/reviewStore";
 import { moveDrafts } from "../drafts";
+import { moveSeen } from "../rail/shared/seenRows";
 import { askFocus, type Press } from "../focusIntent";
 import { afterStart } from "../groups/groupMoves";
 import { stillRunning } from "../launches/startTerminal";
 import { withLook } from "../liveLook";
+import { keepsOrder } from "../order/ownOrder";
 import { openTerminal, splitPage } from "../split/splitPage";
 import { writeTermPrefs } from "../termEdits";
 import { isKindChosen, nextKind, setTerminalKind } from "../termStyles";
@@ -117,6 +119,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
           const body = launchBody(harness, cwd, undefined, row.term.renderer);
           // Beside the one it is a copy of. A restart needs no such word: the daemon keeps a session's place.
           if (row.group !== null) body.group = row.group;
+          if (keepsOrder(row)) body.place_of = row.term.id;
           const r = await launchTerm(withLook(body));
           afterStart(r.id, body.group, r);
           land(r.id, harness, press);
@@ -188,6 +191,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         if (chosen) setTerminalKind(newId, kind);
         // The panel's unsent text goes with them.
         moveDrafts(oldId, newId);
+        moveSeen(oldId, newId);
         moveReview(oldId, newId);
         land(newId, harness, press);
         try {

@@ -11,6 +11,8 @@ export const sessionHeadKey = (sid: string | null) => ["session", sid, "head"] a
 export function useSessionHead(sid: string | null): {
   detail: SessionDetail | null;
   loading: boolean;
+  /** Read it again after an error. */
+  retry: () => void;
 } {
   const q = useQuery({
     queryKey: sessionHeadKey(sid),
@@ -18,5 +20,5 @@ export function useSessionHead(sid: string | null): {
     staleTime: Infinity,
     queryFn: ({ signal }) => fetchSession(sid as string, signal),
   });
-  return { detail: q.data ?? null, loading: !!sid && q.isPending };
+  return { detail: q.data ?? null, loading: !!sid && q.isPending, retry: () => void q.refetch() };
 }

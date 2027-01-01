@@ -7,6 +7,7 @@ import type { TermRow } from "../../api/terms";
 import type { GroupBy } from "../../api/generated/GroupBy";
 import type { NamedGroup } from "../../api/generated/NamedGroup";
 import type { HubRow } from "../hub/termHub";
+import { byChain, fixedFirst, sinceOf } from "../order/ownOrder";
 
 /** Plain values only: a row is compared field by field (`HubItem`). */
 export interface RowGroup {
@@ -22,6 +23,8 @@ export interface RowGroup {
   /** The named group whose heading it is drawn under; null is its project. */
   placeId: string | null;
   placeName: string | null;
+  /** While it is kept under a heading it has left: the place that one had among the others (`order_block`). */
+  placeAt?: number;
 }
 
 export const NO_GROUP: RowGroup = {
@@ -67,10 +70,13 @@ export function byGroupName(a: { id: string; name: string }, b: { id: string; na
   return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || cmp(a.id, b.id);
 }
 
-/** The running rows under a group: the pinned ones, then the oldest first, so a change of state moves none. */
+/**
+ * The running rows under a group: in the operator's own order when it has one, else the pinned ones and then the
+ * oldest first, so a change of state moves none.
+ */
 export function orderInGroup(rows: readonly HubRow[]): HubRow[] {
   return [...rows].sort(
-    (a, b) => Number(b.pinned) - Number(a.pinned) || a.term.started_unix - b.term.started_unix || cmp(a.term.id, b.term.id),
+    (a, b) => fixedFirst(a, b) || Number(b.pinned) - Number(a.pinned) || sinceOf(a) - sinceOf(b) || byChain(a, b),
   );
 }
 

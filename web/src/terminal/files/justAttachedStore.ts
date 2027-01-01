@@ -45,6 +45,11 @@ export function dismissJustAttached(termId: string): void {
   if (pictures.delete(termId)) tell();
 }
 
+/** This file is gone from the terminal: its card goes with it. */
+export function dropJustAttached(termId: string, stored: string): void {
+  if (pictures.get(termId)?.stored === stored) dismissJustAttached(termId);
+}
+
 export function useJustAttached(termId: string): JustAttached | null {
   return useSyncExternalStore(subscribe, () => pictures.get(termId) ?? null, () => null);
 }

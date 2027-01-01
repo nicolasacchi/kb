@@ -863,3 +863,18 @@ fn typed_shell_and_delegate_views_render_one_short_line() {
     );
     assert!(!plain.contains(r#"<div class="ses-toolview">"#));
 }
+
+// ─── PEERMSG — messages between sessions ─────────────────────────────────
+
+#[test]
+fn a_message_between_sessions_is_one_line_with_its_text_inside_and_escaped() {
+    let rendered = render(include_str!(
+        "../tests/session_fixtures/peer-messages.jsonl"
+    ));
+    assert!(rendered.contains(
+        r#"<details class="ses-peer"><summary><b>Message from Fence &lt;b&gt;plan&lt;/b&gt;</b>"#
+    ));
+    assert!(rendered.contains("<b>Message to Garden path</b> The shed is done."));
+    assert!(!rendered.contains("Fence <b>plan"));
+    assert!(!rendered.contains("4242.sock"));
+}

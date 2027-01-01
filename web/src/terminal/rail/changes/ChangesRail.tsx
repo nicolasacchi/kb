@@ -20,6 +20,10 @@ import { useCodeUrlForKb } from "../../../hooks/useCodeUrlForKb";
 import { useSessionDetail } from "../../../hooks/useSessions";
 import { PresumedCaption } from "../../BindingChip";
 import { otherCopies, placeName, useChosenCopy, useCopies } from "../../changesview/copies";
+import { useFileOpen } from "../../files/fileOpen";
+import { useFolderFile } from "../../files/folderFile";
+import { useRunning } from "../../files/useRunning";
+import { pathIn } from "../../review/toSeeModel";
 import { useTermRail } from "../context";
 import { ChecksLazy } from "./ChecksLazy";
 import { OwnCodeDoor } from "./CodeDoor";
@@ -39,7 +43,10 @@ import {
   shortSha,
   tierFor,
 } from "./changesModel";
+import { WrittenHere } from "./WrittenHere";
 import "./changesRail.css";
+
+const NONE: ReadonlySet<string> = new Set();
 
 function PageDoor({ sid }: { sid: string }): ReactElement {
   return (
@@ -95,7 +102,7 @@ export function ChangesRail(): ReactElement {
           {/* What follows is another source: not the folder as it is, but what the session saved. */}
           {places ? <h3 className="kb-panel__title">Saved from this session</h3> : null}
           {presumed ? <PresumedCaption className="kb-chgrail__hint" /> : null}
-          <SessionChanges />
+          <SessionChanges key={termId} />
         </>
       )}
     </div>
@@ -103,7 +110,8 @@ export function ChangesRail(): ReactElement {
 }
 
 function SessionChanges(): ReactElement {
-  const { sid, termId } = useTermRail();
+  const { sid, termId, cwd } = useTermRail();
+  const { running } = useRunning(termId);
   const qc = useQueryClient();
   const { card, loading, error } = useSessionCard(sid ?? "");
   const pending = !!card?.capture_pending;
@@ -128,17 +136,36 @@ function SessionChanges(): ReactElement {
 
   const groups = useMemo(() => groupFiles(files, showReads), [files, showReads]);
   const reads = useMemo(() => readCount(files), [files]);
+  const edited = useMemo(() => groupFiles(files, false).flatMap((g) => g.rows), [files]);
+  /** Below the terminal's folder: what can be opened from it. */
+  const here = useMemo(() => new Map(edited.flatMap((r) => (cwd === undefined ? [] : [[r.path, pathIn(cwd, r.path)] as const].filter((x): x is readonly [string, string] => x[1] !== null)))), [edited, cwd]);
+  const listed = useMemo(() => new Set(here.values()), [here]);
+  const opener = useFileOpen();
+  const fileOf = useFolderFile(running && here.size > 0);
+  const openHere = (path: string): void => {
+    const all = edited.flatMap((r) => {
+      const at = here.get(r.path);
+      return at === undefined ? [] : [fileOf(at, { name: r.basename, bytes: null })];
+    });
+    const one = all.find((f) => f.href === fileOf(path, { name: path, bytes: null }).href);
+    if (one !== undefined) opener.open(one, all);
+  };
 
   if (!sid) {
     return (
-      <>
-        <StateCard
-          kind="empty"
-          size="inline"
-          title="No session linked yet"
-          reason="A session appears here once the harness reports in for this terminal."
-        />
-      </>
+      <WrittenHere
+        key="alone"
+        listed={NONE}
+        alone
+        fallback={
+          <StateCard
+            kind="empty"
+            size="inline"
+            title="No session linked yet"
+            reason="A session appears here once the harness reports in for this terminal."
+          />
+        }
+      />
     );
   }
   if (loading || (!pending && detailLoading)) {
@@ -173,16 +200,17 @@ function SessionChanges(): ReactElement {
     return (
       <>
         <StateCard kind="empty" size="inline" title="Not captured yet" reason={NOT_CAPTURED_REASON} />
+        <WrittenHere listed={NONE} />
       </>
     );
   }
 
-  const editedOnly = groupFiles(files, false);
   const hasEvidence = !!detail?.evidence;
-  if (editedOnly.length === 0 && reads === 0 && commits.length === 0 && !hasEvidence) {
+  if (edited.length === 0 && reads === 0 && commits.length === 0 && !hasEvidence) {
     return (
       <>
         <StateCard kind="empty" size="inline" title="No changes recorded" />
+        <WrittenHere listed={NONE} />
       </>
     );
   }
@@ -218,6 +246,7 @@ function SessionChanges(): ReactElement {
                     const diffId = `kb-chgdiff-${gi}-${ri}`;
                     const open = r.edited && openRow === rowKey;
                     const door = fileDoor(codeUrl, r.path);
+                    const path = running ? here.get(r.path) : undefined;
                     const inCorpus = r.inCorpus && r.kb && r.sourceRelative ? artifactHref(r.kb, r.sourceRelative) : null;
                     return (
                       <li key={rowKey} className="kb-chgrail__file" data-testid="changes-file" data-action={r.action}>
@@ -250,9 +279,21 @@ function SessionChanges(): ReactElement {
                             kb-code
                           </a>
                         ) : null}
+                        {path !== undefined ? (
+                          <button
+                            type="button"
+                            className="kb-chgrail__door kb-chgrail__open"
+                            data-testid="changes-file-open"
+                            data-file={fileOf(path, { name: r.basename, bytes: null }).href}
+                            aria-label={`Open ${r.basename}`}
+                            onClick={() => openHere(path)}
+                          >
+                            Open
+                          </button>
+                        ) : null}
                         {inCorpus ? (
                           <a className="kb-chgrail__door" data-testid="changes-file-artifact" href={inCorpus} target="_blank" rel="noreferrer">
-                            Open
+                            Open in kb
                           </a>
                         ) : null}
                         {open ? <DiffBody termId={termId} path={r.path} id={diffId} /> : null}
@@ -269,6 +310,8 @@ function SessionChanges(): ReactElement {
             </button>
           ) : null}
         </section>
+        <WrittenHere listed={listed} />
+        {opener.layer}
 
         <section className="kb-chgrail__section" data-testid="changes-commits">
           <div className="kb-chgrail__head">

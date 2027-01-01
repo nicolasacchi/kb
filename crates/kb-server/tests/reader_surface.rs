@@ -1150,6 +1150,7 @@ async fn api_unreachable_on_reader_host_even_with_valid_bearer() {
         ("GET", "/metrics"),
         ("POST", "/capture"),
         ("POST", "/api/sessions/find"),
+        ("POST", "/api/sessions/other-end"),
         ("POST", "/api/slates-search"),
         ("POST", "/api/search/words"),
         ("POST", "/api/lookup"),

@@ -88,7 +88,7 @@ fn no_body(body: &[u8]) -> Result<(), Response<Body>> {
         .ok_or_else(|| bad_request("this route takes no body"))
 }
 
-fn conflict(urn: &'static str, status: StatusCode, sentence: String) -> Response<Body> {
+pub(super) fn conflict(urn: &'static str, status: StatusCode, sentence: String) -> Response<Body> {
     no_store(Problem::response(
         urn,
         status,
@@ -125,7 +125,7 @@ async fn ask<T: DeserializeOwned>(
     }
 }
 
-fn answer<T: Serialize>(result: Result<T, Response<Body>>) -> Response<Body> {
+pub(super) fn answer<T: Serialize>(result: Result<T, Response<Body>>) -> Response<Body> {
     match result {
         Ok(value) => no_store(axum::Json(value).into_response()),
         Err(refusal) => refusal,

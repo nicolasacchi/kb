@@ -23,18 +23,21 @@
 // "Clear completed" for the whole view. A stale row is removed reap-only (BPH-A4):
 // a terminal that is merely not answering may be alive, and one that answers is
 // named and left running, never ended in bulk.
+// WINDOWS: `?project=` or `?group=` says what this window is about (`scope.ts`): the list, its tally and the number on
+// "Needs you" are of that one, and what is started here belongs to it. One button among the filters says and changes
+// it, with a line under them when somebody waits elsewhere; on a phone a project is a chip. The search, the doors in
+// the header and the strips stay about everything. `harness` and `needs` are filters inside it.
 // SEARCH: a field searches one text in all terminals and in the past conversations
 // (HubSearch); on a phone it opens from an icon in the header, so the list keeps its
 // place. It is there without a terminal too: the past has more than what runs.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
-import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useNowTick } from "../hooks/useNowTick";
@@ -59,13 +62,14 @@ import { clearCompletedPlan, isEndedRow, type ClearCompletedPlan } from "../term
 import { HubItem } from "../terminal/hub/HubItem";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { useFreshPlaces } from "../terminal/groups/heldPlaces";
+import { BlockOrderContext, useBlockOrder } from "../terminal/order/useBlockOrder";
 import { useGroups } from "../terminal/groups/useGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
 import { HubSearch, SEARCH_LABEL, searchClosed, searchedOn, searchEntry } from "../terminal/hub/HubSearch";
 import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
+import TermSwitcher from "../terminal/switcher/TermSwitcher";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
-import { splitChips } from "../terminal/hub/splitChips";
 import { PressureStrip } from "../terminal/pause/PressureStrip";
 import { TurnsProvider, TurnsStrip } from "../terminal/turns/Turns";
 import { PlanLimitsStrip } from "../terminal/limits/PlanLimits";
@@ -74,11 +78,21 @@ import { groupHub as groupByPause, pausedGroupOpen, resumeAllOffered, resumeAllT
 import { markKilledSeen } from "../terminal/pause/killedSeen";
 import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { RestartedGroup } from "../terminal/pause/RestartedGroup";
+import { AloneSwitch } from "../terminal/restart/AloneSwitch";
+import { boxRows, RestartBox } from "../terminal/restart/RestartBox";
+import { useRestart, useRestartRev } from "../terminal/restart/useRestart";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import { CompareDoor } from "../terminal/compare/CompareDoor";
 import { boardOf } from "../terminal/hub/boards";
 import { ElsewhereGroup } from "../terminal/hub/ElsewhereGroup";
-import { blockedElsewhereCount, busyPlaces } from "../terminal/hub/elsewhere";
+import { blockedElsewhereCount, busyPlaces, filterLive } from "../terminal/hub/elsewhere";
+import { ElsewhereLine } from "../terminal/hub/ColumnFoot";
+import { outsideRows, scopeRows, startsDoor } from "../terminal/hub/scope";
+import { ScopeChoice } from "../terminal/hub/ScopeChoice";
+import { scopeKey, useScope } from "../terminal/hub/scopeHere";
+import { ScopeEmpty } from "../terminal/hub/ScopeEmpty";
+import { useOpenLast } from "../terminal/hub/useOpenLast";
+import { useScopeFacts } from "../terminal/hub/useScopeFacts";
 import { HubAsks, HubMore } from "../terminal/hub/HubMore";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useSlates } from "../hooks/useSlates";
@@ -92,6 +106,7 @@ import { useMany } from "../terminal/many/manyStore";
 import {
   buildHubUrl,
   FROM_HUB_STATE,
+  NO_FILTER,
   filterHub,
   hubFilterOptions,
   parseHubUrl,
@@ -100,8 +115,11 @@ import "../styles/terminalsHub.css";
 import "../styles/terminalsHubPhone.css";
 
 function HubList(): ReactElement {
-  // The page is opened: every row is under the heading it belongs to now, and stays there while it is looked at.
-  useFreshPlaces(null);
+  const scope = useScope();
+  const scopeId = scopeKey(scope);
+  // The page is opened, or another choice is: every row is under the heading it belongs to now, and stays there while
+  // it is looked at.
+  useFreshPlaces(scopeId);
   useGroups();
   const { terms, isLoading, isError } = useTerms();
   const confirm = useConfirm();
@@ -143,7 +161,7 @@ function HubList(): ReactElement {
   const memCalm = useRef(false);
   memCalm.current = mem?.state === "calm";
   const [clearing, setClearing] = useState(false);
-  const { filter } = useMemo(() => parseHubUrl(loc.pathname, loc.search), [loc.pathname, loc.search]);
+  const { filter, launch: asksLaunch } = useMemo(() => parseHubUrl(loc.pathname, loc.search), [loc.pathname, loc.search]);
 
   // Deep link, consumed ONCE: latch `launch`/`resume` from the URL we mounted
   // at, then strip them (replace, filters kept) so reload and Back never
@@ -178,7 +196,7 @@ function HubList(): ReactElement {
     setLaunchFrom(u.from);
     setLaunchGroup(undefined);
     setLaunchOpen(true);
-    navigate(buildHubUrl({ filter }), { replace: true });
+    navigate(buildHubUrl({ scope, filter }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loc.key]);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
@@ -203,9 +221,9 @@ function HubList(): ReactElement {
   const onLaunched = useCallback(
     (id: string, harness: string) => {
       void qc.invalidateQueries({ queryKey: ["terms"] });
-      navigate(buildHubUrl({ id }), { state: { ...FROM_HUB_STATE, launched: { id, harness } } });
+      navigate(buildHubUrl({ scope, id }), { state: { ...FROM_HUB_STATE, launched: { id, harness } } });
     },
-    [qc, navigate],
+    [qc, navigate, scope],
   );
 
   useDocumentTitle("Terminals");
@@ -214,17 +232,44 @@ function HubList(): ReactElement {
   // are live in it, and it is what remembers a name for the day its terminal ends). Filtering an
   // ordered list keeps its order, so the page sorts nothing itself.
   const all = useSwitchRows();
-  const rows = useMemo(() => filterHub(all, filter), [all, filter]);
-  // BPH-S3: paused and out-of-memory rows have groups of their own, and so do the terminals a restart
-  // of the machine took; the project groups hold the rest.
-  const pauseGroups = useMemo(() => groupByPause(rows, isEndedRow), [rows]);
+  const inside = useMemo(() => scopeRows(all, scope), [all, scope]);
+  const outside = useMemo(() => outsideRows(all, inside), [all, inside]);
+  const rows = useMemo(() => filterHub(inside, filter), [inside, filter]);
+  const facts = useScopeFacts(scope, inside);
+  const failed = isError && terms.length === 0;
+  const opening = useOpenLast(inside, {
+    plain: !phone && !asksLaunch && !filter.needs && filter.harness === null,
+    ready: !isLoading && !failed,
+    failed,
+  });
+  // RESTOREBACK: what the last restart of the machine closed is in a box of its own until it is put away, those that
+  // are back too. It is about the whole machine: no scope and no filter of the page hides a part of it.
+  const restartRev = useRestartRev();
+  const restart = useRestart();
+  const round = restart?.round;
+  const boxed = useMemo(() => (round === undefined ? [] : boxRows(round, all)), [round, all]);
+  const insideIds = useMemo(() => new Set(scope === null ? [] : inside.map((r) => r.term.id)), [scope, inside]);
+  const isReadingRestart = typeof restartRev === "number" && restart === undefined;
+  // An older daemon, or one whose word cannot be read now: its rows alone say what a restart took.
+  const plainRestart = restartRev === undefined || (typeof restartRev === "number" && restart === null);
+  const looseRows = useMemo(() => {
+    const own = new Set(boxed.map((b) => b.at.id));
+    return own.size === 0 ? rows : rows.filter((r) => !own.has(r.term.id));
+  }, [rows, boxed]);
+  // BPH-S3: paused and out-of-memory rows have groups of their own; the project groups hold the rest, what a restart
+  // closed and was put away included.
+  const pauseGroups = useMemo(() => groupByPause(looseRows, isEndedRow), [looseRows]);
   const projectRows = useMemo(() => {
-    const own = new Set([...pauseGroups.paused, ...pauseGroups.killed, ...pauseGroups.restarted]);
-    return own.size === 0 ? rows : rows.filter((r) => !own.has(r));
-  }, [rows, pauseGroups]);
+    const own = new Set([...pauseGroups.paused, ...pauseGroups.killed, ...(plainRestart || isReadingRestart ? pauseGroups.restarted : [])]);
+    return own.size === 0 ? looseRows : looseRows.filter((r) => !own.has(r));
+  }, [looseRows, pauseGroups, plainRestart, isReadingRestart]);
   const groups = useMemo(() => groupHub(projectRows), [projectRows]);
-  // Every terminal, whatever the filter: how many are working, how many stopped.
-  const tally = useMemo(() => countRuns(all.map((r) => r.run)), [all]);
+  // A whole project or named group can be moved (terminal/order/): what a filter hides keeps its place.
+  const groupsRef = useRef<HTMLDivElement | null>(null);
+  const shownGroups = useMemo(() => groups.map((g) => ({ key: g.key, name: g.project })), [groups]);
+  const { order: blockOrder, onKey: blockMoveKey, handlers: blocksMoving } = useBlockOrder(groupsRef, all, shownGroups, () => groupHub(all).map((g) => g.key), true);
+  // Every terminal of this window, whatever the filter: how many are working, how many stopped.
+  const tally = useMemo(() => countRuns(inside.map((r) => r.run)), [inside]);
   // Drop labels/pins of terminals that are gone, but only from a SUCCESSFUL,
   // settled, non-empty list: one failed or in-flight read must never wipe them.
   const idKey = useMemo(() => terms.map((t) => t.id).join(","), [terms]);
@@ -241,14 +286,16 @@ function HubList(): ReactElement {
   // ELSEWHERE: the sessions no terminal is bound to. A question of one of them counts with the terminals' own, and
   // nowhere else: they are in no tally, and nothing here can end one or write to it.
   const { rows: live } = useLiveSessions();
-  const asksElsewhere = useMemo(() => blockedElsewhereCount(live, terms), [live, terms]);
+  const asksElsewhere = useMemo(() => blockedElsewhereCount(filterLive(live, NO_FILTER, scope), terms), [live, terms, scope]);
   const busyElsewhere = useMemo(() => busyPlaces(live, terms), [live, terms]);
-  const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length + asksElsewhere, [all, asksElsewhere]);
+  const needsCount = useMemo(() => inside.filter((r) => r.tier === "needs").length + asksElsewhere, [inside, asksElsewhere]);
   const { slates } = useSlates();
   const options = useMemo(() => hubFilterOptions(all), [all]);
 
+  const emptyScope = scope === null || inside.length > 0 ? null : <ScopeEmpty scope={scope} facts={facts} onNew={openLaunch} />;
   let state: ReactElement | null = null;
-  if (isLoading) state = <StateCard kind="loading" title="Loading terminals" />;
+  // A window whose last terminal is about to open in the place of the list, or whose group is not known yet.
+  if (isLoading || opening || (emptyScope !== null && !failed && facts.state === "pending")) state = <StateCard kind="loading" title="Loading terminals" />;
   else if (isError && terms.length === 0) {
     state = (
       <div data-testid="hub-list-error">
@@ -262,7 +309,8 @@ function HubList(): ReactElement {
         />
       </div>
     );
-  } else if (terms.length === 0) {
+  } else if (terms.length === 0 && emptyScope !== null) state = emptyScope;
+  else if (terms.length === 0) {
     state = (
       <div data-testid="hub-empty">
         <StateCard kind="empty" title="No terminals yet" reason="Running terminals will be listed here." />
@@ -278,10 +326,10 @@ function HubList(): ReactElement {
 
   // Once the list is read, also when it is empty.
   const searchable = !isLoading && (!isError || terms.length > 0);
-  const filtered = filter.project !== null || filter.harness !== null || filter.needs;
+  const filtered = scope !== null || filter.harness !== null || filter.needs;
   const pausedRows = pauseGroups.paused;
   const killedRows = pauseGroups.killed;
-  const restartedRows = pauseGroups.restarted;
+  const restartedRows = plainRestart ? pauseGroups.restarted : [];
   const killedIdKey = killedRows.map((r) => r.term.id).join(",");
   // The hub showing the killed group IS the operator seeing it: the tab bar's mark clears.
   useEffect(() => {
@@ -294,7 +342,7 @@ function HubList(): ReactElement {
   // Dead panes plus stale rows. A stale row is removed reap-only (BPH-A4), so one that answers after
   // all is named and left running (see `clearCompletedPlan`). Paused, out-of-memory and restarted rows
   // are not in it (BPH-S3): they resume, so each is removed on its own, or its group by its own button.
-  const clearPlan = clearCompletedPlan(projectRows);
+  const clearPlan = clearCompletedPlan(projectRows.filter((r) => !pauseGroups.restarted.includes(r)));
   const clearable = clearPlan.targets;
   const clearEnded = async (plan: ClearCompletedPlan): Promise<void> => {
     const { targets } = plan;
@@ -333,7 +381,7 @@ function HubList(): ReactElement {
   };
   // The key is the chip's identity (its kind and value), never its URL: the URL changes with every
   // filter, and a chip that remounted on activation would drop the keyboard focus it holds.
-  const chip = (kind: "project" | "harness", label: string, to: string, on: boolean): ReactElement => (
+  const chip = (kind: "project" | "group" | "harness", label: string, to: string, on: boolean): ReactElement => (
     <Link
       key={`${kind}:${label}`}
       to={to}
@@ -341,7 +389,7 @@ function HubList(): ReactElement {
       aria-current={on ? "true" : undefined}
       data-testid="hub-chip"
     >
-      {kind === "project" ? (
+      {kind !== "harness" ? (
         <>
           <Icon.Folder aria-hidden="true" width={14} height={14} />
           {/* A directory name in a right-to-left script reads in its own direction. */}
@@ -364,47 +412,17 @@ function HubList(): ReactElement {
       aria-pressed={filter.needs}
       aria-label={`Needs you, ${needsCount}`}
       title="Needs you"
-      onClick={() => navigate(buildHubUrl({ filter: { ...filter, needs: !filter.needs } }))}
+      onClick={() => navigate(buildHubUrl({ scope, filter: { ...filter, needs: !filter.needs } }))}
     >
       <Icon.Warn aria-hidden="true" width={14} height={14} />
       {phone ? null : <span aria-hidden="true">Needs you</span>}
       <span aria-hidden="true">{needsCount}</span>
     </button>
   );
-  // DK-HUB: at most MAX_INLINE_CHIPS project chips inline (the active one always among them); the rest
-  // sit behind one "+N" menu whose items navigate through the same URL builder as the chips.
-  const projectChips = phone ? { shown: options.projects, more: [] as string[] } : splitChips(options.projects, filter.project);
-  const projectTo = (p: string): string =>
-    buildHubUrl({ filter: { ...filter, project: filter.project === p ? null : p } });
-  const moreItems: MenuItem[] = projectChips.more.map((p) => ({
-    id: `project-${p}`,
-    label: p,
-    icon: <Icon.Folder aria-hidden="true" width={14} height={14} />,
-    onSelect: () => navigate(projectTo(p)),
-  }));
-  const moreMenu =
-    moreItems.length === 0 ? null : (
-      <Menu
-        key="more-projects"
-        items={moreItems}
-        surfaceLabel="More projects"
-        trigger={(ctx) => (
-          <button
-            ref={ctx.ref}
-            id={ctx.triggerId}
-            type="button"
-            className="kb-hub__chip kb-hub__chip--more"
-            data-testid="hub-chip-more"
-            aria-label={`${moreItems.length} more projects`}
-            title="More projects"
-            {...ctx.aria}
-            onClick={ctx.toggle}
-          >
-            +{moreItems.length}
-          </button>
-        )}
-      />
-    );
+  // On a phone a project is one chip among the filters. Elsewhere one button says what the window is about.
+  const ofProject = scope !== null && "project" in scope ? scope.project : null;
+  const ofGroup = scope !== null && "group" in scope ? scope.group : undefined;
+  const projectTo = (p: string): string => buildHubUrl({ scope: ofProject === p ? null : { project: p }, filter });
 
   return (
     <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
@@ -462,7 +480,7 @@ function HubList(): ReactElement {
             >
               New session
             </button>
-            <SavedLaunchMenu onLaunched={onLaunched} />
+            <SavedLaunchMenu onLaunched={onLaunched} joins={ofGroup} />
             <HubMore />
           </>
         )}
@@ -473,24 +491,42 @@ function HubList(): ReactElement {
       {searchable && (!phone || searchOpen !== false) ? <HubSearch rows={all} busy={busyElsewhere} autoFocus={phone && searchOpen === "icon"} /> : null}
       {state}
       {/* Without a terminal there is no filter to clear, so none applies. */}
-      {searchable && terms.length === 0 ? <ElsewhereGroup now={now} phone={phone} /> : null}
+      {searchable && terms.length === 0 ? <ElsewhereGroup scope={scope} now={now} phone={phone} /> : null}
       {state === null && (
       <>
-      <div className="kb-hub__tally" data-testid="hub-tally">
-        <RunTally counts={tally} label="Terminals by state" />
-      </div>
+      {emptyScope === null ? (
+        <div className="kb-hub__tally" data-testid="hub-tally">
+          <RunTally counts={tally} label="Terminals by state" />
+        </div>
+      ) : null}
       <PressureStrip rows={all} phone={phone} />
       <TurnsStrip now={now} rows={all} />
       <PlanLimitsStrip now={now} rows={all} />
+      {round !== undefined && boxed.length > 0 ? (
+        <RestartBox
+          round={round}
+          rows={boxed}
+          inside={insideIds}
+          freeBytes={mem?.mem_available_bytes ?? null}
+          now={now}
+          phone={phone}
+          onGone={() => newBtn.current?.focus()}
+          foot={<AloneSwitch />}
+        />
+      ) : null}
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
-        {projectChips.shown.map((p) =>
-          chip("project", p, projectTo(p), filter.project === p),
+        {phone ? (
+          <>
+            {options.projects.map((p) => chip("project", p, projectTo(p), ofProject === p))}
+            {ofGroup === undefined || facts.name === null ? null : chip("group", facts.name, buildHubUrl({ scope: null, filter }), true)}
+          </>
+        ) : (
+          <ScopeChoice rows={all} inside={inside} currentId={null} filter={filter} />
         )}
-        {moreMenu}
         {phone && options.projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
@@ -498,22 +534,26 @@ function HubList(): ReactElement {
           chip(
             "harness",
             h,
-            buildHubUrl({ filter: { ...filter, harness: filter.harness === h ? null : h } }),
+            buildHubUrl({ scope, filter: { ...filter, harness: filter.harness === h ? null : h } }),
             filter.harness === h,
           ),
         )}
       </nav>
-      {rows.length === 0 ? (
+      {scope === null || phone ? null : <ElsewhereLine outside={outside} onPage={[]} />}
+      {emptyScope !== null ? (
+        emptyScope
+      ) : rows.length === 0 ? (
         <div data-testid="hub-no-match">
           <StateCard
             kind="empty"
             title="No terminals match"
             reason={filtered ? "No terminal matches these filters." : undefined}
-            actions={[{ label: "Clear filters", key: "clear", onClick: () => navigate(buildHubUrl({})) }]}
+            actions={[{ label: "Clear filters", key: "clear", onClick: () => navigate(buildHubUrl({ scope: phone ? null : scope })) }]}
           />
         </div>
       ) : (
-        <>
+        // A row is drawn once for its facts, and its links carry the choice: another one draws every row anew.
+        <Fragment key={scopeId}>
           {restartedRows.length > 0 ? (
             <RestartedGroup
               rows={restartedRows}
@@ -531,25 +571,27 @@ function HubList(): ReactElement {
               ))}
             </RestartedGroup>
           ) : null}
-          <div className="kb-hub__groups" data-testid="hub-groups">
-            {groups.map((g) => (
-              <HubGroupSection
-                key={g.key}
-                group={g}
-                board={g.named === null ? boardOf(g, slates) : null}
-                now={now}
-                phone={phone}
-                onBusy={markBusy}
-                onNew={launchIn}
-              />
-            ))}
-          </div>
-        </>
+          <BlockOrderContext value={blockOrder}>
+            <div ref={groupsRef} className="kb-hub__groups" data-testid="hub-groups" onKeyDown={blockMoveKey} {...blocksMoving}>
+              {groups.map((g) => (
+                <HubGroupSection
+                  key={g.key}
+                  group={g}
+                  board={g.named === null ? boardOf(g, slates) : null}
+                  now={now}
+                  phone={phone}
+                  onBusy={markBusy}
+                  onNew={launchIn}
+                />
+              ))}
+            </div>
+          </BlockOrderContext>
+        </Fragment>
       )}
       {/* Its own place in the tree: a filter that hides every terminal does not undo what was opened here. */}
-      <ElsewhereGroup terms={terms} filter={filter} now={now} phone={phone} />
+      <ElsewhereGroup terms={terms} filter={filter} scope={scope} now={now} phone={phone} />
       {rows.length === 0 ? null : (
-        <>
+        <Fragment key={`${scopeId} more`}>
           {pausedRows.length > 0 && (
             <details
               className="kb-pause__group kb-hub__ended"
@@ -624,7 +666,7 @@ function HubList(): ReactElement {
                 : "Labels and pins stay in this browser."}
             </p>
           )}
-        </>
+        </Fragment>
       )}
       </>
       )}
@@ -644,12 +686,18 @@ function HubList(): ReactElement {
         prefill={prefill}
         past={launchPast}
         group={launchGroup}
-        first={launchFrom !== null ? { term: launchFrom } : filter.project !== null ? { project: filter.project } : undefined}
+        joins={ofGroup}
+        first={startsDoor(scope, inside, launchFrom)}
         onClose={closeLaunch}
         onLaunched={onLaunched}
       />
     </section>
   );
+}
+
+/** The list of terminals by its key, as on the page of a terminal. */
+function JumpHere(): ReactElement {
+  return <TermSwitcher currentId={null} keyOnly sheet={useIsMobile()} />;
 }
 
 export default function TerminalsPageRoute(): ReactElement {
@@ -671,6 +719,7 @@ export default function TerminalsPageRoute(): ReactElement {
     <PullsProvider>
       <TurnsProvider>
         <HubList />
+        <JumpHere />
       </TurnsProvider>
     </PullsProvider>
   );

@@ -66,6 +66,13 @@ pub const EVERYWHERE_TAGS: [&str; 10] = [
     "workstation",
 ];
 
+/// Whether the author's own tags (slugs, in the order they were written) say
+/// that a memory is for every project.
+pub fn says_every_project(tags: &[String]) -> bool {
+    tags.first()
+        .is_some_and(|t| EVERYWHERE_TAGS.contains(&t.as_str()))
+}
+
 /// Shorter words of a tag (`ci`, `ui`) say too little about its subject.
 const SUBJECT_WORD_CHARS: usize = 3;
 /// A title is prose. Only its long words stand for a subject.
@@ -104,10 +111,7 @@ impl Asked {
     /// something the question names. `tags` are the author's own: tags derived
     /// from a folder name say nothing here.
     pub fn wants(&self, title: &str, tags: &[String]) -> bool {
-        if tags
-            .first()
-            .is_some_and(|t| EVERYWHERE_TAGS.contains(&t.as_str()))
-        {
+        if says_every_project(tags) {
             return true;
         }
         let names_project = tags.iter().any(|t| self.projects.contains(t))
@@ -1390,6 +1394,45 @@ pub fn mark_forgotten(src: &str, is_md: bool, now_unix: i64) -> String {
     }
 }
 
+/// Take a correction back, in one splice of its own source: it is forgotten
+/// ([`mark_forgotten`]) and replaces nothing any more. Forgotten alone would
+/// not do: a forgotten correction still keeps the old memory out of recall.
+pub fn take_back_correction(src: &str, is_md: bool, now_unix: i64) -> String {
+    let freed = if is_md {
+        crate::markdown::set_frontmatter_field(src, "kb-supersedes", None)
+    } else {
+        crate::meta_edit::set_meta_content(src, "kb-supersedes", None)
+    };
+    mark_forgotten(&freed, is_md, now_unix)
+}
+
+/// The most characters [`first_sentence`] gives.
+const SENTENCE_CHARS: usize = 240;
+
+/// What a memory without a `kb-summary` says in one line: the first sentence of
+/// its text, without the title that stands above it.
+pub fn first_sentence(title: &str, text: &str) -> String {
+    let text = text.trim();
+    let text = text
+        .strip_prefix(title.trim())
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .unwrap_or(text);
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut end = words.len();
+    for (at, mark) in words.match_indices(['.', '!', '?']) {
+        let after = at + mark.len();
+        if words[after..].starts_with(' ') {
+            end = after;
+            break;
+        }
+    }
+    let sentence = &words[..end];
+    match sentence.char_indices().nth(SENTENCE_CHARS) {
+        None => sentence.to_string(),
+        Some((cut, _)) => format!("{}…", sentence[..cut].trim_end()),
+    }
+}
+
 /// MI-W3.2b — edit a memory's salience IN PLACE by splicing `kb-salience`
 /// into its own source, reusing the SAME two generic byte-preserving
 /// splices [`mark_forgotten`] uses ([`crate::meta_edit::set_meta_content`]
@@ -1810,6 +1853,42 @@ mod tests {
         assert!(!is_failed_outcome(Some("ok")));
         assert!(!is_failed_outcome(Some("")));
         assert!(!is_failed_outcome(None));
+    }
+    #[test]
+    fn the_first_sentence_stands_without_the_title_and_is_cut() {
+        assert_eq!(
+            first_sentence(
+                "The port",
+                "The port It is 2222, not 22.  Ask v1.2 first. More."
+            ),
+            "It is 2222, not 22."
+        );
+        assert_eq!(first_sentence("T", "T no end\nof it"), "no end of it");
+        assert_eq!(first_sentence("T", "T"), "");
+        assert_eq!(first_sentence("T", "The rest"), "The rest");
+        let long = "ab ".repeat(200);
+        let cut = first_sentence("T", &long);
+        assert!(cut.ends_with('…') && cut.chars().count() <= 241, "{cut}");
+    }
+
+    #[test]
+    fn a_correction_taken_back_is_forgotten_and_replaces_nothing() {
+        let html = "<html><head><title>t</title>\n<meta name=\"kb-supersedes\" \
+                    content=\"aaaaaaaaaaaa\"></head><body><h1>t</h1></body></html>";
+        let md = "---\ntitle: t\nkb-supersedes: aaaaaaaaaaaa\n---\n# t\n";
+        for (src, is_md) in [(html, false), (md, true)] {
+            let fields = |src: &str| {
+                if is_md {
+                    crate::parser::extract_markdown(src).0
+                } else {
+                    crate::parser::extract(src)
+                }
+            };
+            assert_eq!(fields(src).kb_supersedes.as_deref(), Some("aaaaaaaaaaaa"));
+            let undone = fields(&take_back_correction(src, is_md, 100));
+            assert_eq!(undone.kb_supersedes, None);
+            assert_eq!(undone.kb_status.as_deref(), Some(STATUS_FORGOTTEN));
+        }
     }
 
     /// The write-time spelling and the indexed spelling are two constants;

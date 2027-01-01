@@ -157,7 +157,7 @@ reads.
    to `kb recall --no-floor`; identical ranking math, floor bypassed) and it
    arrives with the full `score = rel × salience × decay` decomposition, each
    hit's `linked_kbs`/`global` (which Step 6's ladder needs), and its
-   `flagged`/`warns`/`drift_open` marks. In the SAME call the pack also hands
+   `flagged`/`warns`/`drift_open`/`set_aside` marks. In the SAME call the pack also hands
    you `sessions` pointers, `comments` (open comments on artifacts this
    candidate matches — a reviewer objecting to the very claim you're about to
    write) and `code_hints`, none of which the old three-call chain could see.

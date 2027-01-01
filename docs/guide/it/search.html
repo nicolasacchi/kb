@@ -104,9 +104,10 @@ curl -s 'http://127.0.0.1:4000/api/search?q=borrow&amp;kb=canon&amp;mode=hybrid'
 </ol>
 <pre><code>kb model list
 kb model set bge-large-en-v1.5 --kb research
-kb model set bge-small-en-v1.5 --kb research --in-place   # same-dim swap</code></pre>
+kb reindex --kb research   # dopo un riavvio: rifà i vettori</code></pre>
+<p>Per testi in più lingue c'è <code>bge-m3</code>. Pesa 2,3 GB, quindi si scarica solo su richiesta: <code>kb model download bge-m3</code>. Dopo un cambio di modello un corpus si cerca solo per parole finché <code>kb reindex</code> non ha finito.</p>
 <div class="note warn">
-  <strong>I cambi di dimensione falliscono in chiusura (fail closed).</strong> Al boot si confronta la dim lance su disco con il modello. In caso di mismatch di dim: fermare il daemon, rimuovere <code>&lt;state&gt;/&lt;kb&gt;/lance/</code>, riavviare così l’indexer ricostruisce. Gli swap a stessa dim possono usare <code>--in-place</code>.
+  <strong>I cambi di dimensione falliscono in chiusura (fail closed).</strong> Al boot si confronta la dim lance su disco con il modello. In caso di mismatch di dim: fermare il daemon, rimuovere <code>&lt;state&gt;/&lt;kb&gt;/lance/</code>, riavviare così l’indexer ricostruisce. Tra modelli della stessa dim basta <code>kb reindex</code>.
 </div>
 <p>Se il subprocess embedder muore, un probe di liveness lo respawna; se non può, la ricerca semantic degrada a solo keyword e segnala lo stato degradato nella SPA e in <code>kb metrics</code>.</p>
 </section>

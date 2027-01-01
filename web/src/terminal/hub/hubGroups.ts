@@ -3,9 +3,12 @@
 // React, no DOM, no clock. The input is the filtered, `orderHub`-ordered row
 // list; a project keeps that order in both of its lists and only decides which
 // project comes first. The named groups stand first, by name, and their running
-// rows by age: neither moves when a state changes.
+// rows by age: neither moves when a state changes. Once the operator moved a
+// heading, all of them stand as he left them (`order/blockOrder.ts`).
 
 import { byGroupName, orderInGroup } from "../groups/groupPlace";
+import { blockKey, blockPlaces, byPlace } from "../order/blockOrder";
+import { sinceOf } from "../order/ownOrder";
 import { isEndedRow } from "./hubActions";
 import { RUN_LABEL, RUN_STATES, countRuns, worstRun, type RunState } from "./runState";
 import type { HubRow } from "./termHub";
@@ -38,14 +41,14 @@ interface Building {
 }
 
 /**
- * Named groups by their name, then projects. Order of these: the project whose `run` is most urgent first
+ * In the operator's own order of the headings, when there is one. Else named groups by their name, then projects. Order of these: the project whose `run` is most urgent first
  * (needs you, working, ... only completed last), then the one with the newest
  * terminal, then by project name.
  */
 export function groupHub(rows: readonly HubRow[]): HubGroup[] {
   const by = new Map<string, Building>();
   for (const row of rows) {
-    const key = row.placeId === null ? `project:${row.project}` : `group:${row.placeId}`;
+    const key = blockKey(row);
     let b = by.get(key);
     if (b === undefined) {
       b = { named: row.placeId, name: row.placeName ?? row.project, live: [], ended: [], newest: Number.NEGATIVE_INFINITY };
@@ -54,7 +57,8 @@ export function groupHub(rows: readonly HubRow[]): HubGroup[] {
     // A row kept under its old heading may still say the old name: one that is in the group knows better.
     if (row.placeId !== null && row.group === row.placeId && row.groupName !== null) b.name = row.groupName;
     (isEndedRow(row) ? b.ended : b.live).push(row);
-    if (row.term.started_unix > b.newest) b.newest = row.term.started_unix;
+    // One that was started again makes its project no newer.
+    if (sinceOf(row) > b.newest) b.newest = sinceOf(row);
   }
   const keyed: { group: HubGroup; newest: number }[] = [];
   for (const [key, b] of by) {
@@ -74,7 +78,10 @@ export function groupHub(rows: readonly HubRow[]): HubGroup[] {
       newest: b.newest,
     });
   }
+  const places = blockPlaces(rows);
   keyed.sort((a, b) => {
+    const own = byPlace(places, a.group.key, b.group.key);
+    if (own !== 0) return own;
     if (a.group.named !== null || b.group.named !== null) {
       if (a.group.named === null) return 1;
       if (b.group.named === null) return -1;

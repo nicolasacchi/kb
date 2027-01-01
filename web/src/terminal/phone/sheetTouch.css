@@ -20,12 +20,12 @@
   align-items: center;
 }
 
-/* Eight tabs at 44 px each fill a 360 px strip, side by side; a narrower phone gives each an eighth of it. Beside
- * seven of them the longest name needs about 430 px, so below 480 px the open tab has no sides of its own and keeps
+/* Six tabs at 44 px each fit a 320 px strip, side by side; a narrower phone gives each a sixth of it. Beside
+ * five of them the longest name needs about 350 px, more than some phones have, so below 480 px the open tab has no sides of its own and keeps
  * its name for a screen reader only: the sheet's handle row says it. Wider phones have it in the strip, and the row
  * stays empty. */
 .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet-body > .kb-panel__tabs > .kb-panel__tab[role="tab"] {
-  min-width: min(var(--touch-min), 12.5%);
+  min-width: min(var(--touch-min), 100% / 6);
 }
 .kb-termshell[data-kb-term-layout="phone"] .kb-panel__handle-name {
   display: none;

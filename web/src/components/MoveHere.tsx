@@ -16,6 +16,9 @@ import { LIVE_SESSIONS_KEY } from "../lib/liveSessionsKey";
 import { toast } from "../lib/toast";
 import { askFocus, pressOf, type Press } from "../terminal/focusIntent";
 import { buildHubUrl } from "../terminal/hub/termHub";
+import { groupRefusal, moveTo } from "../terminal/groups/groupMoves";
+import { joinsWindow } from "../terminal/groups/windowGroup";
+import { scopeHere } from "../terminal/hub/scopeHere";
 import { useMoveIn } from "../terminal/hub/useMoveIn";
 import { withLook } from "../terminal/liveLook";
 import { useConfirmOptional } from "./ConfirmProvider";
@@ -75,7 +78,7 @@ export function MoveHere({
   const navigate = useNavigate();
   const confirm = useConfirmOptional();
   // The move this page waits for. `press`: it was begun here, so its terminal opens here.
-  const [mine, setMine] = useState<{ no: number; press: Press | null } | null>(null);
+  const [mine, setMine] = useState<{ no: number; press: Press | null; joins?: { id: string; name: string } | null } | null>(null);
   const [said, setSaid] = useState<Said | null>(null);
   const [asking, setAsking] = useState(false);
   const offered = outside && moveIn && confirm !== null && movable(harness);
@@ -92,7 +95,7 @@ export function MoveHere({
   });
 
   const over = useCallback(
-    (last: TermMoveLast | undefined, press: Press | null) => {
+    (last: TermMoveLast | undefined, press: Press | null, joins: { id: string; name: string } | null) => {
       void qc.invalidateQueries({ queryKey: ["terms"], exact: true });
       void qc.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
       if (last?.end !== "moved" || last.term === undefined) {
@@ -103,10 +106,11 @@ export function MoveHere({
       // Somebody else's move, or one from before this page was loaded: the page now has "Open terminal".
       if (press === null) return;
       toast.ok("Moved. You can close the other window.");
+      if (joins !== null) moveTo(qc, { session: sid }, joins).catch((e: unknown) => toast.err(`Not put in ${joins.name}: ${groupRefusal(e)}`));
       askFocus(last.term, press);
       navigate(buildHubUrl({ id: last.term }));
     },
-    [navigate, qc],
+    [navigate, qc, sid],
   );
 
   useEffect(() => {
@@ -118,7 +122,7 @@ export function MoveHere({
     if (mine === null) return;
     setMine(null);
     // A daemon that was started again meanwhile knows nothing of it.
-    over(view.last?.no === mine.no ? view.last : undefined, mine.press);
+    over(view.last?.no === mine.no ? view.last : undefined, mine.press, mine.joins ?? null);
   }, [view, mine, over]);
 
   // What was said is over: it was opened here after all, or it is not to be moved any more.
@@ -136,12 +140,20 @@ export function MoveHere({
       setSaid(nothing(now.state === "busy" ? "in_use" : now.why));
       return;
     }
+    // In the window of a named group a session that never had a place joins it. Said here, since this page shows no window.
+    const scope = scopeHere();
+    const joins = scope !== null && "group" in scope ? await joinsWindow(qc, scope.group, sid) : null;
     const yes = await confirm({
       title: "Move this session here?",
       body: (
         <>
           <p>It stops in the other window and goes on here. Programs it started stop too.</p>
           {harness === "claude" ? <p>Text you typed there and did not send will be lost.</p> : null}
+          {joins === null ? null : (
+            <p>
+              It joins the group <bdi>{joins.name}</bdi>.
+            </p>
+          )}
         </>
       ),
       confirmLabel: "Move here",
@@ -158,7 +170,7 @@ export function MoveHere({
     // An older look that is still on its way must not be taken for the end of the move.
     await qc.cancelQueries({ queryKey });
     qc.setQueryData(queryKey, begun);
-    setMine({ no: begun.no, press });
+    setMine({ no: begun.no, press, joins });
   };
 
   const onPress = (e: MouseEvent<HTMLButtonElement>): void => {

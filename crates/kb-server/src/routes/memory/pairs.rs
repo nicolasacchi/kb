@@ -5,6 +5,7 @@
 //! Read by the triage queue only, for display and for the person's answer.
 //! Nothing here reaches recall's scoring (invariant #10).
 
+use super::verdicts::asking_name;
 use crate::routes::memory_links::LinksResponse;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
@@ -38,6 +39,12 @@ impl Reach {
             every_project: false,
             projects: projects.into_iter().collect(),
         }
+    }
+
+    /// Do the agents of `project` get it? However the name is written.
+    pub(super) fn reaches(&self, project: &str) -> bool {
+        let asked = asking_name(project);
+        self.every_project || self.projects.iter().any(|p| asking_name(p) == asked)
     }
 
     pub(super) fn is_nobody(&self) -> bool {

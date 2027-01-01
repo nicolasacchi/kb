@@ -592,3 +592,20 @@ async fn a_comment_quoting_script_markup_stays_inside_the_data_block() {
         "{block}"
     );
 }
+
+/// WINDOWS: the way into a window of one project or group is a page of the app,
+/// also for a project named after a folder with a dot in it.
+#[tokio::test]
+async fn the_entry_address_of_a_window_is_the_app() {
+    let fx = boot().await;
+    for path in [
+        "/w/p/kb",
+        "/w/p/my.site",
+        "/w/p/notes.md",
+        "/w/g/g_0123456789ab",
+    ] {
+        assert_eq!(fx.text(path, None, Caller::Local).await, SHELL, "{path}");
+    }
+    let missing = fx.get("/w/missing.js", None, Caller::Local).await;
+    assert_eq!(missing.status(), 404);
+}

@@ -133,14 +133,16 @@ export function doorProject(
   const terms = given.map(coerceTermFacts);
   const known = answer.projects.filter(usable);
   if ("project" in door) {
-    const named = known.find((p) => p.name === door.project);
+    // An address says the id of a declared project, and another project can have that word for its name.
+    const named = known.find((p) => p.id === door.project) ?? known.find((p) => p.name === door.project);
     if (named !== undefined) return named;
     const there = newest(terms.filter((t) => (t.project ?? cwdProject(t.cwd)) === door.project && validateCwd(t.cwd) === null));
     return there === undefined ? null : fromTerminal(there, answer);
   }
   const t = terms.find((x) => x.id === door.term);
   if (t === undefined) return null;
-  const at = known.find((p) => p.cwd === t.cwd) ?? known.find((p) => p.name === (t.project ?? cwdProject(t.cwd)));
+  const its = t.project ?? cwdProject(t.cwd);
+  const at = known.find((p) => p.cwd === t.cwd) ?? known.find((p) => p.id === its) ?? known.find((p) => p.name === its);
   return at ?? fromTerminal(t, answer);
 }
 

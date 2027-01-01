@@ -34,8 +34,8 @@ describe("tab count badges stay clear of the glyph", () => {
     });
   }
 
-  it("the strip's eight tabs touch, so there a count ends at its own tab's border, the open tab's too", () => {
-    const b = rule(".kb-panel__tabs:has(> :nth-child(8)) .kb-panel__badge", panelCss);
+  it("the strip's tabs touch, so there a count ends at its own tab's border, the open tab's too", () => {
+    const b = rule(".kb-panel__tabs[data-tight] .kb-panel__badge", panelCss);
     expect(b).toMatch(/position:\s*absolute/);
     expect(b).toMatch(/right:\s*-1px;/);
   });
@@ -130,9 +130,9 @@ describe("phone layers over the terminal", () => {
     // Not painted, but still the tab's accessible name.
     expect(small).toMatch(/\.kb-panel__tab-label \{[^}]*clip-path: inset\(50%\);/);
     expect(small).not.toMatch(/\.kb-panel__tab-label \{[^}]*display: none/);
-    // Eight equal tabs there, a finger wide each while the phone has the room for it.
+    // Six equal tabs there, a finger wide each while the phone has the room for it.
     const tab = `${phone} .kb-termshell__sheet-body > .kb-panel__tabs > .kb-panel__tab[role="tab"]`;
-    expect(rule(tab, touchCss.slice(0, at))).toMatch(/min-width:\s*min\(var\(--touch-min\), 12\.5%\);/);
+    expect(rule(tab, touchCss.slice(0, at))).toMatch(/min-width:\s*min\(var\(--touch-min\), 100% \/ 6\);/);
     expect(small).toMatch(/\.kb-panel__tab\[role="tab"\] \{\s*flex: 1 1 0;\s*padding-inline: 0;/);
   });
 

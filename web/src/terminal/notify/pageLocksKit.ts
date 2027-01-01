@@ -25,7 +25,7 @@ export class FakeLocks {
 
   /** Another page of kb. Returns what closes it. */
   open(page: Partial<KbPage> & { id: string }): () => void {
-    const lock = { name: PAGE_LOCK + JSON.stringify({ here: false, hub: false, terms: [], turn: 1, ...page }) };
+    const lock = { name: PAGE_LOCK + JSON.stringify({ here: false, hub: false, terms: [], scope: "", covers: true, seen: false, turn: 1, ...page }) };
     this.held.push(lock);
     return () => {
       this.held = this.held.filter((l) => l !== lock);

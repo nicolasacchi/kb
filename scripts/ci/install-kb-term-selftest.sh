@@ -277,7 +277,7 @@ grep -qF "fake tmux conf" "$work/p4/share/kb-term/kb-term.conf" \
   || fail "kb-term.conf content not installed"
 grep -qF "sudo install -m 0644 $work/p4/share/kb-term/tmpfiles.d/kb-term.conf" "$work/out" \
   || fail "sudo install tmpfiles line missing from output"
-grep -q "linger" "$work/out" || fail "linger hint missing"
+grep -q "when you log out.*loginctl" "$work/out" || fail "line about a logout missing"
 grep -q "NOT put on PATH" "$work/out" || fail "tmux OFF PATH line missing"
 grep -q "do not restart kb-term" "$work/out" || fail "do-not-restart warning missing"
 grep -qF "systemctl --user enable --now kb-termd.service" "$work/out" \
@@ -310,6 +310,19 @@ grep 'Environment="PATH=' "$work/out" | grep -qF "$work/hbin:" \
 [ ! -e "$work/home/.config/systemd/user/kb-termd.service.d" ] \
   || fail "the installer must not write the drop-in"
 say_ok "4b env drop-in step is printed pre-filled and not written"
+
+# 4b2. what a logout does to the terminals is said as logind has it
+for word in yes no; do
+  printf '#!/bin/sh\necho %s\n' "$word" > "$work/hbin/loginctl"
+  chmod 755 "$work/hbin/loginctl"
+  run "$work/p4b" PATH="$work/hbin:$PATH" || fail "install with linger=$word should succeed"
+  case "$word" in
+    yes) grep -q "terminals keep running when you log out" "$work/out" || fail "linger on is not said" ;;
+    no)  grep -q "terminals end when you log out" "$work/out" || fail "linger off is not said" ;;
+  esac
+done
+rm "$work/hbin/loginctl"
+say_ok "4b2 what a logout does is said"
 
 # 4c. the printed drop-in PATH holds the dir `kb` resolves from AND every
 # harness dir, and the values survive systemd's own unquoting even with a

@@ -227,6 +227,11 @@ export interface LaunchBody {
   group?: string;
   /** Only ever `true`: the session runs already, and the person asked for a second copy of it. */
   second_copy?: true;
+  /**
+   * The terminal this new one is started in place of, or as a copy of: it stands there in the list. Only for a daemon
+   * that keeps the order (`order_fixed` on its rows): an older one refuses the body.
+   */
+  place_of?: string;
   /** How this page shows terminals; only for a runner that takes it (`terminal/liveLook.ts` adds both). */
   look?: Look;
   /** Only ever `true`: the tool stays on the theme it is set to. */
@@ -262,11 +267,13 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
   const read = beginLookRead();
-  const { terms, limit, fullscreenHarnesses, launchLook, moveIn, clones } = await listTermsEnvelope(signal);
+  const { terms, limit, fullscreenHarnesses, launchLook, moveIn, restartRev, fileDelete, clones } = await listTermsEnvelope(signal);
   publishLooks(read, launchLook, terms);
   setTermsLimit(limit);
   setFullscreenHarnesses(fullscreenHarnesses);
   setMoveIn(moveIn);
+  setFileDelete(fileDelete);
+  setRestartRev(restartRev);
   setClonesCount(clones);
   return terms;
 }
@@ -381,6 +388,15 @@ export function decodeTermRow(raw: unknown): TermRow | null {
     if (groupAt !== null) row.group_at_unix = groupAt;
     if (raw.group_alone === true) row.group_alone = true;
   }
+  // Where it stands in the operator's own order (`terminal/order/`): absent from an older daemon.
+  if (typeof raw.order_fixed === "boolean") {
+    row.order_fixed = raw.order_fixed;
+    if (nonNegInt(raw.order_id)) row.order_id = raw.order_id;
+    const since = num(raw.order_since_unix);
+    if (since !== null) row.order_since_unix = since;
+    if (nonNegInt(raw.order_at)) row.order_at = raw.order_at;
+    if (nonNegInt(raw.order_block)) row.order_block = raw.order_block;
+  }
   // The session it came from, what came from it, and how many ways the conversation has.
   const origin = decodeWay(raw.origin);
   if (origin !== null) row.origin = origin;
@@ -416,6 +432,10 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   launchLook: boolean;
   /** An idle session that runs outside kb can be moved here. */
   moveIn: boolean;
+  /** A file that was sent into a terminal can be deleted. */
+  fileDelete: boolean;
+  /** See `setRestartRev`. */
+  restartRev: number | null | undefined;
   /** Rows left out: the daemon's own count plus the ones this client could not decode. */
   dropped: number;
   /** Repositories that are fetched for new projects, or ask to be looked at (`terminal/fromrepo/`). */
@@ -435,12 +455,15 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
     fullscreen_harnesses?: unknown;
     launch_look?: unknown;
     move_in?: unknown;
+    file_delete?: unknown;
+    restart_rev?: unknown;
     clones?: unknown;
   };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
       ? { max: body.max_terms, live: body.live_count }
       : null;
+  const restartRev = body.restart_rev === null || nonNegInt(body.restart_rev) ? body.restart_rev : undefined;
   // FSR2: without `launch_renderers` (an older runner or daemon, or a failed
   // probe) no harness can: the launcher then hides the full-screen choice.
   const canFullscreen = strings(body.launch_renderers) && body.launch_renderers.includes("fullscreen");
@@ -452,7 +475,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   const { ok, dropped: clientDropped } = decodeRows(body.terms, decodeTermRow);
   const dropped = clientDropped + (nonNegInt(body.dropped_rows) ? body.dropped_rows : 0);
   reportDroppedRows(dropped);
-  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, moveIn: body.move_in === true, dropped, clones: nonNegInt(body.clones) ? body.clones : 0 };
+  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, moveIn: body.move_in === true, restartRev, fileDelete: body.file_delete === true, dropped, clones: nonNegInt(body.clones) ? body.clones : 0 };
 }
 
 // The harnesses the runner can launch full screen ride beside the `["terms"]`
@@ -490,6 +513,41 @@ export function getMoveIn(): boolean {
 export function subscribeMoveIn(l: () => void): () => void {
   moveInListeners.add(l);
   return () => moveInListeners.delete(l);
+}
+
+// So does whether a file that was sent into a terminal can be deleted.
+let fileDelete = false;
+const fileDeleteListeners = new Set<() => void>();
+
+export function setFileDelete(next: boolean): void {
+  if (next === fileDelete) return;
+  fileDelete = next;
+  fileDeleteListeners.forEach((l) => l());
+}
+export function getFileDelete(): boolean {
+  return fileDelete;
+}
+export function subscribeFileDelete(l: () => void): () => void {
+  fileDeleteListeners.add(l);
+  return () => fileDeleteListeners.delete(l);
+}
+
+// The number of what the last restart of the machine closed (`terminal/restart/`): another one, and there is something
+// else to read. Null: there is nothing. Undefined: this daemon knows no such thing, or no list was read yet.
+let restartRev: number | null | undefined;
+const restartRevListeners = new Set<() => void>();
+
+export function setRestartRev(next: number | null | undefined): void {
+  if (next === restartRev) return;
+  restartRev = next;
+  restartRevListeners.forEach((l) => l());
+}
+export function getRestartRev(): number | null | undefined {
+  return restartRev;
+}
+export function subscribeRestartRev(l: () => void): () => void {
+  restartRevListeners.add(l);
+  return () => restartRevListeners.delete(l);
 }
 
 // The limit rides beside the `["terms"]` query (whose cache value stays a
@@ -658,6 +716,7 @@ export async function readTermScreen(
  * and a daemon that does not know it ignores it. So it is with `deflate`: this
  * browser reads compressed frames (see `terminal/inflate.ts`), and with
  * `history`: a full join sends at most this many lines (left out: all of them).
+ * `run` is a small terminal of this one (`api/termRuns.ts`): the same socket, below its own path.
  * Same-origin daemons only (the server demands exact Origin equality).
  */
 export function wsUrl(
@@ -669,6 +728,7 @@ export function wsUrl(
   profile?: "phone",
   deflate = false,
   history?: number,
+  run?: string,
 ): string {
   const base = currentDaemonBase();
   let scheme: string;
@@ -698,5 +758,5 @@ export function wsUrl(
   if (profile !== undefined) q.set("profile", profile);
   if (history !== undefined) q.set("history", String(history));
   if (deflate) q.set("deflate", "1");
-  return `${scheme}://${host}/api/terms/${encodeURIComponent(termId)}/ws?${q.toString()}`;
+  return `${scheme}://${host}/api/terms/${encodeURIComponent(termId)}${run === undefined ? "" : `/runs/${encodeURIComponent(run)}`}/ws?${q.toString()}`;
 }

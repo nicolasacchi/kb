@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RecallHit } from "../api/client";
-import { ageText, givenText, linkedText, lostText, reachText } from "./memoryWords";
+import { ageText, givenText, linkedText, lostText, reachText, setAsideText } from "./memoryWords";
 
 const linked = (linked_kbs: string[], global = false) => ({ linked_kbs, global }) as unknown as RecallHit;
 
@@ -26,6 +26,14 @@ describe("the words of a memory", () => {
       "2 years ago",
     ]);
     expect([0, 1, 18].map(givenText)).toEqual(["not given yet", "given to agents once", "given to agents 18 times"]);
+  });
+
+  it("say what the owner set aside", () => {
+    const said = (verdict: "useful" | "wrong" | "not_here", project?: string) => ({ verdict, project, by: "you", at: 1 });
+    expect(setAsideText(undefined)).toBe("");
+    expect(setAsideText([said("useful")])).toBe("");
+    expect(setAsideText([said("not_here", "beta"), said("not_here", "alpha")])).toBe("set aside in alpha, beta");
+    expect(setAsideText([said("not_here", "beta"), said("wrong")])).toBe("set aside");
   });
 
   it("name the other projects only", () => {

@@ -76,6 +76,8 @@ function serverToml(opts: {
   ttlSecs?: number;
   /** FILESE2E: a writable files corpus + `[terminal.files] kb` (main server only). */
   filesDir?: string;
+  /** RUNS: the commands of an answer can be run (main server only). */
+  exec?: boolean;
 }): string {
   // `[terminal]` is ABSENT on the disabled server on purpose: that proves the
   // default-off path, not an explicit `enabled = false`.
@@ -84,7 +86,7 @@ function serverToml(opts: {
 [terminal]
 enabled = true
 runner_socket = "${opts.runnerSock}"
-${opts.ttlSecs ? `ticket_ttl_secs = ${opts.ttlSecs}\n` : ""}${opts.filesDir ? '\n[terminal.files]\nkb = "files"\n' : ""}`
+${opts.exec ? "exec = true\n" : ""}${opts.ttlSecs ? `ticket_ttl_secs = ${opts.ttlSecs}\n` : ""}${opts.filesDir ? '\n[terminal.files]\nkb = "files"\n' : ""}`
     : "";
   const files = opts.filesDir ? `\n[kb.files]\npath = "${opts.filesDir}"\n` : "";
   return `[daemon]
@@ -285,6 +287,7 @@ export async function setupTerminalStack(opts: SetupOptions = {}): Promise<() =>
           runnerSock: s.enabled ? runnerSock : undefined,
           ttlSecs: s.ttl,
           filesDir,
+          exec: s.name === "main",
         }),
       );
       // Per-server state/cache dirs: the daemon name pins the state dir.

@@ -1,4 +1,4 @@
-// FILELINK — pure helpers for the Files tab's "Add link or text": no React and
+// FILELINK — pure helpers for the Files tab's "Text or link": no React and
 // no network. A pasted URL is only ever TEXT; nothing here resolves or fetches it.
 
 export const NAME_MAX = 200;

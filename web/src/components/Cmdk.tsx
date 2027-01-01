@@ -54,6 +54,8 @@ import { sessionsUrl } from "../lib/sessionsUrl";
 import { cycleTheme } from "../api/prefs";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useDispatchEnabled } from "../hooks/useDispatch";
+import { sizeLabel, useColumnSize, type ColumnSize } from "../terminal/hub/columnSize";
+import { sizeKeyText, useJumpChord } from "../terminal/switcher/jumpChord";
 import UserChip from "./UserChip";
 
 // X2 — per federated group cap (matches RECENT_VISIBLE feel).
@@ -148,7 +150,7 @@ type Command = {
   /// Acts on the artifact in the reader; does nothing on any other page.
   needsArtifact?: boolean;
   /// Only while this part of the daemon is on.
-  needs?: "dispatch" | "guests";
+  needs?: "dispatch" | "guests" | "terminals";
   run: (deps: CommandDeps) => void;
 };
 // `kb` is the document corpus the page is about (`useNavKb`, no first-kb
@@ -158,7 +160,23 @@ type CommandDeps = {
   navigate: ReturnType<typeof useNavigate>;
   onClose: () => void;
   kb: string | null;
+  // As for the doors (`navCommands`).
+  pathname: string;
+  everything: boolean;
 };
+
+/** The next size of the left column of terminals: there only on a page that has the column. */
+const columnCommand = (size: ColumnSize, key: string | null): Command => ({
+  id: "column-size",
+  label: sizeLabel(size.next),
+  hint: "Terminals: small, medium or large",
+  ...(key === null ? {} : { kbd: key }),
+  glyph: Icon.PanelLeft,
+  run: ({ onClose }) => {
+    onClose();
+    size.go();
+  },
+});
 
 const COMMANDS: Command[] = [
   {
@@ -277,6 +295,17 @@ const COMMANDS: Command[] = [
     },
   },
   {
+    id: "go-before-off",
+    label: "Before you switch off: what the terminals would lose",
+    hint: "/terminals/_before-off",
+    glyph: Icon.Stop,
+    needs: "terminals",
+    run: ({ navigate, onClose }) => {
+      navigate("/terminals/_before-off");
+      onClose();
+    },
+  },
+  {
     id: "go-dispatch",
     label: "Dispatch: who told which session what",
     hint: "/dispatch",
@@ -386,7 +415,8 @@ export default function Cmdk({
   // Read when the palette opens, and shared with the pages that show the same doors.
   const dispatchOn = useDispatchEnabled();
   const guestsOn = identity?.guest?.enabled === true;
-  const on = useMemo(() => ({ dispatch: dispatchOn, guests: guestsOn }), [dispatchOn, guestsOn]);
+  const terminalsOn = identity?.terminal_admitted === true;
+  const on = useMemo(() => ({ dispatch: dispatchOn, guests: guestsOn, terminals: terminalsOn }), [dispatchOn, guestsOn, terminalsOn]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // PH2SHELLB: on a phone the palette is a full-height page that Back closes.
   const mobile = useIsMobile();
@@ -552,6 +582,8 @@ export default function Cmdk({
     navigate(`/search${p.toString() ? `?${p.toString()}` : ""}`);
   }, [q, kb, mode, onClose, navigate]);
 
+  const column = useColumnSize();
+  const sizeKey = sizeKeyText(useJumpChord());
   // S3 — filter built-in commands by substring of label + hint. Empty
   // query → show all.
   const visibleCommands = useMemo(() => {
@@ -560,6 +592,7 @@ export default function Cmdk({
     // that needs an open artifact is only offered over one.
     const all: Command[] = [
       ...COMMANDS.filter((c) => (!c.needsArtifact || currentRel) && (c.needs === undefined || on[c.needs])),
+      ...(column === null ? [] : [columnCommand(column, sizeKey)]),
       ...navCommands(navItems),
     ];
     if (!needle) return all;
@@ -568,7 +601,7 @@ export default function Cmdk({
         c.label.toLowerCase().includes(needle) ||
         c.hint.toLowerCase().includes(needle),
     );
-  }, [q, navItems, currentRel, on]);
+  }, [q, navItems, currentRel, on, column, sizeKey]);
 
   // "Go to corpus NAME": a pick in the corpus menu, but one that always ends at the corpus.
   const { data: kbs } = useKbs();
@@ -716,7 +749,7 @@ export default function Cmdk({
             return;
           }
           case "command":
-            visibleCommands[at.idx]?.run({ navigate, onClose, kb: navKb });
+            visibleCommands[at.idx]?.run({ navigate, onClose, kb: navKb, pathname: window.location.pathname, everything: mobile });
             return;
           case "corpus": {
             const jump = jumps[at.idx];
@@ -925,7 +958,7 @@ export default function Cmdk({
                     type="button"
                     {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--cmd ${rowIdx === cursor ? "is-active" : ""}`}
-                    onClick={() => c.run({ navigate, onClose, kb: navKb })}
+                    onClick={() => c.run({ navigate, onClose, kb: navKb, pathname: window.location.pathname, everything: mobile })}
                   >
                     <span className="cmdk__hit-title">
                       <Glyph aria-hidden="true" /> {c.label}

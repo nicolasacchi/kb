@@ -2653,7 +2653,7 @@ jobs:
       - name: term_int_* (nextest, real tmux 3.7c + bun driver + real tap + the image's own Chrome)
         # The image has google-chrome-stable; nothing is downloaded.
         if: steps.impact.outputs.run == 'true'
-        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 KB_REQUIRE_BROWSER=1 cargo nextest run --locked --no-fail-fast --profile ci --test-threads 4 -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real --test term_int_browser_real
+        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 KB_REQUIRE_BROWSER=1 cargo nextest run --locked --no-fail-fast --profile ci --test-threads 4 -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real --test term_int_browser_real --test term_int_runs_real
         timeout-minutes: 25
 
       - name: Merge term-int JUnit (smoke + reseed)

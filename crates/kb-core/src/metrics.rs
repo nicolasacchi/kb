@@ -268,6 +268,8 @@ impl StorageKind {
             | StorageMsg::CorkboardRemove { .. }
             | StorageMsg::PinnedMemoryAdd { .. }
             | StorageMsg::PinnedMemoryRemove { .. }
+            | StorageMsg::MemoryVerdictSet { .. }
+            | StorageMsg::MemoryVerdictRemove { .. }
             | StorageMsg::ListCreate { .. }
             | StorageMsg::ListUpdate { .. }
             | StorageMsg::ListDelete { .. }

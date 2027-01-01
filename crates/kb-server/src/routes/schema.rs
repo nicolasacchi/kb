@@ -190,6 +190,12 @@ const V0_0_1_TYPES: &[&str] = &[
     // the whole set, POST/DELETE add or remove one target kb).
     "memory.linked",
     "memory.unlinked",
+    // routes/memory/verdicts.rs — the owner said something of a memory, or took
+    // it back. Only on a change; never the verdict, the note or a title.
+    "memory.verdict",
+    // routes/memory.rs `append_served` — a live turn got memories. Once for
+    // each turn that got any; a count, never a title.
+    "session.memory_served",
     // routes/boards.rs — the JSON-Canvas board sidecar; whole-doc replace
     // on every write (see the `atlas.field.updated` comment above, which
     // mirrors this shape).
@@ -303,6 +309,10 @@ const V0_0_1_TYPES: &[&str] = &[
     // durable mutation, payload `{rev}` only, never a name). Emitter:
     // `terminal::groups`.
     "groups.changed",
+    // The operator's own order of the terminals changed (one event per change that
+    // a page shows, payload `{rev}` only: no id, no name). Emitter:
+    // `terminal::order`.
+    "term.order",
     // Which session was opened from which changed (one event per change, payload
     // `{rev}` only: no id, no text). Emitter: `session_links`.
     "session.link",
@@ -417,6 +427,8 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
             json!({"type": kind, "payload": ["kb", "id", "superseded_by"]})
         }
         "memory.resolved" => json!({"type": kind, "payload": ["kb", "id"]}),
+        "memory.verdict" => json!({"type": kind, "payload": ["kb", "id"]}),
+        "session.memory_served" => json!({"type": kind, "payload": ["session_id", "n"]}),
         "memory.forgotten" => json!({"type": kind, "payload": ["kb", "id"]}),
         "memory.promoted" => {
             json!({"type": kind, "payload": ["src_kb", "dest_kb", "src_id", "dest_id", "dest_path"]})
@@ -539,6 +551,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "term.quiet" => json!({"type": kind, "payload": TERM_QUIET_KEYS}),
         "ideas.changed" => json!({"type": kind, "payload": IDEAS_CHANGED_KEYS}),
         "groups.changed" => json!({"type": kind, "payload": GROUPS_CHANGED_KEYS}),
+        "term.order" => json!({"type": kind, "payload": TERM_ORDER_KEYS}),
         "session.link" => json!({"type": kind, "payload": SESSION_LINK_KEYS}),
         _ => unreachable!("contains-check above"),
     };
@@ -646,6 +659,10 @@ pub const SESSION_NAMED_KEYS: [&str; 1] = ["session_id"];
 /// The declared payload keys of `groups.changed`: the new revision, nothing else.
 /// A name never rides an event; a client refetches.
 pub const GROUPS_CHANGED_KEYS: [&str; 1] = ["rev"];
+
+/// The declared payload keys of `term.order`: the new revision, nothing else.
+/// Where each terminal stands is in the list; a client refetches.
+pub const TERM_ORDER_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `session.link`: the new revision, nothing else.
 /// Which sessions they are is in the lists; a client refetches.

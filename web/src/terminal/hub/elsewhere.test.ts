@@ -147,11 +147,13 @@ describe("the words and the filters", () => {
       live("a", { project: "alpha", cwd: "/w/alpha-copy" }),
       live("b", { cwd: "/w/beta", harness: "omp", blocked: true }),
     ];
-    const f = { project: null, harness: null, needs: false };
+    const f = { harness: null, needs: false };
     expect(ids(filterLive(rows, f))).toEqual(["a", "b"]);
-    expect(ids(filterLive(rows, { ...f, project: "alpha" }))).toEqual(["a"]);
-    expect(ids(filterLive(rows, { ...f, project: "alpha-copy" }))).toEqual(["a"]);
+    expect(ids(filterLive(rows, f, { project: "alpha" }))).toEqual(["a"]);
+    expect(ids(filterLive(rows, f, { project: "alpha-copy" }))).toEqual(["a"]);
     expect(ids(filterLive(rows, { ...f, harness: "omp" }))).toEqual(["b"]);
+    // No session outside kb is in a named group.
+    expect(filterLive(rows, f, { group: "g_0123456789ab" })).toEqual([]);
     expect(ids(filterLive(rows, { ...f, needs: true }))).toEqual(["b"]);
   });
 });

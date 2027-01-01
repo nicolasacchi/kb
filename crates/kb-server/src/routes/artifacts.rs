@@ -29,6 +29,7 @@
 //! stamp an anchor, the fields are on the wire and a flag is a one-liner.
 
 use crate::middleware::error_to_problem_json;
+use crate::routes::memory::correction::take_over;
 use crate::state::KbHandles;
 use axum::{
     body::Body,
@@ -163,6 +164,12 @@ pub struct CreateBody {
     /// before.
     #[serde(default)]
     pub client_ref: Option<String>,
+    /// With `supersedes`: which of the fields above the caller filled in
+    /// without being told to (`reach` = `global` and `linked_kbs`, `tags`).
+    /// They then come from the memory that is replaced, as every field that is
+    /// absent does (`memory::correction::take_over`).
+    #[serde(default)]
+    pub by_default: Vec<String>,
 }
 
 /// True when `name` has the exact shape of a KEYED memory file for the
@@ -271,15 +278,32 @@ pub struct IngestResponse {
 pub async fn create(
     State(state): State<Arc<KbHandles>>,
     Path(kb): Path<String>,
-    Json(CreateBody { body, client_ref }): Json<CreateBody>,
+    Json(CreateBody {
+        mut body,
+        client_ref,
+        by_default,
+    }): Json<CreateBody>,
 ) -> Response<Body> {
     let (kb_name, ctx) = match crate::routes::resolve_kb(&state, &kb) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ingest_keyed(&state, &kb_name, ctx, body, client_ref.as_deref()) {
+    let taken = match take_over(ctx, &mut body, &by_default).await {
+        Ok(taken) => taken,
+        // Written without them, the memory would reach other agents than the
+        // one it replaces.
+        Err(e) => return error_to_problem_json(&e),
+    };
+    let known = taken.known_links();
+    match ingest_keyed(&state, &kb_name, ctx, body, client_ref.as_deref(), known) {
         Ok(resp) if resp.replayed => (StatusCode::OK, Json(resp)).into_response(),
-        Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
+        Ok(resp) => {
+            // The memory is saved: a failure here is no reason to send it again.
+            if let Err(e) = taken.give(ctx, &resp.id).await {
+                tracing::warn!(kb = %kb_name, id = %resp.id, error = %e, "memory saved, but not all of what it takes over");
+            }
+            (StatusCode::CREATED, Json(resp)).into_response()
+        }
         Err(resp) => resp,
     }
 }
@@ -300,10 +324,11 @@ pub(crate) fn ingest(
     ctx: &crate::state::KbContext,
     body: IngestBody,
 ) -> Result<IngestResponse, Response<Body>> {
-    ingest_keyed(state, kb_name, ctx, body, None)
+    ingest_keyed(state, kb_name, ctx, body, None, &[])
 }
 
 /// [`ingest`] with an optional idempotency key (see [`CreateBody::client_ref`]).
+/// `known_links` are names of `linked_kbs` that need not be a kb of today.
 #[allow(clippy::result_large_err)]
 pub(crate) fn ingest_keyed(
     state: &KbHandles,
@@ -311,6 +336,7 @@ pub(crate) fn ingest_keyed(
     ctx: &crate::state::KbContext,
     body: IngestBody,
     client_ref: Option<&str>,
+    known_links: &[String],
 ) -> Result<IngestResponse, Response<Body>> {
     let title = body.title.trim();
     if title.is_empty() {
@@ -349,7 +375,7 @@ pub(crate) fn ingest_keyed(
             Ok(k) => k,
             Err(e) => return Err(error_to_problem_json(&e)),
         };
-        if !state.kbs.contains_key(&target) {
+        if !state.kbs.contains_key(&target) && !known_links.contains(k) {
             return Err(error_to_problem_json(&kb_core::Error::BadRequest(format!(
                 "linked_kbs: unknown kb '{k}'"
             ))));

@@ -1,4 +1,4 @@
-// FXKEPT — "Send to this terminal" for a kept file: fetch the stored original
+// FXKEPT — "Add" for a kept file: fetch the stored original
 // through the kept door, then upload it into THIS terminal's up/ directory
 // through the existing `POST …/files` route with indexing off, and hand back
 // the server's answer (the runner path to paste). The bytes live only in this

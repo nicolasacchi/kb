@@ -15,13 +15,13 @@ function rule(css: string, sel: string): string {
 
 describe("VIS2 rail tab strip", () => {
   const css = read("../../../ui/src/sidepanel.css");
-  it("tabs share the strip: flex 1 1 0, eight of them at least 24 px each beside the open one's name, and the strip no longer scrolls sideways", () => {
+  it("tabs share the strip: flex 1 1 0, the terminal's at least 24 px each beside the open one's name, and the strip no longer scrolls sideways", () => {
     const tab = rule(css, ".kb-panel__tabs > .kb-panel__tab");
     expect(tab).toMatch(/flex:\s*1 1 0/);
     expect(tab).toMatch(/min-width:\s*0/);
-    const eight = ".kb-panel__tabs:has(> :nth-child(8))";
-    expect(rule(css, `${eight} > .kb-panel__tab`)).toMatch(/min-width:\s*24px/);
-    expect(rule(css, `${eight} > .kb-panel__tab[aria-selected="true"]`)).toMatch(/flex:\s*0 1 auto/);
+    const tight = ".kb-panel__tabs[data-tight]";
+    expect(rule(css, `${tight} > .kb-panel__tab`)).toMatch(/min-width:\s*24px/);
+    expect(rule(css, `${tight} > .kb-panel__tab[aria-selected="true"]`)).toMatch(/flex:\s*0 1 auto/);
     expect(read("./termShell.css")).toMatch(/--term-rail-w:\s*300px;/);
     expect(rule(css, ".kb-panel__tabs")).not.toMatch(/overflow-x:\s*auto/);
   });
@@ -33,14 +33,13 @@ describe("VIS2 rail tab strip", () => {
   });
 });
 
-describe("VIS2 Now link, hub actions and header fold", () => {
-  it("the Open-in-Board link is a quiet auto-width button pushed right on the header row", () => {
-    const link = rule(read("./rail/now/nowRail.css"), ".kb-nowrail__link");
-    expect(link).toMatch(/margin-left:\s*auto/);
-    expect(link).toMatch(/background:\s*transparent/);
-    expect(link).toMatch(/color:\s*var\(--accent\)/);
-    expect(link).toMatch(/min-height:\s*28px/);
-    expect(link).not.toMatch(/width:\s*100%/);
+describe("Now rows, hub actions and header fold", () => {
+  it("a session's row has one height, whatever its second line says, and cuts its two texts", () => {
+    const css = read("./rail/now/nowRail.css");
+    expect(rule(css, ".kb-nowrail__sib")).toMatch(/[^-]height:\s*var\(--sib-h\)/);
+    expect(css).toMatch(/\}\s*\.kb-nowrail__sibwhat \{[^}]*color:\s*var\(--ink-mute\)/);
+    expect(css).toMatch(/\.kb-nowrail__sibtitle,\s*\.kb-nowrail__sibwhat \{[^}]*white-space:\s*nowrap/);
+    expect(rule(css, ".kb-nowq2__line .kb-nowq2__quiet")).toMatch(/white-space:\s*nowrap/);
   });
 
   it("hub row actions centre on the row; Pin and More are 36 px squares with a tinted pressed state", () => {

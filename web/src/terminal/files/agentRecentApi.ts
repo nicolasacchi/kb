@@ -24,12 +24,3 @@ export function dirOf(path: string): string {
   const i = path.lastIndexOf("/");
   return i < 0 ? "" : path.slice(0, i);
 }
-
-/** "Listed now", "Listed 2m ago", "Listed 3h ago" from the age in milliseconds. */
-export function freshness(ageMs: number): string {
-  const s = Math.max(0, Math.floor(ageMs / 1000));
-  if (s < 60) return "Listed now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `Listed ${m}m ago`;
-  return `Listed ${Math.floor(m / 60)}h ago`;
-}

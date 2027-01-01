@@ -17,6 +17,7 @@ import { FILE_MAX_BYTES, fetchTransport } from "../files/filesApi";
 import { resetRecent } from "../files/recentStore";
 import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { resetStillAskingForTests } from "../needs/stillAsking";
+import { fakeTouchScreen, focusLog, pageIs } from "./keyboard.testkit";
 import { CAPTION } from "./planSend";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { TAKEN_WAIT_MS, forgetSent, notTaken } from "./sendTaken";
@@ -515,6 +516,33 @@ describe("Composer", () => {
       const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
       byId(m.host, id).dispatchEvent(ev);
       expect(ev.defaultPrevented, id).toBe(true);
+    }
+  });
+
+  it("brings the soft keyboard back to a message field that kept the focus, and lets go when the page is hidden; the draft stays", () => {
+    let clock = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const screen = fakeTouchScreen();
+    try {
+      const handle = createRef<ComposerHandle>();
+      m = mount(<Composer drive={mkDrive()} bracketPaste blocked={false} bound caption={null} onCaption={() => {}} handleRef={handle} />);
+      const field = byId(m.host, "kb-drive-input") as HTMLTextAreaElement;
+      typeInto(field, "half a sentence");
+      act(() => handle.current!.focus());
+      clock += 60_000;
+      const log = focusLog(field);
+      act(() => handle.current!.focus());
+      expect(log).toEqual(["blur", "focus"]);
+      screen.keyboard(true);
+      clock += 60_000;
+      act(() => handle.current!.focus());
+      expect(log).toEqual(["blur", "focus"]);
+      act(() => pageIs("hidden"));
+      act(() => pageIs("visible"));
+      expect(document.activeElement).not.toBe(field);
+      expect(field.value).toBe("half a sentence");
+    } finally {
+      screen.undo();
     }
   });
 

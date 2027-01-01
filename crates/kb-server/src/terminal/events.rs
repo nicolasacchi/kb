@@ -214,7 +214,7 @@ pub(crate) fn emit_ended(state: &KbHandles, id: &str, exit_code: Option<i32>) ->
 
 /// End the live rows bound to a terminal that has ended, and do for each what
 /// an `end` beat does: `session.state`, and the dispatch service forgets it.
-fn end_bound_sessions(state: &KbHandles, id: &str, now_unix: i64) {
+pub(super) fn end_bound_sessions(state: &KbHandles, id: &str, now_unix: i64) {
     for outcome in state.live_registry.end_for_term(id, now_unix) {
         tracing::debug!(
             session = %outcome.row.session_id,

@@ -15,10 +15,10 @@ updated_unix: number, closed: boolean,
  */
 topics: Array<string>, counts: SlateCounts, 
 /**
- * AW2 — asks addressed `to: "you"` that are on the board and still
- * UNANSWERED (the operator's queue). Derived at read time from the
- * projection; an answered ask is waiting for its asker, not for you.
- * Attention sums stay client-side (§9).
+ * AW2 — the questions that wait for the operator: addressed `to: "you"`,
+ * not closed, and not answered by a person (`waits_for_you` on the board;
+ * an agent's answer takes a question from nobody). Derived at read time
+ * from the projection. Attention sums stay client-side (§9).
  */
 ask_for_you: number, 
 /**

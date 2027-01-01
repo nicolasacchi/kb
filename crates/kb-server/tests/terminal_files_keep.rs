@@ -1229,6 +1229,82 @@ async fn a_stub_whose_blob_is_gone_or_ambiguous_is_skipped_and_the_page_still_fi
     assert!(page["next_cursor"].is_string());
 }
 
+/// The files of one terminal: an ended one has no runner to ask, and its files
+/// may lie behind a thousand newer ones.
+#[tokio::test]
+async fn the_kept_list_of_one_terminal_finds_its_files_behind_a_thousand_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let others = kb_server::terminal::files_read::KEPT_ROWS_CAP + 1;
+    let st = boot_with(&fake.socket, true, |root, _| {
+        let put = |dir: &str, name: &str, term: &str, at: i64| {
+            write_stub(
+                root,
+                &format!("2026/01/{dir}/{name}.html"),
+                "upload",
+                &format!("{name}.txt"),
+                "1",
+                term,
+                false,
+                at,
+            );
+        };
+        put("mine0001", "first", "mine0001", 1_700_000_001);
+        put("mine0001", "second", "mine0001", 1_700_000_002);
+        // In that folder, but the stub names another terminal.
+        put("mine0001", "stray", "other001", 1_700_000_003);
+        for i in 0..others as i64 {
+            put(
+                "other001",
+                &format!("c{i:04}"),
+                "other001",
+                1_700_001_000 + i,
+            );
+        }
+    })
+    .await;
+    wait_files_indexed(st.addr, others + 4).await;
+    let get = |query: &'static str| async move {
+        let resp = list_req(st.addr, query).send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json::<serde_json::Value>().await.unwrap())
+    };
+    let names = |page: &serde_json::Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, all) = get("?limit=200").await;
+    assert!(!names(&all).iter().any(|n| n == "first.txt"));
+    let (status, mine) = get("?term=mine0001").await;
+    assert_eq!(status, 200);
+    assert_eq!(names(&mine), ["second.txt", "first.txt"]);
+    assert!(mine["truncated"].is_null());
+    assert!(mine["next_cursor"].is_null());
+    // The limit and the cursor count that terminal's files only.
+    let (_, page) = get("?term=mine0001&limit=1").await;
+    assert_eq!(names(&page), ["second.txt"]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let rest: serde_json::Value =
+        list_req(st.addr, &format!("?term=mine0001&limit=1&cursor={cursor}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    assert_eq!(names(&rest), ["first.txt"]);
+    assert!(rest["next_cursor"].is_null());
+    // One nobody knows has none; a name that is no terminal's is refused.
+    let (status, none) = get("?term=nobody01").await;
+    assert_eq!((status, names(&none).len()), (200, 0));
+    let (status, _) = get("?term=..%2Fmine0001").await;
+    assert_eq!(status, 400);
+}
+
 #[tokio::test]
 async fn more_kept_rows_than_the_cap_are_cut_oldest_first_and_flagged_truncated() {
     let tmp = tempfile::tempdir().unwrap();

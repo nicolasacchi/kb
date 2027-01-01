@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// The agent's own chords and the tooltip of a broken address: the engine is the real one, over a fake xterm.
+// The agent's own chords, and what a link does and says: the engine is the real one, over a fake xterm.
 
+import type { IBufferRange, ILinkHandler } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface FakeTerm {
@@ -8,6 +9,7 @@ interface FakeTerm {
   buf: { type: string };
   rows: string[];
   keyHandler: (ev: KeyboardEvent) => boolean;
+  options: { linkHandler?: ILinkHandler | null };
   links: { provideLinks(y: number, cb: (l?: FakeLink[]) => void): void };
 }
 interface FakeLink {
@@ -115,6 +117,7 @@ vi.mock("./session", async () => {
 import { NO_AGENT_KEYS } from "./agentKeys";
 import { IDLE_FACTS, TermEngine, type EngineView } from "./engine";
 import { agentKeysNow } from "./harnessCaps";
+import { LINK_DEFER_MS } from "./linkClick";
 import { noteAttached, resetJustAttached, useJustAttached } from "./files/justAttachedStore";
 import { renderHook } from "@testing-library/react";
 
@@ -269,5 +272,44 @@ describe("the tooltip of a link", () => {
     term.rows = ["see https://a.dev/x now"];
     over(1).hover();
     expect(term.element.title).toBe("Click to open (Ctrl+click also works)");
+  });
+});
+
+describe("a labelled link (OSC 8)", () => {
+  const range: IBufferRange = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } };
+  const press = (uri: string, mods: MouseEventInit = {}): void =>
+    term.options.linkHandler!.activate(new MouseEvent("mouseup", { detail: 1, ...mods }), uri, range);
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("opens in a new tab like any other link, and no dialog asks first", () => {
+    vi.useFakeTimers();
+    const asked = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    press("https://a.dev/x");
+    vi.advanceTimersByTime(LINK_DEFER_MS);
+    press("https://a.dev/y", { ctrlKey: true });
+    expect(open.mock.calls).toEqual([
+      ["https://a.dev/x", "_blank", "noopener,noreferrer"],
+      ["https://a.dev/y", "_blank", "noopener,noreferrer"],
+    ]);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("another scheme opens nothing", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    expect(term.options.linkHandler!.allowNonHttpProtocols).toBeFalsy();
+    for (const uri of ["javascript:alert(1)", "file:///etc/hosts", "data:text/html,x"]) press(uri, { ctrlKey: true });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("the tooltip shows the address, which the label may not", () => {
+    term.options.linkHandler!.hover!(new MouseEvent("mousemove"), "https://a.dev/x", range);
+    expect(term.element.title).toBe("https://a.dev/x\nClick to open (Ctrl+click also works)");
+    term.options.linkHandler!.leave!(new MouseEvent("mousemove"), "https://a.dev/x", range);
+    expect(term.element.title).toBe("");
   });
 });

@@ -33,6 +33,8 @@ interface World {
   copies: unknown;
   changes: (u: URL) => { status: number; body: unknown };
   changesReqs: string[];
+  /** What was written in the folder; null: not known. */
+  recent: unknown;
 }
 
 const detailBase = (over: Detail = {}): Detail => ({
@@ -99,6 +101,7 @@ function install(): void {
         const a = world.changes(u);
         return res(a.status, a.body);
       }
+      if (url.includes("/ls?")) return res(world.recent === null ? 404 : 200, world.recent);
       if (url.includes("/api/terms/")) {
         world.diffReqs.push({ url, headers: { ...(init?.headers ?? {}) } });
         return res(world.diff.status, world.diff.body);
@@ -119,11 +122,11 @@ function install(): void {
 }
 
 let qc: QueryClient;
-function mount(sid: string | undefined, termId = "t1") {
+function mount(sid: string | undefined, termId = "t1", cwd?: string) {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <TermRailContext.Provider value={{ termId, harness: "claude", sid }}>
+      <TermRailContext.Provider value={{ termId, harness: "claude", sid, cwd }}>
         <ChangesRail />
       </TermRailContext.Provider>
     </QueryClientProvider>,
@@ -145,6 +148,7 @@ beforeEach(() => {
     copies: { state: "not-a-repo", copies: [], more: 0 },
     changes: () => ({ status: 404, body: {} }),
     changesReqs: [],
+    recent: null,
   };
   install();
   vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
@@ -248,7 +252,7 @@ describe("ChangesRail", () => {
   });
 
   it("live-only session: not-captured state, no sections, detail never fetched", async () => {
-    world.card = { schema: "kb-session-card/1", session_id: SID, capture_pending: true };
+    world.card = { schema: "kb-session-card/1", session_id: SID, capture_pending: true, summary: { available: false } };
     mount(SID);
     expect(await screen.findByText("Not captured yet")).toBeTruthy();
     expect(screen.getByText("Updates after the next capture.")).toBeTruthy();
@@ -258,10 +262,34 @@ describe("ChangesRail", () => {
     expect(world.fetched.some((u) => u.endsWith(`/api/sessions/${SID}/files`))).toBe(false);
   });
 
-  it("no bound session", () => {
+  it("no bound session: what was written in the folder stands in its place", async () => {
+    world.recent = { truncated: false, entries: [{ name: "a.md", path: "docs/a.md", bytes: 3, mtime_unix: NOW - 60 }] };
     mount(undefined);
-    expect(screen.getByText("No session linked yet")).toBeTruthy();
+    expect(screen.getByText("Written in this folder")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Open a.md" })).toBeTruthy();
+    expect(screen.queryByText("No session linked yet")).toBeNull();
     expect(world.fetched.filter((u) => u.includes("/api/sessions"))).toHaveLength(0);
+  });
+
+  it("under the files of the session: a closed fold with what else was written, and not what stands above it", async () => {
+    world.recent = { truncated: false, entries: [
+      { name: "a.ts", path: "src/a.ts", bytes: 3, mtime_unix: NOW - 60 },
+      { name: "pulled.ts", path: "src/pulled.ts", bytes: 3, mtime_unix: NOW - 60 },
+    ] };
+    mount(SID, "t1", "/w");
+    const fold = await screen.findByTestId("changes-written");
+    expect(fold.textContent).toBe("Also written here (1)");
+    fireEvent.click(within(fold).getByText("Also written here (1)"));
+    expect(await within(fold).findByText("By time only: other programs too.")).toBeTruthy();
+    expect(within(fold).getAllByTestId("changes-written-row").map((r) => r.textContent)).toEqual([expect.stringContaining("pulled.ts")]);
+  });
+
+  it("an edited file of the folder has Open; one that was only read, or outside it, has none", async () => {
+    world.files = [...FILES, { path: "/other/b.ts", basename: "b.ts", action: "edit", in_corpus: false, via_subagent: false }];
+    mount(SID, "t1", "/w");
+    await screen.findAllByTestId("changes-dir");
+    expect(screen.getAllByTestId("changes-file-open").map((b) => b.getAttribute("aria-label")).sort()).toEqual(["Open <script>x.md", "Open a.ts"]);
+    expect(screen.getByTestId("changes-file-artifact").textContent).toBe("Open in kb");
   });
 
   it("card error shows Retry which refetches", async () => {

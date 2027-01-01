@@ -23,7 +23,7 @@ function digest(m) {
   if (asks) said.push(asks === 1 ? "1 asks you something" : `${asks} ask you something`);
   const told = number(m.told);
   if (told) said.push(told === 1 ? "1 has something to tell you" : `${told} have something to tell you`);
-  if (reopen) said.push(`the machine restarted (${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened)`);
+  if (reopen) said.push(`${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened after a restart or a log out`);
   const stopped = number(m.stopped);
   if (stopped) said.push(`${stopped} stopped on a limit or an error`);
   const unsaved = number(m.unsaved);
@@ -57,8 +57,9 @@ function sentence(m) {
       return Number.isInteger(m.count) ? `${name} merged #${m.count}` : `${name} merged its pull request`;
     case "restarted": {
       const n = Number.isInteger(m.count) && m.count > 0 ? m.count : null;
-      const what = n === null ? "its terminals" : n === 1 ? "1 terminal" : `${n} terminals`;
-      return `The machine restarted: ${what} can be reopened`;
+      const what = n === null ? "Your terminals" : n === 1 ? "1 terminal" : `${n} terminals`;
+      const busy = Number.isInteger(m.busy) && m.busy > 0 ? `, ${m.busy} had something running` : "";
+      return `${what} can be reopened after a restart or a log out${busy}`;
     }
     case "notstarted":
       return `${name} did not start at its time`;
@@ -129,6 +130,28 @@ async function show(event) {
   });
 }
 
+/** What a page answers in this time counts. */
+const ANSWER_MS = 300;
+
+/** Each page that knows the terminal says how well it fits there (PushHost.tsx). */
+function answers(pages, term) {
+  const asked = pages.map(
+    (page) =>
+      new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        const done = (said) => {
+          clearTimeout(timer);
+          port1.close();
+          resolve(said && typeof said === "object" ? { page, fits: number(said.fits), url: said.url } : null);
+        };
+        const timer = setTimeout(() => done(null), ANSWER_MS);
+        port1.onmessage = (e) => done(e.data);
+        page.postMessage({ type: "kb-yours?", term }, [port2]);
+      }),
+  );
+  return Promise.all(asked).then((all) => all.filter((a) => a !== null));
+}
+
 async function open(term, review, kind) {
   const path = term ? `/terminals/${encodeURIComponent(term)}` : review ? "/terminals/_review" : "/terminals";
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -138,7 +161,18 @@ async function open(term, review, kind) {
   // The page goes there itself (NotifyHost), so drafts and open terminals stay.
   // One that shows it beside another terminal first.
   const beside = (p) => term !== null && new URL(p.url).searchParams.get("beside") === term;
-  const page = pages.find((p) => at(p).startsWith("/terminals") && beside(p)) ?? pages.find((p) => at(p).startsWith("/terminals"));
+  const hub = pages.filter((p) => at(p).startsWith("/terminals"));
+  let page = hub.find(beside);
+  if (!page && term !== null && hub.length > 0) {
+    // The window of its group, else of its project, else one of everything.
+    const said = await answers(hub, term);
+    const [best] = said.filter((a) => a.fits > 0).sort((a, b) => a.fits - b.fits);
+    page = best && best.page;
+    // Every window is about something else: none of them is taken from it.
+    const fresh = !page && said.find((a) => typeof a.url === "string" && a.url.startsWith(`${path}?`));
+    if (fresh) return void (await self.clients.openWindow(fresh.url));
+  }
+  page ??= hub[0];
   if (page) {
     page.postMessage({ type: "kb-open-terminal", term, ...(review ? { review } : {}), ...(kind === "asks" ? { kind } : {}) });
     return void (await page.focus());

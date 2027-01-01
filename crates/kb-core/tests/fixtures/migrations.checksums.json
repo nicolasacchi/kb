@@ -273,5 +273,10 @@
     "version": 55,
     "name": "session_shared",
     "checksum": "663168865857475653"
+  },
+  {
+    "version": 56,
+    "name": "memory_verdicts",
+    "checksum": "16600400323480038483"
   }
 ]

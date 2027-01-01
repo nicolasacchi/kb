@@ -10,7 +10,7 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { toast } from "../../lib/toast";
 import type { TermRow } from "../../api/terms";
-import { termHarness } from "../hub/termHub";
+import { buildHubUrl, termHarness } from "../hub/termHub";
 import { isOpen, termLabel } from "../termRow";
 import { useTerms } from "../useTerms";
 import { displayName } from "../files/displayName";
@@ -169,7 +169,7 @@ function SendFileBody(): ReactElement {
         <p className="kb-sendfile__meta">
           Files are uploaded through a terminal, and none is open. Start one, then choose the files again.
         </p>
-        <Link className="kb-sendfile__btn" to="/terminals">
+        <Link className="kb-sendfile__btn" to={buildHubUrl()}>
           Open Terminals
         </Link>
       </div>
@@ -290,7 +290,7 @@ function SendFileBody(): ReactElement {
         </div>
       ))}
       {sentTo !== null && doneRows.length > 0 ? (
-        <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={`/terminals/${encodeURIComponent(sentTo)}`} data-testid="send-open-files">
+        <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={buildHubUrl({ id: sentTo })} data-testid="send-open-files">
           Open the terminal
         </Link>
       ) : null}

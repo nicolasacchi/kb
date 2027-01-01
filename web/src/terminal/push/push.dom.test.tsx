@@ -14,7 +14,8 @@ vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_a
 
 import { LIVE_SESSIONS_KEY } from "../../lib/liveSessionsKey";
 import { peekToasts } from "../../lib/toast";
-import PushHost from "./PushHost";
+import PushHost, { yours } from "./PushHost";
+import { notePlaces } from "../notify/places";
 import PushSection, { CANNOT, TEST_SAID, quietNow } from "./PushSection";
 import { QuietReader } from "./QuietReader";
 import { PUSH_KEY, deviceName, deviceZone, keepSubscribed, pushTells, readPush, registered } from "./device";
@@ -414,6 +415,36 @@ describe("PushHost", () => {
     // What finished is there to be looked at.
     tap({ type: "kb-open-terminal", term: "t1" });
     expect(at).toBe("/terminals/t1");
+  });
+
+  it("says whose window the terminal belongs in, and where it opens in a new one", () => {
+    const G = "g_0123456789ab";
+    notePlaces([
+      { term: { id: "t1" }, project: "alpha", group: G },
+      { term: { id: "t2" }, project: "alpha", group: null },
+    ]);
+    const asked = (path: string, term: string): unknown => {
+      const postMessage = vi.fn();
+      const { unmount } = render(
+        <MemoryRouter initialEntries={[path]}>
+          <PushHost />
+        </MemoryRouter>,
+      );
+      for (const fn of workerListeners) fn({ data: { type: "kb-yours?", term }, ports: [{ postMessage }] } as unknown as MessageEvent);
+      unmount();
+      expect(postMessage).toHaveBeenCalledOnce();
+      return postMessage.mock.calls[0][0];
+    };
+    const url = `/terminals/t1?group=${G}`;
+    expect(asked(`/terminals/t7?group=${G}`, "t1")).toEqual({ fits: 1, url });
+    expect(asked("/terminals?project=alpha", "t1")).toEqual({ fits: 2, url });
+    expect(asked("/terminals/t7", "t1")).toEqual({ fits: 3, url });
+    expect(asked("/terminals/t7?project=beta", "t1")).toEqual({ fits: 0, url });
+    expect(asked("/terminals/t7?project=beta", "t2")).toEqual({ fits: 0, url: "/terminals/t2?project=alpha" });
+    expect(asked("/terminals", "t9")).toBeNull();
+    // On a phone a project is a filter of the one page.
+    expect(yours("t1", { project: "beta" }, true)).toEqual({ fits: 3, url });
+    notePlaces([]);
   });
 
   it("listens to nobody for a caller without terminals", () => {

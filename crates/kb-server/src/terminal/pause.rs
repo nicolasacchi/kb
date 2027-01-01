@@ -38,6 +38,7 @@ use serde::Deserialize;
 use crate::state::KbHandles;
 use crate::terminal::events;
 use crate::terminal::look::LaunchLook;
+use crate::terminal::open_terms;
 use crate::terminal::runner_client::RunnerError;
 use crate::terminal::wire::{Harness, PauseGuards, Renderer, RunnerReply, RunnerRequest};
 
@@ -1063,32 +1064,40 @@ pub(crate) fn is_holder_busy(f: &RunnerFail) -> bool {
 
 /// Resume `id` under the SAME terminal id. Idempotent: a terminal that is
 /// already live answers `already_running`. `look` is what the page asks for;
-/// without one the runner takes what it wrote down for this id.
+/// without one the runner takes what it wrote down for this id. `by` goes on
+/// record: the operator, or his switch.
 pub(crate) async fn do_resume(
     state: &Arc<KbHandles>,
     id: &str,
     look: Option<LaunchLook>,
+    by: TermEndedBy,
 ) -> Result<ResumeDone, ResumeFail> {
-    let ended = opened_view(state)
-        .await
-        .get(id)
-        .is_some_and(TermRecord::is_ended);
-    if !ended && crate::terminal::open_terms::has_unsettled(state) {
+    let is_ended = |fold: Folded| fold.get(id).is_some_and(TermRecord::is_ended);
+    let mut ended = is_ended(opened_view(state).await);
+    if !ended && open_terms::has_unsettled(state) {
         // It ended a moment ago: the tick has not read the runner's record yet.
-        crate::terminal::pause_tick::read_ended(state).await;
+        super::pause_tick::read_ended(state).await;
+        ended = is_ended(view(state));
+    }
+    if !ended {
+        // Or with the machine or the login, and the tick has not seen that yet.
+        open_terms::catch_up(state).await;
     }
     let Some(_busy) = try_busy(state, id) else {
         return Err(ResumeFail::InProgress);
     };
-    let rec = opened_view(state).await.get(id).cloned();
-    let Some(rec) = rec else {
-        return Err(ResumeFail::NotFound);
+    let known = opened_view(state).await.get(id).cloned();
+    let rec = match known {
+        Some(rec) if rec.is_ended() => rec,
+        known => match without_an_end(state, id, known).await? {
+            Some(rec) => rec,
+            None => {
+                return Ok(ResumeDone {
+                    already_running: true,
+                })
+            }
+        },
     };
-    if !rec.is_ended() {
-        return Ok(ResumeDone {
-            already_running: true,
-        });
-    }
     let r = rec.resume();
     if !r.available {
         return Err(ResumeFail::Unavailable(
@@ -1138,7 +1147,7 @@ pub(crate) async fn do_resume(
     match launched {
         Ok(_) => {
             let mut row = Row::new(Kind::Resume, id, now_unix());
-            row.by = Some(TermEndedBy::Operator);
+            row.by = Some(by);
             append(state, row).await.map_err(ResumeFail::Ledger)?;
             restore_meta(state, &rec).await;
             events::ended_forget(state, id);
@@ -1153,7 +1162,7 @@ pub(crate) async fn do_resume(
             // A holder with this id answers: the terminal is running. Say so
             // (idempotent) once the runner's own list confirms it.
             match live_runner_row(state, id).await {
-                Ok(Some(_)) => {
+                Ok(Some((item, _))) if !item.pane_dead => {
                     let mut row = Row::new(Kind::Resume, id, now_unix());
                     row.by = Some(TermEndedBy::Host);
                     let _ = append(state, row).await;
@@ -1173,6 +1182,38 @@ pub(crate) async fn do_resume(
         }
         Err(other) => Err(ResumeFail::Runner(other)),
     }
+}
+
+/// What a resume of `id` has to go by when no end of it is on record. Whether it
+/// runs only the runner can say, so `None`, "it runs", is its word alone; else
+/// what the note and the ledger know of it is taken as that of an ended one.
+async fn without_an_end(
+    state: &Arc<KbHandles>,
+    id: &str,
+    known: Option<TermRecord>,
+) -> Result<Option<TermRecord>, ResumeFail> {
+    let noted = open_terms::last_known(state, id);
+    if noted.is_none() && known.is_none() {
+        return Err(ResumeFail::NotFound);
+    }
+    let row = live_runner_row(state, id)
+        .await
+        .map_err(ResumeFail::Runner)?;
+    if row.is_some_and(|(item, _)| !item.pane_dead) {
+        return Ok(None);
+    }
+    let now = now_unix();
+    let mut end = match noted {
+        Some(term) => term.ended_row(TermEndReason::Unknown, TermEndedBy::Unknown, now, now),
+        None => Row::new(Kind::EndedSeen, id, now),
+    };
+    // An end counts only after the last resume, which may be of this second.
+    let resumed = known.and_then(|rec| rec.resumed_at);
+    end.end_at = Some(resumed.map_or(now, |at| now.max(at + 1)));
+    // In this copy alone: if the start fails, its end is still to be found out.
+    let mut fold = opened_view(state).await;
+    fold.apply(&end);
+    fold.get(id).cloned().map(Some).ok_or(ResumeFail::NotFound)
 }
 
 /// Write the label and the pin back: they are options of the holder that went.

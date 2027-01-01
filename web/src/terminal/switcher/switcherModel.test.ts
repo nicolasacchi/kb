@@ -43,21 +43,24 @@ describe("buildSwitcher", () => {
     const shared = terms.map((t) => ({ ...t, label: t.id === "a" ? "release" : null, pinned: t.id === "a", title: null }));
     const m = buildSwitcher(shared, live, { labels: { a: "local" }, pins: new Set() }, {}, "c");
     expect(m.flat.map((r) => [r.id, r.title === "local", r.hub.pinned])).toEqual([
-      ["c", false, false],
       ["a", false, true],
       ["b", false, false],
+      ["c", false, false],
     ]);
-    expect(m.flat[1].title).toBe("release");
+    expect(m.flat[0].title).toBe("release");
   });
 
-  it("groups by the current row's project and excludes ended rows", () => {
-    const m = buildSwitcher(terms, live, NO_PREFS, {}, "a");
-    expect(m.groups.map((g) => g.key)).toEqual(["project", "everywhere"]);
-    expect(m.groups[0].label).toBe("This project");
-    expect(m.groups[0].rows.map((r) => r.id)).toEqual(["b", "a"]);
-    expect(m.groups[1].label).toBe("Everywhere");
-    expect(m.groups[1].rows.map((r) => r.id)).toEqual(["c"]);
-    expect(m.flat.map((r) => r.id)).toEqual(["b", "a", "c"]);
+  it("lists the blocks of the column, and for the phone's sheet the open terminal's project first", () => {
+    const m = buildSwitcher(terms, live, NO_PREFS, {}, "c");
+    expect(m.groups.map((g) => [g.label, g.rows.map((r) => r.id)])).toEqual([
+      ["p", ["a", "b"]],
+      ["q", ["c"]],
+    ]);
+    expect(m.flat.map((r) => r.id)).toEqual(["a", "b", "c"]);
+    expect(m.sheet.groups.map((g) => [g.key, g.label, g.rows.map((r) => r.id)])).toEqual([
+      ["project", "This project", ["c"]],
+      ["everywhere", "Everywhere", ["b", "a"]],
+    ]);
     expect(m.count).toBe(3);
   });
 
@@ -68,25 +71,27 @@ describe("buildSwitcher", () => {
       term("gone-asking", { cwd: "/work/q", started_unix: 5, stale: true, blocked: true }),
     ];
     const m = buildSwitcher(t, live, NO_PREFS, {}, "a");
-    expect(m.flat.map((r) => r.id)).toEqual(["b", "a", "c"]);
-    expect(m.groups.flatMap((g) => g.rows.map((r) => r.id))).toEqual(["b", "a", "c"]);
+    expect(m.flat.map((r) => r.id)).toEqual(["a", "b", "c"]);
+    expect(m.sheet.groups.flatMap((g) => g.rows.map((r) => r.id))).toEqual(["b", "a", "c"]);
     expect(m.count).toBe(3);
     expect(m.needs).toBe(0);
-    // Open on the stale terminal itself: its project still decides the grouping, and it is not a row.
+    // Open on the stale terminal itself: its project still decides the sheet's grouping, and it is not a row.
     const open = buildSwitcher(t, live, NO_PREFS, {}, "gone");
-    expect(open.groups.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
+    expect(open.sheet.groups.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
       ["project", ["b", "a"]],
       ["everywhere", ["c"]],
     ]);
     expect(open.flat.some((r) => r.current)).toBe(false);
   });
 
-  it("puts the needs-you row first inside its group and counts it", () => {
+  it("a needs-you row keeps its place and leads its group in the sheet alone; it is counted", () => {
     const t = [...terms.slice(0, 3)];
-    t[0] = term("a", { cwd: "/work/p", started_unix: 10, blocked: true });
-    const m = buildSwitcher(t, live, NO_PREFS, {}, "b");
-    expect(m.groups[0].rows.map((r) => r.id)).toEqual(["a", "b"]);
-    expect(m.groups[0].rows[0]).toMatchObject({ asks: true, finished: false, tier: "needs" });
+    t[1] = term("b", { cwd: "/work/p", started_unix: 5_000, blocked: true });
+    t.push(term("d", { cwd: "/work/p", started_unix: 6_000, state: "working" }));
+    const m = buildSwitcher(t, live, NO_PREFS, {}, "a");
+    expect(m.groups[0].rows.map((r) => r.id)).toEqual(["a", "b", "d"]);
+    expect(m.sheet.groups[0].rows.map((r) => r.id)).toEqual(["b", "d", "a"]);
+    expect(m.groups[0].rows[1]).toMatchObject({ asks: true, finished: false, tier: "needs" });
     expect(m.needs).toBe(1);
   });
 
@@ -117,7 +122,7 @@ describe("buildSwitcher", () => {
     const m = buildSwitcher(terms.slice(0, 3), live, NO_PREFS, { c: { asks: true, finishedUnseen: false } }, "a");
     const ref = orderHub(joinHub(terms.slice(0, 3), live, NO_PREFS));
     expect(m.flat.map((r) => r.id).sort()).toEqual(ref.rows.slice(0, ref.endedStart).map((r) => r.term.id).sort());
-    expect(m.flat.map((r) => r.id)).toEqual(["b", "a", "c"]);
+    expect(m.flat.map((r) => r.id)).toEqual(["a", "b", "c"]);
     expect(m.flat.find((r) => r.id === "c")).toMatchObject({ asks: true, tier: expect.not.stringMatching(/^needs$/) });
     expect(m.needs).toBe(0);
   });
@@ -143,14 +148,17 @@ describe("buildSwitcher", () => {
     expect(door).toBe(1);
   });
 
-  it("an unknown current id puts everything under Everywhere", () => {
-    const m = buildSwitcher(terms, live, NO_PREFS, {}, "zzz");
-    expect(m.groups.map((g) => g.key)).toEqual(["everywhere"]);
-    expect(m.flat.every((r) => !r.current)).toBe(true);
-    expect(buildSwitcher(terms, live, NO_PREFS, {}, null).groups.map((g) => g.key)).toEqual(["everywhere"]);
+  it("an unknown current id, or none, puts everything of the sheet under Everywhere and leaves the list as it is", () => {
+    const here = buildSwitcher(terms, live, NO_PREFS, {}, "a");
+    for (const cur of ["zzz", null]) {
+      const m = buildSwitcher(terms, live, NO_PREFS, {}, cur);
+      expect(m.sheet.groups.map((g) => g.key)).toEqual(["everywhere"]);
+      expect(m.flat.every((r) => !r.current)).toBe(true);
+      expect(m.flat.map((r) => r.id)).toEqual(here.flat.map((r) => r.id));
+    }
   });
 
-  it("flat order equals orderHub's live order for a shuffled fixture without marks", () => {
+  it("the list is by start whatever the rows do; the sheet follows orderHub", () => {
     const many = [
       term("e", { cwd: "/w/x", started_unix: 5 }),
       term("f", { cwd: "/w/x", started_unix: 50, blocked: true }),
@@ -159,22 +167,24 @@ describe("buildSwitcher", () => {
     ];
     const shuffled = [many[2], many[0], many[3], many[1]];
     const ref = orderHub(joinHub(shuffled, live, NO_PREFS));
-    const want = ref.rows.slice(0, ref.endedStart).map((r) => r.term.id);
     const m = buildSwitcher(shuffled, live, NO_PREFS, {}, "e");
-    expect(m.flat.map((r) => r.id)).toEqual(want);
-    expect(m.flat[0].id).toBe("f");
+    expect(m.flat.map((r) => r.id)).toEqual(["e", "g", "f", "h"]);
+    expect(m.sheet.groups[0].rows.map((r) => r.id)).toEqual(ref.rows.slice(0, ref.endedStart).map((r) => r.term.id));
+    expect(m.sheet.groups[0].rows[0].id).toBe("f");
   });
 
-  it("held rows come in opening order, ended ones included, and change neither the groups nor the counts", () => {
+  it("what this tab holds is in the list's order, in the sheet in opening order; it moves no row and changes no count", () => {
     const plain = buildSwitcher(terms, live, NO_PREFS, {}, "a");
-    expect(plain.held).toEqual([]);
+    expect([plain.open, plain.sheet.held]).toEqual([[], []]);
     const m = buildSwitcher(terms, live, NO_PREFS, {}, "a", ["c", "d", "gone", "a"]);
-    expect(m.held.map((r) => [r.id, r.current, r.run === "ended"])).toEqual([
+    expect(m.open.map((r) => r.id)).toEqual(["a", "c"]);
+    expect(m.sheet.held.map((r) => [r.id, r.current, r.run === "ended"])).toEqual([
       ["c", false, false],
       ["d", false, true],
       ["a", true, false],
     ]);
     expect(m.groups).toEqual(plain.groups);
+    expect(m.sheet.groups).toEqual(plain.sheet.groups);
     expect(m.flat).toEqual(plain.flat);
     expect(m.count).toBe(plain.count);
   });

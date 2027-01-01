@@ -3629,7 +3629,9 @@ fn reuse_stored_embedding(q: &EmbeddingReuseQuery<'_>) -> bool {
 /// Model identity for a vector copy. A dim mismatch or a different stored
 /// model refuses. An unproven model is accepted only when the dim uniquely
 /// identifies `resolved` in the registry — otherwise a same-dim swap would
-/// copy the wrong model's vector. `kb model set --in-place` NULLs vectors
+/// copy the wrong model's vector. A model whose vectors were always recorded
+/// made none of the unproven ones, so it is not counted
+/// (`ModelInfo::always_recorded`). `kb model set --in-place` NULLs vectors
 /// on the supported same-dim swap, so a missing vector (handled by the
 /// caller) also refuses. A different-dim swap cannot open the dataset
 /// (`Storage::open`); this check is the in-process guard.
@@ -3647,11 +3649,10 @@ fn resolved_model_matches_stored(
     if let Some(stored) = stored_model {
         return stored == resolved_model;
     }
-    crate::embed::SUPPORTED_MODELS
+    let mut makers = crate::embed::SUPPORTED_MODELS
         .iter()
-        .filter(|m| m.dim == resolved_dim)
-        .count()
-        == 1
+        .filter(|m| m.dim == resolved_dim && !m.always_recorded);
+    makers.next().is_some_and(|m| m.name == resolved_model) && makers.next().is_none()
 }
 
 /// Match parsed chunks to stored vectors by text: the vector was made from
@@ -9625,6 +9626,19 @@ mod tests {
             1,
             "a dim mismatch must not copy the stored vector"
         );
+
+        // 1024 is shared too, by bge-large and bge-m3. But bge-m3 never made a
+        // vector without a record: such a one is bge-large's, for both.
+        let unproven_for_m3 = EmbeddingReuseQuery {
+            resolved_model: Some("bge-m3"),
+            ..unproven_unique_dim
+        };
+        assert_eq!(embedder_calls(&unproven_for_m3), 1);
+        let from_large = EmbeddingReuseQuery {
+            resolved_model: Some("bge-m3"),
+            ..unchanged
+        };
+        assert_eq!(embedder_calls(&from_large), 1);
 
         // 768 is shared by bge-base and jina. An unproven producer refuses.
         let ambiguous = EmbeddingReuseQuery {

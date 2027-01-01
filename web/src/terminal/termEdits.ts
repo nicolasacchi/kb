@@ -70,10 +70,13 @@ export interface TitleStamp {
   saved: boolean;
 }
 
-/** What a row says of the named group it is in; none of it is set when it is under its project. */
+/**
+ * What a row says of the named group it is in; none of it is set when it is under its project. `order_block` is the
+ * place of the block it stands in, so it goes with the old one: the rows of the new one know theirs.
+ */
 export type PlaceFacts = Pick<
   TermRow,
-  "group" | "group_name" | "group_by" | "group_harness" | "group_at_unix" | "group_alone"
+  "group" | "group_name" | "group_by" | "group_harness" | "group_at_unix" | "group_alone" | "order_block"
 >;
 
 interface Place {
@@ -220,11 +223,11 @@ function writtenElsewhere(w: Write, said: Value | undefined): boolean {
 }
 
 export function placeOf(row: TermRow): PlaceFacts {
-  const { group, group_name, group_by, group_harness, group_at_unix, group_alone } = row;
-  return { group, group_name, group_by, group_harness, group_at_unix, group_alone };
+  const { group, group_name, group_by, group_harness, group_at_unix, group_alone, order_block } = row;
+  return { group, group_name, group_by, group_harness, group_at_unix, group_alone, order_block };
 }
 
-const PLACE_FIELDS = ["group", "group_name", "group_by", "group_harness", "group_at_unix", "group_alone"] as const;
+const PLACE_FIELDS = ["group", "group_name", "group_by", "group_harness", "group_at_unix", "group_alone", "order_block"] as const;
 
 function withPlace(row: TermRow, to: PlaceFacts): TermRow {
   if (PLACE_FIELDS.every((f) => row[f] === to[f])) return row;

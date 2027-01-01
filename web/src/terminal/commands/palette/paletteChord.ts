@@ -118,7 +118,8 @@ export function setPaletteChord(c: PaletteChord): void {
   notify();
 }
 
-function subscribe(cb: () => void): () => void {
+/** `cb` runs after every change, in this tab or another. Returns what ends that. */
+export function subscribePaletteChord(cb: () => void): () => void {
   subs.add(cb);
   if (!listening && typeof window !== "undefined") {
     window.addEventListener("storage", onStorage);
@@ -135,7 +136,7 @@ function subscribe(cb: () => void): () => void {
 
 /** The live chord. */
 export function usePaletteChord(): PaletteChord {
-  return useSyncExternalStore(subscribe, getPaletteChord, () => DEFAULT_PALETTE_CHORD);
+  return useSyncExternalStore(subscribePaletteChord, getPaletteChord, () => DEFAULT_PALETTE_CHORD);
 }
 
 /** `[chord, set]` for the Settings select. */

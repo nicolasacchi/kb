@@ -486,6 +486,27 @@ body[data-tool-search]        .ses-tool:not([data-search-match]) { display: none
   font-size: 13px;
 }
 
+/* ── Messages between sessions (PEERMSG) ───────────────────────────── */
+
+.ses-peer {
+  margin: 10px 0;
+  border-left: 2px solid var(--rule);
+  padding-left: 12px;
+}
+
+.ses-peer > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink-mute);
+  list-style: none;
+  padding: 4px 0;
+}
+
+.ses-peer > summary::-webkit-details-marker { display: none; }
+.ses-peer > summary::before { content: "▸ "; }
+.ses-peer[open] > summary::before { content: "▾ "; }
+.ses-peer__body { margin: 6px 0 4px; }
+
 /* ── Tool cards ────────────────────────────────────────────────────── */
 
 .ses-tool {
@@ -1292,7 +1313,7 @@ body[data-hide-debug="1"] .ses-debug { display: none; }
   /* Chrome hidden — runtime affordances make no sense on paper. */
   .ses-bar, .ses-jump, .ses-debug, .ses-minimap, .ses-endfab, .ses-find { display: none !important; }
   /* Force every collapsible open and drop the arrow glyph. */
-  .ses-tool, .ses-think, .ses-result, .ses-hook, .ses-edit, .ses-raw {
+  .ses-tool, .ses-think, .ses-peer, .ses-result, .ses-hook, .ses-edit, .ses-raw {
     page-break-inside: avoid;
   }
   details { display: block; }

@@ -16,6 +16,7 @@ import DaemonDownBanner from "./components/chrome/DaemonDownBanner";
 import NewBuildNotice from "./components/chrome/NewBuildNotice";
 import PageCounter from "./components/chrome/PageCounter";
 import ProjectHereKeeper from "./components/chrome/ProjectHereKeeper";
+import WindowEntry from "./components/WindowEntry";
 import HotkeyRoot from "./components/chrome/HotkeyRoot";
 import { useIsMobile } from "./hooks/useIsMobile";
 import Cmdk from "./components/Cmdk";
@@ -28,6 +29,8 @@ import PushHost from "./terminal/push/PushHost";
 import { PulseHost } from "./terminal/pulse/PulseHost";
 import { SeenMarks } from "./terminal/review/SeenMarks";
 import { LookedSync } from "./terminal/LookedSync";
+import { ScopeKeeper } from "./terminal/hub/ScopeKeeper";
+import { keepScope } from "./terminal/hub/scopeHere";
 import { PeekHost } from "./terminal/peek";
 import { termPageCode } from "./terminal/termCode";
 import ConfirmProvider from "./components/ConfirmProvider";
@@ -74,6 +77,8 @@ const TerminalsReviewRoute = lazy(() => import("./routes/terminalsReview"));
 const TerminalsCompareRoute = lazy(() => import("./routes/terminalsCompare"));
 // What was proposed for each project, to start with one press.
 const TerminalsIdeasRoute = lazy(() => import("./routes/terminalsIdeas"));
+// What switching the machine off would cost, one row for each terminal.
+const TerminalsBeforeOffRoute = lazy(() => import("./routes/terminalsBeforeOff"));
 // SHAREFILES — confirm + send files picked on the phone into a terminal upload.
 const UploadFileRoute = lazy(() => import("./routes/uploadFile"));
 const NotesRoute = lazy(() => import("./routes/notes"));
@@ -114,6 +119,8 @@ export default function App() {
   // and sessions have their own groups there.
   const documentKb = useDocumentKb() ?? undefined;
   const loc = useLocation();
+  // Before anything here makes a link: what this tab is about goes along in every address of a terminal.
+  keepScope(loc.pathname, loc.search);
   const isMobile = useIsMobile();
 
   // Remember the corpus the user chose, and open it again on a bare "/".
@@ -376,6 +383,14 @@ export default function App() {
           }
         />
         <Route
+          path="/terminals/_before-off"
+          element={
+            <PageShell>
+              <TerminalsBeforeOffRoute />
+            </PageShell>
+          }
+        />
+        <Route
           path="/terminals/_compare"
           element={
             <PageShell>
@@ -392,6 +407,9 @@ export default function App() {
           }
         />
         <Route path="/term/:id" element={<TermRedirect />} />
+        {/* The way into a window of one project or group: it goes on at the Terminals page at once. */}
+        <Route path="/w/p/:project" element={<WindowEntry />} />
+        <Route path="/w/g/:group" element={<WindowEntry />} />
         <Route
           path="/send-file"
           element={
@@ -559,6 +577,11 @@ export default function App() {
       {!safe && (
         <HostBoundary label="project-here">
           <ProjectHereKeeper />
+        </HostBoundary>
+      )}
+      {!safe && (
+        <HostBoundary label="scope-title">
+          <ScopeKeeper />
         </HostBoundary>
       )}
       {!safe && (

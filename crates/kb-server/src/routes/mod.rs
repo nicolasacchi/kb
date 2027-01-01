@@ -155,7 +155,7 @@ pub(crate) const MAX_ASK_CHARS: usize = 500;
 
 /// The body of a search that carries its words in the body, because a proxy
 /// writes whole addresses to its log: `sessions/find`, `slates-search`,
-/// `lookup`. `fields` names what may be asked. The refusal never repeats what
+/// `lookup`, `sessions/other-end`. `fields` names what may be asked. The refusal never repeats what
 /// was sent, as serde's own message would.
 #[allow(clippy::result_large_err)]
 pub(crate) fn read_ask<T: serde::de::DeserializeOwned>(
@@ -302,6 +302,7 @@ pub mod session_card;
 pub mod session_documents;
 pub mod session_handoff;
 pub(crate) mod session_left;
+pub mod session_other_end;
 pub mod session_ways_at;
 pub mod sessions;
 pub mod sessions_chain_view;

@@ -48,6 +48,7 @@ import { formatActiveDuration, harnessGlyph } from "../lib/sessionChips";
 import { HelperSaid } from "../components/sessions/HelperSaid";
 import { LeftInFolder } from "../components/sessions/LeftInFolder";
 import { SessionProse } from "../components/sessions/SessionProse";
+import { SimilarSection } from "../components/sessions/SimilarSection";
 import { hasWays, WaysBlock, wayRows, type WaysOf } from "../components/sessions/WaysBlock";
 import { apartHints } from "../lib/sessionApart";
 import { helperOf, helperTurnUrl, replayUrl, sessionsUrl, turnOfHash } from "../lib/sessionsUrl";
@@ -1083,6 +1084,15 @@ function Page() {
             <ResearchSection items={card.research.items} total={card.research.total} />
           )}
         </Section>
+      )}
+
+      {card.capture_pending ? null : (
+        <SimilarSection
+          sid={sid}
+          prompt={detail ? (detail.first_user_prompt?.trim() ?? "") : detailLoading ? null : ""}
+          project={detail?.project ?? detail?.project_key ?? undefined}
+          wanted={wanted === "sec-similar"}
+        />
       )}
 
       {has.memory && (

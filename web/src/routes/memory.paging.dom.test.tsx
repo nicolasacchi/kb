@@ -20,6 +20,7 @@ vi.mock("../api/client", async (importOriginal) => {
     ...actual,
     fetchMemoryList: vi.fn(),
     fetchKbs: vi.fn(async () => []),
+    fetchSetAsideMemories: vi.fn(async () => ({ memories: [], total: 0 })),
     fetchMemoryPolicy: vi.fn(async () => ({ policy: "balanced" as const, drop_threshold: 0.15 })),
     fetchMemoryTriage: vi.fn(async () => ({
       items: [],

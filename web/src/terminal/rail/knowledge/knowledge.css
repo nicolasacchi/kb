@@ -1,146 +1,259 @@
-/* RAILKNOW — the Knowledge tab. Tokens only; single column; 40px targets. */
-.kb-knowrail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-3);
-  min-width: 0;
-  color: var(--ink);
+/* KNOW2 — the Knowledge tab: what it has beside the shared lists (rail/shared/railLists.css) and the side panel's
+ * buttons and fields (ui/src/sidepanel.css). Tokens only; one column. */
+.kb-know [hidden] {
+  display: none;
 }
-.kb-knowrail__lane {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-2);
-  min-width: 0;
-}
-.kb-knowrail__h {
+/* Takes no room: a gap would stand over the field. */
+.kb-know__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   margin: 0;
-  font-size: var(--fs-md);
-  color: var(--ink);
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-.kb-knowrail__sub {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--ink-mute);
-}
-.kb-knowrail__fresh {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-knowrail__list {
+.kb-know__behind {
   display: flex;
   flex-direction: column;
   gap: var(--pad-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.kb-knowrail__row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-1);
-  padding: var(--pad-2);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
   min-width: 0;
 }
-.kb-knowrail__rowhead,
-.kb-knowrail__tools,
-.kb-knowrail__scopes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--pad-1);
+.kb-know .kb-panel__btn {
+  min-height: var(--rlist-target);
 }
-.kb-knowrail__title,
-.kb-knowrail__summary,
-.kb-knowrail__query {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: var(--fs-sm);
-}
-.kb-knowrail__summary,
-.kb-knowrail__query {
-  color: var(--ink-mute);
-}
-.kb-knowrail__chip {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  padding: 0 var(--pad-1);
-}
-.kb-knowrail__btn,
-.kb-knowrail__input {
+.kb-know .kb-panel__field {
   box-sizing: border-box;
-  min-height: 40px;
-  display: inline-flex;
-  align-items: center;
-  background: var(--bg-card);
-  color: var(--ink);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  padding: var(--pad-1) var(--pad-2);
-  cursor: pointer;
-  text-decoration: none;
-}
-.kb-knowrail__input {
   width: 100%;
-  cursor: text;
+  min-height: var(--rlist-target);
 }
-.kb-knowrail__btn:hover,
-.kb-knowrail__input:focus {
-  border-color: var(--accent);
-}
-.kb-knowrail__btn[aria-checked="true"] {
-  border-color: var(--accent);
-}
-.kb-knowrail__btn:disabled {
-  opacity: 0.6;
-  cursor: default;
+.kb-know textarea.kb-panel__field {
+  resize: vertical;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
 }
 
-/* KNOWACT — Remember composer + inline Flag form. Tokens only. */
-.kb-knowrail__form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pad-1);
+/* The cross stands in the field. */
+.kb-know__find {
+  position: relative;
   min-width: 0;
 }
-.kb-knowrail__label {
+.kb-know__find .kb-panel__field {
+  min-height: calc(var(--rlist-target) + var(--pad-1));
+  padding-right: calc(var(--rlist-target) + var(--pad-1));
+}
+.kb-know__find .kb-rlist__act {
+  position: absolute;
+  top: calc(var(--pad-1) / 2);
+  right: calc(var(--pad-1) / 2);
+}
+
+.kb-know__h {
+  margin: 0;
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+/* A row. Closed: two lines of title and two of text at most. */
+.kb-know__row {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.kb-know__head {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--pad-1) / 2);
+  width: 100%;
+  min-height: var(--rlist-target);
+  padding: var(--pad-2) 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-know__title,
+.kb-know__sentence {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.kb-know__title {
+  font-size: var(--fs-md);
+}
+.kb-know__head:hover .kb-know__title {
+  text-decoration: underline;
+}
+.kb-know__row[data-open] .kb-know__title {
+  display: block;
+  font-weight: 600;
+}
+.kb-know__sentence {
+  font-size: var(--fs-sm);
+}
+.kb-know__sentence,
+.kb-know__quiet {
   color: var(--ink-mute);
 }
-.kb-knowrail__target {
+.kb-know__quiet {
+  overflow-wrap: anywhere;
+  font-size: var(--fs-xs);
+}
+
+/* An open row: the text, and under it what he can do. */
+.kb-know__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding-bottom: var(--pad-3);
+}
+.kb-know__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.kb-know__text p,
+.kb-know__report p,
+.kb-know__note {
+  margin: 0;
+}
+.kb-know__note {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-know__judge,
+.kb-know__right,
+.kb-know__form,
+.kb-know__answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+/* Brought into view it stays clear of the foot of the panel. */
+.kb-know__judge,
+.kb-know__menu {
+  scroll-margin-block: var(--pad-2) calc(var(--rlist-target) + var(--pad-3));
+}
+/* What was done, in the place of the buttons and at least as high. */
+.kb-know__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  min-height: var(--rlist-target);
   margin: 0;
   font-size: var(--fs-sm);
-  color: var(--ink);
+}
+.kb-know__line > span {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.kb-knowrail__target[data-state="none"] {
+.kb-know__line > button {
+  flex: none;
+}
+.kb-know__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-know__more {
+  margin-left: auto;
+}
+.kb-know__answer {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--pad-1) / 2);
+  min-height: var(--rlist-target);
+  padding: var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-know__answer span {
   color: var(--ink-mute);
+  font-size: var(--fs-xs);
 }
-.kb-knowrail__textarea {
-  resize: vertical;
-  min-height: 80px;
-  font-family: inherit;
+.kb-know__answer:hover:not(:disabled) {
+  border-color: var(--accent);
 }
-.kb-knowrail__input:disabled {
-  opacity: 0.6;
+.kb-know__answer:disabled {
   cursor: default;
 }
-.kb-knowrail__flagform {
-  padding-top: var(--pad-1);
+.kb-know__answer:disabled b {
+  opacity: 0.6;
 }
-@media (max-width: 860px) {
-  .kb-knowrail__btn,
-  .kb-knowrail__input {
-    min-height: 44px;
-  }
+.kb-know__head:focus-visible,
+.kb-know__answer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-/* iOS zooms the page when a smaller field takes the focus. By layout, not by width: a large phone on its
- * side is wider than the breakpoint above. */
-[data-kb-term-layout="phone"] .kb-knowrail__input {
+.kb-know__report {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  padding-left: var(--pad-2);
+  border-left: 2px solid var(--warn);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+}
+.kb-know__right > label,
+.kb-know__form > label {
+  font-size: var(--fs-sm);
+}
+.kb-know__ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-know__form > h3 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+.kb-know__back {
+  align-self: flex-start;
+}
+.kb-know__earlier,
+.kb-know__ends > button {
+  width: 100%;
+  text-align: left;
+}
+.kb-know__ends {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+
+/* On the phone the menu opens over its button: under it is the edge of the sheet. */
+[data-kb-term-layout="phone"] .kb-know__menu {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 var(--pad-1);
+}
+[data-kb-term-layout="phone"] .kb-know__menu .kb-menu__item {
+  min-height: var(--touch-min);
+}
+/* iOS zooms the page when a smaller field takes the focus. By layout, not by width: a large phone on its side is wide. */
+[data-kb-term-layout="phone"] .kb-know .kb-panel__field {
+  min-height: var(--touch-min);
+  font-size: var(--fs-input);
+}
+[data-kb-term-layout="phone"] .kb-know textarea.kb-panel__field {
   font-size: var(--fs-input);
 }

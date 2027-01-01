@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 
 mod browser;
 pub use browser::*;
+mod runs;
+pub use runs::*;
 
 /// The wire protocol name for this contract.
 pub const PROTO: &str = "kb-term/1";
@@ -1010,6 +1012,15 @@ pub enum Request {
         /// The folder, absolute.
         cwd: String,
     },
+    /// How many files under a folder have what no commit has, for a terminal that
+    /// is closed and so has no `fs_changes`. READ-ONLY, with the git rules of
+    /// that op; the runner answers [`ChangedData`], and `not-found` for a folder
+    /// that is not there. No file is named. An older runner answers `bad-request`
+    /// (unknown variant `changed`).
+    Changed {
+        /// The folder, absolute.
+        cwd: String,
+    },
     /// What a separate copy of the project `cwd` is in would be: whether one can
     /// be made, its name and what stays behind (see `runner::own_copy`).
     /// READ-ONLY; the runner answers [`CopyPlanData`]. An older runner answers
@@ -1177,6 +1188,16 @@ pub enum Request {
         id: String,
         /// The runner-minted upload token.
         upload: String,
+    },
+    /// Remove one stored file of a running session's upload area (FILEDELETE).
+    /// `name` is the stored name, never a path. The runner answers
+    /// [`UploadRemoveData`]. A runner that predates it answers `bad-request`
+    /// (unknown variant) and does not list the capability `file_delete`.
+    UploadRemove {
+        /// Session id.
+        id: String,
+        /// The stored file name, as `fs_ls` lists it.
+        name: String,
     },
     /// List one directory of a session's working area (FXLS). `root` is
     /// `cwd` (the launch-recorded working directory), `up` (the session's
@@ -1527,6 +1548,111 @@ pub enum Request {
         /// Its height.
         h: u16,
     },
+    /// Whether programs of these names are on the PATH of a run (RUNS).
+    /// READ-ONLY and names only: 1 to [`RUN_NAMES_MAX`] that satisfy
+    /// [`is_run_name`]. Answers [`RunProgramsData`]. An older runner answers
+    /// every `run_*` op with `bad-request` (unknown variant) and does not list
+    /// the capability [`RUNS_CAPABILITY`]; a refusal is a [`RunRefusal`].
+    RunPrograms {
+        /// The names.
+        names: Vec<String>,
+    },
+    /// Run commands in a small terminal of their own, in the launch folder of a
+    /// session and outside its harness: in order, in ONE shell, up to the first
+    /// that fails. Answers [`RunData`]. That terminal is in no listing, search,
+    /// record or capture; only the `run_*` ops reach it.
+    RunStart {
+        /// Session id.
+        id: String,
+        /// The key of the block ([`is_run_block`]).
+        block: String,
+        /// The shell.
+        shell: ExecShell,
+        /// The one step is a script and may have more than one line.
+        script: bool,
+        /// The exact texts, in order.
+        steps: Vec<Hidden>,
+        /// Grid columns.
+        cols: u16,
+        /// Grid rows.
+        rows: u16,
+        /// Light or dark.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+    },
+    /// The runs of a session. READ-ONLY. Answers [`RunsData`]. The session need
+    /// not be there any more.
+    RunList {
+        /// Session id.
+        id: String,
+    },
+    /// Go on in the shell of a run whose command failed. Answers [`RunData`].
+    RunGo {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+        /// The number of the first command to run, from [`RunData::go_on`] on.
+        from: u32,
+        /// The texts of that one and of all after it, as they were confirmed.
+        steps: Vec<Hidden>,
+    },
+    /// Stop a run: Ctrl-C into its terminal, then signals. Answers [`RunData`].
+    RunStop {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+    },
+    /// Stop a run if it is at work, and forget it with its output. Answers
+    /// [`RunCloseData`].
+    RunClose {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+    },
+    /// Give the terminal of a run another size.
+    RunSize {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+        /// Grid columns.
+        cols: u16,
+        /// Grid rows.
+        rows: u16,
+    },
+    /// The end of the output of a run. READ-ONLY. Answers [`RunTextData`].
+    RunText {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+    },
+    /// `stream` for the terminal of a run: the same frames, both ways, and like
+    /// it the last request of its connection.
+    RunStream {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+        /// As in `stream`.
+        #[serde(default)]
+        from: Option<u64>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mseq: Option<u64>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<Profile>,
+    },
 }
 
 /// Every runner RPC op name (the snake_case serde tags of [`Request`]), in
@@ -1560,6 +1686,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "swapped",
     "make_folder",
     "place",
+    "changed",
     "copy_plan",
     "make_copy",
     "clone_look",
@@ -1576,6 +1703,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "upload_append",
     "upload_commit",
     "upload_abort",
+    "upload_remove",
     "fs_ls",
     "fs_get",
     "fs_diff",
@@ -1602,6 +1730,15 @@ pub const RUNNER_OPS: &[&str] = &[
     "browser_keep",
     "browser_forget",
     "browser_view",
+    "run_programs",
+    "run_start",
+    "run_list",
+    "run_go",
+    "run_stop",
+    "run_close",
+    "run_size",
+    "run_text",
+    "run_stream",
 ];
 
 /// What a newer runner can do beyond the base op set, listed on the `ping`
@@ -1615,7 +1752,8 @@ pub const RUNNER_OPS: &[&str] = &[
 /// (`copy`, `swap` and `swapped`; the host's `kb` may still be too old, which
 /// `copy` says as `copy:too_old`), and `outside_end` (`outside_check` and
 /// `outside_end`; not listed on a kernel without pidfd), and `browser` (the
-/// `browser_*` ops). An older runner answers `ping` without the key,
+/// `browser_*` ops), and `file_delete` (`upload_remove`), and `runs` (the `run_*`
+/// ops). An older runner answers `ping` without the key,
 /// which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
@@ -1630,7 +1768,22 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
     "ways",
     "outside_end",
     BROWSER_CAPABILITY,
+    "file_delete",
+    RUNS_CAPABILITY,
 ];
+
+/// `manager` on the `ping` reply: the user manager the terminals are units of.
+/// When it ends they all end, without a restart of the machine. Absent when the
+/// runner is not under one, and from an older runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerManager {
+    /// Its pid and its start in clock ticks. A caller compares it and reads
+    /// nothing from it.
+    pub id: String,
+    /// When it began, unix seconds, if the host says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_unix: Option<i64>,
+}
 
 /// Longest `rules` of a launch.
 pub const MAX_RULES_BYTES: usize = 16 * 1024;
@@ -1785,6 +1938,14 @@ pub struct FolderData {
     pub created: bool,
     /// The git repository in it.
     pub git: FolderGit,
+}
+
+/// `Request::Changed` answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedData {
+    /// How many. Absent in no repository, and when they are too many to count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
 }
 
 /// Whether a separate copy of a project can be made.
@@ -2218,6 +2379,18 @@ pub struct FileData {
     pub sha256: String,
     /// The stored file name (`<sha256[..12]>-<stem>.<ext>`).
     pub name: String,
+}
+
+/// Success payload for `upload_remove`: the file is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadRemoveData {
+    /// The stored name that was removed.
+    pub name: String,
+    /// Its size.
+    pub bytes: u64,
+    /// The stored files still there that hold the same bytes under another
+    /// name (their names start with the same hash), sorted.
+    pub same: Vec<String>,
 }
 
 /// One listed entry of an `fs_ls` reply.
@@ -3974,6 +4147,7 @@ mod bph_s1_wire_tests {
             "copy",
             "swap",
             "swapped",
+            "upload_remove",
         ] {
             assert!(RUNNER_OPS.contains(&op), "{op} missing from RUNNER_OPS");
         }
@@ -3990,6 +4164,8 @@ mod bph_s1_wire_tests {
             "holders",
             "outside_end",
             "browser",
+            "file_delete",
+            "runs",
         ] {
             assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
         }

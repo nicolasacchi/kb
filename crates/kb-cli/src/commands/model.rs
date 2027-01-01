@@ -110,7 +110,7 @@ fn list_models(config_path: Option<&PathBuf>) -> Result<()> {
     let mut kbs_by_model: std::collections::BTreeMap<&str, Vec<&str>> =
         std::collections::BTreeMap::new();
     for (name, section) in &cfg.kb {
-        if let Some(model) = section.embedding_model.as_deref() {
+        if let Some(model) = cfg.resolved_embedding_model(section) {
             kbs_by_model.entry(model).or_default().push(name.as_str());
         }
     }
@@ -195,10 +195,21 @@ async fn set_model(
     kb: Option<&str>,
     in_place: bool,
 ) -> Result<()> {
+    let cfg_path = resolve_config_path(config_path)?;
+    // The daemon name, not the kb name (deep-review C2).
+    set_model_at(&cfg_path, name, kb, in_place, KbPaths::new).await
+}
+
+async fn set_model_at(
+    cfg_path: &Path,
+    name: &str,
+    kb: Option<&str>,
+    in_place: bool,
+    paths_of: impl FnOnce(String) -> kb_core::Result<KbPaths>,
+) -> Result<()> {
     let info =
         model_info(name).ok_or_else(|| anyhow!("unknown model: {name:?}; try `kb model list`"))?;
-    let cfg_path = resolve_config_path(config_path)?;
-    let mut cfg = load_config_or_default(&cfg_path)?;
+    let mut cfg = load_config_or_default(cfg_path)?;
 
     let target_kb = match kb {
         Some(k) => KbName::new(k).map_err(|e| anyhow!("invalid kb {k:?}: {e}"))?,
@@ -212,75 +223,67 @@ async fn set_model(
 
     let section = cfg
         .kb
-        .get_mut(&target_kb)
+        .get(&target_kb)
         .ok_or_else(|| anyhow!("kb {target_kb} not found in {}", cfg_path.display()))?;
 
-    let old_dim = section
-        .embedding_model
-        .as_ref()
-        .and_then(|m| model_info(m))
-        .map(|i| i.dim);
-
-    // Warn on dimension change — full reindex required.
-    if let Some(old) = &section.embedding_model {
-        if let Some(old_info) = model_info(old) {
-            if old_info.dim != info.dim {
-                eprintln!(
-                    "warning: changing model {} ({}-dim) → {} ({}-dim).\n\
-                     all docs in this kb need re-embedding on next index run.",
-                    old, old_info.dim, info.name, info.dim
-                );
-                if in_place {
-                    return Err(anyhow!(
-                        "--in-place requires the new model to have the same embedding dim. \
-                         A different-dim swap means the lance dataset's `embedding` column width \
-                         differs from what the new model emits — `Storage::open` will refuse \
-                         to reopen this kb on the daemon side, and an in-place NULL-out wouldn't \
-                         help. Drop --in-place, accept the full reindex (stand up a fresh kb \
-                         against the same source dir, or wipe `<state>/<daemon>/{target_kb}/lance` \
-                         first), then run `kb daemon`."
-                    ));
-                }
-            }
+    // The model in use, wherever it is set: here, in `[defaults]`, or nowhere.
+    let old = cfg.resolved_embedding_model(section).and_then(model_info);
+    if let Some(old) = old.filter(|old| old.dim != info.dim) {
+        if in_place {
+            return Err(anyhow!(
+                "--in-place requires the new model to have the same embedding dim. \
+                 A different-dim swap means the lance dataset's `embedding` column width \
+                 differs from what the new model emits — `Storage::open` will refuse \
+                 to reopen this kb on the daemon side, and an in-place NULL-out wouldn't \
+                 help. Drop --in-place, accept the full reindex (stand up a fresh kb \
+                 against the same source dir, or wipe `<state>/<daemon>/{target_kb}/lance` \
+                 first), then run `kb daemon`."
+            ));
         }
+        eprintln!(
+            "warning: changing model {} ({}-dim) → {} ({}-dim).\n\
+             the vectors have another width, so the daemon will not open this kb's index:\n\
+             with the daemon stopped, remove <state>/<daemon>/{target_kb}/lance.\n\
+             the next start then builds it again and embeds every document.",
+            old.name, old.dim, info.name, info.dim
+        );
     }
 
-    section.embedding_model = Some(name.to_string());
-    cfg.save(&cfg_path)?;
-
-    // v0.3 G4 — for same-dim swaps, NULL the embedding column
-    // in-place. This lets the indexer's content-hash gate skip
-    // already-embedded docs while forcing a re-embed for everything
-    // that lost its vector.
+    // v0.3 G4 — take the old vectors out, so that no search finds them and the
+    // next start of the daemon embeds every document again.
+    //
+    // What decides is the flag, never the model kb.toml names: with the model
+    // in `[defaults]`, or changed there before this ran, the file cannot say
+    // which model made the vectors. The width is compared with the one on disk
+    // when the index is opened. All of it comes before kb.toml is saved: a
+    // refusal changes nothing.
     //
     // The clear runs by opening lance in-process via a one-shot
-    // StorageActor. CLAUDE.md invariant 3 requires single-writer-per-kb;
-    // if the daemon is up the live actor is the writer and ours would
-    // race with it. Refuse loudly in that case (deep-review C1). The
-    // probe is best-effort — false negatives are still possible, so the
-    // operator can pass `--in-place` after stopping the daemon.
-    if in_place && old_dim == Some(info.dim) {
+    // StorageActor, and only one writer per kb may hold the dataset; if the
+    // daemon is up the live actor is the writer and ours would race with it.
+    // Refuse loudly in that case (deep-review C1). The probe is best-effort —
+    // false negatives are still possible.
+    if in_place {
         if daemon_appears_running(&cfg.server.addr) {
             bail!(
                 "daemon at {} appears to be running. Stop it before `kb model set --in-place` \
-                 (CLAUDE.md invariant 3: only one writer per kb may hold the lance dataset; \
-                 a concurrent in-place clear corrupts the daemon's open file handles).",
+                 (only one writer per kb may hold the lance dataset; \
+                 a concurrent in-place clear corrupts the daemon's open file handles). \
+                 Or leave out --in-place and, once the daemon runs with the new model, \
+                 use `kb reindex --kb {target_kb}`.",
                 cfg.server.addr
             );
         }
-        eprintln!("in-place swap: priming lance for re-embed (call `kb daemon` to repopulate)");
-        // Use the daemon name (matches every other path-resolution
-        // site in the CLI) — pre-fix this passed the kb name as the
-        // daemon name, which is always wrong (deep-review C2).
         let daemon_name = cfg.daemon.name.as_deref().unwrap_or("default");
-        let paths = KbPaths::new(daemon_name)?;
+        let paths = paths_of(daemon_name.to_string())?;
         let lance = paths.kb_lance(&target_kb);
-        let sqlite = paths.kb_sqlite(&target_kb);
         if lance.exists() {
-            let handle = kb_core::storage::StorageActor::spawn(lance, sqlite, None).await?;
+            let sqlite = paths.kb_sqlite(&target_kb);
+            let dim = i32::try_from(info.dim)?;
+            let handle = kb_core::storage::StorageActor::spawn(lance, sqlite, Some(dim)).await?;
             handle.clear_embeddings().await?;
             handle.shutdown().await;
-            println!("✓ embedding column cleared (run `kb daemon` to repopulate)");
+            println!("✓ old vectors removed; the next `kb daemon` makes them again");
         } else {
             eprintln!(
                 "(no existing lance table at {}; nothing to clear)",
@@ -289,10 +292,24 @@ async fn set_model(
         }
     }
 
+    if let Some(section) = cfg.kb.get_mut(&target_kb) {
+        section.embedding_model = Some(name.to_string());
+    }
+    cfg.save(cfg_path)?;
+
     println!(
         "✓ kb {target_kb} embedding_model = {name:?} (in {})",
         cfg_path.display()
     );
+    if !in_place && old.is_some_and(|old| old.name != info.name && old.dim == info.dim) {
+        println!(
+            "  the vectors are still those of the old model: restart the daemon, then run\n  \
+             `kb reindex --kb {target_kb}`. Until that is done this kb is searched by words"
+        );
+    }
+    if info.download_by_hand && cached_model_dir(&cache_dir()?, name).is_none() {
+        println!("  this model is not here yet: `kb model download {name}`");
+    }
     Ok(())
 }
 
@@ -324,7 +341,7 @@ fn remove_model(config_path: Option<&PathBuf>, name: &str, force: bool) -> Resul
     let referencing: Vec<&KbName> = cfg
         .kb
         .iter()
-        .filter(|(_, s)| s.embedding_model.as_deref() == Some(name))
+        .filter(|(_, s)| cfg.resolved_embedding_model(s) == Some(name))
         .map(|(k, _)| k)
         .collect();
 
@@ -426,6 +443,94 @@ mod tests {
         let line = daemon_default_line(&defaults);
         assert!(line.contains("disable_embedder_fallback"), "got: {line}");
         assert!(line.contains("disabled"), "got: {line}");
+    }
+
+    /// A stopped daemon with one stored document of bge-large, and the model in
+    /// `[defaults]`, where the command used to skip the clearing in silence.
+    async fn stored_vector_after(
+        defaults: &str,
+        model: &str,
+        in_place: bool,
+    ) -> (Result<()>, usize, usize, String) {
+        use kb_core::storage::{schema::Doc, StorageActor};
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("kb.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[server]\naddr = \"127.0.0.1:1\"\n[defaults]\nembedding_model = \"{defaults}\"\n\
+                 [kb.notes]\npath = {:?}\n",
+                tmp.path()
+            ),
+        )
+        .unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "default");
+        let notes = KbName::new("notes").unwrap();
+        let open =
+            || StorageActor::spawn(paths.kb_lance(&notes), paths.kb_sqlite(&notes), Some(1024));
+        std::fs::create_dir_all(paths.kb_state(&notes)).unwrap();
+        let storage = open().await.unwrap();
+        let mut doc = Doc::placeholder("a", "/tmp/a.html");
+        doc.embedding = Some(vec![0.5; 1024]);
+        doc.content_hash = Some("abc".into());
+        storage.upsert_doc(doc).await.unwrap();
+        storage.shutdown().await;
+
+        let at = paths.clone();
+        let done = set_model_at(&cfg_path, model, Some("notes"), in_place, |_| Ok(at)).await;
+
+        let storage = open().await.unwrap();
+        let vectors = storage.list_embeddings().await.unwrap().len();
+        let known = storage.list_content_hashes().await.unwrap().len();
+        storage.shutdown().await;
+        let saved = std::fs::read_to_string(&cfg_path).unwrap();
+        (done, vectors, known, saved)
+    }
+
+    #[tokio::test]
+    async fn in_place_clears_the_vectors_when_the_model_is_set_in_defaults() {
+        // Also when `[defaults]` names the new model already.
+        for defaults in ["bge-large-en-v1.5", "bge-m3"] {
+            let (done, vectors, known, saved) = stored_vector_after(defaults, "bge-m3", true).await;
+            done.unwrap();
+            assert_eq!(vectors, 0, "{defaults}");
+            assert_eq!(known, 0, "the next start must embed it again: {defaults}");
+            let cfg = kb_core::config::KbConfig::from_toml_str(&saved).unwrap();
+            let notes = &cfg.kb[&KbName::new("notes").unwrap()];
+            assert_eq!(notes.embedding_model.as_deref(), Some("bge-m3"));
+        }
+        // Without the flag nothing is removed.
+        let (done, vectors, known, _) =
+            stored_vector_after("bge-large-en-v1.5", "bge-m3", false).await;
+        done.unwrap();
+        assert_eq!((vectors, known), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn in_place_refuses_another_width_and_changes_nothing() {
+        // The second: `[defaults]` was changed first, so only the index says it.
+        for defaults in ["bge-large-en-v1.5", "bge-base-en-v1.5"] {
+            let (done, vectors, _, saved) =
+                stored_vector_after(defaults, "bge-base-en-v1.5", true).await;
+            assert!(done.is_err(), "{defaults}");
+            assert_eq!(vectors, 1, "{defaults}");
+            let cfg = kb_core::config::KbConfig::from_toml_str(&saved).unwrap();
+            let notes = &cfg.kb[&KbName::new("notes").unwrap()];
+            assert_eq!(notes.embedding_model, None, "{defaults}: kb.toml was saved");
+        }
+    }
+
+    #[test]
+    fn a_model_that_defaults_name_is_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("kb.toml");
+        std::fs::write(
+            &cfg_path,
+            "[defaults]\nembedding_model = \"bge-m3\"\n[kb.notes]\npath = \"/tmp/n\"\n",
+        )
+        .unwrap();
+        let err = remove_model(Some(&cfg_path), "bge-m3", false).unwrap_err();
+        assert!(err.to_string().contains("notes"), "{err}");
     }
 
     #[test]

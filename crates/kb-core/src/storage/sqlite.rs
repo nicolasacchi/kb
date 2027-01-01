@@ -3756,6 +3756,16 @@ impl Db {
             .optional()?)
     }
 
+    /// How many vectors are recorded as made by `model`, and by any other.
+    pub fn embedding_model_counts(&self, model: &str) -> Result<(u64, u64)> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(model = ?1), 0), COALESCE(SUM(model != ?1), 0)
+             FROM doc_embedding_model",
+            params![model],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )?)
+    }
+
     /// Record (`Some`) or clear (`None`) the producer model of each artifact's
     /// vector, in one transaction. A blank id or model is ignored on set.
     /// Idempotent: an unchanged value performs no write.
@@ -4189,6 +4199,75 @@ impl Db {
             params![artifact_id, now_unix],
         )?;
         Ok(())
+    }
+
+    // --- Memory verdicts (V0056) ------------------------------------------
+    //
+    // What the owner said about a memory. Only the verdict routes write here:
+    // a flag, a note or a count never makes a row.
+
+    /// Keep one verdict. A second press of the same one changes neither its
+    /// time nor its place in a list; `note` replaces the kept words when it is
+    /// given, and an empty one takes them away. `true` when something changed.
+    pub fn memory_verdict_set(&mut self, row: &MemoryVerdictRow) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO memory_verdicts (artifact_id, project, verdict, note, by_name, at)
+             VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6)
+             ON CONFLICT(artifact_id, project, verdict) DO UPDATE SET
+                note = NULLIF(?4, ''),
+                by_name = excluded.by_name
+             WHERE ?4 IS NOT NULL AND note IS NOT NULLIF(?4, '')",
+            params![
+                row.artifact_id,
+                row.project,
+                row.verdict.as_str(),
+                row.note,
+                row.by_name,
+                row.at,
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Take one verdict back. `true` when there was one.
+    pub fn memory_verdict_remove(
+        &mut self,
+        artifact_id: &str,
+        project: &str,
+        verdict: MemoryVerdictKind,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM memory_verdicts
+             WHERE artifact_id = ?1 AND project = ?2 AND verdict = ?3",
+            params![artifact_id, project, verdict.as_str()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Every verdict of this kb, the newest first. One small scan: a recall
+    /// asks once per memory corpus.
+    pub fn memory_verdicts_all(&self) -> Result<Vec<MemoryVerdictRow>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT artifact_id, project, verdict, note, by_name, at
+             FROM memory_verdicts
+             ORDER BY at DESC, artifact_id ASC, project ASC, verdict ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let said: String = r.get(2)?;
+                Ok(MemoryVerdictRow {
+                    artifact_id: r.get(0)?,
+                    project: r.get(1)?,
+                    // The CHECK of the table lets no other word in.
+                    verdict: MemoryVerdictKind::parse(&said)
+                        .ok_or(rusqlite::Error::InvalidQuery)?,
+                    note: r.get(3)?,
+                    by_name: r.get(4)?,
+                    at: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     // --- Reading lists (V0015, RL-track) ---------------------------------
@@ -8567,6 +8646,16 @@ impl Db {
             params![old_id],
         )?;
 
+        // memory_verdicts: PK (artifact_id, project, verdict)
+        tx.execute(
+            "UPDATE OR IGNORE memory_verdicts SET artifact_id = ?2 WHERE artifact_id = ?1",
+            params![old_id, new_id],
+        )?;
+        tx.execute(
+            "DELETE FROM memory_verdicts WHERE artifact_id = ?1",
+            params![old_id],
+        )?;
+
         // artifact_snapshots: no unique on artifact_id alone — plain UPDATE.
         tx.execute(
             "UPDATE artifact_snapshots SET artifact_id = ?2 WHERE artifact_id = ?1",
@@ -9068,6 +9157,13 @@ const CASCADE_STEPS: &[CascadeStep] = &[
         shape: DeleteShape::ByArtifactId,
         keep_user_data_prunes: false,
     },
+    // What the owner said about a memory comes back with it: a memory he set
+    // aside, excluded and included again, is still set aside.
+    CascadeStep {
+        table: "memory_verdicts",
+        shape: DeleteShape::ByArtifactId,
+        keep_user_data_prunes: false,
+    },
 ];
 
 /// `(table, orphan-key column, extra predicate)` for the reconcile orphan
@@ -9091,6 +9187,7 @@ const SWEEP_TABLES: &[(&str, &str, Option<&str>)] = &[
     ("reading_sections", "artifact_id", None),
     ("history", "artifact_id", None),
     ("reading_places", "artifact_id", None),
+    ("memory_verdicts", "artifact_id", None),
     // v0.44 I1 — derived at index time; an orphan row is a leak.
     ("doc_embedding_model", "artifact_id", None),
     // Only waiting rows: one that is not waiting may belong to a document whose
@@ -10059,6 +10156,48 @@ pub struct DocName {
     pub from: Option<i64>,
     /// At this time the document moved away from the id.
     pub until: Option<i64>,
+}
+
+/// What the owner may say about a memory (`memory_verdicts`, V0056).
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryVerdictKind {
+    /// A mark. It reaches no rank and no filter.
+    Useful,
+    /// Recall gives the memory to no agent, in no project.
+    Wrong,
+    /// Recall does not give it to the agents of one project.
+    NotHere,
+}
+
+impl MemoryVerdictKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Useful => "useful",
+            Self::Wrong => "wrong",
+            Self::NotHere => "not_here",
+        }
+    }
+
+    pub fn parse(said: &str) -> Option<Self> {
+        [Self::Useful, Self::Wrong, Self::NotHere]
+            .into_iter()
+            .find(|kind| kind.as_str() == said)
+    }
+}
+
+/// One verdict of the owner on one memory of this kb.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryVerdictRow {
+    pub artifact_id: String,
+    /// Empty = everywhere. A name exactly when the verdict is `NotHere`.
+    pub project: String,
+    pub verdict: MemoryVerdictKind,
+    pub note: Option<String>,
+    pub by_name: String,
+    /// Unix seconds of the first press.
+    pub at: i64,
 }
 
 /// One row from the `memory_recalls` table (V0035, MI-W1.1; `used` V0037,
@@ -18447,6 +18586,8 @@ mod tests {
         db.memory_links_replace(id, &["kbx".to_string()], true, 100)
             .unwrap();
         db.memory_links_seeded_mark(id, 100).unwrap();
+        db.memory_verdict_set(&verdict(id, "", MemoryVerdictKind::Wrong, None))
+            .unwrap();
         db.snapshot_insert(id, "deadbeef0001", "raw", 100).unwrap();
         db.sessions_upsert(&SessionRow {
             artifact_id: id.into(),
@@ -18594,6 +18735,107 @@ mod tests {
             + count_where(db, "reading_sections", "artifact_id", id)
             + count_where(db, "history", "artifact_id", id)
             + count_where(db, "reading_places", "artifact_id", id)
+            + count_where(db, "memory_verdicts", "artifact_id", id)
+    }
+
+    fn verdict(
+        id: &str,
+        project: &str,
+        verdict: MemoryVerdictKind,
+        note: Option<&str>,
+    ) -> MemoryVerdictRow {
+        MemoryVerdictRow {
+            artifact_id: id.into(),
+            project: project.into(),
+            verdict,
+            note: note.map(str::to_string),
+            by_name: "operator".into(),
+            at: 100,
+        }
+    }
+
+    #[test]
+    fn verdicts_of_one_memory_are_kept_and_taken_back_one_by_one() {
+        use MemoryVerdictKind::{NotHere, Useful, Wrong};
+        let mut db = db();
+        let id = "aaaaaaaaaaaa";
+        for row in [
+            verdict(id, "", Useful, None),
+            verdict(id, "", Wrong, Some("it is 25 now")),
+            verdict(id, "alpha", NotHere, None),
+            verdict(id, "beta", NotHere, None),
+        ] {
+            assert!(db.memory_verdict_set(&row).unwrap());
+        }
+        assert_eq!(db.memory_verdicts_all().unwrap().len(), 4);
+
+        // The same press again: no second row, the old time, the words stay.
+        let mut again = verdict(id, "", Wrong, None);
+        again.at = 900;
+        assert!(!db.memory_verdict_set(&again).unwrap());
+        let rows = db.memory_verdicts_all().unwrap();
+        let wrong = rows.iter().find(|r| r.verdict == Wrong).unwrap();
+        assert_eq!(
+            (wrong.at, wrong.note.as_deref()),
+            (100, Some("it is 25 now"))
+        );
+        assert_eq!(rows.len(), 4);
+        assert!(db
+            .memory_verdict_set(&verdict(id, "", Wrong, Some("")))
+            .unwrap());
+        let rows = db.memory_verdicts_all().unwrap();
+        assert!(rows.iter().all(|r| r.note.is_none()), "{rows:?}");
+
+        // Taken back in one project, it stands in the other.
+        assert!(db.memory_verdict_remove(id, "alpha", NotHere).unwrap());
+        assert!(!db.memory_verdict_remove(id, "alpha", NotHere).unwrap());
+        let left: Vec<_> = db
+            .memory_verdicts_all()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.project, r.verdict))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                (String::new(), Useful),
+                (String::new(), Wrong),
+                ("beta".to_string(), NotHere),
+            ]
+        );
+    }
+
+    #[test]
+    fn not_here_needs_a_project_and_the_others_take_none() {
+        use MemoryVerdictKind::{NotHere, Useful, Wrong};
+        let mut db = db();
+        for (project, kind) in [("", NotHere), ("alpha", Wrong), ("alpha", Useful)] {
+            let row = verdict("aaaaaaaaaaaa", project, kind, None);
+            assert!(db.memory_verdict_set(&row).is_err(), "{project} {kind:?}");
+        }
+        assert!(db.memory_verdicts_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_memory_keeps_its_verdicts() {
+        use MemoryVerdictKind::{NotHere, Wrong};
+        let mut db = db();
+        let (old, new) = ("aaaaaaaaaaaa", "bbbbbbbbbbbb");
+        db.memory_verdict_set(&verdict(old, "", Wrong, Some("why")))
+            .unwrap();
+        db.memory_verdict_set(&verdict(old, "alpha", NotHere, None))
+            .unwrap();
+        // Both ids said the same: the one at the destination stays.
+        db.memory_verdict_set(&verdict(new, "alpha", NotHere, None))
+            .unwrap();
+        let mid = db
+            .moves_insert_intent(old, new, "old.html", "new.html", 1000)
+            .unwrap();
+        db.cascade_relocate_doc(old, new, "old.html", "new.html", mid, 1001)
+            .unwrap();
+        let rows = db.memory_verdicts_all().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|r| r.artifact_id == new), "{rows:?}");
     }
 
     #[test]
@@ -18633,6 +18875,7 @@ mod tests {
         assert_eq!(count_where(&db, "history", "artifact_id", id), 1);
         assert_eq!(count_where(&db, "reading_places", "artifact_id", id), 1);
         assert_eq!(count_where(&db, "reading_sections", "artifact_id", id), 1);
+        assert_eq!(count_where(&db, "memory_verdicts", "artifact_id", id), 1);
         // Everything else still goes, both edge directions included.
         assert_eq!(count_where(&db, "edges", "src_artifact", id), 0);
         assert_eq!(count_where(&db, "edges", "dst_artifact", id), 0);
@@ -18682,6 +18925,8 @@ mod tests {
                 "reading_sections",
                 "history",
                 "reading_places",
+                // The owner's word on a memory, kept by KeepUserData.
+                "memory_verdicts",
             ]
         );
         assert_eq!(
@@ -18716,6 +18961,7 @@ mod tests {
                 "reading_sections",
                 "history",
                 "reading_places",
+                "memory_verdicts",
                 "doc_embedding_model",
                 "index_follow_ups",
                 // DCB W1.A — appended, matching SWEEP_TABLES' own order.
@@ -19559,6 +19805,8 @@ mod tests {
         for id in [orphan, live] {
             db.reading_mark(id, "operator", Some(ReadMark::Read), 100)
                 .unwrap();
+            db.memory_verdict_set(&verdict(id, "", MemoryVerdictKind::Wrong, None))
+                .unwrap();
         }
         // A search history row has a NULL artifact_id and must NEVER be swept.
         db.history_record_search("q", 100, "operator").unwrap();
@@ -19587,6 +19835,11 @@ mod tests {
         assert_eq!(count_where(&db, "history", "artifact_id", orphan), 0);
         assert_eq!(count_where(&db, "reading_places", "artifact_id", orphan), 0);
         assert_eq!(count_where(&db, "reading_places", "artifact_id", live), 1);
+        assert_eq!(
+            count_where(&db, "memory_verdicts", "artifact_id", orphan),
+            0
+        );
+        assert_eq!(count_where(&db, "memory_verdicts", "artifact_id", live), 1);
         assert_eq!(
             count_where(&db, "reading_sections", "artifact_id", orphan),
             0
@@ -19780,6 +20033,7 @@ mod tests {
             ("session_research", "kind", "web"),
             ("session_files", "action", "read"),
             ("reading_places", "source", "web"),
+            ("memory_verdicts", "verdict", "wrong"),
         ];
 
         let probe = db();

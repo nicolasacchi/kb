@@ -9,6 +9,7 @@
 
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermRow } from "../../api/terms";
+import type { Scope } from "./scopeHere";
 import { runOfLive } from "./runState";
 import { cwdProject, UNKNOWN_FACT, type HubFilter } from "./termHub";
 
@@ -86,11 +87,15 @@ export function liveProject(row: LiveStatusRow): string | null {
   return text(row.project) ?? (folder === UNKNOWN_FACT ? null : folder);
 }
 
-/** The filters of the Terminals page over these rows. The project can be named by its folder, as a terminal's can. */
-export function filterLive(rows: readonly LiveStatusRow[], f: HubFilter): LiveStatusRow[] {
+/**
+ * What the Terminals page shows of these rows, by its filters and by what its window is about. The project can be named
+ * by its folder, as a terminal's can. No session outside kb is in a named group, so a group's window has none of them.
+ */
+export function filterLive(rows: readonly LiveStatusRow[], f: HubFilter, scope: Scope | null = null): LiveStatusRow[] {
+  if (scope !== null && "group" in scope) return [];
   return rows.filter(
     (r) =>
-      (f.project === null || liveProject(r) === f.project || cwdProject(r.cwd) === f.project) &&
+      (scope === null || liveProject(r) === scope.project || cwdProject(r.cwd) === scope.project) &&
       (f.harness === null || r.harness === f.harness) &&
       (!f.needs || runOfLive(r) === "needs"),
   );

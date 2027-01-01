@@ -128,6 +128,9 @@ pub const CWD_MAX_CHARS: usize = 1_024;
 const PLAN_POINTER_MAX_CHARS: usize = 200;
 pub const MAX_LIVE_TAKES_PER_SESSION: usize = 3;
 pub const MAX_OPEN_WARNS: usize = 5;
+/// Open notes of the operator ([`Prov::is_operator_page`]): places of their own,
+/// beside the [`MAX_OPEN_WARNS`] of everybody else.
+pub const MAX_OPERATOR_NOTES: usize = 3;
 pub const MAX_OPEN_ASKS: usize = 20;
 pub const MAX_OPEN_HANDS: usize = 10;
 pub const MAX_POSTS_PER_SESSION_PER_MINUTE: usize = 6;
@@ -411,6 +414,15 @@ pub struct Prov {
     pub job_id: Option<String>,
 }
 
+impl Prov {
+    /// Written by the operator on kb's own page: `origin: human` and no
+    /// session. A human post WITH a session came out of a terminal, maybe from
+    /// an agent (`--as you`), and counts as that session's.
+    pub fn is_operator_page(&self) -> bool {
+        self.origin == Origin::Human && self.session_id.is_none()
+    }
+}
+
 /// `POST /api/slates/{slug}/posts` client body (§9). `seq`, `id`, `at` and
 /// `prov.user` are minted server-side and appear only on [`Post`].
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -677,8 +689,9 @@ impl SlateMeta {
 pub mod codes {
     /// 409 — a live take already holds the subject; `--anyway` overrides.
     pub const SLATE_TAKEN: &str = "slate-taken";
-    /// 409 — the target's author session is live and the acting origin is
-    /// not human (rules matrix "Drop and edit friction (the one rule)").
+    /// 409 — the target's author session is live, or the target is a note of
+    /// the operator, and the acting origin is not human (rules matrix "Drop
+    /// and edit friction (the one rule)").
     pub const SLATE_LIVE_AUTHOR: &str = "slate-live-author";
     /// 409 — `meta.closed_unix` is set.
     pub const SLATE_CLOSED: &str = "slate-closed";
@@ -1901,6 +1914,24 @@ impl Derived<'_> {
         )
     }
 
+    /// The operator's note that a drop of `seq` would take along: one that is
+    /// on the board and was made, over any number of edits, out of that post.
+    /// Another edit of the same post beside it changes nothing.
+    fn operator_note_made_of(&self, seq: u64) -> Option<&Post> {
+        self.posts.iter().rev().find(|p| {
+            is_operator_note(p) && self.hidden_reason(p.seq).is_none() && {
+                let mut cur = p.seq;
+                loop {
+                    match self.supersedes_of.get(&cur) {
+                        Some(&older) if older == seq => break true,
+                        Some(&older) if older < cur => cur = older,
+                        _ => break false,
+                    }
+                }
+            }
+        })
+    }
+
     fn author_live(&self, p: &Post) -> bool {
         self.activity.is_live(
             p.prov.session_id.as_ref(),
@@ -1985,12 +2016,20 @@ pub enum Friction {
     Refused,
 }
 
+/// A note of the operator: his own `now` or `warn`, written on the page.
+/// Nobody is there to be told that it went, so it is held whether anybody is
+/// live or not.
+fn is_operator_note(target: &Post) -> bool {
+    target.prov.is_operator_page() && matches!(target.kind, Kind::Now | Kind::Warn)
+}
+
 /// The rule, verbatim: a `drop` or a post carrying `supersedes` needs
 /// `anyway` **iff** the target's kind is `now`, `warn`, `take` or an
 /// UNACKNOWLEDGED `hand`, AND the target's author session is live, AND the
 /// acting post's `origin` is not `human`. Otherwise it is free. One
 /// exception: a `supersedes` on another live session's `take` is
-/// [`Friction::Refused`].
+/// [`Friction::Refused`]. And one that asks for nobody live: a note of the
+/// operator ([`is_operator_note`]) always needs `anyway` from an agent.
 pub fn drop_or_edit_friction(
     actor: &PostBody,
     target: &Post,
@@ -2009,6 +2048,9 @@ pub fn drop_or_edit_friction(
         if a == b {
             return Friction::Free;
         }
+    }
+    if is_operator_note(target) {
+        return Friction::NeedsAnyway;
     }
     if !target_author_live {
         return Friction::Free;
@@ -2029,7 +2071,8 @@ pub fn drop_or_edit_friction(
 
 /// SL2's one call: resolve the target, derive its author's liveness and
 /// acknowledgment, apply [`drop_or_edit_friction`], and consult
-/// `actor.anyway`. A no-op for posts that neither drop nor supersede.
+/// `actor.anyway`. A no-op for posts that neither drop nor supersede, but for
+/// a `done` on a note of the operator: it hides the note just the same.
 pub fn check_drop_or_edit(
     actor: &PostBody,
     posts: &[Post],
@@ -2037,9 +2080,11 @@ pub fn check_drop_or_edit(
     policy: &LivePolicy,
     presence: &[Presence],
 ) -> std::result::Result<(), SlateError> {
+    let closes = actor.kind == Kind::Done && actor.abandoned.is_none();
     let target_seq = match (actor.kind, actor.supersedes) {
         (Kind::Drop, _) => actor.re,
         (_, Some(s)) => Some(s),
+        _ if closes => actor.re,
         _ => None,
     };
     let Some(seq) = target_seq else {
@@ -2052,6 +2097,15 @@ pub fn check_drop_or_edit(
             format!("#{seq} is not a post on this slate"),
         ));
     };
+    if closes && !is_operator_note(target) {
+        return Ok(());
+    }
+    // A drop takes every version of a post with it: naming an older one does
+    // not get around a note the operator made of it.
+    let made_of_it = (actor.kind == Kind::Drop)
+        .then(|| d.operator_note_made_of(seq))
+        .flatten();
+    let target = made_of_it.unwrap_or(target);
     let acknowledged = d.ack_by.contains_key(&seq) || d.done_by.contains_key(&seq);
     match drop_or_edit_friction(actor, target, d.author_live(target), acknowledged) {
         Friction::Free => Ok(()),
@@ -2063,6 +2117,12 @@ pub fn check_drop_or_edit(
             ),
         )),
         Friction::NeedsAnyway if actor.anyway => Ok(()),
+        Friction::NeedsAnyway if is_operator_note(target) => Err(SlateError::conflict(
+            codes::SLATE_LIVE_AUTHOR,
+            format!(
+                "#{seq} is the operator's note. Remove it only if he asked you to: then `kb slate drop {seq} \"<why>\" --anyway`"
+            ),
+        )),
         Friction::NeedsAnyway => Err(SlateError::conflict(
             codes::SLATE_LIVE_AUTHOR,
             format!(
@@ -2302,6 +2362,12 @@ pub struct Projected {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub last_answer: Option<AnswerBrief>,
+    /// Asks only: the question still waits for the operator. It is addressed
+    /// to `you`, no `done` closed it, no person answered it, and this is its
+    /// newest version. An agent's answer takes it from nobody. The one
+    /// definition behind the page, the menu, the list and `kb inbox`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_you: bool,
     /// The seq this post replaced, rendered `(was #n)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
@@ -2980,6 +3046,12 @@ fn build_projected(
         .then(|| p.to.clone())
         .flatten();
     let author_ended = p.kind == Kind::Ask && !d.author_live(p);
+    let waits_for_you = to.as_deref() == Some("you")
+        && resolution.as_ref().is_some_and(|r| {
+            r.head.seq == p.seq
+                && r.done.is_none()
+                && r.answers.iter().all(|a| a.prov.origin != Origin::Human)
+        });
 
     let tier = if matches!(p.kind, Kind::Now | Kind::Warn)
         || (p.kind == Kind::Hand && acknowledged != Some(true))
@@ -3035,6 +3107,7 @@ fn build_projected(
         answers,
         to,
         last_answer,
+        waits_for_you,
         was: p.supersedes,
         silence_secs: silence,
         taken_over_by: d
@@ -5445,6 +5518,181 @@ mod tests {
         assert!(check_drop_or_edit(&drop, &found, NOW, &policy, &[]).is_ok());
     }
 
+    /// Written on the page: `origin: human`, no session.
+    fn page_note(seq: u64, kind: Kind, line: &str, ago: i64) -> Post {
+        stored(seq, kind, line, ago, prov("spa", None, Origin::Human))
+    }
+
+    #[test]
+    fn an_agent_takes_the_operators_note_away_only_with_anyway() {
+        let policy = LivePolicy::default();
+        let on = |b: PostBody, ledger: &[Post]| check_drop_or_edit(&b, ledger, NOW, &policy, &[]);
+        for kind in [Kind::Warn, Kind::Now] {
+            // Nobody live stands behind it, and it is weeks old: held all the same.
+            let ledger = [page_note(1, kind, "leave the shop alone", 20 * 86_400)];
+            let drop = PostBody {
+                re: Some(1),
+                ..body(Kind::Drop, "old")
+            };
+            let edit = PostBody {
+                supersedes: Some(1),
+                ..body(kind, "reworded")
+            };
+            let done = PostBody {
+                re: Some(1),
+                ..body(Kind::Done, "seen")
+            };
+            for refused in [&drop, &edit, &done] {
+                let err = on(refused.clone(), &ledger).unwrap_err();
+                assert_eq!((err.code, err.status), (codes::SLATE_LIVE_AUTHOR, 409));
+                assert!(err.detail.contains("the operator's note"), "{}", err.detail);
+                assert!(
+                    err.detail.contains("kb slate drop 1 \"<why>\" --anyway"),
+                    "{}",
+                    err.detail
+                );
+            }
+            for asked in [drop.clone(), edit] {
+                assert!(on(
+                    PostBody {
+                        anyway: true,
+                        ..asked
+                    },
+                    &ledger
+                )
+                .is_ok());
+            }
+            let his = PostBody {
+                prov: prov("spa", None, Origin::Human),
+                ..drop
+            };
+            assert!(on(his, &ledger).is_ok());
+            // `done --abandoned` closes nothing.
+            let state = PostBody {
+                abandoned: Some("half way".into()),
+                ..done
+            };
+            assert!(on(state, &ledger).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_older_number_does_not_get_around_the_operators_note() {
+        let policy = LivePolicy::default();
+        let theirs = stored(
+            1,
+            Kind::Warn,
+            "a rule",
+            9 * 3600,
+            prov("codex", Some("bbbb2222"), Origin::Agent),
+        );
+        let his = Post {
+            supersedes: Some(1),
+            ..page_note(2, Kind::Warn, "the rule, by the operator", 60)
+        };
+        let drop = PostBody {
+            re: Some(1),
+            ..body(Kind::Drop, "old")
+        };
+        let ledger = [theirs.clone(), his.clone()];
+        assert!(check_drop_or_edit(&drop, &ledger, NOW, &policy, &[]).is_err());
+        // Nor does one more edit of the old version beside his.
+        let again = Post {
+            supersedes: Some(1),
+            seq: 3,
+            ..theirs.clone()
+        };
+        let ledger = [theirs, his, again];
+        assert!(check_drop_or_edit(&drop, &ledger, NOW, &policy, &[]).is_err());
+        // That edit itself is the agent's: without it his note still stands.
+        let own = PostBody {
+            re: Some(3),
+            ..drop
+        };
+        assert!(check_drop_or_edit(&own, &ledger, NOW, &policy, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_note_written_in_a_terminal_in_his_name_and_an_agents_own_are_not_held() {
+        let policy = LivePolicy::default();
+        for who in [
+            prov("claude", Some("bbbb2222"), Origin::Human),
+            prov("codex", Some("bbbb2222"), Origin::Agent),
+        ] {
+            let ledger = [stored(1, Kind::Warn, "a rule", 9 * 3600, who)];
+            for kind in [Kind::Drop, Kind::Done] {
+                let b = PostBody {
+                    re: Some(1),
+                    ..body(kind, "over")
+                };
+                assert!(
+                    check_drop_or_edit(&b, &ledger, NOW, &policy, &[]).is_ok(),
+                    "{kind}"
+                );
+            }
+        }
+        // A live session's warn is closed with `done` as before.
+        let live = friction_ledger(Kind::Warn, 60);
+        let done = PostBody {
+            re: Some(1),
+            ..body(Kind::Done, "over")
+        };
+        assert!(check_drop_or_edit(&done, &live, NOW, &policy, &[]).is_ok());
+    }
+
+    /// The numbers of the questions that wait for the operator.
+    fn waiting(posts: &[Post]) -> Vec<u64> {
+        let o = ProjectOpts {
+            all: true,
+            ..opts()
+        };
+        let d = project(posts, NOW, &LivePolicy::default(), &[], &o);
+        let mut out: Vec<u64> = d
+            .sections
+            .ask
+            .iter()
+            .filter(|p| p.waits_for_you)
+            .map(|p| p.seq)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn a_question_waits_for_the_operator_until_a_person_answers_or_it_is_closed() {
+        let agent = || prov("claude", Some("aaaa1111"), Origin::Agent);
+        let ask = |seq: u64, to: &str, edits: Option<u64>| Post {
+            to: Some(to.into()),
+            supersedes: edits,
+            ..stored(seq, Kind::Ask, "which one?", 600, agent())
+        };
+        let on = |seq: u64, kind: Kind, re: u64, p: Prov| Post {
+            re: Some(re),
+            ..stored(seq, kind, "the second", 60, p)
+        };
+        let one = ask(1, "you", None);
+        assert_eq!(waiting(std::slice::from_ref(&one)), [1]);
+        assert_eq!(waiting(&[ask(1, "claude", None)]), [0u64; 0]);
+
+        // Another agent's answer takes it from nobody; a person's does.
+        let other = prov("omp", Some("cccc3333"), Origin::Agent);
+        let answered = [one.clone(), on(2, Kind::Answer, 1, other)];
+        assert_eq!(waiting(&answered), [1]);
+        let his = on(2, Kind::Answer, 1, prov("spa", None, Origin::Human));
+        assert_eq!(waiting(&[one.clone(), his.clone()]), [0u64; 0]);
+        // His answer taken back: it waits again.
+        let back = on(3, Kind::Drop, 2, prov("spa", None, Origin::Human));
+        assert_eq!(waiting(&[one.clone(), his, back]), [1]);
+        assert_eq!(
+            waiting(&[one.clone(), on(2, Kind::Done, 1, agent())]),
+            [0u64; 0]
+        );
+
+        // Edited twice from the same version: one question, its newest text.
+        let edits = [one, ask(2, "you", Some(1)), ask(3, "you", Some(1))];
+        assert_eq!(waiting(&edits), [3]);
+    }
+
     #[test]
     fn an_acknowledged_hand_is_free_but_an_unacknowledged_one_is_not() {
         let policy = LivePolicy::default();
@@ -6385,6 +6633,37 @@ mod tests {
 
     fn take_lines(d: &SlateDigest) -> Vec<&str> {
         d.text.lines().filter(|l| l.starts_with("TAKE ")).collect()
+    }
+
+    /// Five warnings of agents and three notes of the operator, every line as
+    /// long as it may be: all of them stand in the start block whole, the takes
+    /// give way, and what goes over the budget is two lines at most.
+    #[test]
+    fn the_start_block_holds_the_operators_notes_beside_five_full_warnings() {
+        let long = |n: u64| {
+            let mut s = format!("rule {n} ");
+            s.push_str(&"word ".repeat(40));
+            s.truncate(LINE_MAX_CHARS - 1);
+            s.push('.');
+            s
+        };
+        let mut ledger: Vec<Post> = (1..=5u64)
+            .map(|i| {
+                let who = prov("claude", Some("aaaa1111"), Origin::Agent);
+                stored(i, Kind::Warn, &long(i), HOUR, who)
+            })
+            .collect();
+        ledger.extend((6..=8u64).map(|i| page_note(i, Kind::Warn, &long(i), HOUR)));
+        ledger.push(take_at(9, "unit/9", "words", 60, "9999aaaa"));
+        let d = hybrid(&ledger, BUDGET_HYBRID);
+        assert_eq!(d.sections.warn.len(), 8);
+        let flat = d.text.replace("\n     ", " ");
+        for i in 1..=8u64 {
+            assert!(flat.contains(long(i).trim_end()), "{i}: {}", d.text);
+        }
+        assert!(take_lines(&d).is_empty() && d.take_truncated, "{}", d.text);
+        let size = d.text.chars().count();
+        assert!(size <= BUDGET_HYBRID + 2 * LINE_MAX_CHARS, "{size}");
     }
 
     #[test]

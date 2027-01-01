@@ -260,7 +260,8 @@ export const queryClient = new QueryClient({
 //                                   change event, `groups.changed`. Which
 //                                   group a terminal is in, and who put it
 //                                   there, are fields of the `["terms"]` rows,
-//                                   so the same event re-lists those
+//                                   so the same event re-lists those. Their
+//                                   own order is too: `term.order`
 //   ["group-sessions", id, project]  the saved sessions of one group in the
 //                                   Worklog. Rows must not move while they are
 //                                   read, so its one event is `session.named`
@@ -280,6 +281,28 @@ export const queryClient = new QueryClient({
 //                                   rows ride `["terms"]`, which `term.pause`
 //                                   and `term.ended` (now carrying reason and by)
 //                                   already re-list. No new stream (#24).
+//   ["term", "typed", ...ids]      whether each agent's input box holds text
+//                                   (`GET /api/terms/typed`,
+//                                   `terminal/restart/BeforeOff.tsx`). No event
+//                                   says that somebody typed: read when the page
+//                                   opens and every 10 s while it is in view;
+//                                   dropped when the page is left.
+//   ["term", "before-off", ...]    what one OPENED row of that page reads: the
+//                                   live tail and the helpers (again every 15 s),
+//                                   the capture's conversation and the changed
+//                                   files (once). Dropped when the row closes.
+//   ["term", "restart"]            what the last restart of the machine closed,
+//                                   how each stood and how far it came
+//                                   (`GET /api/terms/restart`,
+//                                   `terminal/restart/useRestart.ts`). The list
+//                                   of terminals names its number
+//                                   (`restart_rev`), so whatever re-lists
+//                                   `["terms"]` refreshes it; every press answers
+//                                   it. Read every 2 s only while terminals are
+//                                   being opened or told to go on.
+//   ["term", "restart", "row", id] one of them in full, only while its row is
+//                                   open: git and the helpers are asked then.
+//                                   60 s, kept in memory only.
 //   ["term", "turns"]              the queue of heavy jobs on the host
 //                                   (`GET /api/terms/turns`,
 //                                   `terminal/turns/Turns.tsx`). The jobs keep it
@@ -375,23 +398,38 @@ export const queryClient = new QueryClient({
 //                                   (5 min), no poll, no event.
 //   ["term", "files", "kept"]      the files kept in kb, of every session
 //                                   (`GET /api/terms/files/kept`,
-//                                   `terminal/files/KeptSection.tsx`), read from
+//                                   `terminal/files/FromKb.tsx`), read from
 //                                   the indexed pages about them: a file is on
 //                                   the list only once its page is indexed.
 //                                   Bridged on `artifact.indexed` and
 //                                   `artifact.removed` of the files kb, behind a
-//                                   burst gate; finite staleTime and the Files
-//                                   tab's Refresh besides.
+//                                   burst gate; finite staleTime besides.
+//                                   [.., "term", id] are those of one terminal
+//                                   that has ended (`terminal/files/YouSent.tsx`),
+//                                   refreshed with it.
+//   ["term", "files", id, "recent"]  what was written in a terminal's folder
+//                                   (`terminal/files/useAgentRecent.ts`), and
+//   ["term", "files", id, "up", ""]  what he sent into it. Finite staleTime.
+//                                   `session.captured` (the end of a turn)
+//                                   refreshes both, only while a conversation
+//                                   read of that session is on the page too.
 //   ["sessions", "knowledge", "memories", sid]  the documents and memories a
 //                                   session wrote (`GET /api/sessions/{sid}/
-//                                   memories`): the Knowledge tab and "Shown by
-//                                   this session" on the Files tab. A draft is
+//                                   memories`): the Knowledge tab and "For you"
+//                                   on the Files tab. A draft is
 //                                   there with its artifact, not with a capture,
 //                                   so `artifact.indexed` (not of a transcript)
 //                                   and `artifact.removed` refresh it behind a
 //                                   burst gate. The other `knowledge` lanes are
 //                                   only marked stale, by a capture
 //                                   (`CAPTURE_AT_REST`).
+//   ["sessions", "knowledge", "similar", sid]  sessions that began as this one
+//                                   (`hooks/useSimilarSessions.ts`), asked when
+//                                   the section on the session page is opened.
+//   ["memories", "find" | "one" | "aside", ...]  the Knowledge tab: its search,
+//                                   one opened memory, what is set aside
+//                                   (`terminal/rail/knowledge/useKnowledge.ts`).
+//                                   The memory events refresh them.
 //   ["term", "limits"]             how much of each plan signed in on the host
 //                                   is used (`GET /api/usage-limits`,
 //                                   `terminal/limits/useUsageLimits.ts`). No
@@ -1051,6 +1089,9 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(["groups"]);
     invalidate(["terms"]);
   });
+  // The operator put a terminal somewhere else in its list, or one took the place of the one before it: the order is
+  // in the list of terminals (payload is the rev only).
+  on("term.order", () => invalidate(["terms"]));
   // A link between two sessions was made or taken back (payload is the rev only): the terminals say where they came
   // from, the page of a session names its ways, and a conversation has a line where another one parts. The rows of a
   // named group (`["group-sessions"]`) do not move while they are read.
@@ -1130,6 +1171,18 @@ export function startSseInvalidationBridge(): () => void {
   on("artifact.removed", (p) => {
     shownGate("");
     keptChurned(p);
+  });
+  // The owner said something of a memory, or took it back (payload {kb, id}): at a person's pace, so no gate of its
+  // own. The rows of a session's memories say it too, whichever session is on the page.
+  on("memory.verdict", () => {
+    memoriesGate("memories");
+    invalidate(["sessions", "knowledge"]);
+  });
+  // A live turn got memories (payload {session_id, n}). Every turn of every session does, so it reads only what this
+  // session was given: never ["memories"], where each read is a recall.
+  on("session.memory_served", (p) => {
+    const sid = sidOf(p);
+    if (sid !== null) invalidate(["sessions", "knowledge", "recalls"], (q) => sameSession(q.queryKey[3], sid));
   });
   // What a capture does change under ["memories"], once the hooks that run
   // after session.captured have written it: how often each memory was injected,
@@ -1217,6 +1270,10 @@ export function startSseInvalidationBridge(): () => void {
     // mounted view (an active observer) refetches.
     invalidateSession(["sessions", "files"], sid);
     invalidateSession(["sessions", "commits"], sid);
+    // A turn has ended: what it wrote in the folder of the terminal that is shown, and what is in its uploads. The
+    // event names no terminal: the lists are on the page beside the reads of this session, or not at all.
+    const shown = queryClient.getQueryCache().findAll({ queryKey: ["sessions", "conversation"], type: "active", predicate: (q) => sameSession(q.queryKey[2], sid) });
+    if (shown.length > 0) invalidate(["term", "files"], (q) => q.queryKey[3] === "recent" || q.queryKey[3] === "up");
     // The pull requests an agent opened are read from its captures.
     invalidate(["term", "pulls"]);
     markStale(["sessions"], (q) => {

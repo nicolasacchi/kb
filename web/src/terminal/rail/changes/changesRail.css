@@ -113,6 +113,14 @@
   font-size: var(--fs-xs);
   color: var(--accent);
 }
+.kb-chgrail__open {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 
 /* CHGDIFF — the per-file diff. The collapsed row is unchanged: the name is
    the toggle, reset to look exactly like the plain name it replaces. */

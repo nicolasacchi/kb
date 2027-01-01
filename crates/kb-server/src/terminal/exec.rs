@@ -95,31 +95,51 @@ struct ExecBody {
 /// reads without being seen:
 /// - the line and paragraph separators U+2028 and U+2029;
 /// - the direction marks U+200E, U+200F and U+061C, the embeddings and
-///   overrides U+202A..=U+202E and the isolates U+2066..=U+2069;
-/// - the zero-width characters U+200B..=U+200D, U+2060 and U+FEFF;
-/// - the tag block U+E0000..=U+E007F.
-fn is_refused_char(c: char) -> bool {
+///   overrides U+202A..=U+202E, the isolates U+2066..=U+2069 and the old
+///   format characters U+206A..=U+206F;
+/// - what has no width: the soft hyphen U+00AD, U+034F, U+17B4, U+17B5,
+///   U+180E, U+200B..=U+200D, U+2060..=U+2065, U+FEFF, the marks
+///   U+FFF0..=U+FFFB, U+1BCA0..=U+1BCA3 and U+1D173..=U+1D17A;
+/// - what looks like a space and is none to a shell: U+00A0, U+1680,
+///   U+2000..=U+200A, U+202F, U+205F, U+3000, the fillers U+115F, U+1160,
+///   U+3164 and U+FFA0, and the empty Braille cell U+2800;
+/// - the variation selectors (U+180B..=U+180F, U+FE00..=U+FE0F) and the tag
+///   block with the selectors behind it, U+E0000..=U+E0FFF.
+///
+/// That is every `Default_Ignorable_Code_Point` and every space but U+0020: the
+/// web app's test walks all of Unicode for it.
+pub(super) fn is_refused_char(c: char) -> bool {
     (c.is_control() && c != '\t')
         || matches!(
             c,
-            '\u{2028}'
-                | '\u{2029}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
+            '\u{00A0}'
+                | '\u{00AD}'
+                | '\u{034F}'
                 | '\u{061C}'
-                | '\u{200B}'..='\u{200D}'
-                | '\u{2060}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{1680}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{2000}'..='\u{200F}'
+                | '\u{2028}'..='\u{202F}'
+                | '\u{205F}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3000}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
-                | '\u{E0000}'..='\u{E007F}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
         )
 }
 
 /// The command rule, shared with the runner: not empty after trimming, at
 /// most [`MAX_COMMAND_BYTES`] bytes, and no character [`is_refused_char`]
 /// names. `Err` is the 400 detail; it never repeats the command.
-fn check_command(command: &str) -> Result<(), &'static str> {
+pub(super) fn check_command(command: &str) -> Result<(), &'static str> {
     if command.trim().is_empty() {
         return Err("command is empty");
     }
@@ -160,7 +180,7 @@ fn log_state(state: &str) -> &'static str {
 
 /// The 404 for `[terminal] exec` off. Typed, unlike the disabled tier's
 /// bodiless 404: the caller already passed the gate, so the SPA may say why.
-fn exec_disabled() -> Response<Body> {
+pub(super) fn exec_disabled() -> Response<Body> {
     no_store(Problem::response(
         ERR_TERMINAL_EXEC_DISABLED,
         StatusCode::NOT_FOUND,
@@ -319,18 +339,28 @@ mod tests {
     /// is refused anywhere in a command; its visible neighbours are not.
     #[test]
     fn invisible_and_direction_characters_are_refused() {
-        let refused: [(u32, u32); 11] = [
-            (0x2028, 0x2028),
-            (0x2029, 0x2029),
-            (0x200E, 0x200E),
-            (0x200F, 0x200F),
-            (0x202A, 0x202E),
-            (0x2066, 0x2069),
+        let refused: [(u32, u32); 21] = [
+            (0x00A0, 0x00A0),
+            (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
             (0x061C, 0x061C),
-            (0x200B, 0x200D),
-            (0x2060, 0x2060),
+            (0x115F, 0x1160),
+            (0x1680, 0x1680),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x2000, 0x200F),
+            (0x2028, 0x202F),
+            (0x205F, 0x206F),
+            (0x2800, 0x2800),
+            (0x3000, 0x3000),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
             (0xFEFF, 0xFEFF),
-            (0xE0000, 0xE007F),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
         ];
         for (first, last) in refused {
             for cp in first..=last {
@@ -347,8 +377,10 @@ mod tests {
         }
         // Just outside each range, and ordinary non-ASCII text, still pass.
         for cp in [
-            0x2027u32, 0x202F, 0x200A, 0x2010, 0x2065, 0x206A, 0x061B, 0x061D, 0x205F, 0x2061,
-            0xFEFE, 0xDFFFF, 0xE0080,
+            0x00A1u32, 0x00AC, 0x00AE, 0x034E, 0x0350, 0x061B, 0x061D, 0x115E, 0x1161, 0x167F,
+            0x1681, 0x17B3, 0x17B6, 0x180A, 0x1810, 0x1FFF, 0x2010, 0x2027, 0x2030, 0x205E, 0x2070,
+            0x27FF, 0x2801, 0x2FFF, 0x3001, 0x3163, 0x3165, 0xFDFF, 0xFE10, 0xFEFE, 0xFF00, 0xFF9F,
+            0xFFA1, 0xFFEF, 0xFFFC, 0x1BC9F, 0x1BCA4, 0x1D172, 0x1D17B, 0xDFFFF, 0xE1000,
         ] {
             let c = char::from_u32(cp).unwrap();
             assert!(!is_refused_char(c), "U+{cp:04X}");

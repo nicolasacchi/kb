@@ -457,6 +457,13 @@ pub enum RunnerRequest {
         /// The folder, absolute.
         cwd: String,
     },
+    /// How many files under a folder have what no commit has; the runner answers
+    /// `{files?}`. An older runner answers `bad-request` (unknown variant
+    /// `changed`).
+    Changed {
+        /// The folder, absolute.
+        cwd: String,
+    },
     /// What a separate copy of a project would be; the runner answers
     /// [`TermCopyPlan`]. An older runner answers `bad-request` (unknown variant
     /// `copy_plan`).
@@ -604,6 +611,14 @@ pub enum RunnerRequest {
         id: String,
         /// The runner-minted upload token.
         upload: String,
+    },
+    /// Remove one stored file of a running session's upload area; the runner
+    /// answers [`UploadRemoveData`].
+    UploadRemove {
+        /// Session id.
+        id: String,
+        /// The stored file name.
+        name: String,
     },
     /// List one directory of a session's working area (FXLS); the runner
     /// answers [`TermLsAnswer`].
@@ -802,8 +817,8 @@ pub enum RunnerRequest {
     /// the nested shape the daemon reads as `pause::MemoryReply`. Every figure
     /// the host cannot read is `null` or absent, never zero. `detail_ids` only
     /// adds the `tmux` block for those ids (one process per id); the daemon
-    /// never sends it. An older runner answers `bad-request` (unknown variant
-    /// `memory`).
+    /// sends it only when a route asks about the input box of those ids. An
+    /// older runner answers `bad-request` (unknown variant `memory`).
     Memory {
         /// Terminals to add the `tmux` detail block for (at most 64).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -927,6 +942,103 @@ pub enum RunnerRequest {
         w: u16,
         /// Its height.
         h: u16,
+    },
+    /// Whether programs of these names are on the PATH of a run (RUNS). This op
+    /// and the eight below answer the types of `terminal::runs`; an older runner
+    /// answers `bad-request` (unknown variant).
+    RunPrograms {
+        /// The names.
+        names: Vec<String>,
+    },
+    /// Run commands in a small terminal of their own.
+    RunStart {
+        /// Session id.
+        id: String,
+        /// The key of the block.
+        block: String,
+        /// The shell.
+        shell: ExecShell,
+        /// The one step is a script.
+        script: bool,
+        /// The exact texts.
+        steps: Vec<Hidden>,
+        /// Grid columns.
+        cols: u16,
+        /// Grid rows.
+        rows: u16,
+        /// Light or dark.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+    },
+    /// The runs of a session.
+    RunList {
+        /// Session id.
+        id: String,
+    },
+    /// Go on in the shell of a run whose command failed.
+    RunGo {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+        /// The number of the first command to run.
+        from: u32,
+        /// The texts of that one and of all after it.
+        steps: Vec<Hidden>,
+    },
+    /// Stop a run.
+    RunStop {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+    },
+    /// Stop a run if it is at work, and forget it.
+    RunClose {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+    },
+    /// Give the terminal of a run another size.
+    RunSize {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+        /// Grid columns.
+        cols: u16,
+        /// Grid rows.
+        rows: u16,
+    },
+    /// The end of the output of a run.
+    RunText {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+    },
+    /// `stream` for the terminal of a run.
+    RunStream {
+        /// Session id.
+        id: String,
+        /// The run.
+        run: String,
+        /// As in `stream`.
+        #[serde(default)]
+        from: Option<u64>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mseq: Option<u64>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
+        /// As in `stream`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<StreamProfile>,
     },
 }
 
@@ -1244,6 +1356,16 @@ pub struct UploadAppendData {
     pub received: u64,
 }
 
+/// Success payload for `upload_remove`. Mirrors `kb-term`'s type; the size is
+/// not read here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UploadRemoveData {
+    /// The stored name that was removed.
+    pub name: String,
+    /// The stored files still there that hold the same bytes.
+    pub same: Vec<String>,
+}
+
 /// Success payload for `upload_commit`. Mirrors `kb-term`'s `FileData`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileData {
@@ -1494,6 +1616,25 @@ pub struct TermChangedFile {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub count: Option<u32>,
     pub stamp: String,
+}
+
+// One terminal in the answer of `GET /api/terms/typed`: whether the input box of
+// its agent holds text. The text itself never leaves the runner.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermTyped {
+    pub id: String,
+    // `null`: the runner does not know this screen. That is not "empty".
+    pub typed: Option<bool>,
+}
+
+// The answer of `GET /api/terms/typed`. `available: false`: the runner is too old
+// to look at a screen.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermTypedAnswer {
+    pub available: bool,
+    pub terms: Vec<TermTyped>,
 }
 
 // The answer of `GET /api/terms/{id}/changes`: the runner's `fs_changes` data
@@ -2259,6 +2400,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_place.json"),
             ),
             (
+                "req_changed",
+                include_str!("../../../kb-term/tests/golden/req_changed.json"),
+            ),
+            (
                 "req_copy_plan",
                 include_str!("../../../kb-term/tests/golden/req_copy_plan.json"),
             ),
@@ -2317,6 +2462,10 @@ mod tests {
             (
                 "req_upload_abort",
                 include_str!("../../../kb-term/tests/golden/req_upload_abort.json"),
+            ),
+            (
+                "req_upload_remove",
+                include_str!("../../../kb-term/tests/golden/req_upload_remove.json"),
             ),
             (
                 "req_fs_ls",
@@ -2488,6 +2637,16 @@ mod tests {
                 "harness {i} must line up with kb_core::sessions::HARNESSES"
             );
         }
+    }
+
+    #[test]
+    fn upload_remove_reads_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/upload_remove_data.json");
+        let data: UploadRemoveData = serde_json::from_str(golden).expect("golden");
+        assert_eq!(data.name, "0123456789ab-notes.md");
+        assert_eq!(data.same, ["0123456789ab-other.md"]);
+        // Without the list nothing says whose the copy in kb still is.
+        assert!(serde_json::from_str::<UploadRemoveData>("{\"name\":\"a\"}").is_err());
     }
 
     #[test]

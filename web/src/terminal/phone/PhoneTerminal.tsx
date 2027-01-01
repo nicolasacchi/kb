@@ -456,12 +456,15 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     term.options.disableStdin = true;
     const ta = term.textarea;
     const prev = ta
-      ? { readOnly: ta.readOnly, inputMode: ta.inputMode, tabIndex: ta.tabIndex }
+      ? { readOnly: ta.readOnly, inputMode: ta.inputMode, tabIndex: ta.tabIndex, disabled: ta.disabled }
       : null;
     if (ta) {
       ta.readOnly = true;
       ta.inputMode = "none";
       ta.tabIndex = -1;
+      // xterm focuses it on every press. That took the focus from the input that has the soft keyboard: a tap
+      // closed the keyboard and asked for it again, and the two could end with it closed.
+      ta.disabled = true;
     }
     return () => {
       // The terminal outlives this view: give it back as we found it. (It may
@@ -475,6 +478,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         ta.readOnly = prev.readOnly;
         ta.inputMode = prev.inputMode;
         ta.tabIndex = prev.tabIndex;
+        ta.disabled = prev.disabled;
       }
     };
   }, [term, hostRef]);
@@ -767,6 +771,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           }}
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           readMode={conv.offered ? { on: mode === "read", toggle: () => requestMode(mode === "read" ? "watch" : "read") } : undefined}
+          toDock={mode === "read" ? () => onMode("watch") : undefined}
           onPanels={openPanels ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
           endRemove={props.endRemove}

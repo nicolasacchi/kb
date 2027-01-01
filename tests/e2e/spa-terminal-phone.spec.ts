@@ -1026,6 +1026,25 @@ test.describe("FUPHONELINKS tap to open @phone", () => {
     await popup.close();
     expect(stats.inputs).toEqual([]);
   });
+
+  test("a real tap on a labelled link opens the address behind the label, and no dialog asks", async ({ page }) => {
+    await page.context().route("https://example.com/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<title>ok</title>" }));
+    const asked: string[] = [];
+    page.on("dialog", (d) => {
+      asked.push(d.message());
+      void d.dismiss();
+    });
+    const label = "https://label.invalid/";
+    const stats = await openPhone(page, { total: 200, seedLines: 200, tailText: `\x1b]8;;${URL_TEXT}\x07${label} ${URL_TEXT}\x1b]8;;\x07\r\n` });
+    const p = await urlPoint(page);
+    const popupP = page.context().waitForEvent("page");
+    await page.touchscreen.tap(p.x, p.y);
+    const popup = await popupP;
+    await expect.poll(() => popup.url(), { timeout: 15_000 }).toBe(URL_TEXT);
+    await popup.close();
+    expect(asked).toEqual([]);
+    expect(stats.inputs).toEqual([]);
+  });
 });
 
 // The scroller captures the pointer, so only it knows a tap on a picture from a drag that starts there.
@@ -1436,7 +1455,7 @@ test.describe("BSHELL phone tab sheet @phone", () => {
     await expect(page.locator('[data-testid="conv-rail"]')).toHaveCount(0);
     await handle.click();
     await expect(handle).toHaveAttribute("aria-expanded", "true");
-    await expect(page.locator('[data-testid="term-sheet"] [role="tab"]')).toHaveCount(8);
+    await expect(page.locator('[data-testid="term-sheet"] [role="tab"]')).toHaveCount(6);
     await expect(page.locator('[data-testid="conv-rail"]')).toBeVisible();
     await handle.click();
     await expect(page.locator('[data-testid="conv-rail"]')).toHaveCount(0);
@@ -1477,6 +1496,31 @@ test.describe("PHIN0 phone direct typing @phone", () => {
     await tapGrid(page);
     await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("data-kb-term-input") ?? false)).toBe(true);
     expect(stats.inputs).toEqual([]);
+  });
+
+  // A headless browser has no soft keyboard: a shorter viewport stands for it, and the focus events for what it does.
+  test("a tap leaves the focus alone while the keyboard is up, and asks for it again once it is down", async ({ page }) => {
+    await direct(page, true);
+    const whole = page.viewportSize()!;
+    await tapGrid(page);
+    await expect(page.locator(PROXY)).toBeFocused();
+    await page.evaluate((sel) => {
+      const log: string[] = [];
+      (window as unknown as { __focus: string[] }).__focus = log;
+      for (const t of ["blur", "focus"]) document.querySelector(sel)!.addEventListener(t, () => log.push(t));
+      document.addEventListener("click", () => log.push("click"));
+    }, PROXY);
+    const log = (): Promise<string[]> => page.evaluate(() => (window as unknown as { __focus: string[] }).__focus);
+    const forget = (): Promise<void> => page.evaluate(() => void (window as unknown as { __focus: string[] }).__focus.splice(0));
+    await page.setViewportSize({ width: whole.width, height: whole.height - 200 });
+    await page.waitForTimeout(800); // longer than a keyboard takes to come up
+    await tapGrid(page);
+    await expect.poll(log).toEqual(["click"]);
+    await forget();
+    await page.setViewportSize(whole);
+    await tapGrid(page);
+    await expect.poll(log).toEqual(["blur", "focus", "click"]);
+    await expect(page.locator(PROXY)).toBeFocused();
   });
 
   test("inserted text reaches the pty as input frames", async ({ page }) => {

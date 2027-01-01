@@ -57,6 +57,7 @@ fn kb_section(path: std::path::PathBuf) -> KbSection {
 /// "the gate never touched the runner", plus the raw request lines so
 /// relay payloads can be asserted per test.
 struct FakeRunner {
+    /// Without the pings: the daemon asks one by itself once it saw a list.
     conns: Arc<AtomicUsize>,
     reqs: Arc<Mutex<Vec<serde_json::Value>>>,
     socket: std::path::PathBuf,
@@ -103,7 +104,7 @@ fn spawn_fake(
                 Ok(v) => v,
                 Err(_) => return,
             };
-            counter.fetch_add(1, Ordering::SeqCst);
+            let counter = counter.clone();
             let replies = replies.clone();
             let sink = sink.clone();
             tokio::spawn(async move {
@@ -114,6 +115,9 @@ fn spawn_fake(
                 }
                 let parsed: serde_json::Value =
                     serde_json::from_str(line.trim()).unwrap_or_default();
+                if parsed["op"] != "ping" {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
                 let reply = scripted_reply(
                     &replies,
                     &parsed,
@@ -288,19 +292,43 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
             "/api/terms/search/past",
             Some("{\"text\":\"needle\"}"),
         ),
+        (
+            "POST",
+            "/api/terms/order",
+            Some("{\"term\":\"a1\",\"before\":\"b1\",\"rows\":[]}"),
+        ),
+        (
+            "POST",
+            "/api/terms/order/automatic",
+            Some("{\"blocks\":[\"project:p\"]}"),
+        ),
         ("GET", "/api/terms/turns", None),
         (
             "POST",
             "/api/terms/turns/abcd1234",
             Some("{\"act\":\"stop\"}"),
         ),
+        ("GET", "/api/terms/typed?ids=abcd1234", None),
         ("GET", "/api/terms/move/s1", None),
+        ("GET", "/api/terms/restart", None),
+        ("GET", "/api/terms/restart/abcd1234", None),
+        ("POST", "/api/terms/restart/reopen", Some("{}")),
+        ("POST", "/api/terms/restart/go-on", Some("{}")),
+        ("POST", "/api/terms/restart/done", None),
+        ("PUT", "/api/terms/restart/auto", Some("{\"on\":true}")),
         ("POST", "/api/terms/move/s1", Some("{\"seen\":\"m1\"}")),
+        (
+            "DELETE",
+            "/api/terms/abcd1234/files/0123456789ab-a.md",
+            None,
+        ),
     ];
     for (m, path, body) in routes {
         let mut req = match m {
             "GET" => c.get(format!("{}{}", base_url(addr), path)),
+            "DELETE" => c.delete(format!("{}{}", base_url(addr), path)),
             "PATCH" => c.patch(format!("{}{}", base_url(addr), path)),
+            "PUT" => c.put(format!("{}{}", base_url(addr), path)),
             _ => c.post(format!("{}{}", base_url(addr), path)),
         }
         .header("Origin", origin.clone())
@@ -901,11 +929,7 @@ async fn absent_origin_with_intent_is_admitted_on_get() {
         assert_eq!(resp.status().as_u16(), 200, "GET {suffix}, no Origin");
     }
     let before = fake.conns.load(Ordering::SeqCst);
-    // The list read dials twice (the rows, then the capability ping); every other GET once.
-    assert_eq!(
-        before, 5,
-        "each admitted GET dialled the runner once, the list twice"
-    );
+    assert_eq!(before, 4, "each admitted GET dialled the runner once");
     let resp = c
         .get(format!("{}/api/terms", base_url(addr)))
         .send()
@@ -956,8 +980,8 @@ async fn get_gate_table_over_every_get_route() {
         assert_eq!(resp.status().as_u16(), 200, "{suffix} own origin");
     }
     let admitted = fake.conns.load(Ordering::SeqCst);
-    // 4 suffixes x 4 admitted GETs, plus one capability ping behind each of the 4 list reads (FSR2).
-    assert_eq!(admitted, 20);
+    // 4 suffixes x 4 admitted GETs; the pings behind the list reads are not counted.
+    assert_eq!(admitted, 16);
 
     for suffix in ["", "/abcd1234/read", "/abcd1234/history", "/abcd1234/grid"] {
         // Refused: no intent (with and without an Origin).
@@ -2105,18 +2129,17 @@ async fn every_relay_carries_the_exact_runner_request() {
             (200..300).contains(&status),
             "{method} {suffix} must succeed, got {status}"
         );
-        fake.reqs.lock().unwrap()[before..].to_vec()
+        // Without the pings: the daemon asks one by itself once it saw a list.
+        let mut asked = fake.reqs.lock().unwrap()[before..].to_vec();
+        asked.retain(|r| r["op"] != "ping");
+        asked
     }
     let id = TERM_ID;
     let open = serde_json::json!({"op": "viewer_open", "id": id, "viewer": "spa"});
 
     assert_eq!(
         drive(&fake, addr, "GET", "", "").await,
-        // The rows, then the capability ping (FSR2).
-        vec![
-            serde_json::json!({"op": "list"}),
-            serde_json::json!({"op": "ping"})
-        ]
+        vec![serde_json::json!({"op": "list"})]
     );
     assert_eq!(
         drive(
@@ -2627,6 +2650,11 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/turns".to_string());
     // Whether a session outside kb can be moved here.
     v.push("/move/s1".to_string());
+    // Whether an input box holds text: static, the same gate.
+    v.push("/typed?ids=abcd1234".to_string());
+    // What the last restart of the machine closed, and one of them in full.
+    v.push("/restart".to_string());
+    v.push("/restart/abcd1234".to_string());
     v
 }
 
@@ -5370,6 +5398,255 @@ async fn a_terminal_that_goes_on_from_a_session_starts_where_that_one_stands() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
 }
 
+// invariant:4 what opens a terminal again after a restart is of the terminal tier
+#[tokio::test]
+async fn the_presses_after_a_restart_have_the_gate_of_the_tier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let c = client();
+    let evil = "https://evil.example";
+    for (with_token, origin, intent, urn) in [
+        (false, None, true, "terminal-origin-refused"),
+        (false, Some(evil), true, ""),
+        (false, Some(""), false, "terminal-intent-required"),
+        (true, Some(""), true, "terminal-token-refused"),
+    ] {
+        let (on, addr) = boot(enabled_terminal(), &fake, with_token).await;
+        for (method, act, body) in RESTART_PRESSES {
+            let url = format!("{}/api/terms/restart/{act}", base_url(addr));
+            let mut req = c.request(method.parse().unwrap(), url).body(*body);
+            if let Some(origin) = origin {
+                let own = origin_header(addr);
+                req = req.header("Origin", if origin.is_empty() { &own } else { origin });
+            }
+            if intent {
+                req = req.header("x-kb-intent", "terminal");
+            }
+            if with_token {
+                req = req.header("Authorization", format!("Bearer {FIXTURE_TOKEN}"));
+            }
+            let (status, text) = body_text(req.send().await.unwrap()).await;
+            assert_eq!(status, 403, "{act} {urn}: {text}");
+            assert_problem(&text, urn);
+        }
+        assert!(find_file(on.path(), "term-restart.json").is_none());
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+/// `(method, last part of the path, body)`.
+const RESTART_PRESSES: &[(&str, &str, &str)] = &[
+    ("POST", "reopen", "{}"),
+    ("POST", "go-on", "{}"),
+    ("POST", "done", ""),
+    ("PUT", "auto", "{\"on\":true}"),
+];
+
+// ---------------------------------------------------------------------------
+// `/api/terms/order` — the operator's own order of the terminals. The rules are
+// unit-tested beside the store.
+// ---------------------------------------------------------------------------
+
+/// A press on the page: `(status, answer)`.
+async fn order_page(
+    c: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let req = c
+        .post(format!("{}/api/terms/order{path}", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .json(&body);
+    let (status, text) = body_text(req.send().await.unwrap()).await;
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+fn order_move() -> serde_json::Value {
+    let row = |term: &str| serde_json::json!({"term": term, "block": "project:proj"});
+    serde_json::json!({
+        "term": "bbbb2222",
+        "before": "aaaa1111",
+        "rows": [row("aaaa1111"), row("bbbb2222")],
+    })
+}
+
+/// The whole project `proj` goes above another one.
+fn block_move() -> serde_json::Value {
+    serde_json::json!({
+        "block": "project:proj",
+        "before": "project:other",
+        "blocks": ["project:other", "project:proj"],
+    })
+}
+
+// invariant:4 the operator's own order of the terminals is of the terminal tier
+#[tokio::test]
+async fn the_order_routes_have_the_gate_of_the_tier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let c = client();
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let evil = "https://evil.example".to_string();
+    for (with_token, origin, intent, urn) in [
+        (false, None, true, "terminal-origin-refused"),
+        (false, Some(evil), true, ""),
+        (
+            false,
+            Some(String::new()),
+            false,
+            "terminal-intent-required",
+        ),
+        (true, Some(String::new()), true, "terminal-token-refused"),
+    ] {
+        let (on, addr) = boot(enabled_terminal(), &fake, with_token).await;
+        let clear = serde_json::json!({"blocks": ["project:proj"]});
+        let by_name = serde_json::json!({"blocks": [], "by_name": true});
+        for (path, body) in [
+            ("", order_move()),
+            ("", block_move()),
+            ("/automatic", clear),
+            ("/automatic", by_name),
+        ] {
+            let url = format!("{}/api/terms/order{path}", base_url(addr));
+            let mut req = c.post(url).json(&body);
+            if let Some(origin) = &origin {
+                let own = origin_header(addr);
+                let origin = if origin.is_empty() { &own } else { origin };
+                req = req.header("Origin", origin);
+            }
+            if intent {
+                req = req.header("x-kb-intent", "terminal");
+            }
+            if with_token {
+                req = req.header("Authorization", &token);
+            }
+            let (status, text) = body_text(req.send().await.unwrap()).await;
+            assert_eq!(status, 403, "{path} {urn}: {text}");
+            assert_problem(&text, urn);
+        }
+        assert!(find_file(on.path(), "term-order.json").is_none());
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_moved_terminal_keeps_its_place_when_its_session_starts_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let list = |ids: [&str; 2]| {
+        let mut v: serde_json::Value = serde_json::from_str(&list_reply(&ids)).unwrap();
+        v["data"][1]["resume_sid"] = "synthetic-b".into();
+        // The names of the daemon's own fields, from a runner that has some too.
+        v["data"][0]["order_at"] = 77.into();
+        v["data"][0]["order_fixed"] = true.into();
+        v.to_string()
+    };
+    let launched = r#"{"id":"cccc3333","harness":"omp"}"#;
+    let replies = [
+        ("list".to_string(), list(["aaaa1111", "bbbb2222"])),
+        ("launch".to_string(), ok_reply(launched)),
+    ];
+    let fake = spawn_fake(tmp.path(), replies.into());
+    let (on, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let rows = || async {
+        let req = c.get(format!("{}/api/terms", base_url(addr)));
+        let resp = req.header("x-kb-intent", "terminal").send().await.unwrap();
+        let v: serde_json::Value = resp.json().await.unwrap();
+        v["terms"].as_array().unwrap().clone()
+    };
+    let before = rows().await;
+    assert_eq!(before[0]["order_fixed"], false);
+    assert!(before[0].get("order_at").is_none());
+
+    let (status, answer) = order_page(&c, addr, "", order_move()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer["rev"].as_u64().unwrap() >= 1);
+    let now = rows().await;
+    assert_eq!(now[0]["order_fixed"], true);
+    let at = |row: &serde_json::Value| row["order_at"].as_u64().unwrap();
+    assert!(at(&now[1]) < at(&now[0]), "{now:?}");
+
+    // It is started again: a new terminal, in the same place. The runner's list
+    // has it a moment later, and the first one is over by then.
+    let body = serde_json::json!({
+        "harness": "omp", "cwd": "/work/proj",
+        "resume_sid": "synthetic-b", "second_copy": true,
+    });
+    let (status, text) = body_text(post_launch(&c, addr, &body.to_string()).await).await;
+    assert_eq!(status, 201, "{text}");
+    let file = find_file(on.path(), "term-order.json").unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let chains: Vec<u64> = doc["chains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_u64().unwrap())
+        .collect();
+    let of = |term: &str| doc["terms"][term]["chain"].as_u64().unwrap();
+    // The first one still runs here, so the second stands directly after it.
+    assert_eq!(chains, [of("bbbb2222"), of("cccc3333"), of("aaaa1111")]);
+
+    // One that names no session says which terminal it is started in place of.
+    let fresh = r#"{"harness":"omp","cwd":"/work/proj","place_of":"aaaa1111"}"#;
+    assert_eq!(post_launch(&c, addr, fresh).await.status(), 201);
+    let bad = r#"{"harness":"omp","cwd":"/work/proj","place_of":"/w"}"#;
+    assert_eq!(post_launch(&c, addr, bad).await.status(), 400);
+    let sent = fake.reqs.lock().unwrap().clone();
+    assert!(sent.iter().all(|req| req.get("place_of").is_none()));
+
+    // A body that names no row, or a path, is not read.
+    for bad in [
+        serde_json::json!({"term": "a1", "before": "b1", "rows": []}),
+        serde_json::json!({"term": "a1", "before": "b1", "after": "b1", "rows": [
+            {"term": "a1", "block": "project:p"}, {"term": "b1", "block": "project:p"},
+        ]}),
+        serde_json::json!({"term": "a1", "before": "b1", "rows": [
+            {"term": "a1", "block": "project:/w/p"}, {"term": "b1", "block": "project:p"},
+        ]}),
+    ] {
+        assert_eq!(order_page(&c, addr, "", bad.clone()).await.0, 400, "{bad}");
+    }
+
+    let clear = serde_json::json!({"blocks": ["project:proj"]});
+    assert_eq!(order_page(&c, addr, "/automatic", clear).await.0, 200);
+    assert_eq!(rows().await[0]["order_fixed"], false);
+
+    // A whole project is moved by the same route. Its rows say where it stands.
+    assert!(rows().await[0].get("order_block").is_none());
+    let (status, answer) = order_page(&c, addr, "", block_move()).await;
+    assert_eq!(status, 200, "{answer}");
+    let row = &rows().await[0];
+    assert_eq!(row["order_block"], 0);
+    assert_eq!(row["order_fixed"], false);
+    let mut path = block_move();
+    path["blocks"][0] = "project:/w/other".into();
+    path["before"] = "project:/w/other".into();
+    let both = serde_json::json!({
+        "term": "aaaa1111", "block": "project:proj", "before": "project:other",
+        "blocks": ["project:other", "project:proj"],
+    });
+    for bad in [path, both] {
+        assert_eq!(order_page(&c, addr, "", bad.clone()).await.0, 400, "{bad}");
+    }
+    let nothing = serde_json::json!({"blocks": []});
+    assert_eq!(order_page(&c, addr, "/automatic", nothing).await.0, 400);
+    let by_name = serde_json::json!({"blocks": [], "by_name": true});
+    assert_eq!(order_page(&c, addr, "/automatic", by_name).await.0, 200);
+    assert!(rows().await[0].get("order_block").is_none());
+
+    // A file that cannot be read is left as it is, and the list goes on without it.
+    std::fs::write(&file, "{").unwrap();
+    let (status, answer) = order_page(&c, addr, "", order_move()).await;
+    assert_eq!(status, 500);
+    assert_eq!(answer["type"], "urn:kb:errors:term-order-corrupt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    let row = &rows().await[0];
+    assert!(row.get("order_fixed").is_none() && row.get("order_at").is_none());
+}
+
 // ---------------------------------------------------------------------------
 // kbt2 CMDSTORE — `/api/terms/commands`, the daemon-owned command-catalogue
 // overlay. Same gate as every terminal route; the fake runner is only here so
@@ -6201,6 +6478,84 @@ async fn keep_route_gate_matrix_refuses_before_the_runner_is_dialled() {
         0,
         "a refused request must never dial the runner"
     );
+}
+
+/// `DELETE /api/terms/{id}/files/{name}` (FILEDELETE): the same gate, before
+/// the id and the name are looked at.
+#[tokio::test]
+async fn file_delete_gate_matrix_refuses_before_the_runner_is_dialled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let own = origin_header(addr);
+    let url = |id: &str, name: &str| format!("{}/api/terms/{id}/files/{name}", base_url(addr));
+    let good = url(TERM_ID, "0123456789ab-a.md");
+    let bearer = format!("Bearer {FIXTURE_TOKEN}");
+    let intent = ("x-kb-intent", "terminal");
+    let rows = [
+        // Loopback does not bypass.
+        (good.as_str(), vec![intent], "terminal-origin-refused"),
+        (
+            good.as_str(),
+            vec![intent, ("Origin", "https://evil.example")],
+            "origin-refused",
+        ),
+        (
+            good.as_str(),
+            vec![("Origin", own.as_str())],
+            "terminal-intent-required",
+        ),
+        (
+            good.as_str(),
+            vec![("Origin", own.as_str()), ("x-kb-intent", "nope")],
+            "terminal-intent-required",
+        ),
+        (
+            good.as_str(),
+            vec![
+                ("Origin", own.as_str()),
+                intent,
+                ("Authorization", bearer.as_str()),
+            ],
+            "terminal-token-refused",
+        ),
+    ];
+    for (url, headers, urn) in rows {
+        let mut req = client().delete(url);
+        for (name, value) in &headers {
+            req = req.header(*name, *value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{headers:?}");
+        let (_s, text) = body_text(resp).await;
+        assert_problem(&text, urn);
+    }
+    // Refused by the gate, so it is not told that the id is wrong.
+    let resp = client()
+        .delete(url("BAD_ID", "x"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    // Admitted, and refused for what it names.
+    for (id, name) in [
+        ("BAD_ID", "0123456789ab-a.md"),
+        (TERM_ID, ".tmp-up-a"),
+        (TERM_ID, "a%2Fb"),
+        (TERM_ID, "..%2Fx"),
+        (TERM_ID, "a%20b"),
+    ] {
+        let resp = client()
+            .delete(url(id, name))
+            .header("Origin", own.clone())
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{id} {name}");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
 }
 
 // ---------------------------------------------------------------------

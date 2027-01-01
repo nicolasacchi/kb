@@ -1,10 +1,11 @@
 import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { admitFiles, chooseList, expectTouch, forYouRow, layer, nameOf, openFiles, openProject, project, sentRow } from "./fixtures/files-tab";
 import { quadPng } from "./spa-terminal-gfx-lib";
 
-// FILESTAB - the Files tab as one simple list of lists: what the session showed, what changed in its folder, what is
-// attached, what is kept, and that a file opens where one stands. Every read is mocked with synthetic names and bytes.
+// FILESTAB - one file of the Files tab: a document of the session, a file the agent wrote, a file he sent. Each opens
+// where one stands, and closing it comes back to its row. The two lists are in `spa-terminal-files-two-lists.spec.ts`. Every read is mocked with synthetic names and bytes.
 // CHROMIUM only. On the phone Back is the page's own `history.back()` with CloseWatcher taken away (what the swipe does
 // on iOS); a real phone is still to be tried by hand.
 
@@ -16,13 +17,8 @@ const LONG = "a-rather-long-file-name-without-any-place-to-break-it-in-the-middl
 
 async function stub(page: Page, harness = "claude"): Promise<{ reads: { url: string; intent: string | undefined }[] }> {
   const wire = { reads: [] as { url: string; intent: string | undefined }[] };
-  await installFakeTerminal(page, { total: 300, seedLines: 100, harness });
-  await page.route("**/api/identity", async (route) => {
-    const res = await route.fetch();
-    const j = (await res.json()) as Record<string, unknown>;
-    const terminal = { ...(j.terminal as object | null), files: { kb: "files", federated: false } };
-    await route.fulfill({ response: res, json: { ...j, terminal, terminal_admitted: true } });
-  });
+  await installFakeTerminal(page, { total: 300, seedLines: 100, harness, fileDelete: true });
+  await admitFiles(page, true);
   await page.route("**/api/kbs", (route) => route.fulfill(json([{ name: "notes", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }])));
   await page.route(new RegExp(`/api/sessions/${SID}/memories`), (route) =>
     route.fulfill(
@@ -34,6 +30,14 @@ async function stub(page: Page, harness = "claude"): Promise<{ reads: { url: str
       }),
     ),
   );
+  const iso = (ago: number): string => new Date((NOW - ago) * 1000).toISOString();
+  const turn = (n: number, role: string, ago: number, items: unknown[]) => ({ id: `t-${String(n).padStart(12, "0")}`, ordinal: n, role, ts: iso(ago), sidechain: false, agent_id: null, items, raw_lines: [n] });
+  const wrote = { item: "ToolCall", name: "Write", kind: "other", headline: "", input_view: { kind: "Small", pretty: "" }, result: { preview: "", is_error: false, raw: "" }, unpaired: false, path_for_link: `/synthetic/docs/${LONG}` };
+  await page.route(`**/api/sessions/${SID}/view*`, (route) => {
+    if (new URL(route.request().url()).searchParams.get("fields") !== "turns") return route.fallback();
+    const turns = [turn(1, "human", 120, [{ item: "Prose", text: "write it down" }]), turn(2, "assistant", 50, [wrote, { item: "Prose", text: `It is in docs/${LONG}.` }])];
+    return route.fulfill(json({ grammar: "session-view/1", session_id: SID, turns }));
+  });
   // The page opens in a tab of its own, which the routes of this one do not reach.
   await page.context().route(/\/a\/notes\/handoff\/draft\.html/, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<h1>The draft</h1>" }));
   await page.route(/\/api\/terms\/files\/kept(\?|$)/, (route) =>
@@ -58,8 +62,8 @@ async function stub(page: Page, harness = "claude"): Promise<{ reads: { url: str
   return wire;
 }
 
-const layer = (page: Page) => page.locator('[data-testid="see-layer"]');
-const changed = (page: Page) => page.locator('[data-testid="agent-recent-row"]');
+/** The file the agent wrote and named. */
+const written = (page: Page) => forYouRow(page).filter({ hasText: LONG });
 
 for (const harness of ["claude", "omp"]) {
   test.describe(`FILESTAB on the computer (${harness})`, () => {
@@ -67,14 +71,15 @@ for (const harness of ["claude", "omp"]) {
       await page.setViewportSize({ width: 1280, height: 720 });
     });
 
-    test("a draft of the session is listed and opens its page in kb; a memory is not listed", async ({ page }) => {
+    test("a draft of the session is listed and opens here, with the way to its page in kb; a memory is not listed", async ({ page }) => {
       await stub(page, harness);
-      await page.goto(`${BASE}/term/${TERM_ID}`);
-      await page.locator('[data-testid="term-tab-files"]').click({ timeout: 20_000 });
-      const shown = page.locator('[data-testid="shown-row"]');
-      await expect(shown).toHaveCount(1);
-      await expect(shown).toContainText("notes · draft 12m ago");
-      const link = shown.getByRole("link", { name: "Synthetic draft" });
+      await openFiles(page, { list: "foryou" });
+      await expect(forYouRow(page)).toHaveCount(2);
+      await expect(forYouRow(page).filter({ hasText: "Synthetic memory" })).toHaveCount(0);
+      const draft = forYouRow(page).filter({ hasText: "Synthetic draft" });
+      await expect(draft).toContainText("Draft in kb 12m ago");
+      await nameOf(draft).click();
+      const link = layer(page).getByRole("link", { name: "Open in kb" });
       await expect(link).toHaveAttribute("href", "/a/notes/handoff/draft.html");
       const opened = page.waitForEvent("popup");
       await link.click();
@@ -83,11 +88,10 @@ for (const harness of ["claude", "omp"]) {
       expect(new URL(page.url()).pathname).toContain(TERM_ID);
     });
 
-    test("a Markdown file of the folder opens here, drawn; Escape closes it and nothing else", async ({ page }) => {
+    test("a Markdown file the agent wrote opens here, drawn; Escape closes it and nothing else", async ({ page }) => {
       const wire = await stub(page, harness);
-      await page.goto(`${BASE}/term/${TERM_ID}`);
-      await page.locator('[data-testid="term-tab-files"]').click({ timeout: 20_000 });
-      const name = changed(page).locator('[data-act="name"]');
+      await openFiles(page, { list: "foryou" });
+      const name = nameOf(written(page));
       await name.click();
       await expect(layer(page).locator("strong")).toHaveText("strong", { timeout: 15_000 });
       expect(wire.reads).toHaveLength(1);
@@ -97,6 +101,31 @@ for (const harness of ["claude", "omp"]) {
       await expect(layer(page)).toHaveCount(0);
       await expect(page.locator('[data-testid="files-rail"]')).toBeVisible();
       await expect(name).toBeFocused();
+    });
+
+    test("FILEDELETE the bin of a sent file asks, deletes it, and the row leaves", async ({ page }) => {
+      await stub(page, harness);
+      let there = true;
+      const sent: { url: string; intent: string | undefined }[] = [];
+      await page.route(new RegExp(`/api/terms/${TERM_ID}/ls\\?.*root=up`), (route) => route.fulfill(json(listing("up", "/run/synthetic/up", there ? [file("111111111111-notes.txt")] : []))));
+      await page.route(`**/api/terms/${TERM_ID}/files/*`, (route) => {
+        expect(route.request().method()).toBe("DELETE");
+        there = false;
+        sent.push({ url: new URL(route.request().url()).pathname, intent: route.request().headers()["x-kb-intent"] });
+        return route.fulfill(json({ name: "111111111111-notes.txt", kb: "removed" }));
+      });
+      await openFiles(page, { list: "sent" });
+      const bin = sentRow(page).getByRole("button", { name: "Delete notes.txt" });
+      await bin.click();
+      const ask = page.getByRole("dialog", { name: "Delete notes.txt?" });
+      await expect(ask).toContainText("What " + (harness === "omp" ? "omp" : "Claude") + " has read stays in its conversation.");
+      await ask.getByRole("button", { name: "Keep it" }).click();
+      await expect(ask).toHaveCount(0);
+      expect(sent).toEqual([]);
+      await bin.click();
+      await ask.getByRole("button", { name: "Delete" }).click();
+      await expect(sentRow(page)).toHaveCount(0);
+      expect(sent).toEqual([{ url: `/api/terms/${TERM_ID}/files/111111111111-notes.txt`, intent: "terminal" }]);
     });
   });
 }
@@ -113,28 +142,32 @@ test.describe("FILESTAB on a phone", () => {
     await page.locator('[data-testid="term-sheet-handle"]').click({ timeout: 20_000 });
     await page.locator('[data-testid="term-tab-files"]').click();
     const rail = page.locator('[data-testid="files-rail"]');
-    await expect(rail.locator('[data-testid="kept-row"]')).toHaveCount(1);
-    await expect(rail.locator('[data-testid="attached-row"]')).toHaveCount(1);
-    await expect(rail.locator('[data-testid="shown-row"]')).toHaveCount(1);
-    await rail.getByText("Browse folders", { exact: true }).click();
-    await rail.getByText("Add link or text", { exact: true }).click();
-    await expect(rail.locator('[data-testid="files-entry"]')).toHaveCount(2);
-
-    const controls = rail.locator('button, a, summary, label, textarea, input:not([type="checkbox"]):not([hidden])');
-    const n = await controls.count();
-    expect(n).toBeGreaterThan(20);
-    for (let i = 0; i < n; i += 1) {
-      const el = controls.nth(i);
-      const what = (await el.evaluate((e) => e.outerHTML)).slice(0, 120);
-      const box = (await el.boundingBox())!;
-      expect(box, what).not.toBeNull();
-      expect(box.height, what).toBeGreaterThanOrEqual(43.5);
-      expect(box.x + box.width, what).toBeLessThanOrEqual(361);
-    }
-    expect(await rail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await chooseList(page, "sent");
+    await expect(sentRow(page)).toHaveCount(1);
+    await rail.locator('[data-testid="files-add"]').click();
+    // The switch, Add and what it opens, the row with its two buttons, the foot.
+    await expectTouch(rail, 360, 11);
+    await rail.locator('[data-act="add-text"]').click();
+    await expectTouch(rail, 360, 11);
+    await rail.locator('[data-testid="addtext-close"]').click();
+    await openProject(page);
+    await expect(project(page).locator('[data-testid="files-entry"]')).toHaveCount(2);
+    await expectTouch(project(page), 360, 7);
+    await page.locator('[data-testid="files-project-close"]').click();
+    await chooseList(page, "foryou");
+    await expect(forYouRow(page)).toHaveCount(2);
+    await expectTouch(rail, 360, 5);
+    // What scrolls is the sheet, not the tab: the foot stands at its bottom, over the rows.
+    const wider = await rail.evaluate((el) => {
+      let box: Element | null = el;
+      while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      return box === null || box === el ? "the tab itself scrolls" : box.scrollWidth - box.clientWidth;
+    });
+    expect(wider).toBe(0);
+    await expect(rail.locator('[data-testid="files-all"]')).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 
-    await changed(page).locator('[data-act="name"]').click();
+    await nameOf(written(page)).click();
     await expect(layer(page).locator("strong")).toHaveText("strong", { timeout: 15_000 });
     const sheet = page.locator('[data-testid="term-sheet"]');
     await page.evaluate(() => history.back());
@@ -152,7 +185,7 @@ test.describe("FILESTAB on a phone", () => {
 const PICTURE = "222222222222-shot.png";
 const uploaded = {
   path: `/run/synthetic/up/${PICTURE}`,
-  name: "shot.png",
+  name: PICTURE,
   bytes: 900,
   kind: "image",
   sha256: "2".repeat(64),
@@ -198,7 +231,7 @@ for (const harness of ["claude", "omp"]) {
     const wire = await stubPicture(page, harness);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-    await page.locator('[data-testid="term-tab-board"]').click();
+    await page.locator('[data-testid="term-tab-knowledge"]').click();
     await pastePicture(page);
     const card = page.locator('[data-testid="just-attached"]');
     await expect(card.locator("img")).toBeVisible({ timeout: 15_000 });
@@ -206,19 +239,18 @@ for (const harness of ["claude", "omp"]) {
     expect(wire.pictures).toEqual(["terminal"]);
     await expect(card).toContainText("shot.png");
     // The tab and the keyboard stay, and the card is whole on the page.
-    await expect(page.locator('[data-testid="term-tab-board"]')).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator('[data-testid="term-tab-knowledge"]')).toHaveAttribute("aria-selected", "true");
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
     const box = (await card.boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(900);
     await card.getByRole("button", { name: "Show in Files" }).click();
     await expect(card).toHaveCount(0);
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
-    const row = page.locator('[data-testid="attached-row"]').first();
-    const whole = row.getByRole("button", { name: "Large view of shot.png" });
-    await expect(whole).toBeInViewport();
-    expect((await whole.boundingBox())!.height).toBeCloseTo(160, 0);
-    await whole.click();
-    await expect(page.getByRole("dialog", { name: "Picture" }).getByAltText("shot.png")).toBeVisible();
+    const row = sentRow(page).first();
+    await expect(row).toBeInViewport();
+    await expect(row.locator(".kb-rlist__pic img")).toBeAttached({ timeout: 15_000 });
+    await row.getByRole("button", { name: "Open shot.png" }).click();
+    await expect(page.getByRole("dialog", { name: "shot.png" }).getByAltText("shot.png")).toBeVisible({ timeout: 15_000 });
   });
 }
 

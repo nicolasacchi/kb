@@ -98,6 +98,9 @@ struct Hit {
     /// No word of the search is in it. Read, never printed.
     #[serde(default, skip_serializing)]
     by_meaning: Option<bool>,
+    /// The owner took this memory from the agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    set_aside: bool,
 }
 
 /// What the CLI asks the daemon for: the `scope=` query value (None =
@@ -640,6 +643,7 @@ async fn search_offline(
             kb_category: r.kb_category,
             kb: None,
             by_meaning: None,
+            set_aside: false,
         })
         .filter(|h| category_matches(category, h.kb_category.as_deref()))
         .take(limit as usize)
@@ -662,11 +666,20 @@ fn print_hits(hits: &[Hit], ms: u64, source: &str) {
             Some(k) => format!("{k}/{cat}"),
             None => cat.to_string(),
         };
-        println!(
-            "  {}  {}  [{}]\n        {}",
-            hit.id, hit.title, tag, hit.path
-        );
+        println!("{}", hit_lines(hit, &tag));
     }
+}
+
+fn hit_lines(hit: &Hit, tag: &str) -> String {
+    let aside = if hit.set_aside {
+        format!("{}: ", super::search_groups::SET_ASIDE)
+    } else {
+        String::new()
+    };
+    format!(
+        "  {}  {aside}{}  [{tag}]\n        {}",
+        hit.id, hit.title, hit.path
+    )
 }
 
 fn print_hits_json(
@@ -706,6 +719,27 @@ mod tests {
         assert!(n.contains("--scope one"), "{n}");
     }
     use super::*;
+
+    #[test]
+    fn a_hit_that_was_set_aside_says_so_before_its_title() {
+        let hit = |aside: bool| -> Hit {
+            serde_json::from_value(serde_json::json!({
+                "id": "a1b2c3d4e5f6", "title": "Paint", "path": "/m/paint.html",
+                "set_aside": aside,
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            hit_lines(&hit(true), "memory/-"),
+            "  a1b2c3d4e5f6  set aside by the owner: Paint  [memory/-]\n        /m/paint.html"
+        );
+        assert_eq!(
+            hit_lines(&hit(false), "memory/-"),
+            "  a1b2c3d4e5f6  Paint  [memory/-]\n        /m/paint.html"
+        );
+        let plain = serde_json::to_value(hit(false)).unwrap();
+        assert!(plain.get("set_aside").is_none());
+    }
 
     #[test]
     fn an_older_flag_keeps_the_search_over_documents() {

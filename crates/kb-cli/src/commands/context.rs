@@ -20,9 +20,8 @@
 //! `kb sessions read <id>`; this verb will never print a transcript.
 
 use crate::commands::memory::{
-    aliased_corpus_name, confirm_derived_project, corpus_names, current_repo_slug,
-    current_repo_slug_in, derived_project_miss_line, fetch_kbs, has_global_memory,
-    local_project_slug_aliases,
+    aliased_corpus_name, asking_project, confirm_derived_project, corpus_names,
+    derived_project_miss_line, fetch_kbs, has_global_memory, local_project_slug_aliases,
 };
 use crate::commands::turn::degraded_note;
 use crate::http;
@@ -102,7 +101,9 @@ async fn fetch(
     // check — not narrower. An older daemon's serde `Query` ignores
     // unrecognised params. Context has no `--project`; recall leaves an
     // explicit `--project` unchecked, and this path never invents one.
-    let (memory_project, memory_visible_to) = confirmed_memory_scope(&url, cwd, bearer).await;
+    let here = asking_project(cwd);
+    let (memory_project, memory_visible_to) =
+        confirmed_memory_scope(&url, here.as_deref(), bearer).await;
     // None keeps today's 30s cap. `--timeout` replaces it; a hit is a short
     // error, not a hang. Same shape as `recall_with_timeout`.
     let secs = timeout_secs.unwrap_or(30);
@@ -128,6 +129,10 @@ async fn fetch(
     }
     if let Some(visible_to) = memory_visible_to.as_deref() {
         req = req.query(&[("memory_visible_to", visible_to)]);
+    }
+    // Who asks, also when no scope is sent.
+    if let Some(here) = here.as_deref() {
+        req = req.query(&[("here", here)]);
     }
     let mut pack = send_context(req, secs).await?;
     // The route is deliberately free of prose; the CLI owns the caveat, and
@@ -170,23 +175,19 @@ fn mark_partial(pack: &mut serde_json::Value) {
 /// project filter is sent. The stderr lines are recall's.
 async fn confirmed_memory_scope(
     url: &str,
-    cwd: Option<&str>,
+    slug: Option<&str>,
     bearer: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let slug = match cwd {
-        Some(c) => current_repo_slug_in(&std::path::PathBuf::from(c)),
-        None => current_repo_slug(),
-    };
-    if slug.is_empty() {
+    let Some(slug) = slug else {
         return (None, None);
-    }
+    };
     match fetch_kbs(url, bearer).await {
         Ok(kbs) => {
             let local = local_project_slug_aliases();
-            let alias = aliased_corpus_name(&slug, &kbs, &local);
+            let alias = aliased_corpus_name(slug, &kbs, &local);
             let known = corpus_names(&kbs);
             let global = has_global_memory(&kbs);
-            let (project, visible, miss) = confirm_derived_project(&slug, &known, alias, global);
+            let (project, visible, miss) = confirm_derived_project(slug, &known, alias, global);
             if let Some(derived) = miss {
                 eprintln!("{}", derived_project_miss_line(&derived, global));
             }
@@ -295,6 +296,9 @@ fn render_memories(pack: &serde_json::Value, s: &mut String) {
         // CT-C1/CT-C3 prefix composition, same order the kb-recall hook
         // uses: disputed first, then the failed-outcome warning.
         let mut prefix = String::new();
+        if m["set_aside"].as_bool().unwrap_or(false) {
+            prefix.push_str(&format!("{}: ", super::search_groups::SET_ASIDE));
+        }
         if m["flagged"].as_bool().unwrap_or(false) {
             prefix.push_str("⚠ disputed: ");
         }
@@ -576,6 +580,9 @@ mod tests {
         p["memories_total"] = json!(1);
         let out = render_human(&p);
         assert!(out.contains("⚠ disputed: ✗ didn't work: the bad idea"));
+        assert!(!out.contains("set aside"));
+        p["memories"][0]["set_aside"] = json!(true);
+        assert!(render_human(&p).contains("set aside by the owner: ⚠ disputed: "));
         assert!(out.contains("[⚠ 3 drift-flagged citation(s)]"));
     }
 

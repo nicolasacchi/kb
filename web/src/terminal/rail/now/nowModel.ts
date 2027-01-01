@@ -1,7 +1,7 @@
 // RAILNOW — the pure model of the Now tab. No React, no clock (the caller
 // passes `nowUnix`), no fetching: every section is derived from data the
 // terminal already holds (live-status row, session card, conversation
-// projection, slate asks, terminal list and attention marks) and says how
+// projection, the project's board, terminal list and attention marks) and says how
 // fresh it is. Nothing here reads terminal bytes, scores or ranks anything.
 
 import type { LiveStatusRow } from "../../../api/generated/LiveStatusRow";
@@ -10,18 +10,21 @@ import type { SessionCard } from "../../../api/sessions";
 import type { SlateBoardCard } from "../../../api/slateTypes";
 import type { TermRow } from "../../../api/terms";
 import { humanizeDuration, relativeAge } from "../../../lib/time";
-import { joinHub, termHarness } from "../../hub/termHub";
+import { launchHarnessLabel } from "../../../lib/termLaunch";
+import { describeLive } from "../../hub/activity";
+import { RUN_LABEL, runOfLive, type RunState } from "../../hub/runState";
+import { joinHub, termHarness, type HubRow } from "../../hub/termHub";
 import { rowAsks } from "../../needs/askFacts";
 import { deriveNeeds, type NeedsSource, type NeedsYou } from "../../needs/needsYou";
 import type { TermMarks } from "../../notify/attention";
+import { takeLine, takeOf } from "./boardLine";
 import { contextPercent, contextWindowAssumed } from "./contextWindow";
 
-export const NOW_SECTION_ORDER = ["needs", "activity", "answer", "asks", "siblings", "stats", "queue"] as const;
+export const NOW_SECTION_ORDER = ["needs", "activity", "answer", "siblings", "notes", "stats", "queue"] as const;
 export type NowSectionId = (typeof NOW_SECTION_ORDER)[number];
 
 export const LIVE_FRESH = "live, polled 10 s";
 export const CAPTURE_FRESH = "as of last capture";
-export const SLATE_FRESH = "as of board update";
 export const TERMS_FRESH = "live, updates on change";
 const ANSWER_CLAMP = 600;
 const SIBLING_CAP = 8;
@@ -52,14 +55,29 @@ export interface ActivityView {
   savedAgents: number;
 }
 
+/** A session beside this one, in two lines that are always there: a take that comes or goes moves nothing. */
 export interface SiblingView {
-  id: string;
-  harness: string;
+  /** The terminal, or null for a session that runs outside kb: its row goes to the session's page. */
+  id: string | null;
+  /** Its verified session. */
+  sid: string | null;
   title: string;
+  /** The project a click goes to, for "N more". */
   project: string;
   state: string;
-  blocked: boolean;
+  tone: "wait" | "run" | "idle";
+  line: string;
+  /** The whole of what `line` cuts. */
+  tip: string;
+  lineTone: "wait" | "calm";
   mark: "asks" | "finished" | null;
+}
+
+export interface SiblingsView {
+  rows: SiblingView[];
+  /** How many more there are, and the project they are of. */
+  more: number;
+  project: string | null;
 }
 
 export interface StatRow {
@@ -90,8 +108,8 @@ export type NowSection =
   | (Base<"needs"> & { needs: NeedsView })
   | (Base<"activity"> & { activity: ActivityView })
   | (Base<"answer"> & { text: string; pending?: true })
-  | (Base<"asks"> & { open: SlateBoardCard[] })
-  | (Base<"siblings"> & { siblings: SiblingView[] })
+  | (Base<"siblings"> & { siblings: SiblingsView })
+  | Base<"notes">
   | (Base<"stats"> & { stats: StatsView })
   | Base<"queue">;
 
@@ -113,8 +131,13 @@ export interface NowInput {
   card?: SessionCard | null;
   /** The conversation projection; only consulted while the row is blocked. */
   conv?: Conversation | null;
-  /** Open slate asks addressed to the operator; null = no board available. */
-  asks?: readonly SlateBoardCard[] | null;
+  /** The questions on the project's board that wait for the operator. */
+  waits?: readonly SlateBoardCard[];
+  /** What is taken on that board, and when it was read (unix seconds). */
+  takes?: readonly SlateBoardCard[];
+  boardUnix?: number;
+  /** Notes for all agents can stand here: the project has a board that is open, or can get one. */
+  notes?: boolean;
   terms?: readonly TermRow[];
   /** False when the terminal list could not be read: the siblings section is dropped. */
   termsOk?: boolean;
@@ -271,29 +294,65 @@ function clamp(text: string, max: number): string {
   return t.length <= max ? t : `${t.slice(0, max).trimEnd()}...`;
 }
 
-function deriveSiblings(i: NowInput): SiblingView[] {
-  const terms = i.terms ?? [];
-  const self = terms.find((t) => t.id === i.termId);
-  if (!self) return [];
-  const rows = joinHub(terms, i.live ?? [], { labels: {}, pins: new Set<string>() });
-  const mine = rows.find((r) => r.term.id === i.termId)?.project;
-  const marks = i.marks ?? {};
-  return rows
+/** What stands on a row's second line: the first of these that is true. */
+function secondLine(sid: string | null, harness: string, i: NowInput): Pick<SiblingView, "line" | "tip" | "lineTone"> {
+  const program = launchHarnessLabel(harness);
+  if (sid !== null && (i.waits ?? []).some((c) => c.who.session_id === sid)) {
+    return { line: "Has a question for you", tip: "Has a question for you", lineTone: "wait" };
+  }
+  const take = takeOf(i.takes ?? [], sid);
+  if (take === undefined) return { line: program, tip: program, lineTone: "calm" };
+  const t = takeLine(take, i.boardUnix ?? i.nowUnix, i.nowUnix);
+  return { line: t.text, tip: t.tip, lineTone: t.twice ? "wait" : "calm" };
+}
+
+const TONE: Readonly<Record<RunState, SiblingView["tone"]>> = { needs: "wait", working: "run", stalled: "run", idle: "idle", starting: "idle", ended: "idle" };
+
+function stateOf(run: RunState, mark: SiblingView["mark"]): Pick<SiblingView, "state" | "tone"> {
+  if (run === "needs" || mark === "asks") return { state: "waiting for you", tone: "wait" };
+  if (run === "idle" && mark === "finished") return { state: "finished", tone: "run" };
+  return { state: RUN_LABEL[run], tone: TONE[run] };
+}
+
+function terminalRow(r: HubRow, i: NowInput): SiblingView {
+  const m = (i.marks ?? {})[r.term.id];
+  const mark = m?.asks ? "asks" : m?.finishedUnseen ? "finished" : null;
+  const sid = r.term.session_id ?? null;
+  return { id: r.term.id, sid, title: r.title, project: r.project, mark, ...stateOf(r.run, mark), ...secondLine(sid, termHarness(r.term), i) };
+}
+
+/**
+ * The sessions that took something here and run outside kb now, as far as the daemon knows. The board alone is no
+ * proof: it holds a take for hours after the last sign of a session.
+ */
+function outsideRows(i: NowInput, terms: readonly HubRow[]): SiblingView[] {
+  const held = new Set(terms.flatMap((r) => [r.term.session_id, r.term.ended?.resume.resume_sid]));
+  return (i.live ?? [])
+    .filter((l) => l.place === "outside" && l.state !== "finished" && l.state !== "presumed_ended")
+    .filter((l) => l.session_id !== i.sid && !held.has(l.session_id) && takeOf(i.takes ?? [], l.session_id) !== undefined)
+    .map((l): SiblingView => ({
+      id: null,
+      sid: l.session_id,
+      title: l.name ?? l.title ?? describeLive(l, runOfLive(l)).headline,
+      project: "",
+      state: "outside kb",
+      tone: "idle",
+      mark: null,
+      ...secondLine(l.session_id, l.harness, i),
+    }));
+}
+
+/** In the order of the list of terminals, never by what a session took. */
+export function deriveSiblings(i: NowInput): SiblingsView {
+  const rows = joinHub(i.terms ?? [], i.live ?? [], { labels: {}, pins: new Set<string>() });
+  const self = rows.find((r) => r.term.id === i.termId);
+  if (self === undefined) return { rows: [], more: 0, project: null };
+  const all = [
     // `tier === "ended"`: a dead pane, a stale row whose holder does not answer, or an `ended` fact (BPH-S3).
-    .filter((r) => r.term.id !== i.termId && r.tier !== "ended" && r.project === mine)
-    .slice(0, SIBLING_CAP)
-    .map((r) => {
-      const m = marks[r.term.id];
-      return {
-        id: r.term.id,
-        harness: termHarness(r.term),
-        title: r.title,
-        project: r.project,
-        state: r.live?.state ?? r.term.state ?? "unknown",
-        blocked: r.tier === "needs",
-        mark: m?.asks ? "asks" : m?.finishedUnseen ? "finished" : null,
-      };
-    });
+    ...rows.filter((r) => r.term.id !== i.termId && r.tier !== "ended" && r.project === self.project).map((r) => terminalRow(r, i)),
+    ...outsideRows(i, rows),
+  ];
+  return { rows: all.slice(0, SIBLING_CAP), more: Math.max(0, all.length - SIBLING_CAP), project: self.project };
 }
 
 /** Build the Now tab's sections, in `NOW_SECTION_ORDER`, each with its freshness. */
@@ -315,13 +374,12 @@ export function buildNow(i: NowInput): NowModel {
     } else if (i.card?.capture_pending) {
       out.push({ id: "answer", title: "Latest answer", fresh: CAPTURE_FRESH, text: AFTER_FIRST_CAPTURE, pending: true });
     }
-    if (i.asks) {
-      out.push({ id: "asks", title: "Asks for you", fresh: SLATE_FRESH, open: [...i.asks] });
-    }
   }
   if (i.termsOk !== false) {
-    out.push({ id: "siblings", title: "Also on this project", fresh: TERMS_FRESH, siblings: deriveSiblings(i) });
+    const siblings = deriveSiblings(i);
+    if (siblings.rows.length > 0) out.push({ id: "siblings", title: "Also on this project", fresh: TERMS_FRESH, siblings });
   }
+  if (i.notes) out.push({ id: "notes", title: "Notes for all agents", fresh: "" });
   if (linked) {
     out.push({ id: "stats", title: "Session stats", fresh: CAPTURE_FRESH, stats: deriveStats(i.card, row) });
   }
@@ -330,7 +388,7 @@ export function buildNow(i: NowInput): NowModel {
   return { linked, sections: out };
 }
 
-/** The Now tab's badge: 1 iff the bound session is blocked on the operator. */
+/** 1 iff the bound session is blocked on the operator. */
 export function nowBadge(row: LiveStatusRow | null | undefined): number | undefined {
   return rowAsks(row) ? 1 : undefined;
 }

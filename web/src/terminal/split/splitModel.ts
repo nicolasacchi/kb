@@ -2,6 +2,7 @@
 // two is the active one, and what each gesture makes of the pair. Pure: no React, no DOM, no storage.
 
 import { openTermParam } from "../../lib/termId";
+import type { Scope } from "../hub/scopeHere";
 import { buildHubUrl } from "../hub/termHub";
 
 export const BESIDE_PARAM = "beside";
@@ -17,9 +18,10 @@ export const PROBLEM_TEXT: Readonly<Record<SplitProblem, string>> = {
   missing: "The other terminal was not found. It may have ended.",
 };
 
-export function splitUrl(ids: PaneIds): string {
-  const url = buildHubUrl({ id: ids[0] });
-  return ids.length === 2 ? `${url}?${BESIDE_PARAM}=${ids[1]}` : url;
+/** `scope`: what the window is about from there on; not given, it stays what it is. */
+export function splitUrl(ids: PaneIds, scope?: Scope | null): string {
+  const url = buildHubUrl({ id: ids[0], scope });
+  return ids.length === 2 ? `${url}${url.includes("?") ? "&" : "?"}${BESIDE_PARAM}=${ids[1]}` : url;
 }
 
 /**

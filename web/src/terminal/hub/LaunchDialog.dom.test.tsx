@@ -31,6 +31,10 @@ let resumeRows: Record<string, unknown>[];
 let details: Record<string, { status: number; body: unknown } | "throw">;
 let termRows: ({ id: string; cwd: string } & Record<string, unknown>)[];
 let groupsReply: unknown[] | null;
+/** The groups are answered when this is over. */
+let groupsWait: Promise<void> | null = null;
+/** Where a session stands; null: nowhere yet. */
+let placeReply: object | null | "failed" = null;
 let limitFields: Record<string, number>;
 let launchRenderersField: string[] | null;
 let fullscreenHarnessesField: string[] | null;
@@ -63,6 +67,8 @@ beforeEach(() => {
   details = {};
   termRows = [];
   groupsReply = null;
+  groupsWait = null;
+  placeReply = null;
   limitFields = {};
   launchRenderersField = null;
   fullscreenHarnessesField = null;
@@ -77,7 +83,11 @@ beforeEach(() => {
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST") return json(launchReply.status, launchReply.body);
-      if (url === "/api/groups" && groupsReply !== null) return json(200, { rev: 1, groups: groupsReply });
+      if (url.startsWith("/api/groups?session=")) return placeReply === "failed" ? json(502, {}) : json(200, { rev: 1, groups: [], ...(placeReply === null ? {} : { of_session: placeReply }) });
+      if (url === "/api/groups" && groupsReply !== null) {
+        if (groupsWait !== null) await groupsWait;
+        return json(200, { rev: 1, groups: groupsReply });
+      }
       if (url.startsWith("/api/terms")) {
         return json(200, {
           terms: termRows,
@@ -198,6 +208,72 @@ describe("the named group it starts in", () => {
     fireEvent.change(line, { target: { value: "g1" } });
     fireEvent.change(line, { target: { value: "" } });
     expect(await launch()).not.toHaveProperty("group");
+  });
+
+  it("in a group's window a new one starts there, and nothing starts before the groups are read", async () => {
+    groupsReply = [g("g1", "Corpora"), g("g2", "Fonts")];
+    let answer = () => {};
+    groupsWait = new Promise((r) => (answer = r));
+    mount({ joins: "g1" });
+    expect(screen.getByTestId("launch-starts-loading")).toBeTruthy();
+    expect(screen.queryByTestId("launch-new-form")).toBeNull();
+    answer();
+    expect(((await screen.findByTestId("launch-group")) as HTMLSelectElement).value).toBe("g1");
+    expect(await launch()).toMatchObject({ group: "g1" });
+  });
+
+  it("the window decides, not the group of the terminal the button stood beside", async () => {
+    groupsReply = [g("g1", "Corpora"), g("g2", "Fonts")];
+    termRows = [{ ...mkTerm("t1", { cwd: "/w/a" }), group: "g2", group_name: "Fonts" }];
+    mount({ joins: "g1", first: { term: "t1" } });
+    await waitFor(() => expect((screen.getByTestId("launch-group") as HTMLSelectElement).value).toBe("g1"));
+  });
+
+  it("another group or none can still be chosen there", async () => {
+    groupsReply = [g("g1", "Corpora")];
+    mount({ joins: "g1" });
+    fireEvent.change(await screen.findByTestId("launch-group"), { target: { value: "" } });
+    expect(await launch()).not.toHaveProperty("group");
+  });
+
+  it("a group that is closed or unknown is not sent", async () => {
+    groupsReply = [{ ...g("g1", "Corpora"), closed_unix: 5 }];
+    mount({ joins: "g1" });
+    await screen.findByTestId("launch-new-form");
+    expect(await launch()).not.toHaveProperty("group");
+  });
+
+  describe("a session that goes on, in a group's window", () => {
+    const goOn = async (): Promise<{ named: string | null; body: Record<string, unknown> | null }> => {
+      groupsReply = [g("g1", "Corpora")];
+      details.s1 = { status: 200, body: srow({ cwd: "/p/x" }) };
+      mount({ joins: "g1", prefill: { resumeSid: "s1" } });
+      await waitFor(() => expect((screen.getByTestId("launch-review") as HTMLButtonElement).disabled).toBe(false));
+      review();
+      await waitFor(() => expect((screen.getByTestId("launch-confirm") as HTMLButtonElement).disabled).toBe(false));
+      const named = screen.queryByTestId("launch-confirm-group")?.textContent ?? null;
+      confirm();
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      return { named, body: posts()[0].body };
+    };
+
+    it("joins when it never had a place, and that is said before it starts", async () => {
+      const { named, body } = await goOn();
+      expect(named).toBe("Group: Corpora");
+      expect(body).toMatchObject({ handoff_from: "s1", group: "g1" });
+    });
+
+    it.each([
+      ["in another group", { group: "g7", name: "Fonts", by: "you", at_unix: 1 }],
+      ["by project, chosen by him", { group: null, by: "you", at_unix: 1 }],
+      ["not known, because the read failed", "failed" as const],
+    ])("keeps its place: %s", async (_what, at) => {
+      placeReply = at;
+      const { named, body } = await goOn();
+      expect(named).toBeNull();
+      expect(body).toMatchObject({ handoff_from: "s1" });
+      expect(body).not.toHaveProperty("group");
+    });
   });
 
   it("New session of a terminal starts in that terminal's group", async () => {

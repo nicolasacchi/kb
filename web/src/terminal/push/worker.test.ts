@@ -16,7 +16,7 @@ interface Page {
   visibilityState: "visible" | "hidden";
   focused: boolean;
   focus: () => Promise<void>;
-  postMessage: (m: unknown) => void;
+  postMessage: (m: unknown, ports?: MessagePort[]) => void;
 }
 const page = (url: string, on = false): Page => ({
   url: `https://kb.test${url}`,
@@ -85,10 +85,12 @@ describe("a push message", () => {
   it("after a restart it says how many terminals can be reopened, also over a page in use", async () => {
     pages = [page("/search", true)];
     for (const count of [6, 1, undefined]) await push({ v: 1, kind: "restarted", count, name: "", project: "" });
+    await push({ v: 1, kind: "restarted", count: 6, busy: 3, name: "", project: "" });
     expect(showNotification.mock.calls.map((c) => c[0])).toEqual([
-      "The machine restarted: 6 terminals can be reopened",
-      "The machine restarted: 1 terminal can be reopened",
-      "The machine restarted: its terminals can be reopened",
+      "6 terminals can be reopened after a restart or a log out",
+      "1 terminal can be reopened after a restart or a log out",
+      "Your terminals can be reopened after a restart or a log out",
+      "6 terminals can be reopened after a restart or a log out, 3 had something running",
     ]);
   });
 
@@ -143,7 +145,7 @@ describe("a push message", () => {
       ["While it was quiet: 3 finished, 1 asks you something", "A, B, C and 1 more", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 2 ask you something", "A, B", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 1 finished", "A", "kb-term-t1", { term: "t1", review: false }],
-      ["While it was quiet: the machine restarted (6 terminals can be reopened)", "", "kb-term-quiet", { term: null, review: false }],
+      ["While it was quiet: 6 terminals can be reopened after a restart or a log out", "", "kb-term-quiet", { term: null, review: false }],
       ["While it was quiet: 1 finished, a timed launch went wrong", "A", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 1 finished, 1 is not saved", "A, B", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 1 finished, 2 have something to tell you", "A, B, C", "kb-term-quiet", { term: null, review: true }],
@@ -247,5 +249,53 @@ describe("a tap", () => {
     expect(pages[1].postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: "t4" });
     expect(pages[1].focus).toHaveBeenCalled();
     expect(pages[0].focus).not.toHaveBeenCalled();
+  });
+
+  describe("with windows of a project or a group", () => {
+    /** One that answers whose the terminal is, as PushHost does. */
+    const answering = (url: string, said: unknown): Page => ({
+      ...page(url),
+      postMessage: vi.fn((m: unknown, ports?: MessagePort[]) => {
+        if ((m as { type: string }).type === "kb-yours?") ports![0].postMessage(said);
+      }),
+    });
+    const sent = (p: Page): unknown[] => vi.mocked(p.postMessage).mock.calls.map((c) => c[0]).filter((m) => (m as { type: string }).type !== "kb-yours?");
+    const url = "/terminals/t1?group=g_0123456789ab";
+
+    it("goes to the one of its group, else of its project, else to one of everything", async () => {
+      const other = answering("/terminals/t2?project=beta", { fits: 0, url });
+      const all = answering("/terminals/t3", { fits: 3, url });
+      const project = answering("/terminals?project=alpha", { fits: 2, url });
+      const group = answering("/terminals/t4?group=g_0123456789ab", { fits: 1, url });
+      for (const [open, right] of [
+        [[other, all, project, group], group],
+        [[other, all, project], project],
+        [[other, all], all],
+      ] as const) {
+        pages = [...open];
+        await tap("t1");
+        expect(sent(right)).toEqual([{ type: "kb-open-terminal", term: "t1" }]);
+        expect(right.focus).toHaveBeenCalledOnce();
+      }
+      expect(sent(other)).toEqual([]);
+      expect(openWindow).not.toHaveBeenCalled();
+    });
+
+    it("opens a new one when all of them are about something else", async () => {
+      pages = [answering("/terminals/t2?project=beta", { fits: 0, url })];
+      await tap("t1");
+      expect(openWindow.mock.calls).toEqual([[url]]);
+      expect(sent(pages[0])).toEqual([]);
+      expect(pages[0].focus).not.toHaveBeenCalled();
+    });
+
+    it("goes to the first one when none knows the terminal, answers in time, or names an address of it", async () => {
+      for (const said of [null, { fits: 0, url: "https://elsewhere.test/" }, { fits: 0, url: "/terminals/t9?project=beta" }]) {
+        pages = [answering("/terminals/t2?project=beta", said), page("/terminals")];
+        await tap("t1");
+        expect(sent(pages[0])).toEqual([{ type: "kb-open-terminal", term: "t1" }]);
+      }
+      expect(openWindow).not.toHaveBeenCalled();
+    });
   });
 });

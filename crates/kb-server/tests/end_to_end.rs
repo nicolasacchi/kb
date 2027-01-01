@@ -9473,11 +9473,11 @@ async fn federated_search_scope_all_orders_by_relevance_across_kbs() {
 }
 
 #[tokio::test]
-async fn federated_search_mixed_score_kinds_fall_back_to_rank_only() {
-    // RANK1: mode=semantic with NO embedder anywhere falls back to keyword
-    // per corpus, so raw scores are not comparable across arms; the merge
-    // must use weight 0 and keep the old rank-only (alpha-first) order,
-    // while mode=keyword on the same data orders by relevance.
+async fn federated_search_without_any_embedder_is_the_search_by_words() {
+    // ONERANK: with NO embedder anywhere every corpus answers by its words, so
+    // the order is that of mode=keyword. It used to be the order of the names
+    // of the corpora, because the hits were taken for scores that do not
+    // compare.
     let (_tmp, addr, _a, _b) = boot_with_two_kbs_files(
         &[(
             "alpha-weak.html",
@@ -9501,16 +9501,10 @@ async fn federated_search_mixed_score_kinds_fall_back_to_rank_only() {
     )
     .await;
     assert_eq!(kw[0].0, "beta", "{kw:?}");
-    let sem = fed_hits(
-        addr,
-        "/api/search?q=zephyrine&mode=semantic&scope=all&limit=10",
-    )
-    .await;
-    assert_eq!(sem.len(), 2, "{sem:?}");
-    assert_eq!(
-        sem[0].0, "alpha",
-        "rank-only fallback keeps kb order: {sem:?}"
-    );
+    for mode in ["semantic", "hybrid"] {
+        let q = format!("/api/search?q=zephyrine&mode={mode}&scope=all&limit=10");
+        assert_eq!(fed_hits(addr, &q).await, kw, "{mode}");
+    }
 }
 
 #[tokio::test]

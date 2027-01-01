@@ -85,14 +85,21 @@ export const cancel = (s: QueueState, id: number): QueueState =>
     i.status === "queued" || i.status === "uploading" ? { ...i, status: "cancelled", error: null } : i,
   );
 
-/** Drop one row that is through: its file is sent anew as another one ("Try again"). */
+/** It did not arrive, so it can be sent once more. */
+export const canRetry = (i: QueueItem): boolean => i.status === "error" || i.status === "cancelled";
+
+/** "Try again": the same row waits once more, at its place. */
+export const retry = (s: QueueState, id: number): QueueState =>
+  patch(s, id, (i) => (canRetry(i) ? { ...i, status: "queued", loaded: 0, error: null, errorStatus: null, late: false } : i));
+
+/** A file that came in by another way ("From kb") and is there: a row of its own, the newest. */
+export const addDone = (s: QueueState, file: File, result: FileUploadAnswer): QueueState => ({
+  items: [...s.items, { id: s.nextId, file, index: false, status: "done", loaded: file.size, total: file.size, error: null, result, late: false }],
+  nextId: s.nextId + 1,
+});
+
+/** Drop one row that is through ("Remove"). */
 export const remove = (s: QueueState, id: number): QueueState => ({
   ...s,
   items: s.items.filter((i) => i.id !== id || i.status === "queued" || i.status === "uploading"),
-});
-
-/** Drop every finished row (done, error, cancelled); queued and in-flight stay. */
-export const clearFinished = (s: QueueState): QueueState => ({
-  ...s,
-  items: s.items.filter((i) => i.status === "queued" || i.status === "uploading"),
 });

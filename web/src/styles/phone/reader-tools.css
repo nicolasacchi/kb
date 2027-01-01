@@ -34,6 +34,15 @@
     max-height: 30vh;
     max-height: 30dvh;
   }
+  /* A message between two sessions: the line that opens it, and the way to the other session. */
+  :root:root .kb-livetail__peer > summary,
+  :root:root .kb-livetail__peer-open {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
 
   /* The tabs are 44 px. */
   :root:root .kb-pinsp__icons > .kb-panel__tab {

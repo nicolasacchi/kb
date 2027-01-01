@@ -1025,10 +1025,11 @@ pub struct TerminalSection {
     #[serde(default)]
     pub max_terms: Option<u64>,
 
-    /// EXEC — whether the operator may run one command line on the
-    /// terminal's host, in the terminal's launch directory, outside the
-    /// agent (`POST /api/terms/{id}/exec`). `None` (the default) = off:
-    /// the route answers a typed 404 and the runner is never asked. With
+    /// EXEC, RUNS — whether the operator may run the commands of an answer
+    /// on the terminal's host, in the terminal's launch directory, outside
+    /// the agent (the routes below `/api/terms/{id}/runs`, and the older
+    /// `POST /api/terms/{id}/exec`). `None` (the default) = off:
+    /// they answer a typed 404 and the runner is never asked. With
     /// it on, anyone the terminal gate admits can run any command on the
     /// host, so it needs `enabled` too and stays off unless the operator
     /// opts in. Read live per request.
@@ -2333,6 +2334,24 @@ pub struct ServerSection {
     /// machine: nothing sends them anywhere.
     #[serde(default = "ServerSection::default_usage_counts")]
     pub usage_counts: bool,
+
+    /// How the hits of a search are put in order (`GET /api/search`). Never
+    /// touches agent-memory recall or the search in conversations.
+    #[serde(default)]
+    pub search_ranking: SearchRanking,
+}
+
+/// `[server] search_ranking`. Neither value needs a new index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SearchRanking {
+    /// All corpora in one list; in a question meaning counts three times as
+    /// much as words; common words lift no title (`fusion::one_list`).
+    #[default]
+    OneList,
+    /// The order before 2026-12: each corpus makes its own list, the lists are
+    /// put together by place.
+    PerCorpus,
 }
 
 /// Per-route rate-limit overrides. Each field overrides the v0.4
@@ -2471,6 +2490,7 @@ impl Default for ServerSection {
             log_retention_days: Self::default_log_retention_days(),
             fanout_cap: Self::default_fanout_cap(),
             usage_counts: Self::default_usage_counts(),
+            search_ranking: SearchRanking::default(),
         }
     }
 }
@@ -4880,6 +4900,24 @@ mod tests {
             .find(|i| i.pointer == "/server/log_retention_days")
             .expect("log_retention_days = 0 is a hard error");
         assert!(issue.is_hard());
+    }
+
+    #[test]
+    fn search_ranking_is_one_list_unless_the_old_order_is_named() {
+        assert_eq!(
+            ServerSection::default().search_ranking,
+            SearchRanking::OneList
+        );
+        let of = |toml: &str| KbConfig::from_toml_str(toml).map(|c| c.server.search_ranking);
+        assert_eq!(of("").unwrap(), SearchRanking::OneList);
+        for (word, want) in [
+            ("one-list", SearchRanking::OneList),
+            ("per-corpus", SearchRanking::PerCorpus),
+        ] {
+            let toml = format!("[server]\nsearch_ranking = \"{word}\"\n");
+            assert_eq!(of(&toml).unwrap(), want);
+        }
+        assert!(of("[server]\nsearch_ranking = \"best\"\n").is_err());
     }
 
     // ---- PF-R1 (v0.40) — [server] fanout_cap ----

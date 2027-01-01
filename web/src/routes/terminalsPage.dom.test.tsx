@@ -55,6 +55,10 @@ import { toast } from "../lib/toast";
 import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTitle";
 import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
 import { loadPrefs, prunePrefs, rememberNames, setLabel } from "../terminal/hub/termPrefs";
+import { keepScope, resetScopeForTest } from "../terminal/hub/scopeHere";
+import { OPEN_LAST } from "../terminal/hub/openLast";
+import { noteLast, noteSeen, resetVisitsForTest } from "../terminal/switcher/visits";
+import { GROUPS_KEY } from "../terminal/groups/groupsApi";
 import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
 import { forgetSearch } from "../terminal/hub/HubSearch";
 import { TERM_LAUNCHES_KEY } from "../terminal/launches/launchesApi";
@@ -65,6 +69,10 @@ import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 import { writeMark } from "../terminal/looked";
 import { __resetMany } from "../terminal/many/manyStore";
+import { setRestartRev } from "../api/terms";
+import { resetRestartBox } from "../terminal/restart/RestartBox";
+import { mkAt, mkClosed, mkRound, mkSaid } from "../terminal/restart/restartTestKit";
+import { RESTART_KEY } from "../terminal/restart/useRestart";
 import { lastQuestion, noteQuestion } from "../terminal/compare/lastQuestion";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
@@ -111,9 +119,24 @@ function Where() {
   );
 }
 
-function mount(url = "/terminals", starts?: TermStarts) {
+/** The list of what this window can be about, open. */
+const scopes = (): HTMLElement[] => {
+  if (screen.queryByRole("menu") === null) fireEvent.click(screen.getByTestId("scope-choice"));
+  return screen.getAllByRole("menuitem").filter((i) => i.hasAttribute("data-scope"));
+};
+const scopeItem = (name: string): HTMLElement => {
+  const el = scopes().find((i) => i.querySelector(".kb-menu__label")?.textContent === name);
+  if (!el) throw new Error(`no choice ${name}`);
+  return el;
+};
+
+/** What the daemon said of the named groups; null: it has none. */
+let groupsAre: { rev: number; groups: object[] } | null | undefined;
+
+function mount(url: string | { pathname: string; search: string; state: unknown } = "/terminals", starts?: TermStarts) {
   const qc = new QueryClient();
   seedStarts(qc, starts);
+  if (groupsAre !== undefined) qc.setQueryData(GROUPS_KEY, groupsAre);
   // The launcher waits for the saved launches before it shows projects under them.
   if (starts !== undefined) qc.setQueryData(TERM_LAUNCHES_KEY, { rev: 0, items: [] });
   const spy = vi.spyOn(qc, "invalidateQueries");
@@ -193,6 +216,9 @@ beforeAll(() => {
 beforeEach(() => {
   // The page reads the shared join, which remembers names in this browser: no test inherits another's.
   localStorage.clear();
+  resetVisitsForTest();
+  groupsAre = undefined;
+  resetScopeForTest();
   resetAttentionForTest();
   document.title = "kb";
   clearHandoff();
@@ -324,17 +350,16 @@ describe("/terminals", () => {
     mount("/terminals?project=beta&needs=1");
     expect(ids()).toEqual([]);
     fireEvent.click(within(screen.getByTestId("hub-no-match")).getByText("Clear filters"));
-    expect(screen.getByTestId("where").textContent).toBe("/terminals");
-    expect(ids()).toEqual(["a", "b"]);
+    // The project is what this window is about: only the filters inside it are cleared.
+    expect(screen.getByTestId("where").textContent).toBe("/terminals?project=beta");
+    expect(ids()).toEqual(["b"]);
   });
 
-  it("filter chips are links that carry the filter in the URL", () => {
+  it("filter chips and the choices of the window are links that carry it in the URL", () => {
     m.terms = { isLoading: false, isError: false, terms: [term("a", { cwd: "/w/alpha" })] };
-    mount();
-    const chips = screen.getAllByTestId("hub-chip");
-    const hrefs = chips.map((c) => c.getAttribute("href"));
-    expect(hrefs).toContain("/terminals?project=alpha");
-    expect(hrefs).toContain("/terminals?harness=claude");
+    mount("/terminals?needs=1");
+    expect(screen.getAllByTestId("hub-chip").map((c) => c.getAttribute("href"))).toEqual(["/terminals?harness=claude&needs=1"]);
+    expect(scopes().map((c) => c.getAttribute("href"))).toEqual(["/terminals?needs=1", "/terminals?project=alpha&needs=1"]);
   });
 
   it("a chip activated from the keyboard keeps the focus: turning a filter on or off never remounts it", () => {
@@ -345,7 +370,7 @@ describe("/terminals", () => {
     };
     mount();
     const chipOf = (text: string) => screen.getAllByTestId("hub-chip").find((c) => c.textContent === text) as HTMLElement;
-    for (const text of ["beta", "omp"]) {
+    for (const text of ["claude", "omp"]) {
       const chip = chipOf(text);
       chip.focus();
       fireEvent.click(chip);
@@ -360,18 +385,24 @@ describe("/terminals", () => {
     expect(screen.getByTestId("where").textContent).toBe("/terminals");
   });
 
-  it("a project named like a harness is still its own chip", () => {
+  it("a project named like a harness is still its own chip on a phone", () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), media: q, addEventListener() {}, removeEventListener() {} }));
     m.terms = { isLoading: false, isError: false, terms: [term("a", { cwd: "/w/claude" })] };
     mount();
     const same = screen.getAllByTestId("hub-chip").filter((c) => c.textContent === "claude");
     expect(same.map((c) => c.getAttribute("href"))).toEqual(["/terminals?project=claude", "/terminals?harness=claude"]);
   });
 
-  it("a project chip's name reads in its own direction", () => {
-    m.terms = { isLoading: false, isError: false, terms: [term("a", { cwd: "/w/\u05e4\u05e8\u05d5\u05d9\u05e7\u05d8" })] };
+  it("the name of a project reads in its own direction, on the button and on a phone's chip", () => {
+    const name = "\u05e4\u05e8\u05d5\u05d9\u05e7\u05d8";
+    m.terms = { isLoading: false, isError: false, terms: [term("a", { cwd: `/w/${name}` })] };
+    mount(`/terminals?project=${encodeURIComponent(name)}`);
+    expect(screen.getByTestId("scope-choice").querySelector('span[dir="auto"]')?.textContent).toBe(name);
+    cleanup();
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), media: q, addEventListener() {}, removeEventListener() {} }));
     mount();
-    const chip = screen.getAllByTestId("hub-chip").find((c) => c.textContent === "\u05e4\u05e8\u05d5\u05d9\u05e7\u05d8") as HTMLElement;
-    expect(chip.querySelector('span[dir="auto"]')?.textContent).toBe("\u05e4\u05e8\u05d5\u05d9\u05e7\u05d8");
+    const chip = screen.getAllByTestId("hub-chip").find((c) => c.textContent === name) as HTMLElement;
+    expect(chip.querySelector('span[dir="auto"]')?.textContent).toBe(name);
   });
 
   it("opening a row hands the focus to the same terminal in the page that opens", async () => {
@@ -479,7 +510,7 @@ describe("/terminals", () => {
       }
     });
 
-    it("the tally counts every terminal by state, whatever the filter", () => {
+    it("the tally counts every terminal of the window by state, whatever the filter", () => {
       m.terms = mixed();
       const counts = () =>
         Array.from(screen.getByTestId("hub-tally").querySelectorAll(".kb-chart__entry")).map(
@@ -493,7 +524,7 @@ describe("/terminals", () => {
       cleanup();
       mount("/terminals?project=busy");
       expect(projects()).toEqual(["busy"]);
-      expect(counts()).toEqual(["needs=1", "working=1", "idle=3", "ended=2"]);
+      expect(counts()).toEqual(["working=1", "idle=1", "ended=1"]);
     });
 
     it("filters narrow the groups: a project chip leaves one group, the harness filter drops the others' rows", () => {
@@ -915,35 +946,14 @@ describe("/terminals", () => {
 
     const nine = (): TermRow[] => "abcdefghi".split("").map((c) => term(c, { cwd: `/w/proj-${c}` }));
 
-    it("nine projects: six chips inline and a +3 menu whose items navigate", () => {
+    it("nine projects are behind the one button", () => {
       m.terms = { isLoading: false, isError: false, terms: nine() };
       mount();
-      const projects = screen
-        .getAllByTestId("hub-chip")
-        .filter((c) => (c.getAttribute("href") ?? "").includes("project="));
-      expect(projects).toHaveLength(6);
-      const more = screen.getByTestId("hub-chip-more");
-      expect(more.textContent).toBe("+3");
-      fireEvent.click(more);
-      const items = screen.getAllByRole("menuitem");
-      expect(items.map((i) => i.textContent)).toEqual(["proj-g", "proj-h", "proj-i"]);
-      fireEvent.click(items[1]);
+      expect(screen.getAllByTestId("hub-chip").map((c) => c.textContent)).toEqual(["claude"]);
+      expect(screen.getByTestId("scope-choice").getAttribute("aria-label")).toBe("This window shows: Everything");
+      expect(scopes()).toHaveLength(10);
+      fireEvent.click(scopeItem("proj-h"));
       expect(screen.getByTestId("where").textContent).toBe("/terminals?project=proj-h");
-    });
-
-    it("the active project is never hidden behind the +N menu", () => {
-      m.terms = { isLoading: false, isError: false, terms: nine() };
-      mount("/terminals?project=proj-i");
-      const hrefs = screen.getAllByTestId("hub-chip").map((c) => c.getAttribute("href"));
-      expect(hrefs.some((h) => h?.includes("project=proj-i"))).toBe(true);
-      const on = screen.getAllByTestId("hub-chip").find((c) => c.getAttribute("aria-current") === "true");
-      expect(on?.textContent).toBe("proj-i");
-    });
-
-    it("six projects or fewer: no +N menu", () => {
-      m.terms = { isLoading: false, isError: false, terms: nine().slice(0, 6) };
-      mount();
-      expect(screen.queryByTestId("hub-chip-more")).toBeNull();
     });
 
     const withEnded = () => ({
@@ -1949,11 +1959,19 @@ describe("ELSEWHERE: what runs in no terminal, the boards and Dispatch", () => {
     expect(sessions()).toEqual(["s-2", "s-3"]);
   });
 
-  it("with no terminal it is under the empty card, whatever filter the address has", () => {
+  it("with no terminal it is under the empty card, those of the window's project only", () => {
     m.live.rows = [out("s-1", { project: "alpha" })];
-    mount("/terminals?project=beta");
+    mount("/terminals?needs=1");
     expect(screen.getByTestId("hub-empty")).toBeTruthy();
     expect(sessions()).toEqual(["s-1"]);
+    cleanup();
+    mount("/terminals?project=alpha");
+    expect(screen.getByTestId("hub-scope-empty")).toBeTruthy();
+    expect(sessions()).toEqual(["s-1"]);
+    cleanup();
+    mount("/terminals?project=beta");
+    expect(screen.getByTestId("hub-scope-empty")).toBeTruthy();
+    expect(sessions()).toEqual([]);
   });
 
   it("is not shown before the terminals are known", () => {
@@ -2055,8 +2073,299 @@ describe("ELSEWHERE: what runs in no terminal, the boards and Dispatch", () => {
     expect(screen.queryByTestId("hub-dispatch")).toBeNull();
   });
 
+  it("KEYJUMP: the key of the list of terminals opens it here too", () => {
+    m.terms = { isLoading: false, isError: false, terms: [term("a"), term("b")] };
+    mount();
+    fireEvent.keyDown(document.body, { key: "j", code: "KeyJ", altKey: true });
+    expect(screen.getAllByTestId("kb-term-switcher-row")).toHaveLength(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(screen.getByTestId("where").textContent).toMatch(/^\/terminals\/[ab]$/);
+  });
+
   it("the header has no door to the Day page", () => {
     mount();
     expect(screen.queryByRole("link", { name: "Day" })).toBeNull();
+  });
+});
+
+describe("a window of one project or group", () => {
+  const G = "g_0123456789ab";
+  const inG = { group: G, group_name: "Fonts" };
+  const two = (o: Partial<TermRow>[] = []) => {
+    m.terms = { isLoading: false, isError: false, terms: [term("a", { cwd: "/w/alpha", ...o[0] }), term("b", { cwd: "/w/beta", blocked: true, ...o[1] }), term("c", { cwd: "/w/alpha", ...o[2] })] };
+  };
+  const group = (o: object = {}) => ({ rev: 1, groups: [{ id: G, name: "Fonts", created_unix: 1, used_unix: 1, kept: true, heading: true, ...o }] });
+  const at = (search: string, state: unknown) => ({ pathname: "/terminals", search, state });
+  const where = () => screen.getByTestId("where").textContent;
+  const empty = () => screen.getByTestId("hub-scope-empty");
+
+  it("the list, the tally and the number on Needs you are of that one; the filters keep it", () => {
+    two();
+    mount("/terminals?project=alpha");
+    expect(ids().sort()).toEqual(["a", "c"]);
+    expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 0");
+    fireEvent.click(screen.getByTestId("hub-needs-filter"));
+    expect(where()).toBe("/terminals?project=alpha&needs=1");
+    expect(screen.getAllByTestId("hub-chip").find((c) => c.textContent === "claude")!.getAttribute("href")).toBe("/terminals?project=alpha&harness=claude&needs=1");
+  });
+
+  it("one button says what the window is about and changes it; no project is a chip here", () => {
+    two();
+    mount("/terminals?project=alpha&harness=claude");
+    const button = screen.getByTestId("scope-choice");
+    expect(button.textContent).toBe("alpha");
+    expect(screen.getAllByTestId("hub-chip").map((c) => c.textContent)).toEqual(["claude"]);
+    expect(scopeItem("alpha").getAttribute("aria-current")).toBe("true");
+    fireEvent.click(scopeItem("beta"));
+    // The filters inside it stay, and the page stays a list.
+    expect(where()).toBe("/terminals?project=beta&harness=claude");
+    expect(screen.getByTestId("scope-choice")).toBe(button);
+    expect(button.textContent).toBe("beta");
+  });
+
+  it("says who waits elsewhere, and shows them in the list of terminals", () => {
+    two();
+    mount();
+    expect(screen.queryByTestId("elsewhere-line")).toBeNull();
+    cleanup();
+    mount("/terminals?project=alpha");
+    fireEvent.click(screen.getByTestId("elsewhere-line"));
+    expect(screen.getAllByTestId("kb-term-switcher-row").map((r) => r.dataset.term)).toEqual(["b"]);
+    expect(where()).toBe("/terminals?project=alpha");
+    cleanup();
+    // Also where the window has no terminal of its own, and not in the window of the one that waits.
+    mount("/terminals?project=gamma");
+    expect(screen.getByTestId("elsewhere-line").getAttribute("aria-label")).toBe("Elsewhere: 1 needs you");
+    cleanup();
+    mount("/terminals?project=beta");
+    expect(screen.queryByTestId("elsewhere-line")).toBeNull();
+  });
+
+  it("on a phone a group in the address is one pressed chip and one block, with no button and no line", () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), media: q, addEventListener() {}, removeEventListener() {} }));
+    groupsAre = group();
+    two([inG, {}, inG]);
+    mount(`/terminals?group=${G}`);
+    expect(ids().sort()).toEqual(["a", "c"]);
+    expect(screen.queryByTestId("scope-choice")).toBeNull();
+    expect(screen.queryByTestId("elsewhere-line")).toBeNull();
+    const on = screen.getAllByTestId("hub-chip").filter((c) => c.getAttribute("aria-current") === "true");
+    expect(on.map((c) => [c.textContent, c.getAttribute("href")])).toEqual([["Fonts", "/terminals"]]);
+  });
+
+  it("another choice draws every row anew: their links carry the new one", () => {
+    // As the app does it, before anything that makes a link.
+    two();
+    function Keep() {
+      const l = useLocation();
+      keepScope(l.pathname, l.search);
+      return null;
+    }
+    const qc = new QueryClient();
+    seedStarts(qc);
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <Keep />
+          <TerminalsPageRoute />
+          <Where />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const hrefs = () => screen.getAllByTestId("hub-row").map((r) => r.getAttribute("href"));
+    expect(hrefs()).toContain("/terminals/a");
+    fireEvent.click(scopeItem("alpha"));
+    expect(hrefs().sort()).toEqual(["/terminals/a?project=alpha", "/terminals/c?project=alpha"]);
+  });
+
+  describe("without a terminal", () => {
+    it("a project: it says so, starts one, or shows everything", () => {
+      two();
+      mount("/terminals?project=gamma");
+      expect(within(empty()).getByRole("heading").textContent).toBe("No terminals in gamma.");
+      fireEvent.click(within(empty()).getByRole("button", { name: "New session" }));
+      expect(screen.getByTestId("launch-modal")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("launch-close"));
+      fireEvent.click(within(empty()).getByRole("button", { name: "Show everything" }));
+      expect(where()).toBe("/terminals");
+      expect(ids()).toHaveLength(3);
+    });
+
+    it("also when there is none at all", () => {
+      mount("/terminals?project=gamma");
+      expect(within(empty()).getByRole("heading").textContent).toBe("No terminals in gamma.");
+    });
+
+    it("a group that is there: by its name", () => {
+      groupsAre = group();
+      two();
+      mount(`/terminals?group=${G}`);
+      expect(within(empty()).getByRole("heading").textContent).toBe("No terminals in Fonts.");
+    });
+
+    it("a closed group: it can be opened again", async () => {
+      groupsAre = group({ closed_unix: 5 });
+      two();
+      mount(`/terminals?group=${G}`);
+      expect(within(empty()).getByRole("heading").textContent).toBe("The group Fonts is closed.");
+      expect(within(empty()).queryByRole("button", { name: "New session" })).toBeNull();
+      fireEvent.click(within(empty()).getByRole("button", { name: "Open it again" }));
+      await waitFor(() => expect(calls.find((c) => c.method === "PATCH")).toMatchObject({ url: `/api/groups/${G}`, body: { open: true } }));
+    });
+
+    it.each([
+      ["an unknown group", { rev: 1, groups: [] }],
+      ["a daemon without groups", null],
+    ])("%s is not here, and the choice stays until he changes it", (_what, answer) => {
+      groupsAre = answer;
+      two();
+      mount(`/terminals?group=${G}`);
+      expect(within(empty()).getByRole("heading").textContent).toBe("This group is not here.");
+      expect(where()).toBe(`/terminals?group=${G}`);
+      fireEvent.click(within(empty()).getByRole("button", { name: "Show everything" }));
+      expect(where()).toBe("/terminals");
+    });
+
+    it("says nothing before the groups are read", () => {
+      two();
+      mount(`/terminals?group=${G}`);
+      expect(screen.queryByTestId("hub-scope-empty")).toBeNull();
+      expect(screen.getByText("Loading terminals")).toBeTruthy();
+    });
+  });
+
+  describe("its last terminal", () => {
+    it("opens for the bookmark of a tab that shows this choice for the first time, in the place of the list", async () => {
+      two();
+      noteLast("project:alpha", "a");
+      mount("/terminals?project=alpha");
+      await waitFor(() => expect(where()).toBe("/terminals/a?project=alpha"));
+    });
+
+    it("not a second time: a reload, Close and All terminals show the list", () => {
+      two();
+      noteLast("project:alpha", "a");
+      noteSeen("project:alpha");
+      mount("/terminals?project=alpha");
+      expect(where()).toBe("/terminals?project=alpha");
+      expect(ids()).toHaveLength(2);
+    });
+
+    it("opens when the way here asks for it, once", async () => {
+      two();
+      noteLast("project:alpha", "c");
+      noteSeen("project:alpha");
+      mount(at("?project=alpha", OPEN_LAST));
+      await waitFor(() => expect(where()).toBe("/terminals/c?project=alpha"));
+    });
+
+    it("the wish is off the entry also when there is nothing to open", async () => {
+      two();
+      mount(at("?project=alpha", OPEN_LAST));
+      await waitFor(() => expect(screen.getByTestId("where-state").textContent).toBe("null"));
+      expect(where()).toBe("/terminals?project=alpha");
+      expect(ids()).toHaveLength(2);
+    });
+
+    it.each([
+      ["has ended", () => two([{ pane_dead: true }])],
+      ["is in another project now", () => two([{ cwd: "/w/beta" }])],
+      ["is gone", () => void (m.terms = { isLoading: false, isError: false, terms: [term("c")] })],
+    ])("one that %s is not opened: the list", async (_what, set) => {
+      set();
+      noteLast("project:alpha", "a");
+      mount("/terminals?project=alpha");
+      await act(async () => {});
+      expect(where()).toBe("/terminals?project=alpha");
+      expect(screen.getByTestId("hub-groups")).toBeTruthy();
+    });
+
+    it("the launcher of a first visit stays open", async () => {
+      two();
+      noteLast("project:alpha", "a");
+      mount("/terminals?project=alpha&launch=1");
+      await waitFor(() => expect(where()).toBe("/terminals?project=alpha"));
+      await act(async () => {});
+      expect(where()).toBe("/terminals?project=alpha");
+      expect(screen.getByTestId("launch-modal")).toBeTruthy();
+    });
+
+    it("a filter in the address, a choice made on the page and a window of everything show the list", async () => {
+      two();
+      noteLast("project:alpha", "a");
+      mount("/terminals?project=alpha&harness=claude");
+      await act(async () => {});
+      expect(where()).toBe("/terminals?project=alpha&harness=claude");
+      cleanup();
+      resetVisitsForTest();
+      noteLast("project:alpha", "a");
+      mount();
+      fireEvent.click(scopeItem("alpha"));
+      await act(async () => {});
+      expect(where()).toBe("/terminals?project=alpha");
+      expect(ids()).toHaveLength(2);
+    });
+
+    it("on a phone never", async () => {
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), media: q, addEventListener() {}, removeEventListener() {} }));
+      two();
+      noteLast("project:alpha", "a");
+      mount("/terminals?project=alpha");
+      await act(async () => {});
+      expect(where()).toBe("/terminals?project=alpha");
+      // There a project is one filter among the others.
+      fireEvent.click(screen.getByTestId("hub-needs-filter"));
+      fireEvent.click(within(screen.getByTestId("hub-no-match")).getByText("Clear filters"));
+      expect(where()).toBe("/terminals");
+    });
+  });
+});
+
+describe("after a restart of the machine", () => {
+  beforeEach(resetRestartBox);
+  afterEach(() => setRestartRev(undefined));
+  const rows = (): (string | null)[] => screen.queryAllByTestId("hub-item").map((r) => r.getAttribute("data-term"));
+
+  it("what is named by the round stands in the box, also when it is back, and nowhere else", async () => {
+    m.terms = { terms: [term("x"), mkClosed("a"), term("b")], isLoading: false, isError: false };
+    const round = mkRound([mkAt("a"), mkAt("b", { step: "open" })]);
+    setRestartRev(1);
+    const qc = new QueryClient();
+    qc.setQueryData(RESTART_KEY, mkSaid(round));
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals?harness=omp"]}>
+          <TerminalsPageRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    // A filter of the page hides nothing of it: it is about the whole machine.
+    expect(within(await screen.findByTestId("restart-box")).getAllByTestId("rrow")).toHaveLength(2);
+    cleanup();
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <TerminalsPageRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("restart-box");
+    expect(rows()).toEqual(["x"]);
+  });
+
+  it("put away, each stays closed in its project; with an older daemon there is the box there was", async () => {
+    m.terms = { terms: [term("x"), mkClosed("a")], isLoading: false, isError: false };
+    setRestartRev(null);
+    mount();
+    await act(async () => {});
+    expect(screen.queryByTestId("restart-box")).toBeNull();
+    expect(screen.queryByTestId("hub-restarted")).toBeNull();
+    expect(rows().sort()).toEqual(["a", "x"]);
+    // It can still be resumed, so it is not swept up with what ended.
+    expect(screen.queryByTestId("hub-clear-ended")).toBeNull();
+    cleanup();
+    setRestartRev(undefined);
+    mount();
+    expect(screen.getByTestId("hub-restarted")).toBeTruthy();
   });
 });

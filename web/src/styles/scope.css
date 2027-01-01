@@ -1,0 +1,156 @@
+/* WINDOWS - the button that says what a window is about, and the lines on the terminals it does not list
+   (terminal/hub/ScopeChoice.tsx, ColumnFoot.tsx). Tokens only. */
+.kb-scope {
+  display: inline-flex;
+  min-width: 0;
+}
+.kb-scope > .kb-menu {
+  min-width: 0;
+}
+.kb-scope__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.kb-scope__btn:hover {
+  background: var(--bg-card-hi);
+}
+.kb-scope__btn > svg {
+  flex: none;
+}
+.kb-scope__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-scope__chev {
+  color: var(--ink-mute);
+}
+.kb-scope__btn:focus-visible,
+.kb-scope__elsewhere:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-scope__list {
+  max-width: 320px;
+}
+.kb-scope__item .kb-menu__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-scope__item[aria-current] {
+  font-weight: 600;
+}
+.kb-scope__short {
+  display: none;
+}
+
+/* Under the rows, at the column's end: the list gets shorter for it, and no row moves. */
+.kb-scope__foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  margin: auto 4px 0;
+}
+.kb-scope__foot + .kb-hubsw__foot {
+  margin-top: 0;
+}
+.kb-scope__elsewhere {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kb-scope__elsewhere:hover {
+  background: var(--bg-card-hi);
+}
+.kb-scope__elsewhere > svg {
+  flex: none;
+  color: var(--warn);
+}
+.kb-scope__elsewhere > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-scope__visitor {
+  margin: 0;
+  padding: 0 4px 4px;
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Among the filters of the Terminals page, no higher than they are; and the line under them. */
+.kb-hub .kb-scope__btn {
+  height: 24px;
+}
+.kb-hub > .kb-scope__elsewhere {
+  align-self: flex-start;
+}
+
+/* Its list is wider than a small column: it lies over the terminal beside it. */
+.kb-hubframe__side:has([role="menu"]) {
+  z-index: var(--z-popover);
+}
+
+/* In the column the button has a line of its own until the column is large, and short words while it is small. */
+.kb-hubsw__head > .kb-scope,
+.kb-hubsw__head > .kb-scope > .kb-menu {
+  flex: 1 1 0;
+}
+.kb-hubframe:not([data-level="6"]) .kb-hubsw__head > .kb-scope {
+  flex: 1 0 100%;
+  order: 1;
+}
+.kb-hubframe:not([data-level="6"]) .kb-hubsw__head .kb-scope__btn {
+  width: 100%;
+}
+.kb-hubframe[data-level="1"] .kb-scope__btn {
+  padding: 0 4px;
+}
+.kb-hubframe[data-level="1"] .kb-scope__name {
+  flex: 1 1 auto;
+  text-align: left;
+}
+.kb-hubframe[data-level="1"] .kb-scope__chev,
+.kb-hubframe:is([data-level="1"], [data-level="2"]) .kb-scope__long {
+  display: none;
+}
+.kb-hubframe:is([data-level="1"], [data-level="2"]) .kb-scope__short {
+  display: inline;
+}
+@media (pointer: coarse) {
+  .kb-scope__btn,
+  .kb-scope__elsewhere {
+    min-height: var(--touch-min);
+  }
+}

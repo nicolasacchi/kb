@@ -12,9 +12,9 @@ use std::time::Duration;
 use kb_term::runner::records::{create_exit_exclusive, ExitRecord};
 use kb_term::runner::supervisor::DirectSupervisor;
 use kb_term::runner::upload::{
-    abort_upload, append_chunk, begin_upload, commit_upload, store_upload, sweep_orphans,
-    sweep_partials, up_dir, CHUNK_MAX_BYTES, FILE_MAX_BYTES, MAX_OPEN_PARTIALS, PARTIAL_TTL,
-    UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_MAX_TOTAL_BYTES,
+    abort_upload, append_chunk, begin_upload, commit_upload, remove_stored, store_upload,
+    sweep_orphans, sweep_partials, up_dir, CHUNK_MAX_BYTES, FILE_MAX_BYTES, MAX_OPEN_PARTIALS,
+    PARTIAL_TTL, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_MAX_TOTAL_BYTES,
 };
 use kb_term::runner::{Runner, RunnerConfig};
 use kb_term::wire::{EndReason, EndedBy, EndedInfo, ExitState};
@@ -1134,5 +1134,131 @@ async fn abort_and_a_declared_picture_mismatch_work_over_the_socket() {
     assert_eq!(ab["status"], "ok", "{ab}");
     let bad = call(&mut r, &mut w, commit_line("../../etc"), b"").await;
     assert_eq!(bad["code"], "bad-request", "{bad}");
+    served.stop().await;
+}
+
+/// A file of the session's own upload folder, written as the store names it.
+fn stored(dir: &Path, id: &str, name: &str, bytes: &[u8]) -> PathBuf {
+    let up = up_dir(dir, id);
+    std::fs::create_dir_all(&up).unwrap();
+    std::fs::write(up.join(name), bytes).unwrap();
+    up.join(name)
+}
+
+fn refusal(dir: &Path, id: &str, name: &str) -> String {
+    remove_stored(dir, id, name)
+        .expect_err("expected a refusal")
+        .code()
+        .to_string()
+}
+
+#[test]
+fn remove_deletes_one_file_and_names_what_is_left_with_the_same_bytes() {
+    let tmp = sessions();
+    let gone = stored(tmp.path(), ID, "0123456789ab-notes.md", b"twelve bytes");
+    let twin = stored(tmp.path(), ID, "0123456789ab-other.md", b"twelve bytes");
+    let else_ = stored(tmp.path(), ID, "ffffffffffff-notes.md", b"x");
+    let data = remove_stored(tmp.path(), ID, "0123456789ab-notes.md").unwrap();
+    assert_eq!(data.name, "0123456789ab-notes.md");
+    assert_eq!(data.bytes, 12);
+    assert_eq!(data.same, ["0123456789ab-other.md"]);
+    assert!(!gone.exists());
+    assert!(twin.exists() && else_.exists());
+    // A second press finds nothing.
+    assert_eq!(
+        refusal(tmp.path(), ID, "0123456789ab-notes.md"),
+        "not-found"
+    );
+    let data = remove_stored(tmp.path(), ID, "0123456789ab-other.md").unwrap();
+    assert!(data.same.is_empty(), "{data:?}");
+}
+
+#[test]
+fn remove_takes_a_stored_picture_and_gives_its_room_back() {
+    let tmp = sessions();
+    let picture = store_upload(tmp.path(), ID, "image/png", &png(1)).unwrap();
+    let name = picture.path.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        remove_stored(tmp.path(), ID, name).unwrap().bytes,
+        picture.bytes
+    );
+    assert!(entries(&up_dir(tmp.path(), ID)).is_empty());
+}
+
+#[test]
+fn remove_follows_no_link_and_takes_no_folder_no_partial_and_no_path() {
+    let tmp = sessions();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("0123456789ab-keep.md");
+    std::fs::write(&target, b"keep").unwrap();
+    let link = stored(tmp.path(), ID, "aaaaaaaaaaaa-x.md", b"x");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_eq!(refusal(tmp.path(), ID, "aaaaaaaaaaaa-x.md"), "not-a-file");
+    let up = up_dir(tmp.path(), ID);
+    std::fs::create_dir(up.join("bbbbbbbbbbbb-dir")).unwrap();
+    assert_eq!(refusal(tmp.path(), ID, "bbbbbbbbbbbb-dir"), "not-a-file");
+    let open = begin_upload(tmp.path(), ID, "a.txt", "", 5).unwrap();
+    for bad in [
+        format!(".tmp-up-{open}"),
+        "../x".into(),
+        target.to_str().unwrap().to_string(),
+        "0123456789ab-/../../abcd1234.sock".into(),
+        String::new(),
+    ] {
+        assert_eq!(refusal(tmp.path(), ID, &bad), "bad-request", "{bad}");
+    }
+    assert!(target.exists());
+    assert_eq!(partial_leftovers(&up).len(), 2, "the open upload goes on");
+
+    // An upload folder that was swapped for a link is not followed either.
+    std::fs::remove_dir_all(&up).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &up).unwrap();
+    assert_eq!(
+        refusal(tmp.path(), ID, "0123456789ab-keep.md"),
+        "not-a-file"
+    );
+    assert!(target.exists());
+}
+
+#[test]
+fn remove_leaves_the_files_of_a_terminal_that_does_not_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paused = "pausedsess01";
+    ended_session(
+        tmp.path(),
+        paused,
+        Some((EndReason::PausedManual, ExitState::Done)),
+    );
+    let file = stored(tmp.path(), paused, "0123456789ab-a.md", b"x");
+    assert_eq!(
+        refusal(tmp.path(), paused, "0123456789ab-a.md"),
+        "not-found"
+    );
+    assert_eq!(
+        refusal(tmp.path(), "../x", "0123456789ab-a.md"),
+        "invalid-id"
+    );
+    assert!(file.exists(), "its resume uses it");
+}
+
+#[tokio::test]
+async fn remove_works_over_the_socket() {
+    let served = serve_runner().await;
+    let file = stored(&served.sessions, ID, "0123456789ab-a.md", b"abc");
+    let line = format!(
+        "{{\"v\":1,\"op\":\"upload_remove\",\"id\":\"{ID}\",\"name\":\"0123456789ab-a.md\"}}"
+    );
+    let (mut r, mut w) = open(&served.sock).await;
+    let done = call(&mut r, &mut w, line.clone(), b"").await;
+    assert_eq!(
+        done["data"],
+        serde_json::json!({"name": "0123456789ab-a.md", "bytes": 3, "same": []}),
+        "{done}"
+    );
+    assert!(!file.exists());
+    let (mut r, mut w) = open(&served.sock).await;
+    let again = call(&mut r, &mut w, line, b"").await;
+    assert_eq!(again["code"], "not-found", "{again}");
     served.stop().await;
 }

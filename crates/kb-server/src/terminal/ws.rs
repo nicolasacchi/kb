@@ -140,13 +140,13 @@ const BUSY_QUEUE_CAP: usize = 64;
 /// means it does not.
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct WsQuery {
-    ticket: String,
+    pub(super) ticket: String,
     from: Option<String>,
     epoch: Option<String>,
     mseq: Option<String>,
     history: Option<String>,
     profile: Option<String>,
-    deflate: Option<String>,
+    pub(super) deflate: Option<String>,
 }
 
 /// Longest `epoch` the relay forwards (the tap mints 32 hex characters).
@@ -165,7 +165,7 @@ const MAX_MSEQ: u64 = 9_007_199_254_740_991;
 /// resume. `history` is a decimal line count (`u32`; the tap caps it at
 /// what it keeps). `profile` is `phone` or `desktop`; the second is the
 /// default and is not forwarded, so a desktop's request stays as it was.
-fn parse_resume(q: &WsQuery) -> Result<StreamResume, &'static str> {
+pub(super) fn parse_resume(q: &WsQuery) -> Result<StreamResume, &'static str> {
     let from = match q.from.as_deref() {
         None => None,
         Some(raw) => Some(raw.parse::<u64>().map_err(|_| "invalid `from` offset")?),
@@ -296,6 +296,46 @@ pub(super) fn ticket_forbidden() -> Response<axum::body::Body> {
     )
 }
 
+/// The answer for an upstream that did not open.
+pub(super) fn stream_refused(e: StreamError) -> Response<axum::body::Body> {
+    match e {
+        StreamError::NotFound => Problem::response(
+            "urn:kb:errors:terminal-not-found",
+            StatusCode::NOT_FOUND,
+            "Not Found",
+            e.message().to_string(),
+        ),
+        StreamError::Unavailable => {
+            // Spec 1.6: runner unreachable -> 502 (problem+json).
+            // (The REST ops keep their urn to 503; this is the
+            // stream-open arm only.)
+            Problem::response(
+                "urn:kb:errors:terminal-runner-unavailable",
+                StatusCode::BAD_GATEWAY,
+                "Bad Gateway",
+                "runner unavailable".to_string(),
+            )
+        }
+        StreamError::TooManyViewers => {
+            // The runner's per-session viewer cap: its own refusal (409
+            // conflict, the REST mapping of `too-many-viewers`), not a
+            // generic bad reply.
+            Problem::response(
+                ERR_TERMINAL_CONFLICT,
+                StatusCode::CONFLICT,
+                "Conflict",
+                e.message().to_string(),
+            )
+        }
+        StreamError::BadReply => Problem::response(
+            "urn:kb:errors:terminal-bad-reply",
+            StatusCode::BAD_GATEWAY,
+            "Bad Gateway",
+            "bad runner reply".to_string(),
+        ),
+    }
+}
+
 /// The one 503 body for the socket cap.
 pub(super) fn socket_cap() -> Response<axum::body::Body> {
     Problem::response(
@@ -395,44 +435,7 @@ pub(crate) async fn upgrade(
     );
     let upstream = match runner.open_stream(&id, &resume).await {
         Ok(stream) => stream,
-        Err(e @ StreamError::NotFound) => {
-            return Problem::response(
-                "urn:kb:errors:terminal-not-found",
-                StatusCode::NOT_FOUND,
-                "Not Found",
-                e.message().to_string(),
-            );
-        }
-        Err(StreamError::Unavailable) => {
-            // Spec 1.6: runner unreachable -> 502 (problem+json).
-            // (The REST ops keep their urn to 503; this is the
-            // stream-open arm only.)
-            return Problem::response(
-                "urn:kb:errors:terminal-runner-unavailable",
-                StatusCode::BAD_GATEWAY,
-                "Bad Gateway",
-                "runner unavailable".to_string(),
-            );
-        }
-        Err(e @ StreamError::TooManyViewers) => {
-            // The runner's per-session viewer cap: its own refusal (409
-            // conflict, the REST mapping of `too-many-viewers`), not a
-            // generic bad reply.
-            return Problem::response(
-                ERR_TERMINAL_CONFLICT,
-                StatusCode::CONFLICT,
-                "Conflict",
-                e.message().to_string(),
-            );
-        }
-        Err(StreamError::BadReply) => {
-            return Problem::response(
-                "urn:kb:errors:terminal-bad-reply",
-                StatusCode::BAD_GATEWAY,
-                "Bad Gateway",
-                "bad runner reply".to_string(),
-            );
-        }
+        Err(e) => return stream_refused(e),
     };
     // Subscribe to shutdown BEFORE the upgrade so a socket upgraded
     // after shutdown is closed at once with 1012 (watch::wait_for

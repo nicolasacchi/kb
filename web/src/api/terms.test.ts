@@ -5,6 +5,7 @@ import {
   launchTerm,
   listTerms,
   listTermsEnvelope,
+  getFileDelete,
   getFullscreenHarnesses,
   getTermsLimit,
   mintTicket,
@@ -129,6 +130,14 @@ describe("terms API", () => {
     for (const [move_in, want] of [[true, true], [false, false], ["true", false], [undefined, false]] as const) {
       vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ terms: [], move_in }), { status: 200 })));
       expect((await listTermsEnvelope()).moveIn).toBe(want);
+    }
+  });
+
+  it("a file can be deleted only when the list says a plain true, and each read says it anew", async () => {
+    for (const [file_delete, want] of [[true, true], ["true", false], [true, true], [undefined, false]] as const) {
+      mockFetch(() => jsonResponse(200, { terms: [], file_delete }));
+      await listTerms();
+      expect(getFileDelete()).toBe(want);
     }
   });
 
@@ -313,6 +322,11 @@ describe("terms API", () => {
     expect(wsUrl("t1", "tick")).toBe("ws://127.0.0.1:4737/api/terms/t1/ws?ticket=tick");
     vi.stubGlobal("location", { protocol: "https:", host: "kb.example.com" });
     expect(wsUrl("t1", "tick")).toBe("wss://kb.example.com/api/terms/t1/ws?ticket=tick");
+  });
+
+  it("wsUrl names the small terminal of a run below the terminal's own path", () => {
+    const url = wsUrl("t1", "tick", undefined, undefined, undefined, undefined, false, undefined, "r/1");
+    expect(new URL(url).pathname).toBe("/api/terms/t1/runs/r%2F1/ws");
   });
 
   it("wsUrl carries epoch and mseq only next to a resume offset", () => {

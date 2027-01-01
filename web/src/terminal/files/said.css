@@ -1,0 +1,25 @@
+/* What was said of the last action, over what a layer shows, so that it moves nothing. */
+.kb-layersaid {
+  position: absolute;
+  inset-inline: var(--pad-3);
+  bottom: var(--pad-3);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.kb-layersaid p {
+  margin: 0;
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-layersaid p[data-kind="err"] {
+  border-color: var(--red);
+}
+.kb-seelayer[data-phone] .kb-layersaid {
+  bottom: calc(var(--touch-min) + 2 * var(--pad-3));
+}

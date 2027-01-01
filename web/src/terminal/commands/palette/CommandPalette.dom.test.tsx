@@ -318,7 +318,7 @@ describe("CommandPalette", () => {
     expect(within(dlg).getByRole("link", { name: "Edit commands" }).getAttribute("href")).toBe("/settings#terminal-commands");
   });
 
-  it("renders no header button on the phone panel (the rail Commands tab serves it)", () => {
+  it("renders no header button on the phone panel (More has the Commands row there)", () => {
     phone.value = true;
     mountPage();
     expect(screen.queryByTestId("kb-term-commands-btn")).toBeNull();

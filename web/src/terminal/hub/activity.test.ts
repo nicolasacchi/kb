@@ -122,7 +122,7 @@ describe("describeActivity: a row with an `ended` fact is over, not out of reach
   });
 
   it("restarted", () => {
-    expect(of({ reason: "host_restart" }).headline).toBe("Ended when the machine restarted, 14:20");
+    expect(of({ reason: "host_restart" }).headline).toBe("Closed by a restart or a log out, 14:20");
   });
 
   it("ended: the exit line, by the row's code or the fact's", () => {

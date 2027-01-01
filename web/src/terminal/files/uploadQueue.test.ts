@@ -72,14 +72,11 @@ describe("uploadQueue", () => {
     expect(Q.fullySent(s.items[0])).toBe(true);
   });
 
-  it("tracks progress and clears only finished rows", () => {
-    let s = Q.enqueue(Q.emptyQueue, [f("a", 10), f("b"), f("c")], false);
+  it("tracks progress", () => {
+    let s = Q.enqueue(Q.emptyQueue, [f("a", 10)], false);
     s = Q.start(s, 1);
     s = Q.progress(s, 1, 4, 10);
     expect(s.items[0].loaded).toBe(4);
-    s = Q.succeed(Q.start(Q.succeed(s, 1, ans), 2), 2, ans);
-    s = Q.clearFinished(s);
-    expect(s.items.map((i) => i.file.name)).toEqual(["c"]);
   });
 
   it("removes one row that is through, never one that waits or runs", () => {

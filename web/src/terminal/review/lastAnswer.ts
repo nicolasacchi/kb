@@ -16,9 +16,8 @@ import { captureFailure, isStaleCapture, promptText } from "../convview/convStat
 import { mergeTail, newestHeldId } from "../convview/mergeTail";
 import { fullAnswerOf } from "../rail/convAnswer";
 import { captureMtime } from "../rail/conversationRows";
+import { CAPTURE_SLACK_SECS, changedFiles } from "./turnFiles";
 
-/** A capture's time is that of the session's last entry; the report that the turn ended comes a moment after it. */
-export const CAPTURE_SLACK_SECS = 5;
 /** The terminal's tail is not waited for longer than this: the capture's text is shown then. */
 export const TAIL_WAIT_MS = 4_000;
 /** The turns of a longer run are not all loaded for one line about its files. */
@@ -43,22 +42,6 @@ export function lastExchange(turns: readonly Turn[]): Exchange {
     if (said !== "") prompt = said;
   }
   return { prompt, answers: blocks.slice(from).flatMap((b) => b.assistants) };
-}
-
-const EDIT_TOOLS: ReadonlySet<string> = new Set(["edit", "multiedit", "write", "notebookedit"]);
-
-/** The files the agent itself edited or wrote in these turns, each once, in order. A call that failed changed nothing. */
-export function changedFiles(turns: readonly Turn[]): string[] {
-  const out = new Set<string>();
-  for (const t of turns) {
-    for (const it of t.items) {
-      if (it.item !== "ToolCall" || it.result?.is_error === true) continue;
-      const diff = it.view?.view === "diff" ? it.view : null;
-      const path = diff !== null ? (diff.path ?? it.path_for_link) : EDIT_TOOLS.has(it.name.toLowerCase()) ? it.path_for_link : null;
-      if (path) out.add(path);
-    }
-  }
-  return [...out];
 }
 
 /** Where the text is from. `old`: the capture ends before the turn did, and the terminal had nothing newer to give. */

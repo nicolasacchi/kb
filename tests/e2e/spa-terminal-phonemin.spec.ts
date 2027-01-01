@@ -1,4 +1,4 @@
-import { test, expect, devices, type Page, type Request } from "./test";
+import { test, expect, devices, type Locator, type Page, type Request } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { tapMoreRow } from "./fixtures/phone-more";
@@ -26,7 +26,7 @@ const VIEWER = "ws-e2eviewer01";
 /** The live-status poll of the page (`POLL_MS` in web/src/hooks/useLiveSessions.ts). */
 const LIVE_POLL_MS = 10_000;
 const id = (t: string) => `[data-testid="${t}"]`;
-const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
+const TABS = ["now", "conversation", "changes", "files", "knowledge"] as const;
 
 async function json(page: Page, url: string | RegExp, body: unknown): Promise<void> {
   await page.route(url, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
@@ -312,13 +312,14 @@ async function elapse(page: Page, ms: number): Promise<void> {
   await quiet();
 }
 
-async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refuse?: boolean } = {}): Promise<Stats> {
+async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refuse?: boolean; sent?: unknown[] } = {}): Promise<Stats> {
   trackRequests(page);
   ask.blocked = o.blocked ?? false;
   ask.since = T0 - 90;
   await page.clock.setFixedTime(T0 * 1000);
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, viewer: VIEWER })) as unknown as Stats;
   await mockAll(page, { blocked: ask.blocked });
+  if (o.sent) await json(page, new RegExp(`/api/terms/${TERM_ID}/ls\\?.*root=up`), { root: "up", dir: "/run/synthetic/up", entries: o.sent, truncated: false, skipped: 0 });
   // Registered last, so it wins: the same read, but the test can change the ask.
   await mockLiveAsk(page);
   await page.addInitScript((tab) => {
@@ -496,10 +497,16 @@ test.describe("PHONEMIN paste collapses the sheet", () => {
     await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
   };
 
-  test("Files: pasting a path drops the sheet to its grip", async ({ page }) => {
-    const stats = await openPhone(page, { tab: "files" });
+  /** One file he sent, and the button of its row that puts it on the prompt. */
+  const openSent = async (page: Page): Promise<{ stats: Stats; paste: Locator }> => {
+    const stats = await openPhone(page, { tab: "files", sent: [{ name: "0123456789ab-notes.txt", kind: "file", bytes: 5, mtime_unix: T0 - 3600, hidden: false }] });
     await openSheet(page, "files");
-    const paste = page.locator('[data-act="paste"]').first();
+    await page.locator("#files-list-sent").click();
+    return { stats, paste: page.locator(id("sent-row")).getByRole("button", { name: "Put notes.txt on the prompt" }) };
+  };
+
+  test("Files: pasting a path drops the sheet to its grip", async ({ page }) => {
+    const { stats, paste } = await openSent(page);
     await expect(paste).toBeVisible({ timeout: 15_000 });
     await paste.click();
     await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
@@ -507,10 +514,9 @@ test.describe("PHONEMIN paste collapses the sheet", () => {
   });
 
   test("Files: a refused paste leaves the sheet open", async ({ page }) => {
-    const stats = await openPhone(page, { tab: "files" });
-    await openSheet(page, "files");
+    const { stats, paste } = await openSent(page);
     stats.replyDrive("paste", 409, { type: "urn:kb:errors:terminal-conflict", title: "Conflict", status: 409, detail: "synthetic refusal" });
-    await page.locator('[data-act="paste"]').first().click();
+    await paste.click();
     await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
     // The toast is raised where a success would have closed the sheet, so after it nothing is left to close it.
     await expect(page.locator('[data-kb-toast="err"]')).toContainText("synthetic refusal");
@@ -596,10 +602,14 @@ for (const vp of [
     test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
 
     test("scrolled to its end, the handle and the tabs are where they were, and one place names the open tab", async ({ page }) => {
-      await openPhone(page, { tab: "files" });
+      // Many files were sent, so the tab is longer than the sheet.
+      const sent = Array.from({ length: 20 }, (_, i) => ({ name: `${String(i).padStart(12, "0")}-file-${i}.txt`, kind: "file", bytes: 5, mtime_unix: T0 - 3600 - i, hidden: false }));
+      await page.addInitScript((t) => localStorage.setItem("kb-term-rail-lists", JSON.stringify({ since: 0, seen: {}, open: { [`files ${t}`]: "sent" } })), TERM_ID);
+      await openPhone(page, { tab: "files", sent });
       await page.locator(id("term-sheet-handle")).click();
-      const panel = page.locator(`${id("term-sheet")} [role="tabpanel"]`);
-      await expect(page.locator(id("files-rail"))).toBeVisible({ timeout: 15_000 });
+      // The tab itself; a tab with a switch has a list of its own inside.
+      const panel = page.locator(`${id("term-sheet")} [role="tabpanel"]`).first();
+      await expect(page.locator(id("sent-row"))).toHaveCount(8, { timeout: 15_000 });
       const parts = { sheet: id("term-sheet"), handle: id("term-sheet-handle"), tabs: `${id("term-sheet")} [role="tablist"]` };
       await expect(async () => {
         await panel.evaluate((el) => el.scrollTo(0, 0));

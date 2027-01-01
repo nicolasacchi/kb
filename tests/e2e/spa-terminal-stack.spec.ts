@@ -1341,9 +1341,11 @@ async function panelGeometry(page: Page) {
   });
 }
 
-test("a 201x48 grid is fully visible at 1440x900 (font >= 9, no horizontal scroll), shows the Cropped hint when it cannot be at 1280x720, and the open panel adds no page width at 1024", async ({ page, request }) => {
+test("a 201x48 grid is fully visible at 1480x900 (font >= 9, no horizontal scroll), shows the Cropped hint when it cannot be at 1280x720, and the open panel adds no page width at 1024", async ({ page, request }) => {
   test.setTimeout(240_000);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // 1480, not 1440: the left column is 84 px at its smallest where it was 44, so 201 columns of 5 px beside it and
+  // the open right rail need 1463.
+  await page.setViewportSize({ width: 1480, height: 900 });
   // Launch at the default grid and take 201x48 through the web: the proven path
   // (a pane launched AT 201x48 can leave the tap announcing its 120x40 default,
   // and then nothing ever moves the viewer's grid).
@@ -1357,10 +1359,10 @@ test("a 201x48 grid is fully visible at 1440x900 (font >= 9, no horizontal scrol
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.waitForTimeout(500);
     baseline = await page.evaluate(() => document.documentElement.scrollWidth);
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1480, height: 900 });
   });
 
-  // 1440x900: the whole grid, legibly, with nothing scrolling sideways.
+  // 1480x900: the whole grid, legibly, with nothing scrolling sideways.
   // The poll waits for the taken 201x48 grid, then for it to be fitted: a
   // 120x40 grid fits too.
   await expect

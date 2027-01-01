@@ -1,7 +1,7 @@
 // The menu of a named group's heading: a new session in it, its name, and closing it. An agent's group also says who
-// made it, and can be kept.
+// made it, and can be kept. The whole group can be moved up and down among the projects. One whose terminals the operator put in order has the way back to the automatic order.
 
-import type { ReactElement } from "react";
+import { useContext, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
@@ -12,6 +12,8 @@ import { toast } from "../../lib/toast";
 import { isEndedRow } from "../hub/hubActions";
 import type { HubRow } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
+import { automaticOrder, blockEntries } from "../order/OrderMenu";
+import { BlockOrderContext } from "../order/useBlockOrder";
 import { endedKind } from "../pause/pauseModel";
 import { changeGroup, groupRefusal, refreshGroups } from "./groupMoves";
 import { GroupBusyError } from "./groupsApi";
@@ -44,6 +46,7 @@ export function GroupMenu({
   const qc = useQueryClient();
   const confirm = useConfirmOptional();
   const all = useSwitchRows();
+  const blocks = useContext(BlockOrderContext);
   const group = useGroups(false).open.find((g) => g.id === id);
   if (group === undefined) return null;
   const { name, made_by: made } = group;
@@ -96,6 +99,8 @@ export function GroupMenu({
     ...(made !== undefined && !group.kept
       ? [{ id: "keep", label: "Keep", icon: <Icon.Check aria-hidden="true" />, onSelect: keep, attrs: { "data-testid": "group-menu-keep" } }]
       : []),
+    ...blockEntries(qc, blocks, `group:${id}`),
+    ...automaticOrder(qc, all.filter((r) => r.group === id && !r.groupAlone)),
     { id: "close", label: "Close group", icon: <Icon.X aria-hidden="true" />, onSelect: () => void close(), attrs: { "data-testid": "group-menu-close" } },
   ];
   return (

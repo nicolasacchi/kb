@@ -19,6 +19,8 @@
 //!   are used up, the operator's devices are told ([`super::push`]).
 //! - **Whoever is faster.** Anything that starts a turn ends the wait.
 //! - **Once.** That it was said is on disk before the first byte goes.
+//! - **A restart of the machine** does not end the wait. It goes on when the
+//!   operator opened the terminal again ([`super::restart`]).
 //!
 //! `<state>/term-go-on.json` (`kb-term-go-on/1`) keeps the switches and what each
 //! terminal waits for, because a limit can last for days and the daemon is
@@ -523,13 +525,18 @@ async fn tell(state: &Arc<KbHandles>, term: &str, stop: Stop) -> Option<TermStop
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .contains(term);
+    if closed && super::restart::may_come_back(state, term) {
+        // The machine went, not the operator: it waits until he opens it again.
+        return None;
+    }
     let gate = state.live_registry.term_gate(term, now);
     let other = gate.bound.is_some_and(|sid| sid != stop.session);
     if closed || other {
         put(None);
         return None;
     }
-    let works = matches!(gate.state, Some(LiveState::Working | LiveState::Stalled));
+    let works = matches!(gate.state, Some(LiveState::Working | LiveState::Stalled))
+        && !super::restart::has_only_returned(state, term);
     let busy = super::pause::is_busy(state, term) || state.terminals.when_done.sends_to(term);
     if works || busy || free(state, term).is_err() {
         return None;
@@ -623,7 +630,7 @@ pub async fn turn_off(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::terminal::when_done::tests::{beat, rig, Rig, SID, TERM};
 
@@ -763,6 +770,16 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// The turn in [`TERM`] failed, and it is time to say it again.
+    pub(in crate::terminal) fn is_due(state: &KbHandles) {
+        state.terminals.go_on.set(TERM, true);
+        fails(&state.terminals.go_on, SERVER, now_unix() - 3_600);
+    }
+
+    pub(in crate::terminal) async fn passes(state: &Arc<KbHandles>) {
+        pass(state).await;
     }
 
     async fn stopped(rig: &Rig) {

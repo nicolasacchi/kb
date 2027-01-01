@@ -28,8 +28,8 @@
 // size the grid is planned at (`termFont.ts`). "Release grid" is a click too.)
 // `sizechanged` updates the chip and the caption. No `focus()` on mount
 // (click focuses), no global key handler; an Escape typed in the terminal is
-// always the agent's, except the one that disarms Run or Run here
-// (`convview/ConvExec.tsx`).
+// always the agent's, except the one that disarms Run
+// (`convview/confirmGuard.ts`).
 // FUTERMFULL: full screen (`pageFullscreen.ts`: it is the page's, and this panel
 // fills the pane that covers the window; entering and leaving it fit the grid to
 // the new box when the grid may be taken without asking), the typing/click-to-type
@@ -101,6 +101,7 @@ import { coloursItem, useTerminalLook } from "./useTerminalLook";
 import { chooseKind } from "./liveLook";
 import { KeepsColours } from "./KeepsColours";
 import { SwitchedWay } from "./SwitchedWay";
+import { GoOnHere } from "./restart/GoOnHere";
 import { WaysMenuContext } from "./ways/context";
 import { WayStartLine } from "./ways/WayStartLine";
 import { useTerms } from "./useTerms";
@@ -1419,6 +1420,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       <WhenDoneBar termId={props.termId} count={termRow?.when_done} goOn={termRow?.go_on} place="over" />
       <KeepsColours term={termRow} place="over" />
       <SwitchedWay term={termRow} place="over" />
+      <GoOnHere termId={props.termId} place="over" />
       <WayStartLine term={termRow} place="over" />
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">
         {announce}

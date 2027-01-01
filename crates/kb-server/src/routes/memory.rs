@@ -22,7 +22,7 @@ use kb_core::memory::{
 use kb_core::storage::lance::{
     cosine_similarity, DocSummary, RecallFilter, RecallQuery, RecallRow, RowFilter,
 };
-use kb_core::storage::sqlite::{CodeRefRow, ServedRecallRow};
+use kb_core::storage::sqlite::{CodeRefRow, MemoryVerdictKind, ServedRecallRow};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -30,9 +30,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub mod about;
+pub mod correction;
 mod groups;
 mod list;
 mod pairs;
+pub mod verdicts;
 
 pub use groups::groups;
 pub(in crate::routes) use pairs::project_name;
@@ -53,7 +56,7 @@ const SERVED_RECALL_TITLE_CAP: usize = 240;
 /// session id we will key a ledger row on.
 const SERVED_SESSION_ID_CAP: usize = 128;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Params {
     /// Recall query. Empty/absent → recency timeline (the SPA `/memory`
     /// view's loose query); a non-empty query runs hybrid/BM25 search.
@@ -83,12 +86,21 @@ pub struct Params {
     /// no filtering (byte-identical to pre-CT-B2). The `context` route's
     /// memories lane threads its `memory_visible_to` param through here.
     pub visible_to: Option<String>,
+    /// The slug of the project that asks. What the owner set aside for that
+    /// project alone is left out ([`verdicts`]). Absent = the first name of
+    /// `visible_to`, where an older client puts its own.
+    pub here: Option<String>,
+    /// Return what the owner set aside too, marked `set_aside`. For a person
+    /// who looks for a memory; agents never ask for it.
+    #[serde(default)]
+    pub with_set_aside: bool,
     /// RA-recall — bypass the per-corpus decay/salience floor for this
     /// call only (the `rerank` math is unchanged, so #10 holds). The
     /// `/kb-reflect` dream-loop uses it as a dedup ORACLE: the floor
     /// otherwise hides exactly the low-salience / decayed memories a
     /// distiller must see to avoid re-creating a near-duplicate. It
-    /// bypasses `[memory] min_similarity` too.
+    /// bypasses `[memory] min_similarity` too, and returns what the owner set
+    /// aside: a check for doubles must see it.
     #[serde(default)]
     pub no_floor: bool,
     /// MI-W4.2a — opt-in per-week injection histogram
@@ -420,6 +432,18 @@ pub struct RecallResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub text_match: Option<bool>,
+    /// The owner set it aside: agents of the asking project do not get it.
+    /// Only in a list, and with `with_set_aside` or `no_floor`.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub set_aside: bool,
+    /// What the owner said about it. SURFACED, NEVER SCORED.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "Option<Vec<verdicts::MemoryVerdict>>", optional)
+    )]
+    pub verdicts: Vec<verdicts::MemoryVerdict>,
 }
 
 /// serde helper for the CT-C4 absent-when-zero counters (the u32 twin of
@@ -981,23 +1005,55 @@ fn record_served_recalls(state: &KbHandles, session_id: &str, hits: &[RecallResu
     if rows.is_empty() {
         return;
     }
+    append_served(
+        state,
+        session_id,
+        rows.into_iter()
+            .map(|row| ServedRecallRow {
+                memory_kb: row.kb,
+                memory_id: row.id,
+                pos: row.pos,
+                title: row.title,
+                injected_chars: row.injected_chars,
+                served_at: row.served_at,
+            })
+            .collect(),
+    );
+}
+
+/// Write one serve onto the sessions ledger, and say so once it is there
+/// (`session.memory_served`: which session and how many, no title). INSERT only,
+/// never `memory_recalls_replace`, which deletes one capture's rows: a live
+/// serve is not a capture. Fire-and-forget: a missing sessions corpus or a
+/// write error is logged and never fails or delays the answer.
+pub(crate) fn append_served(state: &KbHandles, session_id: String, rows: Vec<ServedRecallRow>) {
+    let n = rows.len();
     let Some(storage) = sessions_storage(state) else {
         tracing::debug!(
             session_id,
-            n = rows.len(),
+            n,
             "served recall ledger skipped: no sessions corpus"
         );
         return;
     };
-    let n = rows.len();
+    let bus = Arc::clone(&state.bus);
     tokio::spawn(async move {
-        if let Err(e) = append_served_recalls(storage, session_id.clone(), rows).await {
-            tracing::debug!(
+        match storage
+            .memory_recalls_append(session_id.clone(), rows)
+            .await
+        {
+            Ok(()) => {
+                bus.emit(
+                    "session.memory_served",
+                    serde_json::json!({ "session_id": session_id, "n": n }),
+                );
+            }
+            Err(e) => tracing::debug!(
                 session_id,
                 n,
                 error = %e,
                 "served recall ledger not written"
-            );
+            ),
         }
     });
 }
@@ -1067,7 +1123,9 @@ fn sessions_corpora(state: &KbHandles) -> Vec<(&KbName, &KbContext)> {
 
 /// The recall ledger lives in the (first) sessions corpus, not on the memory
 /// corpus.
-fn sessions_storage(state: &KbHandles) -> Option<kb_core::storage::StorageHandle> {
+pub(in crate::routes) fn sessions_storage(
+    state: &KbHandles,
+) -> Option<kb_core::storage::StorageHandle> {
     let (_, ctx) = sessions_corpora(state).into_iter().next()?;
     Some(ctx.storage.clone())
 }
@@ -1087,29 +1145,6 @@ pub(crate) fn recall_corpora<'a>(
         .filter(|(name, ctx)| in_scope(scope, project, name, ctx))
         .filter(|(name, _)| sessions.iter().all(|(s, _)| s != name))
         .collect()
-}
-
-/// Map serve-time hits onto the sessions ledger and append them.
-/// INSERT only — never `memory_recalls_replace`, which deletes one
-/// capture's rows. A live serve is not a capture. The caller spawns
-/// this; a write error is logged and must not fail the HTTP response.
-async fn append_served_recalls(
-    storage: kb_core::storage::StorageHandle,
-    session_id: String,
-    rows: Vec<ServedRecall>,
-) -> kb_core::Result<()> {
-    let rows = rows
-        .into_iter()
-        .map(|row| ServedRecallRow {
-            memory_kb: row.kb,
-            memory_id: row.id,
-            pos: row.pos,
-            title: row.title,
-            injected_chars: row.injected_chars,
-            served_at: row.served_at,
-        })
-        .collect();
-    storage.memory_recalls_append(session_id, rows).await
 }
 
 /// The recall engine, split out of the axum handler so a SECOND in-process
@@ -1178,7 +1213,8 @@ pub(crate) async fn recall_compose(
 
     // Embed the query once per distinct embedder MODEL, reusing the
     // result across same-model corpora. The daemon's LRU
-    // (`state.embed_cache`) also serves repeats across requests, and the
+    // (`state.embed_cache`) also serves repeats across requests (the hook sends
+    // a whole message, so it is kept in memory and not on disk), and the
     // embed call runs inside `spawn_blocking` so it doesn't pin a tokio
     // worker. Keying on model name (not dim) avoids a latent
     // cross-model bug: two distinct models can share a dim (e.g.
@@ -1205,7 +1241,11 @@ pub(crate) async fn recall_compose(
                         deadline,
                         &params.embed_misses,
                         model,
-                        crate::embed_cache::embed_query(&state.embed_cache, emb, &params.q),
+                        crate::embed_cache::embed_query_in_memory(
+                            &state.embed_cache,
+                            emb,
+                            &params.q,
+                        ),
                     )
                     .await
                     {
@@ -1243,6 +1283,11 @@ pub(crate) async fn recall_compose(
     // loop AND for projecting link info onto the final response.
     let mut links_by_id: HashMap<String, HashSet<String>> = HashMap::new();
     let link_filter = LinkFilter::of(&params);
+    // What the owner set aside, by corpus. Two of his words are filters here,
+    // like a link; none of them reaches the scorer (invariant #10).
+    let mut verdicts_by_kb: HashMap<String, verdicts::Verdicts> = HashMap::new();
+    let here = verdicts::asking_project(&params);
+    let keeps_set_aside = params.no_floor || params.with_set_aside;
     // v0.13 — per-kb decay-policy override; falls back to the daemon
     // cell. Applied INLINE during fan-out (not later in rerank) so each
     // hit gets the right per-corpus threshold. rerank_with_policy is
@@ -1261,6 +1306,7 @@ pub(crate) async fn recall_compose(
         pinned: Option<HashSet<String>>,
         /// `None` when they could not be read.
         links: Option<HashMap<String, HashSet<String>>>,
+        verdicts: kb_core::Result<verdicts::Verdicts>,
         rows: Vec<RecallRow>,
         tombstones: Vec<String>,
         policy: DecayPolicy,
@@ -1272,13 +1318,15 @@ pub(crate) async fn recall_compose(
     let embed_failures = &embed_failures;
     let params = &params;
     let link_filter = &link_filter;
+    let here = here.as_deref();
     let mut futs: Vec<RecallArmFut<'_>> = Vec::new();
     for &(name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
             let work = async move {
-                let (pinned, links, fts, supersede) = tokio::join!(
+                let (pinned, links, said, fts, supersede) = tokio::join!(
                     ctx.storage.pinned_memories_set(),
                     ctx.storage.memory_links_all(),
+                    ctx.storage.memory_verdicts_all(),
                     ctx.storage.ensure_fts_index(),
                     ctx.storage.list_supersede_targets(),
                 );
@@ -1296,6 +1344,7 @@ pub(crate) async fn recall_compose(
                 // A failed read excludes nothing: the filter pass below still
                 // drops what it knows of.
                 let links = links.ok();
+                let verdicts = said.map(verdicts::Verdicts::of);
                 let tombstones = supersede.unwrap_or_default();
                 // ensure_fts_index is Ok when the index already exists; a real
                 // Err would make BM25 fail with a less-specific message, so
@@ -1313,6 +1362,7 @@ pub(crate) async fn recall_compose(
                             RecallArm {
                                 pinned,
                                 links,
+                                verdicts,
                                 rows: Vec::new(),
                                 tombstones,
                                 policy: ctx.memory_decay_policy.unwrap_or(daemon_policy),
@@ -1337,8 +1387,13 @@ pub(crate) async fn recall_compose(
                 let keyword = || RecallQuery::Keyword {
                     q: params.q.clone(),
                 };
+                let re_embedding = has_query && ctx.re_embedding().await;
                 let query = if has_query {
                     match &ctx.embedder {
+                        Some(_) if re_embedding => {
+                            vec_miss = Some(crate::routes::context::QueryErrorClass::Reembed);
+                            keyword()
+                        }
                         Some(emb) => {
                             let model = crate::embed_cache::embedder_model_name(emb);
                             if let Err(e) = ctx.storage.ensure_vector_index().await {
@@ -1376,8 +1431,8 @@ pub(crate) async fn recall_compose(
                     // Loose/empty query → recency timeline.
                     RecallQuery::Newest
                 };
-                // Superseded and hidden memories are left out by the query
-                // itself, or they would fill the `per_corpus` places.
+                // Superseded, hidden and set-aside memories are left out by the
+                // query itself, or they would fill the `per_corpus` places.
                 let mut exclude = tombstones.clone();
                 exclude.extend(
                     links
@@ -1386,6 +1441,9 @@ pub(crate) async fn recall_compose(
                         .filter(|(_, set)| !link_filter.admits(Some(*set)))
                         .map(|(id, _)| id.clone()),
                 );
+                if !keeps_set_aside {
+                    exclude.extend(verdicts.iter().flat_map(|v| v.set_aside(here)).cloned());
+                }
                 exclude.sort_unstable();
                 exclude.dedup();
                 let wanted = RecallFilter {
@@ -1415,6 +1473,7 @@ pub(crate) async fn recall_compose(
                     RecallArm {
                         pinned,
                         links,
+                        verdicts,
                         rows,
                         tombstones,
                         policy: ctx.memory_decay_policy.unwrap_or(daemon_policy),
@@ -1429,6 +1488,7 @@ pub(crate) async fn recall_compose(
                     RecallArm {
                         pinned: None,
                         links: None,
+                        verdicts: Ok(Default::default()),
                         rows: Vec::new(),
                         tombstones: Vec::new(),
                         policy: ctx.memory_decay_policy.unwrap_or(daemon_policy),
@@ -1475,6 +1535,20 @@ pub(crate) async fn recall_compose(
         }
         for (id, kbs) in arm.links.into_iter().flatten() {
             links_by_id.entry(id).or_default().extend(kbs);
+        }
+        match arm.verdicts {
+            Ok(said) => {
+                verdicts_by_kb.insert(kb_str.clone(), said);
+            }
+            // Nothing is filtered then, and the answer says so.
+            Err(e) => {
+                tracing::warn!(kb = %name, error = %e, "recall: verdicts unreadable; set-aside memories are not left out");
+                degraded.push(crate::routes::context::degraded_of(
+                    name.as_str(),
+                    "recall.verdicts",
+                    crate::routes::context::QueryErrorClass::Storage,
+                ));
+            }
         }
         tombstones.extend(arm.tombstones);
         per_corpus_rows.push((kb_str, arm.rows, arm.policy));
@@ -1554,6 +1628,11 @@ pub(crate) async fn recall_compose(
             // scoring_v2_relevance normalization (invariant #10) is the same
             // for both link filters.
             if !link_filter.admits(links_by_id.get(&ds.id)) {
+                continue;
+            }
+            // The owner's word goes before a pin: it is the newer one.
+            let said = verdicts_by_kb.get(&kb_str);
+            if !keeps_set_aside && said.is_some_and(|v| v.sets_aside(&ds.id, here)) {
                 continue;
             }
             // A memory of a global corpus that is linked to no project counts
@@ -1693,6 +1772,7 @@ pub(crate) async fn recall_compose(
             h.text_match = *text;
         }
     }
+    apply_verdicts(&mut hits, &verdicts_by_kb, here);
     enrich_page(
         &state,
         &mut hits,
@@ -1710,6 +1790,21 @@ pub(crate) async fn recall_compose(
         dedup_removed,
         left_out,
     })
+}
+
+/// What the owner said, onto the rows of the page. Writes nothing the scorer
+/// reads or wrote.
+fn apply_verdicts(
+    hits: &mut [RecallResult],
+    said: &HashMap<String, verdicts::Verdicts>,
+    here: Option<&str>,
+) {
+    for h in hits {
+        if let Some(said) = said.get(&h.kb) {
+            h.set_aside = said.sets_aside(&h.id, here);
+            h.verdicts = said.on(&h.id).to_vec();
+        }
+    }
 }
 
 /// The wire rows of `scored`, in its order. What [`enrich_page`] reads is left
@@ -1790,6 +1885,9 @@ fn project_hits(
                 // From the query, set by the caller.
                 vector_distance: None,
                 text_match: None,
+                // `apply_verdicts` fills these in.
+                set_aside: false,
+                verdicts: Vec::new(),
             }
         })
         .collect()
@@ -3464,6 +3562,17 @@ fn dupe_candidates(kb: &str, corpus: MemoryVectors) -> Vec<kb_core::memory::Dupe
         .collect()
 }
 
+/// The candidates of one corpus without what the owner set aside: a memory he
+/// judged is in no pair, or an answer could forget a good copy in favour of it.
+fn without_set_aside(
+    candidates: Vec<kb_core::memory::DupeCandidate>,
+    said: &verdicts::Verdicts,
+) -> impl Iterator<Item = kb_core::memory::DupeCandidate> + '_ {
+    candidates
+        .into_iter()
+        .filter(|c| !said.set_aside_somewhere(&c.id))
+}
+
 /// `find_duplicate_pairs` off the async worker: it compares every pair, so the
 /// work grows with the square of the number of memories.
 async fn duplicate_pairs(
@@ -3831,6 +3940,26 @@ pub struct TriageResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub flags: Option<FlagCounts>,
+    /// What the owner said about the memories that are stored, beside `flags`.
+    /// Absent when he said nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub verdicts: Option<VerdictCounts>,
+}
+
+/// The verdicts of the owner, counted. A memory can have more than one.
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "MemoryVerdictCounts")
+)]
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct VerdictCounts {
+    pub useful: u32,
+    /// Wrong or old.
+    pub wrong: u32,
+    /// Not needed in one project: one for each memory and project.
+    pub not_here: u32,
 }
 
 /// Every public `[kb-flag]` comment on a memory that is still stored, open or
@@ -3843,7 +3972,7 @@ pub struct TriageResponse {
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct FlagCounts {
     pub opened: u32,
-    /// The memory is forgotten or replaced by now.
+    /// The memory is forgotten, replaced or set aside as wrong by now.
     pub confirmed: u32,
     /// Closed, and the memory is still in use.
     pub kept: u32,
@@ -3867,7 +3996,7 @@ pub struct FlagsByTool {
     pub confirmed: u32,
 }
 
-/// Each report, with whether its memory was forgotten or replaced.
+/// Each report, with whether its memory is forgotten, replaced or wrong.
 fn count_flags<'a>(filed: impl Iterator<Item = (&'a FiledFlag, bool)>) -> FlagCounts {
     let mut out = FlagCounts::default();
     let mut by_tool: std::collections::BTreeMap<&str, (u32, u32)> = Default::default();
@@ -4093,7 +4222,8 @@ pub async fn triage(
         /// per candidate memory.
         flagged: FlagScan,
         links: HashMap<String, HashSet<String>>,
-        /// The pins and the links were both read.
+        verdicts: verdicts::Verdicts,
+        /// The pins, the links and the verdicts were all read.
         settled: bool,
         /// The project whose own corpus this is; `None` = a global one.
         project: Option<String>,
@@ -4103,18 +4233,20 @@ pub async fn triage(
     for (name, ctx, _) in corpora {
         let review_dir = paths.kb_review_dir(name);
         futs.push(Box::pin(async move {
-            let (memories, pinned, flagged, links) = tokio::join!(
+            let (memories, pinned, flagged, links, said) = tokio::join!(
                 memory_vectors(ctx),
                 ctx.storage.pinned_memories_set(),
                 scan_flagged_reasons(review_dir),
                 ctx.storage.memory_links_all(),
+                ctx.storage.memory_verdicts_all(),
             );
             let policy = ctx.memory_decay_policy.unwrap_or(daemon_policy);
             let threshold = policy.drop_threshold();
             (
                 name,
                 TriageArm {
-                    settled: pinned.is_ok() && links.is_ok(),
+                    settled: pinned.is_ok() && links.is_ok() && said.is_ok(),
+                    verdicts: verdicts::Verdicts::of(said.unwrap_or_default()),
                     memories,
                     pinned: pinned.unwrap_or_default(),
                     floor: threshold.is_finite().then_some(threshold),
@@ -4147,6 +4279,7 @@ pub async fn triage(
     let mut links_by_kb: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
     let mut project_by_kb: HashMap<String, Option<String>> = HashMap::new();
     let mut unread: HashSet<String> = HashSet::new();
+    let mut verdicts_by_kb: HashMap<String, verdicts::Verdicts> = HashMap::new();
     let mut to_compare: Vec<kb_core::memory::DupeCandidate> = Vec::new();
     for (name, arm) in arms {
         let kb_str = name.as_str().to_string();
@@ -4161,14 +4294,16 @@ pub async fn triage(
             unread.insert(kb_str.clone());
         }
         let rows = Arc::clone(&arm.memories.rows);
-        to_compare.extend(dupe_candidates(&kb_str, arm.memories));
+        let candidates = dupe_candidates(&kb_str, arm.memories);
+        to_compare.extend(without_set_aside(candidates, &arm.verdicts));
+        verdicts_by_kb.insert(kb_str.clone(), arm.verdicts);
         rows_by_kb.insert(kb_str, rows);
     }
 
     // Reverse `kb-supersedes` map, corpus-local (mirrors `census`'s own
     // `superseded_by` computation) — keyed by (kb, target-id). A superseder
-    // that is itself forgotten replaces nothing: no item sends anyone to
-    // forget the old memory in favour of it.
+    // that is itself forgotten or wrong replaces nothing here: no item sends
+    // anyone to forget the old memory in favour of it.
     let mut superseded_by: HashMap<(String, String), String> = HashMap::new();
     // What recall leaves out as superseded, from any corpus.
     let mut replaced: HashSet<&str> = HashSet::new();
@@ -4178,7 +4313,10 @@ pub async fn triage(
             doc_of.insert((kb_str.clone(), d.id.clone()), (kb_str.as_str(), d));
             if let Some(target) = &d.kb_supersedes {
                 replaced.insert(target.trim());
-                if d.kb_status.as_deref() != Some("forgotten") {
+                let wrong = verdicts_by_kb
+                    .get(kb_str)
+                    .is_some_and(|v| v.says(&d.id, MemoryVerdictKind::Wrong));
+                if d.kb_status.as_deref() != Some("forgotten") && !wrong {
                     superseded_by
                         .entry((kb_str.clone(), target.clone()))
                         .or_insert_with(|| d.id.clone());
@@ -4261,8 +4399,11 @@ pub async fn triage(
 
     let mut candidates: Vec<kb_core::triage::TriageCandidate> = Vec::new();
     let mut source_relative_by_id: HashMap<(String, String), String> = HashMap::new();
+    let mut counted = VerdictCounts::default();
+    let mut wrong_ids: HashSet<(&str, &str)> = HashSet::new();
     for (kb_str, rows) in &rows_by_kb {
         let pinned = pinned_by_kb.get(kb_str);
+        let said = verdicts_by_kb.get(kb_str);
         for d in recallable(rows) {
             if let Some(sp) = source_path_by_kb.get(kb_str) {
                 source_relative_by_id.insert(
@@ -4277,12 +4418,24 @@ pub async fn triage(
                     .get(&(kb_str.clone(), d.id.clone()))
                     .cloned()
                     .unwrap_or((0, None, 0, 0));
+            for v in said.map_or(&[][..], |said| said.on(&d.id)) {
+                match v.verdict {
+                    MemoryVerdictKind::Useful => counted.useful += 1,
+                    MemoryVerdictKind::Wrong => {
+                        counted.wrong += 1;
+                        wrong_ids.insert((kb_str.as_str(), d.id.as_str()));
+                    }
+                    MemoryVerdictKind::NotHere => counted.not_here += 1,
+                }
+            }
             candidates.push(kb_core::triage::TriageCandidate {
                 kb: kb_str.clone(),
                 id: d.id.clone(),
                 title: d.title.clone(),
                 pinned: pinned.map(|s| s.contains(&d.id)).unwrap_or(false),
                 forgotten: d.kb_status.as_deref() == Some("forgotten"),
+                set_aside: said.is_some_and(|said| said.set_aside_somewhere(&d.id)),
+                useful: said.is_some_and(|said| said.says(&d.id, MemoryVerdictKind::Useful)),
                 salience: d.kb_salience,
                 recall_count,
                 last_recalled_at,
@@ -4309,7 +4462,9 @@ pub async fn triage(
     let gone_by_id: HashMap<(&str, &str), bool> = candidates
         .iter()
         .map(|c| {
-            let gone = c.forgotten || c.superseded_by.is_some();
+            let gone = c.forgotten
+                || c.superseded_by.is_some()
+                || wrong_ids.contains(&(c.kb.as_str(), c.id.as_str()));
             ((c.kb.as_str(), c.id.as_str()), gone)
         })
         .collect();
@@ -4365,6 +4520,7 @@ pub async fn triage(
         high_salience_threshold: kb_core::triage::HIGH_SALIENCE_THRESHOLD,
         dormant_days: kb_core::triage::DORMANT_DAYS,
         flags: (flags.opened > 0).then_some(flags),
+        verdicts: (counted != VerdictCounts::default()).then_some(counted),
     })
     .into_response()
 }
@@ -4442,6 +4598,8 @@ mod tests {
             drift_open: 0,
             vector_distance: None,
             text_match: None,
+            set_aside: false,
+            verdicts: Vec::new(),
         }
     }
 
@@ -4459,6 +4617,36 @@ mod tests {
         assert_eq!(lane.lane, "recall.vector");
         assert_eq!(lane.error_class, QueryErrorClass::Embed);
         assert!(embed_fallback_lane("memory-x", None).is_none());
+    }
+
+    // invariant:10 a memory the owner set aside is in no pair to answer
+    #[test]
+    fn a_memory_that_was_set_aside_is_in_no_pair() {
+        let said = |id: &str, verdict, project: &str| kb_core::storage::sqlite::MemoryVerdictRow {
+            artifact_id: id.into(),
+            project: project.into(),
+            verdict,
+            note: None,
+            by_name: "operator".into(),
+            at: 1,
+        };
+        let said = verdicts::Verdicts::of(vec![
+            said("b", MemoryVerdictKind::Wrong, ""),
+            said("c", MemoryVerdictKind::NotHere, "alpha"),
+            said("d", MemoryVerdictKind::Useful, ""),
+        ]);
+        let all = ["a", "b", "c", "d"].map(|id| kb_core::memory::DupeCandidate {
+            kb: "g".into(),
+            id: id.into(),
+            title: id.into(),
+            forgotten: false,
+            supersedes: None,
+            embedding: None,
+        });
+        let kept: Vec<String> = without_set_aside(all.to_vec(), &said)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(kept, ["a", "d"]);
     }
 
     /// Serve-time ledger rows: one per returned hit, 1-based rank, title
@@ -4718,7 +4906,7 @@ mod tests {
         assert_eq!(warned.get("warns"), Some(&serde_json::Value::Bool(true)));
     }
 
-    fn test_paths(root: &std::path::Path) -> kb_core::paths::KbPaths {
+    pub(super) fn test_paths(root: &std::path::Path) -> kb_core::paths::KbPaths {
         kb_core::paths::KbPaths {
             state: root.join("state"),
             config: root.join("config"),

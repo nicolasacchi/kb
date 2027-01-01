@@ -1,28 +1,26 @@
-// FILELINK — "Add link or text", a fold of the Files tab: paste a URL or a block of
-// text, name it, and save it as a small text file through the EXISTING upload
-// queue (`enqueueFiles` -> POST /api/terms/{id}/files). A URL is stored as
-// TEXT: it is never fetched, resolved, previewed or turned into an anchor. The
-// form says "Saved" once the file is stored, and keeps the text when it is not.
+// FILELINK — "Text or link" of the menu Add: paste an address or a block of text, name it, and it goes the way of every
+// file that is added: into the terminal and on its prompt, never with Enter. An address is stored as TEXT: it is never
+// fetched, resolved, previewed or turned into an anchor. What was typed stays until it is sent.
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { useDraft, useSending } from "../drafts";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES } from "./filesApi";
 import { byteLength, defaultName, normaliseName, payloadOf } from "./linkModel";
-import { enqueueFiles } from "./uploadRunner";
+import { useRailUpload } from "./useRailUpload";
 import { fmtBytes } from "./railShared";
 
-export function AddTextSection({ termId }: { termId: string }): ReactElement {
-  const qc = useQueryClient();
+export function AddTextSection({ termId, onClose }: { termId: string; /** `sent`: it is there. Otherwise the text waits. */ onClose: (sent: boolean) => void }): ReactElement {
+  const upload = useRailUpload();
   const [content, setContent] = useDraft(termId, "file-text");
   // The name typed; without one the suggestion stands, unless the reader has just emptied the field to type.
   const [typed, setTyped] = useDraft(termId, "file-name");
   const [emptied, setEmptied] = useState(false);
-  const [index, setIndex] = useState(true);
   // It outlives the form: one that comes back before the answer cannot be saved twice.
   const [saving, setSaving] = useSending(termId, "file-text");
-  const [said, setSaid] = useState<"Saved" | "Not saved" | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
   const alive = useRef(true);
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus(), []);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -41,9 +39,9 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
     const file = new File([payload], normaliseName(name, suggested), { type: "text/plain" });
     setSaving(true);
     setSaid(null);
-    void enqueueFiles(termId, [file], index, qc).then(({ done }) => {
+    void upload([file]).then(({ uploaded }) => {
       setSaving(false);
-      const stored = done.length === 1;
+      const stored = uploaded.length === 1;
       if (stored) {
         // What was typed meanwhile is another text, and its name goes with it.
         let kept = "";
@@ -51,16 +49,17 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         if (kept === "") setTyped((now) => (now === typed ? "" : now));
       }
       if (!alive.current) return;
-      if (stored) setEmptied(false);
-      setSaid(stored ? "Saved" : "Not saved");
+      if (stored) onClose(true);
+      else setSaid("Not sent. Your text is still here.");
     });
   };
   return (
-    <section className="kb-panel__section" aria-label="Add link or text" data-testid="files-addtext">
+    <section className="kb-filesrail__menu" aria-label="Text or link" data-testid="files-addtext">
       <p className="kb-panel__hint" id={`${id}-tl`}>
-        Link or text
+        Text or link
       </p>
       <textarea
+        ref={field}
         aria-labelledby={`${id}-tl`}
         className="kb-panel__field kb-filesrail__textarea"
         rows={4}
@@ -73,7 +72,7 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         }}
       />
       <p className="kb-panel__hint" id={`${id}-d`}>
-        Saved as a text file attached to this terminal; a link is never opened.{" "}
+        It goes to the terminal as a text file. A link is never opened.{" "}
         <span data-testid="addtext-bytes">{fmtBytes(size)}</span>
       </p>
       {over ? (
@@ -100,17 +99,16 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
           setSaid(null);
         }}
       />
-      <label className="kb-filesrail__check" htmlFor={`${id}-i`}>
-        <input id={`${id}-i`} type="checkbox" checked={index} data-testid="addtext-index" onChange={(e) => setIndex(e.target.checked)} />
-        Make the text searchable in kb
-      </label>
       <div className="kb-panel__tools">
-        <button type="button" className="kb-panel__btn" data-testid="addtext-save" disabled={blank || over || saving} onClick={save}>
-          Save to kb
+        <button type="button" className="kb-panel__btn kb-panel__btn--main" data-testid="addtext-save" disabled={blank || over || saving} onClick={save}>
+          Add
+        </button>
+        <button type="button" className="kb-panel__btn" data-testid="addtext-close" onClick={() => onClose(false)}>
+          Close
         </button>
         {saving || said !== null ? (
           <span className="kb-panel__meta" role="status" data-testid="addtext-status">
-            {saving ? "Saving" : said}
+            {saving ? "Sending" : said}
           </span>
         ) : null}
       </div>

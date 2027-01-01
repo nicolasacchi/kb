@@ -170,7 +170,8 @@ export default defineConfig({
             },
             {
               name: "codemirror",
-              test: /node_modules[\\/](?:.*[\\/])?@(?:codemirror|lezer)[\\/]/,
+              // Not the language modes: only the file layer of the terminal reads them (files/sourceColours.ts).
+              test: /node_modules[\\/](?:.*[\\/])?@(?:codemirror[\\/](?!legacy-modes)|lezer[\\/])/,
               priority: 40,
             },
             {

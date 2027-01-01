@@ -1,4 +1,4 @@
-/* CMDPALETTE: the command palette dialog and the rail's commands tab.
+/* CMDPALETTE: the command palette: the computer's dialog and the phone's sheet.
  * Existing tokens only (`lint:css-vars`); both themes come from the tokens.
  * Never a CSS `transform` on the terminal or an ancestor. */
 
@@ -85,10 +85,9 @@
   font: inherit;
 }
 
-/* The phone's sheet and the phone panels' Commands tab: iOS zooms the page when a smaller field takes the
- * focus. */
-:is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__search,
-:is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__field textarea {
+/* iOS zooms the page when a smaller field takes the focus. */
+.kb-cmdp--sheet .kb-cmdp__search,
+.kb-cmdp--sheet .kb-cmdp__field textarea {
   font-size: var(--fs-input);
 }
 
@@ -106,7 +105,6 @@
   max-height: 55vh;
 }
 
-.kb-cmdp--rail .kb-cmdp__scroll,
 .kb-cmdp--sheet .kb-cmdp__scroll {
   max-height: none;
 }
@@ -136,8 +134,7 @@
   cursor: pointer;
 }
 
-/* The rail is also the phone sheet: --touch-min (44 px) rows there, and on any coarse pointer. */
-.kb-cmdp--rail .kb-cmdp__row,
+/* --touch-min (44 px) rows in the phone's sheet, and on any coarse pointer. */
 .kb-cmdp--sheet .kb-cmdp__row {
   min-height: var(--touch-min);
 }

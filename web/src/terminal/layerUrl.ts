@@ -45,7 +45,7 @@ export function openLayer(navigate: NavigateFunction, at: At, param: LayerParam,
   // The view takes the keyboard, not the terminal under it.
   dropFocusIntent();
   const page = splitPage();
-  if (at.pathname === buildHubUrl({ id }) || page?.ids.includes(id) === true) {
+  if (at.pathname === `${HUB_PATH}/${id}` || page?.ids.includes(id) === true) {
     const depth = hubDepth(at.state);
     const state: OverState = { ...(depth > 0 ? fromHubState(depth + 1) : {}), changesOver: true };
     return void navigate(add(`${at.pathname}${withoutLayer(at.search)}`, param, id, detail), { state });

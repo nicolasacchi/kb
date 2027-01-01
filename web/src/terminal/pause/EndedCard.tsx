@@ -26,6 +26,7 @@ import { withLook } from "../liveLook";
 import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
 import { canResume, canStartFresh, endedKind, exitText, type EndedKind } from "./pauseModel";
 import { useTerms } from "../useTerms";
+import { ReopenHere, useReopenHere } from "../restart/ReopenHere";
 import { resumeFailureText, runResume, useTermMemory } from "./usePause";
 import "./pause.css";
 
@@ -82,6 +83,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
   const { card } = useSessionCard(sid ?? "", { enabled: sid !== null });
   const { terms } = useTerms();
   const openIn = sid === null ? undefined : openTerms(terms).get(sid);
+  const restart = useReopenHere(term.id);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ResumeError | null>(null);
   const alive = useRef(true);
@@ -147,6 +149,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
     try {
       const body = launchBody(harness, freshCwd);
       if (term.group !== undefined) body.group = term.group;
+      if (term.order_fixed !== undefined) body.place_of = term.id;
       const r = await launchTerm(withLook(body));
       afterStart(r.id, body.group, r);
       void qc.invalidateQueries({ queryKey: ["terms"] });
@@ -221,7 +224,9 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
         </p>
       ) : null}
       <div className="kb-pausecard__actions">
-        {offerResume ? (
+        {offerResume && restart !== null ? (
+          <ReopenHere {...restart} />
+        ) : offerResume ? (
           <button type="button" className="kb-pausecard__primary" data-testid="pause-card-resume" disabled={busy} onClick={() => void resume()}>
             <Icon.Play aria-hidden="true" width={14} height={14} />
             <span>{busy ? pauseCopy.resuming : tight ? pauseCopy.resumeAnyway : pauseCopy.resume}</span>

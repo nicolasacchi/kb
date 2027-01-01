@@ -55,11 +55,12 @@ use crate::storage::sqlite::{
     CodeRefRow, CommitMapRow, CorkboardRow, DayKindCount, Db, DocName, EdgeRow, ErrorRow,
     ExclusionRow, FolderStats, FollowUpRow, FollowUpsTaken, FunnelCounts, HistoryRow, ListEntryRow,
     ListRow, MemoryCommitRow, MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow,
-    MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectStatsRow, ReadingResume,
-    RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart, ServedRecallRow,
-    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileKey, SessionFileRow,
-    SessionIdPrefixRow, SessionResearchRow, SessionRow, SessionScope, SessionUsageRow, ShareRow,
-    SloSnapshotRow, SnapshotMeta, SourceRow, StoredFileLink, SweepOutcome,
+    MemoryRecalledByRow, MemoryVerdictKind, MemoryVerdictRow, MoveRow, NewAtlasFrame, OpenResult,
+    ProjectStatsRow, ReadingResume, RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell,
+    SegmentPart, ServedRecallRow, SessionCommitMatch, SessionCommitRow, SessionDecisionRow,
+    SessionFileKey, SessionFileRow, SessionIdPrefixRow, SessionResearchRow, SessionRow,
+    SessionScope, SessionUsageRow, ShareRow, SloSnapshotRow, SnapshotMeta, SourceRow,
+    StoredFileLink, SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -806,9 +807,9 @@ pub enum StorageMsg {
     LinkPairs {
         reply: oneshot::Sender<Result<Vec<(String, String)>>>,
     },
-    /// v0.3 G4: NULL the embedding column on every row (`kb model set
-    /// --in-place` drives this for same-dim swaps so the indexer's
-    /// next pass repopulates them without dropping the table).
+    /// v0.3 G4: NULL the embedding column and the content hash on every row
+    /// (`kb model set --in-place` drives this for same-dim swaps so the
+    /// indexer's next pass repopulates them without dropping the table).
     ClearEmbeddings {
         reply: oneshot::Sender<Result<()>>,
     },
@@ -1065,6 +1066,11 @@ pub enum StorageMsg {
         artifact_id: String,
         reply: oneshot::Sender<Result<Option<String>>>,
     },
+    /// Vectors recorded as made by `model`, and by any other.
+    EmbeddingModelCounts {
+        model: String,
+        reply: oneshot::Sender<Result<(u64, u64)>>,
+    },
     /// One-shot import of the legacy JSON sidecar (existing rows win).
     EmbeddingModelImport {
         rows: Vec<(String, String)>,
@@ -1235,6 +1241,23 @@ pub enum StorageMsg {
         artifact_id: String,
         now_unix: i64,
         reply: oneshot::Sender<Result<()>>,
+    },
+    /// Memory verdicts (V0056) — keep one verdict of the owner; `true` when
+    /// something changed.
+    MemoryVerdictSet {
+        row: MemoryVerdictRow,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    /// Memory verdicts — take one back; `true` when there was one.
+    MemoryVerdictRemove {
+        artifact_id: String,
+        project: String,
+        verdict: MemoryVerdictKind,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    /// Memory verdicts — every one of this kb, the newest first.
+    MemoryVerdictsAll {
+        reply: oneshot::Sender<Result<Vec<MemoryVerdictRow>>>,
     },
     /// Reading lists (V0015, RL-track) — create a list. `Conflict` on a
     /// case-insensitive title clash.
@@ -2040,6 +2063,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::FirstSeenIsEmpty { .. }
             | StorageMsg::FirstSeenNewest { .. }
             | StorageMsg::EmbeddingModelGet { .. }
+            | StorageMsg::EmbeddingModelCounts { .. }
             | StorageMsg::ListEntryUserOverridesForList { .. }
             // Shares / corkboard / pins / memory-link READS.
             | StorageMsg::SharesList { .. }
@@ -2051,6 +2075,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::MemoryLinksFor { .. }
             | StorageMsg::MemoryLinksAll { .. }
             | StorageMsg::MemoryLinksSeededHas { .. }
+            | StorageMsg::MemoryVerdictsAll { .. }
             // Reading-list READS.
             | StorageMsg::ListGet { .. }
             | StorageMsg::ListsAll { .. }
@@ -2660,7 +2685,8 @@ impl MessageClass {
             | StorageMsg::EnsureChunkVectorIndex { .. }
             | StorageMsg::ListSupersedeTargets { .. }
             | StorageMsg::PinnedMemoriesSet { .. }
-            | StorageMsg::MemoryLinksAll { .. } => Self::RankedSupport,
+            | StorageMsg::MemoryLinksAll { .. }
+            | StorageMsg::MemoryVerdictsAll { .. } => Self::RankedSupport,
             StorageMsg::SessionsList { .. }
             | StorageMsg::SessionsChain { .. }
             | StorageMsg::SessionsSegmentCounts { .. }
@@ -4756,6 +4782,9 @@ impl StorageActor {
             StorageMsg::EmbeddingModelGet { artifact_id, reply } => {
                 let _ = reply.send(self.db.embedding_model_get(&artifact_id));
             }
+            StorageMsg::EmbeddingModelCounts { model, reply } => {
+                let _ = reply.send(self.db.embedding_model_counts(&model));
+            }
             StorageMsg::EmbeddingModelImport { rows, reply } => {
                 let _ = reply.send(self.db.embedding_model_import(&rows));
             }
@@ -4911,6 +4940,23 @@ impl StorageActor {
                 reply,
             } => {
                 let _ = reply.send(self.db.memory_links_seeded_mark(&artifact_id, now_unix));
+            }
+            StorageMsg::MemoryVerdictSet { row, reply } => {
+                let _ = reply.send(self.db.memory_verdict_set(&row));
+            }
+            StorageMsg::MemoryVerdictRemove {
+                artifact_id,
+                project,
+                verdict,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.db
+                        .memory_verdict_remove(&artifact_id, &project, verdict),
+                );
+            }
+            StorageMsg::MemoryVerdictsAll { reply } => {
+                let _ = reply.send(self.db.memory_verdicts_all());
             }
             // Reading lists (V0015) — all sqlite side-channel writes: no
             // bump_generation anywhere (the lance row-set and edges are
@@ -7253,6 +7299,20 @@ impl StorageHandle {
             .await
     }
 
+    /// How many documents have no vector of `model` although they may have one
+    /// of another ([`crate::embed::vectors_behind`]), and how many there are.
+    /// The rows are counted first: a document is stored together with its
+    /// record, so one that arrives in between is never counted as behind.
+    pub async fn vectors_behind(&self, model: &crate::embed::ModelInfo) -> Result<(u64, u64)> {
+        let docs = self.count_rows().await?;
+        let name = model.name.to_string();
+        let (live, other) = self
+            .send_and_await(|reply| StorageMsg::EmbeddingModelCounts { model: name, reply })
+            .await?;
+        let behind = crate::embed::vectors_behind(model, docs, live, other);
+        Ok((behind, docs))
+    }
+
     /// v0.44 I1 (A3-7) — import the legacy sidecar map; returns rows inserted.
     pub async fn embedding_model_import(&self, rows: Vec<(String, String)>) -> Result<usize> {
         self.send_and_await(|reply| StorageMsg::EmbeddingModelImport { rows, reply })
@@ -7478,6 +7538,34 @@ impl StorageHandle {
             reply,
         })
         .await
+    }
+
+    /// Memory verdicts (V0056) — keep one verdict of the owner.
+    pub async fn memory_verdict_set(&self, row: MemoryVerdictRow) -> Result<bool> {
+        self.send_and_await(|reply| StorageMsg::MemoryVerdictSet { row, reply })
+            .await
+    }
+
+    /// Memory verdicts — take one back; `true` when there was one.
+    pub async fn memory_verdict_remove(
+        &self,
+        artifact_id: String,
+        project: String,
+        verdict: MemoryVerdictKind,
+    ) -> Result<bool> {
+        self.send_and_await(|reply| StorageMsg::MemoryVerdictRemove {
+            artifact_id,
+            project,
+            verdict,
+            reply,
+        })
+        .await
+    }
+
+    /// Memory verdicts — every one of this kb, the newest first.
+    pub async fn memory_verdicts_all(&self) -> Result<Vec<MemoryVerdictRow>> {
+        self.send_and_await(|reply| StorageMsg::MemoryVerdictsAll { reply })
+            .await
     }
 
     /// Reading lists (V0015) — create. `Conflict` on a title clash.

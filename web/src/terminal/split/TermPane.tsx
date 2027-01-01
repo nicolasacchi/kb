@@ -197,6 +197,8 @@ export function TermPane({
           sessionId={binding.presumed ? null : (binding.sid ?? null)}
           onRemoved={onRemoved ?? onEnded}
         />
+        {/* No title bar here: the list of terminals opens by its key. */}
+        <TermSwitcher currentId={termId} keyOnly sheet={phonePanel && alone} />
       </>
     );
   }

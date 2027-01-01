@@ -71,6 +71,8 @@ use store::{Device, NewDevice, Settled, StoreError};
 
 /// How long an event has to last before a device is told.
 const SETTLE: Duration = Duration::from_secs(8);
+/// Terminals that end with the machine or the login within this are one message.
+const RESTART_BURST: Duration = Duration::from_secs(60);
 /// How often it is looked whether somebody's quiet hours are over. Also the
 /// time a session has after a start of the daemon to be heard of again.
 const WAKE_EVERY: Duration = Duration::from_secs(60);
@@ -230,6 +232,9 @@ struct Message<'a> {
     /// its number.
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
+    /// After a restart: how many of them had something running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    busy: Option<usize>,
     name: String,
     project: String,
     /// Only of [`Kind::Told`]: what the agent addressed to the operator.
@@ -504,7 +509,7 @@ pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
     let sessions = async move {
         let mut seen = Seen::default();
         let mut waiting = JoinSet::new();
-        let mut restart_told = false;
+        let mut restart_told: Option<Instant> = None;
         loop {
             let env = tokio::select! {
                 _ = shutdown.wait_for(|&d| d) => break,
@@ -518,10 +523,12 @@ pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
                     Err(RecvError::Closed) => break,
                 },
             };
-            if env.type_ == "term.ended" && !restart_told && is_restart(&env.payload) {
-                // The terminals of a restart end in one burst, once in the
-                // daemon's life: the message waits for all of them.
-                restart_told = true;
+            let told = restart_told.is_some_and(|at| at.elapsed() < RESTART_BURST);
+            if env.type_ == "term.ended" && !told && is_restart(&env.payload) {
+                // The terminals of a restart, or of a login that ended, go in one
+                // burst: the message waits for all of them. A daemon that runs on
+                // can see more than one logout.
+                restart_told = Some(Instant::now());
                 let owner = Arc::clone(&state);
                 waiting.spawn(async move {
                     tokio::time::sleep(SETTLE).await;
@@ -720,6 +727,12 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) -> Reached {
         kind: note.kind,
         term: note.term.as_deref(),
         count: note.count,
+        busy: match note.kind {
+            Kind::Restarted => {
+                Some(super::restart::had_something_running(state)).filter(|n| *n > 0)
+            }
+            _ => None,
+        },
         name: clip(&name, NAME_CHARS),
         project: clip(&note.project, PROJECT_CHARS),
         text: note.text.as_deref(),
@@ -1272,6 +1285,7 @@ pub async fn test(
         kind: Kind::Test,
         term: None,
         count: None,
+        busy: None,
         name: String::new(),
         project: String::new(),
         text: None,
@@ -1617,6 +1631,7 @@ mod tests {
             kind: Kind::Asks,
             term: Some("t1"),
             count: None,
+            busy: None,
             name: clip("Synthetic\u{1b}[31m task", NAME_CHARS),
             project: clip(&"p".repeat(90), PROJECT_CHARS),
             text: None,

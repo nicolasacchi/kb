@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { NO_GROUP } from "../groups/groupPlace";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -23,6 +23,8 @@ import {
   type HubRow,
   type HubUrl,
 } from "./termHub";
+import { scopeRows } from "./scope";
+import { keepScope, resetScopeForTest, type Scope } from "./scopeHere";
 
 function term(id: string, o: Partial<TermRow> = {}): TermRow {
   return {
@@ -228,12 +230,10 @@ describe("joinHub with the daemon's stale row (every fact null)", () => {
     expect(endedStart).toBe(1);
     expect(needsYouIds(rows)).toEqual(["a"]);
     expect(hubFilterOptions(rows)).toEqual({ projects: ["Not answering", "a", "b"], harnesses: ["claude"] });
-    const only = filterHub(rows, { project: UNPLACED_PROJECT, harness: null, needs: false });
+    const only = scopeRows(rows, { project: UNPLACED_PROJECT });
     expect(only.map((r) => r.term.id)).toEqual(["gone"]);
-    // The heading is a filter the URL can carry.
-    expect(parseHubUrl("/terminals", buildHubUrl({ filter: { project: UNPLACED_PROJECT } }).split("?")[1]).filter.project).toBe(
-      UNPLACED_PROJECT,
-    );
+    // The heading is a choice the URL can carry.
+    expect(parseHubUrl("/terminals", buildHubUrl({ scope: { project: UNPLACED_PROJECT } }).split("?")[1]).scope).toEqual({ project: UNPLACED_PROJECT });
   });
 
   it("still shows the name this browser remembers for it", () => {
@@ -453,7 +453,7 @@ describe("run state", () => {
     );
     expect(needsYouIds(rows)).toEqual(["asking"]);
     expect(rows.map((r) => r.needsSince)).toEqual([null, null, 50]);
-    expect(filterHub(rows, { project: null, harness: null, needs: true }).map((r) => r.term.id)).toEqual(["asking"]);
+    expect(filterHub(rows, { harness: null, needs: true }).map((r) => r.term.id)).toEqual(["asking"]);
   });
 
   it("tier is ended exactly when run is ended, whatever else the row reports", () => {
@@ -667,15 +667,13 @@ describe("filters", () => {
     NOPREFS,
   );
   const f = (p: Partial<HubFilter>): string[] =>
-    filterHub(rows, { project: null, harness: null, needs: false, ...p }).map((r) => r.term.id);
+    filterHub(rows, { harness: null, needs: false, ...p }).map((r) => r.term.id);
   it("filters singly and ANDed", () => {
     expect(f({})).toEqual(["a", "b", "c", "d"]);
-    expect(f({ project: "one" })).toEqual(["a", "b"]);
     expect(f({ harness: "claude" })).toEqual(["a", "c"]);
     expect(f({ needs: true })).toEqual(["a", "d"]);
-    expect(f({ project: "two", needs: true })).toEqual(["d"]);
-    expect(f({ project: "one", harness: "claude", needs: true })).toEqual(["a"]);
-    expect(f({ project: "one", harness: "codex" })).toEqual([]);
+    expect(f({ harness: "codex", needs: true })).toEqual(["d"]);
+    expect(f({ harness: "omp", needs: true })).toEqual([]);
   });
   it("puts working copies under their repository, keeps their names, and still finds one by its folder", () => {
     const copies = joinHub(
@@ -683,7 +681,7 @@ describe("filters", () => {
       [],
       NOPREFS,
     );
-    const ids = (project: string): string[] => filterHub(copies, { project, harness: null, needs: false }).map((r) => r.term.id);
+    const ids = (project: string): string[] => scopeRows(copies, { project }).map((r) => r.term.id);
     expect(hubFilterOptions(copies).projects).toEqual(["kb", "two"]);
     expect(copies[1].title).toBe("tell, claude, 00:16");
     expect(ids("kb")).toEqual(["a", "b"]);
@@ -706,7 +704,7 @@ describe("URL builder", () => {
     expect(buildHubUrl()).toBe("/terminals");
     expect(buildHubUrl({ id: "abc12" })).toBe("/terminals/abc12");
     expect(buildHubUrl({ id: "Bad/Id" })).toBe("/terminals");
-    expect(buildHubUrl({ filter: { project: "my app", harness: "omp", needs: true } })).toBe(
+    expect(buildHubUrl({ scope: { project: "my app" }, filter: { harness: "omp", needs: true } })).toBe(
       "/terminals?project=my+app&harness=omp&needs=1",
     );
     expect(buildHubUrl({ id: "t1", filter: { needs: true } })).toBe("/terminals/t1?needs=1");
@@ -723,19 +721,46 @@ describe("URL builder", () => {
     expect(buildHubUrl({ launch: true, resume: "bad value" })).toBe("/terminals?launch=1");
     expect(buildHubUrl({ filter: { harness: "nope" } })).toBe("/terminals");
     expect(
-      buildHubUrl({ filter: { needs: true, harness: "claude", project: "p" }, launch: true, resume: "x" }),
+      buildHubUrl({ scope: { project: "p" }, filter: { needs: true, harness: "claude" }, launch: true, resume: "x" }),
     ).toBe("/terminals?project=p&harness=claude&needs=1&launch=1&resume=x");
   });
   it("never emits a cwd", () => {
-    const u = buildHubUrl({ launch: true, resume: "x", filter: { project: "/etc" } } as never);
-    expect(u).not.toMatch(/cwd/);
+    const u = buildHubUrl({ launch: true, resume: "x", scope: { project: "/etc" }, cwd: "/etc" } as never);
+    expect(u).not.toMatch(/cwd|etc/);
+  });
+});
+
+describe("what the window is about, in an address", () => {
+  afterEach(() => resetScopeForTest());
+  const GROUP = "g_0123456789ab";
+
+  it("goldens: the project by its name, the group by its id, before every other word", () => {
+    expect(buildHubUrl({ scope: { project: "my app" } })).toBe("/terminals?project=my+app");
+    expect(buildHubUrl({ id: "t1", scope: { group: GROUP } })).toBe(`/terminals/t1?group=${GROUP}`);
+    expect(buildHubUrl({ scope: { group: GROUP }, filter: { needs: true }, launch: true })).toBe(`/terminals?group=${GROUP}&needs=1&launch=1`);
+  });
+
+  it("with both words the group wins", () => {
+    expect(parseHubUrl("/terminals", `project=p&group=${GROUP}`).scope).toEqual({ group: GROUP });
+    expect(parseHubUrl("/terminals", "project=p&group=nothing").scope).toEqual({ project: "p" });
+  });
+
+  it("an address that names none gets the one of this tab, and null says everything on purpose", () => {
+    keepScope("/terminals", "?project=kb");
+    expect(buildHubUrl({ id: "t1" })).toBe("/terminals/t1?project=kb");
+    expect(buildHubUrl({ filter: { needs: true } })).toBe("/terminals?project=kb&needs=1");
+    expect(buildHubUrl({ id: "t1", scope: null })).toBe("/terminals/t1");
+    expect(buildHubUrl({ scope: { group: GROUP } })).toBe(`/terminals?group=${GROUP}`);
+    // Reading an address never takes the remembered one.
+    expect(parseHubUrl("/terminals/t1", "").scope).toBeNull();
   });
 });
 
 describe("parseHubUrl", () => {
   const D: HubUrl = {
     id: null,
-    filter: { project: null, harness: null, needs: false },
+    scope: null,
+    filter: { harness: null, needs: false },
     launch: false,
     resume: null,
     anyway: false,
@@ -747,7 +772,8 @@ describe("parseHubUrl", () => {
     expect(parseHubUrl("/terminals/", "?needs=1").filter.needs).toBe(true);
     expect(parseHubUrl("/terminals/abc", "project=p&harness=codex&needs=1")).toEqual({
       id: "abc",
-      filter: { project: "p", harness: "codex", needs: true },
+      scope: { project: "p" },
+      filter: { harness: "codex", needs: true },
       launch: false,
       resume: null,
       anyway: false,
@@ -776,8 +802,11 @@ describe("parseHubUrl", () => {
     expect(parseHubUrl("/terminals", "needs=yes&launch=true&harness=zzz").filter).toEqual(D.filter);
     expect(parseHubUrl("/terminals", "resume=s1").resume).toBeNull();
     expect(parseHubUrl("/terminals", "launch=1&resume=a b").resume).toBeNull();
-    expect(parseHubUrl("/terminals", "project=a%00b").filter.project).toBeNull();
-    expect(parseHubUrl("/terminals", "project=" + "x".repeat(300)).filter.project).toBeNull();
+    expect(parseHubUrl("/terminals", "project=a%00b").scope).toBeNull();
+    expect(parseHubUrl("/terminals", "project=" + "x".repeat(300)).scope).toBeNull();
+    for (const bad of ["g_12", "g_0123456789AB", "g_0123456789abc", "x_0123456789ab", ""]) {
+      expect(parseHubUrl("/terminals", `group=${bad}`).scope, bad).toBeNull();
+    }
   });
   it("first of a repeated param wins", () => {
     expect(parseHubUrl("/terminals", "harness=omp&harness=codex").filter.harness).toBe("omp");
@@ -801,7 +830,7 @@ describe("parseHubUrl", () => {
     for (const [p, s] of hostile) {
       expect(() => parseHubUrl(p as string, s as string)).not.toThrow();
       const r = parseHubUrl(p as string, s as string);
-      expect(Object.keys(r).sort()).toEqual(["anyway", "filter", "from", "id", "launch", "past", "resume"]);
+      expect(Object.keys(r).sort()).toEqual(["anyway", "filter", "from", "id", "launch", "past", "resume", "scope"]);
     }
   });
   it("is total over 500 seeded random strings", () => {
@@ -848,18 +877,18 @@ describe("parseHubUrl", () => {
 describe("round trip", () => {
   it("parse(build(u)) equals the normalised u", () => {
     const ids = [null, "a", "term-1", "x".repeat(32)];
-    const projects = [null, "app", "my app", "a&b=c", "é"];
+    const scopes: (Scope | null)[] = [null, { project: "app" }, { project: "my app" }, { project: "a&b=c" }, { project: "é" }, { group: "g_0123456789ab" }];
     const harnesses = [null, "claude", "omp"];
     const resumes = [null, "s1", "sess.1-a_b"];
     let n = 0;
     for (const id of ids)
-      for (const project of projects)
+      for (const scope of scopes)
         for (const harness of harnesses)
           for (const needs of [false, true])
             for (const launch of [false, true])
               for (const [resume, past] of [...resumes.map((r) => [r, false] as const), [null, true] as const, ["s1", true] as const])
               for (const from of [null, "t1"]) {
-                const u: HubUrl = { id, filter: { project, harness, needs }, launch, resume, anyway: false, past, from };
+                const u: HubUrl = { id, scope, filter: { harness, needs }, launch, resume, anyway: false, past, from };
                 const url = buildHubUrl(u);
                 const [path, search = ""] = url.split("?");
                 const expected: HubUrl = {
@@ -871,7 +900,7 @@ describe("round trip", () => {
                 expect(parseHubUrl(path, search)).toEqual(expected);
                 n++;
               }
-    expect(n).toBe(4 * 5 * 3 * 2 * 2 * 5 * 2);
+    expect(n).toBe(4 * 6 * 3 * 2 * 2 * 5 * 2);
   });
 });
 

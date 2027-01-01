@@ -546,7 +546,19 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/go-on",
             axum::routing::put(terminal::go_on::turn_on).delete(terminal::go_on::turn_off),
         )
+        .route("/terms/order", post(terminal::order::place))
+        .route("/terms/order/automatic", post(terminal::order::automatic))
         .route("/terms/memory", get(routes::terms_pause::memory))
+        .route("/terms/typed", get(routes::terms_pause::typed))
+        .route("/terms/restart", get(terminal::restart_api::get))
+        .route("/terms/restart/{id}", get(terminal::restart_api::details))
+        .route("/terms/restart/reopen", post(terminal::restart_api::reopen))
+        .route("/terms/restart/go-on", post(terminal::restart_api::go_on))
+        .route("/terms/restart/done", post(terminal::restart_api::done))
+        .route(
+            "/terms/restart/auto",
+            axum::routing::put(terminal::restart_api::auto),
+        )
         .route("/terms/way", get(terminal::way::plan))
         .route("/terms/{id}/way", get(terminal::way::step))
         .route("/terms/{id}/go-back", post(terminal::way::go_back))
@@ -604,6 +616,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/kept/{artifact_id}",
             get(terminal::files_read::kept_blob),
         )
+        // FILEDELETE: delete one file that was sent into a terminal, and its
+        // copy in kb (`gate` runs in the handler).
+        .route(
+            "/terms/{id}/files/{name}",
+            delete(terminal::file_delete::delete_file),
+        )
         // kbt2 FXKEPT — the list of kept files (static; `gate_read` in the handler).
         .route("/terms/files/kept", get(terminal::files_read::kept_list))
         .route(
@@ -645,6 +663,38 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             post(terminal::browser_routes::ticket),
         )
         .route("/terms/{id}/browser/ws", get(terminal::browser_ws::upgrade))
+        // RUNS: the commands of an answer in a small terminal of their own
+        // (terminal tier; the gate runs in each handler, then `[terminal] exec`).
+        .route(
+            "/terms/{id}/runs",
+            get(terminal::runs_routes::list).post(terminal::runs_routes::start),
+        )
+        .route(
+            "/terms/{id}/runs/programs",
+            post(terminal::runs_routes::programs),
+        )
+        .route("/terms/{id}/runs/{run}/go", post(terminal::runs_routes::go))
+        .route(
+            "/terms/{id}/runs/{run}/stop",
+            post(terminal::runs_routes::stop),
+        )
+        .route(
+            "/terms/{id}/runs/{run}/close",
+            post(terminal::runs_routes::close),
+        )
+        .route(
+            "/terms/{id}/runs/{run}/size",
+            post(terminal::runs_routes::size),
+        )
+        .route(
+            "/terms/{id}/runs/{run}/text",
+            get(terminal::runs_routes::text),
+        )
+        .route(
+            "/terms/{id}/runs/{run}/ticket",
+            post(terminal::runs_routes::ticket),
+        )
+        .route("/terms/{id}/runs/{run}/ws", get(terminal::runs_ws::upgrade))
         // kbt2 PQSTORE — the per-project prompt queue (terminal tier; the
         // gate runs in each handler). Outside `/terms/` so no `{id}` route
         // can shadow it.
@@ -755,6 +805,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // posture as `/sessions/recollect`; the terminal tier has its own
         // (`/terms/search/past`). Static, so it wins over `/{session_id}`.
         .route("/sessions/find", post(routes::sessions_find::find))
+        // PEERMSG: the session at the other end of a message, asked when one is
+        // opened. A read, and a POST for the same reason.
+        .route("/sessions/other-end", post(routes::session_other_end::find))
         .route("/sessions/beat", post(routes::sessions::beat))
         // LIVEWORDS — kb's omp extension reports the message being written,
         // while somebody looks (the beat's posture; memory only, answered by
@@ -1233,6 +1286,22 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // MI-W4.4 — the bounded, DERIVED hygiene triage queue. Read-only;
         // never mutates.
         .route("/memory/triage", get(routes::memory::triage))
+        // KNOW2 — what the owner said of a memory: one press, its Undo, the
+        // list of what is set aside, one memory to read, and the Undo of a
+        // correction.
+        .route("/memory/verdicts", get(routes::memory::verdicts::list))
+        .route(
+            "/kb/{kb}/memories/{artifact_id}",
+            get(routes::memory::about::get),
+        )
+        .route(
+            "/kb/{kb}/memories/{artifact_id}/verdict",
+            put(routes::memory::verdicts::put).delete(routes::memory::verdicts::remove),
+        )
+        .route(
+            "/kb/{kb}/memories/{artifact_id}/replaces",
+            delete(routes::memory::correction::undo),
+        )
         // v0.10 M2 — memory pinning + daemon-wide decay policy.
         .route(
             "/kb/{kb}/memories/{artifact_id}/pin",

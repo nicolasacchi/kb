@@ -7,6 +7,8 @@ import NotifyToggle from "../notify/NotifyToggle";
 import { NOTIFY_SAYS, getNotifySays, setNotifySays, type NotifySays } from "../notify/notifyPref";
 import { CONTEXT_LIMITS, getContextLimit, setContextLimit, type ContextLimit } from "../notify/contextFull";
 import { PALETTE_CHORDS, isPaletteChord, paletteChordLabel, usePaletteChordPref } from "../commands/palette/paletteChord";
+import { paletteMayTake, useJumpChordPref } from "../switcher/jumpChord";
+import { useSideArrowsPref } from "../switcher/sideArrows";
 import { isOpenAs, setOpenAs, useOpenAs } from "../openAs";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import { kbdPlatform } from "./inputProxy";
@@ -20,6 +22,8 @@ const SAYS: Record<NotifySays, string> = {
 export default function TerminalPrefsSection(): ReactElement {
   const [on, setOn] = usePhoneDirectPref();
   const [chord, setChord] = usePaletteChordPref();
+  const jump = useJumpChordPref();
+  const [sideArrows, setSideArrows] = useSideArrowsPref();
   const [suggestOff, setSuggestOff] = usePhoneSuggestOff();
   const [limit, setLimit] = useState<ContextLimit>(() => getContextLimit());
   const [says, setSays] = useState<NotifySays>(() => getNotifySays());
@@ -85,20 +89,67 @@ export default function TerminalPrefsSection(): ReactElement {
             data-testid="settings-palette-chord"
             value={chord}
             onChange={(e) => {
-              if (isPaletteChord(e.target.value)) setChord(e.target.value);
+              const c = e.target.value;
+              if (isPaletteChord(c) && paletteMayTake(c, chord, jump.wish)) setChord(c);
             }}
           >
-            {PALETTE_CHORDS.map((c) => (
-              <option key={c} value={c}>
-                {paletteChordLabel(c)}
-              </option>
-            ))}
+            {PALETTE_CHORDS.map((c) => {
+              const free = paletteMayTake(c, chord, jump.wish);
+              return (
+                <option key={c} value={c} disabled={!free}>
+                  {paletteChordLabel(c)}
+                  {free ? "" : " (opens the list of terminals)"}
+                </option>
+              );
+            })}
           </select>
         </label>
       </p>
       <p className="muted" data-testid="settings-palette-chord-caption">
         The harness no longer receives Meta-&lt;key&gt; for the chosen shortcut; choose Off to keep every key for the
-        pane. The phone opens the same list with the Cmds key.
+        pane. On a phone the same list is under More, Commands.
+      </p>
+      <p>
+        <label>
+          List of terminals shortcut (this browser){" "}
+          <select
+            data-testid="settings-jump-chord"
+            value={jump.chord}
+            onChange={(e) => {
+              if (isPaletteChord(e.target.value)) jump.set(e.target.value);
+            }}
+          >
+            {PALETTE_CHORDS.map((c) => {
+              const taken = c !== "off" && c === chord;
+              return (
+                <option key={c} value={c} disabled={taken}>
+                  {paletteChordLabel(c)}
+                  {taken ? " (opens the commands)" : ""}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+      </p>
+      <p className="muted" data-testid="settings-jump-chord-caption">
+        Opens the list from the terminal, the conversation or the Terminals page. Enter there goes back to the last
+        terminal.
+        {jump.chord === jump.wish ? "" : ` ${paletteChordLabel(jump.wish)} opens the commands, so the list has ${paletteChordLabel(jump.chord)}.`}
+      </p>
+      <label>
+        <input
+          type="checkbox"
+          data-testid="settings-side-arrows"
+          checked={sideArrows}
+          onChange={(e) => setSideArrows(e.target.checked)}
+        />{" "}
+        Alt+Left and Alt+Right change terminal
+      </label>
+      <p className="muted" data-testid="settings-side-arrows-caption">
+        On by default, for this browser. Alt+Right goes to the next terminal that needs you, Alt+Left to the one you saw
+        before. In a program, move one word with Alt+B and Alt+F instead; in some, Ctrl+Left and Ctrl+Right do it too.
+        Untick this to give both keys back to the program. On a Mac, Option+B and Option+F write a character in a
+        terminal of the browser: to move by words there, untick this.
       </p>
       <NotifyToggle />
       <p>

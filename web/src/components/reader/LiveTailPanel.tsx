@@ -18,6 +18,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Turn } from "../../api/generated/Turn";
 import type { Item } from "../../api/generated/Item";
 import { useLiveTail } from "../../hooks/useLiveTail";
+import { peerLabel } from "../../lib/peerMessage";
+import { OtherSessionLink } from "../sessions/OtherSessionLink";
 import { harnessGlyph } from "../../lib/sessionChips";
 
 export interface LiveTailPanelProps {
@@ -168,6 +170,22 @@ function TurnCard({ turn, harness }: { turn: Turn; harness: string }) {
   );
 }
 
+/// PEERMSG: a message between two sessions. One line with its beginning; the
+/// whole text and the way to the other session once it is opened.
+function PeerLine({ item }: { item: Extract<Item, { item: "PeerMessage" }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="kb-livetail__peer" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <b dir="auto">{peerLabel(item.sent, item.name)}</b>
+        {open ? null : <span className="kb-livetail__peer-text">{item.text}</span>}
+        {open ? <OtherSessionLink item={item} className="kb-livetail__peer-open" /> : null}
+      </summary>
+      {open ? <p className="kb-livetail__prose">{item.text}</p> : null}
+    </details>
+  );
+}
+
 export function ItemLine({ item }: { item: Item }) {
   switch (item.item) {
     case "Prose":
@@ -195,6 +213,8 @@ export function ItemLine({ item }: { item: Item }) {
           ⌁ /{item.name} {item.args ?? ""}
         </p>
       );
+    case "PeerMessage":
+      return <PeerLine item={item} />;
     case "TaskEvent":
       return (
         <p className="kb-livetail__task">

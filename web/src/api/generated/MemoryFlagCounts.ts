@@ -7,7 +7,7 @@ import type { MemoryFlagsByTool } from "./MemoryFlagsByTool";
  */
 export type MemoryFlagCounts = { opened: number, 
 /**
- * The memory is forgotten or replaced by now.
+ * The memory is forgotten, replaced or set aside as wrong by now.
  */
 confirmed: number, 
 /**

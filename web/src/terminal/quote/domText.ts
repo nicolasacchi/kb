@@ -20,7 +20,8 @@ const CHROME = [
   ".kb-convview__writingfold",
   ".kb-cvmd__codehead",
   ".kb-cvmd__fighead",
-  ".kb-cvmd__exechead",
+  ".kb-run__part",
+  ".kb-run__mark",
   ".kb-cvmd__runstatus",
   ".kb-cvmd__capnote",
 ].join(", ");

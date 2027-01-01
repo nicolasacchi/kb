@@ -110,6 +110,22 @@ describe("PanelTabs", () => {
     expect(tones(mini)).toEqual(["ok", "warn"]);
   });
 
+  it("a live mark comes from the tab's own hook, on the strip and on the closed panel; a fixed one wins over it", () => {
+    let on = true;
+    const useMark = () => (on ? { tone: "new" as const, text: "new files" } : undefined);
+    const tabs: PanelTab<string>[] = [
+      { id: "a", label: "About", icon },
+      { id: "b", label: "Files", icon, useMark },
+      { id: "c", label: "Links", icon, useMark, mark: { tone: "err", text: "not saved" } },
+    ];
+    const names = (el: HTMLElement, what: string) => [...el.querySelectorAll(what)].map((t) => t.getAttribute("aria-label"));
+    expect(names(mount(<Panel tabs={tabs} />), '[role="tab"]')).toEqual([null, "Files, new files", "Links, not saved"]);
+    const mini = <PanelMini label="Panels" tabs={tabs} onOpenTab={() => {}} onExpand={() => {}} />;
+    expect(names(mount(mini), ".kb-panel__mini-tabs button")).toEqual(["Open About", "Open Files, new files", "Open Links, not saved"]);
+    on = false;
+    expect(names(mount(mini), ".kb-panel__mini-tabs button")).toEqual(["Open About", "Open Files", "Open Links, not saved"]);
+  });
+
   it("a mark is a dot with its words in the name and in the tooltip, on the open tab too", () => {
     const tabs: PanelTab<string>[] = [
       { id: "a", label: "About", icon, mark: { tone: "err", text: "not saved" } },
@@ -285,6 +301,9 @@ describe("the parts of a body", () => {
     click(b);
     expect(toggle).toHaveBeenCalledTimes(1);
     expect(mount(<PanelHandle open={false} onToggle={toggle} label="Show panels" controls="sheet" />).textContent).toBe("");
+    // A number on it is for the eye; the label says it in words.
+    const count = (badge: number) => mount(<PanelHandle open={false} onToggle={toggle} label="Show panels" controls="sheet" badge={badge} />).querySelector(".kb-panel__handle-count");
+    expect([count(2)?.textContent, count(2)?.getAttribute("aria-hidden"), count(0)]).toEqual(["2", "true", null]);
   });
 
   it("PanelSection: named by its heading, with a note and an action beside it when there are any", () => {
@@ -391,21 +410,22 @@ describe("sidepanel.css", () => {
     expect(body(".kb-panel__body--fill")).toMatch(/padding:\s*0/);
   });
 
-  it("eight tabs: edge to edge, a closed one 24 px at the least, the open one as wide as its name with its count on the corner", () => {
-    const eight = ".kb-panel__tabs:has(> :nth-child(8))";
-    expect(body(eight)).toMatch(/gap:\s*0;/);
-    expect(body(`${eight} > .kb-panel__tab`)).toMatch(/min-width:\s*24px;/);
-    expect(body(`${eight} > .kb-panel__tab[aria-selected="true"]`)).toMatch(/flex:\s*0 1 auto;/);
+  it("a tight strip: edge to edge, a closed one 24 px at the least, the open one as wide as its name with its count on the corner", () => {
+    const tight = ".kb-panel__tabs[data-tight]";
+    expect(body(tight)).toMatch(/gap:\s*0;/);
+    expect(body(`${tight} > .kb-panel__tab`)).toMatch(/min-width:\s*24px;/);
+    expect(body(`${tight} > .kb-panel__tab[aria-selected="true"]`)).toMatch(/flex:\s*0 1 auto;/);
     // After the base rule, so that it also moves the open tab's count, which follows the name in a shorter strip.
-    expect(css.indexOf(`${eight} .kb-panel__badge {`)).toBeGreaterThan(css.indexOf(".kb-panel__badge--inline"));
-    expect(body(`${eight} .kb-panel__badge`)).toMatch(/position:\s*absolute;\s*right:\s*-1px;/);
+    expect(css.indexOf(`${tight} .kb-panel__badge {`)).toBeGreaterThan(css.indexOf(".kb-panel__badge--inline"));
+    expect(body(`${tight} .kb-panel__badge`)).toMatch(/position:\s*absolute;\s*right:\s*-1px;/);
     // In a 300 px panel the open tab is its name alone.
     expect(css).toMatch(/@container \(max-width: 320px\) \{[^@]*\.kb-panel__tab-icon \{\s*display: none;/);
   });
 
-  it("eight tabs of 44 px fit a 360 px screen: the strip has no gaps and there no side padding either", () => {
-    const small = css.slice(css.indexOf("@media (max-width: 399px)"));
-    expect(small.slice(small.indexOf(".kb-panel__tabs:has(> :nth-child(8)) {")).split("}", 1)[0]).toMatch(/padding-inline:\s*0;/);
+  it("six tabs of 44 px fit a 320 px screen with the strip's sides: the last tab's count stands clear of the edge", () => {
+    expect(body(".kb-panel__tabs")).toMatch(/padding:\s*var\(--pad-1\);/);
+    // Eight tabs needed that room, so below 400 px the strip had no sides.
+    expect(css).not.toMatch(/@media \(max-width: 399px\)/);
   });
 
   it("a count is in the waiting tone, and in the calm one only when the tab says so", () => {

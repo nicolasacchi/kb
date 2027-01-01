@@ -12,6 +12,7 @@ export type ConfirmOptions = {
   title: string;
   body: ReactNode;
   confirmLabel?: string;
+  cancelLabel?: string;
   danger?: boolean;
   /// GitHub-style guard: when set, the user must type this exact token before
   /// the confirm button enables. Omit for a plain yes/no prompt.
@@ -72,6 +73,7 @@ export default function ConfirmProvider({ children }: { children: ReactNode }) {
           title={pending.title}
           body={pending.body}
           confirmLabel={pending.confirmLabel ?? "Confirm"}
+          cancelLabel={pending.cancelLabel}
           danger={pending.danger ?? true}
           expectedToken={pending.expectedToken}
           onConfirm={() => settle(true)}

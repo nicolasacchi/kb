@@ -104,9 +104,10 @@ curl -s 'http://127.0.0.1:4000/api/search?q=borrow&amp;kb=canon&amp;mode=hybrid'
 </ol>
 <pre><code>kb model list
 kb model set bge-large-en-v1.5 --kb research
-kb model set bge-small-en-v1.5 --kb research --in-place   # same-dim swap</code></pre>
+kb reindex --kb research   # after a restart: makes the vectors again</code></pre>
+<p>For texts in more than one language there is <code>bge-m3</code>. It is 2.3 GB, so it is only fetched when you ask: <code>kb model download bge-m3</code>. After a change of model a corpus is searched by words until <code>kb reindex</code> is done.</p>
 <div class="note warn">
-  <strong>Dim changes fail closed.</strong> Boot compares on-disk lance dim to the model. On a dim mismatch: stop the daemon, remove <code>&lt;state&gt;/&lt;kb&gt;/lance/</code>, restart so the indexer rebuilds. Same-dim swaps can use <code>--in-place</code>.
+  <strong>Dim changes fail closed.</strong> Boot compares on-disk lance dim to the model. On a dim mismatch: stop the daemon, remove <code>&lt;state&gt;/&lt;kb&gt;/lance/</code>, restart so the indexer rebuilds. Between models of the same dim <code>kb reindex</code> is enough.
 </div>
 <p>If the embedder subprocess dies, a liveness probe respawns it; if it cannot, semantic search degrades to keyword-only and surfaces a degraded signal in the SPA and <code>kb metrics</code>.</p>
 </section>

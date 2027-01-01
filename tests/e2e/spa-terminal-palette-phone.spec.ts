@@ -2,7 +2,7 @@ import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 
-// PALE2E - the phone command helper (the key bar's Cmds key and its sheet) at a
+// PALE2E - the phone command helper (the Commands sheet, opened from More) at a
 // Pixel-class viewport with a coarse pointer. These run in the default
 // `chromium` project through test.use (the PHONE_SPEC projects are matched by
 // file name in playwright.config.ts and are not extended). Transport is the
@@ -48,7 +48,7 @@ const catalogue = {
 };
 
 const SHEET = '[data-testid="kb-drive-cmdsheet"]';
-// PHUI-TERM: there is no Cmds key. The More sheet's Commands row opens the same sheet (a held / does too).
+// PHUI-TERM: there is no Cmds key, and the panels have no Commands tab. The More sheet's Commands row opens the same sheet (a held / does too).
 const MORE = '[data-testid="kb-term-phone-more"]';
 const COMMANDS_ROW = '[data-testid="kb-term-more-commands"]';
 const VP = "[data-kb-term-viewport]";
@@ -127,7 +127,9 @@ test.describe("PALE2E phone commands sheet", () => {
     expect(stats.drive).toHaveLength(0);
   });
 
-  test("Escape inside the sheet closes it, and a reopen starts with an empty query", async ({ page }) => {
+  // It used to start empty: the panels' Commands tab was where an unsent search waited. That tab is gone, and what it
+  // kept, this sheet keeps.
+  test("Escape inside the sheet closes it, and a reopen has the unsent search until a command is sent", async ({ page }) => {
     const stats = await openPhone(page, "claude");
     await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
@@ -144,8 +146,15 @@ test.describe("PALE2E phone commands sheet", () => {
 
     await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
+    await expect(search).toHaveValue("clear");
+    await expect(labels(page)).toHaveText(["/pp-clear"]);
+    expect(stats.drive).toHaveLength(0);
+
+    await tapCentre(page, `${SHEET} [data-testid="kb-cmdp-row"]`);
+    await expect.poll(() => stats.drive.map((c) => c.json)).toEqual([{ text: "/pp-clear" }]);
+    await expect(page.locator(SHEET)).toHaveCount(0);
+    await openCommands(page);
     await expect(search).toHaveValue("");
     await expect(labels(page)).toHaveCount(2);
-    expect(stats.drive).toHaveLength(0);
   });
 });

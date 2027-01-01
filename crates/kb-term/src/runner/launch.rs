@@ -623,25 +623,7 @@ async fn launch_locked<S: Supervisor>(
 ) -> Result<LaunchOutcome, RunnerError> {
     let sock = runner.holder_socket(id);
     // Step 2: start the holder; poll until the server answers (5 s).
-    runner.supervisor.start_holder(id).await?;
-    create_session_dir(runner, id).await?;
-    let ready = poll_until(
-        Duration::from_secs(5),
-        Duration::from_millis(50),
-        || async {
-            let out = runner
-                .tmux
-                .run(&sock, &["show-options", "-gv", "@kb_conf_version"], None)
-                .await;
-            matches!(out, Ok(o) if o.ok)
-        },
-    )
-    .await;
-    if !ready {
-        return Err(RunnerError::TmuxFailed(format!(
-            "holder for {id} did not answer"
-        )));
-    }
+    start_holder_and_wait(runner, id).await?;
     // Step 3: build the launch plan (per-harness profiles) and create
     // the session (the pane command is the gate).
     // The desk is looked up anew each time: a terminal that comes back after a
@@ -705,6 +687,54 @@ async fn launch_locked<S: Supervisor>(
     // The launch record (BPH-S1): what this terminal was, kept on tmpfs so a
     // dead terminal can still say so. Best effort: a launch never fails on it.
     write_launch_record(runner, id, spec, started);
+    // Steps 5 to 7: the anchor, the tap, then the harness goes.
+    attach_and_release(runner, id, (spec.cols, spec.rows), spec.look).await?;
+    // Step 8: pane_pid (stable since creation; read again as specified).
+    let pane_pid = read_pane_pid(runner, &sock).await?;
+    Ok(LaunchOutcome {
+        id: id.to_string(),
+        pane_pid,
+        cols: spec.cols,
+        rows: spec.rows,
+    })
+}
+
+/// Start the holder of `id`, make its folder and wait until its server answers.
+pub(crate) async fn start_holder_and_wait<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+) -> Result<(), RunnerError> {
+    let sock = runner.holder_socket(id);
+    runner.supervisor.start_holder(id).await?;
+    create_session_dir(runner, id).await?;
+    let ready = poll_until(
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+        || async {
+            let out = runner
+                .tmux
+                .run(&sock, &["show-options", "-gv", "@kb_conf_version"], None)
+                .await;
+            matches!(out, Ok(o) if o.ok)
+        },
+    )
+    .await;
+    if !ready {
+        return Err(RunnerError::TmuxFailed(format!(
+            "holder for {id} did not answer"
+        )));
+    }
+    Ok(())
+}
+
+/// Attach the anchor and the tap to the pane of `id`, then open its gate.
+pub(crate) async fn attach_and_release<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    size: (u16, u16),
+    look: Option<Look>,
+) -> Result<(), RunnerError> {
+    let sock = runner.holder_socket(id);
     // The pane already exists (the gate holds the harness); name its pid
     // in the tap-timeout error so diagnostics can confirm the teardown.
     let pane_pid_early: u32 = read_pane_pid(runner, &sock).await.unwrap_or_default();
@@ -714,10 +744,10 @@ async fn launch_locked<S: Supervisor>(
     // zeroed bg that would otherwise shadow the anchor's responder
     // answers with black). The anchor must be visible (and have
     // answered tmux's startup queries) in list-clients before release.
-    spawn_anchor_and_wait(runner, id, spec.cols, spec.rows, spec.look).await?;
+    spawn_anchor_and_wait(runner, id, size.0, size.1, look).await?;
     // With a look the pane gets its own colour report as well, before the tap
     // attaches and before the program can ask.
-    if let Some(look) = spec.look {
+    if let Some(look) = look {
         let colours = runner.cfg.responder_for(Some(look));
         crate::runner::look::report_colours(runner, id, &colours).await;
     }
@@ -749,14 +779,7 @@ async fn launch_locked<S: Supervisor>(
             out.stderr.trim()
         )));
     }
-    // Step 8: pane_pid (stable since creation; read again as specified).
-    let pane_pid = read_pane_pid(runner, &sock).await?;
-    Ok(LaunchOutcome {
-        id: id.to_string(),
-        pane_pid,
-        cols: spec.cols,
-        rows: spec.rows,
-    })
+    Ok(())
 }
 
 /// Write `s/<id>/launch.json` (`kb-term-launch/1`), best effort.
@@ -782,7 +805,10 @@ fn write_launch_record<S: Supervisor>(
 }
 
 /// Read `#{pane_pid}` once.
-async fn read_pane_pid<S: Supervisor>(runner: &Runner<S>, sock: &Path) -> Result<u32, RunnerError> {
+pub(crate) async fn read_pane_pid<S: Supervisor>(
+    runner: &Runner<S>,
+    sock: &Path,
+) -> Result<u32, RunnerError> {
     let out = runner
         .tmux
         .run(

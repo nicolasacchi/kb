@@ -17,6 +17,7 @@ import { noteTerms } from "../openAs";
 import { holdPlaces, useHeldPlaces } from "../groups/heldPlaces";
 import { useTerms } from "../useTerms";
 import type { AutoNameEntry } from "./autoName";
+import { noteProjects } from "./scope";
 import { joinHub, orderHub, type HubPrefs, type HubRow } from "./termHub";
 import { rememberNames } from "./termPrefs";
 import { useTermPrefs } from "./useTermPrefs";
@@ -93,6 +94,7 @@ function switchRows(terms: readonly TermRow[], live: readonly LiveStatusRow[], p
   }
   if (!prefsHeld) alike = new WeakSet();
   const rows = holdPlaces(orderHub(joinHub(terms, live, prefs)).rows);
+  noteProjects(rows);
   last = { terms, live, prefs: held !== null && prefsHeld ? held.prefs : prefs, places, rows };
   return rows;
 }

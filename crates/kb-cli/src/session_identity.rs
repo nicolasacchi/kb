@@ -216,6 +216,26 @@ pub fn resolve_process(
     })
 }
 
+/// What a shell of an agent carries: kb's own hooks and the omp extension set
+/// the first two, the harnesses set the others. The session marker files are
+/// not asked: they are there in the owner's own shell too.
+const AGENT_ENV: [&str; 6] = [
+    "KB_SESSION_ID",
+    "KB_HARNESS",
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "GROK_SESSION_ID",
+    "CODEX_THREAD_ID",
+];
+
+/// Whether an agent runs this command, for the verbs that are the owner's own.
+/// A guard against mistakes, not security: a shell can unset a variable.
+pub fn run_by_agent(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    AGENT_ENV
+        .iter()
+        .any(|name| pick(env(name).as_deref()).is_some())
+}
+
 /// Convenience for writers that only need the session id (remember, notes,
 /// desk): resolves against the current directory and prints the caveat to
 /// stderr when the id is a guess.
@@ -261,6 +281,18 @@ mod tests {
 
     fn fresh() -> String {
         format!("repo-sid\n{}\n", NOW - 60)
+    }
+
+    #[test]
+    fn an_agent_is_known_by_its_environment_alone() {
+        let has = |name: &'static str, value: &'static str| {
+            run_by_agent(&move |k| (k == name).then(|| value.to_string()))
+        };
+        for name in AGENT_ENV {
+            assert!(has(name, "x"), "{name}");
+        }
+        assert!(!has("KB_SESSION_ID", " "));
+        assert!(!has("KB_TERM_ID", "1"), "the owner's shell in kb is his");
     }
 
     #[test]

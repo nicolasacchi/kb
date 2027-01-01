@@ -260,10 +260,16 @@ impl Sse {
     }
 
     pub fn payloads(&self) -> Vec<serde_json::Value> {
+        self.payloads_of("dispatch.updated")
+    }
+
+    /// The payloads of one kind of event, in the order they came.
+    pub fn payloads_of(&self, kind: &str) -> Vec<serde_json::Value> {
+        let named = format!("event: {kind}");
         let text = self.buf.lock().unwrap().replace("\r\n", "\n");
         let mut out = Vec::new();
         for block in text.split("\n\n") {
-            if !block.lines().any(|l| l.trim() == "event: dispatch.updated") {
+            if !block.lines().any(|l| l.trim() == named) {
                 continue;
             }
             for line in block.lines() {

@@ -68,6 +68,12 @@ bash `tool_result` block). Invented text, invented ids and paths throughout.
 | `omp-ask-exit.jsonl` | 8 | one options ask (answered), a failing `cargo test -p demo` whose result block carries `harness_exit: 101` and no output marker (a certain Fail with basis exit; with the key stripped, Unknown), and a synthetic `[compaction]` assistant message. Consumed by `../session_checks.rs` and `../session_digest_snapshots.rs` |
 | `omp-ask-shapes.jsonl` | 11 | the other ask shapes: options plus operator-typed text appended as the LAST answer, one question per html legend, and a trailing UNANSWERED ask (pending in `conversation()` and in `SessionStats`); a passing `cargo test` with no key (Pass by output) and a `cargo clippy` error result with no code (Unknown, never a Fail by exit). Consumed by `../session_checks.rs` and `../session_digest_snapshots.rs` |
 
+### The messages between sessions fixture (PEERMSG)
+
+| fixture | records | what it exercises |
+|---|---|---|
+| `peer-messages.jsonl` | 16 | messages between two sessions (`Item::PeerMessage`, `sessions/peer.rs`): one received as an `isMeta` user record with `origin.kind: "peer"`, one that came while the agent worked (a `queued_command` attachment), one that nothing answered before the person wrote; one sent to an address and one to a name (the result carries `msg_id`); a message to a helper (its result has a `pin` and no `msg_id`) and the helper's own answer (`senderTaskId`, `handback`), which are none. Consumed by `sessions/peer.rs`, the chunking golden in `sessions/view.rs` and `session_render_tests.rs` |
+
 ### The typed tool view fixture (TOOLVIEW)
 
 | fixture | records | what it exercises |

@@ -118,6 +118,7 @@ pub async fn serve<S: Supervisor + 'static>(
     let live = crate::runner::discovery::session_ids(&runner);
     runner.browsers.start(&live).await;
     let idle_close = tokio::spawn(close_idle_viewers_forever(Arc::downgrade(&runner)));
+    let runs_kept = tokio::spawn(crate::runner::runs::keep_forever(Arc::downgrade(&runner)));
     loop {
         tokio::select! {
             _ = shutdown.recv() => {
@@ -127,9 +128,15 @@ pub async fn serve<S: Supervisor + 'static>(
                 // could record the emptied set as the durable one.
                 idle_close.abort();
                 let _ = idle_close.await;
+                runs_kept.abort();
+                let _ = runs_kept.await;
                 runner.browsers.close_all().await;
                 runner.close_all_anchors().await;
                 runner.close_viewers_for_all().await;
+                if let Some(runs) = &runner.runs {
+                    runs.host().close_all_anchors().await;
+                    runs.host().close_viewers_for_all().await;
+                }
                 drop(listener);
                 let _ = std::fs::remove_file(&sock_path);
                 return Ok(());
@@ -216,97 +223,46 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             profile,
         }) = rpc::parse_request(line.as_bytes())
         {
-            if !crate::runner::ids::valid_id(&id) {
-                let err = crate::wire::Response::Err {
-                    code: "invalid-id".to_string(),
-                    message: format!("invalid terminal id `{id}`"),
-                };
-                let _ = respond(&mut write_half, req_id, err).await;
-                return;
-            }
-            // The client-side halves for the splice: the read half
-            // comes from the line reader (any spliced frame starts
-            // here), the write half is the one the RPC loop holds.
-            let client_read = reader.into_inner();
-            let history = history.filter(|_| !runner.tap_wants_no_history_field(&id));
-            let profile = profile.unwrap_or(crate::wire::Profile::Desktop);
-            let (tap, viewer, _slot) = match crate::runner::stream::connect_tap(
-                &runner,
-                &id,
+            let join = Join {
                 from,
-                epoch.as_deref(),
+                epoch,
                 mseq,
                 history,
                 profile,
-            )
-            .await
-            {
-                Ok(tap) => tap,
+            };
+            splice_stream(&runner, id, join, reader, write_half, req_id).await;
+            return;
+        }
+        // The same splice for the terminal of a run, which another runner has.
+        if let Ok(crate::wire::Request::RunStream {
+            id,
+            run,
+            from,
+            epoch,
+            mseq,
+            history,
+            profile,
+        }) = rpc::parse_request(line.as_bytes())
+        {
+            let runs = crate::runner::runs::of(&runner);
+            match runs.and_then(|runs| runs.known(&id, &run).map(|()| runs)) {
+                Ok(runs) => {
+                    let join = Join {
+                        from,
+                        epoch,
+                        mseq,
+                        history,
+                        profile,
+                    };
+                    splice_stream(runs.host(), run, join, reader, write_half, req_id).await;
+                }
                 Err(e) => {
                     let err = crate::wire::Response::Err {
                         code: e.code().to_string(),
                         message: e.message(),
                     };
                     let _ = respond(&mut write_half, req_id, err).await;
-                    return;
                 }
-            };
-            // The ok envelope goes out first so the client starts
-            // decoding envelopes only after the handshake. It names the
-            // viewer id this stream joined the tap under: the client
-            // prefixes its C->S envelopes with the same id.
-            let ok = crate::wire::Response::Ok {
-                data: json!({ "viewer": viewer }),
-            };
-            if respond(&mut write_half, req_id, ok).await.is_err() {
-                return;
-            }
-            let tap = if history.is_some() {
-                let plain = crate::runner::stream::join_envelope(
-                    &viewer,
-                    from,
-                    epoch.as_deref(),
-                    mseq,
-                    None,
-                    profile,
-                );
-                let answered = match plain {
-                    Ok(plain) => {
-                        crate::runner::stream::answered_tap(&runner, &id, tap, &plain).await
-                    }
-                    Err(e) => Err(std::io::Error::other(e.to_string())),
-                };
-                match answered {
-                    Ok((tap, first)) => {
-                        if write_half.write_all(&first).await.is_err() {
-                            return;
-                        }
-                        tap
-                    }
-                    Err(e) => {
-                        tracing::debug!(%id, %viewer, error = %e, "the tap is gone");
-                        return;
-                    }
-                }
-            } else {
-                tap
-            };
-            let (tap_read, tap_write) = tap.into_split();
-            let mut input = crate::runner::stream::HiddenInput::new(&runner, &id, &viewer);
-            let ended = crate::runner::stream::splice(
-                tap_read,
-                tap_write,
-                client_read,
-                write_half,
-                &viewer,
-                &mut input,
-            )
-            .await;
-            // The viewer's hidden client (if the user typed) dies with
-            // its stream, whichever side ended it.
-            input.close().await;
-            if let Err(e) = ended {
-                tracing::debug!(%id, %viewer, error = %e, "stream splice ended with an error");
             }
             return;
         }
@@ -449,6 +405,123 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
         if respond(&mut write_half, req_id, resp).await.is_err() {
             return;
         }
+    }
+}
+
+/// Where a viewer that joins a stream wants to go on.
+struct Join {
+    from: Option<u64>,
+    epoch: Option<String>,
+    mseq: Option<u64>,
+    history: Option<u32>,
+    profile: Option<crate::wire::Profile>,
+}
+
+/// Turn the connection into a relay to the tap of terminal `id`, to its end.
+async fn splice_stream<S: Supervisor>(
+    runner: &Runner<S>,
+    id: String,
+    join: Join,
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    req_id: Option<Value>,
+) {
+    let Join {
+        from,
+        epoch,
+        mseq,
+        history,
+        profile,
+    } = join;
+    if !crate::runner::ids::valid_id(&id) {
+        let err = crate::wire::Response::Err {
+            code: "invalid-id".to_string(),
+            message: format!("invalid terminal id `{id}`"),
+        };
+        let _ = respond(&mut write_half, req_id, err).await;
+        return;
+    }
+    // The client-side halves for the splice: the read half
+    // comes from the line reader (any spliced frame starts
+    // here), the write half is the one the RPC loop holds.
+    let client_read = reader.into_inner();
+    let history = history.filter(|_| !runner.tap_wants_no_history_field(&id));
+    let profile = profile.unwrap_or(crate::wire::Profile::Desktop);
+    let (tap, viewer, _slot) = match crate::runner::stream::connect_tap(
+        runner,
+        &id,
+        from,
+        epoch.as_deref(),
+        mseq,
+        history,
+        profile,
+    )
+    .await
+    {
+        Ok(tap) => tap,
+        Err(e) => {
+            let err = crate::wire::Response::Err {
+                code: e.code().to_string(),
+                message: e.message(),
+            };
+            let _ = respond(&mut write_half, req_id, err).await;
+            return;
+        }
+    };
+    // The ok envelope goes out first so the client starts
+    // decoding envelopes only after the handshake. It names the
+    // viewer id this stream joined the tap under: the client
+    // prefixes its C->S envelopes with the same id.
+    let ok = crate::wire::Response::Ok {
+        data: json!({ "viewer": viewer }),
+    };
+    if respond(&mut write_half, req_id, ok).await.is_err() {
+        return;
+    }
+    let tap = if history.is_some() {
+        let plain = crate::runner::stream::join_envelope(
+            &viewer,
+            from,
+            epoch.as_deref(),
+            mseq,
+            None,
+            profile,
+        );
+        let answered = match plain {
+            Ok(plain) => crate::runner::stream::answered_tap(runner, &id, tap, &plain).await,
+            Err(e) => Err(std::io::Error::other(e.to_string())),
+        };
+        match answered {
+            Ok((tap, first)) => {
+                if write_half.write_all(&first).await.is_err() {
+                    return;
+                }
+                tap
+            }
+            Err(e) => {
+                tracing::debug!(%id, %viewer, error = %e, "the tap is gone");
+                return;
+            }
+        }
+    } else {
+        tap
+    };
+    let (tap_read, tap_write) = tap.into_split();
+    let mut input = crate::runner::stream::HiddenInput::new(runner, &id, &viewer);
+    let ended = crate::runner::stream::splice(
+        tap_read,
+        tap_write,
+        client_read,
+        write_half,
+        &viewer,
+        &mut input,
+    )
+    .await;
+    // The viewer's hidden client (if the user typed) dies with
+    // its stream, whichever side ended it.
+    input.close().await;
+    if let Err(e) = ended {
+        tracing::debug!(%id, %viewer, error = %e, "stream splice ended with an error");
     }
 }
 

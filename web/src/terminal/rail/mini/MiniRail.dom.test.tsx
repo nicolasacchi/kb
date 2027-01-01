@@ -68,14 +68,12 @@ function mkRow(id: string, run: RunState, a: Partial<TermActivity> = {}): HubRow
 
 const icon = (id: RailTabId): ReactElement => <svg data-icon={id} />;
 const TABS: PanelTab<RailTabId>[] = [
-  { id: "now", label: "Now", icon: icon("now") },
+  { id: "now", label: "Now", icon: icon("now"), useBadge: () => 3 },
   { id: "conversation", label: "Conversation", icon: icon("conversation") },
   { id: "agents", label: "Agents", icon: icon("agents"), useBadge: () => 4, badgeWord: "running", badgeTone: "ok" },
   { id: "changes", label: "Changes", icon: icon("changes") },
   { id: "files", label: "Files", icon: icon("files"), badge: 2 },
-  { id: "knowledge", label: "Knowledge", icon: icon("knowledge") },
-  { id: "board", label: "Board", icon: icon("board"), useBadge: () => 3 },
-  { id: "commands", label: "Commands", icon: icon("commands"), useBadge: () => 0, badge: 9 },
+  { id: "knowledge", label: "Knowledge", icon: icon("knowledge"), useBadge: () => 0, badge: 9 },
 ];
 
 const calls = { openTab: vi.fn<(id: RailTabId) => void>(), expand: vi.fn(), hide: vi.fn(), jump: vi.fn() };
@@ -194,19 +192,17 @@ describe("MiniRail", () => {
     expect(screen.getByTestId("mini-tab-now")).toBeTruthy();
   });
 
-  it("stacks all eight tabs as named icon buttons in rail order, between expand and hide", () => {
+  it("stacks all six tabs as named icon buttons in rail order, between expand and hide", () => {
     render(mini());
     const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
     expect(names).toEqual([
       "Expand panels",
-      "Open Now",
+      "Open Now, 3 pending",
       "Open Conversation",
       "Open Agents, 4 running",
       "Open Changes",
       "Open Files, 2 pending",
       "Open Knowledge",
-      "Open Board, 3 pending",
-      "Open Commands",
       "Hide panels",
     ]);
     expect(screen.queryByRole("tab")).toBeNull();
@@ -215,10 +211,10 @@ describe("MiniRail", () => {
 
   it("shows the badge the full tab shows: the live hook wins over the static count, and zero is no badge", () => {
     render(mini());
-    expect(within(screen.getByTestId("mini-tab-board")).getByTestId("mini-badge-board").textContent).toBe("3");
+    expect(within(screen.getByTestId("mini-tab-now")).getByTestId("mini-badge-now").textContent).toBe("3");
     expect(within(screen.getByTestId("mini-tab-files")).getByTestId("mini-badge-files").textContent).toBe("2");
-    expect(screen.queryByTestId("mini-badge-commands")).toBeNull();
-    expect(screen.queryByTestId("mini-badge-now")).toBeNull();
+    expect(screen.queryByTestId("mini-badge-knowledge")).toBeNull();
+    expect(screen.queryByTestId("mini-badge-changes")).toBeNull();
   });
 
   it("mounts no tab body", () => {
@@ -228,10 +224,10 @@ describe("MiniRail", () => {
 
   it("a tab icon calls back with its id; expand and hide call theirs", () => {
     render(mini());
-    fireEvent.click(screen.getByTestId("mini-tab-board"));
+    fireEvent.click(screen.getByTestId("mini-tab-files"));
     fireEvent.click(screen.getByTestId("mini-tab-now"));
     fireEvent.click(screen.getByTestId("mini-tab-agents"));
-    expect(calls.openTab.mock.calls).toEqual([["board"], ["now"], ["agents"]]);
+    expect(calls.openTab.mock.calls).toEqual([["files"], ["now"], ["agents"]]);
     expect(calls.expand).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("term-rail-expand"));
     expect(calls.expand).toHaveBeenCalledTimes(1);

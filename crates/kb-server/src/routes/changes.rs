@@ -790,7 +790,7 @@ fn open_asks(
         presence,
         &facts_opts(slug),
     );
-    let mut asks: Vec<ChangesAsk> = asks_for_you(&digest, &loaded.posts)
+    let mut asks: Vec<ChangesAsk> = asks_for_you(&digest)
         .into_iter()
         .filter_map(|ask| {
             let post = loaded.posts.iter().find(|p| p.seq == ask.seq)?;

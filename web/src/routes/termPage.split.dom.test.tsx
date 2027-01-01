@@ -110,6 +110,8 @@ import { useTermRail } from "../terminal/rail/context";
 import { openTerminal, seenTerminals, splitPage } from "../terminal/split/splitPage";
 import { PROBLEM_TEXT } from "../terminal/split/splitModel";
 import { endedOf } from "../terminal/pause/pauseTestKit";
+import { setSideArrows } from "../terminal/switcher/sideArrows";
+import { resetVisitsForTest } from "../terminal/switcher/visits";
 
 const row = (id: string, over: object = {}): object => ({
   id,
@@ -190,6 +192,7 @@ beforeEach(() => {
   life.reading.clear();
   life.sent = [];
   dropFocusIntent();
+  resetVisitsForTest();
   listRows = [row("a"), row("b"), row("c")];
   registerRailTab({ id: "conversation", label: "Conversation", order: 1, node: <RailProbe /> } as never);
   vi.stubGlobal("matchMedia", (q: string) => {
@@ -212,6 +215,126 @@ afterEach(() => {
   clearPool();
   resetRailTabs();
   vi.unstubAllGlobals();
+});
+
+describe("the key of the list of terminals (KEYJUMP)", () => {
+  const jump = (from: Element): boolean => fireEvent.keyDown(from, { key: "j", code: "KeyJ", altKey: true });
+  const chosen = (): string | undefined => document.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.dataset.term;
+
+  it("with Enter it goes to the terminal that was open before, and with both again back, the keyboard along", async () => {
+    life.live = new Set(["a", "b", "c"]);
+    await openAt("/terminals/c", ["c"]);
+    act(() => void go("/terminals/a"));
+    act(() => input("a").focus());
+    for (const to of ["c", "a"]) {
+      expect(jump(document.activeElement!)).toBe(false);
+      expect(chosen()).toBe(to);
+      fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+      expect(where()).toBe(`/terminals/${to}`);
+      await waitFor(() => expect(document.activeElement).toBe(input(to)));
+    }
+    expect(life.sent).toEqual([]);
+  });
+
+  it("with two on the page the other one is the last; Enter makes it the active pane", async () => {
+    life.live = new Set(["a", "b"]);
+    await openAt("/terminals/a?beside=b", ["a", "b"]);
+    act(() => input("b").focus());
+    expect(activeId()).toBe("b");
+    jump(input("b"));
+    expect(chosen()).toBe("a");
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(where()).toBe("/terminals/a?beside=b");
+    expect(activeId()).toBe("a");
+    expect(document.activeElement).toBe(input("a"));
+    expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
+  });
+
+  it("over the card of a terminal that ended", async () => {
+    listRows = [row("a", { ended: endedOf(), pane_dead: true }), row("b"), row("c")];
+    await openAt("/terminals/a", []);
+    await waitFor(() => expect(screen.getByTestId("kb-term-switcher")).toBeTruthy());
+    expect(screen.queryByTestId("kb-term-switcher-btn")).toBeNull();
+    const acts = within(pane("a")).getAllByRole<HTMLButtonElement>("button").filter((b) => !b.disabled);
+    act(() => acts[0].focus());
+    jump(acts[0]);
+    expect(screen.getAllByTestId("kb-term-switcher-row").map((r) => r.dataset.term)).not.toContain("a");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(acts[0]);
+    jump(acts[0]);
+    const to = chosen()!;
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(where()).toBe(`/terminals/${to}`);
+  });
+});
+
+describe("Alt+Right and Alt+Left (SIDEARROWS)", () => {
+  /** False: neither the browser nor the program gets the key. */
+  const side = (key: "ArrowLeft" | "ArrowRight", from: Element = document.activeElement!): boolean =>
+    fireEvent.keyDown(from, { key, code: key, altKey: true });
+
+  it("to the terminal that needs him and back to where he was, the keyboard along", async () => {
+    life.live = new Set(["a", "b", "c"]);
+    listRows = [row("a"), row("b"), row("c", { blocked: true, state: "working" })];
+    await openAt("/terminals/a", ["a"]);
+    act(() => input("a").focus());
+    for (const [key, to] of [["ArrowRight", "c"], ["ArrowLeft", "a"], ["ArrowLeft", "c"]] as const) {
+      expect(side(key)).toBe(false);
+      expect(where()).toBe(`/terminals/${to}`);
+      await waitFor(() => expect(document.activeElement).toBe(input(to)));
+    }
+    expect(life.sent).toEqual([]);
+  });
+
+  it("from the Conversation view, the keyboard goes into the terminal that opens", async () => {
+    life.live = new Set(["a", "b"]);
+    life.reading.add("a");
+    listRows = [row("a"), row("b", { blocked: true, state: "working" })];
+    await openAt("/terminals/a", ["a"]);
+    act(() => document.querySelector<HTMLElement>(".kb-convview")!.focus());
+    side("ArrowRight");
+    expect(where()).toBe("/terminals/b");
+    await waitFor(() => expect(document.activeElement).toBe(input("b")));
+  });
+
+  it("with two on the page Alt+Left makes the other one the active pane", async () => {
+    life.live = new Set(["a", "b"]);
+    await openAt("/terminals/a?beside=b", ["a", "b"]);
+    act(() => input("b").focus());
+    side("ArrowLeft");
+    expect([activeId(), where(), document.activeElement]).toEqual(["a", "/terminals/a?beside=b", input("a")]);
+  });
+
+  it("over the card of a terminal that ended, and where none was found", async () => {
+    listRows = [row("a", { ended: endedOf(), pane_dead: true }), row("b"), row("c", { blocked: true, state: "working" })];
+    await openAt("/terminals/a", []);
+    await waitFor(() => expect(screen.getByTestId("kb-term-switcher")).toBeTruthy());
+    expect(side("ArrowRight", document.body)).toBe(false);
+    expect(where()).toBe("/terminals/c");
+    act(() => void go("/terminals/zzz"));
+    await screen.findByTestId("term-not-found");
+    expect(side("ArrowLeft", document.body)).toBe(false);
+    expect(where()).toBe("/terminals/c");
+  });
+
+  it("in a dialog the browser's Back does not act either; off, it is the browser's again", async () => {
+    await openAt("/terminals/a", ["a"]);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    pane("a").append(dialog);
+    try {
+      expect(side("ArrowLeft", dialog)).toBe(false);
+      vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "" });
+      expect(side("ArrowLeft", dialog)).toBe(true);
+      vi.stubGlobal("navigator", { platform: "Linux x86_64", userAgent: "" });
+      act(() => setSideArrows(false));
+      expect([side("ArrowLeft", dialog), side("ArrowLeft", document.body)]).toEqual([true, true]);
+      expect(where()).toBe("/terminals/a");
+    } finally {
+      act(() => setSideArrows(true));
+      dialog.remove();
+    }
+  });
 });
 
 describe("the address", () => {
@@ -512,6 +635,11 @@ describe("the active pane", () => {
       expect(at().getAttribute("aria-description")).toContain("until you choose this terminal");
       type("1fix");
       expect([life.sent, leaked]).toEqual([[], []]);
+      // The list of terminals, opened and closed again, chooses nothing: the keyboard is back on the frame.
+      fireEvent.keyDown(at(), { key: "j", code: "KeyJ", altKey: true });
+      expect(at().getAttribute("role")).toBe("combobox");
+      fireEvent.keyDown(at(), { key: "Escape" });
+      expect(frame("b")).toBe(true);
       // A chord is the operator's own.
       fireEvent.keyDown(at(), { key: "ArrowDown", code: "ArrowDown", altKey: true });
       live(activeId()!);
@@ -528,6 +656,13 @@ describe("the active pane", () => {
       type("fix");
       fireEvent.keyDown(at(), { key: "Tab" });
       expect(leaked).toEqual(["Tab"]);
+      // The key of the list of terminals is the way on.
+      fireEvent.keyDown(at(), { key: "j", code: "KeyJ", altKey: true });
+      fireEvent.keyDown(at(), { key: "Escape" });
+      expect(at()).toBe(gone);
+      fireEvent.keyDown(at(), { key: "j", code: "KeyJ", altKey: true });
+      fireEvent.keyDown(at(), { key: "Enter" });
+      expect(where()).toBe("/terminals/c");
     });
 
     it("a press on text of the other pane: the browser drops the focus after the press, its click puts it back", async () => {

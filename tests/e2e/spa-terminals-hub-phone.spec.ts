@@ -521,7 +521,7 @@ test.describe("ELSEWHERE on a phone", () => {
       await page.goto(`${BASE}/terminals`);
       const group = page.locator('[data-testid="hub-elsewhere"]');
       const line = group.locator("summary");
-      await expect(line).toHaveText("Running elsewhere (1)", { timeout: 20_000 });
+      await expect(line).toHaveText("Running outside kb (1)", { timeout: 20_000 });
       await expect(group).not.toHaveAttribute("open", /.*/);
       const helpers = page.locator('[data-testid="hub-helpers"]');
       await expect(helpers.locator("summary")).toHaveText("1 helper inside your terminals");

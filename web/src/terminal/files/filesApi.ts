@@ -4,6 +4,7 @@
 // imperative; the listing read is wrapped by `useFilesListing` (TanStack).
 // Names and server messages are data: nothing here builds HTML.
 
+import type { FileDeleteAnswer } from "../../api/generated/FileDeleteAnswer";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { TermLsAnswer } from "../../api/generated/TermLsAnswer";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
@@ -173,7 +174,7 @@ export const REVOKE_DELAY_MS = 60_000;
  * saved file. The URL is revoked immediately when the click fails, and after
  * `revokeAfterMs` (a delay, so a phone browser can finish the save) on success.
  */
-async function downloadFrom(href: string, name: string, opts: DownloadOptions): Promise<void> {
+export async function downloadFrom(href: string, name: string, opts: DownloadOptions = {}): Promise<void> {
   if (opts.bytes !== undefined && opts.bytes > FILE_MAX_BYTES) throw new DriveError(0, null, FILE_CAP_MESSAGE);
   const res = await fetch(href, {
     headers: { ...INTENT },
@@ -239,6 +240,16 @@ export function downloadFile(
 /** `GET …/kept/{artifact_id}`: the original of a file kept in kb (same blob + anchor path). */
 export function downloadKept(termId: string, artifactId: string, name: string, opts: DownloadOptions = {}): Promise<void> {
   return downloadFrom(keptHref(termId, artifactId), name, opts);
+}
+
+/** `DELETE …/files/{name}`: a file that was sent into the terminal, by its stored name, and its copy in kb. */
+export async function deleteSent(termId: string, stored: string): Promise<FileDeleteAnswer> {
+  const res = await fetch(url(termId, `files/${encodeURIComponent(stored)}`), {
+    method: "DELETE",
+    headers: { Accept: "application/json", ...INTENT },
+  });
+  if (!res.ok) throw await driveError(res);
+  return (await res.json()) as FileDeleteAnswer;
 }
 
 /** The absolute path of `name` inside the listed directory (`TermLsAnswer.dir`). */

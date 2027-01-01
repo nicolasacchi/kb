@@ -32,19 +32,26 @@ export interface TermProject {
   /** The captured session's detail; null unless the card says it is captured. */
   detail: SessionDetail | null;
   detailLoading: boolean;
+  /** Read the session again, after `failed`. */
+  retry: () => void;
 }
 
 export function useTermProject(): TermProject {
   const { sid, presumed = false, cwd, project: fromServer } = useTermRail();
-  const { card, loading: cardLoading, error: cardError } = useSessionCard(sid ?? "");
+  const { card, loading: cardLoading, error: cardError, retry: cardAgain } = useSessionCard(sid ?? "");
   const pending = !!card?.capture_pending;
-  // The session's own row, never the ten-request detail bundle: the Board tab's badge keeps this
-  // hook mounted for as long as the rail is open. The read only 404s for a live-only session: hold
+  // The session's own row, never the ten-request detail bundle: the number of the Now tab keeps this
+  // hook mounted for as long as a terminal is on the page. The read only 404s for a live-only session: hold
   // it off until the card has answered and did not say "pending" (a card that FAILED still lets it
   // try on its own).
-  const { detail, loading: detailLoading } = useSessionHead(sid && !cardLoading && !pending ? sid : null);
+  const head = useSessionHead(sid && !cardLoading && !pending ? sid : null);
+  const { detail, loading: detailLoading } = head;
+  const retry = (): void => {
+    if (cardError) cardAgain();
+    head.retry();
+  };
   const named = validProject(fromServer);
-  const base = { presumed, detail, detailLoading, named: named !== null };
+  const base = { presumed, detail, detailLoading, retry, named: named !== null };
   // Without a verified session only the terminal's own folder names the project.
   const own = folderProject({ project: named, cwd });
   if (!sid) return { ...base, project: own, state: "none", loading: false, failed: false };

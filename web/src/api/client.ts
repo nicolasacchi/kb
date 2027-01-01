@@ -45,6 +45,9 @@ import type { MemoryGroupsResponse } from "./generated/MemoryGroupsResponse";
 import type { MemoryListResponse } from "./generated/MemoryListResponse";
 import type { MemoryPinResponse } from "./generated/MemoryPinResponse";
 import type { MemorySalienceResponse } from "./generated/MemorySalienceResponse";
+import type { MemoryVerdictKind } from "./generated/MemoryVerdictKind";
+import type { MemoryVerdictsResponse } from "./generated/MemoryVerdictsResponse";
+import type { SetAsideResponse } from "./generated/SetAsideResponse";
 import type { MemoryPromoteResponse } from "./generated/MemoryPromoteResponse";
 import type { MemoryLinks } from "./generated/MemoryLinks";
 import type { MemoryLineageNode } from "./generated/MemoryLineageNode";
@@ -725,6 +728,38 @@ export async function unpinMemory(kb: string, artifactId: string): Promise<void>
   if (!r.ok && r.status !== 404) await throwApiError(r, "unpin failed");
 }
 
+/// What the owner set aside, in every project, the newest press first.
+export function fetchSetAsideMemories(
+  opts: { limit: number; cursor?: string | null },
+  signal?: AbortSignal,
+): Promise<SetAsideResponse> {
+  const p = new URLSearchParams({ limit: String(opts.limit) });
+  if (opts.cursor) p.set("cursor", opts.cursor);
+  return get<SetAsideResponse>(`/api/memory/verdicts?${p.toString()}`, signal);
+}
+
+const verdictPath = (kb: string, id: string) =>
+  `/api/kb/${encodeURIComponent(kb)}/memories/${encodeURIComponent(id)}/verdict`;
+
+/// One press of the owner on a memory. `note` absent keeps the words there.
+export const setMemoryVerdict = (
+  kb: string,
+  id: string,
+  body: { verdict: MemoryVerdictKind; project?: string; note?: string },
+): Promise<MemoryVerdictsResponse> => mutate<MemoryVerdictsResponse>(verdictPath(kb, id), "PUT", body);
+
+/// The Undo of one press.
+export function removeMemoryVerdict(
+  kb: string,
+  id: string,
+  verdict: MemoryVerdictKind,
+  project?: string,
+): Promise<MemoryVerdictsResponse> {
+  const p = new URLSearchParams({ verdict });
+  if (project) p.set("project", project);
+  return mutate<MemoryVerdictsResponse>(`${verdictPath(kb, id)}?${p.toString()}`, "DELETE");
+}
+
 /// MI-W4.1 — `drop_threshold` is the ACTIVE policy's salience floor
 /// (`null` for `loose`, which never drops anything), added so the
 /// health-timeline sparkline's reference line never has to duplicate the
@@ -819,6 +854,14 @@ export function fetchRecall(
     /// consumer; every other caller leaves this off so the hot per-turn
     /// `kb-recall` hook path never pays for the extra ledger fan-out.
     withWeekly?: boolean;
+    /// Also what the owner set aside, marked `set_aside`. For a person who
+    /// looks for a memory.
+    withSetAside?: boolean;
+    /// The names a project goes by, as a comma list: with one, a memory linked
+    /// to other projects only is left out (`visible_to`).
+    visibleTo?: string;
+    /// The project that asks: what was set aside for it alone is marked so.
+    here?: string;
   },
   signal?: AbortSignal,
 ): Promise<RecallResponse> {
@@ -829,6 +872,9 @@ export function fetchRecall(
   p.set("limit", String(opts.limit ?? 50));
   if (opts.forKb) p.set("for_kb", opts.forKb);
   if (opts.withWeekly) p.set("with_weekly", "true");
+  if (opts.withSetAside) p.set("with_set_aside", "true");
+  if (opts.visibleTo) p.set("visible_to", opts.visibleTo);
+  if (opts.here) p.set("here", opts.here);
   return get<RecallResponse>(`/api/memory/recall?${p.toString()}`, signal);
 }
 

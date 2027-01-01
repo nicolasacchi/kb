@@ -1554,6 +1554,7 @@ pub(crate) async fn bound(state: &Arc<KbHandles>, session: &str, term: &str) {
     // point where the act that opened the terminal learns its session.
     crate::session_links::bound(state, session, term).await;
     super::way::bound(state, session, term).await;
+    super::order::bound(state, session, term).await;
     let session = raw_session(session);
     let Ok(doc) = read(state).await else { return };
     if !doc.sessions.contains_key(session) && !doc.terms.contains_key(term) {

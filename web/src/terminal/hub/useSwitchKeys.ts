@@ -6,6 +6,7 @@
 // key repeat and IME composition. preventDefault only when it navigates.
 // With two terminals on the page the one that opens takes the active pane's place;
 // `[` and `]` skip the other one, and `n` / `N` go to it when it needs you.
+// In a window of one project or group `rows` are its own; when none of them needs you, `n` and `N` ask `elsewhere`.
 // With "Single-key shortcuts" off, `lib/singleKeys.ts` stops these keys below
 // `document`, so this listener must stay there (bubble phase), not in capture.
 
@@ -44,11 +45,12 @@ function planFor(key: string): Plan | null {
   }
 }
 
-export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null): void {
+/** `elsewhere`: show who waits outside this window; false when nobody does. */
+export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null, elsewhere: () => boolean = () => false): void {
   const navigate = useNavigate();
   const loc = useLocation();
-  const latest = useRef({ rows, currentId, state: loc.state as unknown });
-  latest.current = { rows, currentId, state: loc.state as unknown };
+  const latest = useRef({ rows, currentId, elsewhere, state: loc.state as unknown });
+  latest.current = { rows, currentId, elsewhere, state: loc.state as unknown };
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.repeat || e.isComposing) return;
@@ -60,7 +62,10 @@ export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null)
       const page = splitPage();
       const other = page === null || plan.mode === "needs" ? null : otherPane(page.ids, page.active);
       const next = stepTerm(other === null ? r : r.filter((x) => x.term.id !== other), cur, plan.dir, plan.mode);
-      if (next === null || next === cur) return;
+      if (next === null || next === cur) {
+        if (plan.mode === "needs" && latest.current.elsewhere()) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       // The focus stays where these keys work, so the operator can go on switching.
       dropFocusIntent();

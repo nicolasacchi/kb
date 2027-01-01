@@ -261,7 +261,9 @@ deltas serialised server-side under `review_lock` (no client `If-Match`);
 `useReview` applies them optimistically and refetches to resync if a
 request fails.
 
-**localStorage keys:** `kb:prefs`, `kb:pill`, `kb:siblings`,
+**localStorage keys:** `kb-term-draft:<terminal> <field>` (text typed in a
+terminal's side panel and not sent: queue, notes, memory, file and board answer;
+unencrypted, dropped after 14 days, when sent, or with its terminal), `kb:prefs`, `kb:pill`, `kb:siblings`,
 `kb:daemons`, `kb:lid:<url>`, `kb:registers`. Some operator text is also
 stored in this browser, unencrypted: phone composer drafts
 (`kb.term.draft.<id>`, dropped after 24 h), and conversation notes and

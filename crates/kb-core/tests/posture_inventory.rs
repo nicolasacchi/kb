@@ -54,6 +54,10 @@ const INVENTORY: &[(&str, Class)] = &[
     ("PositionSpec", Reviewed("lists: insertion position")),
     ("Patch", Reviewed("lists: tri-state field patch")),
     ("DecayPolicy", Reviewed("memory decay selector")),
+    (
+        "SearchRanking",
+        Reviewed("search: the order of hits, never which ones a caller may see"),
+    ),
     ("LocBucket", Reviewed("parser: size bucket")),
     ("Node", Reviewed("agent log parser: an empty JSON value")),
     (

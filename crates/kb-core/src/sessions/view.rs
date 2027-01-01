@@ -77,6 +77,17 @@
 //! record holds exactly one tool_result. Bounded by caps, surfaced, never
 //! scored.
 //!
+//! ## Messages between sessions (PEERMSG)
+//!
+//! What another session sent to this one, and what this one sent to it, is an
+//! [`Item::PeerMessage`] ([`super::peer`] reads the records). A received one is
+//! never a Human turn: it stands at the head of the assistant turn that answers
+//! it, so no ordinal and no id of another turn moves, and nothing that reads
+//! the person's words (outline, opening, conversation rows) can meet it. When
+//! the person writes before the agent does, it closes as an assistant turn of
+//! its own first. A sent one takes the place of its tool call when the result
+//! says it went to another session; a call to a helper stays a tool call.
+//!
 //! ## Incremental construction (memo R15/LF-4)
 //!
 //! [`ViewCarry`] + [`view_append`] are a SECOND constructor over the exact
@@ -102,6 +113,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::peer;
 use super::workflow_agents::{extract_workflows_block, WorkflowAgents, WorkflowsBlock};
 use super::{
     active_secs, classify_user_text, closing_text_from_prose_candidates, extract_commits_block,
@@ -678,6 +690,24 @@ pub enum Item {
         width: Option<u32>,
         height: Option<u32>,
     },
+    // PEERMSG: a message between this session and another one. Not the person's
+    // words and not the agent's answer.
+    PeerMessage {
+        // This session sent it; else it received it.
+        sent: bool,
+        // The other session, as the transcript names it; an address is no name.
+        name: Option<String>,
+        text: String,
+        at: Option<String>,
+        // What both transcripts call it: the one sure way to the other session.
+        msg_id: Option<String>,
+    },
+}
+
+/// Who a message between sessions is from or to, as every presenter says it.
+pub fn peer_label(sent: bool, name: Option<&str>) -> String {
+    let way = if sent { "to" } else { "from" };
+    format!("Message {way} {}", name.unwrap_or("another session"))
 }
 
 /// The one image label every presenter prints: `[image <mime> blob:<…>]`
@@ -800,6 +830,8 @@ struct OpenTurn {
     agent_id: Option<String>,
     items: Vec<Item>,
     pending_calls: PendingCalls,
+    /// PEERMSG: call id to `(to, text)` of the messages without a result yet.
+    drafts: HashMap<String, (String, String)>,
     raw_lines: Vec<u32>,
 }
 
@@ -847,6 +879,12 @@ pub struct ViewCarry {
     /// collected between turns, prepended to the next turn's items — or
     /// flushed as a standalone turn at [`view_finish`] if none follows.
     pending_pre_items: Vec<Item>,
+    /// PEERMSG: the uuid of the newest received message, for the turn it
+    /// becomes when no answer takes it up.
+    peer_uuid: Option<String>,
+    /// PEERMSG: address to name of the sessions that wrote to this one, so an
+    /// answer to an address has a name too.
+    peer_names: HashMap<String, String>,
     last_ts: Option<String>,
     last_mode: Option<String>,
     task_registry: BTreeMap<String, TaskEntity>,
@@ -889,6 +927,8 @@ const PENDING_CALLS_CAP: usize = 256;
 /// Bound on the seen-uuid dedup ring (memo R15/LF-4) — protects a future
 /// live-tail consumer against a re-delivered line double-counting.
 const SEEN_UUID_CAP: usize = 512;
+/// Bound on the names of other sessions that are remembered (PEERMSG).
+const PEER_NAMES_CAP: usize = 256;
 
 impl ViewCarry {
     pub fn new() -> Self {
@@ -964,6 +1004,7 @@ impl ViewCarry {
                 agent_id: None,
                 items: std::mem::take(&mut self.pending_pre_items),
                 pending_calls: PendingCalls::default(),
+                drafts: HashMap::new(),
                 raw_lines: Vec::new(),
             });
         }
@@ -992,6 +1033,56 @@ impl ViewCarry {
         if let Some(t) = self.pending_command.take() {
             out.push(ViewEvent::TurnClosed(t));
         }
+    }
+
+    /// PEERMSG: hold a received message for the turn that answers it.
+    fn receive(&mut self, got: peer::Received, v: &Value) {
+        if let (Some(from), Some(name)) = (&got.from, &got.name) {
+            if self.peer_names.len() < PEER_NAMES_CAP || self.peer_names.contains_key(from) {
+                self.peer_names.insert(from.clone(), name.clone());
+            }
+        }
+        let text_at = |key: &str| v.get(key).and_then(|x| x.as_str()).map(str::to_string);
+        self.peer_uuid = text_at("uuid");
+        self.pending_pre_items.push(Item::PeerMessage {
+            sent: false,
+            name: got.name,
+            text: got.text,
+            at: text_at("timestamp"),
+            msg_id: got.msg_id,
+        });
+    }
+
+    /// PEERMSG: the messages no answer took up, as a turn of their own, before
+    /// a turn of the person: they are not his words.
+    fn flush_peer_messages(&mut self, out: &mut Vec<ViewEvent>) {
+        let is_peer = |i: &Item| matches!(i, Item::PeerMessage { .. });
+        if !self.pending_pre_items.iter().any(is_peer) {
+            return;
+        }
+        let (items, rest): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.pending_pre_items)
+            .into_iter()
+            .partition(is_peer);
+        self.pending_pre_items = rest;
+        let ts = items.iter().rev().find_map(|i| match i {
+            Item::PeerMessage { at, .. } => at.clone(),
+            _ => None,
+        });
+        self.ordinal += 1;
+        let id = match self.peer_uuid.take() {
+            Some(uuid) => turn_id_from_uuid(&uuid),
+            None => fallback_turn_id(self.ordinal, ts.as_deref().unwrap_or("")),
+        };
+        out.push(ViewEvent::TurnClosed(Turn {
+            id,
+            ordinal: self.ordinal,
+            role: Role::Assistant,
+            ts,
+            sidechain: false,
+            agent_id: None,
+            items,
+            raw_lines: Vec::new(),
+        }));
     }
 
     fn ingest_line(&mut self, line: &str, out: &mut Vec<ViewEvent>) {
@@ -1126,6 +1217,13 @@ impl ViewCarry {
             return;
         };
         let ty = att.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if ty == "queued_command" {
+            let whole = att.get("prompt").and_then(|x| x.as_str()).unwrap_or("");
+            if let Some(got) = peer::received(att.get("origin"), whole) {
+                self.receive(got, v);
+                return;
+            }
+        }
         let preview = match ty {
             "hook_additional_context" => {
                 let body = attachment_text(att, "content").unwrap_or_default();
@@ -1289,6 +1387,7 @@ impl ViewCarry {
                 agent_id: None,
                 items: std::mem::take(&mut self.pending_pre_items),
                 pending_calls: PendingCalls::default(),
+                drafts: HashMap::new(),
                 raw_lines: Vec::new(),
             });
         } else {
@@ -1481,6 +1580,11 @@ impl ViewCarry {
         });
         if let Some(open) = self.open.as_mut() {
             let idx = open.items.len() - 1;
+            if open.drafts.len() < PENDING_CALLS_CAP {
+                if let Some(draft) = peer::draft(name, &input) {
+                    open.drafts.insert(id.clone(), draft);
+                }
+            }
             register_pending(&mut open.pending_calls, id, idx);
         }
     }
@@ -1569,6 +1673,27 @@ impl ViewCarry {
         // assistant turn was open — a human turn boundary.
         if let Some(closed) = self.close_open() {
             out.push(ViewEvent::TurnClosed(closed));
+        }
+
+        // PEERMSG - another session wrote it, whatever its text looks like.
+        if let Some(got) = peer::received(v.get("origin"), text) {
+            self.flush_pending_command(out);
+            self.receive(got, v);
+            return;
+        }
+        // What shows as a turn of the person has none of those in it. (The
+        // output of a command belongs to the command before it, and a caveat
+        // shows nothing.)
+        let shows = !matches!(
+            class,
+            UserTextClass::Meta
+                | UserTextClass::Wrapper(
+                    WrapperKind::LocalCommandCaveat | WrapperKind::LocalCommandStdout
+                )
+        );
+        if shows {
+            self.flush_pending_command(out);
+            self.flush_peer_messages(out);
         }
 
         match class {
@@ -1816,9 +1941,24 @@ impl ViewCarry {
             return;
         }
 
+        let draft = open.drafts.remove(id);
         let Some(item) = open.items.get_mut(idx) else {
             return;
         };
+        // PEERMSG - it went to another session: a message, not a tool step.
+        if let Some((to, text)) = draft.filter(|_| !is_error) {
+            if let Some(sent) = peer::sent(event_tul.filter(|_| sole_result), &body) {
+                let named = || peer::named(&to).or_else(|| self.peer_names.get(&to).cloned());
+                *item = Item::PeerMessage {
+                    sent: true,
+                    name: sent.name.or_else(named),
+                    text,
+                    at: self.last_ts.clone(),
+                    msg_id: sent.msg_id,
+                };
+                return;
+            }
+        }
         match item {
             Item::ToolCall {
                 result,
@@ -3612,6 +3752,7 @@ fn session_text_blocks(view: &SessionView) -> Vec<String> {
                     ..
                 } => blocks.push(d.clone()),
                 Item::SystemReminder { preview } => blocks.push(preview.clone()),
+                Item::PeerMessage { text, .. } => blocks.push(text.clone()),
                 Item::MemoryInjection { items } => blocks.extend(items.iter().cloned()),
                 Item::ToolCall {
                     result: Some(r), ..
@@ -4178,7 +4319,7 @@ fn conv_bash_command(input_view: &InputView, headline: &str) -> String {
 /// Pending asks from an unanswered `AskUserQuestion`/`ExitPlanMode` call.
 /// Text comes from the call's own small input; an oversize input yields an
 /// honest empty question, never an invented one.
-fn conv_pending_asks(name: &str, input_view: &InputView) -> Vec<ConvAsk> {
+pub(crate) fn conv_pending_asks(name: &str, input_view: &InputView) -> Vec<ConvAsk> {
     let kind = if name == "ExitPlanMode" {
         "plan"
     } else {
@@ -6480,6 +6621,7 @@ mod tests {
                 Item::TimeGap { .. } => "time_gap",
                 Item::Raw { .. } => "raw",
                 Item::Image { .. } => "image",
+                Item::PeerMessage { .. } => "peer_message",
             })
             .collect();
         (t.id.clone(), role, kinds, t.raw_lines.clone())
@@ -6492,6 +6634,7 @@ mod tests {
             "synthetic-kb-commands",
             "synthetic-husk",
             "synthetic-images",
+            "peer-messages",
         ] {
             let jsonl = fixture(fixture_name);
             let full = session_view(&jsonl, &TailBlocks::default(), &ViewOptions::default());

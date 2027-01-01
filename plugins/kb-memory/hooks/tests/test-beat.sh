@@ -1884,6 +1884,13 @@ o="$(fp g2-f1 "after the end")"
 beat_dryrun claude start '{"session_id":"g2-f1","cwd":"/w"}' >/dev/null
 o="$(fp g2-f1 "after a restart")"
 [ "$(jget "$o" '.first_prompt')" = "after a restart" ] && ok "first_prompt: resets at start" || bad "reset at start (got: $o)"
+for peer in 'Another Claude session sent a message:
+<cross-session-message from="uds:/x.sock" from-name="a">hello</cross-session-message>' '<cross-session-message from="uds:/x.sock">hello</cross-session-message>'; do
+  o="$(fp g2-f4 "$peer")"
+  [ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: not a message of another session" || bad "peer message as first_prompt (got: $o)"
+done
+o="$(fp g2-f4 "what is <cross-session-message>")"
+[ "$(jget "$o" '.first_prompt')" = "what is <cross-session-message>" ] && ok "first_prompt: the person's own words after such a message" || bad "first_prompt after a peer message (got: $o)"
 o="$(beat_dryrun claude turn_end '{"session_id":"g2-f2","cwd":"/w","prompt":"not a prompt event"}')"
 [ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: never on any other event" || bad "first_prompt on turn_end (got: $o)"
 o="$(beat_dryrun omp prompt '{"session_id":"g2-f3","cwd":"/w","prompt":"omp prompt"}')"

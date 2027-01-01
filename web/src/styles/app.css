@@ -968,6 +968,36 @@ select:focus-visible,
   color: var(--ink);
   word-break: break-word;
 }
+/* PEERMSG: a message between two sessions: one line, the whole text once opened. */
+.kb-livetail__peer {
+  margin: 2px 0;
+  font: 400 12px/1.4 var(--font-sans);
+  color: var(--ink);
+}
+.kb-livetail__peer > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.kb-livetail__peer > summary > b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-livetail__peer-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-livetail__peer > .kb-livetail__prose {
+  white-space: pre-wrap;
+}
+.kb-livetail__peer-open {
+  color: var(--accent);
+}
 .kb-livetail__tool-name {
   font-weight: 700;
 }

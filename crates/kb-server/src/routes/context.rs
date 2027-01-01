@@ -174,6 +174,9 @@ pub struct ContextParams {
     /// the full filter semantics). Absent ⇒ byte-identical to pre-CT-B2
     /// (no visibility filtering on the memories lane).
     pub memory_visible_to: Option<String>,
+    /// Passthrough to the `here` of `GET /api/memory/recall`: the slug of the
+    /// project that asks, also when `memory_project` narrows nothing.
+    pub here: Option<String>,
     /// Optional pack budget in milliseconds. An arm that misses it is
     /// dropped and named in `degraded` (`error_class: timeout`); absent
     /// means no cap. Threaded into the memories and sessions lanes.
@@ -219,6 +222,9 @@ pub struct ContextMemory {
     /// CT-C4 — open `[kb-drift]` markers (a citation rotted).
     #[serde(skip_serializing_if = "is_zero_u32", default)]
     pub drift_open: u32,
+    /// The owner set it aside. Only with `no_floor`, the check for doubles.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub set_aside: bool,
     /// L7 visibility — the memory is global (`*`).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub global: bool,
@@ -317,6 +323,8 @@ impl ContextCodeHint {
 
 /// Closed class of a swallowed per-corpus query failure.
 /// The raw lance/io message is never echoed — it carries fragment ids and paths.
+/// `reembed`: nothing failed. The corpus got another model and most of its
+/// vectors are still from the one before, so it answered by words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -325,6 +333,7 @@ pub enum QueryErrorClass {
     Timeout,
     Storage,
     Embed,
+    Reembed,
     Other,
 }
 
@@ -797,6 +806,8 @@ pub(crate) async fn compose(
             limit: Some(MEMORY_POOL),
             for_kb: None,
             visible_to: params.memory_visible_to.clone(),
+            here: params.here.clone(),
+            with_set_aside: false,
             no_floor: params.no_floor,
             with_weekly: false,
             deadline_ms: remaining_ms(deadline),
@@ -877,6 +888,7 @@ pub(crate) async fn compose(
             flagged: h.flagged,
             warns: h.warns,
             drift_open: h.drift_open,
+            set_aside: h.set_aside,
             global: h.global,
             linked_kbs: h.linked_kbs,
         })
@@ -1071,7 +1083,7 @@ async fn warm_query_vectors(
                 deadline,
                 &params.embed_misses,
                 model,
-                crate::embed_cache::embed_query(&state.embed_cache, emb, q),
+                crate::embed_cache::embed_query_in_memory(&state.embed_cache, emb, q),
             )
             .await;
         }));
@@ -1145,7 +1157,7 @@ async fn matching_artifacts(
                     deadline,
                     embed_misses,
                     model,
-                    crate::embed_cache::embed_query(&state.embed_cache, emb, q),
+                    crate::embed_cache::embed_query_in_memory(&state.embed_cache, emb, q),
                 )
                 .await
                 {
@@ -1183,12 +1195,19 @@ async fn matching_artifacts(
                         )),
                     );
                 }
-                let model_vec = ctx.embedder.as_ref().and_then(|emb| {
+                let re_embedding = ctx.re_embedding().await;
+                let embedder = ctx.embedder.as_ref().filter(|_| !re_embedding);
+                let model_vec = embedder.and_then(|emb| {
                     let m = crate::embed_cache::embedder_model_name(emb);
                     vbm.get(m).cloned()
                 });
                 // The corpus HAS an embedder but no vector: name why.
                 let embed_miss: Option<DegradedLane> = match (&ctx.embedder, &model_vec) {
+                    (Some(_), None) if re_embedding => Some(degraded_of(
+                        kb_name.as_str(),
+                        "artifacts.vector",
+                        QueryErrorClass::Reembed,
+                    )),
                     (Some(emb), None) => {
                         let m = crate::embed_cache::embedder_model_name(emb);
                         Some(degraded_of(

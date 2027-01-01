@@ -19,6 +19,7 @@ use super::context::{
 use super::search::{Hit, HitSection};
 use crate::state::KbHandles;
 use kb_core::boundary_search::Analyzer;
+use kb_core::fusion::COMMON_WORDS;
 use kb_core::parser::{PlacedLines, ProseSection};
 use kb_core::types::KbName;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -62,21 +63,6 @@ const TERMS_MAX: usize = 32;
 
 /// The index keeps no word of this many bytes or more.
 const INDEX_WORD_BYTES: usize = 40;
-
-/// Words that say nothing about a document: a sentence typed as a question is
-/// full of them, and nearly every text has them. The analyzer drops the
-/// commonest English ones by itself.
-const COMMON_WORDS: &str = "\
-    a ad agli ai al all alla alle allo anche ancora c che chi ci col come con cosa così cui d da \
-    dagli dai dal dall dalla dalle dallo degli dei del dell della delle dello di dove e è ed era \
-    erano essere fra gli ha hai hanno ho i il in io l la le lei li lo loro lui ma mi mio mia ne \
-    negli nei nel nell nella nelle nello noi non o ogni oppure per perché perciò più poi può qual \
-    quale quali quando quanto quella quelle quelli quello questa queste questi questo qui se sei \
-    si sia siamo sono sta su sua sue sugli sui sul sull sulla sulle sullo suo suoi tra tu tua tuo \
-    tutti tutto un una uno v vi voi \
-    about am any been being can could did do does each from had has have he her his how i its may \
-    me my our she should so some than them those us we were what when where which while who whom \
-    whose why would you your m re s t ve ll";
 
 /// What a hit is told about its place.
 #[derive(Debug, Default, PartialEq, Eq)]

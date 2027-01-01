@@ -3,6 +3,7 @@
 // purpose, like phoneCss.test.ts.
 
 import { describe, expect, it } from "vitest";
+import { FULL_LEVEL } from "./columnLevels";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fs = (globalThis as any).process.getBuiltinModule("node:fs") as { readFileSync(path: string, enc: "utf8"): string };
@@ -203,27 +204,46 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     expect(switcher).not.toContain("writing-mode");
   });
 
-  it("the handle is as wide as the rotated tab it replaced (25 px), so the shell keeps its room", () => {
-    expect(rule(switcher, ".kb-hubframe__toggle")).toMatch(/width:\s*25px/);
+  it("the column is as wide as it is given, small without that, and nothing about its width slides", () => {
+    expect(rule(switcher, ".kb-hubframe")).toMatch(/grid-template-columns:\s*var\(--hub-col-w, 84px\) minmax\(0, 1fr\)/);
+    expect(switcher.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/transition|animation/);
   });
 
-  it("DK-HUB-2: the rail is a 44px column of marks beside the shell", () => {
-    expect(rule(switcher, '.kb-hubframe[data-rail="1"]')).toMatch(/grid-template-columns:\s*44px\s/);
-    expect(rule(switcher, '.kb-hubframe[data-rail="1"] > .kb-hubframe__side')).toMatch(/width:\s*44px/);
-    expect(rule(switcher, ".kb-hubrail")).toMatch(/width:\s*44px/);
+  it("what a row shows at a width is on the frame, for every step", () => {
+    // The last step but one has no rule of its own: what the steps before it hide is there, what the last one adds is not.
+    for (const n of [1, 2, 3, 4, FULL_LEVEL]) expect(switcher).toContain(`[data-level="${n}"`);
+    expect(switcher).toMatch(/\.kb-hubframe:not\(\[data-level="6"\]\) \.kb-hubsw__more,\s*\.kb-hubframe\[data-level="6"\] \.kb-hubsw__less \{\s*display:\s*none/);
+    expect(rule(switcher, ".kb-hubsw__item[data-folded]")).toMatch(/display:\s*none/);
+  });
+
+  it("a row's paddings and gaps on its first line are px: how dense the page is does not change what fits", () => {
+    expect(rule(switcher, ".kb-hubsw__row")).toMatch(/padding:\s*4px 5px;/);
+    expect(rule(switcher, ".kb-hubsw__first")).toMatch(/gap:\s*4px;/);
+    expect(rule(switcher, ".kb-hubsw__scroll")).toMatch(/padding:\s*4px;/);
+  });
+
+  it("only the name, the project and what it is doing end in an ellipsis on a row that is not large", () => {
+    for (const sel of [".kb-hubsw__name", ".kb-hubsw__project"]) expect(rule(switcher, sel), sel).toMatch(/ellipsis/);
+    for (const sel of [".kb-hubsw__word", ".kb-hubsw__number", ".kb-hubsw__row .kb-hubsw__state.kb-runbadge"]) expect(rule(switcher, sel), sel).not.toMatch(/ellipsis/);
+  });
+
+  it("the edge has a 24 px grip for a finger", () => {
+    const at = switcher.indexOf("@media (pointer: coarse)");
+    expect(rule(switcher.slice(at), ".kb-hubframe__edge::before")).toMatch(/width:\s*24px/);
+    expect(rule(switcher, ".kb-hubframe__edge")).toMatch(/touch-action:\s*none/);
   });
 
   it("an open row's Disconnect control is always drawn, and a whole touch target on a coarse pointer", () => {
     const base = rule(switcher, ".kb-hubsw__close");
     expect(base).toMatch(/width:\s*24px/);
     expect(base).not.toMatch(/opacity|visibility|display:\s*none/);
-    const at = switcher.indexOf("@media (pointer: coarse)");
+    const at = switcher.lastIndexOf("@media (pointer: coarse)");
     expect(at).toBeGreaterThan(-1);
     expect(rule(switcher.slice(at), ".kb-hubsw__close")).toMatch(/width:\s*var\(--touch-min\)/);
   });
 
   it("keeps the class names scrollpin.css selects", () => {
-    for (const cls of [".kb-hubframe", ".kb-hubframe__side", ".kb-hubframe__main", ".kb-hubframe__panel"]) {
+    for (const cls of [".kb-hubframe", ".kb-hubframe__side", ".kb-hubframe__main"]) {
       expect(switcher).toContain(cls);
     }
   });

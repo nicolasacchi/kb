@@ -71,7 +71,7 @@ export interface HubGroups {
   live: HubRow[];
   paused: HubRow[];
   killed: HubRow[];
-  /** They ran when the machine restarted. */
+  /** They were open when the machine restarted or its user logged out. */
   restarted: HubRow[];
   ended: HubRow[];
 }

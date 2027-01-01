@@ -128,7 +128,7 @@ test.describe("after a restart of the machine", () => {
     });
     await page.goto(`${BASE}/terminals`);
     const group = page.locator(id("hub-restarted"));
-    await expect(group).toContainText("Running when the machine restarted (2)", { timeout: 20_000 });
+    await expect(group).toContainText("2 terminals were open", { timeout: 20_000 });
     await expect(group).toContainText("job feed0007");
     // Above every project, and not swept up by "Clear completed".
     await expect(page.locator(id("hub-clear-ended"))).toHaveCount(0);

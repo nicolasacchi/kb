@@ -212,7 +212,7 @@ impl Seen {
 
     fn line(&self, kb: &str) -> String {
         let place = if self.in_files_tab {
-            "in the Files tab of this terminal, under \"Shown by this session\"".to_string()
+            "in the Files tab of this terminal, under \"For you\"".to_string()
         } else {
             format!("in kb, in `{kb}` under handoff/")
         };

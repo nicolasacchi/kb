@@ -1,6 +1,6 @@
 // CMDPALETTE: the searchable, grouped command list. ONE component behind the
-// desktop dialog (`CommandPalette`) and the rail's `commands` tab
-// (`CommandsRail`), so both send through the same paths. Search is a combobox
+// desktop dialog (`CommandPalette`) and the phone's sheet
+// (`phone/CommandSheet`), so both send through the same paths. Search is a combobox
 // over a listbox; an entry with args swaps the list for a small inline form.
 
 import { useId, useMemo, useState, type KeyboardEvent, type ReactElement } from "react";
@@ -28,7 +28,7 @@ interface FormText {
 export interface CommandListProps {
   termId: string;
   harness: string;
-  variant: "dialog" | "rail" | "sheet";
+  variant: "dialog" | "sheet";
   /** CMDSHEET: the phone dock's viewer id, so a send carries the same `viewer` the key bar does (absent = none, as before). */
   viewer?: string | null;
   /** The text reached the pane (sent, or pasted with the Enter refused). `from`: what had the focus when it was sent. */
@@ -84,8 +84,6 @@ function useCatalogue(): { catalogue: Effective; fallback: boolean } {
 export function CommandList(props: CommandListProps): ReactElement {
   const { termId, harness, variant, viewer = null, onSent, onNavigate, autoFocus } = props;
   const toggle = variant === "sheet" && props.searchToggle === true;
-  const [searchOpen, setSearchOpen] = useState(false);
-  const showSearch = !toggle || searchOpen;
   const sheet = variant === "sheet";
   const uid = useId();
   const confirm = useConfirm();
@@ -93,6 +91,10 @@ export function CommandList(props: CommandListProps): ReactElement {
   const chord = usePaletteChord();
   const ownSearch = useState("");
   const [query, setQuery] = props.search ?? ownSearch;
+  // A kept search is shown, not only its effect on the list. It takes no focus: only a press on the toggle does.
+  const [searchOpen, setSearchOpen] = useState(query !== "");
+  const [searchPressed, setSearchPressed] = useState(false);
+  const showSearch = !toggle || searchOpen;
   const [active, setActive] = useState(0);
   const ownForm = useState("");
   const [formText, setFormText] = props.form ?? ownForm;
@@ -118,8 +120,11 @@ export function CommandList(props: CommandListProps): ReactElement {
     const drive: Drive = { termId, harness, viewer, confirm };
     const r = await sendEntry(drive, ks);
     setBusy(false);
-    // The text is in the terminal: the rail, which stays where it is, goes back to its list.
-    if ((r.kind === "sent" || r.kind === "refused") && variant === "rail") setFormText("");
+    // The text is in the terminal: what was kept for it is done with.
+    if (r.kind === "sent" || r.kind === "refused") {
+      props.form?.[1]("");
+      props.search?.[1]("");
+    }
     if (r.kind === "sent") onSent?.(from);
     else if (r.kind === "refused") {
       toast.err(CAPTION.enterRefused(r.detail));
@@ -249,7 +254,10 @@ export function CommandList(props: CommandListProps): ReactElement {
               setActive(0);
               setSearchOpen(false);
               refocusTermInput();
-            } else setSearchOpen(true);
+            } else {
+              setSearchPressed(true);
+              setSearchOpen(true);
+            }
           }}
         >
           Search
@@ -269,7 +277,7 @@ export function CommandList(props: CommandListProps): ReactElement {
           placeholder="Search commands"
           value={query}
           // eslint-disable-next-line jsx-a11y/no-autofocus
-          autoFocus={autoFocus || toggle}
+          autoFocus={autoFocus || (toggle && searchPressed)}
           onChange={(ev) => {
             setQuery(ev.target.value);
             setActive(0);

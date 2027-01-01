@@ -21,7 +21,8 @@ import {
   type VelocitySample,
 } from "./scrollerCore";
 import { writeFont } from "./fontSteps";
-import { linkAtCell, linkSpansRows, openExternal, openInApp, type LinkRange, type RowSource } from "../links";
+import { labelledLinkAt } from "../labelledLinks";
+import { linkAtCell, openExternal, openInApp, type LinkRange, type RowSource } from "../links";
 import { idLinkAtCell, type IdLinkCtx } from "../idLinks";
 import { setPressedLine } from "./pressedLine";
 import { openPictureAt } from "../gfx/attach";
@@ -159,6 +160,12 @@ function pointSource(term: ScrollTerm, x: number, y: number): { src: RowSource; 
   return { src, cols, cx: cell.x, y0: buf.viewportY + cell.row };
 }
 
+/** The address of the labelled (OSC 8) link under a point, or null. */
+export function labelledLinkAtPoint(term: ScrollTerm, x: number, y: number): string | null {
+  const p = pointSource(term, x, y);
+  return p ? labelledLinkAt(term, p.cx, p.y0) : null;
+}
+
 export function linkAtPoint(term: ScrollTerm, x: number, y: number): LinkRange | null {
   const p = pointSource(term, x, y);
   return p ? linkAtCell(p.src, p.cols, p.cx, p.y0) : null;
@@ -169,36 +176,6 @@ export function idLinkAtPoint(term: ScrollTerm, x: number, y: number, ctx: IdLin
   const p = pointSource(term, x, y);
   const l = p ? idLinkAtCell(p.src, p.cols, p.cx, p.y0, ctx) : null;
   return l ? { url: l.target.go, go: l.target.go, label: l.target.text, start: l.start, end: l.end } : null;
-}
-
-/** The inline confirm row for a URL that spans rows: the whole address, Open and Cancel (not window.confirm). */
-function showLinkConfirm(host: HTMLElement, url: string, onOpen: () => void): () => void {
-  const row = document.createElement("div");
-  row.className = "kb-term-phone__linkrow";
-  row.setAttribute("data-testid", "kb-term-link-confirm");
-  const label = document.createElement("span");
-  label.className = "kb-term-phone__linkurl";
-  label.textContent = url;
-  const mk = (text: string, id: string, fn: () => void): HTMLButtonElement => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "kb-term-phone__btn";
-    b.setAttribute("data-testid", id);
-    b.textContent = text;
-    b.addEventListener("click", fn);
-    return b;
-  };
-  const close = (): void => row.remove();
-  row.append(
-    label,
-    mk("Open", "kb-term-link-open", () => {
-      close();
-      onOpen();
-    }),
-    mk("Cancel", "kb-term-link-cancel", close),
-  );
-  host.appendChild(row);
-  return close;
 }
 
 /** The buffer line under a point, only on the normal screen (Read walks `buffer.normal`). */
@@ -244,14 +221,18 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     let lastPt = { x: 0, y: 0 };
     let raf = 0;
     let pressTimer: ReturnType<typeof setTimeout> | null = null;
-    let closeConfirm: (() => void) | null = null;
-    /** When a still tap off any URL armed the click (null = not armed). */
-    let tapArmedAt: number | null = null;
+    /**
+     * When a still tap off any URL armed the click (null = not armed): by the clock, and by the event's own time.
+     * The page can be busy between the two events, most of all when it was just shown again, and the click is then
+     * handled late though the finger was quick.
+     */
+    let tapArmedAt: { now: number; stamp: number } | null = null;
+    /** The last press was a finger (or a pen), so the mouse events that follow are the browser's imitation. */
+    let byFinger = false;
     /** This touch opened a picture: the click that would follow it must not land on the viewer. */
     let openedPicture = false;
-    const dismissConfirm = (): void => {
-      closeConfirm?.();
-      closeConfirm = null;
+    const arm = (e: Event): void => {
+      tapArmedAt = { now: performance.now(), stamp: e.timeStamp };
     };
 
     const clearPress = (): void => {
@@ -351,9 +332,9 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
       const coasting = raf !== 0;
       stopMomentum();
       clearPress();
-      dismissConfirm();
       tapArmedAt = null;
       openedPicture = false;
+      byFinger = e.pointerType !== "mouse";
       if (ptrs.size === 1) {
         drag = {
           x0: e.clientX,
@@ -454,13 +435,13 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
             altInputRef.current?.(sgrClick(col, row, term.cols ?? 80, term.rows));
             if (tapFocusOn && !openedPicture) {
               if (focusOn === "pointerup") tapFocusRef.current?.();
-              else tapArmedAt = performance.now();
+              else arm(e);
             }
             return;
           }
           if (!openedPicture && !tapAt(e.clientX, e.clientY) && tapFocusOn) {
             if (focusOn === "pointerup") tapFocusRef.current?.();
-            else tapArmedAt = performance.now();
+            else arm(e);
           }
           return;
         }
@@ -471,29 +452,46 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
       }
     };
 
-    /** A still tap: open the URL under it (a wrapped one is confirmed whole first). Never sent to the pty. */
+    /** A still tap: open what lies under it, with no question first. Never sent to the pty. */
     const tapAt = (x: number, y: number): boolean => {
-      // A URL first; else (TERMLINKS) an id token, opened in a new tab.
-      const url = linkAtPoint(term, x, y);
-      const idCtx = idLinksRef.current?.();
-      const id = url || !idCtx ? null : idLinkAtPoint(term, x, y, idCtx);
-      const link = url ?? id;
-      if (!link) return false;
-      const go = (): void => (id ? openInApp(id.go, window) : openExternal(link.url, window));
-      if (!linkSpansRows(link)) {
-        go();
+      // A label's own address goes before what its text looks like, as with a mouse. Then a URL; else (TERMLINKS)
+      // an id token. All in a new tab.
+      const url = labelledLinkAtPoint(term, x, y) ?? linkAtPoint(term, x, y)?.url;
+      if (url !== undefined) {
+        openExternal(url, window);
         return true;
       }
-      closeConfirm = showLinkConfirm(wrap.parentElement ?? wrap, id ? id.label : link.url, go);
+      const idCtx = idLinksRef.current?.();
+      const id = idCtx ? idLinkAtPoint(term, x, y, idCtx) : null;
+      if (!id) return false;
+      openInApp(id.go, window);
       return true;
     };
 
     // PHIN0: the click that follows a still tap raises the keyboard (Firefox on
     // Android only grants the IME from a click, not from pointerup).
-    const onClick = (): void => {
+    const onClick = (e: Event): void => {
       const at = tapArmedAt;
       tapArmedAt = null;
-      if (at !== null && performance.now() - at <= TAP_FOCUS_WINDOW_MS) tapFocusRef.current?.();
+      if (at === null) return;
+      if (Math.min(performance.now() - at.now, e.timeStamp - at.stamp) <= TAP_FOCUS_WINDOW_MS) tapFocusRef.current?.();
+    };
+
+    // A tap does not move the focus by itself: the input keeps it, and its keyboard, until the click decides.
+    const keepFocus = (e: Event): void => {
+      if (byFinger) e.preventDefault();
+    };
+
+    // A finger that was down when the page went away may never be reported up: the next touch would count as the
+    // second finger of a pinch, and no tap would be one again.
+    const onVisibility = (): void => {
+      if (document.visibilityState !== "hidden") return;
+      ptrs.clear();
+      drag = null;
+      pinch = null;
+      tapArmedAt = null;
+      clearPress();
+      stopMomentum();
     };
 
     // xterm 6.0.0 has its own touch path; a real touch must not scroll twice.
@@ -510,7 +508,11 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     viewport.addEventListener("pointermove", onMove, true);
     viewport.addEventListener("pointerup", onUp, true);
     viewport.addEventListener("pointercancel", onUp, true);
-    if (tapFocusOn) viewport.addEventListener("click", onClick, true);
+    document.addEventListener("visibilitychange", onVisibility);
+    if (tapFocusOn) {
+      viewport.addEventListener("click", onClick, true);
+      viewport.addEventListener("mousedown", keepFocus, true);
+    }
     const touchOpts = { capture: true, passive: false } as const;
     for (const t of ["touchstart", "touchmove", "touchend"]) {
       viewport.addEventListener(t, swallow, touchOpts);
@@ -520,13 +522,14 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
       viewport.removeEventListener("pointermove", onMove, true);
       viewport.removeEventListener("pointerup", onUp, true);
       viewport.removeEventListener("pointercancel", onUp, true);
+      document.removeEventListener("visibilitychange", onVisibility);
       viewport.removeEventListener("click", onClick, true);
+      viewport.removeEventListener("mousedown", keepFocus, true);
       for (const t of ["touchstart", "touchmove", "touchend"]) {
         viewport.removeEventListener(t, swallow, touchOpts);
       }
       stopMomentum();
       clearPress();
-      dismissConfirm();
     };
   }, [term, wrap, viewport, tapFocusOn, focusOn]);
 }

@@ -271,6 +271,14 @@ fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// A row of the fixture as the list has it, which also says that nobody moved a
+/// terminal of its project.
+fn listed(row: &serde_json::Value) -> serde_json::Value {
+    let mut row = row.clone();
+    row["order_fixed"] = false.into();
+    row
+}
+
 /// THE reload requirement: a page reload is a fresh `GET /api/terms`. A paused
 /// terminal the runner still lists (its exit record on the row) and one only
 /// the ledger knows (a host reboot wiped the runner) both come back with their
@@ -292,7 +300,7 @@ async fn a_paused_terminal_survives_a_reload_with_reason_and_resume() {
         assert_eq!(resp.status().as_u16(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
         let row = row_of(&body, "c0ffee01").unwrap_or_else(|| panic!("reload {reload}: {body}"));
-        assert_eq!(row, paused["row"], "reload {reload}");
+        assert_eq!(row, listed(&paused["row"]), "reload {reload}");
         assert_eq!(row["ended"]["reason"], "paused_memory");
         assert_eq!(row["ended"]["resume"]["available"], true);
     }
@@ -309,7 +317,7 @@ async fn a_paused_terminal_the_runner_forgot_is_still_listed() {
     let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
     let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
     let row = row_of(&body, "c0ffee01").unwrap_or_else(|| panic!("{body}"));
-    assert_eq!(row, reboot["row"]);
+    assert_eq!(row, listed(&reboot["row"]));
     assert_eq!(
         body["live_count"].as_u64().unwrap_or(0),
         0,
@@ -387,6 +395,55 @@ async fn removing_an_ended_row_writes_the_ledger_remove_row() {
         let again = post(addr, path).send().await.unwrap();
         assert_eq!(again.status().as_u16(), 404, "{path}");
     }
+}
+
+/// The input boxes are asked about in ONE runner call that names the ids, and the
+/// answer is yes, no or unknown.
+#[tokio::test]
+async fn typed_asks_the_runner_once_and_answers_without_any_text() {
+    let mut replies = HashMap::new();
+    replies.insert(
+        "memory".to_string(),
+        serde_json::json!({"status": "ok", "data": {"terms": [
+            {"id": "abcd1234", "tmux": {"composer_empty": false, "pane_command": "claude"}},
+            {"id": "c0ffee01", "tmux": {"composer_empty": true}},
+        ]}})
+        .to_string(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_t, addr) = boot(&fake, |_| {}).await;
+    let resp = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/api/terms/typed?ids=abcd1234,c0ffee01,dead01"
+        ))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"available": true, "terms": [
+            {"id": "abcd1234", "typed": true},
+            {"id": "c0ffee01", "typed": false},
+            {"id": "dead01", "typed": null},
+        ]})
+    );
+    let asked: Vec<serde_json::Value> = fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "memory" && !r["detail_ids"].is_null())
+        .map(|r| r["detail_ids"].clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [serde_json::json!(["abcd1234", "c0ffee01", "dead01"])]
+    );
 }
 
 /// `[terminal.pause] notify` reaches the SPA on the memory page.
@@ -917,6 +974,91 @@ async fn terminals_that_ran_when_the_machine_restarted_can_be_reopened() {
     assert_eq!(of("set_meta")["pinned"], true);
 }
 
+/// After a restart of the machine the list names a round, the page reads it, and
+/// one press opens what is left: a second one starts nothing twice.
+#[tokio::test]
+async fn one_press_opens_what_a_restart_closed_each_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    // It starts, and the runner's list never has it: its program ended at once.
+    replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+    let fake = spawn_fake(tmp.path(), replies);
+    let note = |paths: &KbPaths| {
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let term = |id: &str, sid: &str| {
+            serde_json::json!({
+                "id": id, "harness": "omp", "cwd": "/work/proj", "session_id": sid,
+                "started_unix": 1_766_470_000, "asks": 1_766_498_000,
+            })
+        };
+        let note = serde_json::json!({
+            "schema": "kb-term-open/1", "boot": "an-earlier-boot", "at": 1_766_499_000,
+            "terms": [term("feed0007", "sid-7"), term("feed0008", "sid-8")],
+        });
+        std::fs::write(paths.term_open_file(), note.to_string()).unwrap();
+    };
+    let (_t, addr) = boot(&fake, note).await;
+
+    let read = |path: &'static str| async move {
+        let req = reqwest::Client::new().get(format!("http://{addr}/api/terms{path}"));
+        let resp = req.header("x-kb-intent", "terminal").send().await.unwrap();
+        resp.json::<serde_json::Value>().await.unwrap()
+    };
+    let mut said = serde_json::Value::Null;
+    for _ in 0..100 {
+        said = read("/restart").await;
+        if said["round"]["rows"][1]["was"].is_string() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(read("").await["restart_rev"].is_u64(), "the list names it");
+    assert_eq!(
+        (&said["auto"], &said["alone"]),
+        (&false.into(), &false.into())
+    );
+    let rows = said["round"]["rows"].as_array().unwrap().clone();
+    let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["feed0007", "feed0008"]);
+    assert_eq!(rows[0]["step"], "closed");
+    assert_eq!(rows[0]["was"], "asked", "{said}");
+    assert_eq!(read("/restart/feed0007").await["session_id"], "sid-7");
+    let launches = || {
+        let reqs = fake.reqs.lock().unwrap();
+        let of = reqs.iter().filter(|r| r["op"] == "launch");
+        of.map(|r| r["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(launches().is_empty(), "looking starts nothing");
+
+    let press = || {
+        post(addr, "/api/terms/restart/reopen")
+            .header("content-type", "application/json")
+            .body("{\"look\":\"light\"}")
+            .send()
+    };
+    let (one, two) = tokio::join!(press(), press());
+    assert_eq!(one.unwrap().status().as_u16(), 200);
+    assert_eq!(two.unwrap().status().as_u16(), 200);
+    let mut said = serde_json::Value::Null;
+    for _ in 0..100 {
+        said = read("/restart").await;
+        let rows = said["round"]["rows"].as_array().unwrap();
+        if rows.iter().all(|r| r["step"] == "failed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(said["round"]["rows"][1]["step"], "failed", "{said}");
+    assert_eq!(launches(), ["feed0007", "feed0008"]);
+
+    let resp = post(addr, "/api/terms/restart/done").send().await.unwrap();
+    let said: serde_json::Value = resp.json().await.unwrap();
+    assert!(said.get("round").is_none(), "{said}");
+    assert!(read("").await["restart_rev"].is_null());
+}
+
 /// The kernel killed a terminal, and all its runner has of it is the id and how
 /// it ended. What the daemon noted while it ran names its tool, its folder and
 /// its session: it comes back like any other.
@@ -980,4 +1122,60 @@ async fn a_killed_terminal_comes_back_from_what_the_daemon_noted() {
     assert_eq!(launch["harness"], "omp");
     assert_eq!(launch["resume_sid"], "sid-9");
     assert_eq!(launch["cwd"], "/work/proj");
+}
+
+/// Nobody recorded an end of these. Whether one runs is the runner's word alone:
+/// the note is no reason to say so, nor a missing record one to say "no such
+/// terminal".
+#[tokio::test]
+async fn a_resume_without_an_end_on_record_goes_by_the_runners_list() {
+    let mut live = runner_row("list_live_row_with_memory");
+    live["id"] = "feed0001".into();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[live]));
+    replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let boot_id = kb_core::terminal_pause::open::Boot::current().unwrap().id;
+    // The ledger's last word on the third is that it came back.
+    let resumed = serde_json::json!({"kind": "resume", "term": "feed0003"});
+    let (_t, addr) = boot(&fake, |paths: &KbPaths| {
+        seed_ledger(&[resumed])(paths);
+        let term = |id: &str| {
+            serde_json::json!({
+                "id": id, "harness": "omp", "cwd": "/work/proj",
+                "session_id": format!("sid-{id}"), "pinned": false,
+            })
+        };
+        let terms = ["feed0001", "feed0002", "feed0003"].map(term);
+        let note = serde_json::json!({
+            "schema": "kb-term-open/1", "boot": boot_id, "at": 1_766_499_000, "terms": terms,
+        });
+        std::fs::write(paths.term_open_file(), note.to_string()).unwrap();
+    })
+    .await;
+    let mut said = Vec::new();
+    for id in ["feed0001", "feed0002", "feed0003"] {
+        let resp = post(addr, &format!("/api/terms/{id}/resume"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{id}");
+        let body: serde_json::Value = resp.json().await.unwrap();
+        said.push(body["already_running"].as_bool().unwrap());
+    }
+    assert_eq!(said, [true, false, false]);
+    let reqs = fake.reqs.lock().unwrap().clone();
+    let started: Vec<_> = reqs
+        .iter()
+        .filter(|r| r["op"] == "launch")
+        .map(|r| (r["id"].clone(), r["resume_sid"].clone()))
+        .collect();
+    let want = |id: &str| {
+        (
+            serde_json::json!(id),
+            serde_json::json!(format!("sid-{id}")),
+        )
+    };
+    assert_eq!(started, [want("feed0002"), want("feed0003")]);
 }

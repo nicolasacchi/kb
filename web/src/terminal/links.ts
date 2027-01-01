@@ -176,8 +176,8 @@ function brokenFrom(src: RowSource, first: number, cols: number): LinkRange[] {
  * the edge, and goes on in the next row at the column where it started.
  *
  * An address that just fills its row looks the same when the text below happens to start at its column: the first
- * word of that text is then joined to it by mistake. Nothing on the screen tells the two apart, so a broken address
- * is always shown whole before it opens (the tooltip here, the confirm row on a phone).
+ * word of that text is then joined to it by mistake. Nothing on the screen tells the two apart, so the tooltip shows
+ * a broken address whole. A finger has no tooltip: a tap opens it as it was joined.
  */
 export function brokenLinks(src: RowSource, y0: number, cols: number): LinkRange[] {
   if (y0 < 0 || y0 >= src.length) return [];
@@ -247,11 +247,6 @@ export function linkAtCell(src: RowSource, cols: number, x: number, y0: number):
     if (inRange(l, x, y0 + 1)) return l;
   }
   return null;
-}
-
-/** A URL that continues on another row is confirmed before it opens on a phone. */
-export function linkSpansRows(l: Pick<LinkRange, "start" | "end" | "broken">): boolean {
-  return l.broken === true || l.start.y !== l.end.y;
 }
 
 /**

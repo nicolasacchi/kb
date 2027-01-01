@@ -1,5 +1,6 @@
 // /memory: first the one thing that needs an answer (components/memory/MemoryCheck.tsx), then the memories agents can
 // recall, by project: a few of each, and `?group=` for all of one. Everything technical is behind "...": the order of the list, and "How memory works" (`?view=how`).
+// What the owner set aside has a view of its own (`?view=aside`), reached from the line that counts the memories.
 //
 // The filter and the lenses live in the URL, so opening a memory and coming back finds the same list at the same place.
 
@@ -25,11 +26,12 @@ import MemoryGroups, { MemoryChips } from "../components/memory/MemoryGroups";
 import MemoryHow from "../components/memory/MemoryHow";
 import MemoryList from "../components/memory/MemoryList";
 import MemoryRow, { type MemoryDialog, type RowActions } from "../components/memory/MemoryRow";
+import MemorySetAside from "../components/memory/MemorySetAside";
 import ProvenanceThread from "../components/ProvenanceThread";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useKbs } from "../hooks/useKbs";
-import { missingIn, useMemories, useMemoryGroups } from "../hooks/useMemories";
+import { missingIn, useMemories, useMemoryGroups, useSetAsideCount } from "../hooks/useMemories";
 import { useMemoryTriage } from "../hooks/useMemoryTriage";
 import { kindOf } from "../lib/corpora";
 import { isCapped, memoryCountText, type MemoryCount } from "../lib/memoryCount";
@@ -43,7 +45,9 @@ const SCOPES: MemoryScope[] = ["all", "global", "project"];
 export default function Memory() {
   const [params] = useSearchParams();
   useDocumentTitle("Memory");
-  return params.get("view") === "how" ? <MemoryHow /> : <MemoryPage />;
+  const view = params.get("view");
+  if (view === "aside") return <MemorySetAside />;
+  return view === "how" ? <MemoryHow /> : <MemoryPage />;
 }
 
 function MemoryPage() {
@@ -151,6 +155,16 @@ function MemoryPage() {
     [hits, listed, askedSort, sort],
   );
   const count: MemoryCount = { shown: hits.length, total: view.total, query: urlQ, fromSession: !!sessionId };
+  // In the line of the count, so that it never moves the list when it arrives.
+  const aside = useSetAsideCount();
+  const asideDoor = aside > 0 && (
+    <>
+      {" \u00b7 "}
+      <Link className="kb-mempage__more" to="/memory?view=aside" data-testid="memory-set-aside-door">
+        Set aside: {aside}
+      </Link>
+    </>
+  );
 
   // Both answers are awaited before anything is drawn, so the list never moves down under the reader's hand.
   // The field stands under the question: a search must not take the question away and move the field under the cursor.
@@ -258,6 +272,7 @@ function MemoryPage() {
         <>
           <p className="kb-mempage__count" role="status" data-testid="memory-count">
             {memoryCountText(count)}
+            {asideDoor}
           </p>
           <MemoryGroups
             groups={groups}
@@ -271,6 +286,7 @@ function MemoryPage() {
         <>
           <p className="kb-mempage__count" role="status" data-testid="memory-count">
             {refreshing ? "Searching\u2026" : memoryCountText(count)}
+            {asideDoor}
           </p>
           <MemoryList
             rows={rows}

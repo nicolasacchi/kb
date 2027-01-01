@@ -133,6 +133,13 @@ describe("buildIndex", () => {
   });
 });
 
+describe("a message between two sessions", () => {
+  it("is found by its text, without the tool output too", () => {
+    const t = mkTurn(1, { role: "assistant", items: [{ item: "PeerMessage", sent: false, name: "Garden path", text: "The path is open", at: null, msg_id: null }] });
+    expect(scan(buildIndex([t], { includeTools: false }), "path is open").hits.map((h) => h.key)).toEqual([`${t.id}:0`]);
+  });
+});
+
 describe("scan", () => {
   it("folds the query like the text and reports the first occurrence per run", () => {
     const idx = buildIndex([prose(0, "Alpha   BETA\ngamma beta")], { includeTools: false });

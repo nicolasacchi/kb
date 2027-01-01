@@ -94,6 +94,14 @@ struct Script {
     kind: String,
     /// `list` answers the one terminal, running this harness.
     list_harness: Option<String>,
+    /// `upload_remove` answers `err` with this runner code and message.
+    remove_err: Option<(String, String)>,
+    /// The files with the same bytes that `upload_remove` says are left.
+    remove_same: Vec<String>,
+    /// `upload_remove` answers only after this was notified.
+    remove_hold: Option<Arc<tokio::sync::Notify>>,
+    /// What `ping` says this runner can do.
+    capabilities: Vec<String>,
 }
 
 struct Fake {
@@ -182,6 +190,10 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                     line: parsed.clone(),
                     body_len: body.len(),
                 });
+                let hold = s.lock().unwrap().remove_hold.clone();
+                if let Some(hold) = hold.filter(|_| op == "upload_remove") {
+                    hold.notified().await;
+                }
                 let reply = {
                     let mut sc = s.lock().unwrap();
                     match op.as_str() {
@@ -242,6 +254,17 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                             );
                             serde_json::json!({ "status": "ok", "data": [entry] }).to_string()
                         }
+                        "upload_remove" => match sc.remove_err.clone() {
+                            Some((code, message)) => err_line(&code, &message),
+                            None => serde_json::json!({ "status": "ok", "data": {
+                                "name": parsed["name"], "bytes": 1, "same": sc.remove_same,
+                            } })
+                            .to_string(),
+                        },
+                        "ping" => serde_json::json!({ "status": "ok", "data": {
+                            "pong": true, "capabilities": sc.capabilities,
+                        } })
+                        .to_string(),
                         _ => "{\"status\":\"ok\",\"data\":{}}".to_string(),
                     }
                 };
@@ -1121,4 +1144,225 @@ async fn keep_0_stores_nothing_even_with_a_verified_session() {
     // A kept file would lie under its year and month.
     let year = chrono::Utc::now().format("%Y").to_string();
     assert!(!root.join(year).exists(), "nothing was stored");
+}
+
+// ------------------------------------------------- deleting what was sent
+
+async fn delete_file(addr: std::net::SocketAddr, name: &str) -> (u16, serde_json::Value) {
+    let resp = reqwest::Client::new()
+        .delete(format!("http://{addr}/api/terms/{TERM_ID}/files/{name}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
+    (status, resp.json().await.unwrap())
+}
+
+/// The name the terminal has the file of [`upload_and_list`] under.
+fn stored_note(ending: &str) -> String {
+    let sha = hex::encode(sha2::Sha256::digest(b"a kept note"));
+    format!("{}-note.{ending}", &sha[..12])
+}
+
+/// Every file of the terminal `term` in the files corpus.
+fn copies(root: &std::path::Path, term: &str) -> Vec<std::path::PathBuf> {
+    walk(root)
+        .into_iter()
+        .filter(|p| p.parent().is_some_and(|d| d.ends_with(term)))
+        .collect()
+}
+
+#[tokio::test]
+async fn deleting_a_sent_file_takes_its_copy_in_kb_and_nothing_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true, |root| {
+        // The same bytes and name, sent to another terminal.
+        kb_core::filestore::store_file(kb_core::filestore::StoreInput {
+            source_root: root,
+            term_id: "zz99",
+            session_id: None,
+            original_name: "note.txt",
+            bytes: b"a kept note",
+            tags: &[],
+            index_content: false,
+            scrub: None,
+            now_unix: chrono::Utc::now().timestamp(),
+            quota_bytes: 1 << 20,
+        })
+        .unwrap();
+    })
+    .await;
+    upload_and_list(&st).await;
+    let root = st.files_root.clone().unwrap();
+    assert_eq!(copies(&root, TERM_ID).len(), 2, "the page and the original");
+    let (status, v) = delete_file(st.addr, &stored_note("txt")).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({ "name": stored_note("txt"), "kb": "removed" })
+    );
+    {
+        let events = fake.events.lock().unwrap();
+        let sent = events.iter().find(|e| e.op == "upload_remove").unwrap();
+        assert_eq!(sent.line["id"], TERM_ID);
+        assert_eq!(sent.line["name"], stored_note("txt"));
+    }
+    assert!(copies(&root, TERM_ID).is_empty());
+    assert_eq!(copies(&root, "zz99").len(), 2, "not this terminal's");
+    let kept = terminal_get(st.addr, "/api/terms/files/kept")
+        .await
+        .unwrap();
+    assert!(!kept.to_string().contains(TERM_ID), "{kept}");
+}
+
+#[tokio::test]
+async fn the_copy_goes_too_when_the_client_leaves_before_the_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true, |_| {}).await;
+    upload_and_list(&st).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    fake.script.lock().unwrap().remove_hold = Some(hold.clone());
+    let addr = st.addr;
+    let asked = tokio::spawn(async move { delete_file(addr, &stored_note("txt")).await });
+    wait_for_op(&fake, "upload_remove").await;
+    asked.abort();
+    // Time for the server to see that the connection is closed.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let root = st.files_root.clone().unwrap();
+    assert_eq!(copies(&root, TERM_ID).len(), 2, "the runner comes first");
+    hold.notify_one();
+    common::poll_until("the copy to go", || {
+        let left = copies(&root, TERM_ID).len();
+        async move { (left == 0).then_some(()) }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_without_a_copy_is_deleted_and_says_none() {
+    for files in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path());
+        let st = boot(&fake, files, |_| {}).await;
+        let (status, v) = delete_file(st.addr, &stored_note("txt")).await;
+        assert_eq!((status, &v["kb"]), (200, &serde_json::json!("none")), "{v}");
+    }
+}
+
+#[tokio::test]
+async fn a_copy_that_another_sent_file_shares_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true, |_| {}).await;
+    upload_and_list(&st).await;
+    fake.script.lock().unwrap().remove_same = vec![stored_note("md")];
+    let (_, v) = delete_file(st.addr, &stored_note("txt")).await;
+    assert_eq!(v["kb"], "needed", "{v}");
+    let root = st.files_root.as_ref().unwrap();
+    assert_eq!(copies(root, TERM_ID).len(), 2);
+}
+
+#[tokio::test]
+async fn a_copy_with_a_comment_on_a_list_or_linked_from_a_document_stays() {
+    for by in ["comment", "list", "link"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path());
+        let st = boot(&fake, true, |_| {}).await;
+        let row = upload_and_list(&st).await;
+        let id = row["id"].as_str().unwrap().to_string();
+        let c = reqwest::Client::new();
+        let api = format!("http://{}/api/kb", st.addr);
+        match by {
+            "comment" => {
+                let resp = c
+                    .post(format!("{api}/files/review/{id}/comments"))
+                    .json(&serde_json::json!({
+                        "body": "why?", "anchor": { "kind": "file" }, "author": "you",
+                    }))
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
+            }
+            "list" => {
+                let resp = c
+                    .post(format!("{api}/files/lists"))
+                    .json(&serde_json::json!({ "title": "To read" }))
+                    .send()
+                    .await
+                    .unwrap();
+                let list: serde_json::Value = resp.json().await.unwrap();
+                let list = list["id"].as_str().unwrap();
+                let resp = c
+                    .post(format!("{api}/files/lists/{list}/entries"))
+                    .json(&serde_json::json!({ "artifact_id": id }))
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
+            }
+            _ => {
+                // The document lives in another corpus.
+                std::fs::write(
+                    st._tmp.path().join("corpus/plan.html"),
+                    format!("<title>Plan</title><h1>Plan</h1><a href=\"/a/files/{id}\">note</a>"),
+                )
+                .unwrap();
+                let (addr, id) = (st.addr, id.clone());
+                common::poll_until("the link in the index", || {
+                    let id = id.clone();
+                    async move {
+                        let url = format!("http://{addr}/api/kb/smoke/backlinks/{id}");
+                        let text = reqwest::get(url).await.ok()?.text().await.ok()?;
+                        text.contains("Plan").then_some(())
+                    }
+                })
+                .await;
+            }
+        }
+        let (_, v) = delete_file(st.addr, &stored_note("txt")).await;
+        assert_eq!(v["kb"], "needed", "{by}: {v}");
+        let root = st.files_root.as_ref().unwrap();
+        assert_eq!(copies(root, TERM_ID).len(), 2, "{by}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_runner_leaves_the_copy_in_kb() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true, |_| {}).await;
+    upload_and_list(&st).await;
+    let old = "bad request line: unknown variant `upload_remove`, expected one of `list`";
+    for (code, message, status, urn) in [
+        // A paused or ended terminal.
+        ("not-found", "no session", 404, "terminal-not-found"),
+        ("bad-request", old, 501, "terminal-runner-too-old"),
+        ("bad-request", "no", 400, "bad-request"),
+    ] {
+        fake.script.lock().unwrap().remove_err = Some((code.into(), message.into()));
+        let (got, v) = delete_file(st.addr, &stored_note("txt")).await;
+        assert_eq!(got, status, "{v}");
+        assert_eq!(v["type"], format!("urn:kb:errors:{urn}"));
+        let root = st.files_root.as_ref().unwrap();
+        assert_eq!(copies(root, TERM_ID).len(), 2, "{code}");
+    }
+}
+
+#[tokio::test]
+async fn the_list_says_whether_the_runner_can_delete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    fake.script.lock().unwrap().list_harness = Some("omp".to_string());
+    let st = boot(&fake, false, |_| {}).await;
+    let v = terminal_get(st.addr, "/api/terms").await.unwrap();
+    assert!(v.get("file_delete").is_none(), "{v}");
+    fake.script.lock().unwrap().capabilities = vec!["file_delete".to_string()];
+    let v = terminal_get(st.addr, "/api/terms").await.unwrap();
+    assert_eq!(v["file_delete"], true, "{v}");
 }

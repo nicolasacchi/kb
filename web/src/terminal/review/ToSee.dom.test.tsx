@@ -305,16 +305,19 @@ describe("pages and documents", () => {
     expect(document.activeElement).toBe(tile);
   });
 
-  it("a page is shown as its text and never becomes a part of this one", async () => {
+  it("a page is drawn in a frame that may do nothing, never as a part of this one; Source is its text", async () => {
     const html = "<h1>Hi</h1><script>window.ran = 1</script><iframe src='/x'></iframe>";
     wire.files = [file("out/p.html")];
     wire.bodies.set("out/p.html", () => new Response(html));
     show(["out/p.html"]);
     fireEvent.click(await screen.findByTestId("see-file"));
     const body = screen.getByTestId("see-body");
-    await waitFor(() => expect(body.textContent).toBe(html));
+    expect((await screen.findByTestId("see-page")).getAttribute("sandbox")).toBe("");
+    expect(body.querySelector("h1, script")).toBeNull();
+    expect(screen.getByTestId("see-note").textContent).toContain("Scripts and links are off");
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect(body.textContent).toBe(html);
     expect(body.querySelector("h1, script, iframe")).toBeNull();
-    expect(screen.getByTestId("see-note").textContent).toContain("shown as text");
   });
 
   it("a file that cannot be read says so and can be tried again", async () => {

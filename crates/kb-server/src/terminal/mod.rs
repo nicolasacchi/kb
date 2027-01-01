@@ -33,6 +33,7 @@ pub mod deflate;
 pub mod dir_refresh;
 pub mod events;
 pub mod exec;
+pub mod file_delete;
 pub mod files_diff;
 pub mod files_read;
 pub mod folders;
@@ -57,6 +58,7 @@ pub mod media;
 pub(crate) mod move_in;
 pub(crate) mod open_terms;
 pub mod operator_input;
+pub mod order;
 pub mod own_copies;
 pub mod pause;
 pub mod pause_rows;
@@ -66,8 +68,13 @@ pub mod prompts;
 pub mod pulls;
 pub mod push;
 pub mod rebind;
+pub mod restart;
+pub mod restart_api;
 pub mod rules;
 pub mod runner_client;
+pub mod runs;
+pub mod runs_routes;
+pub mod runs_ws;
 pub(crate) mod say;
 pub mod search;
 pub mod search_past;
@@ -122,6 +129,8 @@ pub struct TerminalState {
     /// BROWSER: the open views of the browsers of the agents
     /// (`browser::MAX_BROWSER_SOCKETS`).
     pub(crate) browser_sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// RUNS: the open sockets of the small terminals (`runs::MAX_RUN_SOCKETS`).
+    pub(crate) run_sockets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// kbt2 PQSTORE — the ONE daemon-wide lock around every prompt-queue
     /// load-modify-write (`prompts::mutate`). Held across nothing but the
     /// synchronous file work and the event emit.
@@ -148,10 +157,16 @@ pub struct TerminalState {
     /// The named groups of terminals: the ONE daemon-wide lock around every
     /// load-modify-write, and the file as it was read last. See [`groups`].
     pub(crate) groups: groups::GroupsBook,
+    /// The operator's own order of the terminals: the ONE daemon-wide lock around
+    /// every load-modify-write, and the file as it was read last. See [`order`].
+    pub(crate) order: order::OrderBook,
     /// Which session was opened from which: the ONE daemon-wide lock around the
     /// ledger, and what it and the captures said last. See
     /// [`session_links`](crate::session_links).
     pub(crate) links: crate::session_links::LinksBook,
+    /// What the last restart of the machine closed, and how far it was opened
+    /// again. See [`restart`].
+    pub(crate) restart: restart::RestartBook,
     /// The last change of each terminal's conversation, and the lock that lets
     /// one act of a conversation run at a time. In memory only; see [`way`].
     pub(crate) ways: way::WaysBook,

@@ -1452,6 +1452,10 @@ mod tests {
             b"{\"schema\":\"kb-groups/1\",\"rev\":1}",
         );
         write(
+            paths.term_order_file(),
+            b"{\"schema\":\"kb-term-order/1\",\"rev\":1}",
+        );
+        write(
             paths.session_links_file(),
             b"{\"schema\":\"kb-session-link/1\"}\n",
         );
@@ -1521,6 +1525,7 @@ mod tests {
             "term-rules.json",
             "ideas.json",
             "groups.json",
+            "term-order.json",
             "session-links.jsonl",
             "session-names.json",
             "ebooks.json",

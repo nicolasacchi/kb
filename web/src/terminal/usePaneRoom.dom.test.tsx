@@ -17,19 +17,18 @@ vi.mock("./fitHost", async (orig) => ({
   measureCharBox: () => (glyph.width === null ? null : { width: glyph.width, height: 18 }),
 }));
 vi.mock("./hub/useSwitchRows", () => ({ useSwitchRows: () => [] }));
-vi.mock("./hub/HubRail", () => ({ HubRail: () => <a href="#mark" data-testid="hub-rail">mark</a> }));
-const lists = vi.hoisted(() => ({ mounted: 0 }));
-vi.mock("./hub/HubSwitcher", async () => {
-  const { useEffect } = await import("react");
-  return {
-    HubSwitcher: () => {
-      useEffect(() => {
-        lists.mounted += 1;
-      }, []);
-      return <button data-testid="hub-switcher">row</button>;
-    },
-  };
-});
+vi.mock("./hub/HubSwitcher", () => ({
+  HubSwitcher: ({ handle }: { handle: React.ReactNode }) => (
+    <>
+      {handle}
+      <button data-testid="row">row</button>
+      {/* What only the large column shows. */}
+      <button className="kb-hubsw__more" data-testid="extra">
+        more
+      </button>
+    </>
+  ),
+}));
 
 import { browserId } from "./browserId";
 import { WINDOW_SETTLE_MS, useGridActions } from "./GridControls";
@@ -38,8 +37,9 @@ import { SWITCH_OPEN_KEY } from "./hub/switchModel";
 import { announceLayout, onLayout } from "./layoutSignal";
 import { exitPageFullscreen, togglePageFullscreen } from "./pageFullscreen";
 import { rigFetch, type FetchRig } from "./phone/driveTestkit";
+import { COL_LARGE, COL_MEDIUM, COL_SMALL, sizeName } from "./hub/columnLevels";
 import { ROOM_COLS, paneCols, type SideMode } from "./paneRoom";
-import { RAIL_MINI_KEY, RAIL_OPEN_KEY } from "./sideChoice";
+import { COLUMN_KEY, RAIL_MINI_KEY, RAIL_OPEN_KEY } from "./sideChoice";
 import { TERM_FONT_KEY, __resetTermFont, readTermFont, writeTermFont } from "./termFont";
 import { RAIL_TAB_KEY, TermShell } from "./TermShell";
 import { useTermRail } from "./rail/context";
@@ -51,9 +51,13 @@ const widthBefore = window.innerWidth;
 const setWidth = (value: number): void => {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value });
 };
+/** The width the left column is laid out with, and the mode of the right panel. */
+const sides = (): [number, SideMode] => [
+  parseInt(screen.getByTestId("hub-frame").style.getPropertyValue("--hub-col-w"), 10),
+  screen.getByTestId("term-shell").getAttribute("data-rail") as SideMode,
+];
 /** What is on show, "left/right". */
-const shown = (): string =>
-  `${screen.getByTestId("hub-frame").getAttribute("data-open") === "1" ? "open" : "mini"}/${screen.getByTestId("term-shell").getAttribute("data-rail")}`;
+const shown = (): string => `${sizeName(sides()[0])}/${sides()[1]}`;
 
 let qc: QueryClient;
 let rig: FetchRig;
@@ -71,7 +75,7 @@ function Grid(): null {
       viewer: "ws-abc1234567",
       owner: null,
       measureWindow: (font = readTermFont()) => {
-        const [left, right] = shown().split("/") as [SideMode, SideMode];
+        const [left, right] = sides();
         const cols = paneCols({ width: window.innerWidth, font, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, left, right);
         return { width: cols * 8, height: 720, font, cellW: 0.6, cellH: 1.3, cell: { w: 8, h: 18, dpr: 1 } };
       },
@@ -138,7 +142,6 @@ beforeEach(() => {
   window.localStorage.setItem(SWITCH_OPEN_KEY, "1");
   __resetPaneRoom();
   __resetTermFont();
-  lists.mounted = 0;
   grid = { cols: 120, rows: 40 };
   rig = rigFetch();
   qc = new QueryClient();
@@ -169,41 +172,50 @@ afterEach(() => {
 
 describe("the side panels in a narrow window", () => {
   it("are shown shrunk from the first paint, and the stored choices are left alone", async () => {
-    setWidth(1000);
+    setWidth(900);
     render(page());
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
     await settle();
-    expect(shown()).toBe("mini/mini");
-    // The list was not mounted only to be thrown away.
-    expect(lists.mounted).toBe(0);
+    expect(shown()).toBe("small/mini");
     expect(writes).toEqual([]);
     expect(heard).toEqual([]);
     expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("1");
     expect(window.localStorage.getItem(RAIL_OPEN_KEY)).toBeNull();
   });
 
-  it("say what is shown: the column's handle offers to expand, the panel's strip too", async () => {
-    await openPage(1000);
+  it("the right panel gives way first, then the left column to medium and then to small", async () => {
+    await openPage(1600);
+    const seen: string[] = [];
+    for (const width of [1290, 1279, 983, 907]) {
+      resizeTo(width);
+      await settle();
+      seen.push(shown());
+    }
+    expect(seen).toEqual(["large/open", "large/mini", "medium/mini", "small/mini"]);
+    expect(writes).toEqual([]);
+  });
+
+  it("say what is shown: the column's handle offers the next size from there, the panel's strip to expand", async () => {
+    await openPage(900);
     const handle = screen.getByTestId("hub-switch-toggle");
-    expect(handle.getAttribute("aria-expanded")).toBe("false");
-    expect(handle.getAttribute("aria-label")).toBe("Expand terminals");
+    expect(handle.getAttribute("aria-label")).toBe("Make the left column medium");
     expect(screen.getByTestId("term-rail-expand")).toBeTruthy();
   });
 
   it("a window made narrow shrinks both, one made wide again brings both back: one take each time", async () => {
     await openPage(1600);
-    expect(shown()).toBe("open/open");
-    resizeTo(1000);
+    expect(shown()).toBe("large/open");
+    resizeTo(900);
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
     expect(takes()).toHaveLength(1);
-    expect(takes()[0].cols).toBe(paneCols({ width: 1000, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, "mini", "mini"));
+    expect(takes()[0].cols).toBe(paneCols({ width: 900, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, COL_SMALL, "mini"));
     grid = { cols: takes()[0].cols, rows: 40 };
     resizeTo(1600);
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     expect(takes()).toHaveLength(2);
-    expect(takes()[1].cols).toBe(paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, "open", "open"));
+    expect(takes()[1].cols).toBe(paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, COL_LARGE, "open"));
     // Both came back together, by one announce.
     expect(heard).toEqual(["right-panel"]);
     expect(writes).toEqual([]);
@@ -217,42 +229,42 @@ describe("the side panels in a narrow window", () => {
       await pass(30);
       if (seen.at(-1) !== shown()) seen.push(shown());
     }
-    expect(seen).toEqual(["open/open", "open/mini"]);
+    expect(seen).toEqual(["large/open", "large/mini"]);
     expect(takes()).toEqual([]);
     await settle();
     // It rests at 1500, where both have room.
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     expect(takes()).toHaveLength(1);
   });
 
   it("decides at most once per animation frame, however many events arrive", async () => {
     await openPage(1400);
-    resizeTo(1000);
-    resizeTo(990);
-    expect(shown()).toBe("open/open");
+    resizeTo(890);
+    resizeTo(880);
+    expect(shown()).toBe("large/open");
     await pass(16);
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
   });
 
   it("two terminals side by side need the room twice", async () => {
     setWidth(1600);
     const r = render(page());
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     r.rerender(page("abcd1234", 2));
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("medium/mini");
     // The caller's gesture is the caller's to announce.
     expect(heard).toEqual([]);
     r.rerender(page("abcd1234", 1));
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
   });
 });
 
 describe("an explicit click in a narrow window", () => {
   it("opens the panel, lets the other side give way, takes once, and holds until the window is narrower", async () => {
     const r = await openPage(1100);
-    expect(shown()).toBe("open/mini");
+    expect(shown()).toBe("large/mini");
     fireEvent.click(screen.getByTestId("term-rail-expand"));
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     expect(heard).toEqual(["right-panel"]);
     await settle();
     expect(takes()).toHaveLength(1);
@@ -261,66 +273,76 @@ describe("an explicit click in a narrow window", () => {
     expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("1");
     // Another terminal, a wider window and back: still open.
     r.rerender(page("efgh5678"));
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     resizeTo(1300);
     await settle();
     resizeTo(1100);
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     resizeTo(1099);
     await settle();
-    expect(shown()).toBe("open/mini");
+    expect(shown()).toBe("large/mini");
   });
 
-  it("the column's handle turns round what is shown, and a shrink by hand is stored", async () => {
-    await openPage(1000);
+  it("the column's handle goes on from what is shown, and only that is stored", async () => {
+    await openPage(900);
     const handle = screen.getByTestId("hub-switch-toggle");
+    const stored = (): (string | null)[] => [COLUMN_KEY, SWITCH_OPEN_KEY].map((k) => window.localStorage.getItem(k));
+    expect(stored()).toEqual([null, "1"]);
     fireEvent.click(handle);
-    expect(shown()).toBe("open/mini");
-    expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("1");
+    expect(shown()).toBe("medium/mini");
+    expect(stored()).toEqual([String(COL_MEDIUM), "0"]);
     fireEvent.click(handle);
-    expect(shown()).toBe("mini/mini");
-    expect(window.localStorage.getItem(SWITCH_OPEN_KEY)).toBe("0");
+    expect(shown()).toBe("large/mini");
+    expect(stored()).toEqual([String(COL_LARGE), "1"]);
+    // He made it large here: it stays so until the window is narrower.
+    resizeTo(899);
+    await settle();
+    expect(shown()).toBe("small/mini");
+    expect(stored()).toEqual([String(COL_LARGE), "1"]);
     resizeTo(1600);
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("large/open");
+    fireEvent.click(handle);
+    expect(shown()).toBe("small/open");
+    expect(stored()).toEqual([String(COL_SMALL), "0"]);
   });
 
   it("a closed panel stays closed, and Show panels opens it in full", async () => {
     window.localStorage.setItem(RAIL_OPEN_KEY, "0");
     await openPage(1000);
-    expect(shown()).toBe("open/closed");
+    expect(shown()).toBe("large/closed");
     resizeTo(1600);
     await settle();
-    expect(shown()).toBe("open/closed");
+    expect(shown()).toBe("large/closed");
     resizeTo(1000);
     await settle();
     fireEvent.click(screen.getByTestId("term-rail-toggle"));
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
   });
 });
 
 describe("the text size", () => {
   it("a larger size shrinks the panels, a smaller one brings them back, one take each", async () => {
-    await openPage(1480);
+    await openPage(1440);
     act(() => void writeTermFont(24));
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("medium/mini");
     expect(heard).toEqual(["right-panel"]);
     expect(takes()).toHaveLength(1);
     grid = { cols: takes()[0].cols, rows: 40 };
     act(() => void writeTermFont(14));
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     expect(takes()).toHaveLength(2);
   });
 
   it("a size changed in another tab moves nothing here; this window's next resize reads it", async () => {
-    await openPage(1400);
+    await openPage(1300);
     window.localStorage.setItem(TERM_FONT_KEY, "24");
     act(() => void window.dispatchEvent(new StorageEvent("storage", { key: TERM_FONT_KEY, newValue: "24" })));
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     expect(takes()).toEqual([]);
     // Two steps there while this tab draws nothing: one frame answers both.
     for (const size of ["23", "22"]) {
@@ -328,14 +350,14 @@ describe("the text size", () => {
       act(() => void window.dispatchEvent(new StorageEvent("storage", { key: TERM_FONT_KEY, newValue: size })));
     }
     await settle();
-    expect(shown()).toBe("open/open");
-    resizeTo(1401);
+    expect(shown()).toBe("large/open");
+    resizeTo(1301);
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
     // And a step made here afterwards is this window's own again.
     act(() => void writeTermFont(9));
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
   });
 });
 
@@ -350,10 +372,17 @@ describe("focus inside a panel that changes by itself", () => {
     await settle();
     expect(document.activeElement).toBe(screen.getByTestId("term-rail-shrink"));
 
-    act(() => screen.getByTestId("hub-switcher").focus());
-    resizeTo(1000);
+    act(() => screen.getByTestId("extra").focus());
+    resizeTo(900);
     await settle();
     expect(document.activeElement).toBe(screen.getByTestId("hub-switch-toggle"));
+    // A row is there at every size.
+    act(() => screen.getByTestId("row").focus());
+    resizeTo(1600);
+    await settle();
+    resizeTo(900);
+    await settle();
+    expect(document.activeElement).toBe(screen.getByTestId("row"));
 
     act(() => (document.activeElement as HTMLElement).blur());
     resizeTo(1600);
@@ -370,8 +399,8 @@ describe("text in a panel", () => {
   }
   const field = (): HTMLTextAreaElement => screen.getByTestId("draft");
   beforeEach(() => {
-    registerRailTab({ id: "board", label: "Board", node: <Field /> });
-    window.localStorage.setItem(RAIL_TAB_KEY, "board");
+    registerRailTab({ id: "knowledge", label: "Knowledge", node: <Field /> });
+    window.localStorage.setItem(RAIL_TAB_KEY, "knowledge");
   });
   afterEach(() => {
     resetRailTabs();
@@ -385,20 +414,20 @@ describe("text in a panel", () => {
     const same = field();
     resizeTo(1100);
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     expect(takes()).toHaveLength(1);
     resizeTo(1000);
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     expect(field()).toBe(same);
     expect(document.activeElement).toBe(same);
     // The focus is elsewhere: nothing moves until the window does.
     act(() => field().blur());
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     resizeTo(1001);
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("medium/mini");
     fireEvent.click(screen.getByTestId("term-rail-expand"));
     expect(field().value).toBe("half a sentence");
   });
@@ -408,17 +437,17 @@ describe("text in a panel", () => {
     act(() => field().focus());
     resizeTo(1000);
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     expect(document.activeElement).toBe(field());
     fireEvent.click(screen.getByTestId("hub-switch-toggle"));
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("medium/open");
   });
 
   it("the operator's own Shrink works all the same", async () => {
     await openPage(1600);
     act(() => field().focus());
     fireEvent.click(screen.getByTestId("term-rail-shrink"));
-    expect(shown()).toBe("open/mini");
+    expect(shown()).toBe("large/mini");
   });
 
   it("a press in the other pane moves nothing while the button is down", async () => {
@@ -426,17 +455,17 @@ describe("text in a panel", () => {
     act(() => field().focus());
     resizeTo(1000);
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     // The press makes the other terminal the active one, and the field it was typed in is gone with the first.
     fireEvent.pointerDown(document.body);
     r.rerender(page("efgh5678"));
     await settle();
-    expect(shown()).toBe("mini/open");
+    expect(shown()).toBe("small/open");
     // The release got lost and another press comes: the decision still waits.
     fireEvent.pointerDown(document.body);
     fireEvent.pointerUp(document.body);
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("medium/mini");
   });
 
   it("another terminal shows its own field, and the first one's text is there when it is back", async () => {
@@ -455,24 +484,24 @@ describe("one pane or two", () => {
     window.localStorage.setItem(RAIL_MINI_KEY, "1");
     window.localStorage.setItem(TERM_FONT_KEY, "17");
     __resetTermFont();
-    await openPage(1000);
+    await openPage(1040);
     const two = (): string | null => screen.getByTestId("two").textContent;
-    expect([shown(), two()]).toEqual(["mini/mini", "true"]);
+    expect([shown(), two()]).toEqual(["small/mini", "true"]);
     act(() => void writeTermFont(18));
     await settle();
     expect(two()).toBe("false");
     expect(heard).toEqual(["right-panel"]);
     act(() => void writeTermFont(14));
     await settle();
-    expect([shown(), two()]).toEqual(["mini/mini", "true"]);
+    expect([shown(), two()]).toEqual(["small/mini", "true"]);
     expect(heard).toEqual(["right-panel", "right-panel"]);
   });
 
   it("a list that gives way to a second pane hands its focus to the control that brings it back", async () => {
     const r = await openPage(1600);
-    act(() => screen.getByTestId("hub-switcher").focus());
+    act(() => screen.getByTestId("extra").focus());
     r.rerender(page("abcd1234", 2));
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("medium/mini");
     expect(document.activeElement).toBe(screen.getByTestId("hub-switch-toggle"));
   });
 });
@@ -485,13 +514,13 @@ describe("full screen", () => {
     await openPage(1600);
     const panel = screen.getByTestId("panel");
     act(() => enter(panel));
-    resizeTo(1000);
+    resizeTo(900);
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     expect(screen.getByTestId("two").textContent).toBe("true");
     act(() => leave(panel));
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
   });
 
   it("one that ends after another pane took the cover over is decided for too", async () => {
@@ -499,7 +528,7 @@ describe("full screen", () => {
     const panel = screen.getByTestId("panel");
     act(() => togglePageFullscreen(false));
     act(() => panel.setAttribute("data-kb-cover", ""));
-    resizeTo(1000);
+    resizeTo(900);
     await settle();
     // The element that was watched goes with its terminal, and says nothing any more.
     const next = panel.parentElement!.appendChild(document.createElement("div"));
@@ -508,13 +537,13 @@ describe("full screen", () => {
       panel.removeAttribute("data-kb-cover");
     });
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     act(() => {
       next.remove();
       exitPageFullscreen();
     });
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
   });
 });
 
@@ -522,28 +551,28 @@ describe("what covered the window", () => {
   it("goes with its terminal: the next one is decided for the window there is", async () => {
     const r = await openPage(1600);
     act(() => screen.getByTestId("panel").setAttribute("data-kb-reader", "full"));
-    resizeTo(1000);
+    resizeTo(900);
     await settle();
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     r.rerender(page("efgh5678"));
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
   });
 
   it("left in a window widened meanwhile: the panels are back at once and one take goes out, not two", async () => {
-    await openPage(1000);
+    await openPage(900);
     const panel = screen.getByTestId("panel");
     act(() => panel.setAttribute("data-kb-reader", "full"));
     resizeTo(1600);
     await settle();
-    expect(shown()).toBe("mini/mini");
+    expect(shown()).toBe("small/mini");
     rig.calls.length = 0;
     await act(async () => {
       panel.setAttribute("data-kb-reader", "pane");
       announceLayout("reader", "abcd1234");
     });
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     await settle();
-    expect(takes().map((t) => t.cols)).toEqual([paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, "open", "open")]);
+    expect(takes().map((t) => t.cols)).toEqual([paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, COL_LARGE, "open")]);
   });
 });
 
@@ -566,7 +595,7 @@ it("leaves no terminal under its columns after any resize that shrank a panel", 
   for (const w of [1320, 1200, 1050, 1010, 900]) {
     resizeTo(w);
     await settle();
-    const [left, right] = shown().split("/") as [SideMode, SideMode];
+    const [left, right] = sides();
     expect(paneCols({ width: w, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, left, right), `${w}`).toBeGreaterThanOrEqual(ROOM_COLS);
   }
 });
@@ -601,10 +630,10 @@ describe("the glyph's width", () => {
     fonts(true);
     glyph.width = 8;
     await openPage(1400);
-    expect(shown()).toBe("open/open");
+    expect(shown()).toBe("large/open");
     glyph.width = 10;
     resizeTo(1399);
     await settle();
-    expect(shown()).toBe("open/mini");
+    expect(shown()).toBe("large/mini");
   });
 });

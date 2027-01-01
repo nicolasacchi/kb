@@ -40,7 +40,7 @@ Every caller may change these **open** keys:
 |---|---|
 | `[ui]`, `[kb.<name>.ui]` | looks only |
 | `[memory] scoring_v2_relevance`, `scoring_v2_stability`, `scoring_v2`, `[kb.<name>] decay_policy` | recall ranking weights |
-| `[kb.<name>] graph_boost`, `[kb.<name>.search]`, `[kb.<name>.resurface]` | search and resurfacing weights |
+| `[server] search_ranking`, `[kb.<name>] graph_boost`, `[kb.<name>.search]`, `[kb.<name>.resurface]` | search and resurfacing weights |
 | `[retention]` | how long visit history is kept; the API can already purge it |
 | `[server.rate_limit]` | request budgets for callers that are already admitted |
 | `[indexer] debounce_ms`, `reconcile_secs`, `indexer_nice`, `[kb.<name>] reconcile_secs` | when files are looked at, never which ones |
@@ -87,6 +87,39 @@ the file, which also opens the terminal tier to those callers.
 | `log_retention_days` | u32 | `14` | v0.24 (L2) — retention window for the daemon's ndjson log files under `<state>/log/` (see [Daemon logging](#daemon-logging-v024) below). Files older than the window are deleted at boot + daily. Always on (logs are the daemon's own diagnostics; an unbounded daily-rolled log dir is a disk-fill risk); must be ≥ 1 — `0` is a hard validation error. |
 | `fanout_cap` | usize | `8` | PF-R1 — concurrency cap for federated (`scope=all`) read handlers' per-corpus fan-out (`search`, `memory` recall, `sessions`, `lists`, `notes`, `anchors`, `/inbox`, `/desk`, `/queries/zero-hit`, `/stats`, `/kbs`, …; invariant #28's `routes::buffered_join`). Bounds how many corpora are queried concurrently for one such request — caps `spawn_blocking` pool + embedder IPC pressure. Raising it lowers fan-out latency on many-kb fleets at the cost of more parallel storage-actor pressure per request; lowering it trades latency for a gentler per-request load. Read once at boot; a config edit restarts in-process to apply (invariant #13). Never changes fan-out order — corpora are still queried in the same deterministic (`BTreeMap`) submission order regardless of this value. |
 | `usage_counts` | bool | `true` | Count which routes are called, per UTC day and per kind of caller, and which pages of the web app are opened, per UTC day and on phone or computer, in `<state>/usage-counts/` (one small file per day, kept 400 days). It is **not telemetry**: kb sends the counts nowhere, they stay on this machine, and only whoever may use `/api` can read them. Kept are the route as registered (`GET /api/kb/{kb}/docs`), the method and one of `web`, `cli`, `unknown`; never a real path, a query, an id, a user or an address. Of a page only a word from a closed list (`library`, `worklog`, `terminals`, ...) and `phone` or `computer` are kept ([http-api.md](http-api.md), `POST /api/metrics/page`). Read them with `kb metrics --days 30`. Turning it off leaves the stored files where they are; delete the folder to forget them. |
+| `search_ranking` | string | `"one-list"` | How the hits of `GET /api/search` are put in order. `one-list`: all corpora are ranked as if they were one, a question of four words or more counts meaning three times as much as words (not when it names an identifier), and common words ("the", "per", "che") lift no title. `per-corpus`: the order before 2026-12, where each corpus makes its own list and the lists are put together by place, so the best hit of every corpus comes near the top. Set it to `per-corpus` to go back: nothing is indexed again. It does not touch agent-memory recall or the search in conversations. Read [Which order](#which-order-search_ranking) below. Read once at boot; a config edit restarts in-process to apply. |
+
+### Which order (`search_ranking`)
+
+`one-list` is the default for every installation, new or not. With several
+corpora the old order was not a matter of taste: the first hit of thirty
+corpora competed for the first places whatever it was about. On a library of
+about 2,000 documents in 30 corpora and 161 questions, half Italian and half
+English, the right document was among the first five for 29% of the questions
+with `per-corpus` and for 47% with `one-list`, with the same model
+(`bge-large-en-v1.5`), and for 72% with `one-list` and `bge-m3`. Inside one
+corpus the difference between the orders is small (62% and 65%). This was
+measured through `GET /api/search`, on one library: `kb bench` says what it is
+on yours. `one-list` alone does nothing for an Italian question with an English
+answer (3 of 40 before, 1 of 40 after); that takes a model such as `bge-m3`.
+
+Good to know:
+
+- **One model for all corpora is best.** Distances from two models do not
+  compare, so corpora on another model get a list of their own, whose hits are
+  spread evenly over the places. That is still better than `per-corpus`, but
+  not as good as one model.
+- **A small corpus** is not hidden by a large one: the scores by words are made
+  comparable, as far as that is possible without counting every word everywhere.
+- **A corpus without vectors** (no `embedding_model`, a model that does not
+  answer, a first indexing that has not ended, a new model whose vectors are not
+  made yet) is not put last: there the
+  words stand for the meaning too. While a corpus is only partly indexed, a
+  document without its vector is found by words alone and stands lower.
+- **Up to three words** (a name, an error), and any search with a word written
+  like an identifier (`retry_limit`, `ERR42`, `parseQuery`), weigh words and
+  meaning the same, and at equal places the words win. Meaning knows nothing of
+  an identifier, and would put a hundred documents before the one that has it.
 
 ### Daemon logging (v0.24)
 
@@ -357,7 +390,10 @@ changes to that corpus wait until it is done.
 D1 — daemon-wide fallback for any `[kb.<name>]` that omits its own
 `embedding_model`. Precedence (highest first): per-kb `embedding_model` →
 `[defaults] embedding_model` → the registry default (`bge-small-en-v1.5`).
-See [self-host.md → Embedding model](self-host.md#embedding-model--picking-and-switching-d).
+See [self-host.md → Embedding model](self-host.md#embedding-model--picking-and-switching-d),
+and before you change it on indexed corpora
+[Changing the model](self-host.md#changing-the-model-of-an-existing-kb): until
+`kb reindex` has made the vectors again, those corpora are searched by words.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -465,7 +501,7 @@ copy of the file instead.
 | `files` | table | absent | The `[terminal.files]` sub-table (below): which kb receives uploaded files. Absent = off. |
 | `max_terms` | u64 | `8` | The most live terminals a launch may leave running. A launch that would exceed it is refused with `429` and problem type `urn:kb:errors:terminal-cap`. The count is the runner's own `list`, excluding terminals whose pane has ended; the check and the spawn run under one daemon-side lock, so concurrent launches cannot both pass. `0` refuses every launch (it is not "unlimited"); a runner error fails the launch closed. Read per request, so an edit applies to the next launch. Each launch attempt writes one audit log line (harness, last cwd component, resume sid, identity, outcome; never prompt text or the full path). |
 | `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. `exec` waits for the command's own time limit plus 15 s. |
-| `exec` | bool | `false` | Whether the operator may run one command line on the terminal's host from the web app (`POST /api/terms/{id}/exec`). The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes with no control, invisible or text-direction characters, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
+| `exec` | bool | `false` | Whether the operator may run the commands of an answer on the terminal's host from the web app, in a small terminal of their own (the routes below `/api/terms/{id}/runs`, see [kb-term.md](kb-term.md#running-the-commands-of-an-answer)). It also opens the older `POST /api/terms/{id}/exec`, which the rest of this row describes: one command line without a terminal. The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes with no control, invisible or text-direction characters, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
 | `move_in` | bool | `false` | Whether the page of an idle Claude Code or omp session that runs outside kb has the button **Move here** (`/api/terms/move/{sid}`). **Off by default**, for each machine. With it on, kb asks a program that it did not start to end, after a yes in the page, and goes on with its session in a terminal. Off, the routes answer a typed 404 and the runner is never asked. It needs a `kb-termd` that lists `outside_end`; without one the button is not shown. See [Move here](kb-term.md#move-here). |
 | `browser` | bool | `false` | Whether the page may show the hidden browser of an agent and let the operator take it over. **Off by default**, needs `enabled`, and the runner has a switch of its own (`KB_TERM_BROWSER`). `GET /api/identity` reports it as `terminal.browser`. Without a runner that has the browser too, the key shows nothing. See [The shared browser](kb-term.md#the-shared-browser). |
 
@@ -505,7 +541,7 @@ These are fixed constants: the 48-socket cap, the
 cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
 per-session upload area of 256 files (an older runner: 64) / 128 MiB, the
 files corpus quota of 2 GiB (the sum of stored originals; over it the kb copy
-is skipped with reason `quota`), the 4 KiB Keep request body, the 8 KiB exec request body,
+is skipped with reason `quota`), the 4 KiB Keep request body, the 8 KiB exec request body, the 80 KiB body of a run,
 the 16 KiB prompt-queue body (100 items per project, 64 projects) and the
 64 KiB command-catalogue body.
 
@@ -1366,9 +1402,9 @@ unusual.
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-  `term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `session-links.jsonl`, `session-names.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `term-launches.json`, `term-looked.json`, `term-rules.json`, `ideas.json`, `groups.json`, `term-order.json`, `session-links.jsonl`, `session-names.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
   `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
-  after a restore each device turns its messages on again, nor `term-open.json`, `term-go-on.json` and `term-merges.json`, which say what runs on this machine) is packed into **one** kb's tarball — the first
+  after a restore each device turns its messages on again, nor `term-open.json`, `term-restart.json`, `term-go-on.json` and `term-merges.json`, which say what runs on this machine) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
   append no longer forces a full export of every kb.
 * **Writes atomically.** The tarball is built as `<name>.<pid>.partial`
@@ -1544,7 +1580,7 @@ link below it is not followed out of the folder: a file it leads to outside
 |---|---|---|---|
 | `path` | path | **required** | Source folder watched + indexed for this kb. |
 | `skip_patterns` | [string] | `[]` | Glob patterns to skip during indexing (e.g. `.git`, `*.tmp`, `drafts/**`). |
-| `embedding_model` | string | none | Model name (must match a supported model). **Absent → no embedder:** the indexer skips embedding and `/api/search?mode=hybrid\|semantic` returns `400` (keyword search still works). After a start the daemon answers at once and loads its models in the background, up to a minute for a large one: until then these searches answer by keyword and say so in `degraded`. The on-disk embedding-column width is fixed at first index; changing dims needs `kb model set --in-place` or a `kb reset`. |
+| `embedding_model` | string | none | Model name (must match a supported model). **Absent → no embedder:** the indexer skips embedding and `/api/search?mode=hybrid\|semantic` returns `400` (keyword search still works). After a start the daemon answers at once and loads its models in the background, up to a minute for a large one: until then these searches answer by keyword and say so in `degraded`. Changing it on an indexed kb: [self-host.md → Changing the model](self-host.md#changing-the-model-of-an-existing-kb). |
 | `reranker_model` | string | none | SQ4 — opt-in cross-encoder reranker name (from the reranker registry, ~1 GB model). A load failure is non-fatal (falls back to unranked hybrid/keyword results). |
 | `chunked_embeddings` | bool | `false` | SQ5 — opt-in passage/chunk embeddings into a separate `artifact_chunks` table for finer-grained semantic hits. Flipping it on needs a `kb reindex` to backfill existing artifacts. |
 | `graph_boost` | float | none | GS-track — additive post-fusion hybrid-search boost from the edge graph: `weight/60 × sqrt(in_degree)/sqrt(max_in_degree)`. Sane range `(0, 4]`; an out-of-range value warns at validate time and still applies verbatim. |

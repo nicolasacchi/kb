@@ -178,6 +178,10 @@ export type SlateProjected = {
   /// Asks only (AW1) — the newest undropped answer over the whole edit
   /// chain. `who.tag` is `you` for a human answer.
   last_answer?: SlateAnswerBrief;
+  /// Asks only: it still waits for the operator (no person answered it, it is
+  /// not closed, and this is its newest version). Absent when false, and from
+  /// an older daemon.
+  waits_for_you?: boolean;
   /// The superseded ancestor — rendered `(was #n)`.
   was?: number;
   /// Takes only: silence since the holder's last beat/post.
@@ -301,9 +305,9 @@ export type SlateSummary = {
   sessions_served?: number;
   /// Posts in the CURRENT generation's ledger (drops to 0 on rotate).
   generation_posts?: number;
-  /// AW3 — asks on the board addressed `to: "you"` with zero answers (an
-  /// answered ask waits on its asker, not the operator). Optional: a
-  /// pre-AW3 daemon omits it and the UI shows nothing.
+  /// AW3 — the questions that wait for the operator (`waits_for_you`): an
+  /// agent's answer takes none away. Optional: a pre-AW3 daemon omits it and
+  /// the UI shows nothing.
   ask_for_you?: number;
   /// Up to 20 live takes, newest first, each with its session's id. Absent
   /// when there are none, and from an older daemon.

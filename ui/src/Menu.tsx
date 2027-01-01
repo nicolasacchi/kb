@@ -35,6 +35,11 @@ export type MenuEntry = {
   hint?: string;
   attrs?: Record<string, string>;
   className?: string;
+  /**
+   * The item is a link to this address: a click with Ctrl, Shift or the middle button is the browser's (a new tab, a
+   * new window), any other one runs `onSelect`. Not for an item that can be disabled.
+   */
+  href?: string;
 };
 export type MenuItem = MenuEntry | { rule: true } | { heading: string };
 
@@ -208,9 +213,15 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
         e.preventDefault();
         list[list.length - 1]?.focus();
         break;
-      case "Enter":
       case " ":
-        // The focused item is a real button: its own click runs onSelect. Consumed, not re-implemented.
+        // A link has no click of its own for Space.
+        if (list[at] instanceof HTMLAnchorElement) {
+          e.preventDefault();
+          list[at].click();
+        }
+        break;
+      case "Enter":
+        // The focused item is a real button or link: its own click runs onSelect. Consumed, not re-implemented.
         break;
       default: {
         // Opt-in type-ahead only (menuHandlesKey is false for a letter otherwise).
@@ -278,26 +289,53 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
               );
             if (!isEntry(it)) return null;
             const caption = it.disabled ? it.reason : it.hint;
+            const shared = {
+              role: itemRole,
+              tabIndex: -1,
+              "data-kb-menu-item": "",
+              className: `kb-menu__item${it.tone === "danger" ? " kb-menu__item--danger" : ""}${it.className ? ` ${it.className}` : ""}`,
+              "aria-describedby": caption ? `${surfaceId}-${it.id}-reason` : undefined,
+              ...it.attrs,
+            };
+            const content = (
+              <>
+                {it.icon ? <span className="kb-menu__icon">{it.icon}</span> : null}
+                <span className="kb-menu__label">{it.label}</span>
+                {it.keys ? <Keycap text={it.keys} /> : null}
+              </>
+            );
             return (
               <div key={it.id} role="none" className="kb-menu__row">
-                <button
-                  type="button"
-                  role={itemRole}
-                  tabIndex={-1}
-                  data-kb-menu-item=""
-                  className={`kb-menu__item${it.tone === "danger" ? " kb-menu__item--danger" : ""}${it.className ? ` ${it.className}` : ""}`}
-                  disabled={it.disabled}
-                  aria-describedby={caption ? `${surfaceId}-${it.id}-reason` : undefined}
-                  {...it.attrs}
-                  onClick={(e) => {
-                    choose(e.detail > 0);
-                    it.onSelect();
-                  }}
-                >
-                  {it.icon ? <span className="kb-menu__icon">{it.icon}</span> : null}
-                  <span className="kb-menu__label">{it.label}</span>
-                  {it.keys ? <Keycap text={it.keys} /> : null}
-                </button>
+                {it.href === undefined ? (
+                  <button
+                    type="button"
+                    {...shared}
+                    disabled={it.disabled}
+                    onClick={(e) => {
+                      choose(e.detail > 0);
+                      it.onSelect();
+                    }}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <a
+                    {...shared}
+                    href={it.href}
+                    onClick={(e) => {
+                      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
+                        // Once the browser has followed the link.
+                        setTimeout(() => close(false), 0);
+                        return;
+                      }
+                      e.preventDefault();
+                      choose(e.detail > 0);
+                      it.onSelect();
+                    }}
+                  >
+                    {content}
+                  </a>
+                )}
                 {caption ? <span id={`${surfaceId}-${it.id}-reason`} className="kb-menu__reason">{caption}</span> : null}
               </div>
             );

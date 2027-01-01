@@ -14,7 +14,8 @@ import { describeLive } from "./activity";
 import { elsewhereRows, filterLive, helperRows, liveName, liveProject, orderLive, type TermSession } from "./elsewhere";
 import { RunBadge } from "./RunBadge";
 import { runningNow, runOfLive } from "./runState";
-import type { HubFilter } from "./termHub";
+import type { Scope } from "./scopeHere";
+import { NO_FILTER, type HubFilter } from "./termHub";
 import { useMoveIn } from "./useMoveIn";
 import "../../styles/terminalsHub.css";
 import "../../styles/terminalsHubPhone.css";
@@ -29,6 +30,7 @@ const NO_SNOOZES: ReadonlyMap<string, unknown> = new Map();
 export function ElsewhereGroup({
   terms = NO_TERMS,
   filter,
+  scope = null,
   now,
   phone,
   open = false,
@@ -38,6 +40,8 @@ export function ElsewhereGroup({
   /** The terminals of the caller: a session on one of their rows is not repeated here. */
   terms?: readonly TermSession[];
   filter?: HubFilter;
+  /** The project or group that the window is about. */
+  scope?: Scope | null;
   /** Epoch milliseconds, the page's clock tick. */
   now: number;
   phone: boolean;
@@ -53,7 +57,7 @@ export function ElsewhereGroup({
 }): ReactElement {
   const { rows, snoozed = NO_SNOOZES } = useLiveSessions();
   const moveIn = useMoveIn();
-  const keep = (list: LiveStatusRow[]): LiveStatusRow[] => (filter === undefined ? list : filterLive(list, filter));
+  const keep = (list: LiveStatusRow[]): LiveStatusRow[] => (filter === undefined && scope === null ? list : filterLive(list, filter ?? NO_FILTER, scope));
   const first = keep(everywhere ? orderLive(rows.filter((r) => runningNow(r) || r.place !== undefined)) : elsewhereRows(rows, terms));
   const helpers = everywhere ? [] : keep(helperRows(rows, terms));
   const n = helpers.length;
@@ -65,7 +69,7 @@ export function ElsewhereGroup({
         rows={first}
         id={id}
         testId="hub-elsewhere"
-        title={everywhere ? `Running now (${first.length})` : `Running elsewhere (${first.length})`}
+        title={everywhere ? `Running now (${first.length})` : `Running outside kb (${first.length})`}
         hint={
           everywhere
             ? "kb shows the state of these sessions but cannot type in them."

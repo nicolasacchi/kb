@@ -14,6 +14,8 @@ import { questionsText } from "./boards";
 import "./hubActions.css";
 
 const BOARDS = "Boards";
+const BEFORE_OFF = "Before you switch off";
+const BEFORE_OFF_PATH = "/terminals/_before-off";
 
 /** The questions on every board, and the acts of Dispatch that wait for a decision. Nothing when neither has one. */
 export function HubAsks(): ReactElement | null {
@@ -40,6 +42,7 @@ export function HubMore(): ReactElement {
   const navigate = useNavigate();
   const dispatch = useDispatchEnabled();
   const items: MenuItem[] = [
+    { id: "before-off", label: BEFORE_OFF, icon: <Icon.Stop aria-hidden="true" />, attrs: { "data-testid": "hub-before-off" }, onSelect: () => navigate(BEFORE_OFF_PATH) },
     { id: "boards", label: BOARDS, icon: <Icon.Slate aria-hidden="true" />, attrs: { "data-testid": "hub-boards" }, onSelect: () => navigate("/slates") },
   ];
   if (dispatch) {
@@ -68,6 +71,10 @@ export function MoreItems({ leave }: { leave: (then: () => void) => void }): Rea
   const dispatch = useDispatchEnabled();
   return (
     <>
+      <button type="button" className="kb-hubsheet__item" data-testid="hub-before-off" onClick={() => leave(() => void navigate(BEFORE_OFF_PATH))}>
+        <Icon.Stop aria-hidden="true" />
+        <span>{BEFORE_OFF}</span>
+      </button>
       <button type="button" className="kb-hubsheet__item" data-testid="hub-boards" onClick={() => leave(() => void navigate("/slates"))}>
         <Icon.Slate aria-hidden="true" />
         <span>{BOARDS}</span>

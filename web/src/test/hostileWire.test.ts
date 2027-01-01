@@ -14,18 +14,20 @@ import { cwdSuggestions } from "../lib/termLaunch";
 import { cwdBasename, cwdProject, resolveBinding } from "../terminal/binding";
 import { trustedOwner } from "../terminal/gridOwner";
 import { isEndedRow, resumeToken, rowActions } from "../terminal/hub/hubActions";
+import { noteProjects, outsideRows, scopeRows } from "../terminal/hub/scope";
 import { filterHub, hubFilterOptions, joinHub, needsYouIds, orderHub, termHarness, type HubPrefs } from "../terminal/hub/termHub";
 import { buildSwitcher } from "../terminal/switcher/switcherModel";
 import { isUnplaced } from "../terminal/hub/activity";
 import { groupHub, groupSummary } from "../terminal/hub/hubGroups";
-import { flattenSwitcher, groupSwitcher, stepTerm } from "../terminal/hub/switchModel";
+import { columnOrder } from "../terminal/hub/columnOrder";
+import { groupSheet, stepTerm } from "../terminal/hub/switchModel";
 import { endAllTargets } from "../terminal/hub/EndAllLive";
 import { miniModel } from "../terminal/rail/mini/miniModel";
 import { buildNow } from "../terminal/rail/now/nowModel";
 import { holdStale, newTermsMemory, presentTerms, releaseHeld } from "../terminal/useTerms";
 import { parseHubUrl } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
-import { NONE_VIEWED, deriveAttention, transitions, type AttnEvent, type AttnRow } from "../terminal/notify/derive";
+import { NONE_VIEWED, fold, transitions, type AttnEvent, type AttnRow } from "../terminal/notify/derive";
 import { __resetMarks, setMarks, type TermMarks } from "../terminal/notify/attention";
 import { attentionTotal, finishedUnseenCount } from "../terminal/notify/attentionCount";
 import { eventLabel, eventTag, eventText, eventUrl } from "../terminal/notify/notifyText";
@@ -63,8 +65,8 @@ function consumeNotify(rows: TermRow[], texts: string[]): void {
     // Nothing on screen, and the first terminal on screen (a page shows one or two).
     for (const viewed of [NONE_VIEWED, new Set(rows[0] ? [rows[0].id] : [])]) {
       const events: AttnEvent[] = [
-        ...deriveAttention(null, after, viewed).events,
-        ...deriveAttention(before, after, viewed).events,
+        ...fold(transitions(null, after, viewed)),
+        ...fold(transitions(before, after, viewed)),
         ...transitions(before, after, viewed),
         // A summary event (more than MAX_INDIVIDUAL) and the plain kinds, for the wording.
         { kind: "summary", count: 5, asks: 2, finished: 3 },
@@ -94,8 +96,10 @@ function consume(rows: TermRow[]): string[] {
   consumeNotify(rows, texts);
   const hub = joinHub(rows, [], PREFS);
   const ordered = orderHub(hub).rows;
-  filterHub(hub, { project: null, harness: null, needs: true });
-  filterHub(hub, { project: "unknown", harness: "omp", needs: false });
+  filterHub(hub, { harness: null, needs: true });
+  filterHub(hub, { harness: "omp", needs: false });
+  noteProjects(hub);
+  for (const scope of [{ project: "unknown" }, { group: "g_0123456789ab" }]) outsideRows(hub, scopeRows(hub, scope));
   hubFilterOptions(hub);
   needsYouIds(ordered);
   for (const h of hub) {
@@ -108,8 +112,8 @@ function consume(rows: TermRow[]): string[] {
   for (const g of groupHub(hub)) {
     texts.push(g.project, groupSummary(g.counts));
   }
-  groupSwitcher(hub, hub[0]?.project ?? null);
-  flattenSwitcher(hub, hub[0]?.term.id ?? null);
+  groupSheet(hub, hub[0]?.project ?? null);
+  columnOrder(hub);
   stepTerm(hub, hub[0]?.term.id ?? null, 1, "live");
   stepTerm(hub, null, -1, "needs");
   endAllTargets(hub);

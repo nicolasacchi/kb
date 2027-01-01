@@ -14,7 +14,8 @@ vi.mock("./ConfirmProvider", () => ({
   useConfirmOptional: () => (confirmHost ? confirmMock : null),
 }));
 
-import { EndTerminalButton, NOT_ANSWERING_END, endConfirm, endWord, type EndTarget } from "./TermControls";
+import { noteOpenRuns } from "../terminal/convview/openRuns";
+import { RUNS_END_TOO, EndTerminalButton, NOT_ANSWERING_END, endConfirm, endWord, type EndTarget } from "./TermControls";
 
 type Call = { method: string; url: string; intent: string | null; hasBody: boolean };
 let calls: Call[];
@@ -74,6 +75,20 @@ describe("EndTerminalButton without a confirm host", () => {
 });
 
 describe("End terminal", () => {
+  it("says that the commands under its answers end too, only when there are some", async () => {
+    confirmMock.mockResolvedValue(false);
+    mount();
+    noteOpenRuns("t1", 1);
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    expect(confirmMock.mock.calls[0][0].body).toContain(RUNS_END_TOO);
+    noteOpenRuns("t1", 0);
+    await waitFor(() => expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(2));
+    expect(confirmMock.mock.calls[1][0].body).not.toContain(RUNS_END_TOO);
+  });
+
   it("opens the confirm first and sends nothing before the answer", async () => {
     let resolve: (v: boolean) => void = () => {};
     confirmMock.mockImplementation(() => new Promise<boolean>((r) => (resolve = r)));

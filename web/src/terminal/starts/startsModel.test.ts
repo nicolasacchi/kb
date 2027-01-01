@@ -159,6 +159,14 @@ describe("the door's project", () => {
     expect(doorProject({ term: "t" }, answer, [mkTerm("t", { cwd: "/w/c-two", project: "c" })])?.id).toBe("p-c");
   });
 
+  it("of an address is its id first: another project can have that word for its name", () => {
+    const labelled = mkStarts([mkProject("shop", { id: "p-1", cwd: "/w/one" }), mkProject("The shop", { id: "shop", cwd: "/w/two" })]);
+    expect(doorProject({ project: "shop" }, labelled, [])?.cwd).toBe("/w/two");
+    expect(doorProject({ term: "t" }, labelled, [mkTerm("t", { cwd: "/t/copy", project: "shop" })])?.cwd).toBe("/w/two");
+    // Without an id of that word the name still finds it.
+    expect(doorProject({ project: "The shop" }, labelled, [])?.cwd).toBe("/w/two");
+  });
+
   it("that the daemon does not know yet is made from the terminal: its folder, its tool, its screen", () => {
     const t = mkTerm("t", { cwd: "/w/new", harness: "omp", renderer: "fullscreen" });
     const r = rows({ term: "t" }, [t], { canFullscreen: ["omp"] });

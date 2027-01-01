@@ -35,7 +35,7 @@ import { Icon } from "@kb/ui/icons";
 import { PanelBody, PanelHandle, PanelTabs, type PanelTab } from "@kb/ui/SidePanel";
 import { useKeyboardInset } from "@kb/ui/useKeyboardOpen";
 import { usePhonePanel } from "../hooks/useIsMobile";
-import { isRailTabId, railTabs, type RailTabId } from "./rail/registry";
+import { isRailTabId, railTabs, showPanelsLabel, useClosedPanelQuestions, type RailTabId } from "./rail/registry";
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
 import { MiniRail } from "./rail/mini/MiniRail";
 import { JustAttachedCard } from "./files/JustAttached";
@@ -48,7 +48,7 @@ import "./rail/registerTabs";
 import { announceLayout } from "./layoutSignal";
 import type { SideMode } from "./paneRoom";
 import { RAIL_MINI_KEY, RAIL_OPEN_KEY, readRail, writeChoice } from "./sideChoice";
-import { chooseSide, useSideRoom } from "./usePaneRoom";
+import { chooseSide, usePanelRoom } from "./usePaneRoom";
 import { useTerminalScrollLock } from "./useScrollPin";
 import { useDropGuard } from "./attach/useDropGuard";
 import "./termShell.css";
@@ -88,9 +88,11 @@ export interface TermShellProps {
 
 export const RAIL_TAB_KEY = "kb-term-rail-tab";
 
+/** The stored tab. What the Board tab had is in Now; one that is no tab, or is none any more ("commands"), is the first choice again. */
 function readTab(): RailTabId {
   try {
     const v = window.localStorage.getItem(RAIL_TAB_KEY);
+    if (v === "board") return "now";
     return isRailTabId(v) ? v : "conversation";
   } catch {
     return "conversation";
@@ -105,8 +107,6 @@ const TAB_ICON: Record<RailTabId, (p: { "aria-hidden": true }) => ReactElement> 
   changes: (p) => <Icon.Branch {...p} />,
   files: (p) => <Icon.Folder {...p} />,
   knowledge: (p) => <Icon.Facts {...p} />,
-  board: (p) => <Icon.Slate {...p} />,
-  commands: (p) => <Icon.Commands {...p} />,
 };
 
 /** The registered tabs as the side panel's; `node` stays with the shell. A count of what runs is calm: nobody waits. */
@@ -119,6 +119,42 @@ const panelTabs = (): Tab[] =>
     badgeTone: badgeKind === "running" ? "ok" : "warn",
     attrs: { "data-testid": `term-tab-${t.id}` },
   }));
+
+/** The phone's handle. While the panels are closed it says how many questions wait. */
+function Handle({ open, name, controls, onToggle }: { open: boolean; name: string | undefined; controls: string; onToggle: () => void }): ReactElement {
+  const questions = useClosedPanelQuestions();
+  return (
+    <PanelHandle
+      open={open}
+      onToggle={onToggle}
+      label={open ? `Hide panels, ${name ?? ""}` : showPanelsLabel(questions)}
+      controls={controls}
+      name={open ? name : undefined}
+      badge={open ? undefined : questions}
+      className="kb-termshell__handle"
+      attrs={{ "data-testid": "term-sheet-handle" }}
+    />
+  );
+}
+
+/** The shell's own bar's button, where no title bar has it. */
+function PanelsToggle({ open, controls, onToggle }: { open: boolean; controls: string; onToggle: () => void }): ReactElement {
+  const questions = useClosedPanelQuestions();
+  return (
+    <button
+      type="button"
+      className="kb-termshell__toggle"
+      data-testid="term-rail-toggle"
+      aria-expanded={open}
+      aria-controls={controls}
+      aria-label={!open && questions > 0 ? showPanelsLabel(questions) : undefined}
+      onClick={onToggle}
+    >
+      {open ? "Hide panels" : "Show panels"}
+      {!open && questions > 0 ? <span className="kb-panel__badge kb-panel__badge--inline">{questions}</span> : null}
+    </button>
+  );
+}
 
 /** Where focus lands after a rail control replaced itself (the control it was on is gone). */
 type RailFocus = "expand" | "shrink" | "tab" | "toggle";
@@ -151,7 +187,7 @@ export function TermShell(props: TermShellProps): ReactElement {
   const railId = `${idBase}-rail`;
   // A rail control that replaces itself hands focus to its counterpart (see the effect below).
   const focusNext = useRef<RailFocus | null>(null);
-  const mode = useSideRoom("right", chosen, {
+  const mode = usePanelRoom(chosen, {
     phone,
     element: () => document.getElementById(railId),
     onOwnChange: (shrunk) => {
@@ -331,7 +367,7 @@ export function TermShell(props: TermShellProps): ReactElement {
 
   const panels = (end?: ReactElement): ReactElement => (
     <Fragment key={termId}>
-      <PanelTabs tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} label="Terminal panels" end={end} />
+      <PanelTabs tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} label="Terminal panels" tight end={end} />
       {current ? (
         <PanelBody idBase={idBase} active={current.id} className="kb-termshell__panel">
           {current.node}
@@ -349,18 +385,7 @@ export function TermShell(props: TermShellProps): ReactElement {
         {inHeader ? null : (
           <div className="kb-termshell__bar">
             <div className="kb-termshell__head">{props.header}</div>
-            {phone ? null : (
-              <button
-                type="button"
-                className="kb-termshell__toggle"
-                data-testid="term-rail-toggle"
-                aria-expanded={open}
-                aria-controls={railId}
-                onClick={toggleRail}
-              >
-                {open ? "Hide panels" : "Show panels"}
-              </button>
-            )}
+            {phone ? null : <PanelsToggle open={open} controls={railId} onToggle={toggleRail} />}
           </div>
         )}
         {/* Phone: the panel's own modal Sheet is portaled to body, above in-flow shell
@@ -421,15 +446,7 @@ export function TermShell(props: TermShellProps): ReactElement {
             }}
           >
             {/* The name shows only where the strip has no room for it (sheetTouch.css). */}
-            <PanelHandle
-              open={sheetOpen}
-              onToggle={() => setSheetOpen(!sheetOpen)}
-              label={sheetOpen ? `Hide panels, ${current?.label ?? ""}` : "Show panels"}
-              controls={`${idBase}-sheet`}
-              name={sheetOpen ? current?.label : undefined}
-              className="kb-termshell__handle"
-              attrs={{ "data-testid": "term-sheet-handle" }}
-            />
+            <Handle open={sheetOpen} name={current?.label} controls={`${idBase}-sheet`} onToggle={() => setSheetOpen(!sheetOpen)} />
             {sheetOpen ? (
               <div className="kb-termshell__sheet-body" id={`${idBase}-sheet`}>
                 {panels()}

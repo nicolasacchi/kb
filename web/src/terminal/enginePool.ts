@@ -365,10 +365,10 @@ export function forgetMissing(present: ReadonlySet<string>): void {
   changed();
 }
 
-/** The held terminal that was on screen most recently, other than `termId`. */
-export function lastShownOther(termId: string): string | null {
+/** The held terminal that was on screen most recently, other than `termId`; with `may`, of those it says yes to. */
+export function lastShownOther(termId: string, may: (id: string) => boolean = () => true): string | null {
   let last: Entry | null = null;
-  for (const e of pool.values()) if (e.termId !== termId && (last === null || e.shownAt > last.shownAt)) last = e;
+  for (const e of pool.values()) if (e.termId !== termId && may(e.termId) && (last === null || e.shownAt > last.shownAt)) last = e;
   return last?.termId ?? null;
 }
 

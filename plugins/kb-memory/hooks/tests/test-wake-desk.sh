@@ -73,7 +73,7 @@ wake() {
 
 echo "== kb-wake.sh sentence on kb desk =="
 
-WANT='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and it appears there too.'
+WANT='To show him a page or a note: `kb desk offer FILE --as NAME --kb KB` (HTML or Markdown). It appears in the Files tab of this terminal; offer it again under the same NAME to replace it. A picture or another file: save it in the working folder and name it in your answer, and it appears there too.'
 
 SHORT="${WANT/ --kb KB/}"
 

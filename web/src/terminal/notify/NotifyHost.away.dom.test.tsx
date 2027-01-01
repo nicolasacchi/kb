@@ -229,6 +229,93 @@ describe("a system notification", () => {
   });
 });
 
+describe("windows of a project or a group", () => {
+  const G = "g_0123456789ab";
+  const said = (): string[] => toastInfo.mock.calls.map((c) => c[0] as string);
+  const two = [term("a", { project: "alpha" }), term("b", { project: "beta", group: G, group_name: "Fonts" })];
+
+  it("the toast is in the window of the one that asks, not in the one he is in; the marks are in both", async () => {
+    focused = true;
+    state.terms = two;
+    const change = await open("/terminals/a?project=alpha");
+    const close = locks.open({ id: "z", hub: true, scope: "project:beta", covers: false });
+    await change(ASKS);
+    expect(said()).toEqual([]);
+    expect(peekMarks().b?.asks).toBe(true);
+    // With that window closed it is said here.
+    close();
+    await change([lv("a"), lv("b")]);
+    await change(ASKS);
+    expect(said()).toEqual(["Title b (beta) needs you"]);
+  });
+
+  it("this window says what is its own, of a burst too, each with its count", async () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    state.terms = ids.map((i) => term(i, { project: i === "a" ? "alpha" : "beta" }));
+    state.live = ids.map((i) => lv(i));
+    const change = await open("/terminals?project=beta");
+    locks.open({ id: "0", hub: true, scope: "project:alpha", covers: false });
+    await change(ids.map((i) => lv(i, { blocked: true })));
+    expect(said()).toEqual(["4 terminals need attention"]);
+    expect(bodies()).toEqual(["4 terminals need attention"]);
+  });
+
+  it("the notification comes from the window of its group", async () => {
+    state.terms = two;
+    locks.open({ id: "0", hub: true });
+    locks.open({ id: "1", hub: true, scope: "project:beta", covers: false });
+    const change = await open(`/terminals?group=${G}`);
+    await change([lv("a", { blocked: true }), lv("b", { blocked: true })]);
+    expect(bodies()).toEqual(["Title b (beta) needs you"]);
+  });
+
+  it("on a document he reads, the toast is there: nothing else on that page would say it", async () => {
+    focused = true;
+    state.terms = two;
+    locks.open({ id: "0", hub: true, scope: "project:beta", covers: false });
+    const change = await open("/d/kb/x");
+    await change(ASKS);
+    expect(said()).toEqual(["Title b (beta) needs you"]);
+  });
+
+  it("a question that was answered before the windows were asked has no toast", async () => {
+    focused = true;
+    const change = await open("/terminals/a");
+    let answer = (): void => undefined;
+    vi.spyOn(locks, "query").mockImplementation(async () => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return { held: [...locks.held], pending: [] };
+    });
+    await change(ASKS);
+    await change([lv("a"), lv("b")]);
+    answer();
+    await act(settle);
+    expect(said()).toEqual([]);
+  });
+
+  it("what an agent told is said once too", async () => {
+    state.terms = two;
+    locks.open({ id: "0", hub: true, scope: "project:alpha", covers: false });
+    const change = await open(`/terminals?group=${G}`);
+    const told = { told: { text: "It is live", at_unix: 9 } };
+    await change([lv("a", told), lv("b", told)]);
+    expect(said()).toEqual(["Title b (beta): It is live"]);
+    expect(bodies()).toEqual(["Title b (beta): It is live"]);
+  });
+
+  it("a page tells what its address says it is about, and whether its column says who waits elsewhere", async () => {
+    await open("/terminals/a?project=alpha");
+    expect(locks.pages()).toEqual([expect.objectContaining({ scope: "project:alpha", covers: false, seen: true })]);
+    cleanup();
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), media: q, addEventListener() {}, removeEventListener() {} }));
+    await open("/terminals/a?project=alpha");
+    expect(locks.pages()).toEqual([expect.objectContaining({ scope: "project:alpha", covers: true })]);
+    cleanup();
+    await open("/search?project=alpha");
+    expect(locks.pages()).toEqual([expect.objectContaining({ scope: "", covers: true })]);
+  });
+});
+
 describe("what a page tells the others", () => {
   it("follows the focus and what it shows, and ends with the page", async () => {
     await open("/terminals/a");

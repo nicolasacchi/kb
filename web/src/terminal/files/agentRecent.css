@@ -1,8 +1,0 @@
-/* FILERECENT — "Changed in this folder". Tokens only; one column. */
-.kb-agentrecent__dir {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}

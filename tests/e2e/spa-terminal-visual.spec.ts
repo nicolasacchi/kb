@@ -4,12 +4,16 @@ import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openMore } from "./fixtures/phone-more";
 import { agentsAnswer, mockAgents } from "./fixtures/agents-mock";
 import { awaitFitSettled } from "./fixtures/term-fit";
+import { act, mockKnowledge, openMemory } from "./fixtures/knowledge-tab";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
 // seeds the pref on (PHIN0 and friends) still wins because it runs after this one.
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
+  await page.addInitScript(() => {
+    // Playwright runs this in every frame; one that may do nothing has no storage.
+    if (window === window.top) window.localStorage.setItem("kb.term.phoneDirect", "0");
+  });
 });
 
 // BSNAP -- visual baselines for the web terminal page over the fake-terminal
@@ -21,8 +25,8 @@ test.beforeEach(async ({ page }) => {
 // Every network read the page makes for a surface is
 // mocked with synthetic values, and the clock is FIXED (Date only: pausing it
 // would freeze the stream and the sheet, which run on timers).
-// TERMUI: every desktop shot shows the 44 px rail of tiles at the left
-// (nothing is stored for the switcher column, so it is collapsed) and the title
+// TERMUI: every desktop shot shows the small column of terminals at the left
+// (84 px: nothing is stored for its width) and the title
 // bar's state pill; `desktop-rail-mini` pins the right rail's 44 px strip.
 
 // Tighter than the config-wide 0.02, like spa-visual.
@@ -171,21 +175,25 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
       tried: [],
     },
   });
-  // Knowledge
-  await json(page, new RegExp(`/api/sessions/${SID}/recalls`), {
-    recalls: [
-      { kb: "mem", id: "a", title: "ranked memory", source_relative: "m/a.html", used: false, pos: 2 },
-      { kb: "mem", id: "b", title: "unranked memory", source_relative: "m/b.html", used: false },
+  // Knowledge; the documents of the session are in Files, under "For you".
+  await mockKnowledge(
+    page,
+    T0,
+    (w) => {
+      w.mems.orders.about.verdicts = [{ verdict: "not_here", project: "demo", by: "you", at: T0 - 600 }];
+    },
+    "demo",
+  );
+  await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
+  await json(page, new RegExp(`/api/sessions/${SID}/memories`), {
+    memories: [
+      { id: "w", kb: "mem", title: "written", path: "/x", source_relative: "m/w.html", mtime_unix: T0 - 7200 },
+      { id: "d", kb: "mem", title: "Synthetic plan", path: "/y", source_relative: "handoff/plan.html", mtime_unix: T0 - 600 },
+      { id: "s", kb: "mem", title: "A synthetic saved memory", path: "/z", source_relative: "facts/s.md", kb_salience: 0.5, mtime_unix: T0 - 900 },
     ],
   });
-  await json(page, new RegExp(`/api/sessions/${SID}/memories`), { memories: [{ id: "w", kb: "mem", title: "written", path: "/x", source_relative: "m/w.html" }] });
-  await json(page, new RegExp(`/api/sessions/${SID}/research`), { research: [{ kind: "web", query: "a query" }] });
-  await json(page, /\/api\/memory\/recall/, {
-    ms: 1,
-    hits: [{ id: "h1", kb: "mem", title: "line one\nline two", source_relative: "m/h1.html", score: 1, salience: 1, pinned: false, path: "/p" }],
-  });
-  // Files: the Pictures section reads the turns view; a null-sha reference
-  // renders a caption tile (no media request), so the golden is deterministic.
+  // Files: "For you" reads the turns view; a picture without a hash cannot be read, so it is not listed and nothing
+  // asks for it.
   await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("fields") !== "turns") return route.fallback();
@@ -270,11 +278,52 @@ type Open = {
   theme?: "dark" | "light";
   rail?: "open" | "mini" | "closed";
   tab?: string;
+  /** The board of `mockBusyBoard`. */
+  busyBoard?: boolean;
   /** Extra `installFakeTerminal` options (exitCode, tailText, ...). */
   fake?: Record<string, unknown>;
   /** The pane phase to wait for before the buffer settles (default "live"). */
   expectPhase?: string;
 };
+
+const OTHER = "synthetic-other";
+
+/** NOW2: a board with two questions for the operator, what another terminal took, and two of his notes. */
+async function mockBusyBoard(page: Page): Promise<void> {
+  const row = (over: Record<string, unknown>) => ({
+    cwd: "/synthetic", started_unix: T0 - 7200, resume_sid: null, pane_pid: 1, cols: 120, rows: 40, bracket_paste_flag: false, pane_dead: false, exit_code: null,
+    grid_owner: null, conf_version: 1, anchor_pid: null, stale: false, state: "working", blocked: false, ...over,
+  });
+  await page.route("**/api/terms", (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const terms = [row({ id: TERM_ID, harness: "claude", session_id: SID }), row({ id: "t-took", harness: "omp", session_id: OTHER, pane_pid: 2 }), row({ id: "t-plain", harness: "claude", session_id: null, pane_pid: 3 })];
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terms }) });
+  });
+  const agent = (harness: string, sid: string) => ({ origin: "agent", harness, session_id: sid, session_short: sid.slice(0, 4), tag: `${harness}/${sid.slice(0, 4)}` });
+  const you = { origin: "human", harness: "spa", session_short: "", tag: "you" };
+  const ask = { to: "you", waits_for_you: true };
+  await json(page, /\/api\/slates\/demo\?view=board/, {
+    slug: "demo",
+    head_seq: 9,
+    topics: [],
+    folded_found_idea: 0,
+    sections: {
+      now: [],
+      hand: [],
+      found_idea: [],
+      tried: [],
+      ask: [
+        slateBase(3, "ask", { ...ask, who: agent("claude", SID), line: "which page goes first? going with the short one, ok, or the long one?" }),
+        slateBase(4, "ask", { ...ask, who: agent("omp", "synthetic-gone"), age_secs: 3 * 86_400, author_ended: true, body: "The rest of the question.", line: "free shipping from 50 or from 80? default: 50" }),
+      ],
+      take: [slateBase(5, "take", { who: agent("omp", OTHER), age_secs: 7200, liveness: "live", subject: "shop/order.ts", line: "the total with two discounts" })],
+      warn: [
+        slateBase(6, "warn", { who: you, age_secs: 9 * 86_400, line: "The test server is slow: run one test at a time." }),
+        slateBase(7, "warn", { who: you, age_secs: 7200, line: "Do not touch the live shop until Friday." }),
+      ],
+    },
+  });
+}
 
 /** Mock, fix the clock, open the terminal page and wait until it is still. */
 async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {}): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
@@ -291,8 +340,10 @@ async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {
     ...(o.fake ?? {}),
   });
   await mockAll(page, { blocked: o.blocked ?? false });
+  if (o.busyBoard) await mockBusyBoard(page);
   await page.addInitScript(
     ([theme, rail, tab]) => {
+      if (window !== window.top) return;
       localStorage.setItem("kb:prefs", JSON.stringify({ theme }));
       localStorage.setItem("kb-term-rail-open", rail === "closed" ? "0" : "1");
       // The right rail's visible mode: the 44 px strip when "1" (it applies whenever the rail is not closed).
@@ -337,18 +388,19 @@ async function settle(page: Page): Promise<void> {
 }
 
 /** Masks: values that move with wall time or daemon state, not with styling. */
-function masks(page: Page): Locator[] {
+function masks(page: Page, times: Locator = page.locator("time")): Locator[] {
   return [
     // Phone pane text is hidden in place by HIDE_CURSOR (not masked): the phone
     // shots pin the chrome (header, sheet, key bar, dock), not pane text.
     // Daemon-status indicator in the Spine follows what earlier specs left behind.
     page.locator(".kb-statusind"),
     // Any rendered <time> is a relative age.
-    page.locator("time"),
+    times,
   ];
 }
 
-async function shot(page: Page, name: string): Promise<void> {
+/** `times`: of a layer over the page its own, or the masks of what is behind it would be drawn over it. */
+async function shot(page: Page, name: string, times: Locator = page.locator("time")): Promise<void> {
   await settle(page);
   // A banner or a focused row can scroll the page; every golden starts at the top.
   await page.evaluate(() => {
@@ -358,10 +410,10 @@ async function shot(page: Page, name: string): Promise<void> {
     document.scrollingElement?.scrollTo(0, 0);
   });
   await page.waitForTimeout(100);
-  await expect(page).toHaveScreenshot(name, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page) });
+  await expect(page).toHaveScreenshot(name, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page, times) });
 }
 
-const TABS = ["conversation", "changes", "board", "knowledge", "files", "commands", "now"] as const;
+const TABS = ["conversation", "changes", "knowledge", "files", "now"] as const;
 
 test.describe("BSNAP terminal page (desktop 1280x720)", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
@@ -387,6 +439,63 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
       await shot(page, `desktop-rail-${tab}.png`);
     });
   }
+
+  test("files tab: For you, light", async ({ page }) => {
+    await openTerminal(page, "desktop", { theme: "light", tab: "files" });
+    await expect(page.locator(id("foryou-row"))).toHaveCount(2, { timeout: 20_000 });
+    await shot(page, "desktop-rail-files-light.png");
+  });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`files tab: You sent, and Add open, ${theme}`, async ({ page }) => {
+      await openTerminal(page, "desktop", { theme, tab: "files", fake: { fileDelete: true } });
+      await page.locator("#files-list-sent").click();
+      await expect(page.locator(id("sent-row"))).toHaveCount(1, { timeout: 20_000 });
+      await page.locator(id("files-add")).click();
+      await shot(page, theme === "dark" ? "desktop-rail-files-sent.png" : "desktop-rail-files-sent-light.png");
+    });
+  }
+
+  test("files tab: a web page of the folder, drawn, light", async ({ page }) => {
+    await openTerminal(page, "desktop", { theme: "light", tab: "files" });
+    const entry = { name: "report.html", kind: "file", bytes: 120, mtime_unix: T0 - 3600, hidden: false };
+    await page.route(`**/api/terms/${TERM_ID}/ls?root=cwd*`, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ root: "cwd", dir: "/work/synthetic", entries: [entry], truncated: false, skipped: 0 }) }));
+    await page.route(`**/api/terms/${TERM_ID}/file?*`, (r) => r.fulfill({ status: 200, contentType: "application/octet-stream", body: "<!doctype html><title>Synthetic</title><h1>Synthetic report</h1><p>One line of a page.</p>" }));
+    await page.locator(id("files-all")).click();
+    await page.locator(`${id("files-entry")} [data-act="name"]`).click({ timeout: 20_000 });
+    await expect(page.frameLocator(id("see-page")).getByRole("heading", { name: "Synthetic report" })).toBeVisible({ timeout: 20_000 });
+    await shot(page, "desktop-files-page-light.png", page.locator("dialog[open] time"));
+  });
+
+  test("files tab: all files of the project, one open", async ({ page }) => {
+    await openTerminal(page, "desktop", { tab: "files" });
+    await page.route(`**/api/terms/${TERM_ID}/file?*`, (r) => r.fulfill({ status: 200, contentType: "application/octet-stream", body: "synthetic line one\nsynthetic line two\n" }));
+    await page.locator(id("files-all")).click();
+    await page.locator(`${id("files-entry")} [data-act="name"]`).click({ timeout: 20_000 });
+    await expect(page.locator(id("see-body"))).toContainText("synthetic line two", { timeout: 20_000 });
+    await shot(page, "desktop-files-project.png", page.locator("dialog[open] time"));
+  });
+
+  // KNOW2: an open memory with its answers, one that is set aside, and the list of those.
+  for (const theme of ["dark", "light"] as const) {
+    test(`knowledge tab: a memory is open, ${theme}`, async ({ page }) => {
+      await openTerminal(page, "desktop", { theme, tab: "knowledge" });
+      const row = await openMemory(page, "port");
+      await act(row, "not").click();
+      await shot(page, `desktop-knowledge-open-${theme}.png`);
+    });
+  }
+  test("knowledge tab: set aside, and the list of those", async ({ page }) => {
+    await openTerminal(page, "desktop", { tab: "knowledge" });
+    const row = await openMemory(page, "port");
+    await act(row, "not").click();
+    await act(row, "wrong").click();
+    await expect(page.getByRole("button", { name: "Set aside 2" })).toBeVisible();
+    await shot(page, "desktop-knowledge-wrong.png");
+    await page.getByRole("button", { name: "Set aside 2" }).click();
+    await expect(page.locator(`${id("kn-aside-rows")} ${id("kn-row")}`)).toHaveCount(2);
+    await shot(page, "desktop-knowledge-aside.png");
+  });
 
   // AGENTVIEW: the Agents tab with a workflow at work, and one agent of each end at a glance. The list and the page of an
   // agent carry their own clock (`as_of_unix`), and the page's stands still: every time in them is fixed.
@@ -424,7 +533,7 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
     await shot(page, "desktop-needs-banner.png");
   });
 
-  // TERMUI: the right rail shrunk to its 44 px strip (state, context ring, the eight tab icons, Hide).
+  // TERMUI: the right rail shrunk to its 44 px strip (state, context ring, the six tab icons, Hide).
   test("rail shrunk to the mini strip", async ({ page }) => {
     await openTerminal(page, "desktop", { rail: "mini" });
     await expect(page.locator(id("term-shell"))).toHaveAttribute("data-rail", "mini");
@@ -626,16 +735,15 @@ for (const vp of [
   test.describe(`BSNAP VISFIX layout (desktop ${vp.w}x${vp.h})`, () => {
     test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
 
-    // D1: the collapsed switcher column owns a gutter; nothing sits under it. TERMUI: collapsed is the 44 px
-    // rail (the handle over one tile per terminal) at both widths, where it was a 25 px handle alone.
-    test("the collapsed Terminals column overlaps neither the pane title nor the title bar's buttons", async ({ page }) => {
+    // D1: the small column of terminals owns a gutter; nothing sits under it.
+    test("the small Terminals column overlaps neither the pane title nor the title bar's buttons", async ({ page }) => {
       await openBlocked(page, "open");
-      await expect(page.locator(id("hub-switch-toggle"))).toHaveAttribute("aria-expanded", "false");
-      await expect(page.locator(id("hub-rail-mark"))).toHaveCount(1);
+      await expect(page.locator(id("hub-frame"))).toHaveAttribute("data-level", "1");
+      await expect(page.locator(id("switch-row"))).toHaveCount(1);
       const toggle = await box(page, id("hub-switch-toggle"));
       const side = await box(page, ".kb-hubframe__side");
-      const mark = await box(page, id("hub-rail-mark"));
-      expect(Math.abs(side.width - 44), `side column width ${side.width}`).toBeLessThanOrEqual(1);
+      const mark = await box(page, id("switch-row"));
+      expect(Math.abs(side.width - 84), `side column width ${side.width}`).toBeLessThanOrEqual(1);
       const buttons = page.locator(`${id("kb-term-bar")} button`);
       const count = await buttons.count();
       expect(count, "the title bar has its icon verbs").toBeGreaterThan(3);
@@ -705,8 +813,8 @@ test.describe("BSNAP VISFIX layout (desktop 1280x720, banner shown)", () => {
     });
   }
 
-  // D2: all eight tabs are reachable inside the rail's box; the selected one is scrolled into view.
-  test("each of the eight rail tabs is fully inside the rail once selected", async ({ page }) => {
+  // D2: all six tabs are reachable inside the rail's box; the selected one is scrolled into view.
+  test("each of the six rail tabs is fully inside the rail once selected", async ({ page }) => {
     await openBlocked(page, "open");
     for (const tab of [...TABS, "agents"]) {
       await page.locator(id(`term-tab-${tab}`)).click();
@@ -831,11 +939,87 @@ for (const vp of [
       await shot(page, `${tag}-sheet-conversation.png`);
     });
 
+    test("sheet open, Knowledge tab, a memory with its answers", async ({ page }) => {
+      await openTerminal(page, "phone", { tab: "knowledge" });
+      await page.locator(id("term-sheet-handle")).click();
+      const row = await openMemory(page, "port");
+      await act(row, "not").click();
+      // The answers come up under the pointer: a finger does not rest there.
+      await page.mouse.move(0, 0);
+      // The time of the last turn is scrolled away: its mask would be drawn over the sheet.
+      await shot(page, `${tag}-sheet-knowledge.png`, page.locator("dialog[open] time"));
+    });
+
+    if (tag === "phone-390x844") {
+      test("sheet open, Knowledge tab, a memory with its answers, light", async ({ page }) => {
+        await openTerminal(page, "phone", { theme: "light", tab: "knowledge" });
+        await page.locator(id("term-sheet-handle")).click();
+        const row = await openMemory(page, "port");
+        await act(row, "not").click();
+        await page.mouse.move(0, 0);
+        await shot(page, `${tag}-sheet-knowledge-light.png`, page.locator("dialog[open] time"));
+      });
+    }
+
+    test("sheet open on the Files tab", async ({ page }) => {
+      await openTerminal(page, "phone", { tab: "files" });
+      await page.locator(id("term-sheet-handle")).click();
+      await expect(page.locator(id("foryou-row"))).toHaveCount(2, { timeout: 20_000 });
+      await shot(page, `${tag}-sheet-files.png`);
+    });
+
+    if (tag === "phone-390x844") {
+      for (const theme of ["dark", "light"] as const) {
+        test(`sheet open on the Files tab: You sent, ${theme}`, async ({ page }) => {
+          await openTerminal(page, "phone", { theme, tab: "files", fake: { fileDelete: true } });
+          await page.locator(id("term-sheet-handle")).click();
+          await page.locator("#files-list-sent").click();
+          await expect(page.locator(id("sent-row"))).toHaveCount(1, { timeout: 20_000 });
+          await shot(page, `${tag}-sheet-files-sent-${theme}.png`);
+        });
+      }
+    }
+
     test("needs-you banner", async ({ page }) => {
       await openTerminal(page, "phone", { blocked: true });
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
       await shot(page, `${tag}-needs-banner.png`);
+    });
+  });
+}
+
+// NOW2: what the Now tab takes from the project's board, in both themes. The desktop picture is the whole tab, in a
+// window high enough for it; the phone's are the sheet as it opens, and its notes.
+for (const theme of ["dark", "light"] as const) {
+  test.describe(`BSNAP the board in Now, ${theme}`, () => {
+    test.describe("desktop", () => {
+      test.use({ viewport: { width: 1280, height: 2200 }, reducedMotion: "reduce" });
+      test("the whole tab", async ({ page }) => {
+        await openTerminal(page, "desktop", { theme, tab: "now", busyBoard: true });
+        await expect(page.locator(id("now-q"))).toHaveCount(2, { timeout: 20_000 });
+        await expect(page.locator(id("now-note"))).toHaveCount(2);
+        await expect(page.locator(id("now-queue-body"))).toBeVisible();
+        // "may have ended" and the age are both on the page, not behind the dots.
+        for (const line of await page.locator(id("now-q-line")).all()) {
+          expect(await line.evaluate((el) => el.scrollHeight - el.clientHeight + el.scrollWidth - el.clientWidth), "a cut line").toBeLessThanOrEqual(1);
+        }
+        await settle(page);
+        await expect(page.locator(id("now-rail"))).toHaveScreenshot(`desktop-now-board-${theme}.png`, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page) });
+      });
+    });
+    test.describe("phone", () => {
+      test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+      test("the questions, and the notes", async ({ page }) => {
+        await openTerminal(page, "phone", { theme, tab: "now", busyBoard: true });
+        await page.locator(id("term-sheet-handle")).click();
+        await expect(page.locator(id("now-q"))).toHaveCount(2, { timeout: 20_000 });
+        await expect(page.locator(id("now-note"))).toHaveCount(2);
+        await expect(page.locator(id("now-queue-body"))).toBeAttached();
+        await shot(page, `phone-390x844-now-board-${theme}.png`);
+        await page.locator(id("now-notes")).evaluate((el) => el.scrollIntoView({ block: "end" }));
+        await shot(page, `phone-390x844-now-notes-${theme}.png`);
+      });
     });
   });
 }

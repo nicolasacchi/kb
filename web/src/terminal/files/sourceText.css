@@ -1,0 +1,77 @@
+/* A text file with line numbers and colours (SourceText.tsx). The colours are the roles of the theme for code; the
+ * same size and weight everywhere, so that a line is as wide before them as after. */
+.kb-source {
+  --kb-source-gutter: calc(var(--kb-source-digits) * 1ch + var(--pad-4));
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  tab-size: 4;
+}
+.kb-source__part {
+  position: relative;
+  margin: 0;
+  padding: 0 0 0 var(--kb-source-gutter);
+  overflow: visible;
+  border: 0;
+  background: none;
+  color: var(--syn-variable);
+  font: inherit;
+  white-space: pre;
+}
+.kb-source:not([data-wrap]) {
+  width: max-content;
+  min-width: 100%;
+}
+/* Only here: a part that is not laid out has no width of its own, and long lines would be cut at the edge. */
+.kb-source[data-wrap] .kb-source__part {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(var(--kb-source-lines) * 1.6em);
+}
+/* The number is no text: it is not selected, not copied and not found. */
+.kb-source__line::before {
+  content: attr(data-n);
+  position: absolute;
+  left: 0;
+  width: calc(var(--kb-source-digits) * 1ch);
+  color: var(--ink-dim);
+  text-align: right;
+}
+
+.kb-syn-keyword {
+  color: var(--syn-keyword);
+}
+.kb-syn-string {
+  color: var(--syn-string);
+}
+.kb-syn-special {
+  color: var(--syn-string-special);
+}
+.kb-syn-escape {
+  color: var(--syn-escape);
+}
+.kb-syn-comment {
+  color: var(--syn-comment);
+}
+.kb-syn-function {
+  color: var(--syn-function);
+}
+.kb-syn-type {
+  color: var(--syn-type);
+}
+.kb-syn-number {
+  color: var(--syn-number);
+}
+.kb-syn-constant {
+  color: var(--syn-constant);
+}
+.kb-syn-property {
+  color: var(--syn-property);
+}
+.kb-syn-attribute {
+  color: var(--syn-attribute);
+}
+.kb-syn-quiet {
+  color: var(--syn-operator);
+}

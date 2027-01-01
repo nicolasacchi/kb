@@ -257,7 +257,14 @@ pub fn events_stream(
     } else {
         bus.snapshot_since(last_id)
     };
-    let max_snap_id = snapshot.iter().map(|e| e.id).max().unwrap_or(last_id);
+    // After a gap the cursor says nothing about this process: a restarted daemon
+    // counts from 1 again, and a filter on the old number would drop every event
+    // until the count has passed it. `rx` only has what came after it was made.
+    let max_snap_id = if is_gap {
+        0
+    } else {
+        snapshot.iter().map(|e| e.id).max().unwrap_or(last_id)
+    };
 
     let snapshot_stream = stream::iter(
         prefix
@@ -563,6 +570,29 @@ mod tests {
                 assert_eq!(env.id, live, "gap replays nothing; straight to live")
             }
             other => panic!("expected live envelope, got {other:?}"),
+        }
+    }
+
+    /// A page that stayed open over a restart hears what happens from then on.
+    #[tokio::test]
+    async fn after_a_restart_a_stale_cursor_still_gets_every_live_event() {
+        use futures::StreamExt;
+        let bus = EventBus::default();
+        let mut stream = Box::pin(events_stream(&bus, 100_000));
+        assert!(matches!(
+            stream.next().await,
+            Some(EventFrame::Gap {
+                requested_id: 100_000,
+                ..
+            })
+        ));
+        for n in 1..=3 {
+            let id = bus.emit("tick", json!({ "n": n }));
+            let next = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next());
+            match next.await.expect("a live event after the gap") {
+                Some(EventFrame::Envelope(env)) => assert_eq!(env.id, id),
+                other => panic!("expected the live event, got {other:?}"),
+            }
         }
     }
 

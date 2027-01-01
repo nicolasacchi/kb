@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { LiveState } from "../../api/generated/LiveState";
-import { convRunState, isRunLang, RUN_MAX_CHARS, RUN_REFUSED_RANGES, runnableCommand } from "./ConvRun";
+import { convRunState, isRefusedChar, isRunLang, RUN_MAX_CHARS, RUN_REFUSED_RANGES, runnableCommand } from "./ConvRun";
 
 /**
  * The refused code points beyond the control characters, as inclusive ranges. This is a copy of the
@@ -13,17 +13,27 @@ import { convRunState, isRunLang, RUN_MAX_CHARS, RUN_REFUSED_RANGES, runnableCom
  * `runner/exec.rs`). Change all of them together.
  */
 const SERVER_REFUSED: ReadonlyArray<readonly [number, number]> = [
-  [0x2028, 0x2028],
-  [0x2029, 0x2029],
-  [0x200e, 0x200e],
-  [0x200f, 0x200f],
-  [0x202a, 0x202e],
-  [0x2066, 0x2069],
+  [0x00a0, 0x00a0],
+  [0x00ad, 0x00ad],
+  [0x034f, 0x034f],
   [0x061c, 0x061c],
-  [0x200b, 0x200d],
-  [0x2060, 0x2060],
+  [0x115f, 0x1160],
+  [0x1680, 0x1680],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180f],
+  [0x2000, 0x200f],
+  [0x2028, 0x202f],
+  [0x205f, 0x206f],
+  [0x2800, 0x2800],
+  [0x3000, 0x3000],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff],
-  [0xe0000, 0xe007f],
+  [0xffa0, 0xffa0],
+  [0xfff0, 0xfffb],
+  [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a],
+  [0xe0000, 0xe0fff],
 ];
 
 const hex = (cp: number): string => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
@@ -97,6 +107,11 @@ describe("runnableCommand", () => {
     ["the Arabic letter mark", 0x061c],
     ["a zero-width space or joiner", 0x200c],
     ["the word joiner", 0x2060],
+    ["a no-break space", 0x00a0],
+    ["a soft hyphen", 0x00ad],
+    ["a filler that looks like a space", 0x3164],
+    ["a variation selector", 0xfe0f],
+    ["a variation selector outside the BMP", 0xe0100],
     ["the byte order mark", 0xfeff],
     ["a tag character, outside the BMP", 0xe0041],
   ];
@@ -121,7 +136,8 @@ describe("runnableCommand", () => {
       }
       // The code points next to a range are not refused, unless another range holds them.
       for (const cp of [first - 1, last + 1]) {
-        if (inServerList(cp)) continue;
+        // Below U+00A0 is a control character.
+        if (inServerList(cp) || cp < 0xa0) continue;
         const code = `l${String.fromCodePoint(cp)}s`;
         expect(runnableCommand(code), hex(cp)).toEqual({ ok: true, command: code });
       }
@@ -135,7 +151,18 @@ describe("runnableCommand", () => {
     expect(runnableCommand("echo \u{DFFFF}")).toEqual({ ok: true, command: "echo \u{DFFFF}" });
     expect(runnableCommand("echo a\u{E0000}b")).toEqual({ ok: false, reason: "control" });
     expect(runnableCommand("echo a\u{E007F}b")).toEqual({ ok: false, reason: "control" });
-    expect(runnableCommand("echo a\u{E0080}b")).toEqual({ ok: true, command: "echo a\u{E0080}b" });
+    expect(runnableCommand("echo a\u{E1000}b")).toEqual({ ok: true, command: "echo a\u{E1000}b" });
+  });
+
+  it("knows every character of Unicode that is not drawn, and every space but the usual one", () => {
+    const unseen = /[\p{Default_Ignorable_Code_Point}\p{Zs}\p{Zl}\p{Zp}\u2800\ufff9-\ufffb]/u;
+    const missed: string[] = [];
+    for (let cp = 0xa0; cp <= 0x10ffff; cp += 1) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const ch = String.fromCodePoint(cp);
+      if (unseen.test(ch) && !isRefusedChar(ch)) missed.push(hex(cp));
+    }
+    expect(missed).toEqual([]);
   });
 
   it("still refuses every control character except tab", () => {

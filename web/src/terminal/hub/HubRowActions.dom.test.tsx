@@ -289,6 +289,14 @@ describe("Duplicate and Restart", () => {
     await waitFor(() => expect(said).toHaveBeenCalledWith(expect.stringContaining("its group was not saved")));
   });
 
+  it("Duplicate stands next to the one it copies in the list, with a daemon that keeps the order", async () => {
+    mount(rowOf(term("a1", { order_fixed: true })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", place_of: "a1" });
+  });
+
   it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label, pin and unsent text", async () => {
     const typed = renderHook(({ id }) => useDraft(id, "queue-new"), { initialProps: { id: "d1" } });
     act(() => typed.result.current[1]("half a prompt"));

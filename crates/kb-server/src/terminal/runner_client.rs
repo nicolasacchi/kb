@@ -120,7 +120,9 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::Copy { .. } => Duration::from_secs(100),
         RunnerRequest::Swap { .. } | RunnerRequest::Swapped { .. } => Duration::from_secs(30),
         // The runner gives git 10 s, and the disk may be slow.
-        RunnerRequest::MakeFolder { .. } | RunnerRequest::Place { .. } => Duration::from_secs(30),
+        RunnerRequest::MakeFolder { .. }
+        | RunnerRequest::Place { .. }
+        | RunnerRequest::Changed { .. } => Duration::from_secs(30),
         // OWNCOPY — git has 10 s and the count of changed files 5 s; the runner
         // answers a copy that takes longer than 3 s with `making`.
         RunnerRequest::CopyPlan { .. } | RunnerRequest::MakeCopy { .. } => Duration::from_secs(30),
@@ -166,6 +168,15 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         | RunnerRequest::BrowserGive { .. }
         | RunnerRequest::BrowserInput { .. }
         | RunnerRequest::BrowserForget { .. } => Duration::from_secs(20),
+        // RUNS — a start asks the login shell for its PATH, reads every step and
+        // waits for the tap; a stop goes from Ctrl-C to signals to the unit.
+        RunnerRequest::RunStart { .. }
+        | RunnerRequest::RunStop { .. }
+        | RunnerRequest::RunClose { .. } => Duration::from_secs(60),
+        RunnerRequest::RunPrograms { .. }
+        | RunnerRequest::RunList { .. }
+        | RunnerRequest::RunGo { .. }
+        | RunnerRequest::RunText { .. } => Duration::from_secs(20),
         // The runner gives omp 20 s.
         RunnerRequest::UsageLimits {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
@@ -729,11 +740,30 @@ impl UnixRunner {
         id: &str,
         resume: &StreamResume,
     ) -> Result<TermStream, StreamError> {
+        self.open(id, None, resume).await
+    }
+
+    /// The same for the small terminal `run` of terminal `id` (RUNS).
+    pub(crate) async fn open_run_stream(
+        &self,
+        id: &str,
+        run: &str,
+        resume: &StreamResume,
+    ) -> Result<TermStream, StreamError> {
+        self.open(id, Some(run), resume).await
+    }
+
+    async fn open(
+        &self,
+        id: &str,
+        run: Option<&str>,
+        resume: &StreamResume,
+    ) -> Result<TermStream, StreamError> {
         let mut ask = resume.clone();
         // Each field is reported as unknown only while it is asked for, so
         // this ends after one dial per field and one more.
         loop {
-            match self.dial_stream(id, &ask).await {
+            match self.dial_stream(id, run, &ask).await {
                 Ok(stream) => return Ok(stream),
                 Err(DialError::HistoryUnknown) => ask.history = None,
                 Err(DialError::ProfileUnknown) => ask.profile = None,
@@ -742,15 +772,34 @@ impl UnixRunner {
         }
     }
 
-    /// One connection and one `stream` request for [`Self::open_stream`].
-    async fn dial_stream(&self, id: &str, resume: &StreamResume) -> Result<TermStream, DialError> {
-        let req = RunnerRequest::Stream {
-            id: id.to_string(),
-            from: resume.from,
-            epoch: resume.epoch.clone(),
-            mseq: resume.mseq,
-            history: resume.history,
-            profile: resume.profile,
+    /// One connection and one `stream` or `run_stream` request for
+    /// [`Self::open`].
+    async fn dial_stream(
+        &self,
+        id: &str,
+        run: Option<&str>,
+        resume: &StreamResume,
+    ) -> Result<TermStream, DialError> {
+        let (id, from, epoch) = (id.to_string(), resume.from, resume.epoch.clone());
+        let (mseq, history, profile) = (resume.mseq, resume.history, resume.profile);
+        let req = match run.map(str::to_string) {
+            None => RunnerRequest::Stream {
+                id,
+                from,
+                epoch,
+                mseq,
+                history,
+                profile,
+            },
+            Some(run) => RunnerRequest::RunStream {
+                id,
+                run,
+                from,
+                epoch,
+                mseq,
+                history,
+                profile,
+            },
         };
         let line = serde_json::to_string(&req).map_err(|_| StreamError::BadReply)?;
         let mut stream = tokio::net::UnixStream::connect(&self.path)
@@ -1261,6 +1310,10 @@ mod tests {
             to_sid: "b".into(),
         };
         assert_eq!(op_budget(&swap, base), Duration::from_secs(30));
+        // RUNS: a stop goes from Ctrl-C to signals to the unit, which takes long.
+        let (id, run) = ("abcd1234".to_string(), "r7k2m9qa4b".to_string());
+        let stop = RunnerRequest::RunStop { id, run };
+        assert_eq!(op_budget(&stop, base), Duration::from_secs(60));
         // EXEC: the command's own limit plus 15 s, with the runner's
         // default (30) and clamp (1..=120) applied, never below the base.
         let exec = |timeout_secs: Option<u64>| RunnerRequest::Exec {

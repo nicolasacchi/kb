@@ -167,7 +167,7 @@ pub struct ModelInfo {
     pub default: bool,
     /// Per-model max sequence length (tokens), plumbed into fastembed's
     /// `TextInitOptions::with_max_length` at construction (`Embedder::
-    /// with_info`, `local-embedder` only). `None` keeps fastembed's own
+    /// new`, `local-embedder` only). `None` keeps fastembed's own
     /// per-model default (`text_embedding::DEFAULT_MAX_LENGTH` = 512,
     /// applied via `EmbeddingModel`'s blanket `HasMaxLength` impl —
     /// unchanged behavior for every model that doesn't set this).
@@ -179,6 +179,33 @@ pub struct ModelInfo {
     /// (W2.3) exists to exploit (a chunk's header + body can run well
     /// past 512 tokens before the ~256-512-token merge cap even kicks in).
     pub max_length: Option<usize>,
+    /// Only `kb model download` fetches this model, never the daemon: it is
+    /// too big for a download nobody asked for. Until it is there the corpora
+    /// on it answer by words ([`Embedder::new`] says what to do).
+    pub download_by_hand: bool,
+    /// kb wrote down who made each vector (`doc_embedding_model`) before it
+    /// knew this model. So a vector of unknown origin is not from this one,
+    /// although it may have the same width.
+    pub always_recorded: bool,
+}
+
+/// How many of a corpus's `docs` documents have no vector of `model` although
+/// they may have one of another model. `live` and `other` are the documents
+/// whose recorded model is `model`, and is not.
+pub fn vectors_behind(model: &ModelInfo, docs: u64, live: u64, other: u64) -> u64 {
+    if model.always_recorded {
+        docs.saturating_sub(live)
+    } else {
+        other
+    }
+}
+
+/// Whether so many vectors are `behind` that a search by meaning would miss
+/// most of what it should find. One in twenty may be: such a document is still
+/// found by its words, and one file that cannot be read any more must not keep
+/// the whole corpus from being searched by meaning.
+pub fn too_many_behind(docs: u64, behind: u64) -> bool {
+    behind.saturating_mul(20) > docs
 }
 
 /// Registry of supported models. Topic 02 §Decisions:
@@ -196,6 +223,8 @@ pub const SUPPORTED_MODELS: &[ModelInfo] = &[
         approx_size_mb: 127,
         default: true,
         max_length: None,
+        download_by_hand: false,
+        always_recorded: false,
     },
     ModelInfo {
         name: "bge-base-en-v1.5",
@@ -204,6 +233,8 @@ pub const SUPPORTED_MODELS: &[ModelInfo] = &[
         approx_size_mb: 440,
         default: false,
         max_length: None,
+        download_by_hand: false,
+        always_recorded: false,
     },
     ModelInfo {
         name: "bge-large-en-v1.5",
@@ -212,6 +243,8 @@ pub const SUPPORTED_MODELS: &[ModelInfo] = &[
         approx_size_mb: 1340,
         default: false,
         max_length: None,
+        download_by_hand: false,
+        always_recorded: false,
     },
     ModelInfo {
         name: "jina-embeddings-v2-base-code",
@@ -223,6 +256,22 @@ pub const SUPPORTED_MODELS: &[ModelInfo] = &[
         // ALiBi backbone supports 8192 tokens; every other registered
         // model stays `None` (fastembed's own 512-token default).
         max_length: Some(8192),
+        download_by_hand: false,
+        always_recorded: false,
+    },
+    // Reads Italian, English and a hundred other languages, and finds a text
+    // in one for a question in another. The text goes in as it is, for a
+    // document and for a question. As wide as bge-large, so an index of
+    // bge-large opens with it: `vectors_behind` tells the two apart.
+    ModelInfo {
+        name: "bge-m3",
+        dim: 1024,
+        license: "MIT",
+        approx_size_mb: 2290,
+        default: false,
+        max_length: None,
+        download_by_hand: true,
+        always_recorded: true,
     },
 ];
 
@@ -250,6 +299,7 @@ fn fastembed_model(name: &str) -> Result<EmbeddingModel> {
         "bge-base-en-v1.5" => EmbeddingModel::BGEBaseENV15,
         "bge-large-en-v1.5" => EmbeddingModel::BGELargeENV15,
         "jina-embeddings-v2-base-code" => EmbeddingModel::JinaEmbeddingsV2BaseCode,
+        "bge-m3" => EmbeddingModel::BGEM3,
         other => {
             return Err(Error::BadRequest(format!(
                 "unknown embedding model: {other:?}"
@@ -258,7 +308,7 @@ fn fastembed_model(name: &str) -> Result<EmbeddingModel> {
     })
 }
 
-/// Build the `TextInitOptions` `Embedder::with_info` hands to
+/// Build the `TextInitOptions` [`Embedder`] hands to
 /// `TextEmbedding::try_new` — factored out so the `max_length` plumb (see
 /// `ModelInfo::max_length`'s doc) is pinnable by a cheap, network-free unit
 /// test (`TextInitOptions`'s fields are `pub`, so the test reads
@@ -276,6 +326,29 @@ fn build_text_init_options(
         opts = opts.with_max_length(max_length);
     }
     Ok(opts)
+}
+
+/// An error unless every file of a model that only `kb model download` fetches
+/// is in the cache. Asks nobody but the disk.
+#[cfg(feature = "local-embedder")]
+fn require_downloaded(
+    info: &ModelInfo,
+    repo: &str,
+    files: &[&str],
+    cache_dir: &Path,
+) -> Result<()> {
+    let root = std::env::var("HF_HOME").map_or_else(|_| cache_dir.to_path_buf(), PathBuf::from);
+    let cached = hf_hub::Cache::new(root).repo(hf_hub::Repo::model(repo.to_string()));
+    if files.iter().all(|file| cached.get(file).is_some()) {
+        return Ok(());
+    }
+    Err(Error::Storage(format!(
+        "{name} is not on this machine, and kb does not fetch {size} MB by itself. Run \
+         `kb model download {name}` where the daemon runs; it loads the model soon after. \
+         Until then its corpora are searched by words",
+        name = info.name,
+        size = info.approx_size_mb,
+    )))
 }
 
 /// What fastembed opens beside a model file, for every text model.
@@ -404,17 +477,29 @@ enum EmbedderBackend {
 
 impl Embedder {
     /// Construct an in-process embedder for `model_name`, downloading
-    /// the model if not already cached at `cache_dir/<model-name>/`.
+    /// the model if not already cached at `cache_dir/<model-name>/`, unless
+    /// only [`Self::download`] may ([`ModelInfo::download_by_hand`]).
     /// The cache_dir MUST be supplied (XDG paths' `<cache>/models/` per
     /// `kb_core::paths`); without it fastembed creates
     /// `<cwd>/.fastembed_cache/`, defeating XDG.
     ///
     /// I1: this is the LOCAL (in-process) constructor. The daemon's
-    /// per-kb startup uses `spawn_ipc` instead; `kb model download`
-    /// and tests keep using `new`. Only compiled under `local-embedder`
-    /// (i.e. inside `kb-embedder`); the daemon never links ONNX in-process.
+    /// per-kb startup uses `spawn_ipc` instead. Only compiled under
+    /// `local-embedder` (i.e. inside `kb-embedder`); the daemon never links
+    /// ONNX in-process.
     #[cfg(feature = "local-embedder")]
     pub fn new(model_name: &str, cache_dir: PathBuf) -> Result<Self> {
+        Self::load(model_name, cache_dir, false)
+    }
+
+    /// [`Self::new`] for `kb model download`: fetches every model.
+    #[cfg(feature = "local-embedder")]
+    pub fn download(model_name: &str, cache_dir: PathBuf) -> Result<Self> {
+        Self::load(model_name, cache_dir, true)
+    }
+
+    #[cfg(feature = "local-embedder")]
+    fn load(model_name: &str, cache_dir: PathBuf, asked_for: bool) -> Result<Self> {
         let info = model_info(model_name).ok_or_else(|| {
             Error::BadRequest(format!(
                 "unknown embedding model: {model_name:?}; \
@@ -426,23 +511,15 @@ impl Embedder {
                     .join(", ")
             ))
         })?;
-        Self::with_info(info, cache_dir)
-    }
-
-    /// Construct from an already-resolved `ModelInfo`. Avoids the lookup if
-    /// the caller already has the reference.
-    #[cfg(feature = "local-embedder")]
-    pub fn with_info(info: &'static ModelInfo, cache_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&cache_dir)?;
         let model = fastembed_model(info.name)?;
         let upstream = TextEmbedding::get_model_info(&model)
             .map_err(|e| Error::Storage(format!("fastembed model {}: {e}", info.name)))?;
-        check_model_files(
-            info.name,
-            &upstream.model_code,
-            &files_to_open(&upstream.model_file, &upstream.additional_files),
-            &cache_dir,
-        )?;
+        let files = files_to_open(&upstream.model_file, &upstream.additional_files);
+        if info.download_by_hand && !asked_for {
+            require_downloaded(info, &upstream.model_code, &files, &cache_dir)?;
+        }
+        check_model_files(info.name, &upstream.model_code, &files, &cache_dir)?;
         let opts = build_text_init_options(info, cache_dir)?;
         let inner = TextEmbedding::try_new(opts)
             .map_err(|e| Error::Storage(format!("fastembed init {}: {e}", info.name)))?;
@@ -878,6 +955,40 @@ mod tests {
     }
 
     #[test]
+    fn bge_m3_is_registered_and_never_fetched_unasked() {
+        let m = model_info("bge-m3").expect("bge-m3 registered");
+        assert_eq!((m.dim, m.license), (1024, "MIT"));
+        assert!(!m.default && m.download_by_hand);
+        // What a fresh install or the image needs still loads by itself.
+        assert!(!default_model().download_by_hand);
+        assert!(!model_info("bge-large-en-v1.5").unwrap().download_by_hand);
+        let pinned = crate::embed_digests::pinned("bge-m3").expect("has digests");
+        for weights in ["onnx/model.onnx", "onnx/model.onnx_data"] {
+            assert!(pinned.files.contains_key(weights), "{weights}");
+        }
+    }
+
+    #[test]
+    fn vectors_of_another_model_are_counted() {
+        let m3 = model_info("bge-m3").unwrap();
+        let large = model_info("bge-large-en-v1.5").unwrap();
+        // A vector nobody wrote a model down for is not from bge-m3, and is
+        // taken for bge-large's as before.
+        assert_eq!(vectors_behind(m3, 100, 0, 60), 100);
+        assert_eq!(vectors_behind(m3, 100, 99, 0), 1);
+        assert_eq!(vectors_behind(large, 100, 40, 0), 0);
+        assert_eq!(vectors_behind(large, 100, 40, 60), 60);
+        // A document that came in between the two counts.
+        assert_eq!(vectors_behind(m3, 100, 101, 0), 0);
+
+        assert!(too_many_behind(100, 100));
+        assert!(too_many_behind(100, 6));
+        assert!(!too_many_behind(100, 5));
+        assert!(!too_many_behind(100, 0));
+        assert!(!too_many_behind(0, 0));
+    }
+
+    #[test]
     fn only_jina_code_sets_a_custom_max_length() {
         for m in SUPPORTED_MODELS {
             if m.name == "jina-embeddings-v2-base-code" {
@@ -960,6 +1071,32 @@ mod tests {
             .err()
             .expect("should have failed for unknown model");
         assert!(err.to_string().contains("not-a-real-model"));
+    }
+
+    /// It fails before anything is asked of the network, so this needs none.
+    #[cfg(feature = "local-embedder")]
+    #[test]
+    fn a_model_that_is_downloaded_by_hand_is_not_fetched_to_load_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = Embedder::new("bge-m3", tmp.path().to_path_buf())
+            .err()
+            .expect("it is not in an empty cache")
+            .to_string();
+        assert!(err.contains("kb model download bge-m3"), "{err}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+
+        // One file of two is as good as none; with both it may load.
+        let info = model_info("bge-m3").unwrap();
+        let files = ["onnx/model.onnx", "onnx/model.onnx_data"];
+        let folder = tmp.path().join("models--nobody--made-up");
+        std::fs::create_dir_all(folder.join("refs")).unwrap();
+        std::fs::write(folder.join("refs/main"), "abc").unwrap();
+        std::fs::create_dir_all(folder.join("snapshots/abc/onnx")).unwrap();
+        for (file, complete) in [(files[0], false), (files[1], true)] {
+            std::fs::write(folder.join("snapshots/abc").join(file), "x").unwrap();
+            let found = require_downloaded(info, "nobody/made-up", &files, tmp.path());
+            assert_eq!(found.is_ok(), complete, "{file}: {found:?}");
+        }
     }
 
     /// Guards the hand-maintained name→fastembed-enum maps against drift

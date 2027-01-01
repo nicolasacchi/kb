@@ -69,6 +69,7 @@ pub(crate) fn spawn_tasks(state: Arc<KbHandles>) -> Vec<tokio::task::JoinHandle<
             }
             tick(&st).await;
         }
+        crate::terminal::open_terms::stop(&st, now_unix()).await;
     })]
 }
 

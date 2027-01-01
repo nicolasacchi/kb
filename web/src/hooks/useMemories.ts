@@ -7,6 +7,7 @@ import {
   fetchMemoryList,
   fetchMemoryRecalledBy,
   fetchRecall,
+  fetchSetAsideMemories,
   type MemoryCommittedInRow,
   type MemoryRecalledByRow,
   type MemoryScope,
@@ -124,6 +125,7 @@ export function useMemories(
             // endpoint, so the row sparkline (which needs decay_k/age_days
             // anyway, also absent here) simply has nothing to show.
             recall_weekly: [],
+            verdicts: m.about?.verdicts,
           }),
         );
         return { hits, total: null, next: null, missing: NONE };
@@ -155,6 +157,8 @@ export function useMemories(
           // `fetchRecall` call site (the kb-recall hook, Cmdk, related-
           // memories panel) leaves it off.
           withWeekly: true,
+          // The page shows every memory there is, as its list does.
+          withSetAside: true,
         },
         signal,
       );
@@ -216,6 +220,15 @@ export function useMemoryGroups(sort: MemorySort, enabled: boolean) {
     placeholderData: keepPreviousData,
     enabled,
   });
+}
+
+/// How many lines `?view=aside` has, for its door on the Memory page. 0 until known.
+export function useSetAsideCount(): number {
+  const q = useQuery({
+    queryKey: ["memories", "set-aside", "count"] as const,
+    queryFn: ({ signal }) => fetchSetAsideMemories({ limit: 1 }, signal),
+  });
+  return q.data?.total ?? 0;
 }
 
 const EMPTY_RECALLED_BY: MemoryRecalledByRow[] = [];

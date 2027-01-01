@@ -74,11 +74,11 @@ describe("the picture that was just attached", () => {
 
   it.each(["claude", "omp"])("with %s it has its card in the open panel, whichever tab is open; the tab stays until Show in Files", (harness) => {
     render(shell({ harness }));
-    fireEvent.click(screen.getByTestId("term-tab-board"));
+    fireEvent.click(screen.getByTestId("term-tab-knowledge"));
     const at = document.activeElement;
     put();
     expect(card()!.closest("aside")).toBe(screen.getByTestId("term-shell").querySelector(".kb-termshell__rail"));
-    expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("term-tab-knowledge").getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(at);
     fireEvent.click(screen.getByTestId("term-tab-changes"));
     expect(card()).not.toBeNull();
@@ -128,7 +128,7 @@ describe("TermShell slots", () => {
 });
 
 describe("TermShell desktop rail", () => {
-  it("has eight tabs with the placeholder panel and roving arrow keys", () => {
+  it("has six tabs with the placeholder panel and roving arrow keys", () => {
     render(shell());
     const tabs = screen.getAllByRole("tab");
     // VIS2: icon-only tabs keep their name through aria-label; only the selected one shows its label.
@@ -139,28 +139,26 @@ describe("TermShell desktop rail", () => {
       "Changes",
       "Files",
       "Knowledge",
-      "Board",
-      "Commands",
     ]);
-    expect(tabs.map((t) => t.textContent)).toEqual(["", "Conversation", "", "", "", "", "", ""]);
-    expect(tabs.map((t) => t.getAttribute("title"))).toEqual(["Now", "Conversation", "Agents", "Changes", "Files", "Knowledge", "Board", "Commands"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["", "Conversation", "", "", "", ""]);
+    expect(tabs.map((t) => t.getAttribute("title"))).toEqual(["Now", "Conversation", "Agents", "Changes", "Files", "Knowledge"]);
     expect(tabs.every((t) => t.querySelector("svg") !== null)).toBe(true);
     expect(tabs[1].getAttribute("aria-label")).toBeNull();
     expect(tabs[0].getAttribute("aria-label")).toBe("Now");
     expect(screen.getByRole("tablist")).toBeTruthy();
     expect(screen.getByTestId("rail-placeholder-conversation").textContent).toBe("Coming soon");
-    expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["-1", "0", "-1", "-1", "-1", "-1", "-1", "-1"]);
+    expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["-1", "0", "-1", "-1", "-1", "-1"]);
     fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
     expect(screen.getByTestId("rail-placeholder-agents")).toBeTruthy();
     expect(screen.getAllByRole("tab")[2].getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(screen.getAllByRole("tab")[2]);
     fireEvent.keyDown(screen.getAllByRole("tab")[2], { key: "End" });
-    expect(screen.getByTestId("rail-placeholder-commands")).toBeTruthy();
-    fireEvent.keyDown(screen.getAllByRole("tab")[7], { key: "ArrowRight" });
+    expect(screen.getByTestId("rail-placeholder-knowledge")).toBeTruthy();
+    fireEvent.keyDown(screen.getAllByRole("tab")[5], { key: "ArrowRight" });
     expect(screen.getByTestId("rail-placeholder-now")).toBeTruthy();
     fireEvent.keyDown(screen.getAllByRole("tab")[0], { key: "ArrowLeft" });
-    expect(screen.getByTestId("rail-placeholder-commands")).toBeTruthy();
-    fireEvent.keyDown(screen.getAllByRole("tab")[7], { key: "Home" });
+    expect(screen.getByTestId("rail-placeholder-knowledge")).toBeTruthy();
+    fireEvent.keyDown(screen.getAllByRole("tab")[5], { key: "Home" });
     expect(screen.getByTestId("rail-placeholder-now")).toBeTruthy();
   });
 
@@ -181,20 +179,58 @@ describe("TermShell desktop rail", () => {
     function Opener() {
       const { selectTab } = useTermRail();
       return (
-        <button type="button" data-testid="open-board" onClick={() => selectTab?.("board")}>
+        <button type="button" data-testid="open-knowledge" onClick={() => selectTab?.("knowledge")}>
           go
         </button>
       );
     }
     registerRailTab({ id: "now", label: "Now", node: <Opener /> });
-    registerRailTab({ id: "board", label: "Board", node: <div data-testid="real-board" /> });
+    registerRailTab({ id: "knowledge", label: "Knowledge", node: <div data-testid="real-knowledge" /> });
     window.localStorage.setItem(RAIL_TAB_KEY, "now");
     render(shell());
-    expect(screen.queryByTestId("real-board")).toBeNull();
-    fireEvent.click(screen.getByTestId("open-board"));
-    expect(screen.getByTestId("real-board")).toBeTruthy();
-    expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
-    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
+    expect(screen.queryByTestId("real-knowledge")).toBeNull();
+    fireEvent.click(screen.getByTestId("open-knowledge"));
+    expect(screen.getByTestId("real-knowledge")).toBeTruthy();
+    expect(screen.getByTestId("term-tab-knowledge").getAttribute("aria-selected")).toBe("true");
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("knowledge");
+  });
+
+  it("the stored tab Board, which is gone, opens Now, where its questions are; Commands is the first choice again", () => {
+    for (const [stored, shown] of [["board", "now"], ["commands", "conversation"]]) {
+      window.localStorage.setItem(RAIL_TAB_KEY, stored);
+      render(shell());
+      expect(screen.getByTestId(`term-tab-${shown}`).getAttribute("aria-selected"), stored).toBe("true");
+      cleanup();
+    }
+  });
+
+  it("the closed panel's button says how many questions wait; an open one, or its strip, has the number itself", () => {
+    let n = 0;
+    registerRailTab({ id: "now", label: "Now", useQuestions: () => n, node: <div /> });
+    const { rerender } = render(shell());
+    const toggle = screen.getByTestId("term-rail-toggle");
+    n = 2;
+    rerender(shell());
+    expect(toggle.textContent).toBe("Hide panels");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Show panels, 2 questions for you");
+    expect(toggle.querySelector(".kb-panel__badge")?.textContent).toBe("2");
+    n = 0;
+    rerender(shell());
+    expect(toggle.textContent).toBe("Show panels");
+    expect(toggle.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("on a phone the closed sheet's handle says it", () => {
+    media(true);
+    registerRailTab({ id: "now", label: "Now", useQuestions: () => 1, node: <div /> });
+    render(shell());
+    const handle = screen.getByTestId("term-sheet-handle");
+    expect(handle.getAttribute("aria-label")).toBe("Show panels, 1 question for you");
+    expect(handle.querySelector(".kb-panel__badge")?.textContent).toBe("1");
+    fireEvent.click(handle);
+    expect(handle.getAttribute("aria-label")).toBe("Hide panels, Conversation");
+    expect(handle.querySelector(".kb-panel__badge")).toBeNull();
   });
 
   it("a registered tab replaces its placeholder", () => {
@@ -207,15 +243,15 @@ describe("TermShell desktop rail", () => {
 
   it("a useBadge hook badges its tab live and only above zero", () => {
     let n: number | undefined = 0;
-    registerRailTab({ id: "board", label: "Board", useBadge: () => n, node: <div /> });
+    registerRailTab({ id: "knowledge", label: "Knowledge", useBadge: () => n, node: <div /> });
     const { rerender } = render(shell());
-    expect(screen.getByTestId("term-tab-board").querySelector(".kb-panel__badge")).toBeNull();
+    expect(screen.getByTestId("term-tab-knowledge").querySelector(".kb-panel__badge")).toBeNull();
     n = 3;
     rerender(shell());
-    expect(screen.getByTestId("term-tab-board").querySelector(".kb-panel__badge")?.textContent).toBe("3");
+    expect(screen.getByTestId("term-tab-knowledge").querySelector(".kb-panel__badge")?.textContent).toBe("3");
     n = undefined;
     rerender(shell());
-    expect(screen.getByTestId("term-tab-board").querySelector(".kb-panel__badge")).toBeNull();
+    expect(screen.getByTestId("term-tab-knowledge").querySelector(".kb-panel__badge")).toBeNull();
     expect(screen.getByTestId("term-tab-files").querySelector(".kb-panel__badge")).toBeNull();
   });
 
@@ -235,11 +271,11 @@ describe("TermShell desktop rail", () => {
 
   it("persists the open tab, and corrupt stored values fall back", () => {
     const { unmount } = render(shell());
-    fireEvent.click(screen.getByTestId("term-tab-commands"));
-    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("commands");
+    fireEvent.click(screen.getByTestId("term-tab-knowledge"));
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("knowledge");
     unmount();
     render(shell());
-    expect(screen.getByTestId("rail-placeholder-commands")).toBeTruthy();
+    expect(screen.getByTestId("rail-placeholder-knowledge")).toBeTruthy();
     cleanup();
     window.localStorage.setItem(RAIL_TAB_KEY, "bogus");
     window.localStorage.setItem(RAIL_OPEN_KEY, "maybe");
@@ -248,6 +284,22 @@ describe("TermShell desktop rail", () => {
     expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
     expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+  });
+
+  // The Commands tab is gone (its list is the palette's), and a browser may still have it as its open tab.
+  it.each(["claude", "omp", "shell"])("a stored Commands tab opens Conversation, on the computer and on the phone (%s)", (harness) => {
+    window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+    const { unmount } = render(shell({ harness }));
+    expect(screen.queryByTestId("term-tab-commands")).toBeNull();
+    expect(screen.getByTestId("term-tab-conversation").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
+    unmount();
+    media(true);
+    render(shell({ harness }));
+    fireEvent.click(screen.getByTestId("term-sheet-handle"));
+    expect(screen.queryByTestId("term-tab-commands")).toBeNull();
+    expect(screen.getByRole("tabpanel").textContent).toBe("Coming soon");
+    expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
   });
 });
 
@@ -279,7 +331,7 @@ describe("TermShell tells the layout signal about the reader's own panel gesture
     fireEvent.click(screen.getByTestId("term-rail-expand"));
     expect(heard).toHaveLength(4);
     fireEvent.click(screen.getByTestId("term-rail-shrink"));
-    fireEvent.click(screen.getByTestId("mini-tab-board"));
+    fireEvent.click(screen.getByTestId("mini-tab-knowledge"));
     expect(heard).toHaveLength(6);
     fireEvent.click(screen.getByTestId("term-rail-shrink"));
     fireEvent.click(screen.getByTestId("term-rail-hide"));
@@ -310,7 +362,7 @@ describe("TermShell rail modes: open, mini, closed", () => {
     expect(tablist.contains(shrink)).toBe(false);
     expect(tablist.compareDocumentPosition(shrink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(shrink.compareDocumentPosition(screen.getByRole("tabpanel")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // The tablist still holds exactly the eight tabs, and its keys ignore the control.
+    // The tablist still holds exactly the six tabs, and its keys ignore the control.
     expect(Array.from(tablist.children).every((c) => c.getAttribute("role") === "tab")).toBe(true);
     fireEvent.keyDown(shrink, { key: "End" });
     expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true");
@@ -368,22 +420,22 @@ describe("TermShell rail modes: open, mini, closed", () => {
   it("a mini tab icon opens the full rail on that tab, and stores both", () => {
     window.localStorage.setItem(RAIL_MINI_KEY, "1");
     render(shell());
-    fireEvent.click(screen.getByTestId("mini-tab-board"));
+    fireEvent.click(screen.getByTestId("mini-tab-knowledge"));
     expect(mode()).toBe("open");
-    expect(screen.getByTestId("rail-placeholder-board")).toBeTruthy();
-    expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
-    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
+    expect(screen.getByTestId("rail-placeholder-knowledge")).toBeTruthy();
+    expect(screen.getByTestId("term-tab-knowledge").getAttribute("aria-selected")).toBe("true");
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("knowledge");
     expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("0");
   });
 
   it("the mini strip shows the badge its tab shows", () => {
-    registerRailTab({ id: "board", label: "Board", useBadge: () => 4, node: <div /> });
+    registerRailTab({ id: "knowledge", label: "Knowledge", useBadge: () => 4, node: <div /> });
     window.localStorage.setItem(RAIL_MINI_KEY, "1");
     render(shell());
-    expect(screen.getByTestId("mini-tab-board").textContent).toBe("4");
+    expect(screen.getByTestId("mini-tab-knowledge").textContent).toBe("4");
     expect(screen.getByTestId("mini-tab-files").textContent).toBe("");
     fireEvent.click(screen.getByTestId("term-rail-expand"));
-    expect(screen.getByTestId("term-tab-board").querySelector(".kb-panel__badge")?.textContent).toBe("4");
+    expect(screen.getByTestId("term-tab-knowledge").querySelector(".kb-panel__badge")?.textContent).toBe("4");
   });
 
   it("hide closes the rail from mini, and the toggle returns to mini: the last visible mode", () => {
@@ -478,7 +530,7 @@ describe("TermShell phone layer", () => {
     expect(screen.queryByTestId("term-rail-shrink")).toBeNull();
     expect(root.querySelector("aside")).toBeNull();
     fireEvent.click(screen.getByTestId("term-sheet-handle"));
-    expect(screen.getAllByRole("tab")).toHaveLength(8);
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
     expect(screen.getByRole("tabpanel")).toBeTruthy();
     expect(screen.queryByTestId("term-rail-mini")).toBeNull();
     expect(screen.queryByTestId("term-rail-shrink")).toBeNull();
@@ -504,7 +556,7 @@ describe("TermShell phone layer", () => {
     const handle = screen.getByTestId("term-sheet-handle");
     fireEvent.click(handle);
     expect(handle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getAllByRole("tab")).toHaveLength(8);
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
     expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
     fireEvent.click(handle);
     expect(handle.getAttribute("aria-expanded")).toBe("false");
@@ -647,7 +699,7 @@ describe("TermShell openPanels (rail context): the phone More sheet's Panels row
     proxy.focus();
     fireEvent.click(screen.getByTestId("more"));
     expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("1");
-    expect(screen.getAllByRole("tab")).toHaveLength(8);
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
     expect(document.activeElement).toBe(proxy);
     fireEvent.click(screen.getByTestId("term-sheet-handle"));
     expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("0");
@@ -736,7 +788,7 @@ describe("TermShell needs-you banner", () => {
   });
 
   it("jump (desktop) selects the conversation tab, reopens a collapsed rail and requests the row focus", () => {
-    window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+    window.localStorage.setItem(RAIL_TAB_KEY, "knowledge");
     window.localStorage.setItem(RAIL_OPEN_KEY, "0");
     render(shell());
     expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("false");
@@ -750,7 +802,7 @@ describe("TermShell needs-you banner", () => {
   });
 
   it("jump (desktop) from the mini strip, or from a closed rail whose last mode was mini, opens the FULL rail", () => {
-    window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+    window.localStorage.setItem(RAIL_TAB_KEY, "knowledge");
     window.localStorage.setItem(RAIL_MINI_KEY, "1");
     render(shell());
     expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("mini");
@@ -782,7 +834,7 @@ describe("TermShell needs-you banner", () => {
 
     it("opens the full rail on Conversation and lands focus on that tab, never on the page body", () => {
       hub.rows = [blocked];
-      window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+      window.localStorage.setItem(RAIL_TAB_KEY, "knowledge");
       window.localStorage.setItem(RAIL_MINI_KEY, "1");
       render(shell());
       const go = screen.getByTestId("mini-state");
@@ -818,7 +870,7 @@ describe("TermShell needs-you banner", () => {
 
   it("a jump that finds no such turn puts the panel and the rail back as they were", () => {
     for (const [open, mini, rail] of [["1", "1", "mini"], ["0", "0", "closed"], ["1", "0", "open"]] as const) {
-      window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+      window.localStorage.setItem(RAIL_TAB_KEY, "knowledge");
       window.localStorage.setItem(RAIL_OPEN_KEY, open);
       window.localStorage.setItem(RAIL_MINI_KEY, mini);
       render(shell());
@@ -826,23 +878,23 @@ describe("TermShell needs-you banner", () => {
       expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
       act(() => missPendingJump());
       expect(screen.getByTestId("term-shell").getAttribute("data-rail"), rail).toBe(rail);
-      expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("commands");
+      expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("knowledge");
       cleanup();
     }
   });
 
   it("a panel chosen after the jump stays when the jump finds nothing", () => {
-    window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+    window.localStorage.setItem(RAIL_TAB_KEY, "changes");
     render(shell());
     fireEvent.click(screen.getByTestId("needs-you-jump"));
-    fireEvent.click(screen.getByTestId("term-tab-board"));
+    fireEvent.click(screen.getByTestId("term-tab-knowledge"));
     act(() => missPendingJump());
-    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("knowledge");
   });
 
   it("jump (phone) expands the sheet on the conversation tab", () => {
     media(true);
-    window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+    window.localStorage.setItem(RAIL_TAB_KEY, "knowledge");
     render(shell());
     fireEvent.click(screen.getByTestId("needs-you-jump"));
     expect(screen.getByTestId("term-sheet-handle").getAttribute("aria-expanded")).toBe("true");
@@ -869,13 +921,13 @@ describe("BA11Y: rail tabs follow the WAI-ARIA tabs pattern", () => {
     expect(active()).toBe(0);
     expect(stops().filter((s) => s === "0")).toHaveLength(1);
     fireEvent.keyDown(tab(0), { key: "ArrowLeft" });
-    expect(active()).toBe(7);
-    fireEvent.keyDown(tab(7), { key: "ArrowRight" });
+    expect(active()).toBe(5);
+    fireEvent.keyDown(tab(5), { key: "ArrowRight" });
     expect(active()).toBe(0);
     fireEvent.keyDown(tab(0), { key: "End" });
-    expect(active()).toBe(7);
+    expect(active()).toBe(5);
     expect(stops().filter((s) => s === "0")).toHaveLength(1);
-    expect(stops()[7]).toBe("0");
+    expect(stops()[5]).toBe("0");
   });
 
   it("keys from a non-tab target in the tablist are not taken", () => {

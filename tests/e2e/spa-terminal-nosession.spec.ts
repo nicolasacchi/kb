@@ -165,17 +165,16 @@ test.describe("BINDFIX no-session terminal", () => {
     expect(pastes).toHaveLength(1);
     await expect(degraded(page)).toHaveCount(0);
 
-    // Board: the project board from the terminal's folder; no per-session section.
-    await page.locator('[data-testid="term-tab-board"]').click();
-    await expect(page.locator('[data-testid="board-ask"]')).toHaveCount(1);
-    await expect(page.locator('[data-testid="board-sec-mine"]')).toHaveCount(0);
+    // The questions and the notes come from the board of the terminal's folder.
+    await expect(page.locator('[data-testid="now-q"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="now-note-add"]')).toBeVisible();
     await expect(degraded(page)).toHaveCount(0);
 
     // Conversation and Knowledge: designed empty states.
     await page.locator('[data-testid="term-tab-conversation"]').click();
     await expect(page.locator('[data-testid="conv-rail"]').getByText("No session linked yet")).toBeVisible();
     await page.locator('[data-testid="term-tab-knowledge"]').click();
-    await expect(page.locator('[data-testid="kn-state-injected-empty"]')).toContainText("No session linked yet");
+    await expect(page.locator('[data-testid="knowledge-rail"]')).toContainText("Nothing yet.");
     await expect(degraded(page)).toHaveCount(0);
     await expect(page.locator('[data-testid="binding-presumed"]')).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -199,9 +198,7 @@ test.describe("BINDFIX no-session terminal", () => {
     await expect(page.locator('[data-testid="queue-text"]')).toHaveText(["hinted synthetic prompt"]);
     expect(writes.every((w) => !w.includes(HINT_SID))).toBe(true);
 
-    await page.locator('[data-testid="term-tab-board"]').click();
-    await expect(page.locator('[data-testid="board-ask"]')).toHaveCount(1);
-    await expect(page.locator('[data-testid="board-mine-pending"]')).toHaveText("Appears after the first capture");
+    await expect(page.locator('[data-testid="now-q"]')).toHaveCount(1);
     await expect(degraded(page)).toHaveCount(0);
 
     // Conversation of a capture-pending binding: designed empty state, and /view is never fetched.

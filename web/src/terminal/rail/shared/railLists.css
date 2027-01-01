@@ -1,0 +1,268 @@
+/* What the panel's tabs with more than one list share: the switch, the line above a list, a row of two lines, the
+ * foot. Tokens only. A row, the switch and the line have a fixed height, so nothing moves when a number or a state
+ * changes. */
+.kb-rlist {
+  --rlist-row-h: 56px;
+  --rlist-target: 32px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  gap: var(--pad-2);
+  min-width: 0;
+  min-height: 100%;
+  color: var(--ink);
+}
+.kb-rlist__switch {
+  display: grid;
+  flex: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: calc(var(--pad-1) / 2);
+  padding: calc(var(--pad-1) / 2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+}
+.kb-rlist__choice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-width: 0;
+  min-height: var(--rlist-target);
+  padding: 0 var(--pad-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mute);
+  font: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kb-rlist__choice:hover {
+  color: var(--ink);
+}
+.kb-rlist__choice[aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--bg-card);
+  color: var(--ink);
+}
+.kb-rlist__num {
+  flex: none;
+  /* Room for "99+", also while it is empty. */
+  width: 3.5ch;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.kb-rlist__num[data-fresh] {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+.kb-rlist__list {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-rlist__newline {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--rlist-target);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-rlist__show {
+  align-self: stretch;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.kb-rlist__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-rlist__row {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: var(--pad-1);
+  height: var(--rlist-row-h);
+  border-bottom: 1px solid var(--rule);
+}
+/* The left part of a row is the button that opens it. */
+.kb-rlist__open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-rlist__open:disabled {
+  cursor: default;
+}
+.kb-rlist__open:hover:not(:disabled) .kb-rlist__name {
+  text-decoration: underline;
+}
+.kb-rlist__open[aria-current] .kb-rlist__name {
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+.kb-rlist__pic {
+  display: grid;
+  flex: none;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  place-items: center;
+}
+.kb-rlist__pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.kb-rlist__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(var(--pad-1) / 2);
+  min-width: 0;
+}
+.kb-rlist__name,
+.kb-rlist__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-rlist__name {
+  font-size: var(--fs-md);
+}
+.kb-rlist__sub {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-rlist__sub[data-tone="bad"] {
+  color: var(--red);
+}
+.kb-rlist__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--pad-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  vertical-align: 2px;
+}
+/* The buttons at the right of a row: icons with a name and a tooltip, always in the same place. */
+.kb-rlist__act {
+  display: inline-grid;
+  flex: none;
+  width: var(--rlist-target);
+  height: var(--rlist-target);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink-mute);
+  cursor: pointer;
+  place-items: center;
+}
+.kb-rlist__act:hover:not(:disabled) {
+  border-color: var(--rule-hi);
+  color: var(--ink);
+}
+.kb-rlist__act:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-rlist__more {
+  align-self: flex-start;
+}
+.kb-rlist__empty {
+  margin: 0;
+  padding: var(--pad-3) 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+/* At the bottom of the panel while the rows go by under it. */
+.kb-rlist__foot {
+  position: sticky;
+  bottom: calc(var(--pad-3) * -1);
+  display: flex;
+  flex: none;
+  gap: var(--pad-3);
+  margin: auto calc(var(--pad-3) * -1) calc(var(--pad-3) * -1);
+  padding: 0 var(--pad-3);
+  border-top: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+.kb-rlist__foot > :is(a, button) {
+  min-height: calc(var(--rlist-target) + var(--pad-1));
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-mute);
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.kb-rlist__foot > a {
+  display: inline-flex;
+  align-items: center;
+}
+.kb-rlist__foot > :is(a, button):hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.kb-termshell[data-kb-term-layout="phone"] .kb-rlist {
+  --rlist-row-h: 64px;
+  --rlist-target: var(--touch-min);
+}
+/* The phone's sheet is as high as it may be with either list: as high as the open one, the switch would go away under
+ * the finger that presses it. `max-height` is the sheet's own. */
+.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet[data-open="1"]:has(.kb-rlist) {
+  height: 100%;
+}
+.kb-termshell__sheet[data-open="1"]:has(.kb-rlist) > .kb-termshell__sheet-body {
+  flex: 1 1 auto;
+}
+@media (pointer: coarse) {
+  .kb-rlist {
+    --rlist-row-h: 64px;
+    --rlist-target: var(--touch-min);
+  }
+}

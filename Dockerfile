@@ -223,6 +223,11 @@ RUN --mount=type=cache,id=kb-cargo-registry,target=/usr/local/cargo/registry,sha
 ENV XDG_CACHE_HOME=/var/lib/kb/cache
 RUN /tmp/kb model download bge-small-en-v1.5
 RUN /tmp/kb model download bge-large-en-v1.5
+# More models for whoever builds an image of their own, names with a space
+# between them: `--build-arg KB_EXTRA_MODELS=bge-m3` (2.3 GB more). Empty for
+# the published image: docs/self-host.md says how to give that one a model.
+ARG KB_EXTRA_MODELS=""
+RUN for model in $KB_EXTRA_MODELS; do /tmp/kb model download "$model" || exit 1; done
 
 # --- SPA build stage --------------------------------------------------
 #

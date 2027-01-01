@@ -901,6 +901,42 @@ fn doctor_termd_enabled_reads_the_state_word_through_the_seam() {
     );
 }
 
+#[test]
+fn doctor_says_what_a_logout_does_to_the_terminals_and_how_to_change_it() {
+    struct Logind(&'static str);
+    impl doctor::HostProbe for Logind {
+        fn systemctl_user(&self, _: &[&str]) -> Option<(bool, String, String)> {
+            None
+        }
+        fn processes(&self) -> Vec<(u32, String, Option<u32>)> {
+            Vec::new()
+        }
+        fn my_uid(&self) -> Option<u32> {
+            None
+        }
+        fn read_environ(&self, _: u32) -> Option<Vec<u8>> {
+            None
+        }
+        fn lingers(&self) -> Option<bool> {
+            doctor::parse_linger(self.0)
+        }
+    }
+    let says = |word| {
+        let check = doctor::logout_check(&Logind(word));
+        (check.status, check.detail)
+    };
+    // Neither is a fault: `--strict` passes with both.
+    let (status, detail) = says("no\n");
+    assert_eq!(status, CheckStatus::Pass);
+    assert!(
+        detail.starts_with("Terminals end when you log out") && detail.contains("enable-linger")
+    );
+    let (status, detail) = says("yes\n");
+    assert_eq!(status, CheckStatus::Pass);
+    assert!(detail.contains("keep running when you log out") && detail.contains("disable-linger"));
+    assert_eq!(says("").0, CheckStatus::Skip);
+}
+
 /// The wiring `run_checks` uses: boot enablement, then the runner env read
 /// from the pid the unit names, through the seam only.
 #[test]

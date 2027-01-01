@@ -41,9 +41,25 @@ pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic_mode(path, bytes, Some(PRIVATE_FILE_MODE))
 }
 
+/// [`write_atomic_private`] for the few files a power cut must not empty: the
+/// content is on the disk before the name points at it. It waits for the disk.
+pub fn write_atomic_private_synced(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(path, bytes, Some(PRIVATE_FILE_MODE), |f| f.sync_all())
+}
+
 /// The one implementation: `new_mode` is the mode of a file that does not
 /// exist yet (`None` = the process default).
 pub fn write_atomic_mode(path: &Path, bytes: &[u8], new_mode: Option<u32>) -> Result<()> {
+    write_atomic_with(path, bytes, new_mode, |_| Ok(()))
+}
+
+/// `settle` gets the finished staging file before it takes the name.
+fn write_atomic_with(
+    path: &Path,
+    bytes: &[u8],
+    new_mode: Option<u32>,
+    settle: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::BadRequest(format!("path {} has no parent dir", path.display())))?;
@@ -59,7 +75,8 @@ pub fn write_atomic_mode(path: &Path, bytes: &[u8], new_mode: Option<u32>) -> Re
         .filter(|m| m.is_file())
         .map(|m| m.permissions().mode() & 0o777)
         .or(new_mode);
-    if let Err(e) = stage(&tmp, bytes, mode).and_then(|()| std::fs::rename(&tmp, path)) {
+    let staged = stage(&tmp, bytes, mode).and_then(|f| settle(&f));
+    if let Err(e) = staged.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -79,7 +96,7 @@ pub fn write_atomic_mode(path: &Path, bytes: &[u8], new_mode: Option<u32>) -> Re
 /// Write the staging file. With an explicit `mode` it is owner-only from its
 /// first byte and gets `mode` once the content is in, so the content is never
 /// readable by more people than the finished file is.
-fn stage(tmp: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+fn stage(tmp: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     if mode.is_some() {
@@ -87,10 +104,10 @@ fn stage(tmp: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     }
     let mut f = opts.open(tmp)?;
     f.write_all(bytes)?;
-    match mode {
-        Some(m) if m != PRIVATE_FILE_MODE => f.set_permissions(std::fs::Permissions::from_mode(m)),
-        _ => Ok(()),
+    if let Some(m) = mode.filter(|&m| m != PRIVATE_FILE_MODE) {
+        f.set_permissions(std::fs::Permissions::from_mode(m))?;
     }
+    Ok(f)
 }
 
 /// Write `bytes` to `path` in place (not atomic), creating a new file `0600`.
@@ -149,6 +166,25 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftovers.is_empty(), "staging files left: {leftovers:?}");
+    }
+
+    /// A power cut between the two leaves the old file, whole.
+    #[test]
+    fn the_name_changes_only_after_the_content_was_handed_to_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("note.json");
+        write_atomic_private_synced(&target, b"old").unwrap();
+        assert_eq!(mode_of(&target), 0o600);
+        let failed = write_atomic_with(&target, b"new", None, |f| {
+            assert_eq!(f.metadata()?.len(), 3, "all of it is written by then");
+            assert_eq!(std::fs::read(&target)?, b"old");
+            Err(std::io::Error::other("the disk says no"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        write_atomic_private_synced(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
     #[test]

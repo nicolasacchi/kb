@@ -1108,12 +1108,15 @@ fn render_since_html(d: &DaycardSinceResponse) -> String {
 }
 
 fn error_class_name(class: crate::routes::context::QueryErrorClass) -> &'static str {
-    use crate::routes::context::QueryErrorClass::{Embed, IndexFragment, Other, Storage, Timeout};
+    use crate::routes::context::QueryErrorClass::{
+        Embed, IndexFragment, Other, Reembed, Storage, Timeout,
+    };
     match class {
         IndexFragment => "index_fragment",
         Timeout => "timeout",
         Storage => "storage",
         Embed => "embed",
+        Reembed => "reembed",
         Other => "other",
     }
 }

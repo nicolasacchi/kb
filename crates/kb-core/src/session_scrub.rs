@@ -16,6 +16,13 @@
 //!     vars. The safe floor — near-zero false positives. A kb daemon token is
 //!     64 bare hex characters, the shape of any SHA-256, so it is only
 //!     redacted behind a label, a `Bearer` or an env name.
+//!     Passwords as people write them (LEAKS): `la password è …`,
+//!     `the password is …`, a short or punctuated `password: …`, `chiave: …`,
+//!     `--password …`, `curl -u user:…` and `?key=…` in a URL. A word after
+//!     `is` or `:` is mostly no password, so only a value that looks like one
+//!     is taken: a digit among letters, a symbol inside, or six digits. A
+//!     password that is a plain word (`the password is swordfish`) is a known,
+//!     accepted miss, and so is one with letters outside ASCII or a bracket.
 //!     Escaped-whitespace coverage (v0.48 SCR): in a JSONL capture a newline
 //!     inside a string is the two characters backslash + `n`, so the labeled /
 //!     bearer / env rules treat `\n`, `\r`, `\t` (and the double-escaped form
@@ -192,6 +199,96 @@ fn is_placeholder(v: &str) -> bool {
         })
 }
 
+/// Text that stands where a password can stand and is none: a variable, a call,
+/// a path, a URL (it has a rule of its own), a date, a line number, `8-digit`,
+/// or the name of a type or an algorithm.
+fn is_no_password(v: &str) -> bool {
+    const NAMES: [&str; 20] = [
+        "argon2", "argon2i", "argon2id", "base32", "base58", "base64", "float32", "float64",
+        "int128", "md5sum", "pbkdf2", "sha224", "sha256", "sha384", "sha512", "uint16", "uint32",
+        "uint64", "utf-16", "utf-32",
+    ];
+    let name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+    let after_digits = &v.as_bytes()[digits..];
+    is_placeholder(v)
+        || v.contains(['(', '['])
+        || v.contains("://")
+        || v.starts_with('%')
+        || v.strip_prefix('$').is_some_and(|n| n.bytes().all(name))
+        // `config.db1.pass`, `/run/secrets/db1`
+        || (v.contains('/') && v.bytes().all(|b| name(b) || b"./-~".contains(&b)))
+        || (v.contains('.') && v.bytes().all(|b| name(b) || b == b'.')
+            && v.split('.').all(|part| !part.starts_with(|c: char| c.is_ascii_digit())))
+        // `2026-12-30`, `10.0.0.1:80`; `12:let`; `8-digit`
+        || (v.bytes().any(|b| b"-.:/".contains(&b))
+            && v.bytes().all(|b| b.is_ascii_digit() || b"-.:/".contains(&b)))
+        || (digits > 0 && after_digits.first() == Some(&b':'))
+        || (matches!(digits, 1..=3)
+            && after_digits.first() == Some(&b'-')
+            && after_digits[1..].iter().all(u8::is_ascii_lowercase))
+        // `v0.62.1`
+        || v.strip_prefix(['v', 'V']).is_some_and(|n| {
+            n.contains('.') && n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        })
+        || NAMES.iter().any(|n| v.eq_ignore_ascii_case(n))
+        // `AES-256`, `sha256-hashed`
+        || v.split_once('-').is_some_and(|(first, rest)| {
+            (rest.bytes().all(|b| b.is_ascii_digit())
+                && ["aes", "rsa", "sha"].iter().any(|n| first.eq_ignore_ascii_case(n)))
+                || (rest.bytes().all(|b| b.is_ascii_lowercase())
+                    && NAMES.iter().any(|n| first.eq_ignore_ascii_case(n)))
+        })
+}
+
+/// The value after `the password is` or `password:`. A value that starts with a
+/// marker is the rest of a password whose start an earlier rule took.
+fn is_password_like(v: &str) -> bool {
+    if v.starts_with("[redacted:labeled-secret]") {
+        return true;
+    }
+    if v.len() < 6 || is_no_password(v) {
+        return false;
+    }
+    let digit = v.bytes().any(|b| b.is_ascii_digit());
+    let letter = v.bytes().any(|b| b.is_ascii_alphabetic());
+    // `wrong!` ends with a symbol, `#required` begins with one, and a mail
+    // address has an `@` and a dot.
+    let mail = v.contains('@') && v.contains('.');
+    let symbol_inside = !mail
+        && v.as_bytes().windows(3).any(|w| {
+            b"!@#$%^".contains(&w[1])
+                && w[0].is_ascii_alphanumeric()
+                && w[2].is_ascii_alphanumeric()
+        });
+    (digit && letter) || symbol_inside || v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The value of `--password=`: any word, but for the ones that say where the
+/// password comes from or that there is none.
+fn is_password_option(v: &str) -> bool {
+    const WORDS: [&str; 9] = [
+        "true", "false", "none", "null", "stdin", "prompt", "auto", "empty", "required",
+    ];
+    v.len() >= 4
+        && !is_no_password(v)
+        && !v.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+        && !WORDS.iter().any(|w| v.eq_ignore_ascii_case(w))
+}
+
+/// A generated key: an unbroken run of eight or more letters and digits with a
+/// letter after a digit. `kubernetes2026`, `sort_key_2` and dates are not.
+fn is_key_like(v: &str) -> bool {
+    !is_no_password(v)
+        && v.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
+            let digits = run.bytes().filter(u8::is_ascii_digit).count();
+            let letter_after_digit = run
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .contains(|c: char| c.is_ascii_alphabetic());
+            run.len() >= 8 && digits >= 2 && letter_after_digit
+        })
+}
+
 fn token_rules() -> &'static [TokenRule] {
     static RULES: OnceLock<Vec<TokenRule>> = OnceLock::new();
     RULES.get_or_init(|| {
@@ -301,6 +398,22 @@ pub fn first_secret_token_kind(s: &str) -> Option<&'static str> {
 /// anywhere in a longer name: `db_password`, `CLIENT_SECRET`).
 const SECRET_LABELS: &str = "api[_-]?key|apikey|secret|token|password|passwd|\
     access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key";
+
+/// What may stand between a spoken label and `is` or `:`: `the password for the
+/// db is`, `la password nuova del server è`.
+const LABEL_OF: &str = r"(?:[ \t]+(?:new|current|nuova|attuale))?(?:[ \t]+(?:(?:for|of|to|on|di|del|dello|della|dei|per)[ \t]+|dell['’][ \t]*)[a-z0-9_.@-]+(?:[ \t]+[a-z0-9_.@-]+){0,2})?";
+
+/// `:`, `=`, `is` or `è` (also typed `e'`, or `e` and a combining accent), with
+/// Markdown marks around the label and a quote before the value. After a label
+/// in quotes the value must have one too: a bare number in JSON has to stay.
+const SAYS: &str = r#"(?:\\{0,3}["'][ \t]*[:=][ \t]*\\{0,3}["']|\*{0,2}(?:[ \t]*[:=]\*{0,2}[ \t]*|[ \t]+(?:is|was|è|é|e(?:['’`\x{300}]|&#39;)|era|sarà)(?:[ \t]+(?:now|ora|adesso))?(?:[ \t]*:)?[ \t]+)(?:\\{0,3}["'`«“‘]|\*{1,2})?)"#;
+
+/// A value in running text, ASCII only: `, ; ) & |`, a quote, a space or a `<`
+/// ends it, and a full stop, a colon or a `*` at its end is not part of it.
+/// `(` and `[` are in it so that a call or an index can be told apart. Its
+/// length has a limit: a long run with many labels in it would take very long.
+const WORD_VALUE: &str =
+    r"[A-Za-z0-9!@#$%^+~_](?:[A-Za-z0-9!@#$%^*+~_=?./:(\[-]{0,254}[A-Za-z0-9!@#$%^+~_=?-])?";
 
 /// An optional quote around a label or a value, plain or behind up to three
 /// backslashes (JSON inside a JSON string).
@@ -453,6 +566,63 @@ fn labeled_rules() -> &'static [GroupRule] {
                 "[redacted:labeled-secret]",
                 is_quoted_credential,
             ),
+            // `la password è VALUE`, `the password for the db is VALUE`, and
+            // `password: VALUE` where the first rule takes nothing or only the
+            // start (`[redacted:labeled-secret]!x`). Could also hit a name with
+            // a digit in it (`password: field_1`). `psw` and `pwd` are so short that
+            // they turn up inside random letters: only as a word of their own.
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)((?:password|passwd|passphrase|passcode|(?-u:\b)(?:psw|pwd)|parola d['’]ordine){LABEL_OF}{SAYS})(\[redacted:labeled-secret\][!@#$%^~](?:[A-Za-z0-9!@#$%^*+~_=?./:-]{{0,254}}[A-Za-z0-9!@#$%^+~_=?-])?|{WORD_VALUE})"#
+                ),
+                "[redacted:labeled-secret]",
+                is_password_like,
+            ),
+            // `chiave: VALUE`, `the api key is VALUE`. These words name other
+            // things too, so only a generated key is taken.
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)((?:chiave(?:[ \t]+(?:api|segreta|privata))?|segreto|token|secret|(?:api|access|secret|private)[ _-]?key){LABEL_OF}{SAYS})({WORD_VALUE})"#
+                ),
+                "[redacted:labeled-secret]",
+                is_key_like,
+            ),
+            // `--password=VALUE`, any word; `--password VALUE`, only what looks
+            // like one (`--password is required`); `--token VALUE`, only a
+            // generated key. The names may be longer: `--db-password`.
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)(--(?:(?:[a-z][a-z-]{{0,30}}-)?(?:password|passwd|passphrase)|pass)={QUOTE})({WORD_VALUE})"#
+                ),
+                "[redacted:labeled-secret]",
+                is_password_option,
+            ),
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)(--(?:[a-z][a-z-]{{0,30}}-)?(?:password|passwd|passphrase|pass)(?:[ \t]+|=){QUOTE})({WORD_VALUE})"#
+                ),
+                "[redacted:labeled-secret]",
+                is_password_like,
+            ),
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)(--(?:[a-z][a-z-]{{0,30}}-)?(?:token|secret|key)(?:[ \t]+|=){QUOTE})({WORD_VALUE})"#
+                ),
+                "[redacted:labeled-secret]",
+                is_key_like,
+            ),
+            // `?key=VALUE`, `&sig=VALUE`, `&X-Amz-Signature=VALUE`.
+            mk_when(
+                "labeled-secret",
+                r"(?i)((?:[?&]|&amp;)(?:(?:x-(?:amz|goog)-)?(?:sig|signature|credential)|auth|(?:(?:api|app|access|auth|secret|subscription)[_-]?)?key)=)([A-Za-z0-9%+/=_.~-]{16,})",
+                "[redacted:labeled-secret]",
+                is_key_like,
+            ),
             // `scheme://user:PASSWORD@host` (the user may be empty, as in
             // `redis://:pw@h`), up to the last `@` before the path. A
             // `host:port` never matches, it has no `@` after it. Could also
@@ -465,6 +635,17 @@ fn labeled_rules() -> &'static [GroupRule] {
                 r#"([A-Za-z0-9+.\-]:(?:\\{0,2}/){2}[^\s/"'\\@:\[\]{}<>?#]*:)([^\s/"'\\{}<>?#]{3,})@"#,
                 "[redacted:url-credential]",
                 |v| !is_placeholder(v),
+            ),
+            // `curl -u user:PASSWORD`, up to the end of the command: `;`, `|`,
+            // `&&` or a line end (a `\` before it goes on). `; charset=utf-8` in
+            // a header and `; b=2` in a cookie are no end. Last, because the
+            // rules above can take such a character out. A marker is matched
+            // too, so that a second pass stops where the first one did. Could
+            // also hit the literal `user:pass` of a documented example.
+            mk(
+                "basic-auth",
+                r#"(curl(?:[^\r\n;|&\\]|;[ \t]*[a-z][a-z0-9_-]*=|&[^\r\n;|&\\]|\\{1,3}["'/]|\\{3,8}n)*?[ \t](?:-[a-zA-Z]*[uU]|--user|--proxy-user)[ \t=]*(?:\\{0,3}["'])?[^\s:"'\\{]+:)(\[redacted:[a-z-]+\]|[^\s"'\\{}\[<>$/][^\s"'\\{]{2,})"#,
+                "[redacted:basic-auth]",
             ),
         ]
     })
@@ -1294,6 +1475,32 @@ mod tests {
                 "DATABASE=postgres://demo:EXAMPLEpg@db.example.com/x",
                 "EXAMPLEpg",
             ),
+            ("labeled-secret", "la password è EXAMPLE1pw", "EXAMPLE1pw"),
+            ("labeled-secret", "la password e' EXAMPLE2pw", "EXAMPLE2pw"),
+            ("labeled-secret", "the password is EXAMPLE3pw", "EXAMPLE3pw"),
+            ("labeled-secret", "password: EXA!4x", "EXA!4x"),
+            ("labeled-secret", "chiave: EX4MPLE5c8D9e", "EX4MPLE5c8D9e"),
+            (
+                "labeled-secret",
+                "mysql --password EXAMPLE6pw demo",
+                "EXAMPLE6pw",
+            ),
+            ("labeled-secret", "mysql --password=exaword demo", "exaword"),
+            (
+                "labeled-secret",
+                "cli --token EX4MPLE7token8x run",
+                "EX4MPLE7token8x",
+            ),
+            (
+                "labeled-secret",
+                "https://api.example.com/v1?key=EXAMPLE8EXAMPLE9xyz",
+                "EXAMPLE8EXAMPLE9xyz",
+            ),
+            (
+                "basic-auth",
+                "curl -sS -u demo:EXAMPLEcurl https://h.example.com/a",
+                "EXAMPLEcurl",
+            ),
             (
                 "url-credential",
                 "redis://:EXAMPLEredis@cache.example.com:6379",
@@ -1711,6 +1918,157 @@ mod tests {
         );
     }
 
+    /// Passwords as people write them, in Italian and English, in commands and
+    /// in URLs. `{}` stands for the value; around it nothing changes.
+    #[test]
+    fn a_password_in_running_text_or_a_command_is_redacted() {
+        for (text, secret, kind) in [
+            ("ok, la password è: {}, prova", "Gatto77x", "labeled-secret"),
+            ("la password del server è {}.", "Gatto77x", "labeled-secret"),
+            (
+                "la password dell'utente demo e’ {}",
+                "Gatto77x",
+                "labeled-secret",
+            ),
+            (
+                "la password nuova e\u{300} {}",
+                "Gatto77x",
+                "labeled-secret",
+            ),
+            (
+                "la password adesso no, la password è ora {}",
+                "Gatto77x",
+                "labeled-secret",
+            ),
+            ("Parola d'ordine: {}", "Gatto77x", "labeled-secret"),
+            (
+                "la password era \"{}\" ieri",
+                "gatto!nero",
+                "labeled-secret",
+            ),
+            (
+                "the password for the prod db is {} (see below)",
+                "blue7sky",
+                "labeled-secret",
+            ),
+            ("the password is `{}`", "blue7sky", "labeled-secret"),
+            ("the password is {}", "482913", "labeled-secret"),
+            ("psw: {}", "Gatto77x", "labeled-secret"),
+            ("Server=db;Uid=demo;Pwd={};", "Gatto77x", "labeled-secret"),
+            ("**Password:** {}", "blue7sky", "labeled-secret"),
+            ("**password**: {}<br>", "blue7sky", "labeled-secret"),
+            (r#"{"password":"{}"}"#, "bl!7y9", "labeled-secret"),
+            ("password={}&next=1", "blue7s", "labeled-secret"),
+            ("password: {}", "bluesky12!tail#7", "labeled-secret"),
+            ("la chiave è {}", "9f3kd82hs7", "labeled-secret"),
+            ("la chiave API è {}", "9f3kd82hs7", "labeled-secret"),
+            ("chiave segreta: {}", "9f3kd82hs7", "labeled-secret"),
+            ("the api key is {}", "9f3kd82hs7", "labeled-secret"),
+            ("tool --db-password '{}' x", "blue7sky", "labeled-secret"),
+            ("tool --passphrase={} x", "bluesky", "labeled-secret"),
+            ("tool --pass={} x", "bluesky", "labeled-secret"),
+            (
+                "https://h.example.com/a?b=1&sig={}&c=2",
+                "a8Xk29bQz71LmP0w%3D",
+                "labeled-secret",
+            ),
+            (
+                "https://h.example.com/a?b=1&amp;key={}",
+                "a8Xk29bQz71LmP0w",
+                "labeled-secret",
+            ),
+            (
+                "curl https://h.example.com -u 'demo:{}'",
+                "bluesky",
+                "basic-auth",
+            ),
+            ("curl --user demo:{} -o x", "bluesky", "basic-auth"),
+            (
+                "curl -H 'Content-Type: text/plain; charset=utf-8' -u demo:{} x",
+                "bluesky",
+                "basic-auth",
+            ),
+            ("curl -b 'a=1; b=2' -u demo:{} x", "bluesky", "basic-auth"),
+            (
+                "curl 'https://h.example.com/a?b=1&c=2' -su demo:{}",
+                "bluesky",
+                "basic-auth",
+            ),
+            (
+                r"curl https://h.example.com \\\n  -u demo:{}",
+                "bluesky",
+                "basic-auth",
+            ),
+        ] {
+            let (out, rep) = run(&text.replace("{}", secret));
+            let want = text.replace("{}", &format!("[redacted:{kind}]"));
+            assert_eq!(out, want);
+            assert!(rep.by_kind.contains_key(kind), "{text}: {rep:?}");
+            assert_eq!(run(&out), (out.clone(), ScrubReport::default()), "{text}");
+        }
+    }
+
+    /// The same words with no password after them, and code and commands that
+    /// look like it.
+    #[test]
+    fn running_text_and_code_about_passwords_is_left_alone() {
+        for line in [
+            "la password e' sbagliata",
+            "la password è sbagliata!",
+            "la password è di 12 caratteri",
+            "la password e' stata cambiata il 2026-12-30",
+            "username e password e poi il codice 48291375",
+            "la password del server è cambiata, chiedi a demo@example.com",
+            "la chiave è nella cartella docs2026",
+            "la chiave è articolo2026",
+            "parole chiave: kubernetes2026, docker",
+            "chiave: valore",
+            "the password is wrong",
+            "the password is wrong!",
+            "the password is 12 characters long, or an 8-digit code",
+            "the password is 8-digit",
+            "the password is in config.db1.pass",
+            "the password is config.db1.pass",
+            "the password is /run/db1/pw",
+            "the password is $PASS_1 or $pass12",
+            "the token is expired, the secret is out",
+            "password: string",
+            "password: Option<String>,",
+            "password?: string | null;",
+            "fn login(password: &str, token: u64) -> bool",
+            "const password = read1(x);",
+            "password: sha256",
+            "the password is sha256-hashed, the key is AES-256",
+            "the password is AES-256",
+            "password: v0.62.1",
+            "pwd: /srv/app1/node@18",
+            "Xk2pwd:9fA3kd82 and a9Psw:7bQ2xx41",
+            r#"{"password":1234567,"token":7}"#,
+            "password: ask@it.example",
+            "password: #required",
+            "password:12:  let x",
+            r#"{"q":"password:","rows":["password is ", 123456789]}"#,
+            "tool --password",
+            "tool --multi-pass=fast",
+            "tool --password --host1 x",
+            "tool --password-stdin < file1",
+            "--password is required, --token too",
+            "tool --password=$PASS --password=false --password=<pw>",
+            "tool --sort-key created_at_2 --key path/to/key1.pem",
+            "https://h.example.com/a?key=user_profile_page_2&sig=short",
+            "docker run -u 1000:1000 image",
+            "curl https://h.example.com; docker run -u 1000:1000 image",
+            "curl https://h.example.com && docker run -u 1000:1000 image",
+            r"curl https://h.example.com\ndocker run -u 1000:1000 image",
+            "curl -u demo:$PASS https://h.example.com",
+            "curl -u demo: https://h.example.com:8080/a",
+        ] {
+            let (out, rep) = run(line);
+            assert_eq!(out, line, "false positive");
+            assert_eq!(rep.total, 0, "{line}");
+        }
+    }
+
     /// Ordinary lines that sit close to one of the shapes.
     #[test]
     fn ordinary_lines_near_a_credential_shape_are_left_alone() {
@@ -1951,6 +2309,9 @@ mod tests {
             "password:\\n \\\"client_secret\\\":\\n ",
             "secretsecretsecret:secretsecretsecret:",
             "bearer abcdefghijklmnopq.",
+            "token:",
+            "--a--pass b ",
+            "curl -u a ",
         ] {
             let text = unit.repeat(20_000);
             let (_, rep) = scrub_transcript(&text, &secrets());

@@ -56,6 +56,11 @@ pub struct KbSummary {
     /// page disable hybrid/semantic up front instead of learning it from a
     /// refused request.
     pub embedding_model: Option<String>,
+    /// Documents that still have the vector of an earlier model, after the
+    /// model was changed. `kb reindex` makes them again. OMITTED at 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub vectors_behind: Option<u64>,
     /// ux-01 — `[kb.foo] project_slugs`: repo basenames aliased onto this
     /// corpus. Always an array, empty when unset (unlike `code_repos`, which
     /// is omitted), so a client can tell "daemon knows no alias" from "daemon
@@ -161,6 +166,7 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                 .flatten()
                 .and_then(|r| r.finished_at_unix);
             let newest_doc_at = ctx.storage.newest_doc_at().await.unwrap_or(None);
+            let (behind, _) = ctx.vectors_behind().await;
             KbSummary {
                 name: name.to_string(),
                 path: ctx.source_path.to_string_lossy().to_string(),
@@ -176,6 +182,7 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                     .embedder
                     .as_ref()
                     .map(|e| crate::embed_cache::embedder_model_name(e).to_string()),
+                vectors_behind: (behind > 0).then_some(behind),
                 project_slugs: ctx.project_slugs.clone(),
                 paused: ctx.ingest.gate().paused(),
             }

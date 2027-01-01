@@ -10,9 +10,12 @@
 //! break.
 
 use super::{
-    check_scope, enrich_page, fetch_reading, fetch_recall_stats, in_scope, never_opened_by_human,
-    own_project, pairs::reach_of, project_hits, recall_hit, recallable, LinkFilter, Params,
-    RecallResult, MAX_LIMIT,
+    apply_verdicts, check_scope, enrich_page, fetch_reading, fetch_recall_stats, in_scope,
+    never_opened_by_human, own_project,
+    pairs::reach_of,
+    project_hits, recall_hit, recallable,
+    verdicts::{asking_project, Verdicts},
+    LinkFilter, Params, RecallResult, MAX_LIMIT,
 };
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::context::{
@@ -238,6 +241,7 @@ pub(super) struct Arm<'a> {
     rows: Arc<Vec<DocRow>>,
     pinned: Option<HashSet<String>>,
     links: HashMap<String, HashSet<String>>,
+    verdicts: Verdicts,
     /// Salience at or under it is out of recall, pinned memories excepted.
     floor: f32,
     degraded: Option<DegradedLane>,
@@ -318,6 +322,7 @@ pub(super) struct Shared {
     source_paths: HashMap<String, PathBuf>,
     pinned_by_kb: HashMap<String, HashSet<String>>,
     links_by_id: HashMap<String, HashSet<String>>,
+    verdicts_by_kb: HashMap<String, Verdicts>,
 }
 
 impl Shared {
@@ -330,6 +335,8 @@ impl Shared {
             if let Some(pinned) = arm.pinned.take() {
                 out.pinned_by_kb.insert(arm.name.to_string(), pinned);
             }
+            out.verdicts_by_kb
+                .insert(arm.name.to_string(), std::mem::take(&mut arm.verdicts));
             for (id, kbs) in std::mem::take(&mut arm.links) {
                 out.links_by_id.entry(id).or_default().extend(kbs);
             }
@@ -364,7 +371,9 @@ fn groups_of(project: Option<&str>, links: Option<&HashSet<String>>) -> Vec<Stri
 }
 
 /// The population is recall's own: no transcript, nothing forgotten,
-/// superseded or under the salience floor, nothing the link filters hide.
+/// superseded or under the salience floor, nothing the link filters hide. What
+/// the owner set aside is there, marked: a person reads this list, and it is
+/// where he finds it again.
 pub(super) fn population<'a>(
     arms: &'a [Arm<'_>],
     shared: &Shared,
@@ -481,6 +490,11 @@ pub(super) async fn drawn(
         &shared.pinned_by_kb,
         &shared.links_by_id,
     );
+    apply_verdicts(
+        &mut hits,
+        &shared.verdicts_by_kb,
+        asking_project(params).as_deref(),
+    );
     enrich_page(
         state,
         &mut hits,
@@ -519,6 +533,7 @@ pub(super) async fn read_corpora<'a>(state: &'a KbHandles, params: &'a Params) -
                     crate::routes::docs::gallery_snapshot(ctx),
                     ctx.storage.pinned_memories_set(),
                     ctx.storage.memory_links_all(),
+                    ctx.storage.memory_verdicts_all(),
                 )
             };
             let mut arm = Arm {
@@ -528,17 +543,30 @@ pub(super) async fn read_corpora<'a>(state: &'a KbHandles, params: &'a Params) -
                 rows: Arc::default(),
                 pinned: None,
                 links: HashMap::new(),
+                verdicts: Verdicts::default(),
                 floor: policy.drop_threshold(),
                 degraded: None,
             };
             let failure = match within_deadline(deadline, read).await {
-                Ok((Ok((rows, _edge_counts)), pinned, links)) => {
+                Ok((Ok((rows, _edge_counts)), pinned, links, verdicts)) => {
                     arm.rows = rows;
                     arm.pinned = pinned.ok();
                     arm.links = links.unwrap_or_default();
+                    match verdicts {
+                        Ok(rows) => arm.verdicts = Verdicts::of(rows),
+                        // The rows are all there, but none says it is set aside.
+                        Err(e) => {
+                            tracing::warn!(kb = %name, error = %e, "memory list: verdicts unreadable");
+                            arm.degraded = Some(degraded_of(
+                                name.as_str(),
+                                "recall.verdicts",
+                                QueryErrorClass::Storage,
+                            ));
+                        }
+                    }
                     return arm;
                 }
-                Ok((Err(e), _, _)) => {
+                Ok((Err(e), ..)) => {
                     tracing::warn!(kb = %name, error = %e, "memory list: corpus unreadable");
                     classify_query_error(&e.to_string())
                 }

@@ -1,0 +1,43 @@
+/* "Before you switch off": the head above the rows. The rows are restartRow.css, the frame is the Terminals page's. */
+.kb-off__head h2 {
+  margin: 0 0 var(--pad-1);
+  font-size: var(--fs-title);
+}
+.kb-off__head p {
+  margin: 0 0 var(--pad-1);
+}
+.kb-off__cost--none {
+  color: var(--ink-mute);
+}
+.kb-off__muted {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-off button.kb-hub__chip {
+  background-color: transparent;
+  cursor: pointer;
+}
+.kb-off button.kb-hub__chip.is-on {
+  background-color: var(--accent-bg);
+}
+/* One line that scrolls, so choosing a filter never pushes the rows down. */
+.kb-off__chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.kb-off__chips > .kb-hub__chip {
+  flex: none;
+}
+.kb-off.kb-hub--phone .kb-off__chips > .kb-hub__chip {
+  min-height: var(--touch-min);
+  background-clip: padding-box;
+}
+.kb-off__group > h3 {
+  margin: 0 0 var(--pad-1);
+  font-size: var(--fs-sm);
+}
+/* A cost line holds two lines on a phone, so a sentence that changes moves no row. */
+.kb-off.kb-hub--phone .kb-off__cost {
+  min-height: 2lh;
+}

@@ -118,12 +118,13 @@
   align-items: center;
 }
 
+/* One size for every file, so that the next one changes nothing but what is in it. */
 .kb-seelayer {
   box-sizing: border-box;
-  width: 60rem;
+  width: 72rem;
   max-width: calc(100vw - 2 * var(--pad-4));
-  max-height: calc(100vh - 2 * var(--pad-4));
-  max-height: calc(100dvh - 2 * var(--pad-4));
+  height: 86vh;
+  height: 86dvh;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--rule-hi);
@@ -150,27 +151,92 @@
   border: 0;
   border-radius: 0;
 }
+.kb-seelayer[data-phone] :is(button, a.kb-review__btn, a.kb-panel__btn) {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
 .kb-seelayer__head {
   display: flex;
   flex: none;
   align-items: center;
   gap: var(--pad-2);
   padding: var(--pad-2) var(--pad-3);
-  border-bottom: 1px solid var(--rule);
+}
+.kb-seelayer__nav,
+.kb-seelayer__do,
+.kb-seelayer__views {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--pad-1);
+}
+/* Some of them are the panel's own buttons: here all are of one size. */
+.kb-seelayer__do > .kb-panel__btn {
+  padding: 0 var(--pad-3);
+  font-size: var(--fs-sm);
+}
+@media not all and (pointer: coarse) {
+  .kb-seelayer__do > .kb-panel__btn {
+    min-height: 32px;
+  }
+}
+.kb-seelayer__step[aria-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-seelayer__count {
+  min-width: 7ch;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 .kb-seelayer__name {
   flex: 1 1 auto;
   min-width: 0;
-  max-height: 6em;
+  max-height: 3em;
   margin: 0;
   overflow-y: auto;
   font-size: var(--fs-md);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.kb-seelayer__note {
+/* The arrows and Close on the first line, the name on the next, whatever its length. */
+.kb-seelayer[data-phone] .kb-seelayer__head {
+  flex-wrap: wrap;
+}
+.kb-seelayer[data-phone] .kb-seelayer__close {
+  margin-inline-start: auto;
+}
+.kb-seelayer[data-phone] .kb-seelayer__name {
+  order: 1;
+  flex-basis: 100%;
+}
+/* What can be done with the file, where the thumb is. */
+.kb-seelayer[data-phone] .kb-seelayer__do {
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  padding: var(--pad-2) var(--pad-3);
+  border-top: 1px solid var(--rule);
+}
+.kb-seelayer__bar {
+  display: flex;
   flex: none;
-  padding: var(--pad-2) var(--pad-3) 0;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: calc(32px + var(--pad-2));
+  padding: 0 var(--pad-3) var(--pad-2);
+  border-bottom: 1px solid var(--rule);
+}
+.kb-seelayer[data-phone] .kb-seelayer__bar {
+  flex-wrap: wrap;
+  min-height: calc(var(--touch-min) + var(--pad-2));
+}
+.kb-seelayer__bar > .kb-review__note {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.kb-seelayer [aria-pressed="true"] {
+  border-color: var(--accent);
 }
 .kb-seelayer__body {
   flex: 1 1 auto;
@@ -183,10 +249,40 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.kb-seelayer__source {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.kb-seelayer__body[data-fill] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kb-seelayer__picture {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+/* A page that names no colours is written for a white sheet. */
+.kb-seelayer__page {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: white;
+  color-scheme: light;
+}
+.kb-seelayer__pdf {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+}
+/* Beside its list, in a layer that has the frame. */
+.kb-seelayer--in {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  border: 0;
+  border-inline-start: 1px solid var(--rule);
+  border-radius: 0;
 }

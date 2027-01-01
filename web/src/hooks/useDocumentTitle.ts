@@ -18,12 +18,17 @@ let extra = 0;
 // The last total pushed to the app badge (-1 = nothing pushed yet).
 let badged = -1;
 
+// WINDOWS: a page of kb that is about one project or group. The name leads the title always, before the count too, so
+// that whatever arranges windows by their titles finds it at the same place; the count is of that one's terminals.
+// The badge of an installed app stays the total: it is one for all windows.
+let windowTitle: { name: string; count: number } | null = null;
+
 function total(): number {
   return Math.max(0, attention) + extra;
 }
 
 function apply(): void {
-  document.title = titleWithBadge(baseTitle, total());
+  document.title = windowTitle === null ? titleWithBadge(baseTitle, total()) : `${windowTitle.name}: ${titleWithBadge(baseTitle, windowTitle.count)}`;
 }
 
 function syncBadge(): void {
@@ -51,6 +56,12 @@ export function setAttentionCount(n: number): void {
   syncBadge();
 }
 
+/** Null: the title of a window that is about everything. */
+export function setWindowTitle(next: { name: string; count: number } | null): void {
+  windowTitle = next;
+  apply();
+}
+
 // NOTIFYWIRE: the finished-unseen count, additive to the blocked count above.
 export function setExtraAttention(n: number): void {
   const next = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
@@ -68,6 +79,7 @@ export function resetAttentionForTest(): void {
   attention = -1;
   extra = 0;
   badged = -1;
+  windowTitle = null;
 }
 
 // Sets document.title to `<title> · kb`, or just "kb" when title is

@@ -195,9 +195,8 @@ async function openBlocked(page: Page, rail: "open" | "mini" | "closed"): Promis
   await page.goto(`${BASE}/terminals/${TERM_ID}`);
   await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", "desktop", { timeout: 20_000 });
   await expect(page.locator(id("term-shell"))).toHaveAttribute("data-rail", rail);
-  // TERMUI: with no stored choice the left column is the 44 px mini rail at every one of these widths
-  // (it was a 25 px handle), so this is the page at its narrowest for the shell.
-  await expect(page.locator(id("hub-rail"))).toBeVisible();
+  // With no stored choice the left column is small at every one of these widths.
+  await expect(page.locator(id("hub-frame"))).toHaveAttribute("data-level", "1");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
 }

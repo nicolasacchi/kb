@@ -40,6 +40,7 @@ use crate::routes::context::{
     classify_query_error, degraded_of, within_deadline, DegradedLane, QueryErrorClass,
 };
 use crate::routes::lookup;
+use crate::routes::memory::verdicts::Verdicts;
 use crate::routes::sessions::{live_project, project_rule, sessions_of_terminal, SessionOut};
 use crate::routes::terms::{no_store, terminal_exists};
 use crate::routes::{ask_text, buffered_join, read_ask, CorpusFut};
@@ -94,7 +95,7 @@ pub enum FoundKind {
 // whether it is there. `tool`: the harness; a post that a person wrote has none.
 // `at_unix`: the last activity of a session, the change of a document, the time
 // of a post, the start of a terminal. `parent`: the session that started this
-// one as a helper.
+// one as a helper. `set_aside`: the owner said that this memory is wrong.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Serialize)]
 pub struct FoundThing {
@@ -124,6 +125,9 @@ pub struct FoundThing {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub set_aside: bool,
 }
 
 // `asked`: what the text was read as (`FoundRef::kind`); absent for plain
@@ -300,6 +304,28 @@ async fn documents(
     let fitting = found.into_iter().filter(|(fit, _)| Some(*fit) == best);
     answer.hits.extend(fitting.map(|(_, thing)| thing));
     answer.cut(MAX_THINGS);
+    mark_set_aside(look, answer).await;
+}
+
+/// Marks the memories the owner called wrong. A memory is still opened when
+/// what he said cannot be read: the answer names the corpus.
+async fn mark_set_aside(look: &Lookup<'_>, answer: &mut LookupAllResponse) {
+    for (name, ctx) in look.state.kbs.iter() {
+        let of_kb =
+            |t: &FoundThing| t.kind == FoundKind::Memory && t.kb.as_deref() == Some(name.as_str());
+        if !answer.hits.iter().any(of_kb) {
+            continue;
+        }
+        match look.in_time(ctx.storage.memory_verdicts_all()).await {
+            Ok(rows) => {
+                let said = Verdicts::of(rows);
+                for thing in answer.hits.iter_mut().filter(|t| of_kb(t)) {
+                    thing.set_aside = said.sets_aside(&thing.id, None);
+                }
+            }
+            Err(class) => answer.missed(name.as_str(), "lookup.verdicts", class),
+        }
+    }
 }
 
 async fn documents_of(
@@ -418,6 +444,7 @@ fn document(kb: &KbName, row: DocSummary, section: Option<&str>) -> FoundThing {
         tool: None,
         at_unix: row.mtime_unix.or(row.indexed_at_unix),
         parent: None,
+        set_aside: false,
     }
 }
 
@@ -443,6 +470,7 @@ fn conversation(look: &Lookup<'_>, kb: &KbName, row: SessionRow, turn: Option<&s
         tool: Some(session.harness).filter(|h| !h.is_empty()),
         at_unix: Some(session.ended_at.max(session.started_at)).filter(|at| *at > 0),
         parent: session.parent_session_id,
+        set_aside: false,
     }
 }
 
@@ -591,6 +619,7 @@ async fn by_terminal(look: &Lookup<'_>, id: &str, admitted: bool, answer: &mut L
                 tool: known.as_ref().and_then(|t| t.harness.clone()),
                 at_unix: known.as_ref().and_then(|t| t.started_unix),
                 parent: None,
+                set_aside: false,
             });
         }
         Ok(false) => {}
@@ -660,6 +689,7 @@ async fn by_number(look: &Lookup<'_>, board: &SlateSlug, seq: u64, answer: &mut 
             .filter(|h| post.prov.origin != Origin::Human && !h.is_empty()),
         at_unix: Some(post.at),
         parent: None,
+        set_aside: false,
     });
 }
 
@@ -732,6 +762,7 @@ mod tests {
             tool: None,
             at_unix: None,
             parent: None,
+            set_aside: false,
         };
         let mut answer = LookupAllResponse::default();
         answer.hits.extend((0..3).map(thing));

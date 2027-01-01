@@ -4104,9 +4104,9 @@ impl Storage {
     }
 
     /// v0.3 G4 — set the embedding column to NULL for every row in the
-    /// table. The indexer's content-hash gate normally skips re-embeds
-    /// when the file content hasn't changed; clearing embeddings forces
-    /// the next reindex pass to repopulate them. Used by `kb model set
+    /// table, and the content hash with it: the indexer skips a file whose
+    /// hash it knows, vector or not, so with the hash left in place no start
+    /// of the daemon would ever embed the document again. Used by `kb model set
     /// --in-place` for same-dim model swaps so we don't have to drop +
     /// re-create the lance table.
     ///
@@ -4120,6 +4120,7 @@ impl Storage {
         self.table
             .update()
             .column("embedding", "NULL")
+            .column("content_hash", "NULL")
             .execute()
             .await
             .map_err(|e| crate::Error::Storage(format!("lance clear_embeddings: {e}")))?;
@@ -8667,8 +8668,17 @@ mod tests {
         ])
         .await
         .unwrap();
+        s.table
+            .update()
+            .column("content_hash", "'abc'")
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(s.list_content_hashes().await.unwrap().len(), 2);
         assert_eq!(s.list_embeddings().await.unwrap().len(), 2);
         s.clear_embeddings().await.unwrap();
+        // Or the next start would take both for done.
+        assert!(s.list_content_hashes().await.unwrap().is_empty());
         // After clearing, list_embeddings (which skips nulls) returns
         // zero rows even though the rows themselves still exist.
         assert_eq!(s.list_embeddings().await.unwrap().len(), 0);

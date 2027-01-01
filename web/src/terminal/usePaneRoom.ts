@@ -20,7 +20,8 @@ import { measureCharBox } from "./fitHost";
 import { TERM_FONT_FAMILY } from "./fonts";
 import { announceLayout } from "./layoutSignal";
 import { onPageFullscreen, pageFullscreen } from "./pageFullscreen";
-import { ROOM_START, chooseInRoom, decideRoom, type Room, type RoomInput, type RoomLook, type Side, type SideMode } from "./paneRoom";
+import { COL_SMALL } from "./hub/columnLevels";
+import { ROOM_START, chooseColumn, choosePanel, decideRoom, type Chosen, type Room, type RoomInput, type RoomLook, type Side, type SideMode } from "./paneRoom";
 import { readChosen } from "./sideChoice";
 import { TERM_FONT_EVENT, TERM_FONT_KEY, readTermFont } from "./termFont";
 
@@ -33,7 +34,7 @@ const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="radio"], [type
 const DOM_ROWS = ".kb-term__view .xterm-rows";
 
 let room: Room = ROOM_START;
-let chosen: Record<Side, SideMode> = { left: "mini", right: "closed" };
+let chosen: Chosen = { left: COL_SMALL, right: "closed" };
 let panes = 1;
 /** The mounted sides (the desktop layout only). With none, every read starts over from storage. */
 let mounts = 0;
@@ -85,9 +86,8 @@ function input(): RoomInput {
 /** Take `next` as the decision. `by`: the side whose own control was clicked (it looks after itself). */
 function apply(next: Room, by?: Side): void {
   if (next === room) return;
-  for (const side of ["left", "right"] as const) {
-    if (side !== by && next[side] !== room[side]) sides.get(side)?.onOwnChange(next[side]);
-  }
+  if (by !== "left" && next.left !== room.left) sides.get("left")?.onOwnChange((next.left ?? chosen.left) < (room.left ?? chosen.left));
+  if (by !== "right" && next.right !== room.right) sides.get("right")?.onOwnChange(next.right);
   room = next;
   for (const reader of [...readers]) reader();
 }
@@ -219,19 +219,21 @@ function read(withPanes?: number): Room {
 const readNone = (): Room => ROOM_START;
 const subscribeNone = (): (() => void) => () => undefined;
 
+/** The page around a side, as its component knows it. */
+interface SidePage extends SideHost {
+  phone: boolean;
+  panes?: number;
+  termId?: string | null;
+}
+
 /**
- * What `side` shows: `chosen` itself, or "mini" where it is "open" and the
- * terminal needs the room. On a phone it is always `chosen`.
+ * One side takes part in the rule: `mine` is what the operator chose for it. Answers the decision for the page.
  *
  * The frame of the page says the number of terminals side by side (`panes`) and
  * which one is active (`termId`): another one is a new decision, for what covered
  * the window may have gone with the last.
  */
-export function useSideRoom(
-  side: Side,
-  mine: SideMode,
-  o: SideHost & { phone: boolean; panes?: number; termId?: string | null },
-): SideMode {
+function useRoom<S extends Side>(side: S, mine: Chosen[S], o: SidePage): Room {
   const { phone, panes: count, termId } = o;
   const now = useSyncExternalStore(phone ? subscribeNone : subscribe, phone ? readNone : () => read(count));
   const latest = useRef<SideHost>(o);
@@ -260,17 +262,30 @@ export function useSideRoom(
     if (press === "none") decide();
     else press = "late";
   }, [phone, termId]);
-  return !phone && mine === "open" && now[side] ? "mini" : mine;
+  return now;
+}
+
+/** How the right panel is shown: as chosen, or "mini" where it is "open" and the terminal needs the room. On a phone always as chosen. */
+export function usePanelRoom(mine: SideMode, o: SidePage): SideMode {
+  const now = useRoom("right", mine, o);
+  return !o.phone && mine === "open" && now.right ? "mini" : mine;
+}
+
+/** The width of the left column to show: the chosen one, or less where the terminal needs the room. */
+export function useColumnRoom(mine: number, o: SidePage): number {
+  const now = useRoom("left", mine, o);
+  return o.phone ? mine : (now.left ?? mine);
 }
 
 /**
- * The operator chose `mode` for `side` with that side's own control. Call it from
- * the action handler, after `announceLayout`: the other side may move with it, in
- * the same commit.
+ * The operator chose for one side with that side's own control: how the right panel is shown, or the column's width.
+ * Call it from the action handler; the other side may move with it, in the same commit.
  */
-export function chooseSide(side: Side, mode: SideMode): void {
-  chosen = { ...chosen, [side]: mode };
-  apply(decideRoom(chooseInRoom(room, side, mode, window.innerWidth), input(), rest !== null), side);
+export function chooseSide<S extends Side>(side: S, value: Chosen[S]): void {
+  chosen = { ...chosen, [side]: value };
+  const at = window.innerWidth;
+  const next = side === "left" ? chooseColumn(room, chosen.left, at) : choosePanel(room, chosen.right, at);
+  apply(decideRoom(next, input(), rest !== null), side);
 }
 
 /** The window can hold two terminals side by side (`holdsPanes`), live: calm at the limit, and unchanged while full screen covers the page. */

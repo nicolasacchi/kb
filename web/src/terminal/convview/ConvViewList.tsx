@@ -17,7 +17,7 @@
 // width) puts the element at the top edge back there (`readingPlace.ts`); a list at its
 // end stays at its end. While text is selected in the list, the blocks that hold the
 // selection keep the content they had (replacing a text node would drop the highlight)
-// and the list does not follow new turns. Nor does it while a Run or Run here button waits
+// and the list does not follow new turns. Nor does it while a Run button waits
 // for its confirm: the button stays under the pointer.
 //
 // CONVFOLD - folding is per block and reversible. Each item has an optional override
@@ -71,7 +71,7 @@ import { Icon } from "@kb/ui/icons";
 import { PresumedCaption } from "../BindingChip";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
-import { ConvBlockHostContext, type ConvBlockHost } from "./ConvExec";
+import { ConvBlockHostContext, type ConvBlockHost } from "./confirmGuard";
 import { ConvRunContext } from "./ConvRun";
 import { ConvOpenedContext, ConvToolLine } from "./ConvToolLine";
 import { ConvLeftBehind } from "./ConvLeftBehind";
@@ -125,6 +125,8 @@ import type { ReaderMove } from "./readerKeys";
 import type { WentBack } from "./useWentBack";
 import { roomStill, roomUnder } from "./roomUnder";
 import type { WayLines } from "../../lib/sessionWays";
+import { peerLabel } from "../../lib/peerMessage";
+import { OtherSessionLink } from "../../components/sessions/OtherSessionLink";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
 import { WorkflowAgents, WorkflowEnd } from "../agents/WorkflowTable";
@@ -382,6 +384,18 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
     case "TaskEvent":
       body = <ConvText text={`${item.subject} (${item.transition})`} ctx={linkCtx} hitKey={hitKey} />;
       break;
+    case "PeerMessage":
+      // PEERMSG: shown as text, never as the agent's Markdown, and with nothing in it to run.
+      body = (
+        <>
+          <div className="kb-convview__peerhead">
+            <b dir="auto">{peerLabel(item.sent, item.name)}</b>
+            <OtherSessionLink item={item} className="kb-convview__leftbtn" />
+          </div>
+          <ConvText text={item.text} ctx={linkCtx} hitKey={hitKey} />
+        </>
+      );
+      break;
     case "WorkflowCard":
       body = (
         <>
@@ -443,6 +457,7 @@ const RUN_NOUN: Record<ItemKind, [string, string]> = {
   thinking: ["thought", "thoughts"],
   mine: ["prompt", "prompts"],
   claude: ["answer", "answers"],
+  peer: ["message", "messages"],
   system: ["item", "items"],
 };
 
@@ -691,7 +706,8 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
       const key = foldKey(turn.id, i, kind);
       const override = overrides.get(key);
       const open = effectiveOpen(kind, states, override);
-      if (phone && kind !== "system" && !open) {
+      // A message of another session keeps its own line: it says who wrote.
+      if (phone && kind !== "system" && kind !== "peer" && !open) {
         run.push({ key, item, index: i, kind, override });
         continue;
       }
@@ -893,7 +909,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const phone = useContext(ConvPhoneContext);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [held, setHeld] = useState<HeldSelection | null>(null);
-  // How many Run and Run here buttons are armed (one, or none).
+  // How many Run buttons are armed (one, or none).
   const [armed, setArmed] = useState(0);
   // While text is selected, or a button waits for its confirm, new turns do not move the list.
   const holding = held !== null || armed > 0;

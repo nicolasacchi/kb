@@ -123,12 +123,11 @@ const TERM_PAGE: Record<string, Region> = {
   "title bar": { sel: '[data-testid="kb-term-bar"]' },
   "xterm view": { sel: "[data-kb-term]", must: true },
   "conv toolbar": { sel: '[data-testid="convview-bar"]' },
-  // The side column's own box. TERMUI: with no stored choice it is the 44 px rail at EVERY desktop width (DK-HUB-2
-  // drew the rail from 1600 only, and a 25 px handle column below that).
-  "hub rail": { sel: ".kb-hubframe__side" },
-  // TERMUI: the rail's marks (one per terminal), and the right rail's strip: the tablist plus "Shrink panels".
-  // New regions: uncapped, printed for the record.
-  "hub rail marks": { sel: '[data-testid="hub-rail-mark"]', all: true },
+  // The left column's own box: with no stored choice it is small (84 px) at every desktop width.
+  "left column": { sel: ".kb-hubframe__side" },
+  // Its rows (one per terminal), and the right rail's strip: the tablist plus "Shrink panels".
+  // Uncapped, printed for the record.
+  "left column rows": { sel: '[data-testid="switch-row"]', all: true },
   "rail strip": { sel: ".kb-panel__strip" },
   "rail shrink": { sel: '[data-testid="term-rail-shrink"]' },
 };
@@ -521,25 +520,21 @@ test("terminal page", async ({ page }) => {
     // The shell bar is gone on desktop (the rail toggle lives in the title bar). The title bar is the chrome root:
     // the shell's own rail column is still laid out past the 1280 edge by the Spine's width (DK-SHELL's to fix).
     controlsRoot: '[data-testid="kb-term-bar"]',
-    // TERMUI: with no stored choice the side column is the 44 px rail (not the 288 px list) at BOTH sizes: there
-    // is no closed 25 px handle state any more. At both sizes nothing overflows.
+    // With no stored choice the left column is small at both sizes. At both sizes nothing overflows.
     after: async (p, size, rows) => {
       const sz = sizeLabel(size);
       const at = (region: string) => rows.find((r) => r.size === sz && r.region === region)?.box;
-      // At 1920 the view was 1254 px wide beside the 288 px list; the 44 px rail only widens it (DK-HUB-2; measured
-      // 1502). At 1280 the column grew from the 25 px handle to the 44 px rail and the shell's rail-mode gutters
-      // gave the room back: the terminal box is 880 px wide where it was 879, the view inside it 862 (measured;
-      // every term is a px track, no font metric). The xterm view has no cap row (caps are maxima), so its floor
-      // is held here.
-      expect(at("xterm view")?.w ?? 0, `terminal-page ${sz} xterm view width`).toBeGreaterThanOrEqual((size.width >= 1600 ? 1254 : 860) - 0.5);
-      expect(await p.locator('[data-testid="hub-rail"]').count(), `terminal-page ${sz} rail present`).toBe(1);
-      expect(await p.locator('[data-testid="hub-switcher"]').count(), `terminal-page ${sz} list absent`).toBe(0);
-      expect(Math.abs((at("hub rail")?.w ?? 0) - 44), `terminal-page ${sz} rail width`).toBeLessThanOrEqual(1);
-      expect(rows.find((r) => r.size === sz && r.region === "hub rail marks")?.boxes?.length, `terminal-page ${sz} one mark for the one terminal`).toBe(1);
-      // The rail is its own track: the shell starts where it ends, and the view sits right of it.
-      const side = at("hub rail");
+      // The small column is 84 px (the rail it replaces was 44): a picture, a number, a state and a word do not fit in
+      // less. The terminal gives that 40 px: at 1280 its box is 840 px where it was 880, the view inside it 822. The
+      // xterm view has no cap row (caps are maxima), so its floor is held here.
+      expect(at("xterm view")?.w ?? 0, `terminal-page ${sz} xterm view width`).toBeGreaterThanOrEqual((size.width >= 1600 ? 1254 : 820) - 0.5);
+      expect(await p.locator('[data-testid="hub-frame"]').getAttribute("data-level"), `terminal-page ${sz} column small`).toBe("1");
+      expect(Math.abs((at("left column")?.w ?? 0) - 84), `terminal-page ${sz} column width`).toBeLessThanOrEqual(1);
+      expect(rows.find((r) => r.size === sz && r.region === "left column rows")?.boxes?.length, `terminal-page ${sz} one row for the one terminal`).toBe(1);
+      // The column is its own track: the shell starts where it ends, and the view sits right of it.
+      const side = at("left column");
       const view = at("xterm view");
-      expect(side && view ? view.x - (side.x + side.w) : -1, `terminal-page ${sz} view right of the rail`).toBeGreaterThanOrEqual(0);
+      expect(side && view ? view.x - (side.x + side.w) : -1, `terminal-page ${sz} view right of the column`).toBeGreaterThanOrEqual(0);
       // The right rail's strip: the tablist and the Shrink control share one line inside the rail.
       const strip = at("rail strip");
       const tabs = at("shell tabs");

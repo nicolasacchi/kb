@@ -10,6 +10,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { currentDaemonBase } from "../api/base";
 import type { SessionViewResponse } from "../api/generated/SessionViewResponse";
+import { turnFiles, type TurnFiles } from "./files/forYou";
 
 /** One picture a transcript turn refers to. */
 export interface TranscriptImageRef {
@@ -41,16 +42,26 @@ export function extractImageRefs(view: Partial<SessionViewResponse>): Transcript
   return out;
 }
 
-export async function fetchSessionImageRefs(
-  sid: string,
-  signal?: AbortSignal,
-): Promise<TranscriptImageRef[]> {
+/** What is kept of one read of a conversation: its pictures, and what `files/forYou.ts` needs of each turn. */
+export interface SessionReading {
+  readonly images: TranscriptImageRef[];
+  readonly turns: TurnFiles[];
+  /** kb has not saved this session: nothing to say of it, which is not the same as nothing in it. */
+  readonly unsaved?: true;
+}
+
+const UNSAVED: SessionReading = { images: [], turns: [], unsaved: true };
+
+/** `turns`: `all`, or so many of the last ones. A session that was not saved yet has none. */
+export async function fetchSessionReading(sid: string, turns: "all" | number, signal?: AbortSignal): Promise<SessionReading> {
   const r = await fetch(
-    `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sid)}/view?fields=turns&turns=all`,
+    `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sid)}/view?fields=turns&turns=${turns}`,
     { headers: { Accept: "application/json" }, signal },
   );
+  if (r.status === 404) return UNSAVED;
   if (!r.ok) throw new Error(`session view: HTTP ${r.status}`);
-  return extractImageRefs((await r.json()) as Partial<SessionViewResponse>);
+  const view = (await r.json()) as Partial<SessionViewResponse>;
+  return { images: extractImageRefs(view), turns: turnFiles(view.turns ?? []) };
 }
 
 // A capture of the session marks this stale for the next mount (the read is the
@@ -58,19 +69,42 @@ export async function fetchSessionImageRefs(
 // SSE kind and no refetch interval (#23).
 export const SESSION_IMAGES_KEY = (sid: string) => ["sessions", "images", sid] as const;
 
+const reading = (sid: string) =>
+  ({
+    queryKey: SESSION_IMAGES_KEY(sid),
+    queryFn: ({ signal }: { signal: AbortSignal }) => fetchSessionReading(sid, "all", signal),
+    staleTime: Infinity,
+  }) as const;
+
+/** The whole conversation, once. Not enabled, it gives what an earlier read left. */
+export function useSessionReading(sid: string, enabled: boolean) {
+  return useQuery({ ...reading(sid), enabled: enabled && sid !== "" });
+}
+
+/** The end of the conversation holds so many turns: more than an agent's steps in most answers. */
+export const END_TURNS = 60;
+
+/**
+ * The end of the conversation. A child of the conversation's key, so a capture refreshes it while it is on the page
+ * (`api/queryClient.ts`).
+ */
+export function useSessionEnd(sid: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["sessions", "conversation", sid, "files"] as const,
+    queryFn: ({ signal }) => fetchSessionReading(sid, END_TURNS, signal),
+    staleTime: Infinity,
+    enabled: enabled && sid !== "",
+  });
+}
+
 export function useSessionImageRefs(
   sid: string,
   enabled: boolean,
 ): { refs: TranscriptImageRef[]; loading: boolean; error: string | null } {
-  const q = useQuery({
-    queryKey: SESSION_IMAGES_KEY(sid),
-    queryFn: ({ signal }) => fetchSessionImageRefs(sid, signal),
-    staleTime: Infinity,
-    enabled: enabled && sid !== "",
-  });
+  const q = useSessionReading(sid, enabled);
   return {
-    refs: q.data ?? [],
+    refs: q.data?.images ?? [],
     loading: enabled && q.isPending,
-    error: q.error ? String(q.error) : null,
+    error: q.error ? String(q.error) : q.data?.unsaved ? "This session was not saved yet." : null,
   };
 }

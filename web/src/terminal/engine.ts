@@ -1074,7 +1074,7 @@ export class TermEngine implements PooledEngine {
         open();
         return;
       }
-      // The phone opens by tap in its own scroller (which confirms a wrapped URL);
+      // The phone opens by tap in its own scroller, labelled links too;
       // a synthesized plain click must not open a second time.
       if (this.kind === "phone") return;
       cancelPending();
@@ -1086,6 +1086,14 @@ export class TermEngine implements PooledEngine {
     };
     const setTitle = (t: string): void => {
       if (term.element) term.element.title = t;
+    };
+    const hintNow = (): string => linkHint(isMacLike(navigator), altStateOf(term).mouse === "none");
+    // Labelled links (OSC 8). Without a handler xterm asks with a dialog before it opens one. The label can say
+    // anything, so the tooltip shows the address. xterm offers http and https only (`allowNonHttpProtocols` is off).
+    term.options.linkHandler = {
+      activate: (e, uri) => activateWith(e, () => openExternal(uri, window)),
+      hover: (_e, uri) => setTitle(`${uri}\n${hintNow()}`),
+      leave: () => setTitle(""),
     };
     term.registerLinkProvider({
       provideLinks: (y, cb) => {
@@ -1109,7 +1117,7 @@ export class TermEngine implements PooledEngine {
             // own scroller instead). A plain click opens unless the application has the mouse.
             // An address the program broke over rows is shown whole: how it was joined is a guess.
             hover: () => {
-              const hint = linkHint(isMacLike(navigator), altStateOf(term).mouse === "none");
+              const hint = hintNow();
               setTitle(l.broken ? `${l.url}\n${hint}` : hint);
             },
             leave: () => setTitle(""),

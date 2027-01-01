@@ -12,9 +12,9 @@ import { displayName } from "./displayName";
 import { DriveError } from "../phone/driveApi";
 import { fileRefusal, uploadFile, uploadMessage, type UploadTransport } from "./filesApi";
 import { invalidateNow } from "../../api/eventRefresh";
-import { noteAttached, resetJustAttached } from "./justAttachedStore";
+import { dropJustAttached, noteAttached, resetJustAttached } from "./justAttachedStore";
 import { KEPT_KEY } from "./keptApi";
-import { addRecent } from "./recentStore";
+import { addRecent, dropRecent } from "./recentStore";
 import * as Q from "./uploadQueue";
 
 /** What became of the files of one `enqueueFiles` call. */
@@ -161,14 +161,34 @@ export function enqueueFiles(
   const e = entry(termId);
   const first = e.state.nextId;
   set(termId, Q.enqueue(e.state, ok, index));
-  const order = ok.map((_, i) => first + i);
+  return follow(termId, ok.map((_, i) => first + i), failed, qc);
+}
+
+/** Wait for the files `order` of the queue, and see that it runs. */
+function follow(termId: string, order: readonly number[], failed: number, qc: QueryClient | undefined): Promise<BatchResult> {
   const all = new Promise<BatchResult>((resolve) => {
-    e.batches.push({ order, left: new Set(order), done: new Map(), failed, resolve });
+    entry(termId).batches.push({ order, left: new Set(order), done: new Map(), failed, resolve });
   });
   // Once all of them are through, so that the picture shown does not change under the reader.
   void all.then(({ done }) => noteAttached(termId, done));
   void pump(termId, qc);
   return all;
+}
+
+/** Send files of the list once more, each from the row it has. */
+export function retryUploads(termId: string, ids: readonly number[], qc?: QueryClient): Promise<BatchResult> {
+  const e = entry(termId);
+  // One whose request is still ending has its last word to say first.
+  const again = e.state.items.filter((i) => ids.includes(i.id) && Q.canRetry(i) && !e.abort.has(i.id)).map((i) => i.id);
+  if (again.length === 0) return Promise.resolve({ done: [], failed: 0 });
+  set(termId, again.reduce(Q.retry, e.state));
+  return follow(termId, again, 0, qc);
+}
+
+/** `name` came into the terminal by another way than the queue: it has its row at the top like one that was sent. */
+export function noteSent(termId: string, name: string, answer: FileUploadAnswer): void {
+  set(termId, Q.addDone(entry(termId).state, new File([], name), answer));
+  addRecent(termId, answer);
 }
 
 export function cancelUpload(termId: string, id: number): void {
@@ -190,8 +210,13 @@ export function removeUpload(termId: string, id: number): void {
   set(termId, Q.remove(entry(termId).state, id));
 }
 
-export function clearUploads(termId: string): void {
-  set(termId, Q.clearFinished(entry(termId).state));
+/** The file is gone from the terminal: nothing here says any more that it is there. */
+export function dropUploaded(termId: string, stored: string): void {
+  const { state } = entry(termId);
+  const items = state.items.filter((i) => i.status !== "done" || i.result?.name !== stored);
+  if (items.length !== state.items.length) set(termId, { ...state, items });
+  dropRecent(termId, stored);
+  dropJustAttached(termId, stored);
 }
 
 const subscribe = (l: () => void): (() => void) => {

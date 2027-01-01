@@ -189,7 +189,7 @@ What it does not show: the agents' private reasoning, the notes kb put into a
 session from memory, calls to kb's own tools, and the output of any command
 that asked kb (or was too long to tell). The last of these is a best effort: an
 agent that copies a memory into its answer has made it part of the
-conversation.
+conversation. A message between two sessions is one fixed line, not its text.
 
 **Decide with care.** This is the widest thing a key can do. Known secret
 shapes, home directory names and long random strings are removed, but nothing

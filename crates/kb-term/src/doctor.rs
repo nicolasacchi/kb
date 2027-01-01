@@ -1029,6 +1029,11 @@ pub trait HostProbe {
     fn my_uid(&self) -> Option<u32>;
     /// `/proc/<pid>/environ` bytes, when readable.
     fn read_environ(&self, pid: u32) -> Option<Vec<u8>>;
+    /// Whether the user manager outlives the last login (`loginctl
+    /// enable-linger`); `None` when logind cannot be asked.
+    fn lingers(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// The real host.
@@ -1074,6 +1079,47 @@ impl HostProbe for RealHost {
 
     fn read_environ(&self, pid: u32) -> Option<Vec<u8>> {
         std::fs::read(format!("/proc/{pid}/environ")).ok()
+    }
+
+    fn lingers(&self) -> Option<bool> {
+        let exe = ["/usr/bin/loginctl", "/bin/loginctl"]
+            .iter()
+            .map(Path::new)
+            .find(|p| is_executable(p))?;
+        let uid = self.my_uid()?.to_string();
+        let args = ["show-user", &uid, "-p", "Linger", "--value"];
+        let (ok, stdout, _) =
+            run_with_timeout(exe, &args, &allowlisted_env(), Duration::from_secs(5))?;
+        parse_linger(&stdout).filter(|_| ok)
+    }
+}
+
+/// logind's `Linger` property.
+pub fn parse_linger(stdout: &str) -> Option<bool> {
+    match stdout.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// What a logout does to the terminals, with the command that changes it. Both
+/// are fine: a laptop may want the one, a server needs the other.
+pub fn logout_check(host: &dyn HostProbe) -> Check {
+    let id = "logout";
+    match host.lingers() {
+        Some(true) => Check::pass(
+            id,
+            "Terminals keep running when you log out. To change it: loginctl disable-linger",
+        ),
+        Some(false) => Check::pass(
+            id,
+            "Terminals end when you log out. To keep them running: loginctl enable-linger",
+        ),
+        None => Check::skip(
+            id,
+            "cannot ask whether terminals end when you log out (loginctl)",
+        ),
     }
 }
 
@@ -1900,6 +1946,7 @@ pub fn run_checks() -> Vec<Check> {
     }
     // boot enablement + the runner's own environment
     checks.extend(host_state_checks(&RealHost, &local_harness_bins()));
+    checks.push(logout_check(&RealHost));
     checks.push(desktop_check(&RealHost));
     checks.push(browser_check(&RealHost, Path::new("/proc")));
     // memory substrate (BPH-S1)

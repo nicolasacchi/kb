@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { setMoveIn } from "../api/terms";
 import type { TermMove } from "../api/generated/TermMove";
+import { keepScope, resetScopeForTest } from "../terminal/hub/scopeHere";
 import ConfirmProvider from "./ConfirmProvider";
 import { MoveHere } from "./MoveHere";
 
@@ -18,6 +19,7 @@ vi.mock("../lib/toast", () => ({ toast: { ok: (m: string) => said.push(m), err: 
 let now: TermMove;
 let pressed: unknown[];
 let onPress: () => Response;
+let onGroups: (url: string, init?: RequestInit) => Response;
 
 const json = (v: unknown, status = 200): Response =>
   new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
@@ -68,6 +70,8 @@ beforeEach(() => {
     now = { state: "moving", no: 7 };
     return json(now, 202);
   };
+  onGroups = () => json({}, 404);
+  resetScopeForTest();
   setMoveIn(true);
   HTMLDialogElement.prototype.showModal = function showModal() {
     this.setAttribute("open", "");
@@ -75,6 +79,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes("/api/groups")) return onGroups(String(url), init);
       expect(String(url)).toContain(`/api/terms/move/${SID}`);
       if (init?.method !== "POST") return json(now);
       pressed.push(JSON.parse(String(init.body)));
@@ -300,4 +305,55 @@ it("a move that runs when the page is loaded is shown, and opens nothing by itse
   await pass(1_000);
   expect(screen.queryByTestId("where")).toBeNull();
   expect(said).toEqual([]);
+});
+
+describe("from a window of one named group", () => {
+  const G = "g_0123456789ab";
+  let placed: unknown[];
+  /** Where the session stands, as the daemon says it; null: nowhere yet. */
+  let place: object | null | "failed";
+  beforeEach(() => {
+    placed = [];
+    keepScope("/terminals", `?group=${G}`);
+    onGroups = (url, init) => {
+      if (init?.method === "POST") {
+        placed.push(JSON.parse(String(init.body)));
+        return json({ rev: 2 });
+      }
+      if (url.includes("session=")) return place === "failed" ? json({}, 502) : json({ rev: 1, groups: [], ...(place === null ? {} : { of_session: place }) });
+      return json({ rev: 1, groups: [{ id: G, name: "Fonts", created_unix: 1, used_unix: 1, kept: true, heading: true }] });
+    };
+  });
+  afterEach(() => resetScopeForTest());
+
+  const move = async (): Promise<string> => {
+    mount("claude");
+    await pass();
+    fireEvent.click(button()!);
+    await pass();
+    const asked = document.body.textContent!;
+    fireEvent.click(document.querySelector(".confirm__go")!);
+    await pass();
+    now = { state: "no", last: { no: 7, end: "moved", term: "t9" } };
+    await pass(1_000);
+    await pass();
+    return asked;
+  };
+
+  it("a session that never had a place joins it, and the question says so", async () => {
+    place = null;
+    expect(await move()).toContain("It joins the group Fonts.");
+    expect(placed).toEqual([{ session: SID, group: G }]);
+  });
+
+  it.each([
+    ["in another group", { group: "g_ba9876543210", name: "Corpora", by: "you", at_unix: 1 }],
+    ["by project, chosen by him", { group: null, by: "you", at_unix: 1 }],
+    ["not known, because the read failed", "failed" as const],
+  ])("one %s keeps its place", async (_what, at) => {
+    place = at;
+    expect(await move()).not.toContain("It joins");
+    expect(placed).toEqual([]);
+    expect(screen.getByTestId("where").textContent).toBe("/terminals/t9");
+  });
 });

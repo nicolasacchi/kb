@@ -11,7 +11,7 @@ use kb_term::wire::{
     FsGetData, FsLsData, FsRecentData, FsSide, FsTailData, Harness, MetaData, OutsideCheckData,
     OutsideEndData, Profile, Request, Response, ResumeInfo, SearchData, SearchHit, SearchTerm,
     ServerFrame, SessionHoldersData, SessionInfo, TermMeta, TermSessionEntry, TextFrame, TurnsData,
-    UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
+    UploadData, UploadRemoveData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -86,6 +86,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_swapped.json",
         "req_make_folder.json",
         "req_place.json",
+        "req_changed.json",
         "req_copy_plan.json",
         "req_make_copy.json",
         "req_clone_look.json",
@@ -108,6 +109,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_upload_append.json",
         "req_upload_commit.json",
         "req_upload_abort.json",
+        "req_upload_remove.json",
         "req_fs_ls.json",
         "req_fs_get.json",
         "req_fs_diff.json",
@@ -232,6 +234,8 @@ fn rpc_wire_goldens() {
         r#"{"op":"make_folder","parent":"/w"}"#,
         r#"{"op":"make_folder","parent":"/w","name":"a","recursive":true}"#,
         r#"{"op":"place"}"#,
+        r#"{"op":"changed"}"#,
+        r#"{"op":"changed","cwd":"/w","id":"abcd1234"}"#,
         r#"{"op":"place","cwd":"/w","id":"abcd1234"}"#,
         r#"{"op":"copy_plan"}"#,
         r#"{"op":"copy_plan","cwd":"/w","branch":"main"}"#,
@@ -515,6 +519,7 @@ fn golden_files_are_complete() {
             "folder_data.json",
             "place_data.json",
             "place_data_no_git.json",
+            "changed_data.json",
             "copy_plan_data.json",
             "copy_plan_data_not_a_repo.json",
             "own_copy_data.json",
@@ -527,6 +532,7 @@ fn golden_files_are_complete() {
             "meta_data.json",
             "upload_data.json",
             "file_data.json",
+            "upload_remove_data.json",
             "fs_ls_data.json",
             "fs_get_data.json",
             "fs_diff_data.json",
@@ -671,6 +677,15 @@ fn file_data_matches_golden() {
 }
 
 #[test]
+fn upload_remove_data_matches_golden() {
+    let bytes = read_golden("upload_remove_data.json");
+    let data: UploadRemoveData =
+        serde_json::from_slice(&bytes).expect("deserialize upload_remove_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize upload_remove_data.json");
+    assert_eq!(out, bytes, "upload_remove_data golden");
+}
+
+#[test]
 fn fs_ls_data_matches_golden() {
     let bytes = read_golden("fs_ls_data.json");
     let data: FsLsData = serde_json::from_slice(&bytes).expect("deserialize fs_ls_data.json");
@@ -727,6 +742,8 @@ fn chunked_upload_requests_reject_unknown_fields() {
         r#"{"op":"upload_append","id":"abcd1234","upload":"0123456789abcdef0123456789abcdef","offset":0,"len":1,"extra":1}"#,
         r#"{"op":"upload_commit","id":"abcd1234","upload":"0123456789abcdef0123456789abcdef","extra":1}"#,
         r#"{"op":"upload_abort","id":"abcd1234","upload":"0123456789abcdef0123456789abcdef","extra":1}"#,
+        r#"{"op":"upload_remove","id":"abcd1234","name":"0123456789ab-a.md","extra":1}"#,
+        r#"{"op":"upload_remove","id":"abcd1234"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "unknown field must be rejected: {bad}");
@@ -1216,6 +1233,20 @@ fn place_goldens_match() {
     let req: Request = serde_json::from_slice(&read_golden("req_place.json")).unwrap();
     let cwd = "/w/copies/login-page".to_string();
     assert_eq!(req, Request::Place { cwd });
+}
+
+#[test]
+fn changed_goldens_match() {
+    use kb_term::wire::ChangedData;
+    let bytes = read_golden("changed_data.json");
+    let data: ChangedData = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data, ChangedData { files: Some(4) });
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+    let none = serde_json::to_string(&ChangedData { files: None }).unwrap();
+    assert_eq!(none, "{}", "in no repository");
+    let req: Request = serde_json::from_slice(&read_golden("req_changed.json")).unwrap();
+    let cwd = "/w/copies/login-page".to_string();
+    assert_eq!(req, Request::Changed { cwd });
 }
 
 #[test]

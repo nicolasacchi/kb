@@ -1,5 +1,8 @@
 import type { FunctionComponent } from "react";
 import { Icon } from "@kb/ui/icons";
+import { namesScope, scopeHere } from "../terminal/hub/scopeHere";
+import { buildHubUrl } from "../terminal/hub/termHub";
+import { OPEN_LAST } from "../terminal/hub/openLast";
 
 // OL-L2 — the ONE destination catalogue for the SPA's primary nav: five
 // labelled DOORS, in this order: Terminals · Worklog · Library · Search · Memory
@@ -22,7 +25,8 @@ export type NavId = "library" | "search" | "memory" | "worklog" | "terminals";
 // is carried into the destination so navigating between sections keeps the
 // user's space; a null kb leaves the URL kb-less so an unscoped view stays
 // clean.
-export type NavHrefCtx = { kb: string | null };
+// `everything`: the doors of a phone, where a project is a filter of one page and not what the window is about.
+export type NavHrefCtx = { kb: string | null; everything?: boolean };
 
 // Append ?kb= (or &kb= when the path already carries a query) to a
 // destination, URI-encoding the value. A null kb returns the path untouched.
@@ -47,6 +51,8 @@ export type NavItem = {
   label: string;
   Glyph: FunctionComponent;
   href: (ctx: NavHrefCtx) => string;
+  // Router state for the link, by the path of the page it stands on.
+  state?: (pathname: string) => unknown;
   // Pure on the pathname and the nav state: no door depends on query params. Without a state the caller is one without
   // terminals.
   isActive: (pathname: string, s?: NavState) => boolean;
@@ -103,7 +109,9 @@ export const NAV_ITEMS: NavItem[] = [
     id: "terminals",
     label: "Terminals",
     Glyph: Icon.TerminalHub,
-    href: () => "/terminals",
+    // In a window of one project or group the door keeps it, and leads to its last terminal from a page that shows none.
+    href: ({ everything = false }) => buildHubUrl(everything ? { scope: null } : {}),
+    state: (p) => (scopeHere() === null || namesScope(p) ? undefined : OPEN_LAST),
     isActive: (p, s) => underPath(p, "/terminals") || underPath(p, "/term") || boardsUnder(p, "terminals", s),
     visible: (s) => s.terminalAdmitted,
     badge: (s) => s.blockedTerms,

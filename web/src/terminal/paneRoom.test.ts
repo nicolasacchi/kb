@@ -5,7 +5,8 @@ import {
   PANE_MIN_COLS,
   ROOM_COLS,
   ROOM_START,
-  chooseInRoom,
+  chooseColumn,
+  choosePanel,
   decideRoom,
   holdsPanes,
   minPanePx,
@@ -14,54 +15,54 @@ import {
   type RoomInput,
   type SideMode,
 } from "./paneRoom";
+import { COL_LARGE, COL_MEDIUM, COL_SMALL, maxColumn, sizeName } from "./hub/columnLevels";
 
 const LOOK = { font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl" as const };
-const at = (width: number, left: SideMode = "open", right: SideMode = "open", over: Partial<RoomInput> = {}): RoomInput => ({
+type Size = "small" | "medium" | "large";
+const PX: Record<Size, number> = { small: COL_SMALL, medium: COL_MEDIUM, large: COL_LARGE };
+const at = (width: number, left: Size | number = "large", right: SideMode = "open", over: Partial<RoomInput> = {}): RoomInput => ({
   ...LOOK,
   width,
   panes: 1,
-  chosen: { left, right },
+  chosen: { left: typeof left === "number" ? left : PX[left], right },
   typing: { left: false, right: false },
   ...over,
 });
+/** The columns with the page like this. */
+const cols = (now: Parameters<typeof paneCols>[0], left: Size, right: SideMode): number => paneCols(now, PX[left], right);
+/** What the column is wide when the page is drawn. */
+const wide = (room: Room, now: RoomInput): number => room.left ?? now.chosen.left;
 /** What is shown, "left/right". */
-const shown = (room: Room, now: RoomInput): string =>
-  (["left", "right"] as const).map((s) => (room[s] ? "mini" : now.chosen[s])).join("/");
+const shown = (room: Room, now: RoomInput): string => `${sizeName(wide(room, now)) || wide(room, now)}/${room.right ? "mini" : now.chosen.right}`;
 const fresh = (now: RoomInput): string => shown(decideRoom(ROOM_START, now, false), now);
 
-describe("paneCols: the columns beside the panels, as the browser lays them out", () => {
-  // Measured in a browser at text size 14, scale factor 1: the grid "Fit to window" planned.
-  it.each<[number, SideMode, SideMode, number]>([
-    [1000, "open", "open", 40],
-    [1000, "mini", "open", 71],
-    [1000, "open", "mini", 78],
-    [1000, "mini", "mini", 108],
-    [1000, "open", "closed", 84],
-    [1000, "mini", "closed", 114],
-    [1100, "open", "open", 52],
-    [1100, "mini", "open", 83],
-    [1100, "open", "mini", 90],
-    [1280, "open", "open", 75],
-    [1280, "mini", "open", 106],
-    [1440, "open", "open", 95],
-    [1440, "mini", "closed", 169],
-  ])("%i px, %s/%s: %i columns", (width, left, right, cols) => {
-    // The slack beside the last column is under one cell, so the plan is within one column of it.
-    expect(Math.abs(paneCols(at(width), left, right) - cols)).toBeLessThanOrEqual(1);
+describe("paneCols: the columns beside the sides, as the browser lays them out", () => {
+  // At text size 14, scale factor 1: small, medium and large, with the right panel open and as its mini strip.
+  it.each<[number, number[], number[]]>([
+    [1000, [66, 54, 45], [103, 91, 82]],
+    [1100, [78, 67, 57], [115, 104, 94]],
+    [1280, [101, 89, 80], [138, 126, 117]],
+    [1440, [121, 109, 100], [158, 146, 137]],
+  ])("%i px: open %j, mini %j", (width, open, mini) => {
+    const sizes = ["small", "medium", "large"] as const;
+    expect(sizes.map((size) => cols(at(width), size, "open"))).toEqual(open);
+    expect(sizes.map((size) => cols(at(width), size, "mini"))).toEqual(mini);
   });
 
   it("the density scales the paddings, not the panels", () => {
-    // Measured the same way: the view is 785 px wide.
-    expect(paneCols(at(1440, "open", "open", { density: 0.85 }), "open", "open")).toBe(96);
-    expect(paneCols(at(1440, "open", "open", { density: 1.2 }), "open", "open")).toBeLessThan(paneCols(at(1440), "open", "open"));
+    expect(cols(at(1440, "large", "open", { density: 0.85 }), "large", "open")).toBe(100);
+    expect(cols(at(1440, "large", "open", { density: 1.2 }), "large", "open")).toBeLessThan(cols(at(1440), "large", "open"));
   });
 
   it("two panes share the room, less the divider", () => {
-    const one = paneCols(at(1000), "mini", "mini");
-    expect(paneCols(at(2000, "mini", "mini", { panes: 2 }), "mini", "mini")).toBeGreaterThan(one);
-    expect(paneCols(at(1000, "mini", "mini", { panes: 2 }), "mini", "mini")).toBeLessThan(one / 2);
+    const one = cols(at(1000), "small", "mini");
+    expect(cols(at(2000, "small", "mini", { panes: 2 }), "small", "mini")).toBeGreaterThan(one);
+    expect(cols(at(1000, "small", "mini", { panes: 2 }), "small", "mini")).toBeLessThan(one / 2);
   });
 });
+
+/** What the page spends beside its panes with the column small and the right panel as its strip. */
+const SIDES = 84 + 8 + 8 + 44;
 
 describe("the width of a column, at every text size", () => {
   // Measured in a browser that rounds glyphs to whole px: [text size, glyph], and the rendered columns are as wide at scale factor 1.
@@ -72,11 +73,11 @@ describe("the width of a column, at every text size", () => {
 
   it.each(GLYPHS)("%i px text: columns of %i px", (font, advance) => {
     const look = { font, advance, dpr: 1, density: 1, renderer: "webgl" as const };
-    // 1000 px less both mini strips and the panel's own frame and scrollbar.
-    expect(paneCols({ ...look, width: 1000, panes: 1 }, "mini", "mini")).toBe(Math.floor((1000 - 104 - 32) / advance));
+    // 1000 px less both sides at their smallest and the panel's own frame and scrollbar.
+    expect(cols({ ...look, width: 1000, panes: 1 }, "small", "mini")).toBe(Math.floor((1000 - SIDES - 32) / advance));
     expect(minPanePx(look)).toBe(PANE_MIN_COLS * advance + 32);
     // Two panes are held exactly while each has its columns.
-    const pane = (1000 - 104 - PANE_DIVIDER_PX) / 2;
+    const pane = (1000 - SIDES - PANE_DIVIDER_PX) / 2;
     expect(holdsPanes(1000, look, 2)).toBe(pane - 32 >= PANE_MIN_COLS * advance);
   });
 
@@ -111,24 +112,29 @@ describe("the width of a column, at every text size", () => {
 });
 
 describe("decideRoom: what a freshly opened page shows", () => {
-  it.each<[number, number, SideMode, SideMode, string]>([
+  it.each<[number, number, Size, SideMode, string]>([
     // width, text size, chosen left, chosen right, shown
-    [1000, 14, "open", "open", "mini/mini"],
-    [1000, 14, "mini", "open", "mini/mini"],
-    [1000, 14, "open", "mini", "mini/mini"],
-    [1000, 14, "open", "closed", "open/closed"],
-    [1000, 14, "mini", "closed", "mini/closed"],
-    [1100, 14, "open", "open", "open/mini"],
-    [1100, 14, "mini", "open", "mini/open"],
-    [1280, 14, "open", "open", "open/mini"],
-    [1280, 14, "mini", "open", "mini/open"],
-    [1440, 14, "open", "open", "open/open"],
-    [1000, 9, "open", "open", "open/mini"],
-    [1100, 9, "open", "open", "open/open"],
-    [1440, 24, "open", "open", "mini/mini"],
-    // 80 columns can never fit: both are shrunk, and a closed one stays closed.
-    [900, 24, "open", "open", "mini/mini"],
-    [900, 24, "open", "closed", "mini/closed"],
+    [1000, 14, "large", "open", "large/mini"],
+    [1000, 14, "small", "open", "small/mini"],
+    [1000, 14, "large", "closed", "large/closed"],
+    [1000, 14, "small", "closed", "small/closed"],
+    [1100, 14, "large", "open", "large/mini"],
+    // 78 columns beside the open panel: it gives way here now, beside the narrower rail there was it did not.
+    [1100, 14, "small", "open", "small/mini"],
+    [1250, 14, "medium", "open", "medium/open"],
+    [1250, 14, "large", "open", "large/mini"],
+    [1280, 14, "large", "open", "large/open"],
+    // The column goes to medium first, then to small.
+    [983, 14, "large", "open", "medium/mini"],
+    [907, 14, "large", "open", "small/mini"],
+    [907, 14, "medium", "mini", "small/mini"],
+    [900, 14, "large", "closed", "medium/closed"],
+    [1000, 9, "large", "open", "large/mini"],
+    [1100, 9, "large", "open", "large/open"],
+    [1440, 24, "large", "open", "medium/mini"],
+    // 80 columns can never fit: both are at their smallest, and a closed one stays closed.
+    [900, 24, "large", "open", "small/mini"],
+    [900, 24, "large", "closed", "small/closed"],
   ])("%i px at %i px text, chosen %s/%s: %s", (width, font, left, right, want) => {
     expect(fresh(at(width, left, right, { font }))).toBe(want);
   });
@@ -136,28 +142,43 @@ describe("decideRoom: what a freshly opened page shows", () => {
   it("shows no terminal under 80 columns while a panel could still give way", () => {
     for (const font of [9, 11, 14, 18, 24]) {
       for (let width = 861; width <= 2600; width += 13) {
-        const now = at(width, "open", "open", { font });
+        const now = at(width, "large", "open", { font });
         const room = decideRoom(ROOM_START, now, false);
-        const cols = paneCols(now, room.left ? "mini" : "open", room.right ? "mini" : "open");
-        if (cols < ROOM_COLS) expect([width, font, room.left, room.right]).toEqual([width, font, true, true]);
+        const left = wide(room, now);
+        const has = paneCols(now, left, room.right ? "mini" : "open");
+        if (has < ROOM_COLS) expect([width, font, left, room.right]).toEqual([width, font, COL_SMALL, true]);
         // The right panel goes first and comes back last.
-        if (room.left) expect(room.right).toBe(true);
+        if (room.left !== null) expect(room.right).toBe(true);
       }
     }
   });
 
+  it("a column wider than large keeps its width while there is room, and else shows one of the sizes", () => {
+    expect(shown(decideRoom(ROOM_START, at(1600, 400), false), at(1600, 400))).toBe("400/open");
+    expect(shown(decideRoom(ROOM_START, at(1200, 400), false), at(1200, 400))).toBe("400/mini");
+    expect(shown(decideRoom(ROOM_START, at(1100, 400), false), at(1100, 400))).toBe("medium/mini");
+  });
+
+  it("and is never more than two fifths of the window, moving or not", () => {
+    const now = at(1000, 420, "closed", { font: 9 });
+    const room = decideRoom(ROOM_START, now, false);
+    expect(room.left).toBe(maxColumn(1000));
+    expect(decideRoom(room, { ...now, width: 1040 }, true).left).toBe(maxColumn(1000));
+    expect(decideRoom(room, { ...now, width: 1200 }, false).left).toBeNull();
+  });
+
   it("two terminals need the room twice", () => {
-    expect(fresh(at(1600))).toBe("open/open");
-    expect(fresh(at(1600, "open", "open", { panes: 2 }))).toBe("mini/mini");
-    expect(fresh(at(1800, "open", "open", { panes: 2 }))).toBe("open/mini");
-    expect(fresh(at(2200, "open", "open", { panes: 2 }))).toBe("open/open");
+    expect(fresh(at(1600))).toBe("large/open");
+    expect(fresh(at(1600, "large", "open", { panes: 2 }))).toBe("medium/mini");
+    expect(fresh(at(1800, "large", "open", { panes: 2 }))).toBe("large/mini");
+    expect(fresh(at(2200, "large", "open", { panes: 2 }))).toBe("large/open");
   });
 });
 
 /** The narrowest window that shows both panels open, by walking down from a wide one. */
 const limit = (() => {
   let w = 1600;
-  while (fresh(at(w - 1)) === "open/open") w -= 1;
+  while (fresh(at(w - 1)) === "large/open") w -= 1;
   return w;
 })();
 
@@ -181,8 +202,8 @@ describe("decideRoom: calm at the limit", () => {
       const s = shown(room, now);
       if (seen.at(-1) !== s) seen.push(s);
     }
-    expect(seen).toEqual(["open/mini"]);
-    expect(shown(decideRoom(room, at(limit + 200), false), at(limit + 200))).toBe("open/open");
+    expect(seen).toEqual(["large/mini"]);
+    expect(shown(decideRoom(room, at(limit + 200), false), at(limit + 200))).toBe("large/open");
   });
 
   it("answers the same object when nothing changed", () => {
@@ -194,10 +215,10 @@ describe("decideRoom: calm at the limit", () => {
 describe("decideRoom: an explicit click wins", () => {
   it("a panel opened in a narrow window stays open until the window is narrower than at the click", () => {
     const now = at(1100);
-    let room = chooseInRoom(decideRoom(ROOM_START, now, false), "right", "open", 1100);
+    let room = choosePanel(decideRoom(ROOM_START, now, false), "open", 1100);
     room = decideRoom(room, now, false);
     // The other side gives way for it.
-    expect(shown(room, now)).toBe("mini/open");
+    expect(shown(room, now)).toBe("small/open");
     for (const width of [1150, 1100, 1300, 1100]) {
       room = decideRoom(room, at(width), true);
       expect(room.right, `${width}`).toBe(false);
@@ -210,18 +231,18 @@ describe("decideRoom: an explicit click wins", () => {
 
   it("both opened by a click stay open together, however little is left", () => {
     let room = decideRoom(ROOM_START, at(1000), false);
-    room = decideRoom(chooseInRoom(room, "right", "open", 1000), at(1000), false);
-    room = decideRoom(chooseInRoom(room, "left", "open", 1000), at(1000), false);
-    expect(shown(room, at(1000))).toBe("open/open");
+    room = decideRoom(choosePanel(room, "open", 1000), at(1000), false);
+    room = decideRoom(chooseColumn(room, COL_LARGE, 1000), at(1000), false);
+    expect(shown(room, at(1000))).toBe("large/open");
   });
 
   it("shrinking or closing it ends the click", () => {
     for (const mode of ["mini", "closed"] as const) {
-      let room = decideRoom(chooseInRoom(ROOM_START, "right", "open", 1100), at(1100), false);
-      room = decideRoom(chooseInRoom(room, "right", mode, 1100), at(1100, "open", mode), false);
+      let room = decideRoom(choosePanel(ROOM_START, "open", 1100), at(1100), false);
+      room = decideRoom(choosePanel(room, mode, 1100), at(1100, "large", mode), false);
       expect(room.pins.right, mode).toBeNull();
       // The left column has its room again.
-      expect(room.left, mode).toBe(false);
+      expect(room.left, mode).toBeNull();
     }
   });
 });
@@ -229,28 +250,29 @@ describe("decideRoom: an explicit click wins", () => {
 describe("decideRoom: a panel the operator is typing in", () => {
   const right = { typing: { left: false, right: true } };
   const left = { typing: { left: true, right: false } };
-  it.each<[number, SideMode, SideMode, Partial<RoomInput>, string]>([
+  it.each<[number, Size, SideMode, Partial<RoomInput>, string]>([
     // The other one gives the room instead, where it can.
-    [1100, "open", "open", right, "mini/open"],
-    [1100, "open", "open", left, "open/mini"],
-    [1000, "open", "open", left, "open/mini"],
+    [1100, "large", "open", right, "small/open"],
+    [1240, "large", "open", right, "medium/open"],
+    [1100, "large", "open", left, "large/mini"],
+    [1000, "large", "open", left, "large/mini"],
     // Nothing else to give: the terminal stays narrow.
-    [1000, "mini", "open", right, "mini/open"],
-    [1000, "open", "closed", { ...left, font: 24 }, "open/closed"],
-    [1000, "open", "open", { typing: { left: true, right: true } }, "open/open"],
+    [1000, "small", "open", right, "small/open"],
+    [1000, "large", "closed", { ...left, font: 24 }, "large/closed"],
+    [1000, "large", "open", { typing: { left: true, right: true } }, "large/open"],
   ])("%i px, chosen %s/%s, %j: %s", (width, l, r, over, want) => {
     expect(fresh(at(width, l, r, over))).toBe(want);
   });
 
   it("shrinks at the next decision after that, and the other side has its room back", () => {
-    const room = decideRoom(ROOM_START, at(1100, "open", "open", right), false);
-    expect(shown(room, at(1100))).toBe("mini/open");
-    expect(shown(decideRoom(room, at(1100), false), at(1100))).toBe("open/mini");
+    const room = decideRoom(ROOM_START, at(1100, "large", "open", right), false);
+    expect(shown(room, at(1100))).toBe("small/open");
+    expect(shown(decideRoom(room, at(1100), false), at(1100))).toBe("large/mini");
   });
 
   it("is no pin: it gives way to the operator's own shrink like any other", () => {
-    let room = decideRoom(ROOM_START, at(1000, "open", "open", right), false);
-    room = decideRoom(chooseInRoom(room, "right", "mini", 1000), at(1000, "open", "mini", right), false);
+    let room = decideRoom(ROOM_START, at(1000, "large", "open", right), false);
+    room = decideRoom(choosePanel(room, "mini", 1000), at(1000, "large", "mini", right), false);
     expect(room.right).toBe(false);
     expect(room.pins.right).toBeNull();
   });
@@ -258,14 +280,14 @@ describe("decideRoom: a panel the operator is typing in", () => {
 
 describe("the room for two panes", () => {
   it("does not depend on what the panels show or chose", () => {
-    const wide = 2 * minPanePx(LOOK) + PANE_DIVIDER_PX + (1000 - 896);
-    expect(holdsPanes(wide, LOOK, 2)).toBe(true);
-    expect(holdsPanes(wide - 2, LOOK, 2)).toBe(false);
+    const least = 2 * minPanePx(LOOK) + PANE_DIVIDER_PX + SIDES;
+    expect(holdsPanes(least, LOOK, 2)).toBe(true);
+    expect(holdsPanes(least - 2, LOOK, 2)).toBe(false);
     expect(holdsPanes(300, LOOK, 1)).toBe(true);
-    for (const left of ["open", "mini"] as const) {
+    for (const left of ["small", "medium", "large"] as const) {
       for (const right of ["open", "mini", "closed"] as const) {
-        expect(decideRoom(ROOM_START, at(wide, left, right), false).two).toBe(true);
-        expect(decideRoom(ROOM_START, at(wide - 2, left, right), false).two).toBe(false);
+        expect(decideRoom(ROOM_START, at(least, left, right), false).two).toBe(true);
+        expect(decideRoom(ROOM_START, at(least - 2, left, right), false).two).toBe(false);
       }
     }
   });
@@ -274,19 +296,19 @@ describe("the room for two panes", () => {
     for (const font of [9, 14, 24]) {
       for (const dpr of [1, 1.25, 1.5, 2]) {
         const look = { font, advance: null, dpr, density: 1, renderer: "webgl" as const };
-        const width = minPanePx(look) + (1000 - 896);
-        expect(paneCols({ ...look, width, panes: 1 }, "mini", "mini"), `${font} ${dpr}`).toBe(PANE_MIN_COLS);
+        const width = minPanePx(look) + SIDES;
+        expect(cols({ ...look, width, panes: 1 }, "small", "mini"), `${font} ${dpr}`).toBe(PANE_MIN_COLS);
       }
     }
   });
 
   it("is lost at once and comes back at rest with columns to spare", () => {
-    const wide = 2 * minPanePx(LOOK) + PANE_DIVIDER_PX + (1000 - 896);
-    const one = decideRoom(ROOM_START, at(wide - 2), true);
+    const least = 2 * minPanePx(LOOK) + PANE_DIVIDER_PX + SIDES;
+    const one = decideRoom(ROOM_START, at(least - 2), true);
     expect(one.two).toBe(false);
-    expect(decideRoom(one, at(wide + 300), true).two).toBe(false);
-    expect(decideRoom(one, at(wide), false).two).toBe(false);
-    expect(decideRoom(one, at(wide + 300), false).two).toBe(true);
+    expect(decideRoom(one, at(least + 300), true).two).toBe(false);
+    expect(decideRoom(one, at(least), false).two).toBe(false);
+    expect(decideRoom(one, at(least + 300), false).two).toBe(true);
   });
 });
 
@@ -299,23 +321,18 @@ describe("the widths are the style sheets'", () => {
 
   it("the left column, the shell and the right panel", () => {
     const hub = css("../styles/hubSwitcher.css");
-    expect(hub).toContain("--hub-switch-w: 18rem;");
-    expect(hub).toContain("grid-template-columns: var(--hub-switch-w) minmax(0, 1fr); align-items: start; gap: var(--pad-2);");
-    expect(hub).toContain('.kb-hubframe[data-rail="1"] { grid-template-columns: 44px minmax(0, 1fr); gap: 0; }');
-    expect(hub).toContain('.kb-hubframe[data-rail="1"] .kb-termshell { padding-right: var(--pad-2); padding-left: 0; }');
+    // The column is the width it is given, with no gap after it.
+    expect(hub).toContain("grid-template-columns: var(--hub-col-w, 84px) minmax(0, 1fr); align-items: start; min-width: 0; }");
+    expect(hub).toContain('.kb-hubframe:not([data-phone="1"]) .kb-termshell { padding-right: var(--pad-2); padding-left: 0; }');
     expect(hub).toContain('.kb-termshell[data-rail="open"] .kb-termshell__body { gap: var(--pad-2); }');
     const shell = css("./termShell.css");
-    expect(shell).toContain("padding: var(--pad-2) var(--pad-3);");
-    expect(shell).toContain("minmax(var(--term-rail-w), 340px); gap: var(--pad-3);");
+    expect(shell).toContain("minmax(var(--term-rail-w), 340px);");
     expect(shell).toContain('.kb-termshell[data-rail="mini"] .kb-termshell__body { grid-template-columns: minmax(0, 1fr) 44px; gap: var(--pad-2); }');
   });
 
-  it("the terminal panel, the paddings and the root text size", () => {
+  it("the terminal panel and the paddings", () => {
     expect(css("./terminal.css")).toContain("border: 1px solid var(--rule); border-radius: var(--radius-md); padding: var(--pad-2) var(--pad-2) 0;");
     const tokens = css("../styles/tokens.css");
     expect(tokens).toContain("--pad-2: calc(8px * var(--density));");
-    expect(tokens).toContain("--pad-3: calc(16px * var(--density));");
-    const ui = css("../../../ui/src/tokens.css");
-    expect(ui).toMatch(/:root \{[^}]*--fs-md: 14px;/);
   });
 });

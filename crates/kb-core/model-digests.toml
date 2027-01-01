@@ -79,3 +79,16 @@ revision = "2cfc18c9415c912f9d8155881c133215df768a70"
 "special_tokens_map.json" = "d5469a60db23249c7f8945013d78df30b44b6bf686c6bb4740f4223f77b1b535"
 "tokenizer.json" = "9eb652ac4e40cc093272bbbe0f55d521cf67570060227109b5cdc20945a4489e"
 "tokenizer_config.json" = "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b"
+
+[[model]]
+name = "bge-m3"
+repo = "BAAI/bge-m3"
+revision = "5617a9f61b028005a4858fdac845db406aefb181"
+[model.files]
+"config.json" = "26159e7ad065073448460117eb24b7a4572f6f4e78eadff65dc0a11c052449fa"
+"onnx/Constant_7_attr__value" = "cdf16f72c5d07b36484056e601ed9687f78477e5d85cee85a34f2406b7fb5906"
+"onnx/model.onnx" = "f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b"
+"onnx/model.onnx_data" = "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4"
+"special_tokens_map.json" = "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835"
+"tokenizer.json" = "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08"
+"tokenizer_config.json" = "a62b2b6784f990259fddef5f16388693a8043be4f69179e6a5257eeb3f9abac4"

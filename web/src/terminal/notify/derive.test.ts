@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { NONE_VIEWED, deriveAttention, holdStale, type AttnRow } from "./derive";
+import { NONE_VIEWED, fold, holdStale, transitions, type AttnEvent, type AttnRow } from "./derive";
+
+/** What one change says, as the host folds it. */
+const said = (...args: Parameters<typeof transitions>): AttnEvent[] => fold(transitions(...args));
 
 const row = (termId: string, p: Partial<AttnRow> = {}): AttnRow => ({
   termId,
@@ -12,95 +15,95 @@ const row = (termId: string, p: Partial<AttnRow> = {}): AttnRow => ({
   project: "proj",
   ...p,
 });
-const kinds = (r: ReturnType<typeof deriveAttention>) => r.events.map((e) => e.kind);
+const kinds = (r: AttnEvent[]) => r.map((e) => e.kind);
 
-describe("deriveAttention", () => {
+describe("what one change says", () => {
   it("first snapshot (null baseline) emits nothing, even for blocked rows", () => {
-    expect(deriveAttention(null, [row("a", { blocked: true })], NONE_VIEWED).events).toEqual([]);
+    expect(said(null, [row("a", { blocked: true })], NONE_VIEWED)).toEqual([]);
   });
   it("became blocked -> one asks", () => {
-    const r = deriveAttention([row("a")], [row("a", { blocked: true })], NONE_VIEWED);
-    expect(r.events).toEqual([{ kind: "asks", termId: "a", title: "T-a", project: "proj" }]);
+    const r = said([row("a")], [row("a", { blocked: true })], NONE_VIEWED);
+    expect(r).toEqual([{ kind: "asks", termId: "a", title: "T-a", project: "proj" }]);
   });
   it("blocked in both snapshots -> no duplicate", () => {
     const b = row("a", { blocked: true });
-    expect(deriveAttention([b], [b], NONE_VIEWED).events).toEqual([]);
+    expect(said([b], [b], NONE_VIEWED)).toEqual([]);
   });
   it("another question while one is open -> one asks; the same one said again -> none", () => {
     const first = row("a", { blocked: true, askedAt: 100, asked: 100 });
     const second = row("a", { blocked: true, askedAt: 160, asked: 160 });
-    expect(kinds(deriveAttention([first], [second], NONE_VIEWED))).toEqual(["asks"]);
-    expect(kinds(deriveAttention([second], [second], NONE_VIEWED))).toEqual([]);
-    expect(kinds(deriveAttention([second], [{ ...first, asked: 160 }], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([first], [second], NONE_VIEWED))).toEqual(["asks"]);
+    expect(kinds(said([second], [second], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([second], [{ ...first, asked: 160 }], NONE_VIEWED))).toEqual([]);
     // A daemon that does not say when: nothing is made up.
-    expect(kinds(deriveAttention([row("a", { blocked: true })], [second], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([row("a", { blocked: true })], [second], NONE_VIEWED))).toEqual([]);
   });
   it("a turn that a person stopped did not finish", () => {
-    expect(kinds(deriveAttention([row("a")], [row("a", { state: "waiting", stopped: true })], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([row("a")], [row("a", { state: "waiting", stopped: true })], NONE_VIEWED))).toEqual([]);
   });
   it("working -> waiting -> one finished; stalled -> finished too", () => {
-    expect(kinds(deriveAttention([row("a")], [row("a", { state: "waiting" })], NONE_VIEWED))).toEqual(["finished"]);
+    expect(kinds(said([row("a")], [row("a", { state: "waiting" })], NONE_VIEWED))).toEqual(["finished"]);
     expect(
-      kinds(deriveAttention([row("a", { state: "stalled" })], [row("a", { state: "finished" })], NONE_VIEWED)),
+      kinds(said([row("a", { state: "stalled" })], [row("a", { state: "finished" })], NONE_VIEWED)),
     ).toEqual(["finished"]);
   });
   it("no finished while background agents work; the next end without them is one", () => {
     const waits = row("a", { state: "waiting", agents: true });
     const done = row("a", { state: "waiting" });
-    expect(kinds(deriveAttention([row("a")], [waits], NONE_VIEWED))).toEqual([]);
-    expect(kinds(deriveAttention([waits], [waits], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([row("a")], [waits], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([waits], [waits], NONE_VIEWED))).toEqual([]);
     // The turn that heard from them was too short to be seen, or the hour is up.
-    expect(kinds(deriveAttention([waits], [done], NONE_VIEWED))).toEqual(["finished"]);
-    expect(kinds(deriveAttention([done], [done], NONE_VIEWED))).toEqual([]);
-    expect(kinds(deriveAttention([waits], [row("a")], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([waits], [done], NONE_VIEWED))).toEqual(["finished"]);
+    expect(kinds(said([done], [done], NONE_VIEWED))).toEqual([]);
+    expect(kinds(said([waits], [row("a")], NONE_VIEWED))).toEqual([]);
   });
   it("a question is told at once, background agents or not", () => {
-    const r = deriveAttention([row("a", { agents: true })], [row("a", { agents: true, blocked: true })], NONE_VIEWED);
+    const r = said([row("a", { agents: true })], [row("a", { agents: true, blocked: true })], NONE_VIEWED);
     expect(kinds(r)).toEqual(["asks"]);
   });
   it("the viewed terminal never notifies", () => {
-    const r = deriveAttention(
+    const r = said(
       [row("a"), row("b")],
       [row("a", { blocked: true }), row("b", { state: "waiting" })],
       new Set(["a"]),
     );
-    expect(r.events.map((e) => (e.kind === "summary" ? "" : e.termId))).toEqual(["b"]);
+    expect(r.map((e) => (e.kind === "summary" ? "" : e.termId))).toEqual(["b"]);
   });
   it("two terminals on screen: neither notifies, a third does", () => {
-    const r = deriveAttention(
+    const r = said(
       [row("a"), row("b"), row("c")],
       [row("a", { blocked: true }), row("b", { state: "waiting" }), row("c", { blocked: true })],
       new Set(["a", "b"]),
     );
-    expect(r.events.map((e) => (e.kind === "summary" ? "" : e.termId))).toEqual(["c"]);
+    expect(r.map((e) => (e.kind === "summary" ? "" : e.termId))).toEqual(["c"]);
   });
   it("ended rows emit nothing", () => {
-    expect(deriveAttention([row("a")], [row("a", { blocked: true, ended: true })], NONE_VIEWED).events).toEqual([]);
+    expect(said([row("a")], [row("a", { blocked: true, ended: true })], NONE_VIEWED)).toEqual([]);
     expect(
-      deriveAttention([row("a", { ended: true })], [row("a", { blocked: true })], NONE_VIEWED).events,
+      said([row("a", { ended: true })], [row("a", { blocked: true })], NONE_VIEWED),
     ).toEqual([]);
   });
   it("a row that appears already waiting or blocked is baseline only", () => {
-    expect(deriveAttention([], [row("a", { state: "waiting" }), row("b", { blocked: true })], NONE_VIEWED).events).toEqual([]);
+    expect(said([], [row("a", { state: "waiting" }), row("b", { blocked: true })], NONE_VIEWED)).toEqual([]);
   });
   it("unbound (sid null) rows emit nothing", () => {
-    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], NONE_VIEWED).events).toEqual([]);
-    expect(deriveAttention([row("a", { state: null })], [row("a", { state: "waiting" })], NONE_VIEWED).events).toEqual([]);
+    expect(said([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], NONE_VIEWED)).toEqual([]);
+    expect(said([row("a", { state: null })], [row("a", { state: "waiting" })], NONE_VIEWED)).toEqual([]);
   });
   it("a reset baseline after events emits nothing", () => {
     const next = [row("a", { blocked: true })];
-    expect(deriveAttention([row("a")], next, NONE_VIEWED).events).toHaveLength(1);
-    expect(deriveAttention(null, next, NONE_VIEWED).events).toEqual([]);
+    expect(said([row("a")], next, NONE_VIEWED)).toHaveLength(1);
+    expect(said(null, next, NONE_VIEWED)).toEqual([]);
   });
   it("blocked -> waiting without a working state emits nothing", () => {
-    const r = deriveAttention([row("a", { blocked: true, state: "waiting" })], [row("a", { state: "waiting" })], NONE_VIEWED);
-    expect(r.events).toEqual([]);
+    const r = said([row("a", { blocked: true, state: "waiting" })], [row("a", { state: "waiting" })], NONE_VIEWED);
+    expect(r).toEqual([]);
   });
   it("exactly 3 stay individual, asks first then by id", () => {
     const prev = [row("c"), row("a"), row("b")];
     const next = [row("c", { blocked: true }), row("a", { state: "waiting" }), row("b", { state: "waiting" })];
-    const r = deriveAttention(prev, next, NONE_VIEWED);
-    expect(r.events.map((e) => (e.kind === "summary" ? "s" : `${e.kind}:${e.termId}`))).toEqual([
+    const r = said(prev, next, NONE_VIEWED);
+    expect(r.map((e) => (e.kind === "summary" ? "s" : `${e.kind}:${e.termId}`))).toEqual([
       "asks:c",
       "finished:a",
       "finished:b",
@@ -110,27 +113,27 @@ describe("deriveAttention", () => {
     const ids = ["a", "b", "c", "d"];
     const prev = ids.map((i) => row(i));
     const next = ids.map((i) => (i < "c" ? row(i, { blocked: true }) : row(i, { state: "waiting" })));
-    expect(deriveAttention(prev, next, NONE_VIEWED).events).toEqual([
+    expect(said(prev, next, NONE_VIEWED)).toEqual([
       { kind: "summary", count: 4, asks: 2, finished: 2 },
     ]);
   });
   // NOTIFYWIRE: an unbound terminal has no live-status row, so only its dead pane is a signal.
   it("unbound row alive -> pane dead gives exactly one finished, titled from the term row", () => {
-    const r = deriveAttention(
+    const r = said(
       [row("a", { sid: null, state: null })],
       [row("a", { sid: null, state: null, ended: true, title: "starting…", project: "proj" })],
       NONE_VIEWED,
     );
-    expect(r.events).toEqual([{ kind: "finished", termId: "a", title: "starting…", project: "proj" }]);
+    expect(r).toEqual([{ kind: "finished", termId: "a", title: "starting…", project: "proj" }]);
   });
   it("unbound dead in both snapshots, or the viewed one, stays silent", () => {
     const dead = row("a", { sid: null, state: null, ended: true });
-    expect(deriveAttention([dead], [dead], NONE_VIEWED).events).toEqual([]);
-    expect(deriveAttention([row("a", { sid: null, state: null })], [dead], new Set(["a"])).events).toEqual([]);
+    expect(said([dead], [dead], NONE_VIEWED)).toEqual([]);
+    expect(said([row("a", { sid: null, state: null })], [dead], new Set(["a"]))).toEqual([]);
   });
   it("unbound blocked or working->waiting gives none (the documented limit)", () => {
-    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], NONE_VIEWED).events).toEqual([]);
-    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, state: "waiting" })], NONE_VIEWED).events).toEqual([]);
+    expect(said([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], NONE_VIEWED)).toEqual([]);
+    expect(said([row("a", { sid: null })], [row("a", { sid: null, state: "waiting" })], NONE_VIEWED)).toEqual([]);
   });
 });
 
@@ -142,7 +145,7 @@ describe("holdStale", () => {
     let prev: readonly AttnRow[] | null = null;
     return reads.map((read, i) => {
       const held = holdStale(prev, read, stale[i] ?? new Set());
-      const out = deriveAttention(prev, held, NONE_VIEWED).events.map((e) => (e.kind === "summary" ? "summary" : `${e.kind}:${e.termId}`));
+      const out = said(prev, held, NONE_VIEWED).map((e) => (e.kind === "summary" ? "summary" : `${e.kind}:${e.termId}`));
       prev = held;
       return out;
     });

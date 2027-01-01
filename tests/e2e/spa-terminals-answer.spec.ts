@@ -232,7 +232,7 @@ test.describe("answer from the list", () => {
     const fake = await install(page);
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-    await page.locator(`[data-testid="hub-rail-mark"][data-term="${ASKS}"]`).hover();
+    await page.locator(`[data-testid="switch-row"][data-term="${ASKS}"]`).hover();
     const card = page.locator('[data-testid="term-peek"]');
     await expect(card).toHaveAttribute("data-term", ASKS);
     await expect(card.locator('[data-testid="answer-screen"]')).toContainText("1. Yes");

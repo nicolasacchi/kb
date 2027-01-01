@@ -18,6 +18,7 @@
 use super::sessions_chain_view::{read_transcript, CaptureError};
 use crate::middleware::error_to_problem_json;
 use crate::replay_cache::CacheKey;
+use crate::routes::memory::about::MemoryAbout;
 use crate::session_names::GivenNames;
 use crate::state::KbHandles;
 use crate::terminal::after_start::AfterStart;
@@ -1433,6 +1434,11 @@ pub struct MemoryHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub kb_salience: Option<f32>,
+    /// What a person reads of it. Absent when it is no memory any more, or its
+    /// corpus did not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub about: Option<MemoryAbout>,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -1488,6 +1494,11 @@ pub struct SessionRecallHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub pos: Option<u32>,
+    /// What a person reads of it. Absent when it is no memory any more, or its
+    /// corpus did not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub about: Option<MemoryAbout>,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -6019,8 +6030,7 @@ pub(crate) struct RecollectForFind {
     pub from: Option<i64>,
     pub until: Option<i64>,
     /// An error can repeat the words it was asked with: say in the log that
-    /// something failed, and not how. The words are not kept with their
-    /// vector either, because that list goes to the disk.
+    /// something failed, and not how.
     pub quiet: bool,
 }
 
@@ -6948,12 +6958,11 @@ pub(crate) async fn recollect_compose(
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = vec_by_model.entry(model) {
-                let keep = !params.find.quiet;
                 match crate::routes::context::embed_within_share(
                     deadline,
                     &params.embed_misses,
                     model,
-                    crate::embed_cache::embed_query_keeping(&state.embed_cache, emb, &q, keep),
+                    crate::embed_cache::embed_query_in_memory(&state.embed_cache, emb, &q),
                 )
                 .await
                 {
@@ -7062,8 +7071,15 @@ pub(crate) async fn recollect_compose(
                 .embedder
                 .as_ref()
                 .map(crate::embed_cache::embedder_model_name);
-            let vector = model.and_then(|m| vbm.get(m).cloned());
+            let re_embedding = ctx.re_embedding().await;
+            let vector = model
+                .filter(|_| !re_embedding)
+                .and_then(|m| vbm.get(m).cloned());
             let embed_miss = match (model, &vector) {
+                (Some(_), None) if re_embedding => miss(
+                    "recollect.vector",
+                    crate::routes::context::QueryErrorClass::Reembed,
+                ),
                 (Some(m), None) => miss(
                     "recollect.vector",
                     efm.get(m)
@@ -7394,6 +7410,7 @@ pub async fn memories(
                         source_relative,
                         mtime_unix: d.mtime_unix,
                         kb_salience: d.kb_salience,
+                        about: None,
                     }
                 })
                 .collect()
@@ -7414,6 +7431,11 @@ pub async fn memories(
             .cmp(&a.mtime_unix.unwrap_or(i64::MIN))
             .then_with(|| a.id.cmp(&b.id))
     });
+    let keys: Vec<(String, String)> = out.iter().map(|m| (m.kb.clone(), m.id.clone())).collect();
+    let mut known = super::memory::about::of(&state, &keys).await.rows;
+    for (hit, key) in out.iter_mut().zip(&keys) {
+        hit.about = known.remove(key).map(|k| k.about);
+    }
     Json(SessionMemoriesResponse { memories: out })
 }
 
@@ -7432,26 +7454,22 @@ pub async fn memories(
 /// daemon reconfigured since) or an id that no longer resolves (hard
 /// deleted) leaves `title`/`source_relative` absent rather than dropping
 /// the row — the recall EVENT is the ledger's own truth, independent of
-/// whether the memory still exists today. 404 when the session itself
-/// doesn't resolve.
+/// whether the memory still exists today.
+///
+/// A session nobody captured yet has rows too: what a live recall served it
+/// ([`super::memory::append_served`]), read where that is written. 404 only
+/// when there is neither a session nor such a row.
 pub async fn recalls(
     State(state): State<Arc<KbHandles>>,
     Path(session_id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(session) = find_session(&state, &session_id).await else {
-        return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")));
-    };
-    let Ok(session_kb) = kb_core::types::KbName::new(&session.kb) else {
-        return Json(SessionRecallsResponse {
-            recalls: Vec::new(),
-        })
-        .into_response();
-    };
-    let Some(ctx) = state.kbs.get(&session_kb) else {
-        return Json(SessionRecallsResponse {
-            recalls: Vec::new(),
-        })
-        .into_response();
+    let session = find_session(&state, &session_id).await;
+    let storage = match &session {
+        Some(session) => kb_core::types::KbName::new(&session.kb)
+            .ok()
+            .and_then(|kb| state.kbs.get(&kb))
+            .map(|ctx| ctx.storage.clone()),
+        None => super::memory::sessions_storage(&state),
     };
     // V0045/seg1 — the raw id of a chain reads the ledger of EVERY part
     // (recall-hook serve rows carry the raw id; captured rows carry the part
@@ -7459,13 +7477,13 @@ pub async fn recalls(
     let read_ids = session_read_ids(&state, &session_id).await;
     let mut rows = Vec::new();
     for sid in &read_ids {
+        let Some(storage) = &storage else { break };
         rows.extend(
-            ctx.storage
+            storage
                 .memory_recalls_for_session(sid.clone())
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(
-                        kb = %session_kb,
                         session_id = %sid,
                         error = %e,
                         "memory_recalls_for_session failed",
@@ -7473,6 +7491,9 @@ pub async fn recalls(
                     Vec::new()
                 }),
         );
+    }
+    if session.is_none() && rows.is_empty() {
+        return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")));
     }
     if read_ids.len() > 1 {
         // Same ordering `memory_recalls_for_session` applies per id.
@@ -7483,6 +7504,12 @@ pub async fn recalls(
                 .then_with(|| a.recalled_at.cmp(&b.recalled_at))
         });
     }
+
+    let keys: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| (r.memory_kb.clone(), r.memory_id.clone()))
+        .collect();
+    let known = super::memory::about::of(&state, &keys).await.rows;
 
     // Batch-resolve display fields, one `get_by_ids` per distinct
     // memory_kb the ledger names.
@@ -7515,7 +7542,8 @@ pub async fn recalls(
     let recalls: Vec<SessionRecallHit> = rows
         .into_iter()
         .map(|r| {
-            let display = resolved.get(&(r.memory_kb.clone(), r.memory_id.clone()));
+            let key = (r.memory_kb.clone(), r.memory_id.clone());
+            let display = resolved.get(&key);
             SessionRecallHit {
                 kb: r.memory_kb,
                 id: r.memory_id,
@@ -7525,6 +7553,7 @@ pub async fn recalls(
                 recalled_at: r.recalled_at,
                 used: r.used,
                 pos: r.pos,
+                about: known.get(&key).map(|k| k.about.clone()),
             }
         })
         .collect();
@@ -11431,9 +11460,14 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(mut body): Json<Beat
         // A clock that runs ahead must not make every later beat an old one.
         let at = at_unix.min(now_unix);
         let go_on = &state.terminals.go_on;
-        if go_on.heard(&term, sid, &body.event, failed, at) {
+        // The session that was opened again after a restart of the machine still
+        // stands where its turn failed.
+        let returns =
+            body.event == "start" && crate::terminal::restart::is_returning(&state, &term);
+        if !returns && go_on.heard(&term, sid, &body.event, failed, at) {
             crate::terminal::events::emit_row_changed(&state, &term);
         }
+        crate::terminal::restart::heard(&state, &term, &body.event, at);
     }
 
     // A new question takes one more key that is no text. A `prompt` beat says

@@ -46,6 +46,8 @@ export interface MoreSheetProps {
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
   /** Read mode, where the title bar's reading slot holds the Conversation view; absent = it is in the bar. */
   readMode?: { on: boolean; toggle: () => void } | undefined;
+  /** Read mode only: back to the terminal first. Commands opens over the dock, which Read mode hides. */
+  toDock?: (() => void) | undefined;
   /** Close More and open the panels sheet; the owner leaves the focus where it is. Absent = no panels here. */
   onPanels?: (() => void) | undefined;
   onRequestEnd?: (() => void) | undefined;
@@ -129,7 +131,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, endRemove, endPending, viewItems, menuItems, expand, extraKeys } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, toDock, onPanels, onRequestEnd, endRemove, endPending, viewItems, menuItems, expand, extraKeys } = props;
   const ways = useContext(WaysMenuContext);
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
@@ -197,6 +199,7 @@ export function MoreSheet(props: MoreSheetProps) {
   };
 
   const fit = state.grid;
+  const commands = state.commands;
   return (
     <>
       <div className="kb-term-more__scrim" data-testid="kb-term-more-scrim" aria-hidden="true" {...keep} onClick={onClose} />
@@ -336,8 +339,16 @@ export function MoreSheet(props: MoreSheetProps) {
                 />
               );
             })}
-            {state.commands ? (
-              <Row testId="kb-term-more-commands" icon={<Icon.Commands />} label="Commands" onSelect={finish(state.commands)} />
+            {commands ? (
+              <Row
+                testId="kb-term-more-commands"
+                icon={<Icon.Commands />}
+                label="Commands"
+                onSelect={finish(() => {
+                  toDock?.();
+                  commands();
+                })}
+              />
             ) : null}
             {suggestShown ? (
               <Row

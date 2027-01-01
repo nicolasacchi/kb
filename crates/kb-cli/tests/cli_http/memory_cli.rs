@@ -902,4 +902,106 @@ async fn a_project_without_a_corpus_gets_its_own_memory_back() {
     let other = run("elsewhere", &["recall", "quokka"]);
     assert!(!other.contains(id), "{other}");
     assert!(other.contains("1 shared memory not shown"), "{other}");
+
+    // A correction that names neither tags nor reach keeps those of the old one.
+    let saved = run(
+        "elsewhere",
+        &[
+            "remember",
+            "the quokka oven needs two hours",
+            "--supersedes",
+            id,
+            "--json",
+        ],
+    );
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let new = saved["id"].as_str().unwrap();
+    let client = reqwest::Client::new();
+    wait_recall_includes(&client, addr, "quokka", new).await;
+    let own = run("storefront", &["recall", "quokka"]);
+    assert!(own.contains(new), "the project still gets it: {own}");
+
+    // Set aside for one project: also `--scope all` from its folder says so.
+    let said = client
+        .put(format!("{url}/api/kb/gmem/memories/{new}/verdict"))
+        .json(&serde_json::json!({"verdict": "not_here", "project": "storefront"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(said.status().is_success());
+    let turn = ["turn", "the quokka oven", "--json"];
+    let context = ["context", "quokka", "--json"];
+    let all = ["recall", "quokka", "--scope", "all"];
+    for args in [&all[..], &turn[..], &context[..]] {
+        let own = run("storefront", args);
+        assert!(!own.contains("two hours"), "{args:?}: {own}");
+    }
+    assert!(run("elsewhere", &all).contains(new));
+}
+
+/// `kb memory verdict` is the owner's: in the session of an agent, of Claude
+/// Code or of omp, it writes nothing and names the report instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_sets_a_memory_aside() {
+    let (tmp, addr) = boot_memory().await;
+    let url = format!("http://{addr}");
+    let home = tempfile::tempdir().unwrap();
+    let kb = |agent: &[(&str, &str)], args: &[&str]| {
+        let mut cmd = Command::cargo_bin("kb").unwrap();
+        cmd.current_dir(tmp.path()).env("KB_HOME", home.path());
+        // Whoever runs the tests, these say nothing but what the case sets.
+        for name in [
+            "KB_SESSION_ID",
+            "KB_HARNESS",
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "GROK_SESSION_ID",
+            "CODEX_THREAD_ID",
+        ] {
+            cmd.env_remove(name);
+        }
+        cmd.envs(agent.iter().copied());
+        cmd.args(args).args(["--daemon", &url]).assert()
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let saved = kb(
+        &[],
+        &["remember", "the quokka oven needs an hour", "--json"],
+    )
+    .success();
+    let saved: serde_json::Value = serde_json::from_slice(&saved.get_output().stdout).unwrap();
+    let id = saved["id"].as_str().unwrap();
+    wait_recall_includes(&reqwest::Client::new(), addr, "quokka", id).await;
+    let listed = || async {
+        let ask = format!("{url}/api/memory/verdicts");
+        let body: serde_json::Value = reqwest::get(ask).await.unwrap().json().await.unwrap();
+        body["total"].as_u64().unwrap()
+    };
+
+    let press = ["memory", "verdict", id, "wrong"];
+    for agent in [
+        &[("CLAUDECODE", "1")][..],
+        &[("KB_SESSION_ID", "s"), ("KB_HARNESS", "omp")][..],
+    ] {
+        let refused = kb(agent, &press).failure();
+        let said = text(&refused.get_output().stderr);
+        assert!(said.contains("nothing was written"), "{said}");
+        assert!(
+            said.contains(&format!("kb memory flag {id} --reason")),
+            "{said}"
+        );
+    }
+    assert_eq!(listed().await, 0);
+
+    let done = kb(&[], &press).success();
+    let said = text(&done.get_output().stdout);
+    assert!(said.contains("kb gives it to no agent"), "{said}");
+    assert_eq!(listed().await, 1);
+    // An agent does not take it back either.
+    let undo = ["memory", "verdict", id, "wrong", "--undo"];
+    kb(&[("CLAUDECODE", "1")], &undo).failure();
+    assert_eq!(listed().await, 1);
+    let back = kb(&[], &undo).success();
+    assert!(text(&back.get_output().stdout).contains("Taken back."));
+    assert_eq!(listed().await, 0);
 }

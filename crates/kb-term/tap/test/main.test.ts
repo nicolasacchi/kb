@@ -728,6 +728,12 @@ test('compiled_binary_smoke_pins_version_placeholder_and_listen', async () => {
     expect(bare.status).toBe(0);
     expect((bare.stdout as string).trim()).toBe('kb-tap placeholder');
 
+    // The runner asks a tap this way whether it takes the terminal of a run.
+    const run = spawnSync(bin, ['--harness', 'run'], { encoding: 'utf-8', timeout: 30_000 });
+    expect(run.status).toBe(0);
+    const unknown = spawnSync(bin, ['--harness', 'future'], { encoding: 'utf-8', timeout: 30_000 });
+    expect(unknown.status).toBe(2);
+
     const version = spawnSync(bin, ['--version'], { encoding: 'utf-8', timeout: 30_000 });
     expect(version.status).toBe(0);
     expect((version.stdout as string).startsWith('kb-tap ')).toBe(true);

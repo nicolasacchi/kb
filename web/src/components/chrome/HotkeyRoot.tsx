@@ -42,6 +42,8 @@ import {
   type KeymapState,
 } from "../../lib/keymap";
 import { useSingleKeyGate, useSingleKeys } from "../../lib/singleKeys";
+import { jumpChordText, sizeKeyText, useJumpChord } from "../../terminal/switcher/jumpChord";
+import { useSideArrows } from "../../terminal/switcher/sideArrows";
 
 // v0.10 S2 — global hotkey router. W2.6a replaced the hand-rolled g-chord
 // state (a bare `gPending` boolean + an ad-hoc switch) with
@@ -674,7 +676,20 @@ function KeyHelp({ onClose }: { onClose: () => void }) {
   const [registers, setRegisters] = useState<Register[]>(() =>
     [...listRegisters()].sort((a, b) => a.letter.localeCompare(b.letter)),
   );
-  const rows = useMemo(() => toKeyRows(REGISTRY), []);
+  // The key of the list of terminals is a preference, and the one of the left column follows it: the ones that are
+  // set, or no row while there is none.
+  const chord = useJumpChord();
+  const sideArrows = useSideArrows();
+  const rows = useMemo(
+    () =>
+      toKeyRows(REGISTRY).flatMap((r) => {
+        if (r.id?.startsWith("terminals.side") === true) return sideArrows ? [r] : [];
+        if (r.id !== "terminals.jump" && r.id !== "terminals.columnSize") return [r];
+        const key = r.id === "terminals.jump" ? jumpChordText(chord) : sizeKeyText(chord);
+        return key === null ? [] : [{ ...r, keys: [key] }];
+      }),
+    [chord, sideArrows],
+  );
   // The shared sheet owns the dialog, the registry-generated rows and Esc;
   // the personal slots (marks, registers) and the chord note ride its footer.
   // The wrapper only gives the focus trap a node to scope to.

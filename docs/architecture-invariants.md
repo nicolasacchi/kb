@@ -378,7 +378,7 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
 `GET /api/term-prompts`, `GET /api/term-prompts/{project}`, `GET /api/term-launches`,
 `GET /api/term-push`, `GET /api/term-rules`, `GET /api/term-starts`); mutations use
-`gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`,
+`gate` (`/files`, `/files/keep`, `DELETE /api/terms/{id}/files/{name}`, `PUT`/`DELETE /api/terms/commands`,
 `PUT`/`DELETE /api/terms/{id}/go-on`, `PUT /api/terms/{id}/look`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, `POST
 /api/term-pulls/merge`, the POSTs and the
@@ -629,6 +629,25 @@ does nothing. The command text and its output are operator content of the
 same tier as PTY bytes: never logged, never on an event, never persisted,
 never indexed. A runner that predates the op is a 200 `runner-too-old`.
 
+*RUNS amendment (2026-12-31): the commands of an answer in a small terminal.* The same
+switch, `[terminal] exec`, opens the routes below `/api/terms/{id}/runs` (runner ops
+`run_*`, contract in [kb-term.md](kb-term.md#running-the-commands-of-an-answer)). They
+replace `exec` for the page; that route and op stay on the wire until no page asks for
+them. The rules are those of EXEC: `gate` first on every mutation and on the
+lookup of names (words of an answer, so in a body and never in an address), `gate_read` on the
+list and the text, exact `Origin`, token callers refused, no loopback
+bypass, `no-store`, no CLI verb, and a refused request never dials the runner. What
+changes: a run has a terminal, so the person can answer it, and no time limit. What was
+confirmed is what runs: the daemon passes the texts on as they came, a go on names them
+again, and the runner refuses others. The run lives behind a second runner in a run dir of
+its own, so no list, search, capture, pause, restore or index of terminals can meet it; a
+new surface over runs must go through `run_*` and never through the first runner. The
+agent is told nothing and nothing is put into its environment. A command, its output and
+what is typed reach no log, event, index or error (`Hidden`; canary:
+`crates/kb-server/tests/terms_runs.rs`); whether a password is asked is read from the
+settings of the terminal line, never from the text. The one way to the agent is the
+person's own message, with a text the daemon has scrubbed.
+
 *BROWSER addendum (2026-12-31): the browser of an agent, watched and taken over.* The
 contract is in [kb-term.md](kb-term.md#the-shared-browser), the runner's part in
 `crates/kb-term/src/runner/browser/`, the routes in
@@ -704,8 +723,21 @@ same engine; neither may grow a matching rule or an order of its own. Both keep 
 for the text: the recollect composer, which `sessions/find` asks for its second list
 (`about`), is called with `quiet`, so its errors are logged without their words. A
 helper's lines are `helper`, never the operator's, and a helper stands under its root.
-`quiet` also keeps the words out of the query-embedding cache, which is saved to disk.
+Its words are not in the file of query vectors either (see LEAKS below).
 This is a list on request: the default search and recall stay without transcripts (#11 R0).
+
+*LEAKS amendment (2026-12-31): a message is not written to the disk to save an embed.*
+Recall (`routes::memory`), the context pack (`routes::context`) and the search in past
+sessions (`recollect_compose`) get whole messages as their query, and a message can hold a
+password. They embed through `embed_cache::embed_query_in_memory`: the vector is remembered
+until the daemon stops, and the text is never in `<state>/query-embed-cache.json`. Only
+`embed_query`, for words typed into a search, may be saved. A new caller that can get a
+message uses the first one. The file is version 2; a file of another version is deleted at
+the start, because version 1 could hold messages. Pinned by `messages_not_saved.rs` and
+`a_file_that_can_hold_messages_is_deleted_once`. The secrets scrub also knows passwords as
+people write them (`la password è …`, `the password is …`, `--password …`,
+`curl -u user:…`, `?key=…`). It takes only a value that looks like one, so
+`the password is wrong` stays, and a password that is a plain word is an accepted miss.
 
 *TELL addendum (2026-12-27): one line from an agent to the operator.* `POST /api/tell`
 (`{term, text}`, `terminal::tell`, CLI `kb tell`) is about a terminal and is NOT of the
@@ -741,6 +773,27 @@ programs on the same machine: a subagent carries the session id of its main agen
 `Origin` can be sent by any local process. The groups are those of the daemon that has
 the terminals.
 
+*ORDER addendum (2026-12-31): the operator's own order.* `POST /api/terms/order` and
+`POST /api/terms/order/automatic` (`terminal::order`) are terminal-tier routes with `gate`
+as their first statement. They start, type and read nothing in a terminal and ask the
+runner nothing. A block of a move is a folder's name or a group's id: a path is refused,
+and neither is in a log, an event or a refusal.
+
+*RESTOREBACK addendum (2026-12-31): after a restart a press opens them, never the daemon.*
+`GET /api/terms/restart` and `/{id}` are `gate_read`; `POST …/reopen`, `…/go-on` and
+`…/done` (`terminal::restart_api`) are `gate`, first statement, no loopback bypass, no CLI
+verb. The daemon starts nothing at a boot or a login. One press, whoever sends it, is worked
+through in the daemon, one terminal at a time: `opening` is on the disk before the start, so
+one that takes the machine down is not started again by itself, and what is in line or open
+is passed over. "Go on" is a press of its own (`restart::TEXT`): sent only into an empty
+input line, through the same door as every line kb writes, marked as sent before the first
+byte, never to one that had finished or was asking. No text and no folder is in a log line
+or an event. *The switch:* `PUT …/auto` (`gate`) is off at first and is for the next
+restart, never for the round that stands. With it on a page that is visible AND has the
+focus asks once (`auto: true`, `restart/ReopenAlone.tsx`); the daemon holds "once"
+(`auto_done`), and a round after a start that did not end well waits for a press. "Go on"
+has no such way.
+
 *TURNS addendum (2026-12-26): the queue of heavy jobs.* `GET /api/terms/turns` (runner
 op `turns`) shows who runs and who waits in the host's queue of `kb-term turn`, and
 `POST /api/terms/turns/{id}` (op `turn_act`, body `{"act": "first" | "stop"}`) lets a
@@ -754,6 +807,21 @@ a terminal's id, never a command line. The daemon keeps nothing of it, logs no n
 and emits no event. A runner that predates the ops is a 409 `terminal-runner-too-old`.
 The host verb is `kb-term turn`; the `kb` CLI has none (the tier's recorded parity
 exemption).
+
+*FILEDELETE addendum (2026-12-31): what was sent can be deleted.* `DELETE
+/api/terms/{id}/files/{name}` (`terminal/file_delete.rs`), first statement `gate`, no CLI
+verb. It widens the tier by one act on the host: one file of the terminal's OWN upload
+folder is unlinked (runner op `upload_remove`). `{name}` is a stored name the runner gives,
+never a path; it is opened beneath the session's directory with the containment of the
+reads, must be a regular file, and is unlinked relative to that same folder descriptor.
+No other file on the host can be named. Only a running terminal: the files of a paused one
+belong to its resume. The runner goes first, then the copy in the files corpus (#18), under
+these rules: only below this terminal's id; not while another file of the terminal shares
+it, a document of any corpus links to it, a reading list holds it, or it has a comment
+file, whose existence is asked and never its contents or count (#6), under the `review_lock`; and what
+cannot be looked up is never read as "not needed". Both steps finish when the client goes away. Which of these it was is not answered. No
+name in a log line, no event. Pinned by `crates/kb-term/tests/runner_upload.rs`,
+`crates/kb-server/tests/terms_gate.rs` and `crates/kb-server/tests/terminal_files.rs`.
 
 *MOVE addendum (2026-12-31): "Move here" ends a program kb did not start.* `GET` and `POST
 /api/terms/move/{sid}` (`routes::terms_move`, `terminal::move_in`), the same tier: first
@@ -1041,6 +1109,12 @@ is the VERIFIED start of the expected id in that terminal and nothing else; the 
 stored resume id changes only then (`swapped`). No text of a prompt, a message or a
 command is in a log, an event or the ledger.
 
+*Addendum (2026-12-31): before the machine is switched off.* `GET /api/terms/typed`
+is behind `gate_read` as its first statement. It asks the runner's `memory` op for the
+tmux facts of the named ids and answers yes, no or unknown for each input box: **no
+character of a screen leaves the runner**, and nothing is logged or stored. Unknown is
+never read as empty.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
@@ -1152,7 +1226,13 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   room. File order: new ledger staged and synced, archive as a second name of the
   old ledger, rename, then meta. An archive named after the CURRENT generation is
   a rotation cut off: `settle` finishes or undoes it at start and before every
-  write. *BOARDFIND (2026-12):* the search on boards (`kb_core::slate::find`,
+  write. *NOTESHELD (2026-12-31):* a `now` or `warn` written on
+  the page (`origin: human`, no session) is held from every agent without `anyway`, for a
+  drop, an edit and a closing `done`, live or not, and has 3 places beside the 5 of the
+  warns (`check_drop_or_edit`, `Prov::is_operator_page`). It is friction like the rest,
+  no permission check: `origin` is declared by the client. Which question waits for the
+  operator has one definition, `Projected.waits_for_you`; no reader counts answers itself.
+  *BOARDFIND (2026-12):* the search on boards (`kb_core::slate::find`,
   `POST /api/slates-search`) and the words of a search (`POST /api/search/words`,
   through the same `read_board`) are the routes that read archives. They read the
   ledger first and its archives after, so that a rotation in between hides
@@ -1260,6 +1340,41 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   the operator never kept. A terminal that is moved out of such a group takes the sessions
   it had before `/clear` along. An unreadable or newer file is left as it is: every row is by
   project and every write is refused.
+  *Addendum (2026-12-31): the operator's own order of the terminals.*
+  `<state>/term-order.json` (`kb-term-order/1`) follows the same file and lock rules
+  (`terminal::order::OrderBook`, `term.order` `{rev}`, never a name). A place belongs to a
+  CHAIN, the terminals that go on from one another, never to a terminal id: a new terminal
+  is put into one only by the session it was started to go on with, the session verified in
+  it, or the one it had before. A chain has one running terminal; a second copy, a fork or
+  another way gets its own, next to its origin. `order::started` writes before
+  `term.created`; every path that binds a session calls `groups::bound`, which calls
+  `order::bound`. All blocks share ONE sequence and every list is a part of it, so no
+  surface has an order of its own (`terminal/order/ownOrder.ts`, `orderParity.test.ts`). A
+  move names the neighbour, never a whole order. In a block that stands still nothing but
+  the operator moves a row. An unreadable or newer file is left as it is, and the pages
+  order the rows by themselves.
+  *Amended (2026-12-31, COLUMN): beside an open terminal every block stands still.* The
+  column, the desktop list with its numbers, Alt+Up/Down and `[` `]` read ONE
+  pure `terminal/hub/columnOrder.ts`: groups, then projects, by name; in a block nobody
+  touched, by the start of the chain, oldest first. It must never read which terminal is
+  open or held, nor a state, a question or a pin: a step changes those, and an order that
+  depends on them sends the keys back and forth between two of three
+  (`columnOrder.test.ts`, `orderParity.test.ts`). The Terminals page and the phone's sheet
+  keep the order above in a block nobody touched. The column is ONE tree at every width:
+  what a row shows is `data-level` on its frame and the style sheet
+  (`terminal/hub/columnLevels.ts`), never another component, so a drag of its edge draws no
+  row, moves no focus and tells the terminal once, at its end. The stored width is written
+  only by the operator's own act; the room rule (`paneRoom.ts`) only changes what is shown.
+  *Amended (2026-12-31, MOVEPROJ): the blocks have an order too.* It is in the same file,
+  behind the same lock, routes and event: `Doc::blocks`, empty while nobody moved one, and
+  then the place of EVERY block, a project and a group alike. A move names the neighbour, a
+  new block goes to the end at the tick (`meet_blocks`) and is listed there before it, and
+  a block without a terminal keeps its place. The rows say it (`order_block`). Every list
+  takes the order of its blocks from `terminal/order/blockOrder.ts` before its own rule,
+  also the Terminals page and the phone's sheet (`blockOrder.test.ts`), and no state or
+  question moves a block then. *Amended (2027-01-01):* a heading that is still drawn for a
+  row that has left it stands where it stood (`placeAt`, `groups/heldPlaces.ts`), not at the
+  place of the block the row is in now.
   *Addendum (2026-12-30): which session came from which.* `<state>/session-links.jsonl`
   (`kb-session-link/1`, `session_links.rs`) is append-only under one lock: a row BEFORE
   the act, one with its terminal, one when the first verified session in that terminal
@@ -1303,8 +1418,8 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   no text of the session may be added to it. The ONE exception is the line an agent
   addressed to the operator with `kb tell` (`Kind::Told`, the TELL addendum above): it
   was written for him, it passed the secrets scrub, and the push service cannot read
-  it. After a restart of the machine one
-  message says how many terminals can be reopened, and names none.
+  it. After a restart of the machine, or a logout that took the terminals, one
+  message says how many can be reopened, and names none.
   *Addendum (2026-12-25): the quiet hours.* The same file holds the operator's quiet
   hours (one `rev`, `If-Match` required, `term.quiet` `{rev}`) and per device its
   time zone, whether it is left out, and what it was not told: kind, terminal id,
@@ -1323,12 +1438,32 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   it, marked `over`, until the ledger has its end: that row and the list take from it
   the tool, folder and session the runner cannot say any more. An `over` one is never
   reported as lost with the machine.
+  *Amended (2026-12-31): a logout, and what the note is worth.* Another user manager
+  (`manager` of the runner's `ping`) under the same boot id ends the terminals as another
+  boot does, with the same `host_restart` rows. So the daemon asks for it before every
+  write, and what is listed without a holder is not running. `at` is the last time the
+  runner answered. An `over` one counts as lost only when it went without a reason
+  (`over_unix`, written by the tick; End, Remove, a program that ended in its holder and
+  an exit record are reasons) at most 120 s before `at`. One a person ended is left
+  out also when the note could not say so yet, and a clock that went back holds nothing up. The file is synced before it
+  takes its name, is not replaced before what it lost is on record, and gets
+  `stopped_unix` at an orderly stop. Only the runner's list may say that a terminal runs:
+  the note and the ledger never do. All new fields are optional under `/1`.
   *Addendum (2026-12-26): who goes on by himself.* `<state>/term-go-on.json`
   (`kb-term-go-on/1`) holds per terminal the switch and the turn that failed last: the
   session's id, a closed word (`limit|server|other`), times and a count, never a text of
   the error. Written whole by `terminal::go_on` alone, under its own lock. It is of this
   machine, so it is regenerable and never packed into a backup. A file it cannot read is
   written anew: what is lost is a switch.
+  *Addendum (2026-12-31): what the last restart closed.* `<state>/term-restart.json`
+  (`kb-term-restart/1`) holds one round: per terminal its id, its session as the note had
+  it, closed words for how it stood and how far it came back, times and sizes, never a text
+  of the session. Written whole by `terminal::restart` alone, under its own lock, `rev`
+  minted there. It is of this machine, so it is regenerable and never packed into a backup.
+  A file it cannot read is written anew: what is lost is how far they came, and each can
+  still be resumed. One that was being opened when the machine went down may not be in
+  `term-open.json` yet while the ledger says that it runs: the round has it, and its end is
+  put on record from there (`restart::cut_short`), or it would be in no list.
   *Addendum (2026-12-26): the merges somebody waits for.* `<state>/term-merges.json`
   (`kb-term-merges/1`, at most 100: session id, `owner/name`, number, time, each for a day)
   is the same kind of file, written by `terminal::pulls` alone. "Merge when green" is a
@@ -2058,6 +2193,40 @@ project's name as a tag when the project has neither a corpus nor a kb, or its
 own fact would be left out for it. The counts of `[kb-flag]` comments on `/api/memory/triage`
 (`flags`) are for a person to read and reach no score either.
 
+**KNOW2 amendment (2026-12-31): the owner may set a memory aside.** A verdict
+(`memory_verdicts`, V0056) is an explicit, visible act of the owner that he can take back,
+written by the two routes of `routes/memory/verdicts.rs` and by nothing else. `wrong` and
+`not_here` are FILTERS on the footing of forget and of links: they act in the `exclude`
+list of the query and beside `admits`, before scoring, and beat a pin. `useful` is a mark:
+no filter and no score reads it. No signal ever writes a verdict: a flag, a comment, a
+count of recalls or an age does not, and a private note never makes or changes one (#6; the
+`note` of a verdict is public by design). Verdicts are never counted into salience or rank.
+`no_floor` and `with_set_aside` return such rows marked, a search and a look-up find them
+marked, and when the table cannot be read nothing is filtered and `degraded` says so.
+`not_here` is compared with the project that ASKS (`here`, else the first name of
+`visible_to`), never with a corpus: with a `project_slugs` alias two projects share one.
+Both sides are written as the slug an agent asks with (`asking_name`: `My_App` is `my-app`),
+or a press would be kept under a name nobody asks with. Every surface that can still show
+such a row to an agent (`kb recall --no-floor`, `kb context --no-floor`, `kb search`,
+`kb show`) says "set aside by the owner" before its title.
+
+A correction (`supersedes`) takes over what its writer did not name: reach, tags,
+salience, decay, pin; never the verdicts, and from the web neither the pin nor "every
+project" (`routes/memory/correction.rs`). Its Undo is one write of the NEW file: forgotten,
+and `kb-supersedes` gone. A plain forget keeps that link, so it still brings nothing back.
+
+**KNOW2-C (2026-12-31).** Only the owner has a verb for it: `kb memory verdict` writes
+nothing in the session of an agent (`session_identity::run_by_agent`; the session markers
+are not asked, they are in his own shell too) and names `kb memory flag`. A guard against
+mistakes, not security. Triage does not ask what he has judged: a set-aside memory is in no
+item and no pair, and `useful` drops the dormant and the never-used question alone.
+
+**KNOW2 amendment (2027-01-01): where he says it.** The Knowledge tab of a terminal
+(`web/src/terminal/rail/knowledge/`) writes a verdict on a press in an opened row and on
+nothing else: "Not useful" alone writes none, it asks which of the two he means, and the
+second press of a double click is dropped. Its search never names the session, or kb would
+take it for something it gave to the agent. A guessed session is never written into a memory that he saves there.
+
 ### 11. Sessions: `<meta name="kb-session">` is the canonical session id
 
 A "session" is one memory-session artifact (`kb-category=memory-session`) in a
@@ -2524,6 +2693,18 @@ W7's live-tail panel (memo R15/LF-4), consumed by the live-tail lanes
 locally reintroduces the exact drift this wave closed.
 `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels — surfaced, never scored, never in the digest or the closure heuristic.
 *TOOLVIEW (2026-12):* `Item::ToolCall` may carry a typed `view` (`ToolView`: a diff, a shell status, a todo list or a delegation outcome), derived at interpretation time inside the still-open turn and bounded by the engine's caps: surfaced, never scored, never the R1 digest, the `code` lane, a sort key, a filter or a ranking term; the grammar stays `session-view/1` (an additive optional field).
+*PEERMSG (2026-12-31):* a message between two agent sessions is `Item::PeerMessage` (`sessions/peer.rs` reads the
+records; the grammar stays `session-view/1`, an additive variant). A received one is **never the person's**: it stands
+in the assistant turn that answers it, or in one of its own when the person writes first, so no title, first prompt,
+count of prompts, outline, conversation row or quote can have it, and no other turn's ordinal or id moves; the beat hook
+sends it as no `first_prompt`. A sent one takes the place of its `SendMessage` call once the result has a `msg_id`; a
+message to or from the session's own helper has none and keeps the place it has. Never the R1 digest, never the `code`
+lane, never a ranking term. The address of the other session (a path on the host) is on no wire. The link to the other
+session is made of the `msg_id` alone, which both transcripts have (`peer::holds`; `POST /api/sessions/other-end`, asked
+when a message is opened and kept nowhere): a name is no proof, and without proof there is no link. A guest reads one
+fixed line instead. omp sessions write to one another too: the capture and `omp_tail` (twins) say it in the same
+records. Another session is the one with a label (`fromLabel`, `toLabel`); a helper has none and keeps its place. omp
+keeps no id that both sides have, so there is never a link.
 
 **W1/M2 amendment — stable `t-<uuid12>` turn identity (moonshots M2, memo
 R2).** A turn's id is `"t-"` + the first 12 hex chars (dashes stripped) of
@@ -3108,7 +3289,7 @@ program looked the same. The registry keeps one instant (`claimed_since_unix`)
 and never the claimed id, a `status` beat does not touch it, and it is display
 only: never an input of `derive_state`, order, rank or a notice. It names no
 terminal and no path, so it passes the non-loopback scrub. The place where the
-web app shows what runs outside kb is the group "Running elsewhere" of the
+web app shows what runs outside kb is the group "Running outside kb" of the
 Terminals page, with helpers in a line of their own; `web/src/terminal/hub/elsewhere.ts`
 is the ONE predicate behind the group, the number in the menu and "Go on".
 
@@ -3167,6 +3348,14 @@ again. **A false zero is the worst answer:** `live-status` carries
 `after_start {looked, not_known}`, and a reader that counts who waits must show it as
 unknown. A question or permission of the dispatch ledger that a restart left open is
 ended at boot, not at the next use of the ledger.
+
+*RESTOREBACK amendment (2026-12-31): how an agent stood when the machine went off.* After a
+restart no binding can be verified, so the two reads of `/api/terms/restart` take the
+session from the note (seen in that terminal before the stop), never from a client. The
+transcript is read once, before anything starts, and only up to the stop: an agent that is
+back writes into the same file. Every text passes the secrets scrub and is held in memory
+only. `was` is an observation for a row and for which ones may be told to go on; "cannot
+tell" is said as nothing. It never enters the registry, a ranking or a capture.
 
 *KBT2 amendment (2026-11): status, stats and the conversation view are derived,
 surfaced, never scored.* (1) A beat of event `status` carries an optional
@@ -3933,6 +4122,23 @@ denormalized `attachments: Vec<Attachment>` on `Comment`/`Reply`.
   the same single escaped `<pre>`, falling back to the raw inline when unparseable;
   the blob is untouched. A non-text file received from the OS share sheet is kept
   through the same spool and keep step (term id `share`, `index=false`, no scrub).
+  *Addendum (2026-12-31).* The copy of an upload is no longer for good: it goes with the
+  upload when the operator deletes that, page and originals, unless something needs it (the
+  rule is in #4, FILEDELETE). `filestore::copies_of_upload` is the one place that knows
+  which copy belongs to an upload: the terminal's own folders, the hash, the slug.
+
+*FILEVIEW amendment (2026-12-31): the SPA may draw a terminal's file, the server still
+never does.* The doors keep their one answer (octet-stream, attachment, `nosniff`). The
+file layer reads the bytes by script and draws a web page only in `<iframe sandbox="">`
+with `srcdoc`: neither `allow-scripts` nor `allow-same-origin`, ever. `files/stillPage.ts`
+puts `default-src 'none'` first into that document and takes out scripts, templates (so
+the prompt of an artifact too, #5), `<base>`, `<link>`, `http-equiv` metas, frames and the
+address of every link: a link would load in the frame, which neither the sandbox nor the
+policy forbids, and would add steps to the browser's Back (#20). The text the frame gets is
+one that was itself read again with nothing found to take out: markup can be words in one
+reading and a link in the next. A PDF gets a `blob:`
+address of the fixed type `application/pdf`, and only when its bytes start with `%PDF-`.
+No other type is ever given to a file's bytes, pictures through `MediaCache` aside.
 
 *Guest (2026-12):* the `[terminal.files]` corpus is refused to `[guest]` with no
 waiver (`KbConfig::guest_refusal`), and `guest::text::to_text` never emits an
@@ -4232,7 +4438,9 @@ was proposed for each project) by `ideas.changed`,
 (2026-12-31: and every 10 minutes in a browser that gets push messages and has its own
 notifications on, because no event tells that the daemon forgot a device),
 `["groups"]` (the named groups of terminals) by `groups.changed`, which re-lists
-`["terms"]` too, whose rows say their group; `["group-sessions"]` (one group's saved
+`["terms"]` too, whose rows say their group; `term.order` re-lists `["terms"]`, whose rows
+say their place (a move shows at once, and a read begun before its answer cannot take it
+back: `terminal/order/orderMoves.ts`); `["group-sessions"]` (one group's saved
 sessions in the Worklog) does not follow that event, so its rows do not move while they
 are read (finite `staleTime` of 30 s, and a move made in the same tab); `session.named`
 re-reads every query that shows a session by its name (`SESSION_NAME_READS` in
@@ -4257,7 +4465,7 @@ exception with a finite `staleTime`, no polling and no persistence;
 FILESTAB (2026-12) the bridge refreshes it too, on `artifact.indexed` and
 `artifact.removed` of the files kb, because a kept file is listed only once its page is
 indexed; the documents of a session, `["sessions","knowledge","memories",sid]` (the
-Knowledge tab and "Shown by this session" on the Files tab), are refreshed by the same
+Knowledge tab and "For you" on the Files tab), are refreshed by the same
 two events of any kb, but not by the `artifact.indexed` of a transcript that lands. Both
 are behind the burst gate; `max_terms`/`live_count` ride a tiny module store
 written by the terminals-list read (no new query, stream or invalidation); older
@@ -4266,7 +4474,7 @@ cache entries; Conversation bookmarks, the phone direct-typing preference and th
 keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open (the turns key also to decide whether a terminal opens as its conversation), with `staleTime: Infinity`, no new SSE kind and no polling. The turns key rides the existing bridge as a child of the conversation key that `session.captured` invalidates (a conversation read is built from captures only, so `session.state` leaves it alone), and files and commits are invalidated by `session.captured` alone (their tables change only when a capture lands), refetching only while the view is mounted.
 
 *KBT2 addendum (2026-12-04): more terminal queries.* `["term","files",termId,
-"recent"]` (the Files tab's "Changed in this folder" list) is one more no-SSE-tie
+"recent"]` (the Changes tab's "Also written here", and "For you" on the Files tab) is one more no-SSE-tie
 exception with the same finite `staleTime` (30 s, `FILES_STALE_MS`) and a manual
 Refresh, no polling. `["term","files","shared",<ids joined by ",">]` (the
 `/send-file` page after a share-sheet receive) is NOT finite-stale: it reads the
@@ -4274,9 +4482,28 @@ kept list with `staleTime: 0` and a bounded `refetchInterval` (1.5 s, at most 8
 polls, stopping once every shared id has a name or on an error) so the page can
 show names the indexer has not produced yet; it has no other refresh. Uploads
 invalidate the listing prefix `["term","files",termId,"up"]` (the `up` root of
-the listing key) after a write. Turn notes (CONV3), the palette chord (CMDKEYS)
+the listing key) after a write, and so does a delete (with the kept list, when the copy went). Turn notes (CONV3), the palette chord (CMDKEYS)
 and the quick-reply fallback list are browser-local like bookmarks and never
 enter the cache.
+
+*FILES2 addendum (2026-12-31): two lists in the Files tab.* No new event and no
+poll. "For you" is a client-side join of the documents of the session, the end of
+the conversation (`["sessions","conversation",sid,"files"]`, a child of the
+conversation key, so `session.captured` refreshes it) and, while the tab is on the
+page, the whole of it (`["sessions","images",sid]`, marked stale by a capture and not
+refetched under the reader); of a turn only paths, times and an answer that can name
+a file are kept, never the transcript. The mark on a closed tab reads that end only
+when the session was saved after the save whose list was last looked at (`ended_at` of
+the session's own row; the time of that save is kept, not the time of the newest row), so opening a terminal reads no conversation, and a session that
+is not saved yet (`capture_pending`) is never asked for one. `session.captured` also
+refreshes
+`["term","files",*,"recent"]` and `["term","files",*,"up"]`, but only while a
+conversation read of that session is on the page: the event names a session, not a
+terminal, and a turn that ends can have written files. `["term","files","kept",
+"term",id]` is the kept list of one terminal, read only when it has ended, under the
+prefix the kept list is refreshed by. What was seen, which list is open and the tick
+"Searchable in kb" are browser-local. A row that is on the page does not move by
+itself: what comes waits behind a press.
 
 *Plan limits addendum (2026-12-25).* `["term","limits"]` (`GET
 /api/usage-limits`, `web/src/terminal/limits/useUsageLimits.ts`) is a no-SSE-tie
@@ -4342,6 +4569,20 @@ queue. The answer of "Go first" and "Stop" is put into the cache.
 here. No event says that nothing is typed there any more, so it is finite-stale and polled
 every 10 s, only while the page of such a session is open and in sight and the machine has
 `move_in` on, and every second while a move runs. The press reads it again before it asks.
+
+*NOW2 addendum (2026-12-31).* The terminal's Now tab reads the project's board from the
+shared `["slate",slug]` and `["slates"]`, which `slate.updated` refreshes
+(`terminal/rail/now/useNowBoard.ts`): no key and no poll of its own, also for the number on
+the control of the closed panel. A post from it (`useSlateWrite`) answers after the board
+was read again, so the row it changes is drawn from what the daemon says.
+
+*RESTOREBACK addendum (2026-12-31).* `["term","restart"]` (`GET /api/terms/restart`,
+`web/src/terminal/restart/useRestart.ts`) is read only while the list of terminals says
+`restart_rev`, again when that number is another one, and every 2 s only while terminals
+are being opened or told. Each press puts its answer into the cache unless something newer
+is there. `["term","restart","row",id]` is the opened row: read when it opens. With an
+older daemon (`restart_rev` absent from the list) neither is asked. The switch in Settings
+reads the first one also when there is nothing to reopen.
 
 *WAYS-BUTTON (2026-12-30).* `["terms","way",id]` (how the last change kb made of a
 terminal's conversation stands) and `["terms","way-plan",sid,turn]` (what `From here`
@@ -4520,6 +4761,27 @@ pinned with the command `kb search` by `tests/fixtures/search-asks.json`. Nothin
 answered after 3 s becomes one line of a fixed height, and its rows come only when they are asked for (`LatePart`; pinned
 by `web/src/routes/search.dom.test.tsx`).
 
+**KNOW2 amendment (2026-12-31).** `memory.verdict` `{kb, id}` refreshes `["memories"]`
+(through its burst gate) and `["sessions","knowledge"]`, whose rows say the verdict.
+`session.memory_served` `{session_id, n}` comes once for each turn that got memories, so it
+refreshes `["sessions","knowledge","recalls",sid]` of that session alone and never
+`["memories"]`, where every read is a recall.
+
+*Before-off addendum (2026-12-31).* The page `/terminals/_before-off` has no SSE tie of its
+own. `["term","typed",...ids]` is polled every 10 s while the page is in view and read again when it comes
+back into view; after a read that failed every box is unknown, never what it was before;
+`["term","before-off",...]` is read only for an OPENED row (the tail and the agents again
+every 15 s). Both are `gcTime: 0`. Its rows are the shared `["terms"]` and
+`["sessions","live"]` join, held in the order first seen. The unsent words of the side
+panel (`terminal/drafts.ts`) are client state that now also lives in this browser's
+storage for 14 days: typed words only, never sent anywhere.
+
+*2027-01-01:* the Knowledge tab adds `["memories","find",...]`, `["memories","one",kb,id]`
+(asked when a row is opened) and `["memories","aside",...]`, all `staleTime: Infinity` under
+the prefix that the `memory.*` events refresh. Closing a report has no event, so that write
+refreshes the lists itself. "Similar sessions" on the session page is
+`["sessions","knowledge","similar",sid]`, asked only once he opens the section.
+
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
 The daemon is HTTP/1.1-only, and Firefox caps persistent connections at 6
@@ -4619,11 +4881,12 @@ left. Only `useOpenView` decides which of the two is mounted.
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
 own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
-`term.commands`, `term.launches`, `term.quiet`, `ideas.changed`, `groups.changed`), `session.link`, `session.named` and `session.status`
+`term.commands`, `term.launches`, `term.quiet`, `ideas.changed`, `groups.changed`,
+`term.order`), `session.link`, `session.named` and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
-key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: over a terminal it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's, except the one Esc that disarms an armed Run or Run here), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
+key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: over a terminal it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's, except the one Esc that disarms an armed Run), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
 
 *AWAYNOTE amendment (2026-12-31): the pages of one browser and Web Locks.* A page of a
 terminal-admitted caller holds one Web Lock, `kb-page:` with a JSON of what it is (has the
@@ -4633,19 +4896,29 @@ asked of the worker or the daemon, and nothing is sent between pages. "Away" is
 `document.hasFocus()`, never the page's visibility, and each page works out the same
 single speaker from the list. Without Web Locks a page goes by its own visibility.
 
+*WINDOWS amendment (2027-01-01): a window of a project or a group, and the toast.* The lock's
+JSON also says what the page is about (`scope`, from its address), whether nothing on it tells
+who waits elsewhere (`covers`) and whether it is visible (`seen`); a page of an older version
+counts as one about everything. Each page works out from the list, for each event, the one
+page that raises the notification (`speaker`) and the one that shows the toast (`toaster`), and
+folds only what is its own. Marks, counts and the title are every page's own, at once. Still no
+channel between pages: one exchange is the service worker's, which at a tap asks the open
+terminal pages whose the terminal is (`kb-yours?`, 300 ms) and goes on without an answer.
+
 *TERMUI addendum (2026-12): still no new stream.* The run-state tally, the
-terminals column and its mini rail, the right rail's mini strip, the hover
+terminals column (at every width, amended 2026-12-31), the right rail's mini strip, the hover
 preview and the Now tab's pulse charts add no stream, no SSE kind and no
 WebSocket. The preview's screen read is a plain same-origin GET per refresh
 while the card is visible, never a stream and never through the SharedWorker;
 the pulse history is fed by the one existing `live-status` poll. The column's
-keys (Up, Down, Home, End) are plain keydown handlers on its own focused links
+keys (Up, Down, Home, End) are plain keydown handlers on its own focused links,
+the arrows on its edge likewise,
 and Escape for the preview is a capture-phase listener that leaves the event
 alone, so a key typed into the terminal still reaches the terminal. The
 Conversation reader over a terminal opens and closes only by the reader's own act (the title
 bar's icon, its Close button, Escape while the keyboard focus is inside it):
 an Escape or an Enter typed in the terminal is always the agent's (except the
-one Escape that disarms an armed Run or Run here), and no
+one Escape that disarms an armed Run), and no
 scroll listener opens or closes it. While it covers the terminal the four
 scroll chords (Shift+PageUp, PageDown, Home, End) and the strip's wheel move
 the reader; every other key still reaches the terminal. The grid following the
@@ -4712,7 +4985,7 @@ depend on kb-core WITHOUT the feature and link **zero** onnxruntime. So the heav
 native dep lives in exactly one binary — the niced sidecar the daemon spawns. The
 daemon drives **both** embedding and reranking over the stdin/stdout NDJSON IPC
 (`embed_ipc`): `IpcBackend` (embed) + `RerankerClient` (rerank, a
-`kb-embedder --reranker` subprocess). `embed::Reranker`/`Embedder::new`/`with_info`
+`kb-embedder --reranker` subprocess). `embed::Reranker`/`Embedder::new`/`download`
 and the `fastembed::*` enum maps (`fastembed_model`/`fastembed_reranker`) are all
 `#[cfg(feature = "local-embedder")]`; the model/reranker registry tables
 (`ModelInfo`/`RerankerInfo`) are fastembed-free so the daemon reads `dim` etc.
@@ -4731,6 +5004,12 @@ before ORT opens one (`embed_digests`; a mismatch loads nothing, a model without
 an entry loads with a warning); (e) ORT binaries are fetched
 from a CDN at build — for offline builds set `ORT_LIB_PATH=<dir>`
 (`ORT_LIB_LOCATION` is the deprecated alias; `ORT_STRATEGY` does not exist in ort-sys 2.x) to link a local ONNX Runtime instead.
+
+*BGEM3 amendment (2026-12-31): a large model is fetched only when asked for.* A model with `ModelInfo::download_by_hand`
+(`bge-m3`, 2.3 GB) is loaded from the cache and never over the network: the sidecar of a daemon exits and names
+`kb model download`, and the corpus answers by words. Only `--download-only` (`Embedder::download`) fetches it. The
+published image does not carry it (`KB_EXTRA_MODELS` in the Dockerfile is empty). Pins: `embed.rs`
+`bge_m3_is_registered_and_never_fetched_unasked`, `a_model_that_is_downloaded_by_hand_is_not_fetched_to_load_it`.
 
 *Pin (AH9):* `scripts/ci/ort-isolated.sh` (ci.yml `supply-chain` job, self-tested by `scripts/ci/ort-isolated-selftest.sh`) fails when a workspace member other than kb-embedder can reach ORT or when a cargo command line would unify `local-embedder` as consequence (b) describes; see docs/invariant-test-map.md.
 
@@ -4986,6 +5265,7 @@ ordering discipline. Golden coverage:
 `search.rs`'s `cmp_search_uses_explicit_keys_not_the_docs_shared_id` test.
 
 **RANK amendment (2026-10) — the cross-corpus merge is score-weighted RRF.**
+(Since ONERANK below: only under `[server] search_ranking = "per-corpus"`.)
 Rank-only RRF gave every corpus's rank-0 hit the same `1/K`, so all-corpora
 search ordered by corpus NAME, not relevance. `federated_search` now calls
 `kb_core::fusion::rrf_fuse_keyed_scored(arms, RRF_K, limit, w)` with
@@ -5019,7 +5299,6 @@ then first-appearance across arms, so `BTreeMap` order is the final tie-break
 only.
 Pins: `fusion.rs` `scored_fuse_*` tests and `end_to_end.rs`
 `federated_search_scope_all_orders_by_relevance_across_kbs`,
-`federated_search_mixed_score_kinds_fall_back_to_rank_only`,
 `federated_search_r0_filtered_transcript_does_not_affect_order`, and
 `search.rs` `fed_scores_comparable_pins_every_branch`, `embed_rank3.rs`
 `hybrid_scope_all_weights_by_score_despite_empty_keyword_corpus`, with
@@ -5053,6 +5332,45 @@ not take the passages of the others, and without a `deadline_ms` it has five, so
 back the hits. A transcript is never `by_meaning`: its words are also in `code`, which is not looked at.
 No word of the query goes to a log. Pins: `tests/search_place.rs`, `search_place.rs` `of_two_headings_with_one_id_only_the_first_is_an_address`,
 `a_corpus_whose_places_are_late_is_named_once`.
+
+**ONERANK amendment (2026-12-31): a search is ONE list over all corpora.** The merges above let the best hit of every
+corpus compete for the first places, also of one with nothing to say. By default (`[server] search_ranking = "one-list"`)
+an arm now returns the hits of its two searches as they came, filters applied, and `kb_core::fusion::one_list` orders
+them after the fan-out: hits by words by score (made comparable, see below), hits by meaning by similarity,
+joined once by place. `scope=one` in `hybrid` is the same function over one corpus. What stays: the fan-out and its submission order (it breaks ties), the
+`(kb, id)` identity, a failing corpus dropped and named (also when only one of its two searches failed), nothing read
+that was not read before. What does not hold any more: the order within an arm can change in the merge. Load-bearing:
+
+- **Similarities compare only within one space** = (model, whole documents or passages). Each space has its own list,
+  its hits spread to where they would stand on average if all spaces were equally good. Never sort two models together.
+- **A corpus without a space** (no embedder, a failed or late embed, no vectors yet) counts its words for both halves.
+  Without any space at all the answer is that of `mode=keyword`.
+- **Small corpora**: BM25 is made with the IDF of its own corpus, so a rare word weighs five times as much in 2,000
+  documents as in five. For the list of all corpora `across_corpora` divides a score by the root of the most a word can
+  weigh in its corpus (from the row count, which is kept in memory), and by a little more for each further hit of the same
+  corpus. The order within a corpus stays. Without it no document of a corpus under 60 documents was among the first ten
+  of a search by words. Never compare raw BM25 scores of two corpora.
+- **Weights**: 3 to 1 for meaning in a question, even up to three words and when a word is written like an identifier
+  (`retry_limit`, `ERR42`, `parseQuery`; `LaneWeights::for_search`). With even weights the words win a tie. With 3 to 1 a
+  looked-up identifier fell from the first five in 23% of the cases to 9%, with even weights it is there in 45%.
+- **Titles**: `title_words` leaves out common Italian and English words and those of three letters or fewer.
+- `bm25_rank` / `vec_rank` are the places in the lists the score was made of, so across corpora and after the filters.
+- Recall (#10) and the search in conversations (#11) do not use it.
+
+**BGEM3 amendment (2026-12-31): vectors of two models are never compared inside a corpus either.** Two models can have
+the same width (bge-large and bge-m3), so the check of the width at the start does not see a change. sqlite knows the
+model of each vector (`doc_embedding_model`); one without a record is from a model older than the records, so never
+from one with `ModelInfo::always_recorded`. While more than one document in twenty is behind
+(`KbContext::re_embedding`), the arm gets no query vector: it is a corpus without a space, as above, and `degraded[]`
+says `reembed`. The same holds for recall, recollect, the artifacts of `/api/context` and `atlas/similar`. A new reader
+of vectors that takes a query from outside the corpus asks `re_embedding()` first. `vectors_current` only goes from
+false to true: a change of model restarts the daemon (#13). Pins: `tests/re_embedding.rs`; `embed.rs`
+`vectors_of_another_model_are_counted`.
+
+`per-corpus` is the code before, unchanged, and goes when nobody needs it. Pins: `fusion.rs` `one_list_*`,
+`a_word_that_is_looked_up_is_found_before_what_is_only_near`, `a_sentence_with_an_identifier_in_it_is_a_lookup_too`,
+`a_large_corpus_does_not_hide_a_small_one`, `small_words_lift_no_title`; `tests/search_one_list.rs`;
+`end_to_end.rs` `federated_search_without_any_embedder_is_the_search_by_words`; `embed_rank3.rs` for the old order.
 
 ### 29. Wikilinks/backlinks ride the existing edge graph; resolution is pure + corpus-local
 
@@ -5521,6 +5839,16 @@ Load-bearing:
   module memory of the tab, written by `ProjectHereKeeper` alone from the terminal,
   session or board in the address. It puts rows first in the menu and in the lists where
   one saves. It never selects the active kb, and it is not stored.
+- **What a window of the terminals is about follows the same rule** (`terminal/hub/scopeHere.ts`,
+  2026-12-31): everything, one project (`?project=`) or one named group (`?group=`, which wins).
+  What a page SHOWS comes from its address alone (`useScope`); the value the tab remembers
+  (`sessionStorage` `kb.term.scope`, one writer: `App`, with each address it draws) only BUILDS
+  links, so `buildHubUrl` keeps the choice and no caller can forget it. `scopeLinks.test.ts`
+  refuses a link to the terminals written by hand. `scopeRows` is the ONE filter for the
+  column, the keys, Alt+J and the page; what is not inside is elsewhere, never by a second rule.
+  The last terminal per choice has a copy in `localStorage`: a hint for a tab that has none, never
+  what an open tab shows. `/w/p/<project>` and `/w/g/<id>` are ways in that redirect, not a
+  second grammar. The button that changes the choice (`ScopeChoice`) only goes to another address.
 - **Connection-loss surfacing (E1)** — `DaemonDownBanner` (also subscribe-only on
   `useDaemonStatus`, never a new connection #24) shows a slim banner when the SSE
   link drops. Gate it on a **per-daemon** connected signal

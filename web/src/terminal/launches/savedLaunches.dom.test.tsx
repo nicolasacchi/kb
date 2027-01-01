@@ -21,6 +21,7 @@ import { dropFocusIntent } from "../focusIntent";
 import { resetFirstPromptStash, takeFirstPrompt } from "../hub/firstPromptStash";
 import { LaunchDialog } from "../hub/LaunchDialog";
 import { SETTLE_MS } from "../pressGuards";
+import { GROUPS_KEY } from "../groups/groupsApi";
 import { seedStarts } from "../starts/startsTestKit";
 import { SavedLaunchMenu } from "./SavedLaunchMenu";
 import { TERM_LAUNCHES_KEY, type TermLaunch } from "./launchesApi";
@@ -625,6 +626,20 @@ describe("the menu beside New session", () => {
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("t9", "claude"));
     expect(launches().map((c) => c.body)).toEqual([{ harness: "claude", cwd: "/srv/checks", renderer: "fullscreen" }]);
     expect(takeFirstPrompt("t9")).toBe("run the tests");
+  });
+
+  it.each([
+    ["open", {}, { group: "g_0123456789ab" }],
+    ["closed", { closed_unix: 5 }, {}],
+  ])("in the window of a group that is %s it starts there, or as ever", async (_what, o, sent) => {
+    const G = "g_0123456789ab";
+    const qc = wrap(<SavedLaunchMenu onLaunched={() => {}} joins={G} />);
+    qc.setQueryData(GROUPS_KEY, { rev: 1, groups: [{ id: G, name: "Fonts", created_unix: 1, used_unix: 1, kept: true, heading: true, ...o }] });
+    fireEvent.click(await screen.findByTestId("hub-saved"));
+    fireEvent.click(within(screen.getByRole("menu")).getAllByRole("menuitem")[0]);
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    const { group } = launches()[0].body as { group?: string };
+    expect(group === undefined ? {} : { group }).toEqual(sent);
   });
 
   it("Enter held down on the button opens the menu and starts nothing", async () => {

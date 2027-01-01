@@ -13,6 +13,8 @@ import type { HubRow } from "../hub/termHub";
 interface Spot {
   id: string | null;
   name: string | null;
+  /** The place of that heading, in an order of the operator's. Once the row has left, no list says it any more. */
+  at: number | undefined;
 }
 
 /** After a release the rows are still settling: the list is being read again, and what it brings is the opening. */
@@ -51,11 +53,11 @@ export function holdPlaces(rows: HubRow[]): HubRow[] {
       follows(followTerms.get(id)) ||
       (r.group !== null && follows(followGroups.get(r.group)))
     ) {
-      spots.set(id, { id: r.placeId, name: r.placeName });
+      spots.set(id, { id: r.placeId, name: r.placeName, at: r.term.order_block });
       return r;
     }
     held = true;
-    return { ...r, placeId: spot.id, placeName: spot.name };
+    return { ...r, placeId: spot.id, placeName: spot.name, ...(spot.at === undefined ? {} : { placeAt: spot.at }) };
   });
   return held ? out : rows;
 }

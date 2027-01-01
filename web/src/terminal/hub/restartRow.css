@@ -1,0 +1,247 @@
+/* A row of the pages about switching off and on (RestartRow, RestartDetails). Tokens only. */
+.kb-rrows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+}
+.kb-rrow {
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  list-style: none;
+  min-width: 0;
+}
+.kb-rrow[data-edge="closed"] {
+  border-left: 3px dashed var(--rule-hi);
+}
+.kb-rrow[data-edge="whole"] {
+  border-left: 3px solid var(--accent-bor);
+}
+.kb-rrow__line {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  padding-right: var(--pad-2);
+}
+.kb-rrow__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--pad-2);
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-rrow__top {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-rrow__chev {
+  flex: none;
+}
+.kb-rrow__main[aria-expanded="true"] .kb-rrow__chev {
+  transform: rotate(90deg);
+}
+.kb-rrow__name,
+.kb-rrow__state,
+.kb-rrow__place {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kb-rrow__name {
+  font-weight: 600;
+}
+.kb-rrow__pin {
+  flex: none;
+}
+.kb-rrow__tool,
+.kb-rrow__place,
+.kb-rrow__state,
+.kb-rrow__when {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-weight: normal;
+}
+.kb-rrow__state {
+  display: block;
+}
+.kb-rrow__act {
+  flex: none;
+  width: 6.5rem;
+  min-height: 2rem;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-rrow--phone .kb-rrow__act {
+  width: 4.5rem;
+  min-height: var(--touch-min);
+}
+.kb-rrow__main:focus-visible,
+.kb-rrow__act:focus-visible,
+.kb-rrow__doors a:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-rrow__details {
+  border-top: 1px solid var(--rule-hi);
+  padding: var(--pad-2) var(--pad-3);
+  overflow-wrap: anywhere;
+}
+.kb-rrow__details h4 {
+  margin: var(--pad-2) 0 2px;
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+}
+.kb-rrow__details p,
+.kb-rrow__details ul {
+  margin: 0;
+}
+.kb-rrow__block p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.kb-rrow__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px var(--pad-3);
+  margin: var(--pad-3) 0 var(--pad-2);
+  padding-top: var(--pad-2);
+  border-top: 1px solid var(--rule-hi);
+  font-size: var(--fs-sm);
+}
+.kb-rrow__facts > div {
+  display: contents;
+}
+.kb-rrow__facts dt {
+  color: var(--ink-mute);
+}
+.kb-rrow__facts dd {
+  margin: 0;
+  min-width: 0;
+}
+.kb-rrow--phone .kb-rrow__facts {
+  grid-template-columns: 1fr;
+}
+.kb-rrow--phone .kb-rrow__facts dd {
+  margin-bottom: var(--pad-2);
+}
+.kb-rrow .kb-rrow__doors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-3);
+}
+.kb-rrow--phone .kb-rrow__doors a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+}
+/* With a mark, a stand and a button that waits (RestartBox). */
+.kb-rrow__slot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  min-height: 2.75rem;
+  margin-right: calc(var(--pad-2) * -1);
+  color: var(--ink-mute);
+}
+.kb-rrow__slot--choice {
+  cursor: pointer;
+}
+.kb-rrow__slot--choice > input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.kb-rrow--phone .kb-rrow__slot--choice {
+  width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+.kb-rrow__mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-mute);
+}
+/* The mark says it; a screen reader reads the word. */
+.kb-rrow__tool--read {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kb-rrow--phone .kb-rrow__main {
+  position: relative;
+}
+.kb-rrow__second {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-2);
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.kb-rrow__stand {
+  flex: none;
+  min-width: 19rem;
+  font-weight: 600;
+}
+.kb-rrow--phone .kb-rrow__stand {
+  min-width: 0;
+}
+.kb-rrow__stand > small {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-weight: normal;
+}
+.kb-rrow[data-tone="ok"] .kb-rrow__stand {
+  color: var(--ok);
+}
+.kb-rrow[data-tone="warn"] .kb-rrow__stand {
+  color: var(--warn);
+}
+.kb-rrow[data-tone="bad"] .kb-rrow__stand {
+  color: var(--red);
+}
+.kb-rrow[data-tone="quiet"] .kb-rrow__stand {
+  color: var(--ink-mute);
+  font-weight: normal;
+}
+.kb-rrow__second > .kb-rrow__state {
+  color: var(--ink);
+}
+.kb-rrow__act--main {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  font-weight: 600;
+}
+.kb-rrow__act[aria-disabled="true"] {
+  border-style: dashed;
+  background: none;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-rrow__off {
+  color: var(--ink-mute);
+}
+.kb-rrow--phone .kb-rrow__off {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+}

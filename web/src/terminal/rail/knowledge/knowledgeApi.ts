@@ -1,15 +1,15 @@
 // RAILKNOW — THROWING readers for the Knowledge tab. They hit the same routes
 // as the `jsonOrEmpty` readers in api/sessions.ts (which turn every failure
 // into an empty list and so cannot give per-lane error isolation) and reuse
-// the same generated wire types. 404 = the session is not captured yet.
+// the same generated wire types. 404 = kb knows nothing of the session yet.
 
 import { currentDaemonBase } from "../../../api/base";
-import { fetchRecall, type MemoryScope } from "../../../api/client";
+import { fetchRecall } from "../../../api/client";
+import type { KbSummary } from "../../../api/generated/KbSummary";
 import type { RecallResponse } from "../../../api/generated/RecallResponse";
-import type { RecollectResponse } from "../../../api/generated/RecollectResponse";
 import type { SessionMemoriesResponse } from "../../../api/generated/SessionMemoriesResponse";
 import type { SessionRecallsResponse } from "../../../api/generated/SessionRecallsResponse";
-import type { SessionResearchResponse } from "../../../api/generated/SessionResearchResponse";
+import { projectCorpus } from "./knowledgeWrite";
 
 export class KnowledgeHttpError extends Error {
   readonly status: number;
@@ -45,32 +45,39 @@ export const fetchKnowledgeRecalls = (sid: string, signal?: AbortSignal) =>
   getLane<SessionRecallsResponse>(sidPath(sid, "recalls"), signal);
 export const fetchKnowledgeMemories = (sid: string, signal?: AbortSignal) =>
   getLane<SessionMemoriesResponse>(sidPath(sid, "memories"), signal);
-export const fetchKnowledgeResearch = (sid: string, signal?: AbortSignal) =>
-  getLane<SessionResearchResponse>(sidPath(sid, "research"), signal);
 
-/** The session-detail fields the Similar lane needs (throwing reader). */
-export interface KnowledgeDetail {
-  first_user_prompt?: string | null;
-  project_key?: string | null;
-  /** The project it counts to; a daemon from before it knows only the key. */
-  project?: string | null;
-}
-export const fetchKnowledgeDetail = (sid: string, signal?: AbortSignal) =>
-  getLane<KnowledgeDetail>(`/api/sessions/${encodeURIComponent(sid)}`, signal);
-
-export async function fetchKnowledgeSimilar(
-  q: string,
-  project: string | undefined,
-  signal?: AbortSignal,
-): Promise<RecollectResponse> {
-  const params = new URLSearchParams({ q, limit: "5" });
-  if (project) params.set("project", project);
-  const r = await getLane<RecollectResponse>(`/api/sessions/recollect?${params.toString()}`, signal);
-  if (r.kind === "not-captured") throw new KnowledgeHttpError(404, "recollect unavailable");
-  return r.data;
+/** What a search for this project sends, as `kb recall` does for its agents. */
+export interface FindScope {
+  project?: string;
+  visibleTo?: string;
+  here?: string;
 }
 
-/** Project memory search: the memory page's recall route, no weekly ledger. */
-export function knowledgeRecall(q: string, scope: MemoryScope, signal?: AbortSignal): Promise<RecallResponse> {
-  return fetchRecall({ q: q === "" ? undefined : q, scope, limit: 20 }, signal);
+const SESSIONS = "memory-session";
+
+/**
+ * The filters that make the answer what an agent of this project would be given: its own corpus and the shared
+ * memories, without those linked to other projects only. `kbs` null: the list could not be read. `every`: each
+ * project's memories; what is set aside here is still marked. The CLI has the same rule (`confirm_derived_project`).
+ */
+export function findScope(kbs: readonly KbSummary[] | null, slug: string | null, every: boolean): FindScope {
+  if (slug === null) return {};
+  if (every) return { here: slug };
+  const corpus = (kbs === null ? undefined : projectCorpus(kbs, slug)) ?? `memory-${slug}`;
+  const declared = (kbs ?? []).some((k) => k.default_search_category === SESSIONS);
+  const shared = (kbs ?? []).some((k) => k.memory_scope === "global" && !(declared ? k.default_search_category === SESSIONS : k.name === "sessions"));
+  // Nobody answers to that name and nothing is shared: a filter would read nothing at all.
+  if (kbs !== null && !shared && !kbs.some((k) => k.name === corpus)) return { here: slug };
+  return { project: corpus, visibleTo: `${slug},${corpus}`, here: slug };
+}
+
+/** So many are asked for. */
+export const FIND_LIMIT = 20;
+
+/**
+ * The search of the field. What is set aside is found too, and marked. It never names the session: kb would take his
+ * search for something it gave to the agent.
+ */
+export function findMemories(q: string, scope: FindScope, signal?: AbortSignal): Promise<RecallResponse> {
+  return fetchRecall({ q, scope: "all", limit: FIND_LIMIT, withSetAside: true, ...scope }, signal);
 }

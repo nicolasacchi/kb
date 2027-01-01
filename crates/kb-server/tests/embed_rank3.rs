@@ -4,7 +4,8 @@
 //! Before the fix `contributing` counted every arm whose `hits` was `Some`,
 //! even an empty list, so one empty corpus without an embedder (arm: no vector
 //! lane) made `fed_scores_comparable` false and the merge fell back to
-//! rank-only: the top hit followed corpus-name order, not relevance.
+//! rank-only: the top hit followed corpus-name order, not relevance. That
+//! fuse is `[server] search_ranking = "per-corpus"` now, so the test asks for it.
 //!
 //! Own test binary on purpose: it mutates process-global env
 //! (`KB_EMBEDDER_BIN`).
@@ -13,7 +14,7 @@
 mod common;
 
 use kb_core::config::{
-    DaemonSection, DefaultsSection, KbConfig, KbSection, ServerSection, UiSection,
+    DaemonSection, DefaultsSection, KbConfig, KbSection, SearchRanking, ServerSection, UiSection,
 };
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
@@ -116,7 +117,10 @@ async fn hybrid_scope_all_weights_by_score_despite_empty_keyword_corpus() {
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
-        server: ServerSection::default(),
+        server: ServerSection {
+            search_ranking: SearchRanking::PerCorpus,
+            ..ServerSection::default()
+        },
         ui: UiSection::default(),
         indexer: Default::default(),
         storage: Default::default(),

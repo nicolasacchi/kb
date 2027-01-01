@@ -38,6 +38,15 @@ export function inDialog(target: EventTarget | null): boolean {
   return document.querySelector('dialog[open][aria-modal="true"]') !== null;
 }
 
+/** `inDialog`, for a control that may be in a dialog itself (the phone's sheets): that one is no other dialog. */
+export function inOtherDialog(target: EventTarget | null, own: Element | null): boolean {
+  const around = (d: Element): boolean => own !== null && (d.contains(own) || own.contains(d));
+  const at = target instanceof Element ? target.closest('[role="dialog"], [aria-modal="true"]') : null;
+  if (at !== null && !around(at)) return true;
+  const modal = document.querySelector('dialog[open][aria-modal="true"]');
+  return modal !== null && !around(modal);
+}
+
 /**
  * Where a phone panel that opens puts the focus: on itself, unless the reader already is in the panels above it.
  * Its code can arrive after they have opened those and begun to type.

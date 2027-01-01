@@ -1316,7 +1316,8 @@ pub struct SimilarResponse {
     /// Honest-empty marker: `"no-embedding"` when the seed doc itself has no
     /// stored embedding (never indexed with one, or a kb with no
     /// `embedding_model` configured) — the caller gets a 200 with an empty
-    /// list and a reason, not the 404 of an id no doc has. Absent
+    /// list and a reason, not the 404 of an id no doc has. `"re-embedding"`
+    /// while most vectors of the kb are still from an earlier model. Absent
     /// whenever `neighbors` came from a real vector query, even one that
     /// itself found zero other docs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1368,6 +1369,13 @@ pub async fn similar(
         })
         .into_response();
     };
+    if ctx.re_embedding().await {
+        return Json(SimilarResponse {
+            neighbors: Vec::new(),
+            reason: Some("re-embedding".to_string()),
+        })
+        .into_response();
+    }
 
     // Over-fetch by one to survive dropping the self-hit — the seed doc is
     // always its own nearest neighbor at cosine 1.0.

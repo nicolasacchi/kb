@@ -22,8 +22,11 @@ import { agentName, isPlainCommand } from "../harnessCaps";
 import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
 import { pastedAnyFiles } from "../upload";
 import { loadAlong, saveAlong, withWords } from "./along";
+import { sampleKeyboardBaseline } from "./keyboardOpen";
+import { DRAFT_TTL_MS, loadDraft, saveDraft, sweepDrafts } from "./composerDraft";
 import { CAPTION, planSend } from "./planSend";
 import { forgetSent, watchSent, type TurnFacts } from "./sendTaken";
+import { focusForTyping, releaseWhenHidden } from "./softKeyboard";
 import { WHEN_DONE_LABEL, WHEN_DONE_TITLE } from "../prompts/whenDone";
 import { IconBtn } from "./IconBtn";
 import { QuickReplies } from "./QuickReplies";
@@ -35,61 +38,9 @@ export const COMPOSER_MAX_PX = 120;
 /** The message field went before its message did. */
 export const NOT_SENT = "Your message was not sent.";
 
-/** A draft is kept per terminal for a day (client UI state, never terminal bytes). */
-export const DRAFT_TTL_MS = 24 * 3600 * 1000;
 /** Quiet time before a typed draft is written to storage. */
 export const DRAFT_DEBOUNCE_MS = 300;
-const DRAFT_PREFIX = "kb.term.draft.";
-const draftKey = (termId: string): string => `${DRAFT_PREFIX}${termId}`;
-
-/**
- * Remove every expired or unreadable draft of the `kb.term.draft.` family (any
- * terminal's): a draft of a terminal that is never opened again is otherwise
- * never swept. Other keys are never touched. Drafts are plaintext in
- * localStorage (docs/kb-term.md says so).
- */
-export function sweepDrafts(now: number = Date.now()): void {
-  try {
-    const stale: string[] = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i);
-      if (k === null || !k.startsWith(DRAFT_PREFIX)) continue;
-      try {
-        const v = JSON.parse(localStorage.getItem(k) ?? "null") as { t?: unknown; at?: unknown } | null;
-        if (v === null || typeof v.t !== "string" || typeof v.at !== "number" || now - v.at > DRAFT_TTL_MS) stale.push(k);
-      } catch {
-        stale.push(k);
-      }
-    }
-    for (const k of stale) localStorage.removeItem(k);
-  } catch {
-    // storage blocked: nothing to sweep
-  }
-}
-
-export function loadDraft(termId: string): string {
-  try {
-    const raw = localStorage.getItem(draftKey(termId));
-    if (raw === null) return "";
-    const v = JSON.parse(raw) as { t?: unknown; at?: unknown };
-    if (typeof v.t !== "string" || typeof v.at !== "number" || Date.now() - v.at > DRAFT_TTL_MS) {
-      localStorage.removeItem(draftKey(termId));
-      return "";
-    }
-    return v.t;
-  } catch {
-    return "";
-  }
-}
-
-export function saveDraft(termId: string, text: string): void {
-  try {
-    if (text === "") localStorage.removeItem(draftKey(termId));
-    else localStorage.setItem(draftKey(termId), JSON.stringify({ t: text, at: Date.now() }));
-  } catch {
-    // storage full or blocked: the draft just does not survive
-  }
-}
+export { DRAFT_TTL_MS, saveDraft };
 
 /** What the host of a composer without its terminal does with it. */
 export interface ComposerHandle {
@@ -186,6 +137,10 @@ export function Composer(props: ComposerProps) {
     };
   }, []);
   useEffect(() => sweepDrafts(), []);
+  useEffect(() => {
+    sampleKeyboardBaseline();
+    return releaseWhenHidden(() => taRef.current);
+  }, []);
   // The caption as it was last seen, to take back only our own sentence.
   const shown = useRef(caption);
   shown.current = caption;
@@ -415,14 +370,17 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  const takeKeyboard = (): void => {
+    if (taRef.current) focusForTyping(taRef.current);
+  };
   useImperativeHandle(props.handleRef, () => ({
     insert: (more) => setText((cur) => (cur.trim() === "" ? more : `${cur}${/\s$/.test(cur) ? "" : " "}${more}`)),
     type: (more) => {
-      taRef.current?.focus();
+      takeKeyboard();
       setText((cur) => cur + more);
     },
     quote: (more, inline) => {
-      taRef.current?.focus();
+      takeKeyboard();
       toEnd.current = true;
       setText((cur) => {
         if (cur.trim() === "") return more;
@@ -431,7 +389,7 @@ export function Composer(props: ComposerProps) {
       });
     },
     send: (t) => void send(t),
-    focus: () => taRef.current?.focus(),
+    focus: takeKeyboard,
     attachFiles: (files) => void attach(files),
     attached: addChip,
   }));

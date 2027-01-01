@@ -4,7 +4,8 @@
 //! picture named `<sha256>.<ext>`. The chunked ops (FXRUN) store a file of
 //! any type: `begin` reserves quota and mints a token, `append` adds
 //! chunks of at most [`CHUNK_MAX_BYTES`], `commit` hashes, classifies,
-//! names and atomically places the file, and `abort` drops it.
+//! names and atomically places the file, and `abort` drops it. `remove`
+//! ([`remove_stored`]) deletes one stored file of a running session.
 //!
 //! The files land under `<run-dir>/s/<id>/up/` (mode 0700, tmpfs, session
 //! lifetime) so the harness running in that session can open them by
@@ -34,7 +35,8 @@
 //!   the byte quota (refused at begin), the file-count limit is enforced at
 //!   commit after the dedupe check, and at most [`MAX_OPEN_PARTIALS`] are
 //!   open at once;
-//! * a partial idle for [`PARTIAL_TTL`] is swept; stored files never are;
+//! * a partial idle for [`PARTIAL_TTL`] is swept; stored files never are,
+//!   they go one at a time when the operator deletes them;
 //! * a session that ended by itself loses its `up/` at the next upload to
 //!   any session ([`sweep_orphans`]); a paused one keeps it, because its
 //!   resume uses the same directory and the conversation names those paths.
@@ -50,6 +52,7 @@ use crate::runner::ids::valid_id;
 use crate::runner::media::sniff_image;
 use crate::runner::records;
 use crate::runner::RunnerError;
+use crate::wire::UploadRemoveData;
 
 /// Largest single upload (also the kb-server body cap's anchor).
 pub const UPLOAD_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -794,6 +797,110 @@ pub fn abort_upload(sessions_dir: &Path, id: &str, token: &str) -> Result<(), Ru
     Ok(())
 }
 
+/// Whether `name` is a name this store gives: `<12 hex>-<rest>` (the chunked
+/// door) or `<64 hex>.<ext>` (the picture door). One path component, never a
+/// dot file, so never a partial and never a way out of the folder.
+fn is_stored_name(name: &str) -> bool {
+    let hex = name
+        .bytes()
+        .take_while(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        .count();
+    let rest = &name[hex..];
+    let shape = (hex == 12 && rest.starts_with('-')) || (hex == 64 && rest.starts_with('.'));
+    shape
+        && rest.len() > 1
+        && name.len() <= 255
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// Delete one stored file of a RUNNING session, named as `fs_ls` lists it. A
+/// paused session keeps its files (its resume uses them) and an ended one has
+/// none: both are `not-found`, like any session without a socket.
+///
+/// The name must be one this store gives ([`is_stored_name`]). It is opened
+/// beneath the session's `up/` with the containment of the reads, must be a
+/// regular file, and is unlinked relative to that same folder descriptor, so
+/// no link is ever followed.
+pub fn remove_stored(
+    sessions_dir: &Path,
+    id: &str,
+    name: &str,
+) -> Result<UploadRemoveData, RunnerError> {
+    check_target(sessions_dir, id)?;
+    if !is_stored_name(name) {
+        return Err(RunnerError::BadRequest(
+            "not the name of an uploaded file".into(),
+        ));
+    }
+    let same = same_bytes(&up_dir(sessions_dir, id), name)?;
+    let bytes = unlink_beneath(&sessions_dir.join(id), name)?;
+    Ok(UploadRemoveData {
+        name: name.to_string(),
+        bytes,
+        same,
+    })
+}
+
+/// The other stored files of `up` with the bytes of `name`, sorted. Asked
+/// BEFORE the file goes: kb deletes its copy when nobody else has these bytes,
+/// so a folder that cannot be read is a refusal and never an empty list.
+fn same_bytes(up: &Path, name: &str) -> Result<Vec<String>, RunnerError> {
+    let entries = match std::fs::read_dir(up) {
+        Ok(entries) => entries,
+        // No folder, no file: the unlink says so in its own words.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(RunnerError::Io(format!("read upload directory: {e}"))),
+    };
+    let mut same = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| RunnerError::Io(format!("read upload directory: {e}")))?;
+        let Ok(other) = entry.file_name().into_string() else {
+            continue;
+        };
+        if other != name && is_stored_name(&other) && other[..12] == name[..12] {
+            same.push(other);
+        }
+    }
+    same.sort();
+    Ok(same)
+}
+
+/// Unlink the regular file `up/<name>` of one session's directory; its size.
+#[cfg(target_os = "linux")]
+fn unlink_beneath(session_dir: &Path, name: &str) -> Result<u64, RunnerError> {
+    use crate::runner::files::sys::{errno, fstat, kind, open_beneath, open_root};
+    use std::os::fd::AsRawFd;
+
+    let root = open_root(session_dir)?;
+    let dir = open_beneath(root.as_raw_fd(), Path::new(UP_DIR))?;
+    let file = open_beneath(dir.as_raw_fd(), Path::new(name))?;
+    let st = fstat(file.as_raw_fd())?;
+    if kind(&st) != libc::S_IFREG {
+        return Err(RunnerError::NotAFile("not a regular file".into()));
+    }
+    let c_name = std::ffi::CString::new(name)
+        .map_err(|_| RunnerError::BadRequest("not the name of an uploaded file".into()))?;
+    // SAFETY: `dir` is an open directory descriptor and `c_name` a
+    // NUL-terminated string, both alive for the whole call.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
+        return Err(match errno() {
+            libc::ENOENT => RunnerError::NotFound("no such file or directory".into()),
+            e => RunnerError::Io(format!("delete failed (errno {e})")),
+        });
+    }
+    Ok(u64::try_from(st.st_size).unwrap_or(0))
+}
+
+/// No `openat2`, no containment: refused, as the reads are.
+#[cfg(not(target_os = "linux"))]
+fn unlink_beneath(_session_dir: &Path, _name: &str) -> Result<u64, RunnerError> {
+    Err(RunnerError::Internal(
+        "openat2 is unavailable on this platform; file access is refused".to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,6 +1056,50 @@ mod tests {
         long.extend("é".as_bytes());
         long.extend(b"tail");
         assert_eq!(sniff_kind(&long), Kind::Text);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_no_word_that_nobody_has_the_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = "0123456789ab-a.md";
+        for other in [name, "0123456789ab-b.md", "ffffffffffff-a.md"] {
+            std::fs::write(tmp.path().join(other), b"x").unwrap();
+        }
+        assert_eq!(same_bytes(tmp.path(), name).unwrap(), ["0123456789ab-b.md"]);
+        assert!(same_bytes(&tmp.path().join("none"), name)
+            .unwrap()
+            .is_empty());
+        // A file where the folder should be: it cannot be listed.
+        let refused = same_bytes(&tmp.path().join(name), name).unwrap_err();
+        assert!(matches!(refused, RunnerError::Io(_)), "{refused:?}");
+    }
+
+    #[test]
+    fn a_stored_name_is_one_this_store_gives() {
+        let sha = "0123456789abcdef".repeat(4);
+        for yes in [
+            stored_name(&sha, "My Notes.MD", Kind::Text),
+            stored_name(&sha, "", Kind::Opaque),
+            format!("{sha}.png"),
+        ] {
+            assert!(is_stored_name(&yes), "{yes}");
+        }
+        for no in [
+            "",
+            "notes.md",
+            "0123456789ab",
+            "0123456789ab-",
+            "0123456789AB-a.md",
+            "0123456789a-a.md",
+            "0123456789ab-a/b",
+            "0123456789ab-/../../x",
+            "0123456789ab-a b",
+            "../0123456789ab-a.md",
+            ".tmp-up-0123456789ab-a",
+            "0123456789ab-\u{e8}.md",
+        ] {
+            assert!(!is_stored_name(no), "{no}");
+        }
     }
 
     #[test]

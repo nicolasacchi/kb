@@ -1,23 +1,17 @@
-// RAILKNOW — one useQuery per lane (#23). A capture of the session marks its
-// lanes stale for the next mount; `["memories"]` receives the memory.* events.
+// RAILKNOW — one useQuery per read of the Knowledge tab (#23). A capture of the session and `session.memory_served`
+// refresh what was given; `["memories"]` receives the memory.* events, `memory.verdict` and `artifact.indexed`.
 // No polling, nothing read from terminal bytes.
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import type { MemoryScope } from "../../../api/client";
-import {
-  fetchKnowledgeDetail,
-  fetchKnowledgeMemories,
-  fetchKnowledgeRecalls,
-  fetchKnowledgeResearch,
-  fetchKnowledgeSimilar,
-  knowledgeRecall,
-} from "./knowledgeApi";
+import { fetchKnowledgeMemories, fetchKnowledgeRecalls, findMemories, type FindScope } from "./knowledgeApi";
+import { ASIDE_MAX, isGone, listAside, readMemory } from "./verdictApi";
 
-export type SessionLane = "recalls" | "memories" | "research" | "similar" | "detail";
+export type SessionLane = "recalls" | "memories";
 
-export const knowledgeKey = (lane: SessionLane, sid: string | undefined) =>
-  ["sessions", "knowledge", lane, sid] as const;
-export const knowledgeSearchKey = (scope: MemoryScope, q: string) => ["memories", "rail", scope, q] as const;
+export const knowledgeKey = (lane: SessionLane, sid: string | undefined) => ["sessions", "knowledge", lane, sid] as const;
+export const findKey = (q: string, scope: FindScope) => ["memories", "find", q, scope.project ?? null, scope.visibleTo ?? null, scope.here ?? null] as const;
+export const memoryKey = (kb: string, id: string) => ["memories", "one", kb, id] as const;
+export const ASIDE_KEY = ["memories", "aside"] as const;
 
 export function useKnowledgeRecalls(sid: string | undefined) {
   return useQuery({
@@ -37,38 +31,42 @@ export function useKnowledgeMemories(sid: string | undefined) {
   });
 }
 
-export function useKnowledgeResearch(sid: string | undefined) {
+/** `scope` undefined: what to ask with is not known yet. */
+export function useFindMemories(q: string, scope: FindScope | undefined) {
   return useQuery({
-    queryKey: knowledgeKey("research", sid),
-    enabled: !!sid,
-    staleTime: Infinity,
-    queryFn: ({ signal }) => fetchKnowledgeResearch(sid as string, signal),
-  });
-}
-
-export function useKnowledgeDetail(sid: string | undefined) {
-  return useQuery({
-    queryKey: knowledgeKey("detail", sid),
-    enabled: !!sid,
-    staleTime: Infinity,
-    queryFn: ({ signal }) => fetchKnowledgeDetail(sid as string, signal),
-  });
-}
-
-export function useKnowledgeSimilar(sid: string | undefined, prompt: string | undefined, project: string | undefined) {
-  return useQuery({
-    queryKey: knowledgeKey("similar", sid),
-    enabled: !!sid && !!prompt,
-    staleTime: Infinity,
-    queryFn: ({ signal }) => fetchKnowledgeSimilar(prompt as string, project, signal),
-  });
-}
-
-export function useKnowledgeSearch(scope: MemoryScope, q: string) {
-  return useQuery({
-    queryKey: knowledgeSearchKey(scope, q),
+    queryKey: findKey(q, scope ?? {}),
+    enabled: q !== "" && scope !== undefined,
     placeholderData: keepPreviousData,
     staleTime: Infinity,
-    queryFn: ({ signal }) => knowledgeRecall(q, scope, signal),
+    queryFn: ({ signal }) => findMemories(q, scope ?? {}, signal),
+  });
+}
+
+/** One memory, whole. Asked when its row is opened. */
+export function useMemoryRead(kb: string, id: string, open: boolean) {
+  return useQuery({
+    queryKey: memoryKey(kb, id),
+    enabled: open,
+    staleTime: Infinity,
+    retry: (n, e) => !isGone(e) && n < 1,
+    queryFn: ({ signal }) => readMemory(kb, id, signal),
+  });
+}
+
+/** How many are set aside for `project`. */
+export function useAsideCount(project: string | null, ready: boolean) {
+  return useQuery({
+    queryKey: [...ASIDE_KEY, project, "count"] as const,
+    enabled: ready,
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => (await listAside(project, 1, signal)).total,
+  });
+}
+
+export function useAside(project: string | null) {
+  return useQuery({
+    queryKey: [...ASIDE_KEY, project, "list"] as const,
+    staleTime: Infinity,
+    queryFn: ({ signal }) => listAside(project, ASIDE_MAX, signal),
   });
 }

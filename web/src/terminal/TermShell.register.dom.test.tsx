@@ -11,10 +11,11 @@ describe("TermShell registration", () => {
     expect(railTabs().some((t) => t.id === "conversation")).toBe(true);
   });
 
-  it("importing the shell registers the Board tab with its live badge hook", () => {
-    const board = railTabs().find((t) => t.id === "board");
-    expect(board?.label).toBe("Board");
-    expect(typeof board?.useBadge).toBe("function");
+  it("importing the shell registers the Now tab with its live number and that of the closed panel", () => {
+    const now = railTabs().find((t) => t.id === "now");
+    expect(now?.label).toBe("Now");
+    expect(typeof now?.useBadge).toBe("function");
+    expect(typeof now?.useQuestions).toBe("function");
   });
 
   it("importing the shell registers the Files tab", () => {

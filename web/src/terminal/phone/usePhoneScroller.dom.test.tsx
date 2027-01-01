@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // FUPHONELINKS — a still tap on a URL in the Watch grid opens it; a pan, a long
-// press, a slow press or a pinch never does; a wrapped URL is confirmed whole
-// first. The scroller never writes to the pty (it has no socket at all), so
+// press, a slow press or a pinch never does; a wrapped URL opens whole, with no
+// question first. The scroller never writes to the pty (it has no socket at all), so
 // "sends nothing" is pinned by the tap not scrolling and not reaching xterm.
 
 import { act, createElement, useState } from "react";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
 import type { IdLinkCtx } from "../idLinks";
 import { takePressedLine } from "./pressedLine";
+import { pageIs } from "./keyboard.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,7 +36,8 @@ const LINES: Array<[string, boolean]> = [
   ["-4e21-9a40-1c2d3e4f5a6b tail", true], // line 10 = screen row 8
 ];
 
-function fakeTerm(opts: { alt?: boolean } = {}) {
+/** `label`: the cells of screen row 1 ("plain text") are a labelled link to this address. */
+function fakeTerm(opts: { alt?: boolean; label?: string } = {}) {
   const element = document.createElement("div");
   const screen = document.createElement("div");
   screen.className = "xterm-screen";
@@ -47,7 +49,8 @@ function fakeTerm(opts: { alt?: boolean } = {}) {
     length: LINES.length,
     getLine: (y: number) => {
       const l = LINES[y];
-      return l ? { translateToString: () => l[0], isWrapped: l[1] } : undefined;
+      const getCell = (x: number) => ({ extended: { urlId: opts.label !== undefined && y === VIEWPORT_Y + 1 && x < l![0].length ? 7 : 0 } });
+      return l ? { translateToString: () => l[0], isWrapped: l[1], getCell } : undefined;
     },
   };
   const scrollLines = vi.fn();
@@ -58,6 +61,7 @@ function fakeTerm(opts: { alt?: boolean } = {}) {
     options: { fontSize: 12 },
     buffer: { active, normal: opts.alt ? {} : active },
     scrollLines,
+    _core: { _oscLinkService: { getLinkData: (id: number) => (id === 7 ? { uri: opts.label } : undefined) } },
   };
   return { term: term as unknown as ScrollTerm, scrollLines };
 }
@@ -91,6 +95,7 @@ function ptr(type: string, id: number, x: number, y: number) {
     clientX: { value: x },
     clientY: { value: y },
     pointerType: { value: "touch" },
+    timeStamp: { value: clock },
   });
   act(() => {
     host!.querySelector("[data-kb-term-viewport]")!.dispatchEvent(ev);
@@ -135,19 +140,35 @@ describe("FUPHONELINKS tap to open", () => {
     expect(open).toHaveBeenCalledTimes(1);
     expect(open).toHaveBeenCalledWith("https://a.dev/x", "_blank", "noopener,noreferrer");
     expect(f.scrollLines).not.toHaveBeenCalled();
-    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
   });
 
-  it("a pointercancel on a url (a browser-cancelled gesture) opens nothing and shows no confirm", () => {
+  it("a tap on a labelled link opens the address behind it, one with another scheme is plain text", () => {
+    mount(fakeTerm({ label: "https://b.dev/real" }).term);
+    tap(3, 1);
+    expect(open.mock.calls).toEqual([["https://b.dev/real", "_blank", "noopener,noreferrer"]]);
+    tap(12, 1);
+    expect(open).toHaveBeenCalledTimes(1);
+    act(() => root!.unmount());
+    mount(fakeTerm({ label: "javascript:alert(1)" }).term);
+    tap(3, 1);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a pointercancel on a url (a browser-cancelled gesture) opens nothing", () => {
     const f = fakeTerm();
     mount(f.term);
     ptr("pointerdown", 1, px(7), py(0));
     clock += 80;
     ptr("pointercancel", 1, px(7), py(0));
     expect(open).not.toHaveBeenCalled();
-    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
-    tap(35, 2);
-    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a finger that was down when the page went away does not make the next tap a pinch", () => {
+    mount(fakeTerm().term);
+    ptr("pointerdown", 9, px(7), py(1));
+    act(() => pageIs("hidden"));
+    tap(7, 0);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("a tap beside the url, on plain text or on an empty row opens nothing", () => {
@@ -216,32 +237,12 @@ describe("FUPHONELINKS tap to open", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("a url wrapped across rows resolves whole and asks first; Open opens it, Cancel does not", () => {
+  it("a url wrapped across rows opens whole from each of its rows, with no question first", () => {
     mount(fakeTerm().term);
     tap(35, 2);
-    const row = q('[data-testid="kb-term-link-confirm"]');
-    expect(row).not.toBeNull();
-    expect(row!.textContent).toContain("https://example.com/q");
-    expect(open).not.toHaveBeenCalled();
-    act(() => q('[data-testid="kb-term-link-cancel"]')!.click());
-    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
-    expect(open).not.toHaveBeenCalled();
-    // The second row of the same url resolves to the same whole address.
     tap(4, 3);
-    expect(q('[data-testid="kb-term-link-confirm"]')!.textContent).toContain("https://example.com/q");
-    act(() => q('[data-testid="kb-term-link-open"]')!.click());
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith("https://example.com/q", "_blank", "noopener,noreferrer");
-    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
-  });
-
-  it("the confirm row goes away with the scroller", () => {
-    mount(fakeTerm().term);
-    tap(35, 2);
-    expect(q('[data-testid="kb-term-link-confirm"]')).not.toBeNull();
-    act(() => root!.unmount());
-    expect(document.querySelector('[data-testid="kb-term-link-confirm"]')).toBeNull();
-    root = createRoot(host!);
+    expect(open.mock.calls).toEqual(Array(2).fill(["https://example.com/q", "_blank", "noopener,noreferrer"]));
+    expect(q("button")).toBeNull();
   });
 });
 
@@ -299,8 +300,10 @@ describe("PHIN0 tap to focus", () => {
 
   const click = () =>
     act(() => {
-      q("[data-kb-term-viewport]")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      q("[data-kb-term-viewport]")!.dispatchEvent(at(new MouseEvent("click", { bubbles: true, cancelable: true })));
     });
+  /** `ms`: when the finger caused it, by the page's clock. */
+  const at = (ev: Event, ms = clock): Event => Object.defineProperty(ev, "timeStamp", { value: ms });
 
   const touch = (type: string) => {
     const ev = new Event(type, { bubbles: true, cancelable: true });
@@ -347,6 +350,37 @@ describe("PHIN0 tap to focus", () => {
     tap(3, 1);
     clock += 500;
     click();
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it("a click of a quick finger that a busy page handles late still focuses (the page was just shown again)", () => {
+    const focus = vi.fn();
+    mountFocus({ onTapFocus: focus });
+    tap(3, 1);
+    const click = at(new MouseEvent("click", { bubbles: true }), clock + 5);
+    clock += 900;
+    act(() => void q("[data-kb-term-viewport]")!.dispatchEvent(click));
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("the mouse press that a browser makes of a tap moves no focus; a real mouse's does", () => {
+    mountFocus({ onTapFocus: vi.fn() });
+    const press = (): boolean => {
+      const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      act(() => void q("[data-kb-term-viewport]")!.dispatchEvent(ev));
+      return ev.defaultPrevented;
+    };
+    expect(press()).toBe(false);
+    tap(3, 1);
+    expect(press()).toBe(true);
+  });
+
+  it("a tap on a labelled link opens it and does not focus", () => {
+    const focus = vi.fn();
+    mountFocus({ onTapFocus: focus, term: fakeTerm({ label: "https://b.dev/real" }).term });
+    tap(3, 1);
+    click();
+    expect(open).toHaveBeenCalledTimes(1);
     expect(focus).not.toHaveBeenCalled();
   });
 
@@ -554,28 +588,11 @@ describe("TERMLINKS tap on an id token", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("a UUID wrapped over two rows asks first; Open opens it, Cancel does not", () => {
+  it("a UUID wrapped over two rows opens, with no question first", () => {
     gates(false, "");
     mount(fakeTerm().term);
     tap(35, 7);
-    expect(open).not.toHaveBeenCalled();
-    const row = q('[data-testid="kb-term-link-confirm"]');
-    expect(row?.textContent).toContain(UUID);
-    act(() => q('[data-testid="kb-term-link-open"]')!.click());
-    expect(open).toHaveBeenCalledWith(`/sessions/${UUID}`, "_blank", "noopener,noreferrer");
-    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
-  });
-
-  it("Cancel on the wrapped UUID closes the prompt and opens nothing; the next tap asks again", () => {
-    gates(false, "");
-    mount(fakeTerm().term);
-    tap(35, 7);
-    act(() => q('[data-testid="kb-term-link-cancel"]')!.click());
-    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
-    expect(open).not.toHaveBeenCalled();
-    tap(35, 7);
-    expect(q('[data-testid="kb-term-link-confirm"]')?.textContent).toContain(UUID);
-    expect(open).not.toHaveBeenCalled();
+    expect(open.mock.calls).toEqual([[`/sessions/${UUID}`, "_blank", "noopener,noreferrer"]]);
   });
 
   it("a drag over a token never opens", () => {
@@ -633,11 +650,10 @@ describe("a tap on the alternate screen", () => {
     expect(focus).not.toHaveBeenCalled();
   });
 
-  it("the agent's own: an address over two rows is shown whole first, and still sends no click", () => {
+  it("the agent's own: an address over two rows opens whole, and still sends no click", () => {
     mountAlt(true);
     tap(4, 3);
-    expect(q('[data-testid="kb-term-link-confirm"]')!.textContent).toContain("https://example.com/q");
-    expect(open).not.toHaveBeenCalled();
+    expect(open.mock.calls).toEqual([["https://example.com/q", "_blank", "noopener,noreferrer"]]);
     expect(sent).toEqual([]);
   });
 

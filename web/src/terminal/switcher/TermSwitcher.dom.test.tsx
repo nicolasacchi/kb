@@ -23,6 +23,7 @@ const x = vi.hoisted(() => ({
 // The peek card and the terminal pool are other units: only the wiring is under test here.
 vi.mock("../enginePool", async () => ({ ...(await import("../hub/openTestKit")), prepareTerminal: x.prepare }));
 vi.mock("../useOpenTerminals", () => import("../hub/openTestKit"));
+vi.mock("../pause/usePause", () => ({ usePauseActions: () => ({ pause: vi.fn() }) }));
 vi.mock("../peek", () => ({
   usePeekTrigger: (id: string | null, opts: PeekOpts) => {
     x.peekArgs.push([id, opts]);
@@ -99,7 +100,10 @@ function mount(currentId = "a", props: { iconOnly?: boolean; sheet?: boolean } =
 
 const where = () => screen.getByTestId("where").textContent;
 const btn = () => screen.getByTestId("kb-term-switcher-btn");
-const rowOf = (id: string): HTMLElement => screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === id)!;
+/** The terminals of the list, without the actions under them. */
+const options = (): HTMLElement[] => screen.getAllByRole("option").filter((o) => o.hasAttribute("data-term"));
+const field = (): HTMLElement => screen.getByRole("combobox");
+const rowOf = (id: string): HTMLElement => options().find((o) => o.getAttribute("data-term") === id)!;
 
 function chord(code: string, o: KeyboardEventInit = {}, target: Element = document.body) {
   return fireEvent.keyDown(target, { key: code, code, altKey: true, ...o });
@@ -189,33 +193,42 @@ describe("TermSwitcher popover", () => {
     expect(btn().getAttribute("aria-expanded")).toBe("true");
     const list = screen.getByRole("listbox");
     const groups = screen.getAllByRole("group");
-    expect(groups.map((g) => g.textContent?.startsWith("This project"))).toEqual([true, false]);
-    expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-term"))).toEqual(["b", "a", "c"]);
+    expect(groups.map((g) => g.querySelector(".kb-term-switcher__group")!.textContent)).toEqual(["p", "q", "Actions"]);
+    // The last one is not of terminals: `jump.dom.test.tsx`.
+    expect(groups[2]).toBe(screen.getByTestId("kb-term-switcher-actions"));
+    expect(options().map((o) => o.getAttribute("data-term"))).toEqual(["a", "b", "c"]);
+    // The heading says the project, so the rows under it do not.
+    for (const o of options()) expect(o.querySelector(".kb-term-switcher__meta")!.textContent).not.toMatch(/\u00b7 [pq]\b/);
     expect(list.getAttribute("aria-activedescendant")).toBeTruthy();
-    const rowC = screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === "c")!;
-    const rowB = screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === "b")!;
+    const rowC = options().find((o) => o.getAttribute("data-term") === "c")!;
+    const rowB = options().find((o) => o.getAttribute("data-term") === "b")!;
     expect(rowC.textContent).toContain("needs you");
     expect(rowB.textContent).toContain("finished");
     expect(rowC.getAttribute("data-mark")).toBe("asks");
     expect(rowB.getAttribute("data-mark")).toBe("finished");
-    const rowA = screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === "a")!;
+    const rowA = options().find((o) => o.getAttribute("data-term") === "a")!;
     expect(rowA.getAttribute("aria-current")).toBe("true");
-    expect(rowA.getAttribute("aria-selected")).toBe("true");
+    // Selected is the row that Enter opens (c needs you), not the terminal on screen.
+    expect(rowC.getAttribute("aria-selected")).toBe("true");
+    expect(rowA.getAttribute("aria-selected")).toBe("false");
     expect(rowB.getAttribute("aria-selected")).toBe("false");
   });
 
-  it("lists This project first, needs-you first inside each group", () => {
-    m.terms = m.terms.map((t) => ((t as TermRow).id === "a" ? term("a", { cwd: "/work/p", started_unix: 10, blocked: true }) : t));
-    mount("b");
-    fireEvent.click(btn());
-    const ids = screen.getAllByRole("option").map((o) => o.getAttribute("data-term"));
-    expect(ids).toEqual(["a", "b", "c"]);
+  it("lists the terminals in the same place whichever is open and whoever needs him", () => {
+    m.terms = m.terms.map((t) => ((t as TermRow).id === "b" ? term("b", { cwd: "/work/p", started_unix: 20, blocked: true }) : t));
+    for (const cur of ["a", "b", "c"]) {
+      hold([cur, "c", "b"]);
+      mount(cur);
+      fireEvent.click(btn());
+      expect(options().map((o) => o.getAttribute("data-term")), cur).toEqual(["a", "b", "c"]);
+      cleanup();
+    }
   });
 
   it("clicking a row navigates to /terminals/<id> and closes", () => {
     mount();
     fireEvent.click(btn());
-    const rowC = screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === "c")!;
+    const rowC = options().find((o) => o.getAttribute("data-term") === "c")!;
     fireEvent.click(rowC);
     expect(where()).toBe("/terminals/c");
     expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
@@ -229,7 +242,6 @@ describe("TermSwitcher popover", () => {
     fireEvent.keyDown(list, { key: "ArrowDown" });
     const second = list.getAttribute("aria-activedescendant");
     expect(second).not.toBe(first);
-    fireEvent.keyDown(list, { key: "ArrowDown" });
     fireEvent.keyDown(list, { key: "Enter" });
     expect(where()).toBe("/terminals/c");
   });
@@ -438,13 +450,12 @@ describe("TERMUI: the opening list keeps its tally in view", () => {
     delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
   });
 
-  it("focuses the listbox without scrolling (a scroll would carry the tally away)", () => {
+  it("focuses the search field without scrolling (a scroll would carry the list away)", () => {
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     mount("a");
     fireEvent.click(btn());
-    const list = screen.getByRole("listbox");
-    expect(document.activeElement).toBe(list);
-    const call = focus.mock.calls[focus.mock.contexts.indexOf(list)];
+    expect(document.activeElement).toBe(field());
+    const call = focus.mock.calls[focus.mock.contexts.indexOf(field())];
     expect(call).toEqual([{ preventScroll: true }]);
     focus.mockRestore();
   });
@@ -454,8 +465,9 @@ describe("TERMUI: the opening list keeps its tally in view", () => {
     fireEvent.click(btn());
     expect(scrolled).toEqual([["b", { block: "nearest" }]]);
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "ArrowDown" });
-    fireEvent.keyDown(screen.getByRole("listbox"), { key: "End" });
-    expect(scrolled.map(([id]) => id)).toEqual(["b", "a", "c"]);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Home" });
+    expect(scrolled.map(([id]) => id)).toEqual(["b", "c", null, "a"]);
     expect(scrolled.every(([, arg]) => JSON.stringify(arg) === '{"block":"nearest"}')).toBe(true);
   });
 
@@ -466,11 +478,11 @@ describe("TERMUI: the opening list keeps its tally in view", () => {
     const activeTerm = () => document.getElementById(list.getAttribute("aria-activedescendant")!)!.getAttribute("data-term");
     expect(activeTerm()).toBe("b");
     expect(scrolled).toHaveLength(1);
-    // The reader has wheeled down the list; then the active row's terminal ends and leaves the list.
+    // The reader has wheeled down the list; then the active row's terminal ends.
     m.terms = m.terms.map((t) => ((t as TermRow).id === "b" ? term("b", { cwd: "/work/p", started_unix: 20, pane_dead: true }) : t));
     act(() => setMarks({ c: { asks: false, finishedUnseen: true } }));
-    // The active row fell back to another one, and nothing was scrolled for it.
-    expect(activeTerm()).not.toBe("b");
+    // It keeps its row and stays the active one, and nothing was scrolled for it.
+    expect(activeTerm()).toBe("b");
     expect(scrolled).toHaveLength(1);
     // A step of the arrow keys is the reader asking: that one scrolls.
     fireEvent.keyDown(list, { key: "ArrowDown" });
@@ -495,7 +507,7 @@ describe("TERMUI: a row's title follows its text's direction", () => {
   it("the title element is dir=auto, so a right-to-left name keeps its beginning", () => {
     mount("a");
     fireEvent.click(btn());
-    for (const row of screen.getAllByRole("option")) {
+    for (const row of options()) {
       expect(row.querySelector(".kb-term-switcher__title")!.getAttribute("dir")).toBe("auto");
     }
   });
@@ -573,8 +585,8 @@ describe("TERMUI: peek and ticket wiring", () => {
   it("an Alt chord asks for the next terminal's ticket too", () => {
     mount("a");
     chord("ArrowDown");
-    expect(x.prepare.mock.calls).toEqual([["c"]]);
-    expect(where()).toBe("/terminals/c");
+    expect(x.prepare.mock.calls).toEqual([["b"]]);
+    expect(where()).toBe("/terminals/b");
   });
 });
 
@@ -587,13 +599,13 @@ describe("TermSwitcher active row", () => {
     expect(document.getElementById(active!)!.getAttribute("data-term")).toBe("z");
   });
 
-  it("a live re-sort while open never moves Enter onto another terminal", () => {
+  it("a change of state while open never moves Enter onto another terminal", () => {
     mount("a");
     fireEvent.click(btn());
     const list = screen.getByRole("listbox");
     const activeTerm = () => document.getElementById(list.getAttribute("aria-activedescendant")!)!.getAttribute("data-term");
     expect(activeTerm()).toBe("b");
-    // c becomes blocked: it sorts ahead of b, shifting every index.
+    // c becomes blocked.
     m.terms = m.terms.map((t) => ((t as TermRow).id === "c" ? term("c", { cwd: "/work/q", started_unix: 30, blocked: true }) : t));
     act(() => setMarks({ c: { asks: true, finishedUnseen: false } }));
     expect(activeTerm()).toBe("b");
@@ -674,15 +686,15 @@ describe("TermSwitcher Alt chords", () => {
   });
 
   it("Alt+ArrowDown / Alt+ArrowUp step through the flat list, wrapping", () => {
-    mount("a"); // flat: c, b, a
+    mount("a"); // a, b, c
     chord("ArrowDown");
-    expect(where()).toBe("/terminals/c");
+    expect(where()).toBe("/terminals/b");
   });
 
   it("Alt+ArrowUp steps back", () => {
     mount("a");
     chord("ArrowUp");
-    expect(where()).toBe("/terminals/b");
+    expect(where()).toBe("/terminals/c");
   });
 
   it("Alt+N goes to the next needs-you terminal", () => {
@@ -693,8 +705,8 @@ describe("TermSwitcher Alt chords", () => {
   });
 
   describe("Alt+Shift with the arrows: the open terminals only", () => {
-    it("steps in opening order and wraps, prepares the terminal, and the pane never sees the key", () => {
-      hold(["c", "a", "b"]);
+    it("steps in the order of the list, not of opening, and wraps, prepares the terminal, and the pane never sees the key", () => {
+      hold(["b", "a", "c"]);
       const seen: string[] = [];
       const go = (from: string, code: string): string | null => {
         const r = mount(from);
@@ -741,7 +753,7 @@ describe("TermSwitcher Alt chords", () => {
 
     it("the plain Alt chords keep their walk over every live terminal, held or not", () => {
       hold(["a", "b"]);
-      mount("a");
+      mount("b");
       chord("ArrowDown");
       expect(where()).toBe("/terminals/c");
     });
@@ -856,7 +868,7 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
   it("sheet: rows carry a leading StateMark, the harness line and the current row a check", () => {
     mount("a", { sheet: true });
     fireEvent.click(btn());
-    const rows = screen.getAllByRole("option");
+    const rows = options();
     expect(rows.length).toBe(3);
     for (const r of rows) expect(r.querySelector(".kb-term-switcher__lead .kb-statemark")).not.toBeNull();
     const cur = rows.find((r) => r.getAttribute("data-term") === "a")!;
@@ -872,12 +884,12 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     fireEvent.click(btn());
     const groups = screen.getAllByRole("group");
     expect(groups[0].textContent?.startsWith("Needs you")).toBe(true);
-    expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-term"))).toEqual(["c", "b", "a"]);
-    const c = screen.getAllByRole("option")[0];
+    expect(options().map((o) => o.getAttribute("data-term"))).toEqual(["c", "b", "a"]);
+    const c = options()[0];
     expect(c.querySelector(".kb-attmark--asks")).not.toBeNull();
     expect(c.querySelector(".kb-term-switcher__shape")).toBeNull();
     // No other group repeats it.
-    expect(screen.getAllByRole("option").length).toBe(3);
+    expect(options().length).toBe(3);
   });
 
   it("sheet: the listbox keys still walk the list and Enter navigates after the sheet closes", async () => {
@@ -894,7 +906,7 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
   it("sheet: clicking a row navigates and closes the sheet", async () => {
     mount("a", { sheet: true });
     fireEvent.click(btn());
-    fireEvent.click(screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === "b")!);
+    fireEvent.click(options().find((o) => o.getAttribute("data-term") === "b")!);
     await waitFor(() => expect(where()).toBe("/terminals/b"));
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
   });
@@ -918,10 +930,10 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
   it("sheet: the Alt chords still navigate, also while the sheet is open", async () => {
     mount("a", { sheet: true });
     chord("ArrowDown");
-    await waitFor(() => expect(where()).toBe("/terminals/c"));
+    await waitFor(() => expect(where()).toBe("/terminals/b"));
     fireEvent.click(btn());
     chord("ArrowUp");
-    await waitFor(() => expect(where()).toBe("/terminals/b"));
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
   });
 });
@@ -1032,7 +1044,7 @@ describe("the sheet's Open group", () => {
     expect(ids(openLinks())).toEqual(["c", "a"]);
     expect(openLinks().map((el) => el.getAttribute("aria-current"))).toEqual([null, "page"]);
     expect(openLinks()[0].getAttribute("href")).toBe("/terminals/c");
-    expect(ids(screen.getAllByRole("option"))).toEqual(["b"]);
+    expect(ids(options())).toEqual(["b"]);
     // An option may not hold a button: the group is not inside the listbox.
     expect(screen.getByRole("listbox").contains(group)).toBe(false);
     // Both are called the same, so each control also says the project.
@@ -1064,14 +1076,14 @@ describe("the sheet's Open group", () => {
     const one = mount("a", { sheet: true });
     fireEvent.click(btn());
     expect(screen.queryByTestId("kb-term-switcher-open")).toBeNull();
-    expect(ids(screen.getAllByRole("option"))).toEqual(["b", "a", "c"]);
+    expect(ids(options())).toEqual(["b", "a", "c"]);
     one.unmount();
     await new Promise((r) => setTimeout(r, 10));
     hold(["a", "b"]);
     mount("a");
     fireEvent.click(btn());
     expect(screen.queryByTestId("kb-term-switcher-open")).toBeNull();
-    expect(ids(screen.getAllByRole("option"))).toEqual(["b", "a", "c"]);
+    expect(ids(options())).toEqual(["a", "b", "c"]);
   });
 
   it("a tap closes the sheet, then opens the terminal, prepared; the touch press alone prepares nothing", async () => {

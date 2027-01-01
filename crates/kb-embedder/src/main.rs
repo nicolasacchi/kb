@@ -74,8 +74,12 @@ fn main() -> Result<()> {
 /// `Embed` requests until EOF/Shutdown.
 fn run_embed(model: &str, cache: PathBuf, download_only: bool) -> Result<()> {
     // The slow step (~3-10s for bge-small; longer if not cached yet).
-    let mut embedder =
-        Embedder::new(model, cache).with_context(|| format!("load embedder {model}"))?;
+    let load = if download_only {
+        Embedder::download
+    } else {
+        Embedder::new
+    };
+    let mut embedder = load(model, cache).with_context(|| format!("load embedder {model}"))?;
     if download_only {
         eprintln!("kb-embedder: model {model:?} ready in cache");
         return Ok(());

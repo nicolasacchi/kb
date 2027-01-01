@@ -1,5 +1,4 @@
-// HUBSWITCH — the words and the scroll arithmetic the switcher column shares
-// between its two modes (the open list and the mini rail). Pure: no React, no
+// HUBSWITCH — the words and the scroll arithmetic of the left column. Pure: no React, no
 // DOM, no clock; the run states are the rows' own. Focus stepping is
 // `@kb/ui/rowKeys`.
 
@@ -13,7 +12,7 @@ export function runSummary(runs: readonly RunState[]): string {
     .join(" · ");
 }
 
-/** A rail mark's accessible name: "<title>, <run word>, <project>" plus its attention marks in words. */
+/** The accessible name of a row that does not show it all: "<title>, <run word>, <project>" plus its attention marks in words. */
 export function railMarkName(m: {
   title: string;
   run: RunState;
@@ -26,7 +25,7 @@ export function railMarkName(m: {
   return `${m.title}, ${RUN_LABEL[m.run]}, ${m.project}${m.asks ? ", asks for you" : ""}${m.finished ? ", finished" : ""}${m.onPage ? ", on this page" : ""}`;
 }
 
-/** Height in px of the fade the rail draws on an edge that has more marks beyond it (hubSwitcher.css draws the same). */
+/** Height in px of the fade the column draws on an edge that has more rows beyond it (hubSwitcher.css draws the same). */
 export const RAIL_FADE_PX = 24;
 
 /** Which edges of a vertical scroller have content beyond them (a sub-pixel remainder is not "more"). */

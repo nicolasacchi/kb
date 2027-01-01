@@ -55,6 +55,10 @@ const PAGES: Record<string, Ways> = {
     computer: ["routes/terminalsPage.tsx", "<CompareDoor />"],
     phone: ["terminal/hub/HubPhone.tsx", "<CompareItem"],
   },
+  "/terminals/_before-off": {
+    computer: ["terminal/hub/HubMore.tsx", '"data-testid": "hub-before-off"'],
+    phone: ["terminal/hub/HubMore.tsx", 'data-testid="hub-before-off"'],
+  },
   "/send-file": {
     computer: ["routes/terminalsPage.tsx", '<UploadEntry variant="compact" />'],
     phone: ["routes/terminalsPage.tsx", '<UploadEntry variant="icon" />'],
@@ -75,6 +79,8 @@ const PAGES: Record<string, Ways> = {
   "/review-notes": both("routes/notes.tsx", 'to="/review-notes"'),
   "/day": { none: "an old address: it moves to the Worklog" },
   "/stale-anchors": { none: "an old address: it moves to /anchors" },
+  "/w/p/:project": { none: "the way into a window of one project: it goes on at /terminals" },
+  "/w/g/:group": { none: "the way into a window of one group: it goes on at /terminals" },
   "/term/:id": { none: "an old address: it moves to the terminal's page" },
 };
 

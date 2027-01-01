@@ -92,7 +92,7 @@ is wired.
 ### Opening a live session on the web
 
 The Terminals page lists the live sessions: those in a terminal of kb as that
-terminal's row, the others under **Running elsewhere**. A caller without terminals
+terminal's row, the others under **Running outside kb**. A caller without terminals
 has them at the top of the Worklog, under **Running now**. A row of these lists
 links to the session's page (`/sessions/<id>`), and the page works before the session's first capture exists: a session the daemon
 knows only from beats answers a live-only card (`capture_pending`), shown as

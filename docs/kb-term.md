@@ -1219,7 +1219,7 @@ Pinned by `waysModel.test.ts`, `WaysHost.dom.test.tsx`, `ConvWentBack.dom.test.t
 ## The web terminal (hub, page, rail)
 
 The SPA side of kb-term is four things: a Terminals hub, one page per terminal
-(`TermShell`), a right-hand rail of eight tabs, and the phone variants of each.
+(`TermShell`), a right-hand rail of seven tabs, and the phone variants of each.
 All of it sits behind the same gate as everything else on this page
 (`terminal_admitted` on `GET /api/identity`; with the tier off there is no door,
 no badge and no route). Nothing here reads terminal bytes to decide anything: the
@@ -1268,7 +1268,7 @@ moves it up the order and puts a pin beside its name.
   Every surface shows the mark together with the word. Rows and cards carry a
   **run badge**: the mark, the word and the time the terminal has been in that
   state (none for an ended terminal, whose end time is not reported). In the two
-  places with no room for text (a mark in the column's mini rail, the phone
+  places with no room for text (a row of the small terminals column, the phone
   panel's title bar) the word is the mark's accessible name. The badge and the
   title bar's state pill share one look: the quiet states (idle, starting,
   ended) are a plain pill in muted ink, and working, needs you and stalled are
@@ -1415,13 +1415,13 @@ moves it up the order and puts a pin beside its name.
   folded inside the group under **Ended (n)**, open by default only when the
   project has nothing running. Groups are ordered by their most urgent state
   (needs you first, a project with only ended terminals last), then by the
-  newest terminal, then by name; inside a group the running rows are ordered
+  newest terminal, then by name, until you [move one](#move-a-whole-project); inside a group the running rows are ordered
   needs you (oldest block first), pinned, working, idle, and the ended ones
   (dead and stale alike, one tier) newest start first. Filters (project, harness,
   needs-you) live in the URL. A row
   opens `/terminals/:id`.
 - <a id="sessions-that-run-elsewhere"></a>**Sessions that run elsewhere.** Under the
-  projects, **Running elsewhere (n)** lists the sessions that run outside kb, and
+  projects, **Running outside kb (n)** lists the sessions that run in another program, and
   "n helpers inside your terminals" the ones an agent started in one of yours. Both
   are one closed line until one of their sessions asks for something, both follow the
   filters, and neither is there without a session. A row has the name, the state in
@@ -1926,15 +1926,153 @@ moves it up the order and puts a pin beside its name.
   part, then its last session and **Change** side by side. The form has a two-column grid of
   harness tiles and one full-width button. Close on a terminal's panel goes to the hub, on every screen.
 
+#### Your own order
+
+Move one row of a list of terminals and its **block** stands still from then on. A block is
+a project, or a [named group](#named-groups). The blocks themselves [can be moved
+too](#move-a-whole-project).
+
+**Beside an open terminal nothing moves a row but you**, also where you never moved one. There
+the column at every size, the list of Alt+J with its numbers, Alt+Down / Alt+Up and `[` `]`
+have one order: the named groups and then the projects, both by name (or as you moved them),
+and in each the oldest terminal first. Opening a terminal, keeping it open, a question, a state, a message and a pin
+change what a row says, never its place, so the keys go through all of them. Who waits for you
+is said by the mark and the words "needs you", and Alt+N goes there.
+
+The Terminals page and the phone's switcher order a block you never touched by themselves: who
+needs you, the pinned ones, what works, the newest.
+
+- **With the mouse** drag a row to another place in its list; a line shows where it lands.
+  **With the keyboard** press Ctrl+Shift+Up or Ctrl+Shift+Down on the focused row; the
+  focus stays on it, and a screen reader hears where it went. **From its menu** on the
+  Terminals page: **Move up** and **Move down**. On a phone only the menu moves a row, so
+  scrolling never drags one. In the column you drag, or use the keys.
+- **A row moves inside its list**: the running terminals of a project or a group on the
+  page and in the column. To put it in another group, use **Move to group…**. The ended ones are not moved.
+- **Nothing else moves a row then, on any list.** A question, a new message or a state changes its mark
+  and the counts, never its place; Alt+N still goes to the next one that needs you. **Pin to
+  the top** puts it first in its block. In a list of several blocks the ones that stand still
+  come first. In the phone's switcher such a row is not lifted into "Needs you".
+- **A new terminal goes to the end** of a block that stands still. One that is closed leaves
+  no gap, and when its session comes back it has its place again.
+- **Started again, it has the same place**, in a block you never touched too: after Go on,
+  Resume, Restart, a pause, or a restart of the machine, of kb or of the runner. A new
+  terminal has a new id, so kb follows the session it was started with or that was
+  verified in it, never a guess. One whose session kb does not know has **Start fresh here** on
+  its card: the new terminal takes its place. A second copy, a fork, another way of the
+  conversation and a **Duplicate** are rows of their own, next to the one they come from.
+- **One order for every list.** The page, the column, the switcher, `[` `]` and
+  Alt+Down / Alt+Up read the same one, on every device: a row moved in the column is moved
+  on the page too. It is kept by the daemon in
+  `<state>/term-order.json`; two devices that move at the same time both keep their move.
+- **Use the automatic order** is in the small menu at the head of a list you put in order
+  (in the group's own menu for a named group on the page). It is there only then. In the
+  column that order is the oldest first.
+- **Limits.** A plain shell is opened with
+  `kb-term` on the host and has no session, so one opened again is a new row; while it runs,
+  a restart of kb or of the runner changes nothing. An older daemon keeps no order: nothing
+  of this is offered then.
+
+<a id="move-a-whole-project"></a>**Move a whole project, or a named group.** Its terminals go
+with it, those in its worktrees too.
+
+- **With the mouse** drag its heading; a line shows where it lands. **With the keyboard**
+  press Ctrl+Shift+Up or Ctrl+Shift+Down on the focused heading. **From the menu** beside the
+  heading on the Terminals page: **Move up** and **Move down**. On a phone only that menu
+  moves one. A screen reader hears where it went, and at either end of the list that it
+  moves no further.
+- **It goes where you put it**, also a project above a group or between two of them.
+- **From the first move on all of them stand still**, in the order you saw then with your one
+  move made. A question or a new message moves none, on the Terminals page too. A new project
+  or group goes to the end. One without a terminal keeps its place for when it comes back;
+  the 1000 seen last are remembered.
+- **One order everywhere**: the column at every size, the list of Alt+J with its numbers,
+  Alt+Down / Alt+Up and `[` `]`, the Terminals page, and the lists of the phone's switcher
+  (there "This project" and "Needs you" are still lists of their own, above the rest). It is
+  kept with the order of the rows, so it is the same on the computer and the phone, and after
+  a restart.
+- **At its medium and small size the column has no headings**, so nothing is taken hold of
+  there: it shows the order. Make it large (Alt+Shift+J), or use the Terminals page. A line
+  stands between a named group and what is beside it.
+- **Back to order by name** undoes it: in the menu of a heading on the Terminals page, and in
+  the small menu at the head of the large column. It is there only then. The Terminals page
+  again puts first the projects that need you. The order of the rows stays.
+
+#### One window per project or group
+
+A browser window of kb can be about one project, one [named group](#named-groups) or
+everything. The address says which: `/terminals?project=<name>`, `/terminals?group=<id>`,
+or neither. One button says it and changes it: at the head of the column beside a
+terminal, and among the filters of the Terminals page. It reads **Everything**, or the name.
+Press it and choose: everything, a group, or a project, each with who needs you there.
+
+- In the column the terminal of that choice that was open last comes up, when it still runs.
+  A terminal that belongs to the new choice stays open. On the Terminals page you stay on the list.
+- Each line is a link: Shift+click opens it in a new window, Ctrl+click in a new tab.
+- In the smallest column the button shows the picture of the choice and as much of the name as
+  fits; the whole name is in its tooltip.
+
+Or keep a bookmark:
+
+| Bookmark | The window is about |
+|---|---|
+| `/w/p/<project>` | that project |
+| `/w/g/<group id>` | that group (the id is in the address after you open the group) |
+| `/terminals` | everything |
+
+The first two only open the window: the page goes on at once at the ordinary address, and
+Back does not stop on them. With both words in an address the group counts.
+
+- **It stays what it is.** The column, its keys, the list of Alt+J, Alt+Down / Alt+Up,
+  `[` `]`, the counts and the way back all keep to that project or group, also after a reload.
+  Another window of kb never changes it. A project has all its terminals, also those that stand
+  in a group and those that work in a copy; a group has its terminals of every project.
+- **The others are not lost.** Alt+J has them in **Elsewhere** at the end of the list, and finds
+  them by a text. When nobody in this window needs you, Alt+N and `n` open that list at who
+  waits elsewhere; nothing opens by itself. A terminal chosen there opens in this window, which
+  stays about its own project; it has no row in the column then.
+- **The foot of the column** says `Elsewhere: 2 need you` while somebody waits elsewhere; press it
+  for the same list. With a terminal open that is not of this window, a second line says so,
+  with a link that shows its own project or group. No row moves for these lines, and without a
+  reason there is none. The Terminals page has the first line under its filters.
+- **A notice comes once**, in the window it belongs to: see
+  [When you are in no kb window](#when-you-are-in-no-kb-window).
+- **The title begins with the name**: `demo: (2) Fix the login form`. The name is always first and
+  the number counts that window's terminals only. A window of everything has the title it always
+  had. The badge of an installed app counts all of them.
+- **The last terminal.** A bookmark opens the terminal that was open last in that window, when it
+  still runs; so does the Terminals door from another page of kb. **All terminals**, Back and
+  a reload show the list. After a restart of the browser it is the last one of any window of that
+  project. On a phone the list is always shown.
+- **What you start belongs to it.** New session proposes the window's project first. In a group's
+  window what you start joins the group, and the launcher says so. A session that goes on joins
+  only when it never had a place of its own.
+- **When it is empty** the page says so, and offers a new session or everything. A closed group
+  can be opened again there. The window never turns to something else by itself.
+- **On a phone** a project is one filter of the Terminals page, as before: the switcher and
+  the tab bar are about everything.
+- **Limits.** A terminal's address carries the project's name or the group's id now, so a link
+  you copy says it; the page counter of kb keeps only the kind of page. One terminal in two
+  windows has one size, as always. Sessions outside kb are in a project's window, never in a
+  group's. Review, Ideas and Compare are about everything. An older daemon has no groups: a
+  group's window says that it is not there.
+
+**On your desktop.** Go to the desktop you want and open the project's bookmark in a new
+window: a new window opens where you are, in every window manager, so no rule is needed. Make kb
+its only tab, because a window has the title of the tab in front. For more, kb gives two things
+that do not change: the address, and a title that begins with `<name>: `. Examples for some
+desktops, a key and an entry for the menu are in [desktop.md](desktop.md).
+
 #### Named groups
 
 A group with a name of its own holds terminals of any project. A daemon without
 `/api/groups` shows and sends nothing about them, and with no group open the page is
 as it is without them.
 
-- **Where they stand.** Before the projects, by name. The running terminals of a group
-  are the pinned ones first and then the oldest first, so neither a heading nor a row
-  moves when a state changes. A row under such a heading says its project in small text,
+- **Where they stand.** Before the projects, by name, until you [move
+  one](#move-a-whole-project). The running terminals of a group
+  are the pinned ones first and then the oldest first, or in [your own
+  order](#your-own-order), so neither a heading nor a row moves when a state changes. A row under such a heading says its project in small text,
   on a phone too. The link to a project's board stands only in the project's own heading;
   every board is in the page's **More**. A paused, killed or restarted terminal stays in its own section and
   says the name of its group.
@@ -2068,13 +2206,12 @@ so the address is never a terminal's.
     the row's room is there with the answer, before the lists are read. What only the
     lists know comes a moment later, and only while nothing in the card has the keyboard;
     otherwise it is there the next time the page is opened.
-  - *What a press does.* A picture opens in the picture viewer, Markdown and SVG are
-    drawn in a layer over the page, and a document in kb opens in the reader, from which
-    Back leads to the card. A page is shown as its text: kb does not run a page an agent
-    left in a folder. A PDF is downloaded.
+  - *What a press does.* A picture opens in the picture viewer, Markdown, SVG and a page
+    open in [a layer over the page](#what-an-open-file-shows), and a document in kb opens in
+    the reader, from which Back leads to the card. A PDF is downloaded.
   - *What it loads.* The two lists once for each end of a turn, when the card is near the
     screen. Pictures up to 3 MiB, twelve for a card at most; a larger one shows its name
-    and is loaded when you open it. A text over 512 KiB is offered as a download.
+    and is loaded when you open it. Of a text over 512 KiB the start is shown.
 - **Where the text is from.** The newest capture. When that is older than the end
   of the turn, the terminal's live tail is read once and the card says so; when the
   tail has nothing either, the card says that newer text may be missing. A card
@@ -2136,34 +2273,116 @@ question, as long as at least two of its terminals are listed.
 
 #### After a restart of the machine
 
-A restart ends every terminal, and the runner's own notes go with it. The daemon
-keeps a note of what runs, so the Terminals page opens with **Running when the
-machine restarted (n)** above the projects: each of those terminals with its name,
-its pin and when it ended.
+A restart ends every terminal, and the runner's own notes go with it. So does a
+logout where the user manager does not outlive it (see below), and what follows is
+the same. The daemon keeps a note of what runs, so the Terminals page opens with a box
+above the projects: how many were open, when the machine went off and when it was on
+again, the memory that is free, and every terminal under its project or named group.
+Nothing starts by itself.
 
-- **Reopen all** brings them back one after the other, each under its own address
-  with the conversation it had, and says how many came back and why one did not.
-  It goes on when you leave the page, not when you close it. Nothing starts by
-  itself.
+- **Every row has its button.** **Reopen** brings that terminal back, under its own
+  address, with the conversation it had. The row says how the agent stood when the
+  machine went off (**Was at work**, **Was asking you**, **Had a command running**,
+  **Had finished**) and one thing more: the question, the tool, the command or its last
+  words. Open the row for the rest: your last message, the last answer, the helpers, the
+  branch and what was not committed.
+- **Reopen all (n)** brings back what you see, one after the other, in the order of the
+  page. The filters narrow it to **Reopen these (n)**, **Choose** to the ones you tick.
+  It counts only what is left. A second press while it runs starts nothing twice, from
+  whichever browser it comes, and it goes on when you close the page.
+- **Then the same button is Go on (n).** It tells the agents that stopped in the middle
+  that the machine was switched off, that their commands and helpers have stopped, and to
+  look at what was done before they start anything again. It is always your press. An
+  agent that had finished is not told, and one that was asking you waits for your
+  answer. The page of each terminal has **Go on** too.
+- **Nothing moves.** A terminal that is back says so and keeps its place in the box.
+  **Done** takes the box away; **Not now** does it before you reopened them. The rows then
+  stand in their projects, each with Resume.
+- **By itself, if you want it.** **Next time, reopen by itself**, in the box and in
+  Settings, Terminal, is off until you turn it on. After the next restart the first page of
+  kb you look at then asks for all of them, once. Nothing starts when the machine starts,
+  and a tab in the background asks nothing. **Go on** stays your press, but an agent with
+  its own schedule goes on with it. After a stop without warning that followed such a
+  start, and when a reopening did not finish, it waits for your press.
+- **It looks at the memory** before each start and stops when it is short. What was not
+  opened stays, with its button. When a reopening did not finish, because the machine went
+  down again, the box says so and asks for one at a time.
+- **When one does not come back** its row says why: its folder is gone, its session is not
+  known, its program did not start, or its session runs in another terminal. When you closed it
+  there, **Reopen** tries again. One that was open again and ended says so too.
 - **What does not come back.** A server, a build or a shell command that ran inside
-  a terminal; text that stood half typed in its prompt; its size, which is the
-  default until something fits it. A plain shell has no Resume. A terminal whose
+  a terminal: kb repeats no command. **Go on** tells the agent, which starts again what is
+  still needed. Pictures you sent and text that stood half typed in its prompt are gone,
+  and its size is the default until something fits it. A terminal whose
   session was never reported has none either, but **Choose its session** in its card
   leads to the past ones; **Start fresh here** begins anew in the same folder.
-- **One at a time** is Resume on the row, or in the card a terminal's page shows.
-- **Remove all** takes them off the list; the conversations stay in Sessions. Rows
-  nobody touches go after `[terminal.pause] retention_days` (14).
+- **Remove**, in the menu of a row once it stands in its project, takes it off the list; the conversation stays in
+  Sessions. Rows nobody touches go after `[terminal.pause] retention_days` (14).
 - **On the phone.** Every device with [push messages](#push-messages) gets one:
-  "The machine restarted: 6 terminals can be reopened".
+  "6 terminals can be reopened after a restart or a log out, 4 had something running".
+- **A logout without a restart.** The terminals are units of your user manager, and
+  that ends about ten seconds after your last login does, unless you linger. The
+  `logout` line of `kb-term doctor` says which it is and the command that changes it.
+  With linger the terminals run on and there is nothing to reopen. Over a restart they
+  end either way.
 - **How it knows.** `term-open.json` in the state dir holds the ids, folders,
-  session ids, labels and pins of the running terminals and the kernel's boot id.
+  session ids, labels and pins of the running terminals, the kernel's boot id and the
+  user manager they ran under (`manager` of the runner's `ping`: its pid and start).
   It follows a start, an end, a rename or another session within seconds and is
-  otherwise checked once a minute. A daemon that finds another boot id than its own
-  takes what the note names and the runner no longer lists as ended with the
-  machine. A restart of the daemon or of `kb-termd` alone changes nothing. A terminal
-  that ended by itself or was killed stays in the note until its end is recorded: its
-  holder took its tool, its folder and its name with it, and the row, its Resume and
-  its Restart have them from there.
+  otherwise checked once a minute. The daemon asks for the manager before each write,
+  so one that ran on while you logged out finds it too. Under another boot id or
+  another manager, what the note names and has no holder now ended with it. A restart
+  of the daemon or of `kb-termd` alone changes nothing, and neither does a runner from
+  before it named the manager. One that was being opened when the machine went down may be
+  missing in the note; the round has it, so it is listed again.
+- **The round** is in `term-restart.json` in the state dir: which terminals, how each
+  stood and how far it came, never a text. So a daemon that restarts in the middle goes
+  on without opening one twice. How each stood is read once from its transcript, before
+  anything starts.
+- **It survives a power cut.** The content is on the disk before the file takes its
+  name, and a full note is never replaced before what it lost is on record.
+  `stopped_unix` in it says that the daemon stopped in order; the next one takes it
+  away.
+- **Ended right before.** A machine that goes down can stop a terminal while the daemon
+  still looks. One that went at most two minutes before the runner last answered
+  (`over_unix`) counts as lost with the machine, unless its end is explained: you
+  pressed **End** or **Remove**, its program ended by itself, or the runner has an exit
+  record.
+- **Resume asks the runner.** It answers "already running" only for a terminal the
+  runner lists, and brings back one whose end nobody recorded from the note.
+- **What stays in the note.** A terminal that ended by itself or was killed, until its
+  end is recorded: its holder took its tool, its folder and its name with it, and the
+  row, its Resume and its Restart have them from there.
+
+#### Before you switch off
+
+**Before you switch off** is in the **More** menu of the Terminals page (the More
+sheet on a phone) and in the command palette, at `/terminals/_before-off`. It
+reads what runs now. It stops nothing and types nothing.
+
+- **The head** says `You can switch off.`, or first `Wait: 1 is not saved.` (see
+  [A session that is not saved](#a-session-that-is-not-saved)), then how many stop
+  in the middle of a turn, how many have a command or a helper running, how many
+  ask you something and how many hold text you did not send, and the memory in
+  use. A terminal kb knows nothing of, or that does not answer, is counted as not
+  known. When the list or the agents cannot be read it says `kb cannot look now.`
+  instead of yes.
+- **The rows** stand under named groups first, then projects. A row keeps its
+  place while its state changes. The chips show only some of them; a row a chip
+  showed stays until you choose another.
+- **Open** on a row goes to its terminal; Back returns to that row, with the chip
+  and the opened rows as they were. Opened from the menu, the page starts anew.
+- **A press on the row** opens its details: what switching off means for it, the
+  question it asks with its choices, your last message, its last answer, what it
+  did last, the helpers at work, branch, changed files and more. They are read only
+  for an opened row. A fact kb does not have has no line.
+- **Keys.** Up and Down go from row to row, Right to the row's button, Left back,
+  Enter opens the details.
+- **Typed, not sent** is read from the agent's own input box (Claude Code and omp):
+  the runner answers yes, no or unknown, and the text never leaves it. A screen
+  kb does not know is said to be unreadable, never empty. Text typed in kb's own
+  fields (queue, note, memory, file, board answer) stays in this browser for 14
+  days, a message in kb's message field for one day. The opened row says which.
 
 ### A session that is not saved
 
@@ -2359,70 +2578,83 @@ session page only has a door to it (**Open terminal**).
   terminals column; its switcher is the sheet behind the title bar's Terminals
   button.
 - **The terminals column.** On desktop `/terminals/:id` always shows a column of
-  every terminal on the left of the shell, at every width, in one of two
-  modes; it has no hidden state. The handle at its top ("Expand terminals" /
-  "Collapse terminals") switches between them and the choice is remembered in
-  this browser (`kb-term-switch-open`: `1` is the list; `0` or nothing stored is
-  the mini rail). A narrow window can show the list as the mini rail (see [Room
-  for the terminal](#room-for-the-terminal)).
-  - **Open.** The terminals this browser tab keeps open lead both modes (and the
-    phone's switcher sheet) as a group named **Open**, once there are two of them.
-    They stay in the order you opened them, so a row or a mark there does not
-    move when a terminal needs you, and none is repeated in another group. A
-    terminal that ended stays there until this tab lets go of it. In the list
-    and in the sheet each open terminal has a **Disconnect** control: it closes
-    this tab's connection and never ends the terminal. Disconnecting the one on
+  every terminal on the left of the shell. It is never hidden, and it is one column
+  at every width: it only shows more as it grows, and nothing in it moves.
+  - **Three sizes**: small (84 px, what a new browser has), medium (176 px) and large
+    (252 px). The button at its top, **Alt+Shift+J**, a double click on its right edge,
+    and "Make the left column ..." in the palette and in the list of Alt+J all go to the
+    next size, and from large back to small. The button says which one it goes to.
+  - **Any width between.** Drag the right edge, up to 420 px or 40% of the window. Near
+    one of the three sizes it takes that size. With the keyboard on the edge, Left and
+    Right move it by 8 px, Home and End to the least and the most. The terminal takes its
+    new size once, when you let go.
+  - **What a row shows.** A detail goes away 8 px below the width where it comes, so
+    nothing flickers at the limit.
+
+    | from | a row shows |
+    |---|---|
+    | 84 px | the picture of its project, its number, the mark of its state; under them one short word |
+    | 112 px | its name in place of the word |
+    | 140 px | how long it has been in that state; one that waits says "needs you" instead |
+    | 168 px | its project (not where it says "needs you") |
+    | 212 px | the state as a word and the time, and the project, on every row |
+    | 236 px | what it is doing, its program, its context use, the pin, "asks for you" / "finished", where its session came from, and the controls |
+
+    Only names and what a terminal is doing end in an ellipsis; everything else is there
+    whole or not at all.
+  - **Picture and colour** say the project. A project gets a picture by itself and keeps
+    it; no two projects of the list have the same picture in the same colour. In the
+    large column the picture beside the project's name is a menu to choose another. The
+    choice is kept in this browser (`kb-term-project-icons`).
+  - **The number** is the one of the list of Alt+J: Alt+J and the digit open that
+    terminal. From the tenth row on there is none.
+  - **The short word** is the word of the name that says most and fits. No two terminals
+    have the same one, and a terminal keeps its word while its name stays the same,
+    until a reload.
+  - **A row is a link**: a click switches to that terminal (a history entry, so Back
+    undoes the switch), and the open terminal's row is marked as the current page. Its
+    accessible name is `<name>, <state>, <project>` plus "asks for you" or "finished"
+    while it does not show all of that. The whole name is in [the hover
+    preview](#the-hover-preview) too. A dot on the corner of a row says that its
+    terminal asks for you (full) or finished a turn you have not seen (a ring).
+  - **Groups.** Small and medium have no headings: a line ends a [named
+    group](#named-groups), and one stands before the ended ones. Large has each group
+    and project under its name with its count per state, a tally of the live
+    terminals at the top, and all of it in [an order that only you change](#your-own-order).
+  - **Kept open.** A terminal this browser tab keeps open stays where it is.
+    Once there are two of them each has in the large column a **Disconnect**
+    control: it closes this tab's connection and never ends the terminal.
+    Disconnecting the one on
     screen goes to the open terminal you looked at last, else to the hub, and
     Back does not return to it. Every row of a terminal that is not on the page has an **Open
-    beside** control as well (see [Two terminals side by
-    side](#two-terminals-side-by-side)). The mini rail has no room for either control. After
-    a reload nothing is held and the group is gone.
-  - **Mini rail** (the default, 44 px): one tile per terminal in the
-    list's order (the open ones, a separator, this group or this project, a
-    separator, everywhere), with the number of terminals that need you at the
-    top and a dot on a tile whose terminal asks for you or finished a turn you
-    have not seen. A tile says which terminal it is: **two letters** from its
-    name (the initials of its first two words, after a code such as `KB-12:`; of its project while it has no
-    name of its own) on a quiet colour of its project. No two tiles have the same
-    letters: a twin takes the initial of a later word, else a number, and a
-    terminal keeps its letters while its name stays the same, until a reload. The **state mark**
-    is small in the tile's bottom corner. A tile is a link: a click switches to that terminal (a history
-    entry, so Back undoes the switch) without opening the list, and the open
-    terminal's tile is marked as the current page (the accent's colour, a frame
-    and a bar). A tile's accessible name is
-    `<name>, <state>, <project>` plus "asks for you" or "finished"; for the eye
-    the whole name comes from [the hover preview](#the-hover-preview). The
-    **ended** terminals (dead or stale) are one button after the tiles, with how
-    many they are ("7 ended: show them"): it opens the list with its Ended group
-    unfolded and the focus on the first of them. An ended terminal that is on the
-    page, or that this tab keeps open, has a tile of its own, without a colour. Two links at the
-    foot: **New session** (the hub's launcher) and **All terminals** (the hub).
-    The rail scrolls without a scrollbar: an edge with more marks beyond it
-    fades out, and the open terminal's tile is kept in view (clear of the
-    fades) until you scroll the rail yourself; it is followed again when the
-    open terminal changes. With the rail showing, the terminal shell gives room
-    back from its own gutters (the rail's column is its left gutter), so the
-    44 px rail costs a wide grid no columns: 201x48 at the 9 px font floor still
-    fits beside the open right rail in a 1440 px window.
-  - **List**: a header with the needs-you count and a tally of the live
-    terminals by state; the **Open** group; the groups **This project** (**This
-    group**, when the open terminal stands in a [named one](#named-groups)) and
-    **Everywhere** (each
-    heading with its count per state, needs-you rows first) and a collapsed
-    **Ended (n)** group (dead and stale terminals, newest start first). A
-    row is the name (and a pin), then the run badge,
-    the attention marks and `project · harness`, then the activity headline,
-    then a context meter when the harness reports context use.
-  - **Keyboard.** In both modes the terminals are one tab stop (the focused
-    one, else the open one, else the first that is not folded away; the Ended
-    line, and the rail's Ended button, are a stop of their own); Up, Down, Home and End move
-    focus between marks or rows without wrapping, and Enter opens the focused
+    beside** control there as well (see [Two terminals side by
+    side](#two-terminals-side-by-side)). In the
+    phone's switcher sheet the open ones lead as a group named **Open**, in the order you
+    opened them, each with its Disconnect. After a reload nothing is held.
+  - **Ended (n)** is one button after the rows. In the large column it shows and hides
+    the ended terminals (dead or stale, newest start first); in a smaller one it makes
+    the column large first, with the focus on the first of them. An ended terminal that
+    is on the page, or that this tab keeps open, always has its row, without a colour.
+  - Two links at the foot: **New session** (the hub's launcher) and **All terminals** (the hub).
+    The column scrolls without a scrollbar: an edge with more rows beyond it
+    fades out, and the open terminal's row is kept in view (clear of the
+    fades) until you scroll the column yourself; it is followed again when the
+    open terminal changes.
+  - **Kept in this browser**: `kb-term-column-px`, a whole number. A browser that has none
+    yet starts from what it had before (`kb-term-switch-open`: `1`, the list, is large;
+    `0` or nothing is small). That older key is still written, so an older kb opens as
+    you left it. Another tab takes a change at its next load. A narrow window can show the
+    column smaller than you chose (see [Room for the terminal](#room-for-the-terminal)).
+  - **Keyboard.** The terminals are one tab stop (the focused
+    one, else the open one, else the first in sight; the Ended button is a stop of its
+    own); Up, Down, Home and End move
+    focus between rows without wrapping, and Enter opens the focused
     one. The focus stays in the column then, on the terminal that opened, so you
     can go on switching; a mouse click puts the keyboard in the terminal instead
     (see [Who is typing](#desktop-panel)).
-    Tab from an open terminal's row goes to its Disconnect control. After a
-    disconnect the focus is on the row beside it. The `[` `]` `n` `N` keys below
-    work whichever mode the column is in.
+    In the large column Tab from the row of a terminal this tab keeps open goes to its Disconnect
+    control. After a disconnect the focus is on that same row. The `[` `]` `n` `N` keys below
+    work at every size.
 - **Colour.** The terminal palette's ANSI 16 are derived from a theme's tokens and
   xterm's `minimumContrastRatio` is 4.5 (set aside in a terminal that has shown a
   picture; see [Pictures](#pictures)). Which theme that is, and light or dark for
@@ -2504,7 +2736,7 @@ it. It costs what two open terminals cost, two streams and two viewers, and
 nothing polls more.
 
 - **Opening the second one.** **Open beside** in the More menu of the title bar
-  asks which one with the switcher's own list; the terminals column (list) has a
+  asks which one with the switcher's own list; the terminals column, when large, has a
   control for it on every row; in the switcher popover it is Shift+Enter, Shift
   with a click, or the mark at the end of the row; and the row menu of the
   Terminals hub opens the terminal beside the one this tab looked at last
@@ -2570,7 +2802,7 @@ nothing polls more.
 
 Resting the pointer on another terminal (a 300 ms dwell) or moving keyboard
 focus onto it shows one preview card beside it. The triggers are a row of the
-Terminals hub, a mark or a row of the terminals column, and a row of the
+Terminals hub, a row of the terminals column, and a row of the
 header switcher's popover. The card shows the terminal's name, its run badge,
 the activity headline, one line of facts (the cost first, then harness,
 project, model and branch, each only when known and each direction-isolated,
@@ -2580,7 +2812,7 @@ most 16 lines of 120 characters, runs of blank lines squeezed), with a line
 saying how old that text is.
 
 - **Never over its row.** The card is placed on the side its trigger asks for
-  (right of a mark or a column row, left of a switcher row, below a hub row)
+  (right of a column row, left of a switcher row, below a hub row)
   when it fits there, else on the other side, else on the roomier side with the
   card capped to that room: the screen excerpt shrinks and keeps its newest
   lines. It always stays inside the viewport.
@@ -2642,7 +2874,8 @@ was last visible. A hidden rail is not rendered at all (`display: none`) and
 the pane takes its room. The modes are remembered in this browser: `kb-term-rail-open`
 (`0` is hidden; anything else, or nothing stored, is visible),
 `kb-term-rail-mini` (`1`: the visible mode is the mini strip) and
-`kb-term-rail-tab` (the selected tab). In a narrow window an open rail is shown
+`kb-term-rail-tab` (the selected tab; a name that is no tab, such as the former
+`commands`, opens Conversation). In a narrow window an open rail is shown
 as the mini strip (see [Room for the terminal](#room-for-the-terminal)).
 
 The **mini strip** shows, top to bottom: this terminal's run state (mark, word
@@ -2667,31 +2900,50 @@ open a tab, and another tab starts at its top. On a phone the handle row and the
 tabs stay in view while the tab's body scrolls. Below 480 px the strip has no room
 for the open tab's name, so the handle row says it.
 
-Eight tabs in fixed order, whatever the registration order: **Now,
-Conversation, Agents, Changes, Files, Knowledge, Board, Commands**. Every tab is a read
+Six tabs in fixed order, whatever the registration order: **Now,
+Conversation, Agents, Changes, Files, Knowledge**. Every tab is a read
 (or a labelled imperative action) over existing routes; text from sessions,
 slates, files and prompts is always rendered as text, never as HTML.
 
 | tab | what it shows | freshness |
 |---|---|---|
-| Now | the **pulse** charts for a verified session (below), then needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, and one line for the agents, never folded into the parent's counts: what they do now, or how many the last save has; it opens the **Agents** tab), the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), slate asks addressed to you, the other live terminals on this project (an ended one, dead or stale, is not listed), compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
+| Now | the questions that wait for you on the project's board (below), the **pulse** charts for a verified session (below), then needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, and one line for the agents, never folded into the parent's counts: what they do now, or how many the last save has; it opens the **Agents** tab), the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), the other live sessions on this project and what each took (an ended one, dead or stale, is not listed), your notes for all agents, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is; what comes from the board is live through `slate.updated` |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Agents | the agents of the session, one row each, and one of them at a glance: what it was asked, what it did, what it does now or gave back ([below](#the-agents-of-a-session)) | the agents' own logs on the host: every 3 s while the tab is on screen and something runs |
-| Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); **Review all** shows every changed file of the folder; doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
-| Files | Upload; lists of what the session showed, what changed in the folder, what is attached, the pictures of the conversation (omp) and what is kept in kb; Browse folders and Add link or text as closed folds ([below](#files-and-keep-in-kb)) | the terminal's folders: 30 s stale-time plus Refresh; what is in kb: also when a page is indexed |
-| Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
-| Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts; one line counts the old status lines and asks left out ([slate.md](slate.md)) and links to them | live through `slate.updated` |
-| Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
+| Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below) and has **Open**; **Also written here** lists what else was written in the folder; **Review all** shows every changed file of the folder; doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
+| Files | two lists: **For you**, what the agent made for you to look at, and **You sent**, what you gave this terminal; **Add**; at the foot all files of the project ([below](#files-and-keep-in-kb)) | For you: when the session is saved; the terminal's folders: 30 s stale-time, and after each upload |
+| Knowledge | one field that finds a memory or adds one, and two lists: **Given**, what kb gave the agent, and **Saved**, what the agent of this session saved; in an opened memory **Useful** and **Not useful** ([below](#the-knowledge-tab)) | both lists: as each turn gets memories, as a memory is saved, and with each save of the session |
 
-"This session's posts" on the Board matches the author's full session id exactly
-when the post carries one (`who.session_id` on the slate wire, an additive field
-present only when the post's provenance has a session id; see
-[http-api.md](http-api.md) and [slate.md](slate.md)). A post without one (older
-posts, human posts) falls back to the 4-character session short plus the
-harness, and those fallback rows are captioned "probably yours", because two
-same-harness sessions whose shorts coincide could otherwise be mistaken for one.
-The Now and Board tabs badge only things that need you (a blocked session, open
-asks addressed to you), as "2 pending". The Agents tab has the number of agents that
+**Now: questions, takes and notes from the project's board.** The Board tab is gone
+(2026-12-31); what helped the work stands in Now, the rest one press away under
+**Everything on the board**. It is the same for Claude Code, omp and a shell, on a
+computer and a phone.
+
+- **Questions for you** stand at the top, only while one waits: the session's own first,
+  then those of a session that has no terminal here. A question of another terminal on the
+  project is marked on that terminal's row and is answered there. **Yes, do that** is
+  offered only where the question says what the agent would do ("going with X, ok, or Y?",
+  "default: X") and sends one fixed sentence; **Write an answer** opens a field. The
+  answer goes to the number you read: if the question changed meanwhile, the row says so
+  and the first press sends nothing. An answered row keeps its place, with **Undo**. Undo
+  takes the answer back; the agent may have read it already. **Close question** appears
+  when the agent that asked may have ended: no terminal holds its session and nothing was
+  heard of it for hours.
+- **Also on this project**: each row has two lines, the second one says "Has a question
+  for you", or what the session took and when ("may be done" from the second day, "Taken
+  twice" when two hold it), or else the program. A session that runs outside kb has a row
+  too. At most eight, then a link to the rest.
+- **Notes for all agents**: up to three notes of yours. Agents of the project have them at
+  their start and at their next message; a note does not stop one that is working, and it
+  is no permission. The bin removes a note at once, its row stays with **Undo**. An agent
+  cannot remove or change a note without `--anyway` ([slate.md](slate.md)). A note asks
+  "Still needed?" from the seventh day.
+
+A session is matched by its full id, never by the four letters of the author tag.
+
+The Now tab's number, as "2 pending", counts only what needs you: this session when it
+waits for you, and each question on the board, one that does both once. While the panels
+are closed, their button says how many questions wait. The Agents tab has the number of agents that
 run, as "3 running" and in the working colour: it is no call for you. An agent that
 failed adds nothing to it.
 
@@ -2753,8 +3005,8 @@ flag is ignored), never a resume token, and never raises the needs-you banner, t
 Now badge or a notification; the full text of a turn is not fetched for Resend
 (the excerpt paste still works, and the full-prompt action says "presumed"). The
 Remember composer treats a presumed terminal as unbound, and Conversation
-bookmarks and notes are switched off (no star, no note control, no storage key). The prompt queue and the
-Board address the terminal's own folder (the working directory's last segment)
+bookmarks and notes are switched off (no star, no note control, no storage key). The prompt queue and what Now
+shows of the board address the terminal's own folder (the working directory's last segment)
 before any session is captured, and the tabs that truly need a capture say
 "Appears after the first capture". The first verified beat replaces the hint.
 
@@ -2966,6 +3218,19 @@ describes exactly one path: a name that is a directory, was a directory that is
 now gone, or changed type answers "not a file" (a name that covers a denied file
 answers denied instead); all of a request's git calls share one 10 s deadline.
 
+<a id="also-written-here"></a>**Changes: Also written here.** Under the files of the
+session one closed fold, "Also written here (12)", lists the other files that were
+written in the terminal's launch directory since the terminal was last started, newest
+first (`GET /api/terms/{id}/ls?recent=1`, answered by the runner: three levels deep,
+`.git`, `node_modules` and `target` skipped, the same containment and hard denies as the
+project's files, 500 at most). What stands above it or in **For you** is not in it. It
+goes by the time of a file alone, so a `git pull` or another program is in it too, and a
+line says so. A file written in the same second the terminal started may appear. It is
+stale after 30 s and never polls. To know all that stands in For you, opening it reads the
+conversation once. A runner that is too old for it, or a terminal that is
+not running, has no fold. A terminal without a session, a shell above all, has no files
+of a session: there the tab is this list, open, as **Written in this folder**.
+
 **Changes: another copy of the project.** When the project has other copies (git
 worktrees), the top of the tab says **Changes in: main folder**, or the name of the copy
 the terminal started in. The button opens the choice: that one, the main folder and the
@@ -3000,18 +3265,6 @@ the button too. It is only an address: kb asks kb-code nothing and does not wait
 
 A button at the top of the tab, **Review all**, opens [Review
 changes](#review-changes).
-
-**Knowledge: Remember and Flag.** **Remember** is a composer (text plus a
-required one-line summary) that saves a memory through the existing
-`POST /api/kb/{kb}/artifacts`, scoped like `kb remember`: the target ladder
-mirrors the CLI's (a project corpus wins; a single or `memory` global corpus
-linked to the project; none disables the composer with a reason) and a visible
-"Will save to ..." line names it. The project is the working directory's folder
-name, or for a copy the name of its main folder, as the CLI has it. **Flag** on a memory row opens an inline form with a required reason and
-files an ordinary `[kb-flag]` comment through the existing review-comments route,
-after the same open-flag read the CLI does (an open flag means nothing is
-written). No new routes, no SSE stream; unsent text is kept as in the rest of the
-rail (see [Unsent text](#unsent-text)).
 
 **Resend** (Conversation) pastes a turn's prompt or answer excerpt back into the
 terminal. The full prompt is re-read from the capture-scoped view on click, never
@@ -3279,9 +3532,10 @@ answer in the middle of a tool call) kb does not see it either.
 
 What you type in the right rail and have not sent waits for you when the rail
 shrinks, closes, or shows another tab or another terminal: a queue entry or an
-edit of one, a board answer, a turn's note, Remember, a flag's reason, the text and
-name in Files, a command's arguments, and the searches. An open form comes back
-where it was and does not take the focus.
+edit of one, an answer to a question, a note for all agents, a turn's note, Remember, a flag's reason, the text and
+name in Files, and the searches. The phone's Commands sheet does the same with its
+search and a command's arguments. An open form comes back where it was and does not
+take the focus.
 
 - It is kept per terminal and never shown under another one.
 - It ends when it is sent, cancelled or emptied, and with the terminal when that
@@ -3295,29 +3549,28 @@ where it was and does not take the focus.
 ### Room for the terminal
 
 An agent lays out its output for about 80 columns. While the window is too narrow
-to give the terminal 80 columns at its text size, a side panel that is open is
+to give the terminal 80 columns at its text size, the sides are
 **shown shrunk**: first the right rail (as its mini strip), then the terminals
-column (as its mini rail). With room again they come back by themselves, the
-column first.
+column, medium and after that small. With room again they come back by themselves.
 
 - **Only what is shown changes.** Nothing is closed, a hidden rail stays hidden,
   and the choices stored in this browser are only ever written by your own click.
-  Where 80 columns cannot fit at all (a very large text size) both are shrunk and
+  Where 80 columns cannot fit at all (a very large text size) both are as small as they get and
   that is it.
 - **Your click wins.** A panel you open in a narrow window (Expand panels, a tab
-  icon of the strip, Show panels, Go to the request, Expand terminals) opens and
-  stays open until the window is narrower than it was at that click, or until you
+  icon of the strip, Show panels, Go to the request), or a terminals column you make
+  larger there, stays as you made it until the window is narrower than it was at that click, or until you
   shrink it. The other side may shrink to make room for it; open that one too and
   both stay. A reload starts again from the stored choices.
 - **Not under your hands.** A panel in which a text field has the focus is not
   shrunk by itself; the other panel gives the room if it can. It shrinks at the
   next resize, text-size step, click on a panel or change of terminal after that.
   Text you left in a panel does not keep it open: it is there when the panel is
-  back ([Unsent text](#unsent-text)). Your own Shrink panels or Collapse terminals
+  back ([Unsent text](#unsent-text)). Your own Shrink panels, or a smaller column,
   always works.
-- **At the default text size** and density, with the scale factor at 1: both
-  panels fit from a 1320 px window; the list with the mini strip from 1016; the
-  mini rail with the open right rail from 1072.
+- **At the default text size** and density, with the scale factor at 1: the large
+  column fits beside the open right rail from a 1280 px window, the medium one from 1204 and
+  the small one from 1112; with the mini strip from 984, 908 and 816.
 - **Calm at the limit.** The room is worked out from the window's width, the
   panels' widths and the width of a letter at the text size, never from the
   terminal as it is drawn. A shrunk panel comes
@@ -3333,7 +3586,8 @@ column first.
   the grid is taken](#desktop-panel). A text-size step that makes a panel shrink is
   its own take first, and that one after it.
 - **Focus and names.** If the focus was inside a panel that shrinks, it goes to
-  the control that opens it again (Expand panels, Expand terminals); if it was in
+  the control that opens it again (Expand panels, or the row or the button of the
+  terminals column); if it was in
   the mini strip when the rail comes back, to Shrink panels. Every control says
   what is shown, not what is stored.
 - Two terminals side by side need the room twice: 80 columns each.
@@ -3389,7 +3643,7 @@ the keyboard focus is inside the reader (an open find field takes its own Esc
 first). Nothing else closes it: not a wheel in either direction, not Enter, not
 an Esc typed in the terminal (the agent gets it, so Claude's "esc to interrupt"
 keeps working; only the one that disarms
-[Run or Run here](#running-a-command-from-an-answer) is not sent), not a
+[Run](#running-a-command-from-an-answer) is not sent), not a
 permission question, not Find, not a stale or failed capture, not a lack of
 room. A binding that is lost while the reader is open does not close it either:
 it keeps the session it reads. Only the phone layout taking the terminal over
@@ -3513,7 +3767,7 @@ running harness; `kindLabel` and `agentName`), **Thinking**, **Shell** and **Too
 count. Mine and the agent's chip start open; Thinking, Shell and Tools start folded to a one-line stand-in
 with its character count (click the line to open that one). A chip folds or opens
 every item of its kind. A prompt that came with pictures says how many
-("1 picture", "3 pictures"); the pictures themselves are in the Files tab.
+("1 picture", "3 pictures"); the pictures its tools made are in the Files tab, under For you, where the program keeps them.
 A tool result can be shown whole with **Show full result**,
 bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
 turns) and **Copy answer** (the agent's turns, and its tooltip names the agent) copy the written text only; tool output
@@ -4110,60 +4364,64 @@ else.
 - Run is not shown in a thinking row, in the turn that is still being written,
   for any other language, or under another harness.
 
-The same blocks can carry a second button, **Run here**, after Run. It runs the
-same one command line on the terminal's machine, in the folder the terminal was
-launched in, with `sh`, `bash` or `zsh` to match the block's language (`shell`
-runs with `sh`). It does not go through the agent: nothing is typed into the
-terminal, and the agent sees neither the command nor its output. It is shown
-only when the daemon has `[terminal] exec = true` (off by default, see
-[configuration.md](configuration.md#terminal)). It does not depend on the
-harness or on what the agent is doing, so it is also there where Run is missing
-or switched off.
-
-- **Two steps**, like Run. The first click arms the button: it reads
-  **Confirm**, and a line under the head shows the exact command and says where
-  it will run. A second click runs it. The same things disarm it, the second
-  click has to be a separate action in the same way, and Run and Run here are
-  never armed at the same time.
-- **While it runs** both buttons of the block are switched off and the seconds
-  count up. There is no cancel. The daemon stops a command after 30 seconds.
-- **The result** shows under the block until you dismiss it. A status line
-  reads `exit 0 in 0.4 s`, `exit 3 in 1.5 s`, `killed by signal 9 after 2.0 s`
-  or `timed out after 30.0 s`. Under it is the output as plain text, in a box
-  that scrolls, with **Copy** and **Dismiss**. Output over 256 KiB is cut, and
-  a line says so.
-- **When it cannot run**, one line says why: the shell is not installed on the
-  machine, two commands are already running (try again), the terminal runner
-  on the machine needs an update, or the daemon has Run here turned off.
-  Nothing is retried.
-- The result is kept in the page only. It is not saved, and reloading the page,
-  closing the terminal or switching to another terminal loses it.
-- Run here takes one command line under the same rules as Run, with the limit
-  counted as 2,000 bytes. It is not shown in a thinking row, in the turn that
-  is still being written, or for any other language.
+Where the daemon runs commands itself (`[terminal] exec = true`, off by default, see
+[configuration.md](configuration.md#terminal)) this button is not there. The block has
+another Run in its place, which the agent has no part in:
+[Running the commands of an answer](#running-the-commands-of-an-answer).
 
 ### The switcher, notifications and keys
 
 - **Switcher.** Every terminal header carries a popover (count plus a needs-you
-  badge) listing the live terminals grouped **This project** (or **This group**) / **Everywhere**,
-  needs-you first (an ended terminal, dead or stale, is not listed). The desktop
-  popover is as wide as its rows need, between a 260 px floor and a 360 px cap,
-  and opens showing a tally of the live terminals by state at its top. The
-  active row is scrolled into view only when the popover opens and on an
-  arrow-key step, never because the list changed under the pointer.
+  badge) listing the live terminals in the blocks and the order of [the
+  column](#your-own-order) (an ended terminal, dead or stale, is not listed). The desktop
+  popover has one width (380 px, or the window's), and opens showing a search field
+  and a tally of the live terminals by state at its top. The
+  active row is scrolled into view only when the popover opens and when you move
+  to another row, never because the list changed under the pointer.
   A row is two lines: the state mark and the terminal's name, then the
   state word and the activity headline, with the harness (and the project
-  outside This project, in This group too) and a mark that tells an ask from a finished turn.
+  under a named group) and a mark that tells an ask from a finished turn.
   Resting the pointer on a row of the popover shows [the hover
   preview](#the-hover-preview). It reads the existing
   terminals and live-status queries; there is no new stream. For the phone header
   it has two opt-in options: an icon-only trigger with a count badge, and a bottom
   sheet in place of the popover (the **Open** group first, each row with a 44 px
-  Disconnect control, then **Needs you**, 48 px rows with the
+  Disconnect control, then **Needs you**, **This project** (or **This group**) and **Everywhere**, 48 px rows with the
   same two lines, a check on the current terminal, no preview). The popover has no
-  Open group: the column beside it does. The sheet overlays the page, so the
+  Open group, nor has the column: a terminal this tab keeps open stays in its place. The sheet overlays the page, so the
   terminal is not resized and the keyboard state is untouched; the Alt chords and
   the list keys work the same.
+- **The list by its key.** Alt+J (unless changed, below) opens that same list from
+  wherever the keyboard is: the terminal, the Conversation view, the composer, the side
+  panel, the card of an ended terminal, the page that says a terminal was not found, or
+  the Terminals page; over a conversation that fills the window too. Not in a dialog. The
+  program never gets the key. The key again, Escape or Tab closes the list, and
+  the keyboard goes back exactly where it was.
+  - **Back and forth.** The terminal that was open before this one is chosen (its
+    row says "last visited"), so Alt+J and Enter go back and forth between two. Which
+    one that is belongs to the browser tab (`sessionStorage`). When there is none, or
+    it has ended, one that needs you is chosen, else the first other one.
+  - **Search.** The keyboard is in the search field. A text finds terminals by
+    name, project, group and session name, and the actions, without accents and
+    capitals. Up, Down, Home and End move, Enter opens, Shift+Enter opens beside.
+    The terminal that opens has the keyboard, or its message field when it
+    shows the conversation.
+  - **Digits.** The first nine rows show a number: with the field empty, the
+    digit opens that row. With text in the field digits are text and the numbers are
+    not shown. Rows and numbers stay where they were when the list opened: a terminal
+    that ends keeps its row, says "ended" and opens nothing; one that starts goes under
+    the others, below "Just started", without a number.
+  - **Actions**, under the terminals: New session, Show conversation or Show
+    terminal, Show or Hide right panel, Make the left column medium (or large, or small), Pause to free memory (it asks what it
+    always asks), All keys (the `?` sheet). One that cannot be done now is not there.
+  - **The key** is a browser-local preference in Settings > Terminal, from the same set
+    as the palette's, or Off. The two are never the same: each select does not offer the
+    other's key. When the palette already has the key chosen for the list (an older
+    Alt+J, say), the palette keeps it and the list takes the first free one of Alt+J,
+    Alt+;, Alt+/, Alt+P, Alt+K, until the palette leaves it. Neither Claude Code nor
+    omp binds Alt+J. The button's tooltip and the `?` sheet name the key that is set.
+  - On a phone the list looks as it does from its button (no field, no numbers, no
+    actions); a hardware keyboard may use the key.
 - **Notifications.** When ANOTHER terminal asks a question or finishes a turn, one
   toast offers **Go to it** (a burst folds into one summary). Two terminals side
   by side are both on screen, so neither raises one, except the one that the
@@ -4204,9 +4462,15 @@ or switched off.
   |---|---|---|
   | Alt+K (default) | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it). The chord is a browser-local preference in Settings > Terminal: Alt+K, Alt+J, Alt+P, Alt+/, Alt+; or Off (no listener at all); the header button's tooltip names the current one |
   | Ctrl+Enter, Ctrl+Backspace, Ctrl+Shift+O, Ctrl+Shift+P | the terminal of an omp session; on a phone or tablet with a hardware keyboard too, while direct typing is on | the keys of omp itself: send for after the turn (in an approval: approve), delete a word, show or hide the tool activity, the previous model. See [Keys an agent binds](#keys-an-agent-binds) |
-  | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
-  | Alt+Shift+Down / Alt+Shift+Up | terminal header (while mounted) | next / previous OPEN terminal (the ones this tab keeps open), in the order they were opened, wrapping; with no other open terminal the key goes to the program |
-  | Alt+N | terminal header (while mounted); like the other Alt chords here, not while a dialog is open | next terminal that needs you |
+  | Alt+J (default) | terminal page and Terminals page, wherever the keyboard is; not in a dialog | open the list of terminals, and close it; with Enter back to the terminal that was open before. Changed or switched off in Settings > Terminal |
+  | 1 to 9 | the open list of terminals, its search field empty | open the row with that number |
+  | Alt+Shift+J (default) | desktop terminal page, wherever the keyboard is; not in a dialog | the [terminals column](#the-web-terminal-hub-page-rail) at its next size: small, medium, large. It is the key of the list with Shift, so it follows that setting; none while that is Alt+P (an agent has Alt+Shift+P) or Off |
+  | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal, in the order of [the column](#your-own-order), wrapping |
+  | Alt+Shift+Down / Alt+Shift+Up | terminal header (while mounted) | next / previous OPEN terminal (the ones this tab keeps open), in the order of the column, wrapping; with no other open terminal the key goes to the program |
+  | Ctrl+Shift+Up / Ctrl+Shift+Down | a focused row or heading of the column or the Terminals page | move that terminal up / down in its list, or the whole project or group ([your own order](#your-own-order)) |
+  | Alt+Right | the page of a terminal, wherever the keyboard is; not in a dialog | next terminal that needs you, like Alt+N ([more](#alt-with-the-side-arrows)) |
+  | Alt+Left | same | the terminal you saw before this one, and back again |
+  | Alt+N | terminal header (while mounted); like the other Alt chords here, not while a dialog is open | next terminal that needs you in [this window](#one-window-per-project-or-group); when there is none, the list opens at who waits elsewhere |
   | Alt+Q | a terminal or its Conversation view, while text in it is selected (or its program has just copied some) | put that text on the prompt, quoted; else the program gets the key |
   | Shift+F6 | two terminals on the page | the keyboard goes to the other terminal (in a window that shows one of them, the side changes; in full screen the other terminal covers the window); with one terminal the key goes to the program |
   | Shift+F11 | desktop terminal page, wherever the keyboard is (the terminal, the reader, the conversation, the card of an ended terminal); not in a dialog | full screen, and back, with the title bar hidden too; the program never gets the key |
@@ -4215,15 +4479,16 @@ or switched off.
   | Left, Right, Home, End | the focused divider between two terminals | move it; to the narrowest and the widest left pane |
   | Left, Right, Home, End | the focused right edge of the Conversation view's text | narrower, wider; to 60 characters per line and to the full width |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
-  | `n` / `N` | same | next / previous terminal that needs you |
+  | `n` / `N` | same | next / previous terminal that needs you, as Alt+N |
   | `n` / `p`, `j` / `k` | Review changes, focus outside a text field | next / previous file, next / previous change |
   | `c`, `x` | same | comment on the focused line, else on the file; mark the file as seen and go to the next one that is not |
   | Escape | Review changes | close what is on top: the field of a comment, the send panel, then the view; no text is thrown away |
-  | Up, Down, Home, End | a focused mark or row of the terminals column | move focus between terminals (Enter opens the focused one) |
+  | Up, Down, Home, End | a focused row of the terminals column | move focus between terminals (Enter opens the focused one) |
+  | Left, Right, Home, End | the focused edge of the terminals column | make it narrower or wider by 8 px; to its least and its most |
   | Shift+PageUp / Shift+PageDown | the focused desktop terminal, Conversation view closed or collapsed | page through the terminal's own scroll-back (xterm's own chords); they never open the Conversation view |
   | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed or collapsed | jump to the top / the bottom of the scroll-back; otherwise the key goes to the program |
   | Shift+PageUp / Shift+PageDown / Shift+Home / Shift+End | the focused desktop terminal or the reader itself, while the Conversation view covers the terminal | page the reader, or go to its start / its end |
-  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is the agent's, except the one that disarms an armed Run or Run here |
+  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is the agent's, except the one that disarms an armed Run |
   | Left, Right, Home, End | a focused rail tab | move between tabs |
   | F6 | the terminal, or its title bar (desktop and phone layout) | move the keyboard from the terminal to its title bar, and from the title bar back to the terminal; never sent to the program. A bar that "Hide bar" hides comes into view with the keyboard |
   | Escape | open phone sheet or palette | close it |
@@ -4239,6 +4504,45 @@ or switched off.
   program sees them, and the keyboard goes on into the terminal that opens.
   Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
   or not (this group or this project, then everywhere). The `?` sheet lists all of them.
+
+### Alt with the side arrows
+
+Alt+Right goes to the terminal that needs you, and pressed again to the next one that does:
+the same target as Alt+N, which stays. Alt+Left goes to the terminal this browser tab showed
+before, the one that Alt+J and Enter choose, so it goes back and forth between two; after one
+Alt+Right it is the terminal you were working in.
+
+- They work wherever the keyboard is on the page of a terminal: the terminal, the
+  Conversation view, the composer, the column, the side panel, the card of an ended terminal.
+  Not in a dialog. The terminal that opens has the keyboard, and a key held down changes
+  terminal once.
+- With nowhere to go you stay, and one short line says so: no other terminal needs you, or
+  there is no earlier one (it has ended, or this is the first of the tab).
+- In a window of one project or group Alt+Right keeps to its terminals. When none of them needs
+  you and one elsewhere does, the list opens at **Elsewhere**, as with Alt+N. Alt+Left also goes
+  back to a terminal of another project that this window showed.
+- On these pages the browser's own Back and Forward do not act on the two keys. On every other
+  page of kb, the Terminals page included, they do. Alt+Shift+Left and Alt+Shift+Right are the
+  program's.
+- **What it costs.** Programs take Alt+Left and Alt+Right for one word back or forward. Use
+  these instead:
+
+  | program | one word back / forward |
+  |---|---|
+  | omp | Alt+B / Alt+F, or Ctrl+Left / Ctrl+Right |
+  | omp, the tabs in its list of models | Alt+B / Alt+F (there Ctrl+Left / Ctrl+Right change the preset) |
+  | Claude Code | Alt+B / Alt+F |
+  | bash | Alt+B / Alt+F, or Ctrl+Left / Ctrl+Right |
+  | zsh | Alt+B / Alt+F (Ctrl+Left / Ctrl+Right only when your configuration binds them) |
+  | the composer and other text fields | Ctrl+Left / Ctrl+Right (not on a Mac: these fields lose Option+Left / Option+Right) |
+
+  **On a Mac** the table does not help: in a terminal of the browser Option+B and Option+F write a
+  character, and macOS usually keeps Ctrl+Left and Ctrl+Right for itself. Switch the two keys off
+  there if you move by words.
+
+- **Off.** Untick **Alt+Left and Alt+Right change terminal** in Settings > Terminal (this
+  browser, on by default) and both keys go to the program again; outside the terminal they are the
+  browser's.
 
 ### Keys an agent binds
 
@@ -4285,9 +4589,16 @@ you something, and when a context is almost full.
   cannot tell that from another window. While you are in a kb window there is none;
   that window shows the toast.
 - **One, with several windows.** Only one window raises it: the one that shows the
-  terminal, else one on the Terminals page, else any. More than three events at once
-  are one notification. The toast stays in every window, except over the terminal it
-  is about.
+  terminal, else the [window of its group](#one-window-per-project-or-group), else that of
+  its project, else one about everything, else any. More than three events at once in one
+  window are one notification.
+- **The toast comes once too.** It is in the window you are in, when that window is about
+  everything or about that terminal's project or group, and on every other page of kb.
+  In a window about something else the foot of the column says who waits elsewhere, and the
+  toast is in the terminal's own window, else in one about everything; a document in another
+  tab does not get it instead of you. With the column out of sight (full screen, a phone)
+  it comes to you. Over the terminal it is about there is none. The marks, the counts and the
+  title are right in every window.
 - **A click** brings that window to the front and opens the terminal in it. Whether the
   desktop lets a window come to the front is the desktop's choice, see below.
 - **What it says** is one choice in Settings > Terminal, **A notification says**, kept
@@ -4302,9 +4613,10 @@ you something, and when a context is almost full.
   browser was removed from the list of devices, the page speaks for itself again, at
   most ten minutes later. Other devices, a phone for example, get their messages as
   before.
-- **How the windows know.** Each holds a Web Lock that says whether it has the focus and
-  which terminals it shows. They are only there over https or on the machine itself
-  (`localhost`). Without them each window notifies by itself, when it is hidden.
+- **How the windows know.** Each holds a Web Lock that says whether it has the focus, what
+  it is about and which terminals it shows. They are only there over https or on the machine
+  itself (`localhost`). Without them each window notifies by itself, when it is hidden, and
+  each shows the toast. A window that was just opened takes part once it has read the list.
 
 **Examples: a click that takes you to the window.** kb does nothing special for any
 desktop. Where a click only marks the window, look for a setting that lets a program
@@ -4361,7 +4673,9 @@ me**, off by default and set on each device.
   service of the browser's maker (Google, Apple, Mozilla, Microsoft) delivers it:
   it cannot read it, but sees that something was sent to the device, and when.
 - **On the device.** One notification per terminal, a newer one in the place of the
-  older; each line that an agent wrote for you has its own. A tap opens the terminal, in the page that is open if there is one. While a
+  older; each line that an agent wrote for you has its own. A tap opens the terminal, in the page that is open if there is one. With several
+  windows it is the one of its group, else of its project, else one about everything; when all of
+  them are about something else, a new one opens. While a
   page of kb has the focus the device shows no notification, because the page says it
   itself; Safari shows it all the same, or it would take the permission away.
   A message waits four hours for a device that is off (the end of a turn one hour).
@@ -4483,64 +4797,151 @@ Set on one device, they count on all of them.
   writes the file, because a device was added or removed, they are off again
   afterwards; the devices stay.
 
+### The Knowledge tab
+
+The Knowledge tab answers two questions: what did kb give my agent, and what did my agent
+save. Each has a list, one open at a time, with the same switch, foot line and **Show N
+more** as the [Files tab](#files-and-keep-in-kb). Which one is open is what you left, for
+each terminal, in this browser. It is the same for Claude Code and omp. A shell has no
+agent, so there the tab is the field alone.
+
+- **Given** has the memories of the last turn that got some, under "Given last" with the
+  time, and the others behind one line, **Earlier in this session**.
+- **Saved** has the memories that the agent saved in this session, and those you saved for
+  it. The documents it wrote are in Files, under For you. A new one has a dot and the switch
+  has the number. Only this list marks the tab: what kb gives never calls you.
+
+While you look, the rows stand still: what comes waits behind one line with **Show**.
+
+**A row** is the title, one sentence, and a quiet line: which project has it, how old it is,
+and "useful", "reported" or "pinned" when that is so. A press opens it in its place with the
+whole text.
+
+**What you can say about it** stands under the text, and each press has its **Undo** in the
+same place:
+
+- **Useful** is a mark. It changes nothing in what agents get; kb does not ask again if you
+  still need the memory.
+- **Not useful** asks why, and does nothing before you answer. **Wrong or old**: no agent gets
+  it, in any project, until it is corrected. You can then write what is right; the agent can
+  read that. **Not needed here**: agents of this project do not get it any more, others still
+  do.
+- After **Wrong or old**, **Ask the agent** writes one line on the prompt (you press Enter),
+  and **Correct it myself** opens the text.
+- **More** has **Put on the prompt**, **Open in kb** and **Correct it myself**.
+
+Nothing is deleted. **Set aside N** at the foot lists what is set aside for this project, and
+each can be given again there. A correction takes the place of the old memory and keeps who
+gets it, its pin and its tags; its Undo brings the old one back. When an agent reported a
+memory as wrong, the reason stands in the opened row, and **It is right** closes the report.
+
+**The field** on top, "Find or add a memory", searches from two letters on. It finds what an
+agent of this project would get; **Search every project** asks for all. **Save this as a
+memory** opens a small form with what you typed. It says before you save who will get the
+memory; where it goes follows the rules of `kb remember`. The sentence is the first one of
+the text until you write another. What you have not saved yet is kept
+([Unsent text](#unsent-text)).
+
+On a phone the tab is the same, with larger buttons, and the sheet gives way after something
+was put on the prompt. Sessions that began like this one are on the session page, under
+**Similar sessions** (**Session page** at the foot).
+
 ### Files and Keep in kb
 
-The Files tab (desktop rail and phone sheet, the same single column) is one list of
-lists. Each shows its first five rows and a **Show N more** button, and **Refresh** at
-the top asks for all of them again. It is the same for Claude Code, omp and a shell,
-but for the one part that is named. In this order:
+The Files tab (desktop rail and phone sheet, the same single column) has two lists, one
+open at a time, and a switch above them: **For you** and **You sent**. Which one is open
+is what you left, for each terminal, in this browser. The first time it is For you when
+that has something. News changes the number on the switch, never the list. On a phone
+the sheet has one height with either list, so the switch stays where you press it. It is the same
+for Claude Code and omp; a shell has no agent, so there the tab is **You sent**, without a
+switch. Every file is one row of one height with a small picture or an icon; a press on
+it opens the file. The first eight rows are shown, then **Show N more**. Closing a file
+brings you back to its row.
 
-1. **Upload files**: a button, or drop files on the tab. A file is
-   [written on the prompt](#files-on-the-prompt), never with Enter, and a copy is kept
-   in kb. "Make the text searchable in kb" is ticked by default; untick it for a file
-   you do not want found by its text. Files go one at a time with progress and
-   **Cancel**; one that failed or was cancelled in time has **Try again**, which sends
-   it anew and writes it on the prompt. A finished row says "uploaded", and only when kb
-   has no copy also why.
-2. **Shown by this session**: the documents the agent wrote into kb, a `kb desk` draft
-   above all ("draft"). The name opens the page in kb, in a new tab. Which corpus drafts
-   go to is [`desk_kb`](configuration.md#servercapture) in the config; without it an
-   agent has to name one each time. Memories and the pages about kept files are not listed. It is the list of the Knowledge tab, without
-   its memories.
-3. **Changed in this folder**: see below.
-4. **Attached to this terminal**: every file that was uploaded, pasted, dropped or sent
-   into this terminal, newest first, read from the terminal's own upload folder. A
-   reload or another browser shows the same list. **Put on the prompt** writes the file
-   there once more, in the form the program reads. There is no Keep button: each is kept
-   in kb already, or there is no place to keep it. Of the first rows the two newest
-   pictures are shown whole across their row, and a press on one opens it large; the
-   others there have a small one. A picture over 12 MiB is loaded only when you open it,
-   and one that cannot be drawn says so in a line.
-5. **Pictures in the conversation**, only where the program keeps the pictures of a
-   conversation (omp): the same strip as on the session page. A tile opens a lightbox
-   and a loaded one has a Download link; a picture whose bytes the runner cannot serve
-   shows "image not stored by kb". It is captioned "as of last capture", never live, and
-   "Not captured yet" before the first one.
-6. **Kept in kb**: see below.
-7. **Browse folders**, closed until you open it: the project folder (the directory the
-   session was launched in), the attached files, and any extra root, over `GET /ls`. It
-   comes back to the folder you left for as long as the page is open.
-8. **Add link or text**, closed too, and open by itself when a text waits in it.
+**For you** is what the agent made for you to look at, newest first:
 
-**What a name opens.** A picture opens in the picture viewer. Markdown and SVG are drawn
-in a layer over the page; source code and other plain text is shown as it is; an HTML
-file is shown as text and never run. A text over 512 KiB is not read and offers the
-download. Everything else, a PDF too, downloads. Escape or Back closes the open file
-first, and only then the panels. Reads go through the same gated routes as a download.
+- **The documents of the session in kb**, a `kb desk` draft above all ("Draft in kb"). They
+  open here as the page they are; **Open in kb** and its comments are a press away. Which
+  corpus drafts go to is [`desk_kb`](configuration.md#servercapture) in the config;
+  without it an agent has to name one each time. Memories and the pages about kept files
+  are not listed.
+- **A page, picture, Markdown, SVG or PDF in the terminal's folder** that the agent made
+  and that the last answer of a turn names. Made means that it wrote the file whole, or
+  that the file changed during that turn and no tool edited it (a chart from a script). An
+  edited file is a change and stays in Changes, also when it is named. Code is never here.
+- **The pictures its tools made**, where the program keeps them (omp). One it only looked
+  at is not here.
 
-**A terminal that is not running** has no runner to ask. One line stands for Upload,
-Changed, Attached, Browse and Add link or text: "This terminal is not running. Its
-folder and uploads can be read again after it is resumed. Files kept in kb are below."
-What the session showed and the kept files stay.
+More than three pictures of one turn are one row ("5 pictures"); it opens the first and the
+arrows go on. A new one has a dot, the switch has the number, and while the tab is closed
+its icon has a quiet mark. The number goes once the list was on the page, the dots when you
+leave the tab. While you look, the rows stand still: what comes waits behind one line, "2
+new. Show". The list is as fresh as the last save of the session, so a file shows up when
+the turn is over; a line says so while the agent has gone on since.
 
-- **Add link or text.** Paste a URL or a block of text, name it (the default is
+**You sent** has one row for each file you gave this terminal, from the moment it is added,
+through "Waiting", its progress and what went wrong, until it is there. It keeps its place,
+also when it is sent once more with **Try again**. It
+is read from the terminal's own upload folder, so a reload or another browser shows the same
+list. A row has **Put on the prompt**, which writes the file there once more in the form the
+program reads, and the bin ([Delete what you sent](#delete-what-you-sent)). "Not on the
+prompt yet" stands on a file that is here and could not be written there. When several are
+sent at once, one line counts them and has **Cancel all**, and **Try all again** for those
+that failed. Over ten rows there is a field to find one by its name.
+
+**Add** opens in its place, over nothing: **File** (or drop files on the tab, or paste them),
+**Text or link**, **From kb**, and one tick, **Searchable in kb**, on by default and
+remembered in this browser. Everything that is added is
+[written on the prompt](#files-on-the-prompt), never with Enter, and a copy is kept in kb
+where kb has a corpus for files.
+
+**All files of the project** is the line at the foot. It opens the folder the terminal was
+started in as a large layer, the list on the left and the file on the right; on a phone the
+list, then the file over it. It comes back to the folder you left for as long as the page
+is open. A row has **Put on the prompt**; hidden files and other folders are in its small menu
+**More**. **Open in kb-code** is there where kb-code knows the folder. **Keep in kb** is on
+the open file.
+
+**What a name opens.** Every file opens in one layer, and the arrows there
+(or the arrow keys) lead to the file before and after it in the same list. **Put on the
+prompt**, **Keep in kb** or the bin, and **Download** are in it, the rest behind **More**.
+What it shows is [below](#what-an-open-file-shows). Escape or Back closes the open file
+first, and only then the panels. While a web page has the keyboard, use **Close**: a page
+in a closed frame keeps its keys.
+
+**A terminal that is not running** has no runner to ask. The documents in For you still
+open; a file of the folder says that it can be opened after Resume. You sent lists the
+copies kb kept of what was sent into this terminal (`GET /api/terms/files/kept?term=`), and
+Add and the bin are away until it runs again.
+
+<a id="delete-what-you-sent"></a>**Delete what you sent.** The bin is on each row of
+You sent whose file is there, and in the open file, the same for
+Claude Code, omp and a shell. It asks first and says what goes (`DELETE
+/api/terms/{id}/files/{name}`, runner op `upload_remove`):
+
+- **The file in the terminal** goes. The agent may have read it already: deleting does not
+  make it forget.
+- **Its copy in kb** goes too, page and original, when this terminal's upload made it.
+  The same bytes sent to another terminal have a copy of their own there, which stays. The
+  copy stays, and a line says so, when something in kb needs it: a document that links to
+  it, a reading list, a comment or a note on it, or the same bytes attached here under a
+  name that differs only in its ending. A copy that Keep made of the very same bytes under
+  the same name for this terminal is the same copy, so it goes as well.
+- **The prompt** is not touched. kb does not know what stands there: take the name off
+  yourself, also from a message that waits.
+- There is no undo.
+
+Only a terminal that runs can lose a file this way. A paused one goes on with its files,
+so they stay; an ended one has none left, and its copies in kb stay among the kept files.
+With a runner that does not list the capability `file_delete` there is no bin.
+
+- **Text or link.** Paste a URL or a block of text, name it (the default is
   `link-<host>.url.txt` for a single http(s) URL, else `note-<date>.txt`) and
-  save it as a small text file. It goes through the ordinary upload route and
-  queue (same 32 MiB cap, searchable by default), so it is attached to the terminal and
-  kept in kb. It is not written on the prompt. The form says "Saving", then "Saved" once
-  the file is stored; when it is not, the text stays, and so does what you typed
-  meanwhile. A link is stored as text only: it is never opened, fetched or
-  turned into a link.
+  add it as a small text file. It goes through the ordinary upload route and
+  queue (same 32 MiB cap, searchable while the tick is on) and on the prompt, like every
+  file. When it is not sent the text stays, and so does what you typed meanwhile; **Close**
+  keeps it too, and Add says "Unfinished text" then. A link is stored as text only: it is
+  never opened, fetched or turned into a link.
 - An upload goes to the session's own upload area (any file type, 32 MiB per file
   in chunks of at most 8 MiB, 256 files / 128 MiB per terminal, 64 files with
   a runner older than that) and, when
@@ -4557,29 +4958,18 @@ What the session showed and the kept files stay.
   absolute path, shell-quoted where it needs it. A path with a control character is
   refused. A Cancel that loses
   the race to a finished upload shows the file as stored.
-- **Kept in kb.** A section of the Files tab lists what Keep and uploads stored
-  in the files corpus, from every session (`GET /api/terms/files/kept`, newest first,
-  paged): filter by name, the name opens the original, **Send to this terminal** (re-sent
-  through the upload route, which dedupes byte-identical content, and written on the
-  prompt), **Download** (the verbatim original, always an attachment) and **Page in kb**.
+- **From kb.** The files that Keep and uploads stored in the files corpus, from every
+  session (`GET /api/terms/files/kept`, newest first, paged): filter by name, a press opens
+  the original, and **Add** sends it into this terminal (through the upload route, which
+  dedupes byte-identical content) and writes it on the prompt. The open file has **Download**
+  (the verbatim original, always an attachment), **Page in kb** and **Its session**.
   A line says where each came from: this session, this terminal, the phone's share sheet,
-  another terminal by its name, or one that has ended; when the answer names another
-  session, that one can be opened. The answer has only the terminal's id today, so "This
-  session" and the link to a session wait for a server that says it. While the attached
-  files of this terminal are listed above, those are left out here (matched by terminal
-  and content hash) and the heading says **Kept in kb, other sessions**; when that list
-  cannot be read, or a file was kept from this terminal's folder and is not attached to
-  it, the heading is **Kept in kb, all sessions**. The list follows the index: a file shows up once
-  its page is indexed, without a press. The choice "Make the text searchable when keeping"
-  in Browse folders is remembered per browser (`kb.term.files.keepIndex`, default off).
-  The list reads no blob
+  another terminal by its name, or one that has ended. The list follows the index: a file
+  shows up once its page is indexed, without a press. It reads no blob
   bytes. It walks only the newest 1000 kept rows (the answer carries
-  `truncated: true` and the section says "Showing the newest 1000 kept files"),
+  `truncated: true` and the layer says "Showing the newest 1000 files"),
   and a kept row whose original blob is gone or ambiguous is skipped rather than
-  offered as a download that would 404. A **Send to this terminal** can be
-  cancelled while in flight (no error toast; the file may already be in `up/`), and
-  a successful send refreshes the `up/` listing. In Changes, a collapsed edited-file
-  row shows a chevron that turns when its diff is open.
+  offered as a download that would 404.
 - **Documents a session left behind.** On the page of a session, also one that has ended,
   **Left in the folder** lists the Markdown and HTML files it made outside every corpus, with
   **Keep in kb** (`POST /api/terms/files/keep`, runner op `fs_doc`; a runner from before it
@@ -4590,20 +4980,9 @@ What the session showed and the kept files stay.
   search asks for it, by the name of the kb (`kb=`) or by its kind
   (`holds=files`); `scope=one` on that kb is unchanged. The Search page asks for
   the kind, so it finds stored files; other fleet-wide queries do not.
-- **Changed in this folder.** A section of the Files tab lists the regular files
-  written in the terminal's launch directory since the terminal was last started,
-  newest first (`GET /api/terms/{id}/ls?recent=1`, answered by the runner: three
-  levels deep, `.git`, `node_modules` and `target` skipped, the same containment
-  and hard denies as Browse, 500 files at most with a "cut off" hint). It goes by the
-  time of a file alone: a `git pull` or another program is in it too, and what the agent
-  edited is also in Changes, one press away. A caption says how old the listing is (it is
-  stale after 30 s and never polls). A file written
-  in the same second the terminal started may appear. A runner that predates the
-  op answers 501 `runner-too-old`, which the section shows as "Update the host
-  runner to see recent files", not as an error.
-- **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
-  has a button for each in Browse folders, beside the project folder and the attached
-  files (by basename; the browser never sees a host path). An extra root is download-only
+- **Extra browse roots.** With `[terminal.files] browse_roots` set, All
+  files of the project has a button for each in its menu More, beside the project folder
+  (by basename; the browser never sees a host path). An extra root is download-only
   (no Keep, no Put on the prompt). The runner refuses `.env` files, key material and
   `objects` below a `.git` directory on every root except the upload area with a
   typed `denied` answer; the exact list is in
@@ -4624,15 +5003,46 @@ What the session showed and the kept files stay.
   real browser). A non-text file shared from the OS share sheet takes a
   different door, described under "Share target files" below; this picker stays
   the in-app way.
-- **Keep in kb** (in Browse folders, on files of the project folder and attached ones) copies a file the agent wrote
-  into the files corpus only on your click. It is metadata-only unless "Make the
-  text searchable when keeping" is ticked; then the text is HTML-escaped and secrets-scrubbed first.
-  Typed refusals (not configured, too large, changed mid-read, quota) are shown on
-  the row. A kept original is read back only through the terminal's own read gate,
+- **Keep in kb** (on an open file of the project folder) copies it into the files corpus,
+  and asks once first. It is metadata-only unless "Make its text searchable in kb" is ticked
+  in the question (remembered per browser, `kb.term.files.keepIndex`, default off); then the
+  text is HTML-escaped and secrets-scrubbed first. A refusal (not configured, too large,
+  changed mid-read, quota) is said in a notice. Kept, the button is the way to **Page in
+  kb**. A kept original is read back only through the terminal's own read gate,
   always as an attachment.
 - Containment is the kernel's: the runner opens every path with `openat2` beneath
   the recorded launch directory (or the upload area), never follows a symlink, and
   refuses where `openat2` is unavailable.
+
+#### What an open file shows
+
+The layer has the same size and its buttons the same place for every file.
+
+- **Text** is found by the bytes, not by the name: `.conf`, `.service`, `.env.example`, a
+  `Dockerfile` or a file without an ending open like any other. Line numbers, **Wrap
+  lines** (remembered in the browser) and **Copy**. Of a text over 512 KiB the start is
+  read and shown, and a line says so. UTF-8, UTF-16 with its mark, and the old encoding
+  of Windows are read; a broken letter in a UTF-8 file spoils only itself.
+- **Colours** follow the theme, with the same roles as kb-code, for C, C++, C#, CSS, diffs,
+  Dockerfiles, Go, HTML, INI and systemd units, Java, JavaScript, JSON, Kotlin, Lua, nginx,
+  Python, Ruby, Rust, shell, SQL, TOML, TypeScript, XML and YAML. The language comes from the
+  name, for a file without an ending from its `#!` line, and a `.conf` is read to see which
+  of three kinds it is. The parsers are loaded with the first text; without them the text
+  stands in one colour. So does a line of more than 5000 characters (JSON, JavaScript,
+  CSS and HTML aside), and a file that takes more than three seconds of work to read.
+- **Markdown and SVG** are drawn, the SVG as an image. A **picture** is shown whole.
+- **A web page** has **Page** and **Source**. The page is drawn so that a file from a
+  folder can do nothing: a frame with an empty `sandbox` (no scripts, no forms, no windows,
+  an origin of its own, so nothing of kb is in its reach), a policy as the first thing in
+  the document that loads nothing from outside the file, and every link, `<base>`,
+  `<template>` and self-made move taken out first. A line says that scripts and links are
+  off. So a page that needs scripts, or pictures that lie beside it, looks poorer than in
+  a browser. One over 4 MiB is shown as source. To read a page with all it can do, let the
+  agent put it into kb (`kb desk`).
+- **A PDF** has a button that opens it in the browser's own viewer, in a new tab, where
+  the browser has one. The address has the type of a PDF and no other.
+- **Anything else** says what it is, a ZIP archive for example, and offers the download.
+- The runner's refusals stay: a key or an `.env` file is not read, and the layer says so.
 
 #### Share target files
 
@@ -4681,7 +5091,7 @@ until the whole form is read). When only some files land for another reason
 address bar, so a reload shows the ordinary empty page. A kept result lists one
 row per id ("Kept in kb", names from the kept list; the indexer lags the write,
 so a row can first show without a name) with a terminal picker and **Send to
-terminal** per row. It reuses the Files tab's kept path: the stored original is
+terminal** per row. It goes the way of From kb in the Files tab: the stored original is
 read back through the terminal read gate, uploaded into the chosen terminal's
 upload area and written on its prompt with no Enter
 ([Files on the prompt](#files-on-the-prompt)); a link then opens that terminal. With
@@ -4745,7 +5155,8 @@ after the defaults of their group; a default can be hidden but not reordered).
   Which ones are ticked is kept per terminal in the browser. From the palette such a word
   is pasted without its plus.
 - **Palette.** On desktop the header's Commands button and the palette shortcut (Alt+K unless you chose another in Settings > Terminal) open a searchable,
-  grouped list (a native modal dialog); the same list is the rail's Commands tab.
+  grouped list (a native modal dialog). In a narrow title bar the button folds into the
+  More menu as the **Commands** row. The rail has no tab for it.
   An entry with arguments shows an inline form first. **Paste** entries go in as
   ONE flattened line without Enter; **run** entries are one paste request carrying
   Enter, which the server may still refuse (while the bound session is blocked).
@@ -4756,7 +5167,10 @@ after the defaults of their group; a default can be hidden but not reordered).
   tooltip show the current one, and the harness no longer receives that Meta-key.
 - **Phone.** The phone has no header Commands button and no Cmds key. The **Commands**
   row of the More sheet (and a held `/`) opens the Commands sheet: a non-modal panel
-  above the key bar, the same list, so opening it never resizes the pane.
+  above the key bar, the same list, so opening it never resizes the pane. From Read
+  mode the row goes back to the terminal first. A terminal shown as its conversation
+  has a **Commands** button under the message field too. An unsent search and unsent
+  arguments are there again when the sheet is opened again ([Unsent text](#unsent-text)).
 - **Editing.** Settings has a **Terminal** tab (browser-local preferences, below)
   and a **Terminal commands** tab (admitted callers only):
   add, edit and hide items per harness; each change is built from the stored
@@ -4816,6 +5230,13 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
   a dropped connection), the **Type directly** key is dimmed and not pressed (paused),
   and a reconnect forgets the typed-line mirror, so the `/bg`
   guard does not fire for text typed before the drop.
+- **The keyboard comes back.** A tap on the terminal always asks for the soft keyboard, also
+  when the input still had the focus without one: after the system's Back button, a link, another tab
+  or app. While the keyboard is up a tap leaves it alone. When the page goes out of sight
+  the terminal's input and the message field let go of the focus, so no keyboard opens by
+  itself on the way back; the draft stays. With a mouse or a trackpad attached they keep
+  it. A floating keyboard does not shorten the page, so kb takes it for closed and a tap asks
+  for it again.
 - **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
@@ -4850,7 +5271,9 @@ browser for permission from the click and stores the choice only when granted), 
 **A notification says** under it (see
 [When you are in no kb window](#when-you-are-in-no-kb-window)).
 It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
-a short list of other safe Alt chords, or Off). None of these is sent to the daemon.
+a short list of other safe Alt chords, or Off) and a **List of terminals shortcut
+(this browser)** select (Alt+J by default, the same list; neither offers the key of the other), and the switch **Alt+Left and Alt+Right change
+terminal** (on by default, see [Alt with the side arrows](#alt-with-the-side-arrows)). None of these is sent to the daemon.
 Below them are the [push messages](#push-messages) and the [quiet hours](#quiet-hours),
 which the daemon keeps.
 
@@ -5097,8 +5520,9 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
       for 250 ms after the last resize event, so a drag sends one take at its
       end and none during;
     - the reader opening, closing, shrinking or expanding the right rail, or
-      switching the terminals column between list and mini rail: once the box
-      has moved and then held still for two frames. In full screen the side
+      changing the size of the terminals column: once the box
+      has moved and then held still for two frames. While its edge is dragged
+      nothing is sent; the end of the drag is one such change. In full screen the side
       panels are not a cause. Side panels that shrink or come back by themselves
       ([Room for the terminal](#room-for-the-terminal)) are part of the resize or
       the text-size step that caused it: one take when the box is at rest, after
@@ -5427,8 +5851,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   tooltip shows the whole address. A list mark or a shell's prompt that stands alone below
   is never joined. The limit: an address that just fills its row looks the
   same when the text below begins at its column, and then takes the first word of that text
-  with it. Read the tooltip, or the row that a phone shows, before you open such a one. A
-  cell to the right of another cell that wraps too, or a wide character before the address,
+  with it. The tooltip shows it before you open it; on a phone a tap opens it as it was
+  joined. A cell to the right of another cell that wraps too, or a wide character before the address,
   is not joined. A double-width
   character before a link on the same row shifts its highlighted range. Hovering
   a link shows "Click to open (Ctrl+click also works)" as a tooltip ("Cmd" on
@@ -5440,12 +5864,15 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   the tap path above owns it.
   On a phone a still tap (under 10 px and under 550 ms, not a pan, a pinch or a
   long press, and not the touch that stops a coasting fling) on a URL in Watch
-  opens it and is never sent to the terminal. A URL that goes over rows, wrapped or broken by the
-  program, is shown whole in an inline Open / Cancel row first. On the alternate screen
+  opens it and is never sent to the terminal, also one that goes over rows. Nothing asks
+  first. On the alternate screen
   a tap is the program's click, on a link too; only a full-screen omp, which does nothing with
   such a click, gets the click just beside a link. A browser-cancelled touch is never a
-  tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
-  gesture); use the Read view for those.
+  tap.
+- **Labelled links** (OSC 8: a label on the screen, the address behind it) open by the same
+  click and the same tap as an address in the text, in a new tab and with no dialog. The
+  label can say anything, so on a computer the tooltip shows the real address. Only
+  `http://` and `https://` addresses are links; a label with any other is plain text.
 - **Dispatch and session ids.** A dispatch act id (`d-<digits>`) and a full session UUID
   in the live terminal are links too, over the same wrapped-row join and the same
   click rules as URLs (a URL always wins over a token inside it, also on the second row of
@@ -5454,8 +5881,7 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   is enabled and the terminal has a verified binding (a presumed one does not count);
   a UUID opens `/sessions/<uuid>` (never the terminal's own session). They open in a
   NEW tab, not in place, so an accidental click never leaves the live stream. On a
-  phone the same two kinds open on a still tap, with the Open / Cancel row when a
-  token wraps. File paths are not linked.
+  phone the same two kinds open on a still tap. File paths are not linked.
 - **Scrollback.** The terminal's scroll is always its own raw scroll-back: a wheel, a scrollbar drag and Shift+PageUp / Shift+PageDown never open the [Conversation view](#the-conversation-view) (its title-bar icon does). "Jump to latest" appears while the terminal is scrolled up.
   Shift+Home and Shift+End jump to the two ends of the scroll-back on the normal
   screen; on the alternate screen or with no scroll-back the key is left to the
@@ -5566,7 +5992,7 @@ composer stay and Fit to phone floats over the pane.
     bottom-left corner (the More row is still there too); it is hidden while Find or
     the keyboard is open.
   - **Paste collapses the rail sheet.** A successful paste (the paste button, or a
-    resend), a successful Paste reference on a Knowledge row and a successful Send
+    resend), a successful Put on the prompt on a Knowledge row and a successful Send
     from the Now queue collapse the sheet to its grip; a refused or failed one
     leaves it open, and
     **Send to this terminal** (an upload, not a paste) does not collapse it.
@@ -5749,8 +6175,12 @@ BPH-S1 adds the runner half of "pause to free memory". Nothing in it changes a
 running terminal until a caller sends `pause`, and the daemon's policy that
 sends it ships off. Every wire addition is additive: an old daemon keeps working
 with a new runner, and a new daemon reads the `capabilities` list of `ping`
-(`launch_id`, `launch_look`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`, `agents`, `holders`) before it sends a newer
-op or field to an older runner.
+(`launch_id`, `launch_look`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`, `agents`, `holders`, `ways`, `outside_end`,
+`file_delete`) before it sends a newer
+op or field to an older runner. `ping` also names the user manager the terminals are
+units of, `"manager": {"id": "790:5311", "since_unix": 1766500000}`: the id is only
+compared, and the key is absent from an older runner and from one that starts the
+holders itself.
 
 ### Sidecars on tmpfs
 
@@ -6119,7 +6549,8 @@ The step-by-step guide is [kb-term-install.md](kb-term-install.md). In short:
   a `PATH` that holds the directory of `kb` and of every harness, and
   `KB_SESSIONS_DIR` (the installer prints it pre-filled and quoted; see
   [kb-term-install.md](kb-term-install.md)). `loginctl enable-linger` keeps the
-  user manager alive across logout.
+  user manager alive across logout; without it a logout [ends the
+  terminals](#after-a-restart-of-the-machine).
 - **Do not restart `kb-term@*` holder units to pick up an upgrade**: that ends
   every live session. Restart `kb-termd` only.
 - **Alternative:** run kb itself as a systemd user service. It removes the bind
@@ -6145,6 +6576,7 @@ any check FAILs, and with `--strict` also on any WARN; a SKIP never fails. Check
 | `termd_enabled` | `kb-termd.service` is enabled so it starts after a reboot (WARN when `static`, `disabled` or masked; SKIP when `systemctl --user` cannot be reached) |
 | `runner_env_sessions_dir` | `KB_SESSIONS_DIR` is set in the RUNNER's environment (read from the running `kb-termd` process); FAIL when unset or empty, because the capture and beat hooks silently do nothing in SPA-launched sessions |
 | `runner_env_kb`, `runner_env_harness_<bin>` | `kb` and each harness binary resolve on the RUNNER's `PATH`, not your shell's; a harness your shell finds but the runner's `PATH` lacks WARNs (launching it would exit 127; a WARN rather than a FAIL because doctor cannot know which harnesses you launch and the runner itself works), `kb` missing WARNs; SKIP for all when `kb-termd` is not running. The runner is the process the unit's `MainPID` names; only when `systemctl --user` cannot be asked does doctor scan `/proc` for your own `kb-termd`, and it reads nothing if that is ambiguous. Limit: that fallback matches by process name and uid only, so a single `kb-termd` you started by hand with a different runtime directory is read as if it were the unit's runner |
+| `logout` | whether terminals end or keep running when you log out, with the command that changes it; both pass (SKIP when `loginctl` cannot be asked) |
 | `desktop` | whether a desk was found and where, with the names (never the values) a new terminal gets; SKIP on a host without a desk, or when `KB_TERM_DESKTOP_WINDOWS` in the runner's environment switches it off (doctor does not see the `--desktop-windows` flag). See [Windows on the desk](#windows-on-the-desk) |
 | `browser` | which Chromium the agent of a new terminal gets, with its version and path, or what is missing (none found, no sandbox). WARN when something is missing and `KB_TERM_BROWSER` in the runner's environment switches it on; SKIP, with the same words, while it is off (doctor does not see the `--browser` flag). See [The shared browser](#the-shared-browser) |
 
@@ -6169,8 +6601,8 @@ on a WARN; a SKIP never does; `--json` carries the same rows.
 | `term-files-kb` | PASS when `[terminal.files] kb` names a loaded kb; SKIP when unset (uploads stay session-local and Keep is refused); WARN when the name is not among the daemon's kbs | add a `[kb.<name>]` source (a writable mount) or correct `[terminal.files] kb`, then restart the daemon |
 | `term-runner` | PASS when `kb-termd --ops` lists `fs_diff` and `fs_recent`; SKIP when no `kb-termd` is on `PATH`; WARN `too old for Recent/Changes` or `too old for Recent` when an op is missing, or when the runner predates `--ops` (a release before `--ops` cannot confirm `fs_recent`) | install the release archive and restart `kb-termd` (restart the runner only, never the `kb-term@*` holders) |
 
-The Files tab shows the matching caption (`terminal-runner-too-old`) on an old
-runner, so the WARN and the tab agree. The row inspects the `kb-termd` found on
+On an old runner the Changes tab has no "Also written here" and an extra folder says that
+the runner is too old (`terminal-runner-too-old`), so the WARN and the page agree. The row inspects the `kb-termd` found on
 the CLI's own `PATH`, which can differ from the one the unit runs; check
 `systemctl --user cat kb-termd.service` if they disagree.
 
@@ -6591,6 +7023,203 @@ its own, `/terminals/<id>?browser=1` (`browser=<id>` for the second of two on th
 skill `kb-browser` (plugin `kb-memory`, for Claude Code and omp) says when to ask, and that
 omp then opens the page again with `browser.open({target})`.
 
+## Running the commands of an answer
+
+`crates/kb-term/src/wire/runs.rs` and `crates/kb-server/src/terminal/runs.rs` hold the
+shapes, and `crates/kb-term/tests/golden-runs` keeps both in step. The runner's part is
+`crates/kb-term/src/runner/runs.rs`, the routes are in
+`crates/kb-server/src/terminal/runs_routes.rs` and `runs_ws.rs`. A runner that has the ops
+lists the capability `runs`.
+
+An answer often ends with commands for the person: a login, a build, a deploy. The person
+runs them from the answer. They run in a small terminal of their own under the block, so a
+password, a question or a pager works. The agent takes no part in it: it is not told that
+kb can do this, it does not see the commands run, and it gets the result only when the
+person puts it into a message.
+
+### On the page
+
+One component (`web/src/terminal/convview/RunBox.tsx`) serves the Conversation view over a
+terminal, the phone's and the conversation panel. It is there for the finished answers of
+the agent: not in the turn that is still being written, not in a thinking row, not in the
+turns of a subagent.
+
+**Which blocks.** A block whose language is `sh`, `shell`, `bash`, `zsh` or `console` has a
+**Run** button under it. `console` and a block whose first line has a `$ ` or `% ` in front
+show a terminal: the lines with a prompt are the commands, the others are their output. A
+block without a language has a quieter button when each of its lines starts with a shell
+builtin or with a program of that machine, at least one is a program, and it does not read
+like a sentence (`make sure to`), a list of bare words or an `import`. The page asks the
+machine for the names, and for nothing else of the block. It asks for none when the block
+cannot be commands anyway, and never for a word that looks like a key or a password (long,
+or digits among letters of both cases).
+
+**What is run.** Each line is a command of its own. Blank lines and comment lines go, a
+leading prompt goes, and a line that ends with a backslash is joined to the next. A block
+that cannot be split (a heredoc, an open quote, a loop over several lines, a function) is
+one script and stays as it stands.
+
+**Two presses.** The first shows the exact commands with their numbers, a tick for each when
+there are several, and the folder. **Run now** is the second. A double click, a held key and
+a press in the first half second do not count as the second. Escape and **Cancel** take the
+question back. What runs is what was shown, without the commands that lost their tick.
+
+**The small terminal** stands under the commands. On the computer the person types in it; F6
+moves the keyboard to the buttons. On the phone a field stands under it, with the arrow keys,
+Tab and Escape beside it; for a password the field hides what is written. What is typed goes
+to the program and is kept nowhere.
+
+**After it.** A failure offers **Go on from command 2**, and **Leave it out, go on from
+command 3**. Both show what is left and need the second press. When the shell has ended, only
+**Start again** is there. **Give the result to the agent** puts how it ended and the end of
+the output into the message: the last 200 lines. Only in the message field of an omp terminal
+it is the last 86, because omp asks what to do with a longer paste. The person reads it, changes it and sends it with the normal
+Send; it then stays written in the conversation. **Close** takes the small terminal away.
+Ending the terminal ends its runs too, and its question says so.
+
+**A character that is not what it seems.** A character that cannot be seen stops the run: its
+code stands in its place, and Run, Copy and Quote are not there. A letter of another alphabet
+that looks like a Latin one, and a dash or quote that is not the shell's, has its code behind
+it and can be run.
+
+The page asks for the list of runs once a second while a command is at work and the page is
+on the screen, otherwise when the view opens and when the page comes back. The screen is not
+one of the terminals the tab keeps: it lives while it is on the page and comes back from the
+machine.
+
+### What a run is
+
+- **One shell**, `sh`, `bash` or `zsh`, in the folder the terminal was started in. The
+  commands run in it one after the other, so `cd` and `export` carry over to the next.
+- **Ctrl-C starts nothing.** Whoever pressed it, the shell ends with the command that got
+  it, also when that command took it and ended well, as many servers do. What stands after
+  it is not run.
+- **It stops at the first command that fails**, and its shell waits. The run can go on
+  from that command or from a later one, with the same folder and variables. When the
+  shell itself has ended (`exit`, `set -e`, Ctrl-C) there is nothing to go on in: the run
+  can only be started again. A bare `continue` or `break`, copied out of a loop, is a
+  failure of its step.
+- **A script** is one step, byte for byte as it stands in the answer.
+- **Before anything runs** the shell reads every step without running it (`-n`). A
+  command that is not complete refuses the whole run.
+- **The shell is neither a login nor an interactive one**: no aliases and no functions of
+  a profile. Its environment is the allow-list of a pane, without `KB_TERM_ID` and without
+  anything of an agent. Only `PATH` also comes from the login setup of the person, and the
+  lookup of names asks that same `PATH`.
+- **The steps are files** of mode 0600 in the folder of the run, never arguments of a
+  process.
+
+### Where it lives
+
+A run is a tmux holder like the one of a terminal, but in a run dir of its own,
+`<run-dir>/runs`, behind a second runner inside `kb-termd` that only the `run_*` ops
+reach. Under systemd its units are `kb-run-<id>` and `kb-run-tap-<id>`, both transient. So
+no list, search, capture, pause, restore, record, notification or `kb-term ls` meets one,
+and it does not count as a terminal.
+
+| what happens | what becomes of a run |
+|---|---|
+| the page is reloaded, or another device opens the terminal | it goes on, and its output is there |
+| the daemon or `kb-termd` restarts | it goes on |
+| the person ends the terminal, or removes one that no longer answers | its runs are stopped and closed |
+| the terminal ends by itself or is paused | its runs stay until they are closed |
+| the machine restarts | it is gone, and so is its output |
+| it ended 24 hours ago | it is closed |
+
+### A password
+
+`password` is true while a command is at work, its terminal does not show what is typed,
+and still takes whole lines (`ECHO` off, `ICANON` on), for 300 ms. A pager and an editor
+take single keys, so they do not count. This is a look at the settings of the terminal
+line. The runner never reads what is typed, does not keep it and cannot tell a password
+from another hidden answer.
+
+### Stop
+
+Stop types Ctrl-C into the terminal: that reaches the program in front also when it runs
+as another user. After 3 seconds the runner signals what is left (TERM, then KILL) and
+then takes the terminal away. A program that would still not end (one of another user) is
+told as `still_running`. A program that left the session of the run (`setsid`, a daemon)
+is not counted and goes on. A run has no time limit.
+
+### The ops of the runner
+
+| op | fields | answer |
+|---|---|---|
+| `run_programs` | `names` | `RunProgramsData` |
+| `run_start` | `id`, `block`, `shell`, `script`, `steps`, `cols`, `rows`, `look`? | `RunData` |
+| `run_list` | `id` | `RunsData` |
+| `run_go` | `id`, `run`, `from`, `steps` | `RunData` |
+| `run_stop` | `id`, `run` | `RunData` |
+| `run_close` | `id`, `run` | `RunCloseData` |
+| `run_size` | `id`, `run`, `cols`, `rows` | `{}` |
+| `run_text` | `id`, `run` | `RunTextData` |
+| `run_stream` | `id`, `run`, and the fields of `stream` | as `stream`, then the connection is the terminal |
+
+`run_go` names the texts again. When they are not the ones of the run, it is refused: what
+runs is what was confirmed.
+
+### The routes
+
+Below `/api/terms/{id}/runs`. Each checks its gate first, then `[terminal] exec` (off, the
+default: a 404 `urn:kb:errors:terminal-exec-disabled`), then the ids and the body.
+
+| route | gate | body | answer |
+|---|---|---|---|
+| `POST /programs` | `gate` | `{"names":["a","b"]}` | `TermRunPrograms` |
+| `GET`, the path itself | `gate_read` | | `TermRuns` |
+| `POST`, the path itself | `gate` | `TermRunStart` | `TermRun` |
+| `POST /{run}/go` | `gate` | `TermRunGo` | `TermRun` |
+| `POST /{run}/stop` | `gate` | none | `TermRun` |
+| `POST /{run}/close` | `gate` | none | `TermRunClosed` |
+| `POST /{run}/size` | `gate` | `TermRunSize` | `{}` |
+| `GET /{run}/text` | `gate_read` | | `TermRunText` |
+| `POST /{run}/ticket` | `gate` | none | a ticket for the socket of this run, and for no other |
+| `GET /{run}/ws?ticket=` | as the terminal socket | | the terminal |
+
+The socket has the query, the frames and the close codes of the
+[terminal socket](#seed-late-join-resume); its `hello` names the harness `run`. The daemon
+puts nothing of it on the event bus, and typing there is not typing to the agent.
+
+`text` is the end of the output, at most 200 lines and 7 KiB, so that a message with it
+stays under 8 KB. The daemon takes out the secrets it knows by their form, as it does for
+the live conversation. A secret of another form stays: the person reads the text before it
+is sent.
+
+### When it is refused
+
+The runner's sentence is what the person reads. The problem type is
+`urn:kb:errors:terminal-` and the code, the status is 409.
+
+| code | sentence |
+|---|---|
+| `run-no-shell` | This shell is not on this machine. |
+| `run-syntax` | Command 2 is not complete or has a mistake in it. Nothing was started. |
+| `run-too-many` | 3 commands are running already. Stop one, or wait until it ends. |
+| `run-too-many-open` | Too many small terminals are open. Close one first. |
+| `run-tap-too-old` | kb-tap on this machine needs an update to run commands here. |
+| `run-shell-gone` | The shell has ended, so its folder and variables are gone. Start again. |
+| `run-changed` | The commands are not the ones that were confirmed. Look at them again. |
+| `run-at-work` | A command is still running here. |
+| `runner-too-old` | kb-term on this machine needs an update to run commands here. |
+
+### Limits
+
+| what | how much |
+|---|---|
+| runs with a command at work | 3 for the runner |
+| runs that are open, the finished ones too | 12 for the runner |
+| commands of a run | 20, each one line of at most 2000 bytes, 32 KiB together |
+| a script | 32 KiB |
+| names in one lookup | 64, each at most 64 characters, no paths |
+| sockets | 12 for the daemon |
+| the body of a start and of a go on | 80 KiB; of a lookup 8 KiB; the other bodies 1 KiB |
+
+A command holds no control character but tab (a script may have line breaks) and none of
+the characters that change how a line reads without being seen: what is not drawn, and every
+space but the usual one, which a shell takes as a part of the word. The list is the one of
+[`exec`](http-api.md), and the page, the daemon and the runner compare it in their tests.
+
 ## Alternate-screen programs
 
 A full-screen program (an editor, a pager, an agent UI) switches the pane to the
@@ -6891,8 +7520,8 @@ and a real handoff.
 - **Web terminal 2 (kbt2).** Direct typing on a phone is on by default with an
   opt-out (Settings, the dock row, `?direct=0`); its behaviour on a real Android
   Firefox and Chrome keyboard is measured by hand, not by the test suite; system notifications do not work on Android Chrome (the toggle says so);
-  the Board's session match is the full session id when a post has one and the
-  4-character short plus harness otherwise (captioned); the files listing and
+  what the Now tab takes from the project's board belongs to a session only by its
+  full id, so a post without one belongs to none; the files listing and
   every Conversation, Changes and Knowledge section are as fresh as the last
   capture or their own query, and say so; `openat2` unavailable means file
   access is refused (no fallback); a Files transfer relay buffers about two
@@ -6935,11 +7564,11 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality and the end of a program (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness, the search over all terminals included (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
 | Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive, the choice bar and its named Enter included (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`, Back without `CloseWatcher` one layer at a time in `spa-terminal-phone-back.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Ended folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links, the tiles' letters clear of their state, the Ended button); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); New session from past sessions: the first row ready for Enter, one request, the full list and its search, Change, and its targets at a phone's width (`spa-terminals-starts.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); named groups: one made from a row, a move and its Undo, a close refused and then confirmed, the longest name in the page and the column, on desktop and phone (`spa-terminals-groups.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the page that compares answers: from the result of a message to its answers, equal columns that scroll on their own and together, a wide table inside its column, the strip of names in a narrow window, and one column at a time on a phone (`spa-terminals-compare.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); a page load at a terminal's address: its code and the list asked for side by side, one list read before the connection, one ticket, none for a conversation (`spa-terminal-link.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); a selection quoted in the message, twice, with the button and the key, on desktop and phone (`spa-terminal-quote.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean, the slim bar of full screen and Hide bar (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the agents of a session: the line, the tab it opens, one agent at a glance and its steps, Esc one step at a time, rows that stay where they are, and on a phone the panels sheet, the page and Back (`spa-terminal-agents.spec.ts`, `spa-terminal-agents-phone.spec.ts`); an agent larger over the pane, at a glance first: the terminal not resized and not connected again, its scroll place, Back, a reload, a new tab, the reading keys, an agent that is gone (`spa-terminal-agent-large.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Ended folds; a row's name, run badge, headline, facts and accessible name; the terminals column (small with no stored choice at each desktop width, a row switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links, the handle and its stored sizes, a word of its own on each row, the Ended button) and what fits in it at every width, its edge and its key (`spa-terminals-column.spec.ts`); the hover preview on the column (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); New session from past sessions: the first row ready for Enter, one request, the full list and its search, Change, and its targets at a phone's width (`spa-terminals-starts.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); named groups: one made from a row, a move and its Undo, a close refused and then confirmed, the longest name in the page and the column, on desktop and phone (`spa-terminals-groups.spec.ts`); a row moved with the mouse, the keys and its menu, whose terminal has the same place when it is started again and after a reload, and the keys that go through three terminals of three projects while no row moves (`spa-terminals-order.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the page that compares answers: from the result of a message to its answers, equal columns that scroll on their own and together, a wide table inside its column, the strip of names in a narrow window, and one column at a time on a phone (`spa-terminals-compare.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); a page load at a terminal's address: its code and the list asked for side by side, one list read before the connection, one ticket, none for a conversation (`spa-terminal-link.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); a selection quoted in the message, twice, with the button and the key, on desktop and phone (`spa-terminal-quote.spec.ts`); the side panels giving the terminal its room in a narrow window: the right panel, then the column shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean, the slim bar of full screen and Hide bar (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter, and the list of terminals by its key (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the agents of a session: the line, the tab it opens, one agent at a glance and its steps, Esc one step at a time, rows that stay where they are, and on a phone the panels sheet, the page and Back (`spa-terminal-agents.spec.ts`, `spa-terminal-agents-phone.spec.ts`); an agent larger over the pane, at a glance first: the terminal not resized and not connected again, its scroll place, Back, a reload, a new tab, the reading keys, an agent that is gone (`spa-terminal-agent-large.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the search in the past conversations (`terms_search_past.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | what brings a hidden title bar and what does not (`barHide.dom.test.tsx`); the form of a quote, where it goes, what is read of a selection, and who offers it (`quoteText.test.ts`, `quote.dom.test.ts`, `domText.dom.test.ts`, `TermQuote.dom.test.tsx`, `ConvQuote.dom.test.tsx`); run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `railTiles.test.ts`, `railTiles.contrast.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`); the projects New session offers, their order, what each starts and what does not count as a press (`startsModel.test.ts`, `starts.dom.test.tsx`); the form and its check (`LaunchDialog.dom.test.tsx`); search over all terminals and the past conversations (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`); what a page load at its address asks for (`openLink.dom.test.ts`); answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the named groups: where a row stands, what is held still, Move to group, the line under a row and the heading's menu (`groupPlace.test.ts`, `heldPlaces.dom.test.ts`, `groups.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`), and what a turn left to see, its tiles and layers (`toSeeModel.test.ts`, `ToSee.dom.test.tsx`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the Agents tab, its list, one agent at a glance and the polls behind them (`AgentsRail.dom.test.tsx`, `AgentGlance.dom.test.tsx`, `AgentLarge.dom.test.tsx`, `AgentsLine.dom.test.tsx`, `agentsModel.test.ts`, `useAgentAbout.test.tsx`, `agentAbout.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | the key of the list of terminals, what is chosen, found and numbered in it, and where the keyboard goes (`jump.dom.test.tsx`, `jumpRows.test.ts`, `jumpChord.test.ts`, `visits.test.ts`); what brings a hidden title bar and what does not (`barHide.dom.test.tsx`); the form of a quote, where it goes, what is read of a selection, and who offers it (`quoteText.test.ts`, `quote.dom.test.ts`, `domText.dom.test.ts`, `TermQuote.dom.test.tsx`, `ConvQuote.dom.test.tsx`); run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, the one order of the column and the keys: `columnOrder.test.ts`, `orderParity.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, its sizes and what a row shows: `columnLevels.test.ts`, `sideChoice.test.ts`, `shortWords.test.ts`, `projectIcons.test.ts`, `hubSwitcherContrast.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`); the projects New session offers, their order, what each starts and what does not count as a press (`startsModel.test.ts`, `starts.dom.test.tsx`); the form and its check (`LaunchDialog.dom.test.tsx`); search over all terminals and the past conversations (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`); what a page load at its address asks for (`openLink.dom.test.ts`); answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the named groups: where a row stands, what is held still, Move to group, the line under a row and the heading's menu (`groupPlace.test.ts`, `heldPlaces.dom.test.ts`, `groups.dom.test.tsx`); the operator's own order, on the page and in the column (`ownOrder.test.ts`, `order.dom.test.tsx`), and of whole projects (`blockOrder.test.ts`, `blocks.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`), and what a turn left to see, its tiles and layers (`toSeeModel.test.ts`, `ToSee.dom.test.tsx`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the Agents tab, its list, one agent at a glance and the polls behind them (`AgentsRail.dom.test.tsx`, `AgentGlance.dom.test.tsx`, `AgentLarge.dom.test.tsx`, `AgentsLine.dom.test.tsx`, `agentsModel.test.ts`, `useAgentAbout.test.tsx`, `agentAbout.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

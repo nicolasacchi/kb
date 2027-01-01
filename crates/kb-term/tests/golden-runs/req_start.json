@@ -1,0 +1,1 @@
+{"op":"run_start","id":"abcd1234","block":"t-0a1b2c3d4e5f:0","shell":"bash","script":false,"steps":["cd web && export MODE=check","npm run lint","npm run build"],"cols":100,"rows":18,"look":"dark"}

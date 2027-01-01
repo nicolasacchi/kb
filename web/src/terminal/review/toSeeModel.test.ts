@@ -55,6 +55,12 @@ describe("of this turn", () => {
     expect(names({ turns: [turn([says("The screenshots are in `shots/`.")])], recent: recent(entries) })).toEqual(["x.png"]);
   });
 
+  it("the message the agent sent to another session names its files; one it got does not", () => {
+    const message = (sent: boolean, text: string): Item => ({ item: "PeerMessage", sent, name: "Garden path", text, at: null, msg_id: null });
+    const turns = [turn([message(true, "the picture is one.png"), message(false, "mine is two.png")])];
+    expect(names({ turns, recent: recent([file("one.png"), file("two.png")]) })).toEqual(["one.png"]);
+  });
+
   it("without any time in the turn only what the agent wrote itself is", () => {
     const turns = [turn([write("/w/a.md"), says("b.png")], null)];
     expect(names({ turns, recent: recent([file("a.md"), file("b.png")]), docs: [doc("d", BEGAN + 1)] })).toEqual(["a.md"]);

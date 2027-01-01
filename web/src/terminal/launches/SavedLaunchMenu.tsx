@@ -5,25 +5,31 @@
 // from here or from the dialog, it says so and no entry can be chosen.
 
 import { useEffect, useRef, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { byTouch } from "../focusIntent";
+import { joinsWindow } from "../groups/windowGroup";
 import { useAtCap } from "../hub/TermLimitNote";
 import { ignoreHeldPress } from "../pressGuards";
 import type { TermLaunch } from "./launchesApi";
 import { useSettledClick } from "./rowGuards";
-import { launchRefusal, launchUnderWay, savedIssue, savedTarget, startTerminal, useLaunchUnderWay } from "./startTerminal";
+import { launchRefusal, launchUnderWay, savedIssue, savedTarget, startTerminal, useLaunchUnderWay, whileUnderWay } from "./startTerminal";
 import { useTermLaunches } from "./useLaunches";
 import "./launches.css";
 
 export function SavedLaunchMenu({
   onLaunched,
+  joins,
 }: {
+  /** The named group that the window is about: it starts there. */
+  joins?: string;
   onLaunched: (id: string, harness: string) => void;
 }): ReactElement | null {
   const { items } = useTermLaunches();
+  const qc = useQueryClient();
   const { atCap } = useAtCap();
   const launching = useLaunchUnderWay();
   const counts = useSettledClick(items);
@@ -41,7 +47,11 @@ export function SavedLaunchMenu({
     }
     const ctl = new AbortController();
     inflight.current = ctl;
-    startTerminal(savedTarget(l), l.prompt ?? "", { from: document.activeElement, touch: touch.current }, ctl.signal).then(
+    const press = { from: document.activeElement, touch: touch.current };
+    const start = (group?: string): Promise<string | null> =>
+      startTerminal(group === undefined ? savedTarget(l) : { ...savedTarget(l), group }, l.prompt ?? "", press, ctl.signal);
+    const started = joins === undefined ? start() : whileUnderWay(ctl.signal, joinsWindow(qc, joins)).then((g) => (ctl.signal.aborted ? null : start(g?.id)));
+    started.then(
       (id) => {
         if (id !== null) onLaunched(id, l.harness);
       },

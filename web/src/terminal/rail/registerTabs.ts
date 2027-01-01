@@ -10,13 +10,13 @@ import { ConversationRail } from "./ConversationRail";
 import { AgentsRail } from "./agents/AgentsRail";
 import { useAgentsBadge } from "./agents/useAgentsBadge";
 import { ChangesRail } from "./changes/ChangesRail";
-import { BoardRail } from "./board/BoardRail";
-import { useBoardBadge } from "./board/useBoardBadge";
 import { KnowledgeRail } from "./knowledge/KnowledgeRail";
+import { useKnowledgeMark } from "./knowledge/useSaved";
 import { FilesRail } from "../files/FilesRail";
+import { useFilesMark } from "../files/useForYou";
 import { NowRail } from "./now/NowRail";
 import { useNowBadge } from "./now/useNowBadge";
-import { CommandsRail } from "../commands/palette/CommandsRail";
+import { useQuestionCount } from "./now/useNowBoard";
 
 registerRailTab({
   id: "conversation",
@@ -34,21 +34,8 @@ registerRailTab({
   node: createElement(ChangesRail),
 });
 
-registerRailTab({ id: "board", label: "Board", useBadge: useBoardBadge, node: createElement(BoardRail) });
+registerRailTab({ id: "knowledge", label: "Knowledge", useMark: useKnowledgeMark, node: createElement(KnowledgeRail) });
 
-registerRailTab({
-  id: "knowledge",
-  label: "Knowledge",
-  badge: undefined,
-  node: createElement(KnowledgeRail),
-});
+registerRailTab({ id: "files", label: "Files", useMark: useFilesMark, node: createElement(FilesRail) });
 
-registerRailTab({ id: "files", label: "Files", node: createElement(FilesRail) });
-
-registerRailTab({ id: "now", label: "Now", useBadge: useNowBadge, node: createElement(NowRail) });
-
-registerRailTab({
-  id: "commands",
-  label: "Commands",
-  node: createElement(CommandsRail),
-});
+registerRailTab({ id: "now", label: "Now", useBadge: useNowBadge, useQuestions: useQuestionCount, node: createElement(NowRail) });

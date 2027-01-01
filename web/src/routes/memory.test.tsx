@@ -16,6 +16,7 @@ import {
   fetchMemoryGroups,
   fetchMemoryLinks,
   fetchMemoryTriage,
+  fetchSetAsideMemories,
   forgetMemory,
   pinMemory,
   patchMemorySalience,
@@ -68,6 +69,7 @@ vi.mock("../api/client", async (importOriginal) => {
     fetchMemoryGroups: vi.fn(async () => ({ groups: [{ name: "*", total: 1, hits: [HIT] }], total: 1, ms: 1 })),
     // What Details asks by itself.
     fetchMemoryRecalledBy: vi.fn(async () => ({ rows: [] })),
+    fetchSetAsideMemories: vi.fn(async () => ({ memories: [], total: 0 })),
     fetchCodeRefs: vi.fn(async () => ({ ref_count: 0, never_scanned: true, refs: [] })),
   };
 });
@@ -245,6 +247,43 @@ describe("Memory route: a row", () => {
     expect(screen.queryByTestId("memory-act-session")).toBeNull();
     choose("Deploy pipeline", "session");
     expect(where()).toBe("/sessions/s%201");
+  });
+});
+
+describe("Memory route: what the owner set aside", () => {
+  const said = (verdict: "useful" | "wrong" | "not_here", project?: string) => ({ verdict, project, by: "you", at: 1 });
+
+  it("a row says it first, and useful says nothing", () => {
+    answer({
+      hits: [
+        { ...HIT, age_days: 1, verdicts: [said("wrong")] },
+        { ...HIT, id: "b", title: "Elsewhere", age_days: 1, verdicts: [said("not_here", "alpha")] },
+        { ...HIT, id: "c", title: "Good", age_days: 1, verdicts: [said("useful")] },
+      ],
+    });
+    renderMemory([FLAT]);
+    const facts = screen.getAllByTestId("memory-meta").map((e) => e.textContent);
+    expect(facts).toEqual([
+      "set aside \u00b7 yesterday \u00b7 not given yet",
+      "set aside in alpha \u00b7 yesterday \u00b7 not given yet",
+      "yesterday \u00b7 not given yet",
+    ]);
+  });
+
+  it("the line that counts the memories leads to them, only when there are some", async () => {
+    answer();
+    renderMemory([FLAT]);
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    expect(screen.queryByTestId("memory-set-aside-door")).toBeNull();
+    cleanup();
+
+    vi.mocked(fetchSetAsideMemories).mockResolvedValueOnce({ memories: [], total: 3 });
+    renderMemory([FLAT]);
+    const door = await screen.findByTestId("memory-set-aside-door");
+    expect(door.textContent).toBe("Set aside: 3");
+    fireEvent.click(door);
+    expect(where()).toBe("/memory?view=aside");
+    expect(screen.getByTestId("memory-set-aside")).toBeTruthy();
   });
 });
 

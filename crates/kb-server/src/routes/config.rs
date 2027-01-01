@@ -64,6 +64,7 @@ const OPEN_KEYS: &[&[&str]] = &[
     &["kb", "*", "graph_boost"],
     &["kb", "*", "search"],
     &["kb", "*", "resurface"],
+    &["server", "search_ranking"],
     // How long visit history is kept; the API can already purge it.
     &["retention"],
     // Request budgets. They pace callers that are already admitted.
@@ -688,7 +689,7 @@ mod tests {
         (
             "ServerSection",
             &["server"],
-            &["rate_limit"],
+            &["rate_limit", "search_ranking"],
             &[
                 "addr",
                 "mdns",

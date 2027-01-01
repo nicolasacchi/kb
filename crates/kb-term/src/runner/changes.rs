@@ -36,8 +36,8 @@ use crate::runner::own_copy;
 use crate::runner::place::place_in;
 use crate::runner::RunnerError;
 use crate::wire::{
-    FsBase, FsChangeStatus, FsChangedFile, FsChangesData, FsChangesPlace, FsChangesState, FsCopy,
-    FsOwnCopy, PlaceData,
+    ChangedData, FsBase, FsChangeStatus, FsChangedFile, FsChangesData, FsChangesPlace,
+    FsChangesState, FsCopy, FsOwnCopy, PlaceData,
 };
 
 /// Most entries one answer holds.
@@ -56,6 +56,21 @@ const COUNT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub fn fs_changes(root: &Path, base: FsBase) -> Result<FsChangesData, RunnerError> {
     let path_env = std::env::var_os("PATH").unwrap_or_default();
     fs_changes_in(root, base, &path_env)
+}
+
+/// How many files under `cwd` have what no commit has. Blocking: run it off the
+/// async workers.
+pub fn changed_in(cwd: &Path) -> Result<ChangedData, RunnerError> {
+    if !cwd.is_absolute() {
+        return Err(RunnerError::NotFound("the folder is gone".to_string()));
+    }
+    let data = fs_changes(cwd, FsBase::Head)?;
+    let counts = matches!(data.state, FsChangesState::Listed) && !data.truncated;
+    let named = data.files.iter().map(|f| f.count.unwrap_or(1));
+    let all = named.fold(data.more.saturating_add(data.unnamed), u32::saturating_add);
+    Ok(ChangedData {
+        files: counts.then_some(all),
+    })
 }
 
 /// [`fs_changes`] in the copy `copy` of the repository `cwd` is in.
