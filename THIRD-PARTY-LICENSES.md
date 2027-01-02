@@ -2820,7 +2820,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [notify 8.2.1](https://github.com/notify-rs/notify.git)
+- [notify 9.0.1](https://github.com/notify-rs/notify.git)
 
 ```
 Creative Commons CC0 1.0 Universal
@@ -3493,7 +3493,7 @@ pub(super) mod x86_64;
 
 Used by:
 
-- [inotify-sys 0.1.5](https://github.com/hannobraun/inotify-sys)
+- [inotify-sys 0.1.8](https://github.com/hannobraun/inotify-sys)
 
 ```
 Copyright (c) Hanno Braun and contributors
@@ -3515,7 +3515,7 @@ THIS SOFTWARE.
 
 Used by:
 
-- [inotify 0.11.1](https://github.com/hannobraun/inotify)
+- [inotify 0.11.5](https://github.com/hannobraun/inotify-rs)
 
 ```
 Copyright (c) Hanno Braun and contributors
@@ -7877,8 +7877,8 @@ SOFTWARE.
 Used by:
 
 - [file-id 0.2.3](https://github.com/notify-rs/notify.git)
-- [notify-debouncer-full 0.7.0](https://github.com/notify-rs/notify.git)
-- [notify-types 2.1.0](https://github.com/notify-rs/notify.git)
+- [notify-debouncer-full 0.8.0](https://github.com/notify-rs/notify.git)
+- [notify-types 2.3.1](https://github.com/notify-rs/notify.git)
 
 ```
 Copyright (c) 2023 Notify Contributors
@@ -11044,8 +11044,8 @@ Used by:
 - [encoding_rs_io 0.1.7](https://github.com/BurntSushi/encoding_rs_io)
 - [fst 0.4.7](https://github.com/BurntSushi/fst)
 - [grep-matcher 0.1.10](https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher)
-- [grep-regex 0.1.14](https://github.com/BurntSushi/ripgrep/tree/master/crates/regex)
-- [grep-searcher 0.1.17](https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher)
+- [grep-regex 0.1.15](https://github.com/BurntSushi/ripgrep/tree/master/crates/regex)
+- [grep-searcher 0.1.18](https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher)
 - [jiff-tzdb 0.1.10](https://github.com/BurntSushi/jiff)
 - [jiff 0.2.32](https://github.com/BurntSushi/jiff)
 - [memchr 2.8.0](https://github.com/BurntSushi/memchr)
