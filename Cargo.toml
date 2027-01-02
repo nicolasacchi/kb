@@ -238,7 +238,7 @@ pretty_assertions = "1"
 # "worktree-mutation" — kb-code's only working-tree mutation is W4's
 # checkout, a later deliberate decision (CLAUDE.md non-goal: "no editor
 # ever"); this scaffold stays read-only by construction.
-gix = { version = "0.90", default-features = false, features = ["blame", "revision", "sha1"] }
+gix = { version = "0.91", default-features = false, features = ["blame", "revision", "sha1"] }
 
 # W1.6 — RustCrypto sha1, a direct dependency: gix hashes with its own crate
 # (`sha1dc`). Used by `kb_code_server::ingest::git_blob_hash` to
