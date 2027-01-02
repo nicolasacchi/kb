@@ -360,4 +360,7 @@ model that drove a change when AI wrote it — kb's own session↔commit join wo
 the same way going forward.
 
 Commit messages that cite a pull request with another repository prefix refer to
-an earlier private repository. Pull request numbers here start from #1.
+an earlier private repository. Pull request numbers here start from #1. In January 2027
+the history was written again and the numbers started from 1 once more: a clone
+from before that has to be made again, and a number in an older commit message
+does not open the pull request it meant.

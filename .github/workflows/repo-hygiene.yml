@@ -4,8 +4,9 @@
 #      CONTRIBUTING.md), and the self-test of that check;
 #   2. the public-repo leak gate over the WHOLE tracked tree, the file names and
 #      the messages of the new commits;
-#   3. a pull request that changes an installed plugin changes its version;
-#   4. the review-store gate driver's rail self-test (python only, no cargo).
+#   3. the history has one root, the one of this repository;
+#   4. a pull request that changes an installed plugin changes its version;
+#   5. the review-store gate driver's rail self-test (python only, no cargo).
 #
 # Each check step runs even when an earlier one failed, so one failure does not
 # hide another; the job is red if any step is.
@@ -75,6 +76,13 @@ jobs:
           # exclusion list comes from.
           PUBLIC_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: scripts/ci/public-gate.sh
+
+      - name: The history has one root
+        # A branch made from an older copy of this project has another one.
+        if: ${{ !cancelled() }}
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/ci/history-root.sh "$HEAD_SHA"
 
       - name: A changed plugin has a new version
         # The checkout is the merge of the pull request into its base: HEAD^1 is
