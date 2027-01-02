@@ -11,7 +11,7 @@
 // at font 13 and scale 2.625 where 47 fit, and can ask for one column more than
 // fits when the grid on screen is much narrower than the one planned.
 
-import { GRID_BOUNDS, cellsThatFit, type DeviceCell } from "../fitWindow";
+import { GRID_BOUNDS, cellSpan, cellsThatFit, type DeviceCell } from "../fitWindow";
 import { KB_MIN_DELTA_PX } from "./keyboardOpen";
 import { FONT_STEPS } from "./scrollerCore";
 
@@ -58,7 +58,8 @@ export function wholeFont(wanted: number, fits: (px: number) => boolean | null):
 
 /**
  * The grid a kept fit asks for, or null when the one on screen may stay: no column of it is cut, and (when the
- * reader chose another text size) it fills the width. A grid that is merely narrower is left alone.
+ * reader chose another text size) it fills the width. A grid that is merely narrower is left alone. One that leaves
+ * as much height empty as a keyboard takes is not: it was fitted while the keyboard was up, and now it is down.
  * The soft keyboard never counts: a view much shorter than at the last fit has one over it, whether or not the
  * page can tell yet (back from another app it slides away while nothing has the focus), and the rows are then
  * those of the height at that fit (`height`; 0 when it was made at another width).
@@ -70,8 +71,11 @@ export function keptTake(
 ): { cols: number; rows: number } | null {
   const covered = m !== null && o.height - m.visibleHeight >= KB_MIN_DELTA_PX;
   const dims = fitDims(covered ? { ...m, visibleHeight: o.height } : m);
-  if (dims === null || dims.cols === grid.cols) return null;
-  if (dims.cols > grid.cols && !o.resized) return null;
+  if (m === null || dims === null) return null;
+  const cut = dims.cols < grid.cols;
+  const wider = dims.cols > grid.cols && o.resized;
+  const halfEmpty = m.visibleHeight - cellSpan(grid.rows, m.cell.h, m.cell.dpr) >= KB_MIN_DELTA_PX;
+  if (!cut && !wider && !halfEmpty) return null;
   // The daemon refuses a smaller one: the text is as large as it gets here.
   return dims.cols < GRID_BOUNDS.minCols || dims.rows < GRID_BOUNDS.minRows ? null : dims;
 }

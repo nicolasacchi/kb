@@ -22,6 +22,8 @@ export const KEPT_RETRY_MS = 3000;
 export interface FitView {
   box: string;
   font: number;
+  /** Its height in CSS px: a reason to look again (the keyboard went), not another view. */
+  height: number;
 }
 
 export interface KeptFitArgs {
@@ -37,7 +39,7 @@ export interface KeptFitArgs {
   measure: () => PhoneMeasure | null;
   /** The owner by a list read made now; undefined when nobody can say. */
   readOwner: () => Promise<string | null | undefined>;
-  /** `fit` is the view to remember with it: only for a width that had none. False when it was not taken. */
+  /** `fit` is the view to remember with it: only for a width that had none, or a height above the one known. False when it was not taken. */
   take: (dims: { cols: number; rows: number }, owner: string | null, fit: KeptFit | null) => Promise<boolean>;
 }
 
@@ -48,7 +50,7 @@ const viewKey = (v: FitView | undefined): string => (v ? `${v.box}|${v.font}` : 
 export function useKeptFit(args: KeptFitArgs): () => void {
   const latest = useRef(args);
   latest.current = args;
-  const st = useRef({ answered: new Set<string>(), seen: "", font: null as number | null, busy: false, again: false, retried: false, waits: false });
+  const st = useRef({ answered: new Set<string>(), seen: "", font: null as number | null, busy: false, again: false, retried: false });
   const timer = useRef<number | null>(null);
   const alive = useRef(true);
 
@@ -68,7 +70,6 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       s.retried = false;
     }
     s.seen = seen;
-    s.waits = false;
     const retry = (): void => {
       if (s.retried) return;
       s.retried = true;
@@ -86,10 +87,7 @@ export function useKeptFit(args: KeptFitArgs): () => void {
     const grid = gridKey(a.grid);
     if (s.answered.has(grid)) return;
     // The phone was turned with the keyboard up: how high the view is without it is seen when it goes.
-    if (!known && keyboardOpen()) {
-      s.waits = true;
-      return;
-    }
+    if (!known && keyboardOpen()) return;
     s.busy = true;
     try {
       const owner = await a.readOwner();
@@ -103,7 +101,9 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       const cls = ownerClass(owner);
       if (cls !== "web" && cls !== "free") return;
       s.answered.add(grid);
-      if (!(await now.take(dims, owner, known ? null : { width: m.visibleWidth, height: m.visibleHeight }))) {
+      // A fit pressed with the keyboard up remembered the height above it.
+      const better = !known || m.visibleHeight > a.kept.height;
+      if (!(await now.take(dims, owner, better ? { width: m.visibleWidth, height: m.visibleHeight } : null))) {
         s.answered.delete(grid);
         retry();
       } else s.font = a.view.font;
@@ -134,6 +134,7 @@ export function useKeptFit(args: KeptFitArgs): () => void {
   const kept = args.kept !== null;
   const grid = gridKey(args.grid);
   const view = viewKey(args.view);
+  const height = args.view?.height ?? 0;
   useEffect(() => {
     alive.current = true;
     const onShown = (): void => {
@@ -141,16 +142,10 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       fresh();
       soon.current();
     };
-    const onViewport = (): void => {
-      if (st.current.waits && !keyboardOpen()) soon.current();
-    };
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", onViewport);
     document.addEventListener("visibilitychange", onShown);
     return () => {
       alive.current = false;
       document.removeEventListener("visibilitychange", onShown);
-      vv?.removeEventListener("resize", onViewport);
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
     };
@@ -164,6 +159,6 @@ export function useKeptFit(args: KeptFitArgs): () => void {
   }, [termId]);
   useEffect(() => {
     if (kept && live) soon.current();
-  }, [termId, kept, live, grid, view, owner]);
+  }, [termId, kept, live, grid, view, height, owner]);
   return fresh;
 }

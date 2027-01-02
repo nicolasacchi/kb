@@ -99,8 +99,12 @@ describe("keptTake: when a kept fit takes the grid again", () => {
     expect(keptTake(v, { cols: 200, rows: 50 }, o)).toEqual({ cols: 54, rows: 47 });
   });
 
-  it("does not for a grid that is whole, whatever its rows; a narrower one only once the text size was changed", () => {
-    expect(keptTake(v, { cols: 54, rows: 20 }, o)).toBeNull();
+  it("does when half the view is empty: the fit was made over the keyboard", () => {
+    expect(keptTake(v, { cols: 54, rows: 23 }, { ...o, height: 400 })).toEqual({ cols: 54, rows: 47 });
+  });
+
+  it("does not for a grid that is whole, a few rows more or less; a narrower one only once the text size was changed", () => {
+    expect(keptTake(v, { cols: 54, rows: 42 }, o)).toBeNull();
     expect(keptTake(v, { cols: 50, rows: 47 }, o)).toBeNull();
     expect(keptTake(v, { cols: 50, rows: 43 }, { ...o, resized: true })).toEqual({ cols: 54, rows: 47 });
   });

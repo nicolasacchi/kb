@@ -11,6 +11,7 @@ let visibility: DocumentVisibilityState = "visible";
 let owner: string | null | undefined = WEB_OWNER;
 let font = 12;
 let width = WIDTH;
+let height = 800;
 const readOwner = vi.fn(async () => owner);
 const take = vi.fn(async () => true);
 
@@ -21,6 +22,7 @@ beforeEach(() => {
   owner = WEB_OWNER;
   font = 12;
   width = WIDTH;
+  height = 800;
   readOwner.mockClear();
   take.mockReset();
   take.mockImplementation(async () => true);
@@ -36,9 +38,9 @@ const args = (over: Partial<KeptFitArgs> = {}): KeptFitArgs => ({
   kept: { width: WIDTH, height: 800 },
   live: true,
   grid: { cols: 54, rows: 47 },
-  view: { box: `${width}@1`, font },
+  view: { box: `${width}@1`, font, height },
   owner,
-  measure: () => ({ visibleWidth: width, visibleHeight: 800, cell: { w: font * 0.6, h: 17, dpr: 1 } }),
+  measure: () => ({ visibleWidth: width, visibleHeight: height, cell: { w: font * 0.6, h: 17, dpr: 1 } }),
   readOwner,
   take,
   ...over,
@@ -121,6 +123,7 @@ describe("useKeptFit", () => {
 
   it("turning the phone to a narrower view takes the grid; to a wider one it does not", async () => {
     width = 851;
+    height = 360;
     const h = renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args() });
     await settle();
     expect(take).not.toHaveBeenCalled();
@@ -128,6 +131,7 @@ describe("useKeptFit", () => {
     await settle();
     expect(take).not.toHaveBeenCalled();
     width = WIDTH;
+    height = 800;
     h.rerender(args({ grid: { cols: 118, rows: 20 } }));
     await settle();
     expect(take).toHaveBeenCalledTimes(1);
@@ -147,6 +151,23 @@ describe("useKeptFit", () => {
     renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args({ grid: WIDE, kept: turned }) });
     await settle();
     expect(take.mock.calls).toEqual([[{ cols: 54, rows: 47 }, WEB_OWNER, { width: WIDTH, height: 800 }]]);
+  });
+
+  it("fitted with the keyboard up: the whole height is taken once it is down, and the keyboard takes nothing back", async () => {
+    height = 400;
+    const fitted = { grid: { cols: 54, rows: 23 }, kept: { width: WIDTH, height: 400 } };
+    const h = renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args(fitted) });
+    await settle();
+    expect(take).not.toHaveBeenCalled();
+    height = 800;
+    h.rerender(args(fitted));
+    await settle();
+    expect(take.mock.calls).toEqual([[{ cols: 54, rows: 47 }, WEB_OWNER, { width: WIDTH, height: 800 }]]);
+    for (height of [400, 800]) {
+      h.rerender(args());
+      await settle();
+    }
+    expect(take).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing for a terminal this phone did not fit, and nothing after it is gone", async () => {

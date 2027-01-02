@@ -564,6 +564,27 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     expect(takes()).toBe(3);
   });
 
+  test("fitted over the keyboard, the grid fills the view once the keyboard is down, and keeps its rows when it is back", async ({ page }) => {
+    const stats = await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: null, followTakes: true });
+    const takes = (): number => ops(stats).filter((o) => o === "take-size").length;
+    const full = page.viewportSize()!;
+    const half = { width: full.width, height: Math.round(full.height * 0.55) };
+    await page.setViewportSize(half);
+    await tapMoreRow(page, "fit");
+    await expect.poll(() => num(page, "cols")).toBeLessThan(120);
+    await expect.poll(takes).toBe(1);
+    const [cols, rows] = [await num(page, "cols"), await num(page, "rows")];
+    await page.setViewportSize(full);
+    await expect.poll(() => num(page, "rows")).toBeGreaterThan(rows * 1.4);
+    const whole = await num(page, "rows");
+    expect(await num(page, "cols")).toBe(cols);
+    expect(takes()).toBe(2);
+    await page.setViewportSize(half);
+    await page.waitForTimeout(1_000);
+    expect(await num(page, "rows")).toBe(whole);
+    expect(takes()).toBe(2);
+  });
+
   // FUTERMFULL — the full detent is the whole dynamic viewport, the title lives in the phone
   // bar only, and the full-screen button follows the browser's own feature detect.
   test("FUTERMFULL: the sheet covers the viewport, one visible title, the bar still works, the full-screen button follows the feature detect", async ({ page }) => {

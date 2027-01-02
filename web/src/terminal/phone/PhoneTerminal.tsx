@@ -284,6 +284,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [drawn, setDrawn] = useState(font);
   // The width of the view, in CSS px, with the ratio it was read at.
   const [box, setBox] = useState("");
+  // The height the watch area has: less while the keyboard is up.
+  const [room, setRoom] = useState(0);
   const [behind, setBehind] = useState(false);
   // The grid is wider than the screen (Watch pans it until Fit to phone).
   const [cropped, setCropped] = useState(false);
@@ -556,6 +558,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     // A grid as wide as the view is never left panned by what was there before it.
     if (!over && wrap.scrollLeft !== 0) wrap.scrollLeft = 0;
     setBox(`${width}@${window.devicePixelRatio}`);
+    setRoom(wrap.parentElement?.clientHeight ?? 0);
   }, [viewport, wrap]);
 
   // The kept fit's first hand (`fitPhone.ts`): the text is drawn no larger than lets every column of the grid be
@@ -622,6 +625,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       refitSoon();
     });
     ro.observe(wrap);
+    if (wrap.parentElement) ro.observe(wrap.parentElement);
     // The rendered grid: its box follows the text size and the columns, some of it a frame later.
     const screen = term.element?.querySelector(".xterm-screen");
     if (screen) ro.observe(screen);
@@ -690,7 +694,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     if (!cell) return null;
     return { visibleWidth: wrap.clientWidth, visibleHeight: wrap.parentElement?.clientHeight ?? 0, cell };
   }, [wrap, font, kept]);
-  const fitView = useMemo<FitView | undefined>(() => (box === "" || mode !== "watch" ? undefined : { box, font }), [box, font, mode]);
+  const fitView = useMemo<FitView | undefined>(() => (box === "" || mode !== "watch" ? undefined : { box, font, height: room }), [box, font, room, mode]);
 
   // The size the stepper steps from. While somebody else holds the grid it ends at what shows whole rows.
   const stepFrom = held ? drawn : font;
