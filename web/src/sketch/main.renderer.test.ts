@@ -24,7 +24,6 @@ beforeAll(async () => {
   vi.stubGlobal("parent", parent);
   window.location.hash = "#renderer";
   vi.stubGlobal("fetch", m.fetch);
-  vi.stubGlobal("innerWidth", 0);
   await import("./main");
 });
 
@@ -33,10 +32,7 @@ afterEach(() => {
 });
 
 describe("the page's renderer frame", () => {
-  it("asks for the script once it has a size, and is ready only once that ran", async () => {
-    expect(sent).toEqual([]);
-    vi.stubGlobal("innerWidth", 320);
-    await vi.waitFor(() => expect(sent).not.toEqual([]));
+  it("asks for the script, and is ready only once that ran", () => {
     expect(sent).toEqual([{ type: PROTOCOL, load: true }]);
     expect(m.loadRenderer).not.toHaveBeenCalled();
     fromParent({ code: "the script" });

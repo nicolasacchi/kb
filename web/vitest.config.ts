@@ -54,6 +54,8 @@ export default defineConfig({
       ? { reporters: ["default", "json"], outputFile: { json: `${witnessDir}/vitest-web.json` } }
       : {}),
     environment: "node",
+    // What jsdom answers on its own and the DOM tests do not ask for.
+    setupFiles: ["../ui/src/testing/jsdom.setup.ts"],
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "../ui/src/**/*.test.ts", "../ui/src/**/*.test.tsx"],
     clearMocks: true,
     // The worker count stays at vitest's default (cpus-1). With all four cores

@@ -161,8 +161,8 @@ export default defineConfig({
         // sketch frame. Nothing may `import` mermaid itself: that would bundle
         // it a second time. `web/scripts/check-main-chunk.mjs` (a step of
         // `npm run build`, so `just ci-spa` and the web CI jobs run it) fails
-        // the build if a chunk with mermaid in it (found by its mermaidAPI
-        // export, not by size) is in the shell's static import closure, or if
+        // the build if a chunk with mermaid in it (found by one of its
+        // error codes, not by size) is in the shell's static import closure, or if
         // there is more than the one file.
         //
         // CVRICH1 - KaTeX is in NO group either, for the same reason, and the

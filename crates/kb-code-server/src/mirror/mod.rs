@@ -74,8 +74,13 @@
 //! When the kernel queue overflows, `notify` sends one event that asks for a
 //! rescan. [`recover_lost_events`] then arms the working tree again and
 //! reports every tracked, untracked and deleted file to the sink.
-//! [`Recoveries`] keeps a recovery from arming, and so overflowing, again
-//! and again.
+//! [`Recoveries`] keeps recoveries apart when the queue overflows again and
+//! again.
+//!
+//! # Unmounts
+//!
+//! `notify` reports an unmount as a removal of each watched directory. No file
+//! was deleted, so these events are dropped and every row stays.
 
 mod gate;
 mod reconcile;
@@ -89,6 +94,7 @@ pub use watchset::{git_dir_watch_set, working_tree_watch_set, WatchEntry};
 use crate::git::GitRepo;
 use anyhow::Context;
 use gate::RepoGate;
+use kb_core::watcher::{is_unmount, poll_debouncer_config, warn_unmounted};
 use notify::event::{CreateKind, EventKind, ModifyKind, RenameMode};
 use notify::RecursiveMode;
 use notify_debouncer_full::{
@@ -360,13 +366,10 @@ fn new_held_debouncer(
 )> {
     let (tx, rx) = std::sync::mpsc::channel::<DebounceEventResult>();
     let debouncer = if config.mode == WatchMode::Poll {
-        let ncfg = notify::Config::default().with_poll_interval(config.poll_interval);
         let d = new_debouncer_opt::<_, notify::PollWatcher, _>(
-            config.debounce,
-            None,
+            poll_debouncer_config(config.debounce, config.poll_interval),
             tx,
             RecommendedCache::new(),
-            ncfg,
         )
         .context("notify poll debouncer init")?;
         HeldDebouncer::Poll(d)
@@ -481,16 +484,17 @@ fn changed_at(_meta: &std::fs::Metadata) -> SystemTime {
     SystemTime::now()
 }
 
-/// An overflow reported this soon after a recovery is put down to it.
+/// An overflow reported this soon after a recovery is put down to it: arming
+/// keeps the queue waiting.
 const RECOVERY_ECHO: Duration = Duration::from_secs(1);
 /// Pause between the end of a recovery and the next one.
 const RECOVERY_PAUSE: Duration = Duration::from_secs(10);
 
 /// Decides when lost events are recovered.
 ///
-/// Arming a tree opens every directory, on the one thread that also reads
-/// the queue, and `notify` watches for opens. So arming a large tree can
-/// overflow the queue itself. Such an overflow is answered without arming.
+/// Arming reads every directory of a tree, on the one thread that also
+/// handles the queue. So changes that come while a large tree is armed can
+/// overflow it. Such an overflow is answered without arming.
 #[derive(Default)]
 struct Recoveries {
     /// When the latest overflow without an answer was reported.
@@ -738,6 +742,7 @@ fn process_flush(
         std::collections::HashMap::new();
     let mut new_dirs: Vec<(usize, PathBuf)> = Vec::new();
 
+    warn_unmounted(&events);
     for event in &events {
         let adds_entry = may_add_dir(&event.kind);
         for (path, op) in classify_event_paths(&event.event) {
@@ -1011,9 +1016,9 @@ fn belongs_to_repo(rt: &RepoRuntime, dir: &Path) -> bool {
     })
 }
 
-/// Report scanned files that are gone again. The debouncer drops the create
-/// and the remove of a file that lived shorter than its window, so a file
-/// the scan caught in between has no remove event.
+/// Report scanned files that are gone again. Their directory may have no
+/// watch, when the limit of watches is reached for example, and then no event
+/// tells that they went.
 fn report_vanished(
     runtimes: &mut [RepoRuntime],
     files: Vec<(usize, PathBuf)>,
@@ -1281,6 +1286,8 @@ fn classify_event_paths(event: &notify::Event) -> Vec<(PathBuf, PathOp)> {
         }
         EventKind::Modify(ModifyKind::Name(RenameMode::From)) => removed(&event.paths),
         EventKind::Modify(ModifyKind::Name(RenameMode::To)) => touched(&event.paths),
+        // The files are out of reach, not deleted.
+        EventKind::Remove(_) if is_unmount(event) => Vec::new(),
         EventKind::Remove(_) => removed(&event.paths),
         _ => Vec::new(),
     }
@@ -1825,6 +1832,42 @@ mod tests {
         );
     }
 
+    /// inotify reports an unmount as a removal of each watched directory: the
+    /// root, what is below it, `.git`. A real removal in the same flush counts,
+    /// also one of a link, which poll mode reports with the same kind.
+    #[test]
+    fn an_unmount_removes_nothing() {
+        let (_tmp, root, rt) = committed_repo();
+        let mut runtimes = vec![rt];
+        let sink = RecordingSink::default();
+        let other = EventKind::Remove(notify::event::RemoveKind::Other);
+        let unmounted = |path: PathBuf| {
+            let event = notify::Event::new(other).add_path(path).set_info("unmount");
+            DebouncedEvent::new(event, Instant::now())
+        };
+        let events = || {
+            vec![
+                unmounted(root.join("src/deep")),
+                unmounted(root.join("src")),
+                unmounted(root.join("node_modules")),
+                unmounted(root.join(".git")),
+                unmounted(root.clone()),
+                event(other, root.join("link")),
+            ]
+        };
+
+        flush(&mut runtimes, events(), &sink);
+        assert_eq!(*sink.removes.lock().unwrap(), vec![root.join("link")]);
+        assert!(sink.skipped_removes.lock().unwrap().is_empty());
+        assert!(sink.reconciles.lock().unwrap().is_empty());
+
+        // Nor is it kept for the end of a git operation, which would find the
+        // files missing.
+        runtimes[0].gate.suspended = true;
+        flush(&mut runtimes, events(), &sink);
+        assert_eq!(runtimes[0].gate.held, HashSet::from([root.join("link")]));
+    }
+
     /// Poll mode reports the root as created when a mount comes back.
     #[test]
     fn a_root_that_comes_back_does_not_hide_its_new_directories() {
@@ -1997,7 +2040,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overflow_caused_by_arming_does_not_arm_again() {
+    fn an_overflow_during_arming_does_not_arm_again() {
         let secs = Duration::from_secs;
         let t0 = Instant::now();
         let mut recoveries = Recoveries::default();
@@ -2005,7 +2048,7 @@ mod tests {
         assert_eq!(recoveries.start(t0), Some(true));
         recoveries.finish(t0 + secs(5));
 
-        // Both come from arming: one while it ran, one right after it.
+        // Both are put down to arming: one while it ran, one right after it.
         recoveries.request(t0 + secs(3));
         recoveries.request(t0 + secs(5));
         assert_eq!(recoveries.start(t0 + secs(14)), None);

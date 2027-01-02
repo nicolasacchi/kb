@@ -20,7 +20,7 @@ exclude = ["spikes"]
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/nicolasacchi/kb"
 authors = ["nicolasacchi"]
@@ -120,9 +120,9 @@ comrak = { version = "0.59", default-features = false, features = ["syntect-onig
 # don't emit.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
-# Filesystem watcher (debouncer pinned ≥0.7 per topic 03 / dedup bug #711 fix)
-notify = "8"
-notify-debouncer-full = "0.7"
+# Filesystem watcher. The two move together: their types have to match.
+notify = "9"
+notify-debouncer-full = "0.8"
 
 # XDG paths
 directories = "6"
@@ -227,8 +227,8 @@ pretty_assertions = "1"
 # not just at W1.2 — no dead-dep drift.
 
 # gix (gitoxide) 0.90.x — object-DB reads, worktree discovery, blame.
-# 0.90 is the first release without GHSA-q54r-jf2p-rfr2; 0.91 needs Rust 1.95,
-# above this workspace's `rust-version`.
+# 0.90 is the first release without GHSA-q54r-jf2p-rfr2. 0.91 needs parking_lot
+# 0.13, a second copy beside the 0.12 of datafusion 54 and others, and jiff 1.
 # default-features = false; "blame" pulls in blob-diff/attributes/excludes/
 # index (the object-read surface) and "revision" adds rev_parse-style
 # resolution (describe/merge_base). "sha1" is NOT implied once
@@ -326,8 +326,8 @@ tree-sitter-md = { version = "=0.5.4", default-features = false }
 # lane calls `Matcher::find` directly (to report a match's byte range within
 # its line, not just the whole matched line) — same "already in the graph,
 # now named" precedent as kb-code-server's own sha1/hex promotion.
-grep-searcher = "0.1.17"
-grep-regex = "0.1.14"
+grep-searcher = "0.1.18"
+grep-regex = "0.1.15"
 grep-matcher = "0.1.9"
 
 # Fuzzy file/symbol matching (Helix's matcher — better maintained than

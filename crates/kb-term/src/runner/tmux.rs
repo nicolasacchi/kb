@@ -23,7 +23,7 @@ pub struct TmuxOut {
     pub stderr: String,
 }
 
-/// tmux operations the runner needs. Async in the trait (Rust 1.91): the
+/// tmux operations the runner needs. Async in the trait: the
 /// production impl and the test fake both satisfy it.
 pub trait Tmux: Send + Sync {
     /// Run the pinned tmux against `sock` with `args` (5 s default timeout

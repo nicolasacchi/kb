@@ -25,13 +25,13 @@
 // How: walk the STATIC import closure (plus modulepreload links) of
 // dist/index.html. Each library is identified by CONTENT, not by chunk name
 // (names are bundler-chosen): mermaid is the chunk(s) under dist/assets that
-// carry the `mermaidAPI` name, KaTeX the chunk(s) that carry the prefix of
-// its parse-error message, Markdown the one with a construct list of micromark,
+// carry its `UNSUPPORTED_DIAGRAM` error code, KaTeX the chunk(s) that carry the
+// prefix of its parse-error message, Markdown the one with a construct list of micromark,
 // xterm the one with the class name of its accessibility tree. None of them may
 // be in the shell's static closure.
 // Dynamic `import(...)` edges are ignored on purpose: they are lazy by
 // definition. The guard also fails when it finds no chunk at all for a
-// library, so a rename of that export or message cannot silently turn it
+// library, so a rename of that code or message cannot silently turn it
 // into a no-op.
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
@@ -40,7 +40,7 @@ import { brotliCompressSync, constants } from "node:zlib";
 const DIST = process.argv[2] ?? "dist";
 // `marker` must survive minification; `hint` names what to look at when it is gone.
 const LAZY_ONLY = [
-  { name: "mermaid", marker: "mermaidAPI", hint: "did its export name change?", files: 1 },
+  { name: "mermaid", marker: "UNSUPPORTED_DIAGRAM", hint: "did that error code change?", files: 1 },
   { name: "KaTeX", marker: "KaTeX parse error: ", hint: "did its parse-error message change?" },
   // THEMES: the names and samples of all the themes are for the picker; a page needs only `themes/index.gen.ts`.
   { name: "the theme catalogue", marker: "omp classic", hint: "did that theme leave the registry?" },
@@ -113,10 +113,7 @@ const assets = readdirSync(join(DIST, "assets"))
   });
 
 for (const { name, marker, hint, apart, files } of LAZY_ONLY) {
-  // Mermaid's self-contained build carries its own copy of other libraries; it must not stand in for ours.
-  const chunks = assets
-    .filter((a) => a.src.includes(marker) && (name === "mermaid" || !a.src.includes("mermaidAPI")))
-    .map((a) => a.rel);
+  const chunks = assets.filter((a) => a.src.includes(marker)).map((a) => a.rel);
   if (chunks.length === 0) {
     console.error(`::error::check-main-chunk: no chunk under dist/assets contains "${marker}"; the guard cannot find ${name} (${hint})`);
     process.exit(1);

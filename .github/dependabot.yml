@@ -91,18 +91,11 @@ updates:
       # arrow/lance set (arrow-ipc 60 is on 0.14).
       - dependency-name: "zstd"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # notify 9 and notify-debouncer-full 0.8 (#12) are one unit: the types
-      # of the two must match, and the call that makes a polling watcher
-      # changed. On inotify an unmount is now reported as a removal of each
-      # watched folder, which kb-code must not take for deleted files.
-      - dependency-name: "notify"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "notify-debouncer-full"
+      # gix from 0.91 on needs parking_lot 0.13 and jiff 1; parking_lot 0.12
+      # stays for the crates named above, so it would be a second copy. Drop
+      # this together with the parking_lot entry.
+      - dependency-name: "gix"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # grep-searcher 0.1.18 and grep-regex 0.1.15 need Rust 1.96, above
-      # this workspace's rust-version. Drop this when that moves.
-      - dependency-name: "grep-searcher"
-      - dependency-name: "grep-regex"
 
   - package-ecosystem: npm
     directory: "/web"
@@ -121,12 +114,6 @@ updates:
       # this together with that change. /web-code is not affected.
       - dependency-name: "@tanstack/react-virtual"
         update-types: ["version-update:semver-minor", "version-update:semver-patch"]
-      # mermaid 13 (#6) is a rewrite: other themes under the old names, links
-      # and remote images in labels, no HTML-label switch, another way to give
-      # a gantt its width. It is its own unit, with a look at every drawing
-      # (web/src/sketch/renderer.ts, scripts/check-main-chunk.mjs).
-      - dependency-name: "mermaid"
-        update-types: ["version-update:semver-major"]
       # @types/node must track the Node RUNTIME major (22: setup-node 22,
       # node:22 Dockerfile stages, engines ^22.22.2 || >=24.15.0), or
       # typecheck passes on APIs that do not exist at runtime. Dependabot

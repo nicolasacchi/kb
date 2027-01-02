@@ -47,6 +47,8 @@ export default defineConfig({
       ? { reporters: ["default", "json"], outputFile: { json: `${witnessDir}/vitest-web-code.json` } }
       : {}),
     environment: "node",
+    // What jsdom answers on its own and the DOM tests do not ask for.
+    setupFiles: ["../ui/src/testing/jsdom.setup.ts"],
     include: ["src/**/*.test.ts", "../ui/src/**/*.test.ts", "../ui/src/**/*.test.tsx"],
     clearMocks: true,
   },

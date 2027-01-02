@@ -107,7 +107,9 @@ describe("diagrams of one page", () => {
     expect(new Set(jobs.map((j) => j.render)).size).toBe(5);
     // The svg text never becomes part of this page.
     expect(document.querySelector("svg")).toBeNull();
-    // Every timer went with its answer.
+    // Every timer went with its answer. jsdom has one of its own here, the next frame it draws (1/60 s);
+    // the renderer's are tens of seconds, so one left behind is still counted.
+    pass(20);
     expect(vi.getTimerCount()).toBe(idleTimers);
 
     // Another set of diagrams in the same commit: the renderer that is up is used again.

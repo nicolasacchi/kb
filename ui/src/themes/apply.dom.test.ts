@@ -28,7 +28,7 @@ describe("applyTheme", () => {
     applyTheme("system", "kb-classic");
     expect(root().getAttribute("data-theme")).toBe("system");
     expect(root().style.colorScheme).toBe("light dark");
-    // jsdom has no matchMedia: prefersLight() is false, so the dark member.
+    // No matchMedia here (testing/jsdom.setup.ts): prefersLight() is false, so the dark member.
     expect(root().getAttribute("data-kbc-theme")).toBe("kb-classic-dark");
   });
 

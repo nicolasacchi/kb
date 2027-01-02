@@ -211,9 +211,10 @@ skip = [
     # 0.53.x via windows-sys 0.60/0.61.
     # windows-link: tokio 1.55 makes its Windows bindings on 0.101; chrono, jiff, parking_lot_core and the other
     # windows-* crates are still on 0.2. Windows only, never compiled for the platforms kb supports.
-    { crate = "windows-link", version = "0.2.1", reason = "chrono / jiff / windows-sys 0.61 (tokio 1.55 uses 0.101)" },
+    { crate = "windows-link", version = "0.2.1", reason = "chrono / jiff / windows-sys 0.61 (tokio 1.55 and windows-sys 0.101 use 0.101)" },
     { crate = "windows-sys", version = "0.52.0", reason = "mio / older tokio chain" },
     { crate = "windows-sys", version = "0.60.2", reason = "windows 0.60 consumers" },
+    { crate = "windows-sys", version = "0.61.2", reason = "mio / rustix and most others (notify 9 uses 0.101)" },
     { crate = "windows-targets", version = "0.52.6", reason = "via windows-sys 0.52" },
     { crate = "windows_aarch64_gnullvm", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_aarch64_msvc", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_i686_gnu", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_i686_gnullvm", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_i686_msvc", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_x86_64_gnu", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_x86_64_gnullvm", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },{ crate = "windows_x86_64_msvc", version = "0.52.6", reason = "windows 0.52.6 target family (via windows-targets 0.52.6)" },
 ]

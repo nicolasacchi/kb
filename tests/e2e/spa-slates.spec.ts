@@ -357,11 +357,13 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
   // opaque origin, so anything it asked for would go out without cookies and a login
   // proxy would answer with its login page. Here every such request is refused, as
   // that proxy does, and none may be made: the frame's own document and the page's
-  // requests are all it takes. `htmlLabels` is false, so the second label proves
-  // only that a source with math in it does not stop the drawing.
+  // requests are all it takes. Math is shown as it is written, so the second label
+  // proves only that it does not stop the drawing; the third is a link, and no link
+  // or image of a drawing keeps its address.
   for (const [name, label] of [
     ["plain", "plain label"],
     ["math-bearing", "$$x^2 + y^2$$"],
+    ["linked", "<a href='/away'>a link</a>"],
   ] as const) {
     test(`a mermaid fence with a ${name} label is drawn by a frame that asks the network for nothing`, async ({
       page,
@@ -391,6 +393,7 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
       expect(await root.locator(".sketch-err").allTextContents()).toEqual([]);
       await expect(root.locator("svg").first()).toBeVisible();
       await expect(root).toContainText("second");
+      await expect(root.locator("[href]")).toHaveCount(0);
       // The frame took the height of its drawing (48 px is the placeholder's).
       const frame = card.locator("iframe.slate-sketch__frame");
       await expect.poll(() => frame.evaluate((e) => e.clientHeight)).toBeGreaterThan(49);

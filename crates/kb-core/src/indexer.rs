@@ -70,27 +70,26 @@ pub struct WalkOutcome {
     pub emitted: usize,
     pub seen_paths: HashSet<PathBuf>,
     /// FXLIVEFS — the EMITTED files whose mtime is inside the
-    /// [`recent_window_for`] window (mtime or ctime) at walk time. The live watcher's debouncer folds a
-    /// create+remove pair that lands inside one window into NOTHING, so a file
-    /// this walk indexed (the watcher had not yet flushed its own `Create`)
-    /// and that is then deleted inside the window never produces a `Deleted`
-    /// event. The reconciler re-stats these once the window has passed
-    /// ([`reverify_recent`]) instead of leaving the row to the next pass.
+    /// [`recent_window_for`] window (mtime or ctime) at walk time. A file that
+    /// comes and goes between two scans of the polling backend, or in a
+    /// directory whose watch came too late, has no event at all: if this walk
+    /// indexed it in between, no `Deleted` follows. The reconciler re-stats
+    /// these once the window has passed ([`reverify_recent`]) instead of
+    /// leaving the row to the next pass.
     pub recent_paths: Vec<PathBuf>,
 }
 
 /// FXLIVEFS — floor of the "recent" window: a walked file younger than this
-/// (by mtime OR ctime, see [`meta_is_recent`]) is "recent": the watcher's
-/// debounce window (400 ms default) may still be holding its `Create`, so a
-/// remove inside that window is invisible to the watcher. The effective window
+/// (by mtime OR ctime, see [`meta_is_recent`]) is "recent": the watcher may not
+/// know it yet, so that its removal goes unseen too. The effective window
 /// is [`recent_window_for`] (scales with a longer configured debounce).
 pub const RECENT_FILE_SECS: u64 = 3;
 
 /// FXLIVEFS — floor of how long after a walk the reconciler waits before
 /// re-stating the walk's recent files. It must exceed the debounce window
-/// (400 ms default) so that a file still present at the re-stat has had its
-/// `Create` flushed: from then on any removal reaches the watcher as an
-/// ordinary `Remove`. The effective delay is [`recent_recheck_delay_for`].
+/// (400 ms default) so that the watcher knows a file that is still present at
+/// the re-stat: from then on it sees any removal as an ordinary `Remove`. The
+/// effective delay is [`recent_recheck_delay_for`].
 pub const RECENT_RECHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// FUINDEX — the recent window for a given watcher debounce: twice the
@@ -214,7 +213,7 @@ fn schedule_recent_recheck(
             tracing::info!(
                 kb = %sink.kb(),
                 deletes = n,
-                "reconcile: recently-walked files vanished inside the watcher's debounce window; deleting their rows",
+                "reconcile: recently-walked files vanished without an event; deleting their rows",
             );
         }
         n
@@ -5767,8 +5766,8 @@ mod tests {
     }
 
     /// FXLIVEFS — the ghost-row interleaving, forced without a timer: a file
-    /// is indexed, then removed with NO `Deleted` ever reaching the sink (what
-    /// the watcher's debouncer does to a create+remove inside one window).
+    /// is indexed, then removed with NO `Deleted` ever reaching the sink (see
+    /// [`WalkOutcome::recent_paths`]).
     /// `reverify_recent` must delete the row of the vanished file and leave a
     /// still-present file alone.
     #[tokio::test]

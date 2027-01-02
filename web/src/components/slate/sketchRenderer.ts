@@ -146,9 +146,8 @@ function ensureFrame(): void {
   frame.tabIndex = -1;
   frame.title = "diagram renderer";
   frame.src = "/sketch.html#renderer";
-  // Invisible but laid out, and inside the viewport: mermaid measures its text,
-  // and a browser may pause the frames of an iframe that is off screen or
-  // `display: none`.
+  // Invisible but laid out, and inside the viewport: a browser may pause the
+  // frames of an iframe that is off screen or `display: none`.
   Object.assign(frame.style, {
     position: "fixed",
     left: "0",
