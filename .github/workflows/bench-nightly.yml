@@ -100,7 +100,7 @@ jobs:
         # once a day, it was always the first to be evicted from the 10 GB, so
         # most nights compiled from scratch, and its 850 MB pushed out entries
         # that pull requests needed.
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: fast
           save-if: "false"
