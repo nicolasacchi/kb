@@ -197,6 +197,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong, onAttach
         return;
       }
       d.line.feed(bytes);
+      d.line.elsewhere();
       onTyped?.();
     };
     const copy = needsConfirm(drive.harness, { kind: "key", key }, guardCtx(drive.termId));
@@ -216,6 +217,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong, onAttach
       failed(new Error("not live"));
       return;
     }
+    d.line.elsewhere();
     onTyped?.();
   };
 

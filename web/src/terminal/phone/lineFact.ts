@@ -37,6 +37,8 @@ export function reduceLineFact(fact: boolean, ev: LineEvent): boolean {
 }
 
 const facts = new Map<string, boolean>();
+/** Per terminal, the typing field that is told when text or an Enter went in beside it (`directLine.ts`). */
+const beside = new Map<string, () => void>();
 
 export const lineFact = {
   get: (termId: string): boolean => facts.get(termId) === true,
@@ -47,11 +49,16 @@ export const lineFact = {
   clear: (termId: string): void => {
     facts.delete(termId);
   },
+  /** Ask to be told of every `feed`. The last one that asks is the one on the screen. */
+  tell: (termId: string, fn: () => void): void => {
+    beside.set(termId, fn);
+  },
   /** Apply one event to a terminal's fact. */
   feed: (termId: string, ev: LineEvent): void => {
     lineFact.set(termId, reduceLineFact(lineFact.get(termId), ev));
     // The message went, and the picture with it.
     if (ev.kind === "submit") dismissJustAttached(termId);
+    beside.get(termId)?.();
   },
 };
 
@@ -77,6 +84,7 @@ export function setLeftSuppressed(termId: string): void {
 export function pruneLeftSuppressed(liveIds: readonly string[]): void {
   const live = new Set(liveIds);
   for (const id of [...facts.keys()]) if (!live.has(id)) facts.delete(id);
+  for (const id of [...beside.keys()]) if (!live.has(id)) beside.delete(id);
   try {
     const drop: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {

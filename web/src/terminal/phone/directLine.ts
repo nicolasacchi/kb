@@ -19,6 +19,10 @@ export interface DirectLine {
   feed(bytes: string): void;
   /** Clear the mirror. Does nothing while an Enter confirm is pending (the operator keeps the text). */
   reset(): void;
+  /** Keys went out that the typing field knows nothing of (the key bar, text that was kept, a message): the cursor may stand elsewhere now. */
+  elsewhere(): void;
+  /** Who is told of it: the typing field that is mounted. */
+  onElsewhere: (() => void) | null;
   readonly pending: boolean;
   /**
    * An Enter. `sendCr` runs now when the line needs no confirm, else after the
@@ -35,10 +39,13 @@ export function createDirectLine(): DirectLine {
   let harness = "";
   let confirm: ConfirmFn | null = null;
   let termId: string | null = null;
-  return {
+  const line: DirectLine = {
+    onElsewhere: null,
+    elsewhere: () => line.onElsewhere?.(),
     configure(h, c, id) {
       harness = h;
       confirm = c;
+      if (termId !== (id ?? null) && id) lineFact.tell(id, () => line.elsewhere());
       termId = id ?? null;
     },
     text: () => cps.join(""),
@@ -96,4 +103,5 @@ export function createDirectLine(): DirectLine {
       );
     },
   };
+  return line;
 }

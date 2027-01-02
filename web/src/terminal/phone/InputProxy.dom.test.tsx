@@ -158,10 +158,15 @@ describe("the proxy element", () => {
     expect(mount(DEFAULT_VARIANT).el.value).toBe("");
   });
 
-  it("typing goes out as a diff and the element rests empty again", () => {
+  it("typing goes out as a diff, and the word stays for a keyboard that puts another in its place, until Enter", () => {
     const { el, send } = mount(DEFAULT_VARIANT);
-    typeValue(el, "hi");
-    expect(send).toHaveBeenCalledWith("hi");
+    typeValue(el, "e");
+    expect(el.value).toBe("e");
+    typeValue(el, "\u00e8", "insertReplacementText");
+    expect(send.mock.calls).toEqual([["e"], ["\x7f\u00e8"]]);
+    act(() => {
+      el.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertLineBreak", cancelable: true, bubbles: true }));
+    });
     expect(el.value).toBe("");
   });
 

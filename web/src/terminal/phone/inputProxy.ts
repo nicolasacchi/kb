@@ -294,6 +294,14 @@ export interface ProxyCoreOptions {
 /** What the operator is told when a multi-line paste is flattened (no bracketed paste in this pane). */
 export const FLATTENED_PASTE_NOTICE = "Pasted as one line: this pane did not enable bracketed paste.";
 
+/**
+ * The typed text stays in the element while it may still be changed: a keyboard that offers another word, or the same
+ * letter with an accent, puts it in the place of the one before the caret, and what is not there it cannot replace.
+ * After so many characters it is dropped at the next space, and at the latest at the second number.
+ */
+const KEEP_TO_SPACE = 120;
+const KEEP_MAX = 400;
+
 /** The window in which a beforeinput Enter after a keydown Enter is the same press. */
 export const ENTER_PAIR_MS = 300;
 
@@ -324,6 +332,8 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
   const rest = variant.sentinel === "zwsp" ? SENTINEL : "";
   let mirror = rest;
   let composing = false;
+  /** The text in the element is done with, but a composition still holds it: dropped when that ends. */
+  let done = false;
   let enterAt = -Infinity;
   let sentBytes = 0;
   const enc = new TextEncoder();
@@ -367,9 +377,27 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
 
   const settle = (): void => {
     if (composing) return;
+    done = false;
     if (opts.setValue) opts.setValue(rest);
     mirror = rest;
   };
+
+  /** After an Enter, a key that moves, a paste: the program's cursor may not stand behind this text any more. */
+  const forget = (): void => {
+    if (composing || done) done = true;
+    // Text that could not be sent yet is in the element and not in the mirror: it stays for the next key.
+    else if (mirror !== rest && (opts.getValue?.() ?? mirror) === mirror) settle();
+  };
+  line.onElsewhere = forget;
+
+  /** Whether the element keeps `next`. Not in the password field: no suggestions there, and nothing should look like a password. */
+  const keeps = (next: string, ins: string, ctrl: boolean): boolean =>
+    !done &&
+    !ctrl &&
+    variant.attrs !== "input-password" &&
+    next.startsWith(rest) &&
+    !/[\r\n]/.test(ins) &&
+    next.length <= (/\s$/.test(next) ? KEEP_TO_SPACE : KEEP_MAX);
 
   /** One paste: bracketed where the program takes it so, else as one line, with a word about it. False when it was not sent. */
   const sendPaste = (text: string, bracketed: boolean, type: string, inputType: string): boolean => {
@@ -410,13 +438,19 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
       if (!emit(bytes, type, inputType, data, 0, comp)) return;
     }
     mirror = next;
-    if (settleAfter) settle();
+    if (settleAfter && !composing && !keeps(next, ins, ctrl)) settle();
   };
 
   /** PHIN2: one Enter through the shared guard (a typed `/bg` on claude asks first). */
   const sendEnter = (type: string, inputType: string, data: string | null, keyCode: number, comp: boolean): void => {
     if (!line.pending) opts.mods?.consume();
-    line.enter(() => emit("\r", type, inputType, data, keyCode, comp));
+    line.enter(() => {
+      const ok = emit("\r", type, inputType, data, keyCode, comp);
+      // The composition that this Enter cut short still ends by itself, with its text in the element.
+      if (comp) done = true;
+      else forget();
+      return ok;
+    });
   };
 
   return {
@@ -435,14 +469,15 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
           log("beforeinput", t, e.data, 0, e.isComposing, "dup");
           return true;
         }
-        if ((composing || e.isComposing) && opts.getValue) {
+        const cut = composing || e.isComposing;
+        if (cut && opts.getValue) {
           // PHIN1: the composed text goes out BEFORE the carriage return. The composition
           // is over for the diff; the element keeps its value, so the compositionend that
           // follows diffs against an equal mirror and sends nothing.
           composing = false;
           flush(opts.getValue(), "beforeinput", t, e.data, false, false, false);
         }
-        sendEnter("beforeinput", t, e.data, 0, e.isComposing);
+        sendEnter("beforeinput", t, e.data, 0, cut);
         return true;
       }
       if (t === "deleteContentBackward" && !composing && !e.isComposing && mirror === "") {
@@ -480,6 +515,7 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
         if (enter) enterAt = now();
         // With Enter the typed line went out, whatever the key's bytes are.
         emit(own, "keydown", "", e.key, e.keyCode, false, enter ? "\r" : own);
+        forget();
         return true;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -504,7 +540,15 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
         enterAt = now();
         sendEnter("keydown", "", e.key, e.keyCode, false);
         return true;
-      } else if (e.key === "Backspace") bytes = "\x7f";
+      } else if (e.key === "Backspace") {
+        if (!e.ctrlKey && !e.altKey && !e.metaKey && mirror.length > rest.length) {
+          // The browser takes the letter out of the element, and the diff sends the byte.
+          opts.mods?.consume();
+          log("keydown", "", e.key, e.keyCode, false, "");
+          return false;
+        }
+        bytes = "\x7f";
+      }
       else if (e.key === "Tab") bytes = "\t";
       else if (e.key === "Escape") bytes = "\x1b";
       else if (ARROWS[e.key] !== undefined && !e.ctrlKey && !e.altKey && !e.metaKey) bytes = ARROWS[e.key] ?? null;
@@ -518,14 +562,17 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
       // PHIN2: a latched Ctrl applies to this special key too (arrows take the modified form, the rest go plain).
       if (!e.ctrlKey && !e.altKey && !e.metaKey && opts.mods?.consume() === true) bytes = CTRL_ARROWS[e.key] ?? bytes;
       emit(bytes, "keydown", "", e.key, e.keyCode, false);
+      forget();
       return true;
     },
     onPaste(text, bracketed) {
       sendPaste(text, bracketed, "paste", "");
+      forget();
       return true;
     },
     reset() {
       composing = false;
+      done = false;
       enterAt = -Infinity;
       opts.setValue?.(rest);
       mirror = rest;

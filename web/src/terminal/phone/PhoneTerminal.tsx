@@ -719,8 +719,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
               const sent = props.heldInput?.send() ?? null;
               // The guard of a typed `/bg` reads the line as if it had been typed now.
               if (sent !== null) line.feed(sent.replace(/\s*\n\s*/g, " "));
+              line.elsewhere();
             }}
-            onDiscard={props.heldInput.discard}
+            onDiscard={() => {
+              props.heldInput?.discard();
+              line.elsewhere();
+            }}
           />
         ) : null}
         <WaitingText waiting={props.waitingInput} phase={stream.phase} />
