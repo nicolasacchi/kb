@@ -99,10 +99,11 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "notify-debouncer-full"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # grep-searcher 0.1.18 and grep-regex 0.1.15 need Rust 1.96, above
-      # this workspace's rust-version. Drop this when that moves.
-      - dependency-name: "grep-searcher"
-      - dependency-name: "grep-regex"
+      # gix from 0.91 on needs parking_lot 0.13 and jiff 1; parking_lot 0.12
+      # stays for the crates named above, so it would be a second copy. Drop
+      # this together with the parking_lot entry.
+      - dependency-name: "gix"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: npm
     directory: "/web"
