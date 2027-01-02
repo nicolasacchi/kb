@@ -26,7 +26,7 @@ else comes from the daemon over HTTP + SSE.
 | `scripts/` | `annotate.ts` — injected into artifact iframes, not imported by React. |
 | `terminal/` | The kb-term web terminal: panel, hub, phone composer, Conversation view, rail. |
 | `sse/` · `workers/` | The SSE connection core and the SharedWorker that hosts it (invariant #24). |
-| `sketch/` | `main.ts`, the separate Vite entry of the mermaid drawing frame. |
+| `sketch/` | `main.ts`, the script the build puts into the mermaid drawing frame. |
 | `editor/` | The CodeMirror 6 composer (extensions, slash commands, live preview). |
 | `styles/phone/` | Phone overrides of the base rules (`:root:root` selectors). |
 
@@ -303,16 +303,15 @@ ready:true}`, parent → frame `{type:"kb-sketch/1", source}`, frame → parent
 because an opaque origin has no literal string to name; the parent
 authenticates instead by OBJECT IDENTITY — `event.source ===
 iframe.contentWindow`, a window reference no other document can forge.
-`src/sketch/renderer.ts` is the only module in the repo that imports mermaid
-(`securityLevel: "strict"`, `htmlLabels: false`, `startOnLoad: false`) and
-its entry, `src/sketch/main.ts`, is a separate Vite HTML entry, so the SPA
-bundle never carries it and the "no `rehype-raw`, no raw-HTML sink" posture of
-`CommentBody.tsx` is intact.
+`src/sketch/renderer.ts` is the only module in the repo that runs mermaid
+(`securityLevel: "strict"`, `htmlLabels: false`, `startOnLoad: false`), and it
+runs inside that frame, so the SPA never executes it and the "no `rehype-raw`,
+no raw-HTML sink" posture of `CommentBody.tsx` is intact.
 
 Mermaid is loaded once per page, not once per diagram. Frames with an opaque
 origin cannot share a module, so `components/slate/sketchRenderer.ts` keeps one
 extra, hidden frame of the same document (`/sketch.html#renderer`, the same
-sandbox) and only that one loads mermaid. A diagram's own frame asks for a
+sandbox) and only that one runs mermaid. A diagram's own frame asks for a
 renderer (`{want}`, answered `{renderer: true}`, after which it says `ready`),
 sends `{draw, source, theme, width}` and gets `{drawn, svg | error}` back
 through its parent, which passes the text on without parsing it. Diagrams of one
@@ -325,11 +324,18 @@ gets a new frame. It goes away with the last diagram on the page.
 ` ```mermaid ` interception; absent (every pre-SL4 call site) the output is
 byte-identical.
 
-The frame's opaque origin also means its scripts are fetched in CORS mode
-and without cookies. The daemon therefore serves the hashed build output
-under `/assets/` with `Access-Control-Allow-Origin: *`; behind an
-authentication proxy that path must be let through as well (see
-[self-host.md](self-host.md#the-drawing-frame-behind-an-authentication-proxy)).
+**The frame asks the network for nothing.** A request from an opaque origin
+carries no cookies, so an authentication proxy in front of the daemon answers it
+with its login page; the browser does not cache its answers either. The frame's
+own document is the exception: the browser requests it on behalf of the page
+around it, cookies included. So the document is complete (`inlineSketch` in
+`vite.config.ts` puts the script into `dist/sketch.html` and fails the build when
+that script needs a second file), and mermaid comes from the page: the renderer
+frame says `{load: true}`, `sketchRenderer.ts` fetches mermaid's own
+self-contained build (`mermaid/dist/mermaid.min.js?url`, a hashed file under
+`/assets/`) and posts its text as `{code}`, the frame runs it and says `ready`.
+The page only ever holds that text and never runs it. `/assets/` needs no
+CORS header for any of this, and has none.
 The Conversation view draws ` ```mermaid ` fences through the same frame and
 falls back to the fence's source when the frame does not load.
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// A diagram's own frame: it never loads the renderer. It asks its parent for one,
+// A diagram's own frame: it never runs the renderer. It asks its parent for one,
 // says it is ready only when there is one, hands its source back to be drawn and
 // shows the answer to the newest request.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";

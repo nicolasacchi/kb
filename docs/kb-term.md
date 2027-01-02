@@ -4333,7 +4333,7 @@ page.
 - **mermaid** is drawn in the sandboxed frame the slate board's drawings use
   (`<iframe sandbox="allow-scripts" src="/sketch.html">`: scripts only and an
   origin of its own, so no cookies, no storage and no way into the page around
-  it). The page itself never loads mermaid. The frame is created the first time
+  it). The page itself never runs mermaid. The frame is created the first time
   the figure is on screen and kept from then on, and it draws in mermaid's light
   or dark theme, whichever the view is. A diagram taller than 480 px scrolls
   inside the frame.

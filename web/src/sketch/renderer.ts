@@ -1,6 +1,9 @@
-// The diagram renderer: the ONLY module in this repo that imports mermaid, and
-// it does so on demand, once per document. One promise loads it, one initialise
-// configures it, and every diagram after that reuses both.
+// The diagram renderer: the only module in this repo that runs mermaid. It does
+// not fetch it. This frame has an opaque origin, so its requests carry no cookies,
+// and a login proxy in front of the daemon answers each of them with its login
+// page. The page around it fetches mermaid's own self-contained build and hands
+// over the text (components/slate/sketchRenderer.ts); it is run here once, one
+// initialise configures it, and every diagram after that reuses both.
 //
 // It runs in the sketch entry (main.ts) and nowhere else, so always inside the
 // sandboxed, opaque-origin frame; see that file for which frame draws.
@@ -23,7 +26,7 @@ export interface SketchJob {
   width?: number;
 }
 
-let loading: Promise<Mermaid> | null = null;
+let loaded: Mermaid | null = null;
 let applied: SketchTheme | null = null;
 let seq = 0;
 let tail: Promise<unknown> = Promise.resolve();
@@ -40,19 +43,24 @@ function initialize(mermaid: Mermaid, theme: SketchTheme): void {
   });
 }
 
-/** The renderer, loaded on the first call. Every call shares that one load. */
-export function loadRenderer(): Promise<Mermaid> {
-  loading ??= import("mermaid").then((m) => m.default);
-  return loading;
+/** Run mermaid's self-contained build, which names itself `globalThis.mermaid`. Throws when it did not. */
+export function loadRenderer(code: string): void {
+  const script = document.createElement("script");
+  script.textContent = code;
+  document.head.append(script);
+  script.remove();
+  const { mermaid } = globalThis as { mermaid?: Mermaid };
+  if (!mermaid) throw new Error("the renderer's script did not run");
+  loaded = mermaid;
 }
 
 async function drawNow({ source, theme, width }: SketchJob): Promise<SketchDrawing> {
   const id = `sketch-${++seq}`;
   try {
-    const mermaid = await loadRenderer();
-    if (applied !== theme) initialize(mermaid, theme);
+    if (!loaded) throw new Error("The diagram renderer did not load.");
+    if (applied !== theme) initialize(loaded, theme);
     if (width !== undefined) document.body.style.width = `${width}px`;
-    const { svg } = await mermaid.render(id, source);
+    const { svg } = await loaded.render(id, source);
     return { svg };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
