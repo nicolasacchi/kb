@@ -91,6 +91,7 @@ import AtlasInspector from "./AtlasInspector";
 import { useConfirm } from "./ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../lib/toast";
+import { openTab } from "../terminal/linksOut";
 
 // v0.14 S7 — cap on how many recent sessions the overlay draws as
 // polylines. More than ~10 becomes unreadable spaghetti even at
@@ -2081,7 +2082,7 @@ export default function AtlasView({
     // sandboxed iframe), so window.open in a click handler keeps user
     // activation and isn't popup-blocked.
     if (newTab) {
-      window.open(href, "_blank", "noopener");
+      openTab(href);
       return;
     }
     // v0.11 A1 — single click on a dot selects it for the inspector

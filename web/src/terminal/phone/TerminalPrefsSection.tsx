@@ -12,6 +12,7 @@ import { useSideArrowsPref } from "../switcher/sideArrows";
 import { isOpenAs, setOpenAs, useOpenAs } from "../openAs";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import { kbdPlatform } from "./inputProxy";
+import LinksOutSetting from "./LinksOutSetting";
 
 const SAYS: Record<NotifySays, string> = {
   someone: "Only that a terminal needs me",
@@ -82,6 +83,7 @@ export default function TerminalPrefsSection(): ReactElement {
           : "Off hides the suggestion bar and stops autocorrect in the terminal, but you lose swipe typing and voice typing there. The message composer keeps both."}
         {!ios && platform === "other" ? " Android only." : ""}
       </p>
+      <LinksOutSetting />
       <p>
         <label>
           Command palette shortcut (this browser){" "}

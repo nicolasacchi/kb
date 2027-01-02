@@ -13,7 +13,7 @@ import { notePlaces } from "../notify/places";
 import { PhoneAppNote, PhoneItem, phoneEntries } from "./PutOnPhone";
 import { appBase, appScope, keepScope, resetScopeForTest, routePath, scopeKey, useScope } from "./scopeHere";
 import { UNPLACED_PROJECT, buildHubUrl } from "./termHub";
-import { runsAsApp, startWindowApp, windowAppHref } from "./windowApp";
+import { APPS_CACHE, APPS_URL, noteApp, runsAsApp, startWindowApp, windowAppHref } from "./windowApp";
 
 const G = "g_0123456789ab";
 const at = (path: string, state: unknown = null): void => window.history.replaceState(state, "", path);
@@ -60,6 +60,34 @@ describe("the address of an app", () => {
     at(`/w/g/${G}/`, { key: "x" });
     startWindowApp();
     expect(window.location.pathname).toBe(`/w/g/${G}/`);
+  });
+});
+
+describe("what the service worker is told", () => {
+  it("is each window that runs as an app, and not one that did not for two months", async () => {
+    const files = new Map<string, string>();
+    vi.stubGlobal("caches", {
+      open: async (name: string) => ({
+        match: async (url: string) => (files.has(name + url) ? new Response(files.get(name + url)) : undefined),
+        put: async (url: string, r: Response) => void files.set(name + url, await r.text()),
+      }),
+    });
+    const kept = (): unknown => JSON.parse(files.get(APPS_CACHE + APPS_URL) ?? "null");
+    const day = 24 * 60 * 60 * 1000;
+    at(`/w/g/${G}/terminals`);
+    await noteApp(day);
+    expect(kept()).toBeNull();
+    display(true);
+    await noteApp(day);
+    at("/w/p/my%20site/terminals");
+    await noteApp(2 * day);
+    const site = { base: "/w/p/my%20site/", at: 2 * day };
+    expect(kept()).toEqual({ [`group:${G}`]: { base: `/w/g/${G}/`, at: day }, "project:my site": site });
+    await noteApp(62 * day - 1);
+    expect(kept()).toEqual({ "project:my site": { ...site, at: 62 * day - 1 } });
+    at("/terminals");
+    await noteApp(200 * day);
+    expect(Object.keys(kept() as object)).toEqual(["project:my site"]);
   });
 });
 

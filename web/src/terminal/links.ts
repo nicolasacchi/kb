@@ -5,6 +5,8 @@
 // compensated: the range would start one column early. A program that breaks
 // a long address over rows by itself (omp does) is a second join: `brokenLinks`.
 
+import { leaveApp } from "./linksOut";
+
 export interface LinkMatch {
   /** Offsets into the joined text, end exclusive. */
   start: number;
@@ -217,6 +219,7 @@ export function linksAtRow(src: RowSource, y0: number, cols: number): LinkRange[
 /** Open a clicked link: http(s) only, a new tab, no opener, no referrer. */
 export function openExternal(url: string, win: { open: (u: string, target: string, features: string) => unknown }): void {
   if (!/^https?:\/\//i.test(url)) return;
+  if (leaveApp(url)) return;
   win.open(url, "_blank", "noopener,noreferrer");
 }
 
@@ -226,6 +229,7 @@ export function openExternal(url: string, win: { open: (u: string, target: strin
  */
 export function openInApp(go: string, win: { open: (u: string, target: string, features: string) => unknown }): void {
   if (!/^\/(?!\/)/.test(go)) return;
+  if (leaveApp(go)) return;
   win.open(go, "_blank", "noopener,noreferrer");
 }
 

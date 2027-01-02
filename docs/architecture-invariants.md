@@ -1428,7 +1428,7 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   only once a device was registered: `terminal::push::send` resolves under the
   webhook address policy, refuses this host as well, binds the connection to the
   addresses that passed and follows no redirect. A message carries a kind, the
-  terminal's id, its name and its project, encrypted for the browser (RFC 8291);
+  terminal's id, its name, its project and the id of its group, encrypted for the browser (RFC 8291);
   no text of the session may be added to it. The ONE exception is the line an agent
   addressed to the operator with `kb tell` (`Kind::Told`, the TELL addendum above): it
   was written for him, it passed the secrets scrub, and the push service cannot read

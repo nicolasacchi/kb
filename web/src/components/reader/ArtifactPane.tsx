@@ -75,6 +75,7 @@ import { useReadingKey, useReadingPane } from "../../hooks/useReadingPane";
 import { withKb } from "../../lib/navItems";
 import { buildProvenanceBlock } from "../../lib/quote";
 import { toast } from "../../lib/toast";
+import { openTab } from "../../terminal/linksOut";
 import PeekCard, {
   type PeekAnchorRect,
   type PeekTarget,
@@ -1854,7 +1855,7 @@ export default function ArtifactPane({
         const url = activePage
           ? `${base}/${activePage.replace(/^\//, "")}`
           : `${base}/`;
-        window.open(url, "_blank", "noopener,noreferrer");
+        openTab(url);
         return;
       }
       if (e.key === "y" && kb && id) {

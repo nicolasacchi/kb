@@ -1434,6 +1434,18 @@ pub(crate) async fn name_rows(state: &KbHandles, items: &mut [TermItem]) {
     }
 }
 
+/// The open group a terminal stands in, as the list says it ([`name_rows`]).
+pub(crate) async fn group_of(
+    state: &KbHandles,
+    session: Option<&str>,
+    term: &str,
+) -> Option<String> {
+    let doc = read(state).await.ok()?;
+    let place = doc.place_of(session, Some(term))?;
+    let group = doc.group(place.group.as_deref()?).filter(|g| g.is_open())?;
+    Some(group.id.clone())
+}
+
 /// For `GET /api/sessions?group=`: the raw ids of the sessions in the group `id`,
 /// open or closed. An id that names no group is a 404 of its own, never an empty
 /// list.

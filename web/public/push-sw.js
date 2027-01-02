@@ -120,6 +120,8 @@ async function show(event) {
   const review = quiet && term === null && number(m.finished) + number(m.asks) + number(m.stopped) > 0;
   // Memories that wait, and nothing of a terminal beside them.
   const memories = m !== null && (m.kind === "tocheck" || (quiet && m.tocheck === true && !review && term === null && number(m.reopen) + number(m.told) + number(m.unsaved) === 0 && m.timer !== true));
+  // Not shown either: whose app a tap opens.
+  const home = term && got ? { ...(typeof got.group === "string" ? { group: got.group } : {}), ...(got.project ? { project: got.project } : {}) } : {};
   // The tag is not shown: it goes by the message as it came.
   const line = got !== null && got.kind === "told" && typeof got.text === "string" ? got.text : null;
   await self.registration.showNotification(sentence(m), {
@@ -131,7 +133,7 @@ async function show(event) {
     icon: "/icon-192.png",
     // What the page needs to know of a tap, and to take the notice of a question away when it was answered: which kind
     // it is and when it came (not every browser tells the time of a notice).
-    data: { term, review, ...(memories ? { memories } : {}), ...(m && ["asks", "finished"].includes(m.kind) ? { kind: m.kind, at: Date.now() } : {}) },
+    data: { term, review, ...(Object.keys(home).length ? { home } : {}), ...(memories ? { memories } : {}), ...(m && ["asks", "finished"].includes(m.kind) ? { kind: m.kind, at: Date.now() } : {}) },
   });
 }
 
@@ -157,9 +159,29 @@ function answers(pages, term) {
   return Promise.all(asked).then((all) => all.filter((a) => a !== null));
 }
 
-async function open(term, review, kind) {
+/**
+ * Where the app of the terminal's group, else of its project, stands on this phone (`noteApp` in windowApp.ts); null
+ * when there is none that was opened in the last two months. An address inside it opens in that app. Not in Firefox: it opens every notification in the browser.
+ */
+async function appOf(home) {
+  if (!home || !/Android/.test(self.navigator.userAgent) || /Firefox\//.test(self.navigator.userAgent)) return null;
+  try {
+    const kept = await self.caches.match("/window-apps", { cacheName: "kb-window-apps" });
+    const apps = kept ? await kept.json() : {};
+    const app = (home.group && apps[`group:${home.group}`]) || (home.project && apps[`project:${home.project}`]);
+    const fresh = app && Date.now() - app.at < 60 * 24 * 60 * 60 * 1000;
+    return fresh && /^\/w\/[gp]\/[^/]+\/$/.test(app.base) ? app.base : null;
+  } catch {
+    return null;
+  }
+}
+
+async function open(term, review, kind, home) {
   const path = term ? `/terminals/${encodeURIComponent(term)}` : review ? "/terminals/_review" : "/terminals";
-  const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const app = term ? await appOf(home) : null;
+  // Its app before a tab of the browser.
+  const pages = app ? all.filter((p) => new URL(p.url).pathname.startsWith(app)) : all;
   // A group or project as an app has the same pages under a path of its own (windowApp.ts).
   const at = (p) => new URL(p.url).pathname.replace(/^\/w\/[gp]\/[^/]+(?=\/)/, "");
   const there = pages.find((p) => at(p) === path);
@@ -169,7 +191,7 @@ async function open(term, review, kind) {
   const beside = (p) => term !== null && new URL(p.url).searchParams.get("beside") === term;
   const hub = pages.filter((p) => at(p).startsWith("/terminals"));
   let page = hub.find(beside);
-  if (!page && term !== null && hub.length > 0) {
+  if (!page && !app && term !== null && hub.length > 0) {
     // The window of its group, else of its project, else one of everything.
     const said = await answers(hub, term);
     const [best] = said.filter((a) => a.fits > 0).sort((a, b) => a.fits - b.fits);
@@ -183,7 +205,7 @@ async function open(term, review, kind) {
     page.postMessage({ type: "kb-open-terminal", term, ...(review ? { review } : {}), ...(kind === "asks" ? { kind } : {}) });
     return void (await page.focus());
   }
-  await self.clients.openWindow(path);
+  await self.clients.openWindow(app ? app + path.slice(1) : path);
 }
 
 /** The Memory page asks one thing at a time. A page that stands there is used, no other one is led away. */
@@ -200,5 +222,5 @@ self.addEventListener("push", (event) => event.waitUntil(show(event)));
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const to = event.notification.data || {};
-  event.waitUntil(to.memories === true ? openMemories() : open(to.term || null, to.review === true, to.kind));
+  event.waitUntil(to.memories === true ? openMemories() : open(to.term || null, to.review === true, to.kind, to.home));
 });

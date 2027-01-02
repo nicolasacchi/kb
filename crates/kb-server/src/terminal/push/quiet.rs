@@ -208,6 +208,12 @@ pub(super) struct Digest {
     /// Only when it is about one terminal alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<String>,
+    /// The id of the open group of that terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) group: Option<String>,
+    /// And its project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) project: Option<String>,
     finished: usize,
     asks: usize,
     reopen: usize,
@@ -235,6 +241,13 @@ fn is_zero(n: &usize) -> bool {
 }
 
 impl Digest {
+    /// The one terminal it is about, and the session that was held for it.
+    pub(super) fn alone<'a>(&'a self, left: &'a [Held]) -> Option<(&'a str, Option<&'a str>)> {
+        let term = self.term.as_deref()?;
+        let held = left.iter().find(|h| h.term.as_deref() == Some(term));
+        Some((term, held.and_then(|h| h.session.as_deref())))
+    }
+
     pub(super) fn of(left: &[Held], reopen: usize, name: impl Fn(&Held) -> String) -> Self {
         let restarted = left.iter().any(|h| h.kind == Kind::Restarted);
         let timer = left
@@ -279,6 +292,8 @@ impl Digest {
                 [one] if !restarted && !timer && !tocheck => one.term.clone(),
                 _ => None,
             },
+            group: None,
+            project: None,
             finished: terms.len() - asks - unsaved - stopped - told,
             asks,
             unsaved,

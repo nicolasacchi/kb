@@ -20,6 +20,7 @@ import AddToListButton from "../lists/AddToListButton";
 import EbookModal from "../EbookModal";
 import ShareModal from "../ShareModal";
 import FolderCrumbLinks from "../FolderCrumbLinks";
+import { openTab } from "../../terminal/linksOut";
 
 // v0.10 P1 — Detail-route ContextBar.
 //
@@ -569,7 +570,7 @@ export default function ContextBar({
       // noreferrer: the daemon's referrer-gated bounce must skip so the bare
       // artifact renders without the SPA chrome.
       onSelect: () => {
-        window.open(bareUrl, "_blank", "noopener,noreferrer");
+        openTab(bareUrl);
       },
     });
   moreItems.push(
