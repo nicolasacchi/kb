@@ -568,8 +568,8 @@ describe("TERMUI: the icon toolbar", () => {
 
   describe("folding into More when the bar is too narrow", () => {
     // jsdom has no layout. Every button is 24 px wide, the host's slot as wide as its buttons, and the
-    // bar `barW`; no CSS is loaded, so the bar's text has no floor and a rule no width: the room for
-    // the toolbar is the whole bar.
+    // bar `barW`; the app's CSS is not loaded, so the bar's text has no floor and a rule no width: the
+    // room for the toolbar is the whole bar.
     let barW = 2000;
     /** A status chip's own width. */
     let chipW = 60;
@@ -638,6 +638,11 @@ describe("TERMUI: the icon toolbar", () => {
         if (oldScroll) Object.defineProperty(Element.prototype, "scrollWidth", oldScroll);
       });
       define("clientWidth", (el) => (el.getAttribute("data-testid") === "kb-term-bar" ? barW : 0));
+      // The one rule of terminal.css the sums need: the chips are a list, which a browser indents on its own.
+      const reset = document.createElement("style");
+      reset.textContent = ".kb-term__chips { margin: 0; padding: 0; }";
+      document.head.append(reset);
+      restore.push(() => reset.remove());
     });
     afterEach(() => {
       for (const r of restore) r();
