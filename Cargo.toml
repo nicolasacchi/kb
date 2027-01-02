@@ -194,7 +194,7 @@ regex = "1"
 # Already in the graph through lancedb.
 unicode-normalization = "0.1"
 getrandom = "0.4"
-mdns-sd = "0.21"
+mdns-sd = "0.23"
 
 # Text diffing for the artifact version timeline (Track V) — line-level
 # grouping over extracted prose / raw source.
