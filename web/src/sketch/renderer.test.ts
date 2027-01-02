@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-// The sketch frame's renderer: mermaid is loaded and initialised once however
-// many diagrams are drawn, always with the same security settings, one drawing
-// at a time.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// The sketch frame's renderer: mermaid's script is run as it was handed over, and
+// initialised once however many diagrams are drawn, always with the same security
+// settings, one drawing at a time.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ loads: 0, initialize: vi.fn(), render: vi.fn() }));
-vi.mock("mermaid", () => {
-  m.loads += 1;
-  return { default: { initialize: m.initialize, render: m.render } };
-});
+const m = { initialize: vi.fn(), render: vi.fn() };
+const CODE = "the renderer's script";
+/** The text of every script this frame was made to run. */
+let ran: string[] = [];
+/** What running one leaves behind: mermaid's build names itself `globalThis.mermaid`. */
+let leaves: unknown = m;
 
 const SECURE = {
   startOnLoad: false,
@@ -17,27 +18,51 @@ const SECURE = {
   flowchart: { htmlLabels: false },
 };
 
-/** A renderer that has drawn nothing yet. */
-async function fresh(): Promise<typeof import("./renderer")> {
+/** A renderer that has run nothing yet. */
+async function bare(): Promise<typeof import("./renderer")> {
   vi.resetModules();
   return import("./renderer");
+}
+/** A renderer that has drawn nothing yet. */
+async function fresh(): Promise<typeof import("./renderer")> {
+  const renderer = await bare();
+  renderer.loadRenderer(CODE);
+  return renderer;
 }
 
 beforeEach(() => {
   document.body.innerHTML = "";
   document.body.removeAttribute("style");
+  ran = [];
+  leaves = m;
+  // jsdom would run it in a global of its own.
+  vi.spyOn(document.head, "append").mockImplementation((script) => {
+    ran.push((script as HTMLScriptElement).textContent ?? "");
+    vi.stubGlobal("mermaid", leaves);
+  });
   m.initialize.mockReset();
   m.render.mockReset().mockImplementation(async (id: string, source: string) => ({ svg: `<svg id="${id}">${source}</svg>` }));
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 describe("the diagram renderer", () => {
-  it("loads and initialises mermaid once for five diagrams", async () => {
+  it("refuses a script that is not the renderer, and says so for a drawing asked of it", async () => {
+    const { draw, loadRenderer } = await bare();
+    leaves = undefined;
+    expect(() => loadRenderer("something else")).toThrow();
+    expect(ran).toEqual(["something else"]);
+    expect(await draw({ source: "a", theme: "dark" })).toEqual({ error: "The diagram renderer did not load." });
+  });
+
+  it("runs the script it is given and initialises mermaid once for five diagrams", async () => {
     const { draw } = await fresh();
-    const before = m.loads;
     const sources = ["a", "b", "c", "d", "e"];
     const drawings = await Promise.all(sources.map((source) => draw({ source, theme: "dark" })));
-    expect(m.loads - before).toBeLessThanOrEqual(1);
-    expect(m.loads).toBeGreaterThan(0);
+    expect(ran).toEqual([CODE]);
     expect(m.initialize).toHaveBeenCalledTimes(1);
     expect(m.initialize.mock.calls[0][0]).toMatchObject({ ...SECURE, theme: "dark" });
     expect(m.render).toHaveBeenCalledTimes(5);

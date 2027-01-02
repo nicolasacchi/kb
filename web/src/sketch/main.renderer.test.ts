@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-// The page's one hidden frame (`/sketch.html#renderer`): it loads the renderer,
-// says it is ready after that, and answers each job under the id it came with.
+// The page's one hidden frame (`/sketch.html#renderer`): it asks its parent for
+// the renderer's script, says it is ready once that ran, and answers each job under
+// the id it came with. It fetches nothing itself: from an opaque origin it could not.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ draw: vi.fn(), loadRenderer: vi.fn(), up: () => {} }));
+const m = vi.hoisted(() => ({ draw: vi.fn(), loadRenderer: vi.fn(), fetch: vi.fn() }));
 vi.mock("./renderer", () => ({ draw: m.draw, loadRenderer: m.loadRenderer }));
 
 const PROTOCOL = "kb-sketch/1";
@@ -22,7 +23,8 @@ beforeAll(async () => {
   });
   vi.stubGlobal("parent", parent);
   window.location.hash = "#renderer";
-  m.loadRenderer.mockImplementation(() => new Promise<void>((resolve) => (m.up = resolve)));
+  vi.stubGlobal("fetch", m.fetch);
+  vi.stubGlobal("innerWidth", 0);
   await import("./main");
 });
 
@@ -31,10 +33,24 @@ afterEach(() => {
 });
 
 describe("the page's renderer frame", () => {
-  it("is ready only once the renderer has loaded, and never asks for one", async () => {
+  it("asks for the script once it has a size, and is ready only once that ran", async () => {
     expect(sent).toEqual([]);
-    m.up();
-    await vi.waitFor(() => expect(sent).toEqual([{ type: PROTOCOL, ready: true }]));
+    vi.stubGlobal("innerWidth", 320);
+    await vi.waitFor(() => expect(sent).not.toEqual([]));
+    expect(sent).toEqual([{ type: PROTOCOL, load: true }]);
+    expect(m.loadRenderer).not.toHaveBeenCalled();
+    fromParent({ code: "the script" });
+    expect(m.loadRenderer.mock.calls).toEqual([["the script"]]);
+    expect(sent.at(-1)).toEqual({ type: PROTOCOL, ready: true });
+    expect(m.fetch).not.toHaveBeenCalled();
+  });
+
+  it("says so when the script does not run", () => {
+    m.loadRenderer.mockImplementationOnce(() => {
+      throw new Error("no");
+    });
+    fromParent({ code: "not a script" });
+    expect(sent).toEqual([{ type: PROTOCOL, failed: true }]);
   });
 
   it("answers every job with its own id and leaves the page's root alone", async () => {

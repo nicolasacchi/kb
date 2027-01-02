@@ -353,38 +353,53 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
     expect(h).toBeLessThanOrEqual(480);
   });
 
-  // Drives the sketch entry (the only one that reaches mermaid, through the
-  // `import()` in src/sketch/renderer.ts) as a top-level page: there
-  // `window.parent === window`, so the page draws for itself and accepts its own
-  // postMessage under the same `e.source === window.parent` guard it applies
-  // in the sandboxed frame. (Inside the opaque-origin frame the module
-  // script is a CORS-mode load of a same-daemon asset, which the daemon
-  // grants for /assets/ - spa-terminal-convview-dialect.spec.ts drives the
-  // frame end to end; the frame-level wiring is pinned by the sandbox test
-  // above and this one pins mermaid itself.) The assertions are deliberately limited
-  // to "mermaid 12 renders an svg without error": initialize() sets
-  // htmlLabels:false, so the test does not claim the `$$` label was typeset
-  // by katex, only that a math-bearing source does not crash the render.
+  // The drawing itself, inside the frame, as the board shows it. The frame has an
+  // opaque origin, so anything it asked for would go out without cookies and a login
+  // proxy would answer with its login page. Here every such request is refused, as
+  // that proxy does, and none may be made: the frame's own document and the page's
+  // requests are all it takes. `htmlLabels` is false, so the second label proves
+  // only that a source with math in it does not stop the drawing.
   for (const [name, label] of [
     ["plain", "plain label"],
-    ["math-bearing ($$ source, katex not exercised under htmlLabels:false)", "$$x^2 + y^2$$"],
+    ["math-bearing", "$$x^2 + y^2$$"],
   ] as const) {
-    test(`the sketch entry renders a mermaid diagram with a ${name} label without a console error`, async ({
+    test(`a mermaid fence with a ${name} label is drawn by a frame that asks the network for nothing`, async ({
       page,
+      request,
     }) => {
       const errors: string[] = [];
-      page.on("console", (m) => {
-        if (m.type() === "error") errors.push(`${m.type()}: ${m.text()}`);
-      });
       page.on("pageerror", (e) => errors.push(String(e)));
+      const asked: string[] = [];
+      await page.route("**/*", async (route) => {
+        const r = route.request();
+        if (r.isNavigationRequest() || r.frame() === page.mainFrame()) return route.fallback();
+        asked.push(r.url());
+        return route.abort();
+      });
+      const slug = slugFor(`drawn-${name}`);
+      const seqNo = await seq(request, slug, {
+        kind: "found",
+        line: "the auth chain",
+        body: `\`\`\`mermaid\nflowchart LR\n  a["${label}"] --> b["second"]\n\`\`\``,
+      });
+      await openBoard(page, slug);
+      const card = page.locator(`#slate-post-${seqNo}`);
+      await card.locator(".slate-card__bodytoggle").click();
 
-      await page.goto(`${BASE}/sketch.html`);
-      await page.evaluate((src) => {
-        window.postMessage({ type: "kb-sketch/1", source: src }, "*");
-      }, `flowchart LR\n  a["${label}"] --> b["plain"]`);
-      await page.locator("#root svg, #root .sketch-err").first().waitFor({ timeout: 15_000 });
-      expect(await page.locator(".sketch-err").allTextContents()).toEqual([]);
-      await expect(page.locator("#root svg")).toBeVisible();
+      const root = card.frameLocator("iframe.slate-sketch__frame").locator("#root");
+      await root.locator("svg, .sketch-err").first().waitFor({ timeout: 30_000 });
+      expect(await root.locator(".sketch-err").allTextContents()).toEqual([]);
+      await expect(root.locator("svg").first()).toBeVisible();
+      await expect(root).toContainText("second");
+      // The frame took the height of its drawing (48 px is the placeholder's).
+      const frame = card.locator("iframe.slate-sketch__frame");
+      await expect.poll(() => frame.evaluate((e) => e.clientHeight)).toBeGreaterThan(49);
+      // Both frames (the one that shows and the hidden one that draws) are as closed as before.
+      const origins = await Promise.all(
+        page.frames().filter((f) => f.url().includes("/sketch.html")).map((f) => f.evaluate(() => self.origin)),
+      );
+      expect(origins).toEqual(["null", "null"]);
+      expect(asked).toEqual([]);
       expect(errors).toEqual([]);
     });
   }

@@ -4333,7 +4333,7 @@ page.
 - **mermaid** is drawn in the sandboxed frame the slate board's drawings use
   (`<iframe sandbox="allow-scripts" src="/sketch.html">`: scripts only and an
   origin of its own, so no cookies, no storage and no way into the page around
-  it). The page itself never loads mermaid. The frame is created the first time
+  it). The page itself never runs mermaid. The frame is created the first time
   the figure is on screen and kept from then on, and it draws in mermaid's light
   or dark theme, whichever the view is. A diagram taller than 480 px scrolls
   inside the frame.
@@ -5289,6 +5289,10 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
   (not verified on hardware), and a stored Off is ignored everywhere but Android,
   including an Android browser in desktop-site mode, which reports no Android. Whether a given keyboard really
   hides the bar is checked by hand on a phone. Typed text is still never stored.
+- **A suggestion replaces the word.** The word being typed stays in the hidden element until Enter, a key that
+  moves the cursor, a key of the bar, a paste or a message sent beside it. So a keyboard that offers another
+  word, or an accented letter for a plain one, takes the old one away: kb sends the deletes and the new text.
+  With suggestions off nothing stays there. It is held in memory only.
 - **Long message sheet.** While direct typing is effective (on, with a live
   input path, in Watch) the inline composer is not mounted; the key bar's **Long**
   button opens the same composer in an overlay above the dock instead, keeping the

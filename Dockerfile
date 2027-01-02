@@ -234,7 +234,7 @@ RUN for model in $KB_EXTRA_MODELS; do /tmp/kb model download "$model" || exit 1;
 # Builds the React SPA (web/) into web/dist as static assets, copied into the
 # runtime image below. Node's glibc is irrelevant here — only static files
 # cross into runtime, never a binary, so a slim Node base is fine.
-FROM node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436 AS spa
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS spa
 WORKDIR /web
 # Lockfile-first so `npm ci`'s layer is cached until deps actually change.
 COPY web/package.json web/package-lock.json ./
@@ -295,7 +295,7 @@ RUN --mount=type=cache,id=kb-cargo-registry,target=/usr/local/cargo/registry,sha
     && strip target/release/kb-code-server target/release/kb-code \
     && cp target/release/kb-code-server target/release/kb-code /tmp/
 
-FROM node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436 AS kb-code-spa
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS kb-code-spa
 WORKDIR /web-code
 COPY web-code/package.json web-code/package-lock.json ./
 RUN npm ci
@@ -304,7 +304,7 @@ COPY ui/ /ui/
 COPY web-code/ ./
 RUN npm run build
 
-FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS kb-code-runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS kb-code-runtime
 ARG KB_GIT_SHA
 ARG KB_BUILD_VERSION
 # Fail closed even though this stage only labels: an unset sha must not
@@ -357,7 +357,7 @@ ENTRYPOINT ["/usr/local/bin/kb-code-server"]
 
 # --- Runtime stage ----------------------------------------------------
 
-FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 # OCI image annotations (consumed by registries, `docker inspect`, and
 # provenance tooling). KB_GIT_SHA is re-declared here because ARGs are

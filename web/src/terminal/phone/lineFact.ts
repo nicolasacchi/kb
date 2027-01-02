@@ -37,6 +37,8 @@ export function reduceLineFact(fact: boolean, ev: LineEvent): boolean {
 }
 
 const facts = new Map<string, boolean>();
+/** Per terminal, the typing field that is told when something goes in beside it (`directLine.ts`). */
+const beside = new Map<string, () => void>();
 
 export const lineFact = {
   get: (termId: string): boolean => facts.get(termId) === true,
@@ -46,6 +48,14 @@ export const lineFact = {
   },
   clear: (termId: string): void => {
     facts.delete(termId);
+  },
+  /** Ask to be told of every `moved`. The last one that asks is the one on the screen. */
+  tell: (termId: string, fn: () => void): void => {
+    beside.set(termId, fn);
+  },
+  /** Text or a key goes to the terminal beside the typing field: said before it is sent, as what is typed after it waits behind it. */
+  moved: (termId: string): void => {
+    beside.get(termId)?.();
   },
   /** Apply one event to a terminal's fact. */
   feed: (termId: string, ev: LineEvent): void => {
@@ -77,6 +87,7 @@ export function setLeftSuppressed(termId: string): void {
 export function pruneLeftSuppressed(liveIds: readonly string[]): void {
   const live = new Set(liveIds);
   for (const id of [...facts.keys()]) if (!live.has(id)) facts.delete(id);
+  for (const id of [...beside.keys()]) if (!live.has(id)) beside.delete(id);
   try {
     const drop: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {

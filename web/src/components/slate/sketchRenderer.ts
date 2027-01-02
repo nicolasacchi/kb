@@ -2,10 +2,17 @@
 //
 // Every diagram is shown in its own sandboxed frame (Sketch.tsx), and a frame
 // with an opaque origin can share nothing with another: if each one drew for
-// itself, each one would load and evaluate its own 3 MB copy of mermaid. So the
-// page keeps ONE more frame of the same document, hidden, and only that one
-// loads mermaid. The diagram frames ask for their drawing, this module passes
+// itself, each one would load and evaluate its own copy of mermaid, megabytes
+// of it. So the page keeps ONE more frame of the same document, hidden, and only that one
+// runs mermaid. The diagram frames ask for their drawing, this module passes
 // the request to the hidden frame and the svg text back.
+//
+// THIS PAGE FETCHES MERMAID, the frame does not. A request from an opaque origin
+// carries no cookies, so a login proxy in front of the daemon refuses it; one from
+// here is an ordinary request of the web app, and the browser keeps the answer,
+// which it does not for an opaque origin. It is mermaid's own self-contained build,
+// a file of its own that is only ever text here: nothing imports it, this page
+// never runs it, and the frame that asks (`load`) gets it as `{ code }`.
 //
 // SECURITY: the hidden frame is `sandbox="allow-scripts"` with no
 // allow-same-origin, exactly like the visible ones, and is authenticated the
@@ -22,6 +29,8 @@
 // drawing gets a new one. Drawings are sent one at a time for that reason: only
 // the one being drawn has a clock running, and only it fails when it runs out.
 
+import mermaidUrl from "mermaid/dist/mermaid.min.js?url";
+
 const PROTOCOL = "kb-sketch/1";
 
 /**
@@ -31,7 +40,7 @@ const PROTOCOL = "kb-sketch/1";
  * this is far above that: giving up throws away a download still in progress.
  */
 export const RENDERER_START_MS = 60_000;
-/** How long one drawing may take, with the script its diagram type loads on first use. */
+/** How long one drawing may take. */
 export const DRAW_DEADLINE_MS = 30_000;
 
 const NOT_LOADED = "The diagram renderer did not load.";
@@ -66,6 +75,7 @@ interface Job {
 }
 interface RendererMessage {
   type?: unknown;
+  load?: unknown;
   ready?: unknown;
   failed?: unknown;
   rendered?: unknown;
@@ -86,7 +96,9 @@ function onMessage(e: MessageEvent): void {
   if (!frame || !e.source || e.source !== frame.contentWindow) return;
   const d = e.data as RendererMessage | null;
   if (!d || d.type !== PROTOCOL) return;
-  if (d.ready === true) {
+  if (d.load === true) {
+    void handOver(frame);
+  } else if (d.ready === true) {
     window.clearTimeout(startTimer);
     ready = true;
     for (const c of clients) {
@@ -100,6 +112,19 @@ function onMessage(e: MessageEvent): void {
   } else if (typeof d.rendered === "number" && d.rendered === running?.id) {
     if (typeof d.svg === "string") settle({ svg: d.svg });
     else settle({ error: typeof d.error === "string" ? d.error : "The diagram could not be drawn." });
+  }
+}
+
+/** Fetch mermaid and give it to `asking`, unless that frame has been given up on meanwhile. */
+async function handOver(asking: HTMLIFrameElement): Promise<void> {
+  try {
+    const r = await fetch(mermaidUrl);
+    // A login that ran out is answered with a page, not with a script.
+    if (!r.ok || !/javascript/.test(r.headers.get("content-type") ?? "")) throw new Error(NOT_LOADED);
+    const code = await r.text();
+    if (frame === asking) asking.contentWindow?.postMessage({ type: PROTOCOL, code }, "*");
+  } catch {
+    if (frame === asking) startFailed();
   }
 }
 
@@ -140,8 +165,8 @@ function ensureFrame(): void {
 }
 
 /**
- * The frame reported a failed load, or nothing in time. Everyone waiting is told;
- * a diagram that never had a renderer stays on the list, so the frame made for the
+ * Mermaid could not be fetched, or the frame could not run it, or the frame said
+ * nothing in time. Everyone waiting is told; a diagram that never had a renderer stays on the list, so the frame made for the
  * next one that asks still brings it back.
  */
 function startFailed(): void {

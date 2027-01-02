@@ -4798,13 +4798,9 @@ async fn spa_hashed_asset_served_with_immutable_cache() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert!(cache.contains("immutable"), "got cache-control={cache}");
-    // The sandboxed drawing frame loads its module graph from an opaque origin.
-    let acao = resp
-        .headers()
-        .get("access-control-allow-origin")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert_eq!(acao, "*", "hashed assets must be readable cross-origin");
+    // Nothing outside the web app reads the build output, the sandboxed drawing
+    // frame included.
+    assert!(resp.headers().get("access-control-allow-origin").is_none());
 }
 
 #[tokio::test]
@@ -4838,7 +4834,6 @@ async fn spa_sends_the_ready_copy_of_a_hashed_file_and_never_of_a_page() {
     // What describes the file is what the plain answer says.
     assert!(header("content-type").is_some_and(|ct| ct.starts_with("application/javascript")));
     assert!(header("cache-control").is_some_and(|c| c.contains("immutable")));
-    assert_eq!(header("access-control-allow-origin"), Some("*"));
     assert!(resp
         .headers()
         .get_all("vary")
@@ -4919,7 +4914,6 @@ async fn spa_root_asset_gets_short_cache() {
         cache.contains("max-age=3600") && !cache.contains("immutable"),
         "got cache-control={cache}"
     );
-    // Only the hashed build output is opened to other origins.
     assert!(resp.headers().get("access-control-allow-origin").is_none());
 }
 

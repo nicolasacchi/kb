@@ -40,9 +40,11 @@ describe("diffValue / encodeDiff golden table", () => {
     ["empty to emoji", "", "😀", 0, "😀"],
     ["deleting an emoji is ONE delete, not two", "😀", "", 1, ""],
     ["emoji after text", "a😀", "a", 1, ""],
+    ["an emoji of two code points is one letter", "ab\u2764\ufe0f", "ab", 1, ""],
+    ["a family of emoji is one letter", "ab\u{1f468}\u200d\u{1f469}", "ab", 1, ""],
     ["two different emoji never split a surrogate pair", "😀", "😁", 1, "😁"],
     ["precomposed e-acute vs e", "café", "cafe", 1, "e"],
-    ["decomposed e + accent is two code points", "café", "café", 2, "é"],
+    ["decomposed e + accent is one letter", "café", "café", 1, "é"],
     ["CJK replace", "你好", "你们", 1, "们"],
     ["CJK append", "你", "你好", 0, "好"],
     ["no change", "same", "same", 0, ""],
@@ -203,8 +205,8 @@ describe("core: every vs deferred across a composition", () => {
     const r = rig({ send: "every", sentinel: "none", attrs: "textarea" });
     expect(compose(r)).toEqual(["h", "e", "l"]);
     expect(r.sent.join("")).toBe("hel");
-    // the element is cleared only once the composition is over
-    expect(r.sets).toEqual([""]);
+    // the word stays in the element: the keyboard may still put another one in its place
+    expect(r.sets).toEqual([]);
   });
 
   it("deferred: nothing goes out until compositionend, then exactly one diff", () => {
@@ -224,12 +226,12 @@ describe("core: every vs deferred across a composition", () => {
     expect(r.sent).toHaveLength(2);
   });
 
-  it("a non-composing input is diffed and the element is reset after the send", () => {
+  it("a non-composing input is diffed and stays in the element", () => {
     const r = rig();
     r.input("a");
     expect(r.sent).toEqual(["a"]);
-    expect(r.sets).toEqual([""]);
-    r.input("b");
+    expect(r.sets).toEqual([]);
+    r.input("ab");
     expect(r.sent).toEqual(["a", "b"]);
   });
 
@@ -263,7 +265,7 @@ describe("core: sentinel", () => {
     const r = rig(z);
     r.input(`${SENTINEL}a`);
     expect(r.sent).toEqual(["a"]);
-    expect(r.sets).toEqual([SENTINEL]);
+    expect(r.sets).toEqual([]);
   });
 
   it("the sentinel is never restored inside a composition, only after it", () => {
@@ -327,9 +329,12 @@ describe("core: Enter and the key table", () => {
     // mid-composition the delete belongs to the IME and the diff
     expect(r.core.onBeforeInput({ inputType: "deleteContentBackward", data: null, isComposing: true })).toBe(false);
     r.core.onCompositionEnd({ data: "ab", value: "ab" });
-    // settled: the mirror is empty again, so the next delete is the empty case
+    // the word is still there: the browser deletes in it, and the diff sends the byte
+    expect(r.core.onBeforeInput({ inputType: "deleteContentBackward", data: null, isComposing: false })).toBe(false);
+    r.input("a", "deleteContentBackward");
+    r.input("", "deleteContentBackward");
     expect(r.core.onBeforeInput({ inputType: "deleteContentBackward", data: null, isComposing: false })).toBe(true);
-    expect(r.sent).toEqual(["\x7f", "ab", "\x7f"]);
+    expect(r.sent).toEqual(["\x7f", "ab", "\x7f", "\x7f", "\x7f"]);
   });
 });
 
@@ -638,7 +643,7 @@ describe("PHIN2 core: sticky Ctrl", () => {
     r.core.onCompositionEnd({ data: "ab", value: "ab" });
     expect(r.sent).toEqual(["ab"]);
     expect(r.mods.getState()).toBe("armed");
-    r.type("c");
+    r.type("abc");
     expect(r.sent).toEqual(["ab", "\x03"]);
     expect(r.mods.getState()).toBe("off");
   });
@@ -724,12 +729,14 @@ describe("PHIN2 core: the typed /bg guard", () => {
     const confirm = vi.fn(async () => true);
     const r = rig2({ harness: "claude", confirm });
     r.type("/bgx");
-    r.core.onBeforeInput({ inputType: "deleteContentBackward", data: null, isComposing: false });
-    // the element is empty again, so the backspace is ours to send
+    // the browser deletes in the element, whichever event the keyboard sends first
+    expect(r.core.onBeforeInput({ inputType: "deleteContentBackward", data: null, isComposing: false })).toBe(false);
+    r.type("/bg", "deleteContentBackward");
     expect(r.line.text()).toBe("/bg");
-    r.key("Backspace");
+    expect(r.key("Backspace")).toBe(false);
+    r.type("/b", "deleteContentBackward");
     expect(r.line.text()).toBe("/b");
-    r.type("g");
+    r.type("/bg");
     expect(r.line.text()).toBe("/bg");
     r.core.onKeyDown({ key: "c", keyCode: 0, ctrlKey: true, altKey: false, metaKey: false, isComposing: false });
     expect(r.line.text()).toBe("");
@@ -973,5 +980,197 @@ describe("the agent's own chords from a hardware keyboard", () => {
     r.tick(20);
     expect(r.core.onBeforeInput({ inputType: "insertLineBreak", data: null, isComposing: false })).toBe(true);
     expect(r.sent).toEqual(["hi", "\x1b[13;5u"]);
+  });
+});
+
+describe("the keyboard puts another word in the place of the one before the caret", () => {
+  /** What a browser does: the text it changes is the element's, and a key it is left with changes it too. */
+  function field(opts: { variant?: ProxyVariant; accept?: () => boolean; hold?: (d: string) => boolean } = {}) {
+    const sent: string[] = [];
+    const el = { value: "" };
+    const mods = createStickyMods(() => 0);
+    const line = createDirectLine();
+    const core = createProxyCore({
+      send: (d) => {
+        if (opts.accept && !opts.accept()) return false;
+        sent.push(d);
+        return true;
+      },
+      ...(opts.hold ? { hold: opts.hold } : {}),
+      variant: opts.variant ?? DEFAULT_VARIANT,
+      setValue: (v) => {
+        el.value = v;
+      },
+      getValue: () => el.value,
+      mods,
+      line,
+    });
+    el.value = core.initialValue;
+    const now = (value: string, inputType: string): void => {
+      el.value = value;
+      core.onInput({ value, inputType, data: null, isComposing: core.composing });
+    };
+    const type = (text: string): void => {
+      for (const ch of text) now(el.value + ch, "insertText");
+    };
+    /** The last `n` characters are replaced; fewer when the element has fewer, as in a browser. */
+    const replace = (n: number, text: string): void => now(el.value.slice(0, Math.max(0, el.value.length - n)) + text, "insertReplacementText");
+    const key = (k: string): void => {
+      const took = core.onKeyDown({ key: k, keyCode: 0, ctrlKey: false, altKey: false, metaKey: false, isComposing: false });
+      if (!took && k === "Backspace") now(el.value.slice(0, -1), "deleteContentBackward");
+    };
+    /** What a line editor shows after all that was sent. */
+    const shown = (): string => {
+      const out: string[] = [];
+      for (const ch of sent.join("")) {
+        if (ch === "\x7f") out.pop();
+        else out.push(ch);
+      }
+      return out.join("");
+    };
+    return { core, sent, el, mods, line, type, replace, key, shown };
+  }
+
+  it("the same letter with an accent takes the place of the plain one", () => {
+    const r = field();
+    r.type("e");
+    r.replace(1, "è");
+    expect(r.sent).toEqual(["e", "\x7fè"]);
+    expect(r.shown()).toBe("è");
+  });
+
+  it("a word that begins otherwise, after other words, and one that only goes on", () => {
+    const r = field();
+    r.type("vado perche");
+    r.replace(6, "perché ");
+    expect(r.shown()).toBe("vado perché ");
+    r.type("piu");
+    r.replace(3, "Più ");
+    r.type("ta");
+    r.replace(2, "tardi ");
+    expect(r.shown()).toBe("vado perché Più tardi ");
+  });
+
+  it("with the sentinel, and for a word that was composed", () => {
+    const z = field({ variant: { send: "every", sentinel: "zwsp", attrs: "textarea" } });
+    z.type("e");
+    z.replace(1, "è");
+    expect(z.shown()).toBe("è");
+    const c = field();
+    c.core.onCompositionStart();
+    c.type("cosi");
+    c.core.onCompositionEnd({ data: "cosi", value: c.el.value });
+    c.replace(4, "così");
+    expect(c.shown()).toBe("così");
+  });
+
+  it("Backspace takes one letter at a time, in the word and beyond it", () => {
+    const r = field();
+    r.type("ab");
+    for (let i = 0; i < 3; i += 1) r.key("Backspace");
+    expect(r.sent).toEqual(["a", "b", "\x7f", "\x7f", "\x7f"]);
+    expect(r.el.value).toBe("");
+  });
+
+  it("nothing of it is left after an Enter, a key that moves, a paste or a latched Ctrl", () => {
+    for (const leave of [
+      (r: ReturnType<typeof field>) => r.key("Enter"),
+      (r: ReturnType<typeof field>) => r.key("ArrowLeft"),
+      (r: ReturnType<typeof field>) => r.key("Tab"),
+      (r: ReturnType<typeof field>) => void r.core.onPaste("x", false),
+      (r: ReturnType<typeof field>) => r.line.elsewhere(),
+      (r: ReturnType<typeof field>) => {
+        r.mods.tap();
+        r.type("c");
+      },
+    ]) {
+      const r = field();
+      r.type("word");
+      leave(r);
+      expect(r.el.value).toBe("");
+      const before = r.sent.length;
+      r.type("n");
+      expect(r.sent.slice(before)).toEqual(["n"]);
+    }
+  });
+
+  it("a message sent beside the field ends the word too", () => {
+    const r = field();
+    r.line.configure("omp", null, "beside-1");
+    r.type("word");
+    lineFact.moved("beside-1");
+    expect(r.el.value).toBe("");
+    lineFact.clear("beside-1");
+  });
+
+  it("an Enter inside a composition leaves the element alone until the composition ends", () => {
+    const r = field();
+    r.line.configure("omp", null, "beside-2");
+    r.core.onCompositionStart();
+    r.type("ciao");
+    r.core.onBeforeInput({ inputType: "insertLineBreak", data: null, isComposing: true });
+    expect(r.el.value).toBe("ciao");
+    r.core.onCompositionEnd({ data: "ciao", value: r.el.value });
+    expect(r.el.value).toBe("");
+    expect(r.sent.join("")).toBe("ciao\r");
+    lineFact.clear("beside-2");
+  });
+
+  it("text that could not be sent is not lost by a key that could", () => {
+    let live = true;
+    const r = field({ accept: () => live });
+    r.type("a");
+    live = false;
+    r.type("b");
+    live = true;
+    r.key("Tab");
+    r.type("c");
+    expect(r.sent).toEqual(["a", "\t", "bc"]);
+  });
+
+  it("text that was kept while the connection was away is not taken for text the program has", () => {
+    let live = false;
+    const r = field({ accept: () => live, hold: () => true });
+    r.type("e");
+    live = true;
+    r.line.elsewhere();
+    r.replace(1, "è");
+    expect(r.sent).toEqual(["è"]);
+  });
+
+  it("an Enter that waited for an answer does not spoil the next word", async () => {
+    let yes!: (v: boolean) => void;
+    const r = field();
+    r.line.configure("claude", () => new Promise<boolean>((res) => (yes = res)), "beside-3");
+    r.core.onCompositionStart();
+    r.type("/bg");
+    r.core.onBeforeInput({ inputType: "insertLineBreak", data: null, isComposing: true });
+    // The dialog takes the focus.
+    r.core.reset();
+    yes(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    const before = r.sent.length;
+    r.type("e");
+    r.replace(1, "è");
+    expect(r.sent.slice(before)).toEqual(["e", "\x7fè"]);
+    lineFact.clear("beside-3");
+  });
+
+  it("a long line does not stay for ever: dropped at a space, and at the latest at 400 characters", () => {
+    const r = field();
+    r.type("x".repeat(130));
+    expect(r.el.value).toHaveLength(130);
+    r.type(" ");
+    expect(r.el.value).toBe("");
+    r.type("y".repeat(401));
+    expect(r.el.value).toBe("");
+    expect(r.shown()).toBe(`${"x".repeat(130)} ${"y".repeat(401)}`);
+  });
+
+  it("the password field keeps nothing", () => {
+    const r = field({ variant: { ...DEFAULT_VARIANT, attrs: "input-password" } });
+    r.type("a");
+    expect(r.el.value).toBe("");
   });
 });

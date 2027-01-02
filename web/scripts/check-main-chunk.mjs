@@ -7,7 +7,9 @@
 // shared preload helper into the 3 MB mermaid chunk, so every route chunk
 // carried a hard `import "./mermaid-*.js"` and the shell paid for a diagram
 // renderer it never calls. That property used to be a comment; this makes it
-// a failing build.
+// a failing build. Mermaid is now one file that only the sketch frame runs, as
+// text (components/slate/sketchRenderer.ts); a second one means that something
+// imports the package and the build carries it twice.
 //
 // KaTeX (CVRICH1) is the same promise for the Conversation view's math: the
 // renderer, remark-math and rehype-katex load through the one `import()` in
@@ -23,7 +25,7 @@
 // How: walk the STATIC import closure (plus modulepreload links) of
 // dist/index.html. Each library is identified by CONTENT, not by chunk name
 // (names are bundler-chosen): mermaid is the chunk(s) under dist/assets that
-// carry the `mermaidAPI` export, KaTeX the chunk(s) that carry the prefix of
+// carry the `mermaidAPI` name, KaTeX the chunk(s) that carry the prefix of
 // its parse-error message, Markdown the one with a construct list of micromark,
 // xterm the one with the class name of its accessibility tree. None of them may
 // be in the shell's static closure.
@@ -38,7 +40,7 @@ import { brotliCompressSync, constants } from "node:zlib";
 const DIST = process.argv[2] ?? "dist";
 // `marker` must survive minification; `hint` names what to look at when it is gone.
 const LAZY_ONLY = [
-  { name: "mermaid", marker: "mermaidAPI", hint: "did its export name change?" },
+  { name: "mermaid", marker: "mermaidAPI", hint: "did its export name change?", files: 1 },
   { name: "KaTeX", marker: "KaTeX parse error: ", hint: "did its parse-error message change?" },
   // THEMES: the names and samples of all the themes are for the picker; a page needs only `themes/index.gen.ts`.
   { name: "the theme catalogue", marker: "omp classic", hint: "did that theme leave the registry?" },
@@ -110,10 +112,17 @@ const assets = readdirSync(join(DIST, "assets"))
     return { rel, src: readFileSync(join(DIST, rel), "utf8") };
   });
 
-for (const { name, marker, hint, apart } of LAZY_ONLY) {
-  const chunks = assets.filter((a) => a.src.includes(marker)).map((a) => a.rel);
+for (const { name, marker, hint, apart, files } of LAZY_ONLY) {
+  // Mermaid's self-contained build carries its own copy of other libraries; it must not stand in for ours.
+  const chunks = assets
+    .filter((a) => a.src.includes(marker) && (name === "mermaid" || !a.src.includes("mermaidAPI")))
+    .map((a) => a.rel);
   if (chunks.length === 0) {
     console.error(`::error::check-main-chunk: no chunk under dist/assets contains "${marker}"; the guard cannot find ${name} (${hint})`);
+    process.exit(1);
+  }
+  if (files !== undefined && chunks.length !== files) {
+    console.error(`::error::check-main-chunk: ${name} is in ${chunks.length} files, not ${files}: ` + chunks.join(", "));
     process.exit(1);
   }
   const leaked = chunks.filter((f) => shell.has(f));

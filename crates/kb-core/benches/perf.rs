@@ -8,8 +8,9 @@
 //! this bench, then `git checkout main -- crates/kb-core/src/parser.rs`,
 //! re-run, and diff the reported times.
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, Criterion};
 use kb_core::{links, parser};
+use std::hint::black_box;
 
 /// Representative artifact: real heading hierarchy, tag/category metas,
 /// inline + external scripts (exercises the has_script + js_total single

@@ -216,17 +216,17 @@ async function preview(page: Page, info: TestInfo, name: string): Promise<void> 
 test.describe("CVRICH1 dialect desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
-  // The server contract the mermaid figure stands on: its frame is `sandbox="allow-scripts"`, so it has an
-  // opaque origin and its module graph is a CORS-mode load (Origin: null) of the daemon's own hashed assets.
-  test("the sketch frame's entry script is served to an opaque origin (access-control-allow-origin: *)", async ({ request }) => {
-    const html = await request.get(`${BASE}/sketch.html`);
-    expect(html.status()).toBe(200);
-    const tags = (await html.text()).match(/<script\b[^>]*>/g) ?? [];
-    const entry = tags.filter((t) => /\btype="module"/.test(t)).map((t) => /\bsrc="([^"]+)"/.exec(t)?.[1]).find(Boolean);
-    expect(entry, "sketch.html names a module entry script").toBeTruthy();
-    const js = await request.get(new URL(entry!, BASE).toString(), { headers: { Origin: "null" } });
-    expect(js.status()).toBe(200);
-    expect(js.headers()["access-control-allow-origin"]).toBe("*");
+  // What the mermaid figure stands on: its frame is `sandbox="allow-scripts"`, so it has an opaque origin and
+  // whatever it asked for would go out without cookies. Its page therefore comes complete.
+  test("the sketch frame's page carries its script and names no other file", async ({ request }) => {
+    const r = await request.get(`${BASE}/sketch.html`);
+    expect(r.status()).toBe(200);
+    expect(r.headers()["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
+    expect(r.headers()["cache-control"]).toBe("no-cache");
+    const html = await r.text();
+    expect(html.match(/<script\b[^>]*>/g)).toEqual(['<script type="module">']);
+    expect(html).toContain("kb-sketch/1");
+    expect(html).not.toMatch(/<link\b|\bsrc=|\bimport\b/);
   });
 
   test("the work fold, Thinking, directives, figures and math render and behave", async ({ page }, info) => {

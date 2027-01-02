@@ -1552,6 +1552,21 @@ test.describe("PHIN0 phone direct typing @phone", () => {
     expect(typed(stats)).toBe("world");
   });
 
+  test("a suggestion takes the place of the letter before the caret, and Backspace still deletes one", async ({ page }) => {
+    const stats = await direct(page, true);
+    await tapGrid(page);
+    await expect(page.locator(PROXY)).toBeFocused();
+    await page.keyboard.insertText("e");
+    await page.evaluate(() => {
+      const el = document.querySelector("[data-kb-term-input]") as HTMLTextAreaElement;
+      el.setRangeText("\u00e8", Math.max(0, el.value.length - 1), el.value.length, "end");
+      el.dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText", bubbles: true }));
+    });
+    await expect.poll(() => typed(stats)).toBe("e\x7f\u00e8");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => typed(stats)).toBe("e\x7f\u00e8\x7f");
+  });
+
   test("Backspace is a DEL byte", async ({ page }) => {
     const stats = await direct(page, true);
     await tapGrid(page);

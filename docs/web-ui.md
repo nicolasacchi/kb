@@ -343,18 +343,16 @@ Markdown or xterm is in the shell's static files. The upshot: the initial entry 
 (was ~1.3 MB) and the heavy editors/renderer (CodeMirror, react-markdown)
 load only on the detail/notes routes that use them.
 
-There is a **second Vite entry**, `web/sketch.html` → `dist/sketch.html`
-(`build.rollupOptions.input.sketch`). It is the slate board's drawing
-frame: it is loaded ONLY by URL, into an `<iframe sandbox="allow-scripts">`,
-and it is the one entry that reaches mermaid (on demand, once per page). Because
-mermaid is reachable only from `src/sketch/` and never imported by the SPA, it (~3 MB
-unminified across its lazy per-diagram chunks) stays entirely out of the
-`main` graph — verify with `grep -o 'href="/assets/[^"]*"' dist/index.html`,
-which lists only `preload-helper`, `react-vendor`, `tanstack` and the CSS.
-Mermaid is deliberately given **no** `manualChunks` bucket: naming one makes
-Rollup hoist Vite's shared `__vite__preload` helper into it, at which point
-every route chunk carries a hard `import "./mermaid-*.js"` and the shell
-pays for a renderer it never calls.
+There is a **second Vite entry**, `web/src/sketch/main.ts`, which the build puts
+into `web/sketch.html` → `dist/sketch.html` (`inlineSketch` in
+`web/vite.config.ts`). It is the slate board's drawing frame: it is loaded ONLY
+by URL, into an `<iframe sandbox="allow-scripts">`, and it is where mermaid runs.
+Mermaid is not in any chunk. Its own self-contained build is copied to
+`dist/assets/` as one file (~5.8 MB, 1.3 MB as brotli), which the page fetches when the
+first diagram is drawn and hands to the frame as text (see
+[web-internals.md](web-internals.md)). Never `import` mermaid anywhere: that
+bundles it a second time, and `web/scripts/check-main-chunk.mjs` fails the build
+when mermaid is in more than one file or in the shell's static graph.
 
 ## Gallery
 

@@ -365,6 +365,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       line.reset();
       mods.release();
     }
+    // What was typed meanwhile is kept apart (HeldText): the program has none of it, so nothing of it can be replaced there.
+    if (!wasLive.current && live) line.elsewhere();
     wasLive.current = live;
   }, [stream.phase, line, mods]);
   // PHINPREF: turning the pref off drops what the proxy armed (the latch) and forgets the typed-line mirror.
@@ -437,7 +439,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     if (findOpen && ownScreen && altStateOf(termRef.current).alt) setAltNote(findScreenNote(agent));
   }, [findOpen, ownScreen, agent]);
   const readAltState = useCallback(() => altStateOf(termRef.current), []);
-  const sendAlt = useCallback((bytes: string): void => void sendInput?.(bytes), [sendInput]);
+  // Bytes that do not come from the typing field: a tap, a swipe, a row of the More sheet. They can move the cursor.
+  const beside = useCallback((sent: boolean | undefined): boolean => {
+    if (sent === true) line.elsewhere();
+    return sent === true;
+  }, [line]);
+  const sendAlt = useCallback((bytes: string): void => void beside(sendInput?.(bytes)), [sendInput, beside]);
   useEffect(() => {
     if (fs.on) setFsNote(null);
   }, [fs.on]);
@@ -719,8 +726,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
               const sent = props.heldInput?.send() ?? null;
               // The guard of a typed `/bg` reads the line as if it had been typed now.
               if (sent !== null) line.feed(sent.replace(/\s*\n\s*/g, " "));
+              line.elsewhere();
             }}
-            onDiscard={props.heldInput.discard}
+            onDiscard={() => {
+              props.heldInput?.discard();
+              line.elsewhere();
+            }}
           />
         ) : null}
         <WaitingText waiting={props.waitingInput} phase={stream.phase} />
@@ -778,8 +789,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           endPending={props.endPending}
           viewItems={props.viewItems}
           menuItems={menuItems}
-          expand={expand}
-          extraKeys={props.extraKeys}
+          expand={expand && { ...expand, send: () => beside(expand.send()) }}
+          extraKeys={props.extraKeys && { ...props.extraKeys, send: (...a) => beside(props.extraKeys?.send(...a)) }}
         />
       ) : null}
     </div>

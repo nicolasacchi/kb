@@ -10,8 +10,8 @@ import { connectRenderer } from "./sketchRenderer";
 // that parses attacker-shaped text (a post body written by another session);
 // running it inside the SPA document would mean adding a raw-SVG sink to the
 // page that deliberately has none (CommentBody's "no rehype-raw" posture).
-// So mermaid lives in its OWN Vite entry (`web/sketch.html` +
-// `src/sketch/main.ts`) and the SPA never imports it.
+// So mermaid runs only in `web/sketch.html` (+ `src/sketch/main.ts`, a
+// Vite entry of its own) and the SPA never imports it.
 //
 // The handshake, exactly as §9's last lines pin it:
 //   frame → parent  { type: "kb-sketch/1", ready: true }
@@ -26,7 +26,7 @@ import { connectRenderer } from "./sketchRenderer";
 // `event.source === iframe.contentWindow` — a window reference no other
 // document can forge.
 //
-// This frame shows a diagram; it does not load mermaid. The page's ONE renderer
+// This frame shows a diagram; it does not run mermaid. The page's ONE renderer
 // (sketchRenderer.ts, a hidden frame of the same sandboxed document) draws for
 // all of them, and this component passes the messages between the two:
 //   frame → parent  { want: true }            answered { renderer: true } once
@@ -74,7 +74,7 @@ export default function Sketch({
   /// The frame's accessible title, when the caller has a better one than `seq`.
   title?: string;
   /// "ready" once, on the frame's first ready message; "drawn" on every
-  /// height report. A frame whose scripts never load reports neither, which
+  /// height report. A frame that never comes up reports neither, which
   /// is how a caller tells. Reported only: nothing here depends on it.
   onState?: (state: SketchState) => void;
 }) {

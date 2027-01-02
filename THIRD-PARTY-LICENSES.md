@@ -9,7 +9,7 @@ binaries and the full text of each license that governs them.
 
 ## Overview
 
-- MIT License: 568
+- MIT License: 569
 - Apache License 2.0: 94
 - ISC License: 24
 - Unicode License v3: 24
@@ -4141,7 +4141,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [mio 1.2.0](https://github.com/tokio-rs/mio)
+- [mio 1.2.6](https://github.com/tokio-rs/mio)
 
 ```
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -5602,7 +5602,7 @@ THE SOFTWARE.
 
 Used by:
 
-- [reqwest 0.13.5](https://github.com/seanmonstar/reqwest)
+- [reqwest 0.13.6](https://github.com/seanmonstar/reqwest)
 
 ```
 Copyright (c) 2016-2026 Sean McArthur
@@ -7332,6 +7332,7 @@ Used by:
 
 - [tower-http 0.5.2](https://github.com/tower-rs/tower-http)
 - [tower-http 0.6.10](https://github.com/tower-rs/tower-http)
+- [tower-http 0.7.1](https://github.com/tower-rs/tower-http)
 
 ```
 Copyright (c) 2019-2021 Tower Contributors
@@ -7948,7 +7949,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [hyper-util 0.1.20](https://github.com/hyperium/hyper-util)
+- [hyper-util 0.1.23](https://github.com/hyperium/hyper-util)
 
 ```
 Copyright (c) 2023-2025 Sean McArthur
@@ -9815,7 +9816,7 @@ SOFTWARE.
 
 Used by:
 
-- [mdns-sd 0.21.7](https://github.com/keepsimple1/mdns-sd)
+- [mdns-sd 0.23.1](https://github.com/keepsimple1/mdns-sd)
 
 ```
 MIT License
@@ -10185,7 +10186,7 @@ Used by:
 
 - [tokio-stream 0.1.19](https://github.com/tokio-rs/tokio)
 - [tokio-util 0.7.20](https://github.com/tokio-rs/tokio)
-- [tokio 1.54.2](https://github.com/tokio-rs/tokio)
+- [tokio 1.55.1](https://github.com/tokio-rs/tokio)
 
 ```
 MIT License

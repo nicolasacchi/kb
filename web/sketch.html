@@ -5,10 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- The SECOND Vite entry (vite.config.ts build.rollupOptions.input).
          Loaded ONLY inside `<iframe sandbox="allow-scripts">`, so it has an
-         opaque origin: no cookies, no storage, no parent DOM. As a diagram's own
-         frame it only shows a drawing; as `#renderer`, the page's one hidden
-         frame, it loads mermaid and draws for all of them. The SPA bundle never
-         carries mermaid. -->
+         opaque origin: no cookies, no storage, no parent DOM. Without cookies a
+         login proxy refuses whatever it asks for, so it asks for nothing: the
+         build puts the script below into the page, and the page around it hands
+         over mermaid. As a diagram's own frame it only shows a drawing; as
+         `#renderer`, the page's one hidden frame, it draws for all of them. -->
     <title>sketch</title>
     <style>
       :root { color-scheme: light dark; }

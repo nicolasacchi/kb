@@ -1,6 +1,7 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 
@@ -36,6 +37,34 @@ function gitSha(): string {
   }
 }
 
+// dist/sketch.html with its script inside. The page is only ever framed with an
+// opaque origin, and a script it asked for would be fetched without cookies: a
+// login proxy in front of the daemon answers that with its login page. The build
+// fails when the script needs a second file, which would be such a request.
+function inlineSketch(): Plugin {
+  const TAG = '<script type="module" src="/src/sketch/main.ts"></script>';
+  return {
+    name: "kb-inline-sketch",
+    apply: "build",
+    enforce: "post",
+    generateBundle(_options, bundle) {
+      const entry = Object.values(bundle).find((f) => f.type === "chunk" && f.isEntry && f.name === "sketch");
+      if (entry?.type !== "chunk") return this.error("no chunk for the sketch entry");
+      const needs = [...entry.imports, ...entry.dynamicImports];
+      if (needs.length > 0) return this.error(`the sketch frame's script must be one file; it imports ${needs.join(", ")}`);
+      if (/<\/script|<!--/i.test(entry.code)) return this.error("the sketch frame's script would end its own <script> tag");
+      const html = readFileSync(resolve(__dirname, "sketch.html"), "utf8");
+      if (!html.includes(TAG)) return this.error(`sketch.html has no ${TAG}`);
+      delete bundle[entry.fileName];
+      this.emitFile({
+        type: "asset",
+        fileName: "sketch.html",
+        source: html.replace(TAG, () => `<script type="module">${entry.code}</script>`),
+      });
+    },
+  };
+}
+
 // kb SPA build. Output goes into web/dist; the daemon serves it via
 // ServeDir at "/". `base: "/"` keeps asset paths absolute so artifact
 // subdomains (`<id>.artifacts.localhost`) don't break when the SPA
@@ -43,7 +72,7 @@ function gitSha(): string {
 // default (4737) +1 so `npm run dev` and `kb daemon` can run side by
 // side without colliding.
 //
-// Two build entries:
+// Three build entries:
 //   - main      → dist/assets/main-<hash>.js  (the React SPA shell)
 //   - annotate  → dist/annotate.js            (the in-iframe annotator;
 //                                              no hash so the daemon's
@@ -51,7 +80,8 @@ function gitSha(): string {
 //                                              resolves via direct name)
 //   - sketch    → dist/sketch.html            (SL4 — the slate board's
 //                                              mermaid frame; sandboxed,
-//                                              opaque origin, never
+//                                              opaque origin, its script
+//                                              inside the page, never
 //                                              imported by the SPA)
 //
 // The annotator must stay tiny (CI fails the build if `dist/annotate.js`
@@ -68,7 +98,7 @@ function gitSha(): string {
 // tests/e2e/annotator-bundle-isolation.spec.ts (e2e job only) — keep the
 // source IIFE.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), inlineSketch()],
   base: "/",
   // CodeMirror 6 breaks subtly if two copies of @codemirror/state (or
   // @lezer/common) load — extensions/tags from one instance are unrecognised
@@ -101,13 +131,12 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, "index.html"),
         annotate: resolve(__dirname, "src/scripts/annotate.ts"),
-        // SL4 — the slate board's sandboxed drawing frame. Its own HTML
-        // entry (dist/sketch.html) because it is loaded by URL into an
-        // `<iframe sandbox="allow-scripts">` with no allow-same-origin, and
-        // because it bundles mermaid: keeping it OUT of the `main` graph is
-        // what stops the SPA shell paying for a diagram renderer it never
-        // calls. Rollup emits it as its own chunk under assets/.
-        sketch: resolve(__dirname, "sketch.html"),
+        // SL4 — the script of the slate board's sandboxed drawing frame,
+        // loaded by URL into an `<iframe sandbox="allow-scripts">` with no
+        // allow-same-origin. `inlineSketch` above puts it into
+        // dist/sketch.html. Not the page itself: Vite adds a preload helper
+        // shared with `main` to an HTML entry, a second file.
+        sketch: resolve(__dirname, "src/sketch/main.ts"),
       },
       output: {
         entryFileNames: (chunkInfo) =>
@@ -126,18 +155,15 @@ export default defineConfig({
         // `annotate` entry and the SharedWorker import none of this, so the
         // 12 KiB annotate.js CI guard is unaffected.
         //
-        // SL4 — mermaid is deliberately in NO group. Naming a bucket for it
-        // was tried and reverted: a forced chunk makes the bundler hoist
-        // Vite's shared `__vite__preload` helper into whichever group chunk
-        // it visits first, and with a `mermaid` bucket that was the 3.1 MB
-        // mermaid chunk — every SPA route chunk then carried a hard
-        // `import "./mermaid-*.js"`. Left to the default algorithm mermaid is
-        // reachable ONLY through the second HTML entry, by the one `import()` in
-        // `src/sketch/renderer.ts`.
-        // That used to be a comment; `web/scripts/check-main-chunk.mjs` (a step
-        // of `npm run build`, so `just ci-spa` and the web CI jobs run it) now fails the build if the mermaid chunk (found
-        // by its mermaidAPI export, not by size) is in the shell's static
-        // import closure.
+        // SL4 — mermaid is in no chunk at all. Its own self-contained build is
+        // copied to assets/ as a file (the one `?url` import in
+        // `src/components/slate/sketchRenderer.ts`) and run only inside the
+        // sketch frame. Nothing may `import` mermaid itself: that would bundle
+        // it a second time. `web/scripts/check-main-chunk.mjs` (a step of
+        // `npm run build`, so `just ci-spa` and the web CI jobs run it) fails
+        // the build if a chunk with mermaid in it (found by its mermaidAPI
+        // export, not by size) is in the shell's static import closure, or if
+        // there is more than the one file.
         //
         // CVRICH1 - KaTeX is in NO group either, for the same reason, and the
         // `markdown` group steps around the math stack: its pattern matches
