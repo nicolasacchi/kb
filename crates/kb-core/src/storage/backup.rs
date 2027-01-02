@@ -681,8 +681,14 @@ fn newest_mtime<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<SystemT
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     for entry in walkdir::WalkDir::new(src) {
-        let entry =
-            entry.map_err(|e| std::io::Error::other(format!("walk {}: {e}", src.display())))?;
+        // Keep the kind: a path that vanished mid-walk is `NotFound`, which
+        // `copy_lance_dir` answers by copying the table again.
+        let entry = entry.map_err(|e| {
+            let kind = e
+                .io_error()
+                .map_or(std::io::ErrorKind::Other, |io| io.kind());
+            std::io::Error::new(kind, format!("walk {}: {e}", src.display()))
+        })?;
         let rel = entry
             .path()
             .strip_prefix(src)
@@ -700,9 +706,9 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Top-level entries of a lance dataset in COPY order: every metadata
-/// entry (`_versions/`, `_transactions/`, `_deletions/`, `_indices/`, …)
-/// first, `data/` last.
+/// Top-level entries of a lance dataset in COPY order: the manifests
+/// (`_versions/`) first, then the other metadata (`_transactions/`,
+/// `_deletions/`, `_indices/`, …), `data/` last.
 ///
 /// The dataset is copied while the daemon may be committing. Data files
 /// are immutable and a manifest only names files that already exist, so
@@ -719,7 +725,12 @@ pub fn lance_copy_order(src: &Path) -> Result<Vec<PathBuf>> {
         .collect();
     entries.sort_by_key(|p| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        (name == "data", name.to_string())
+        let rank = match name {
+            "_versions" => 0,
+            "data" => 2,
+            _ => 1,
+        };
+        (rank, name.to_string())
     });
     Ok(entries)
 }
@@ -768,7 +779,35 @@ pub async fn verify_staged_lance_data_files(lance_root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How often one table is copied when the daemon tidies it mid-copy.
+const LANCE_COPY_ATTEMPTS: u32 = 4;
+
+/// Copy a kb's lance root: each `<table>.lance` metadata first, `data/` last
+/// (see [`lance_copy_order`]), and again from the start when a file of it
+/// vanished under the copy.
 fn copy_lance_dir(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in lance_copy_order(src)? {
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        let target = dst.join(name);
+        if entry.is_dir() {
+            again_when_moved(LANCE_COPY_ATTEMPTS, || {
+                // A half copy must not be mixed with the next one.
+                if target.exists() {
+                    std::fs::remove_dir_all(&target)?;
+                }
+                copy_lance_table(&entry, &target)
+            })?;
+        } else {
+            std::fs::copy(&entry, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_lance_table(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in lance_copy_order(src)? {
         let Some(name) = entry.file_name() else {
@@ -782,6 +821,24 @@ fn copy_lance_dir(src: &Path, dst: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Run `copy` until it ends, at most `attempts` times. Only `NotFound` is
+/// worth another try: optimizing a table removes the index folders and data
+/// files it replaced, so a copy that lists them first can find them gone.
+/// Any other error, and the last `NotFound`, is returned as it is.
+fn again_when_moved(attempts: u32, mut copy: impl FnMut() -> Result<()>) -> Result<()> {
+    let mut left = attempts;
+    loop {
+        left = left.saturating_sub(1);
+        match copy() {
+            Err(crate::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound && left > 0 => {
+                tracing::info!(error = %e, left, "a table changed while it was copied; copying it again");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Pack `top_level` (names relative to `staging`) into `out` with `tar`
@@ -2032,6 +2089,52 @@ mod tests {
         let versions = names.iter().position(|n| n == "_versions").unwrap();
         let data = names.iter().position(|n| n == "data").unwrap();
         assert!(versions < data, "{names:?}");
+        assert_eq!(versions, 0, "a manifest names indexes too: {names:?}");
+    }
+
+    /// A table the daemon tidied mid-copy is copied again; another error, or
+    /// one that stays, is returned.
+    #[test]
+    fn a_copy_is_repeated_only_when_a_file_vanished() {
+        let io = |kind: std::io::ErrorKind| crate::Error::Io(std::io::Error::new(kind, "x"));
+        let mut runs = 0;
+        again_when_moved(4, || {
+            runs += 1;
+            if runs < 3 {
+                Err(io(std::io::ErrorKind::NotFound))
+            } else {
+                Ok(())
+            }
+        })
+        .expect("the third copy is whole");
+        assert_eq!(runs, 3);
+
+        let mut runs = 0;
+        again_when_moved(2, || {
+            runs += 1;
+            Err(io(std::io::ErrorKind::NotFound))
+        })
+        .expect_err("it never settles");
+        assert_eq!(runs, 2);
+
+        let mut runs = 0;
+        again_when_moved(4, || {
+            runs += 1;
+            Err(io(std::io::ErrorKind::PermissionDenied))
+        })
+        .expect_err("not a moved file");
+        assert_eq!(runs, 1);
+    }
+
+    /// The kind survives the walk, or the copy above would never be repeated.
+    #[test]
+    fn a_folder_that_is_gone_is_reported_as_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = copy_dir(&tmp.path().join("gone"), &tmp.path().join("to")).unwrap_err();
+        assert!(
+            matches!(&err, crate::Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "{err:?}"
+        );
     }
 
     /// A3-8 — a staged manifest naming a data file the copy missed fails the
