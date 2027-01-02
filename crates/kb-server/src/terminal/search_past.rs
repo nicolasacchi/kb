@@ -149,7 +149,7 @@ pub async fn search(
     };
     let rule = project_rule(&state).await;
     let everything = SessionScope::default();
-    let found = past_names::find(&state, &text, &asked, &everything, &rule).await;
+    let found = past_names::find(&state, &text, &asked, &everything, &rule, MAX_SESSIONS).await;
     let Some(found) = found.filter(|f| !f.silent) else {
         return no_store(error_to_problem_json(&kb_core::Error::Internal(
             anyhow::anyhow!("the past conversations could not be searched"),

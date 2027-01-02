@@ -178,6 +178,8 @@ hex = "0.4"
 # Both already in the graph (base64 via reqwest/datafusion, blake3 via lance).
 base64 = "0.23"
 blake3 = "1"
+# The blocks of `said.db`. Already in the graph (lance, kb-code).
+zstd = "0.13"
 toml = "1"
 # Format-preserving TOML editor — kb-server's PATCH /api/config splices
 # individual fields without clobbering the operator's comments/ordering.

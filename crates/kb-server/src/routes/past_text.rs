@@ -5,11 +5,15 @@
 //!
 //! Two steps. The word lane over the captures names the conversations that may
 //! hold the words, each once: by its newest capture, a chain of parts as one, a
-//! helper under the conversation it worked for (invariant #11). The lane holds
-//! only a part of a long transcript; where the index of all that was said is kept
-//! ([`crate::said`]), it names others, and those first. The captures themselves are
-//! then read, best match first, until [`READ_TIME`] is over. No model has a part in
-//! it.
+//! helper under the conversation it worked for (invariant #11). The captures
+//! themselves are then read, best match first, until [`READ_TIME`] is over. No model
+//! has a part in it.
+//!
+//! The lane holds only a part of a long transcript, and a long one takes long to
+//! read. Where the index of all that was said is kept ([`crate::said`]), what people
+//! and agents said comes from there with its lines, and no capture is opened for it.
+//! Only what tools were told and answered is then left to read, which stands behind
+//! all that was said in the same way: see [`Tools`].
 //!
 //! What was left behind when a conversation went back is found too, and says so
 //! on its line; its place among the lines is that of any other. No lane of the
@@ -43,6 +47,7 @@
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -51,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use kb_core::find_words::{fold, Asked, Folded};
 use kb_core::invisible::is_format_char;
-use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+use kb_core::session_scrub::{scrub_text, scrub_transcript, ScrubOptions};
 use kb_core::sessions::handoff::is_from_kb;
 use kb_core::sessions::live::scrub_line_opt;
 use kb_core::sessions::shared::Shares;
@@ -64,9 +69,9 @@ use kb_core::sessions::{
     capture_begins_one_shot, capture_start_one_shot, is_short_run, looks_like_a_brief,
     recover_jsonl_from_capture, transcript_one_shot, ProjectRule, LEFT_INDEX_WORD,
 };
-use kb_core::storage::said::SaidHow;
+use kb_core::storage::said::{SaidBy, SaidHelper, SaidHit, SaidHow, SaidKind, SaidMessage};
 use kb_core::storage::sqlite::SessionScope;
-use kb_core::timeparse::parse_iso_utc;
+use kb_core::timeparse::{parse_iso_utc, parse_iso_utc_ms};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -86,13 +91,9 @@ const LOOKED_AT: usize = 24;
 const LEFT_LOOKED_AT: usize = 24;
 /// The rank of one of these: behind every match, and none before another.
 const GUESS: usize = usize::MAX;
-/// The rank of one that has the words, but here and there ([`SaidHow::Capture`]). Most
-/// long conversations have most words: behind what the word lane names, which knows what
-/// tools said.
-const APART: usize = GUESS - 1;
-/// The ranks of the word lane begin here; before it are [`SaidHow::Phrase`] and
-/// [`SaidHow::Piece`].
-const WORDS_FROM: usize = 2;
+/// How many conversations that were found in what was said are shown, and as many
+/// short ones besides. A list can be asked for 50.
+const SAID_KEPT: usize = 50;
 /// The most lines of a conversation, and the longest line in characters.
 const MAX_LINES: usize = 3;
 pub(super) const MAX_LINE_CHARS: usize = 240;
@@ -103,10 +104,20 @@ const MAX_HELPER_CHARS: usize = 80;
 const INDEX_TIME: Duration = Duration::from_millis(3500);
 /// How long it may take after that to learn whose captures they are and where.
 const PLACE_TIME: Duration = Duration::from_millis(1500);
+/// The same for what was said, where the words are known to be: only a daemon that hardly
+/// answers needs so long.
+const SAID_PLACE_TIME: Duration = Duration::from_secs(5);
 /// How long the names of helpers are waited for, which are only nicer to have.
 const NAMES_TIME: Duration = Duration::from_millis(500);
 /// How long the captures of one request are read, all together.
 const READ_TIME: Duration = Duration::from_secs(2);
+/// The same where what was said is known already and has the words: how long the word
+/// lane is waited for then, and how long captures are read for what tools said.
+const LANE_BESIDE: Duration = Duration::from_millis(300);
+const READ_BESIDE: Duration = Duration::from_millis(300);
+/// The longest conversation that is read then, in bytes of its captures. The clock is
+/// asked between two steps, and one step takes a second for thirty megabytes.
+const READ_BESIDE_BYTES: u64 = 2 * 1024 * 1024;
 /// How many conversations are read at the same time. Reading is the scrub and the
 /// interpreter, so each takes a processor; the rest is left to the others.
 const READ_TOGETHER: usize = 4;
@@ -133,14 +144,149 @@ pub(crate) struct Found {
     pub silent: bool,
 }
 
+/// How much of what tools were told and answered is looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tools {
+    /// As long as it takes, as without an index of what was said: there is none, it
+    /// does not have every conversation yet, or it has the words nowhere together.
+    All,
+    /// A moment only. What is not read then is not named, only that there may be
+    /// more.
+    Beside,
+    /// Not at all: a tool's line stands behind every line with the phrase that
+    /// somebody said, and there are as many of these as the list shows.
+    Not,
+}
+
+/// What the index of all that was said has.
+struct FromIndex {
+    /// Its conversations, best first.
+    groups: Vec<Group>,
+    /// Its hits, by [`Group::key`].
+    hits: HashMap<String, Vec<SaidHit>>,
+    kinds: HashMap<String, SaidKind>,
+    rows: BTreeMap<String, SessionOut>,
+    tools: Tools,
+    more: bool,
+    /// The corpora it does not have whole.
+    missing: Vec<DegradedLane>,
+    /// Those that did not say whose captures they are.
+    silent: Vec<DegradedLane>,
+}
+
+impl FromIndex {
+    /// The best way the conversation has what was asked.
+    fn how(&self, key: &str) -> Option<SaidHow> {
+        let hits = self.hits.get(key)?.iter();
+        hits.map(|h| h.order.0).min()
+    }
+}
+
+/// `most`: how many conversations the list has room for.
+async fn from_index(
+    state: &Arc<KbHandles>,
+    asked: &Asked,
+    scope: &SessionScope,
+    ways: &Shares,
+    most: usize,
+) -> FromIndex {
+    let heard = said::find(state, asked, scope, ways).await;
+    let mut ids: Vec<String> = heard.hits.iter().map(|h| h.session_id.clone()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let by = Some(Instant::now() + SAID_PLACE_TIME);
+    let (rows, silent) = if ids.is_empty() {
+        Default::default()
+    } else {
+        session_rows_until(state, &ids, by, "words").await
+    };
+    let ranked = heard.hits.iter().enumerate();
+    let ranked = ranked.map(|(i, h)| (i, h.session_id.as_str())).collect();
+    let mut groups = conversations(ranked, &rows);
+    let mut found = FromIndex {
+        groups: Vec::new(),
+        hits: HashMap::new(),
+        kinds: heard.kinds,
+        rows,
+        tools: Tools::All,
+        more: heard.more,
+        missing: heard.missing,
+        silent,
+    };
+    let together = |g: &Group| heard.hits[g.rank].order.0 < SaidHow::Capture;
+    let mut apart = groups.split_off(groups.partition_point(together));
+    if heard.on && found.missing.is_empty() && !groups.is_empty() {
+        let phrase = |g: &&Group| heard.hits[g.rank].order.0 == SaidHow::Phrase;
+        let with_phrase = groups.iter().filter(phrase);
+        let talks = with_phrase.filter(|g| !is_run(g, &found.kinds));
+        let talks: HashSet<String> = talks.map(|g| ways.conversation(&g.key)).collect();
+        found.tools = if talks.len() >= most {
+            Tools::Not
+        } else {
+            Tools::Beside
+        };
+    }
+    found.more |= keep_best(&mut groups, SAID_KEPT, &found.rows, ways);
+    found.more |= keep_best(&mut apart, LOOKED_AT, &found.rows, ways);
+    groups.append(&mut apart);
+    found.groups = groups;
+    for hit in heard.hits {
+        if let Some(row) = found.rows.get(&hit.session_id) {
+            let key = row.conversation_key().to_string();
+            found.hits.entry(key).or_default().push(hit);
+        }
+    }
+    found
+}
+
+/// Whether only a run has it, as far as the index knows.
+fn is_run(group: &Group, kinds: &HashMap<String, SaidKind>) -> bool {
+    let mut parts = group.members.iter().map(|(_, part)| kinds.get(part));
+    parts.all(|k| k.is_some_and(|k| k.one_shot == Some(true) && !k.helper))
+}
+
+/// What the index has, and what the word lanes have when they answer in the time that
+/// leaves them. Both are asked at once.
+async fn with_lanes<L>(
+    index: impl Future<Output = FromIndex>,
+    lanes: impl Future<Output = L>,
+) -> (FromIndex, Option<L>) {
+    tokio::pin!(index, lanes);
+    let mut early = None;
+    let index = loop {
+        tokio::select! {
+            index = &mut index => break index,
+            lanes = &mut lanes, if early.is_none() => early = Some(lanes),
+        }
+    };
+    let lanes = match (early, index.tools) {
+        (_, Tools::Not) => None,
+        (Some(lanes), _) => Some(lanes),
+        (None, Tools::All) => Some(lanes.await),
+        (None, Tools::Beside) => tokio::time::timeout(LANE_BESIDE, lanes).await.ok(),
+    };
+    (index, lanes)
+}
+
+/// A conversation of the answer, before it is known where it is.
+struct Wanted {
+    group: Group,
+    /// Its captures are to be read.
+    read: bool,
+    /// See [`Candidate::guess`].
+    guess: bool,
+}
+
 /// Look for `asked`, typed as `text`, in the conversations `scope` keeps. Its
-/// period is about the time of a message here. `None`: the reading broke off.
+/// period is about the time of a message here. `most`: how many conversations the
+/// caller shows. `None`: the reading broke off.
 pub(crate) async fn find(
     state: &Arc<KbHandles>,
     text: &str,
     asked: &Asked,
     scope: &SessionScope,
     rule: &ProjectRule,
+    most: usize,
 ) -> Option<Found> {
     // The index has words only: there is nothing to ask it for.
     if asked.words().is_empty() {
@@ -151,47 +297,86 @@ pub(crate) async fn find(
     let known = within_deadline(deadline, crate::session_links::known(state));
     let known = known.await.unwrap_or_default();
     let ways = &known.shares;
-    let (lane, went_back, heard) = tokio::join!(
-        word_hits(state, text, scope, ways, deadline),
-        word_hits(state, LEFT_INDEX_WORD, scope, ways, deadline),
-        said::find(state, asked, scope),
-    );
+    let lanes = async {
+        tokio::join!(
+            word_hits(state, text, scope, ways, deadline),
+            word_hits(state, LEFT_INDEX_WORD, scope, ways, deadline),
+        )
+    };
+    let index = from_index(state, asked, scope, ways, most);
+    let (mut index, lanes) = with_lanes(Box::pin(index), Box::pin(lanes)).await;
+    let tools = index.tools;
+    let mut more = index.more;
+    more |= lanes.is_none();
+    let (lane, went_back) = lanes.unwrap_or_default();
+    more |= lane.more || went_back.more;
+
+    let by = Some(Instant::now() + PLACE_TIME);
+    let mut rows = std::mem::take(&mut index.rows);
+    let mut silent = std::mem::take(&mut index.silent);
     let hits = lane.hits.iter().chain(&went_back.hits);
     let mut ids: Vec<String> = hits.map(|h| h.session_id.clone()).collect();
-    ids.extend(heard.hits.iter().map(|(_, id)| id.clone()));
     ids.sort_unstable();
     ids.dedup();
-    let by = Some(Instant::now() + PLACE_TIME);
-    let (mut rows, mut silent) = session_rows_until(state, &ids, by, "words").await;
-    let sure = heard
-        .hits
-        .iter()
-        .map(|(how, id)| (rank_of(*how), id.as_str()));
-    let maybe = lane.hits.iter();
-    let maybe = maybe.map(|h| (WORDS_FROM + h.rank, h.session_id.as_str()));
-    let guessed = went_back
-        .hits
-        .iter()
-        .map(|h| (GUESS, h.session_id.as_str()));
-    let ranked = sure.chain(maybe).chain(guessed).collect();
-    let mut rest = conversations(ranked, &rows);
-    let mut more = lane.more || went_back.more || heard.more;
-    let mut groups: Vec<Group> = Vec::new();
-    let mut named = 0;
-    // Each has its own places: what tools said is in the word lane only.
-    for end in [WORDS_FROM, APART, GUESS] {
-        let others = rest.split_off(rest.partition_point(|g| g.rank < end));
-        more |= keep_best(&mut rest, LOOKED_AT, &rows, ways);
-        groups.append(&mut rest);
-        named = groups.len();
-        rest = others;
+    ids.retain(|id| !rows.contains_key(id));
+    if !ids.is_empty() {
+        let (more_rows, more_silent) = session_rows_until(state, &ids, by, "words").await;
+        rows.extend(more_rows);
+        silent.extend(more_silent);
     }
-    more |= keep_best(&mut rest, LEFT_LOOKED_AT, &rows, ways);
-    groups.append(&mut rest);
-    let unknown: Vec<String> = groups
+    let maybe = lane.hits.iter();
+    let maybe = maybe.map(|h| (h.rank, h.session_id.as_str()));
+    let guessed = went_back.hits.iter();
+    let guessed = guessed.map(|h| (GUESS, h.session_id.as_str()));
+    let mut groups = conversations(maybe.chain(guessed).collect(), &rows);
+    let mut guesses = groups.split_off(groups.partition_point(|g| g.rank < GUESS));
+    more |= keep_best(&mut groups, LOOKED_AT, &rows, ways);
+    more |= keep_best(&mut guesses, LEFT_LOOKED_AT, &rows, ways);
+    groups.append(&mut guesses);
+
+    let nothing_said = index.hits.is_empty();
+    let found = std::mem::take(&mut index.groups);
+    let mut list: Vec<Wanted> = found
+        .into_iter()
+        .map(|group| Wanted {
+            group,
+            read: false,
+            guess: false,
+        })
+        .collect();
+    for group in groups {
+        // No line of a tool is better than the phrase in what was said.
+        if index.how(&group.key) == Some(SaidHow::Phrase) {
+            continue;
+        }
+        let guess = group.rank == GUESS;
+        // What was left behind is in the index too: only tools can have said more.
+        if guess && tools == Tools::Beside {
+            more = true;
+            continue;
+        }
+        let there = list.iter_mut().find(|w| w.group.key == group.key);
+        match there {
+            Some(there) => {
+                there.read = true;
+                let members = &mut there.group.members;
+                for member in group.members {
+                    if members.iter().all(|(whole, _)| *whole != member.0) {
+                        members.push(member);
+                    }
+                }
+            }
+            None => list.push(Wanted {
+                group,
+                read: true,
+                guess: guess || tools == Tools::Beside,
+            }),
+        }
+    }
+    let unknown: Vec<String> = list
         .iter()
-        .filter(|g| !rows.contains_key(&g.key))
-        .map(|g| g.key.clone())
+        .filter(|w| !rows.contains_key(&w.group.key))
+        .map(|w| w.group.key.clone())
         .collect();
     if !unknown.is_empty() {
         let (more_rows, more_silent) = session_rows_until(state, &unknown, by, "words").await;
@@ -200,16 +385,32 @@ pub(crate) async fn find(
     }
 
     let rows = &rows;
+    let mut lost = false;
+    let mut guesses: Vec<bool> = Vec::new();
     let mut futs: Vec<CorpusFut<'_, Option<Candidate>>> = Vec::new();
-    for group in groups {
+    for Wanted { group, read, guess } in list {
+        guesses.push(guess);
+        let said = index.hits.remove(&group.key).unwrap_or_default();
+        let by = match said.is_empty() {
+            true => by,
+            false => by.map(|by| by + (SAID_PLACE_TIME - PLACE_TIME)),
+        };
         futs.push(Box::pin(async move {
             let found = within_deadline(by, candidate(state, group, rows, rule));
-            found.await.ok().flatten()
+            let one = found.await.ok().flatten()?;
+            Some(Candidate {
+                said,
+                read,
+                guess,
+                ..one
+            })
         }));
     }
     let list = buffered_join(futs, state.fanout_cap).await;
-    let lost = list.iter().take(named).any(Option::is_none);
-    more |= list.iter().skip(named).any(Option::is_none);
+    for (one, guess) in list.iter().zip(guesses) {
+        lost |= one.is_none() && !guess;
+        more |= one.is_none() && guess;
+    }
     let mut list: Vec<Candidate> = list.into_iter().flatten().collect();
     for one in &mut list {
         let id = one.head.session_id.as_str();
@@ -217,15 +418,23 @@ pub(crate) async fn find(
         let older = ways.older(id);
         one.copied = older.map(|c| (c.with.clone(), c.until.clone())).collect();
         one.head.origin = known.origin_of(state, id);
+        one.start = start_of(one, &index.kinds);
     }
 
-    let end = Instant::now() + READ_TIME;
+    let time = match tools {
+        Tools::All => READ_TIME,
+        Tools::Beside | Tools::Not => READ_BESIDE,
+    };
+    let end = Instant::now() + time;
     let gone = GoneFlag::default();
     let left = Arc::clone(&gone.0);
     let (asked, period) = (asked.clone(), (scope.from, scope.until));
     let read = tokio::task::spawn_blocking(move || {
         let late = || Instant::now() >= end || left.load(Ordering::Relaxed);
-        read_captures(list, &asked, period, hands(), &late)
+        let long = tools != Tools::All && leave_long(&mut list, READ_BESIDE_BYTES);
+        let mut found = read_captures(list, &asked, period, hands(), &late);
+        found.more |= long;
+        found
     });
     let mut found = read.await.ok()?;
     tokio::join!(
@@ -240,9 +449,29 @@ pub(crate) async fn find(
             found.degraded.push(lane);
         }
     }
-    found.silent = lane.silent && heard.hits.is_empty();
-    found.degraded.extend(heard.missing);
+    found.silent = lane.silent && nothing_said;
+    found.degraded.extend(index.missing);
     Some(found)
+}
+
+/// Do not read the conversations with more than `most` bytes: of these there is only what
+/// the index has. `true`: there was one.
+fn leave_long(list: &mut Vec<Candidate>, most: u64) -> bool {
+    let bytes = |one: &Candidate| -> u64 {
+        let paths = one.sources.iter().flat_map(|s| &s.paths);
+        let sizes = paths.filter_map(|p| std::fs::metadata(p).ok());
+        sizes.map(|of| of.len()).sum()
+    };
+    let mut left = false;
+    list.retain_mut(|one| {
+        if !one.read || bytes(one) <= most {
+            return true;
+        }
+        left = true;
+        one.read = false;
+        !one.said.is_empty()
+    });
+    left
 }
 
 /// Tells the reading thread that nobody waits for it any more.
@@ -262,17 +491,10 @@ struct Group {
     /// The sessions that matched, best first, as `(whole session, the part of
     /// it that matched)`.
     members: Vec<(String, String)>,
-    /// Of its best match. [`GUESS`]: the words are not in the index of it. It went
-    /// back once, so they may be in what it left behind.
+    /// Of its best match; in what was said, the place of that among all. [`GUESS`]: the
+    /// words are not in the index of it. It went back once, so they may be in what it
+    /// left behind.
     rank: usize,
-}
-
-fn rank_of(how: SaidHow) -> usize {
-    match how {
-        SaidHow::Phrase => 0,
-        SaidHow::Piece => 1,
-        SaidHow::Capture => APART,
-    }
 }
 
 /// The conversations of `ranked`, `(rank, session)` of every corpus: best match
@@ -352,12 +574,53 @@ struct Helper {
 
 /// One transcript of a conversation.
 struct Source {
+    /// Its session, or that of its first part.
+    own: String,
     /// Its parts, in order.
     paths: Vec<PathBuf>,
     /// The sessions of these parts, when there are several.
     parts: Vec<String>,
     ended: i64,
     helper: Option<Helper>,
+}
+
+impl Source {
+    /// The session of each of its captures, as [`Self::paths`] has them.
+    fn sessions(&self) -> Vec<&str> {
+        if self.parts.is_empty() {
+            vec![self.own.as_str()]
+        } else {
+            self.parts.iter().map(String::as_str).collect()
+        }
+    }
+}
+
+/// How a conversation was started, as the index of what was said knows it.
+#[derive(Clone, Copy, Default)]
+struct Start {
+    /// [`Reader::one_shot`].
+    one_shot: Option<bool>,
+    /// [`Reader::brief`].
+    brief: bool,
+}
+
+/// `None`: it is not in the index, or the conversation itself did not match.
+fn start_of(one: &Candidate, kinds: &HashMap<String, SaidKind>) -> Option<Start> {
+    let own = one.sources.iter().find(|s| s.helper.is_none());
+    let sessions = own.map_or_else(|| vec![one.key.as_str()], Source::sessions);
+    let parts: Option<Vec<SaidKind>> = sessions.iter().map(|s| kinds.get(*s).copied()).collect();
+    let parts = parts?;
+    let says = |what: bool| parts.iter().any(|p| p.one_shot == Some(what));
+    let one_shot = if says(false) {
+        Some(false)
+    } else {
+        says(true).then_some(true)
+    };
+    let requests: u32 = parts.iter().map(|p| u32::from(p.requests)).sum();
+    Some(Start {
+        one_shot,
+        brief: one_shot.is_none() && requests == 1 && parts.iter().any(|p| p.brief),
+    })
 }
 
 /// A conversation that may hold the words, and where to read them.
@@ -368,8 +631,13 @@ struct Candidate {
     sources: Vec<Source>,
     /// Not every one that matched is among them.
     cut: bool,
-    /// See [`Group::rank`].
+    /// What the index has of it.
+    said: Vec<SaidHit>,
+    /// Its captures are to be read, because tools may have said it.
+    read: bool,
+    /// Nobody knows whether it has the words: when it is not read, it is not named.
     guess: bool,
+    start: Option<Start>,
     /// The first capture of the conversation itself, when it is a short one: its
     /// start says whether it is a run, before anything is read whole.
     short: Option<PathBuf>,
@@ -446,6 +714,7 @@ async fn candidate(
             Vec::new()
         };
         sources.push(Source {
+            own: opens.clone(),
             paths,
             parts,
             ended,
@@ -486,7 +755,11 @@ async fn candidate(
     Some(Candidate {
         sources,
         cut,
-        guess: group.rank == GUESS,
+        // `find` knows these.
+        said: Vec::new(),
+        read: true,
+        guess: false,
+        start: None,
         short,
         // `find` knows.
         family: group.key.clone(),
@@ -593,8 +866,12 @@ fn hands() -> usize {
 
 /// What one of them says about its conversation.
 struct WasRead {
-    /// It was read to its end.
+    /// All that it has is known: it was read to its end, or need not be read.
     whole: bool,
+    /// All that was said in it is known, from the index.
+    heard: bool,
+    /// Also what tools said.
+    tools: bool,
     /// [`Reader::one_shot`].
     one_shot: Option<bool>,
     /// [`Reader::brief`].
@@ -621,9 +898,14 @@ fn read_each(
             break;
         };
         let mut reader = Reader::new(asked, period, late, &one.copied);
-        let whole = reader.read(&one.sources);
+        // Of this no clock is asked.
+        let heard = !one.said.is_empty() && reader.hear(one);
+        let to_read = one.read || !heard;
+        let whole = !to_read || reader.read(&one.sources);
         let read = WasRead {
             whole,
+            heard,
+            tools: to_read && whole,
             one_shot: reader.one_shot,
             brief: reader.brief,
             lines: reader.lines(),
@@ -644,8 +926,9 @@ fn read_each(
 
 /// Blocking: look for `asked` in the captures of `list`, until `late` says that
 /// the time is up. One that was read and does not hold it is left out, and so is
-/// a guess that was not read: nothing but the answer's `more` tells of it. What
-/// begins as a run is read last, so that the time goes to the others. `hands`: how
+/// a guess that was not read: nothing but the answer's `more` tells of it. What the
+/// index of all that was said has is there whatever the time is. What begins as a run
+/// is read last, so that the time goes to the others. `hands`: how
 /// many are read at the same time, which changes nothing but how long it takes.
 fn read_captures(
     list: Vec<Candidate>,
@@ -655,6 +938,9 @@ fn read_captures(
     late: Late<'_>,
 ) -> Found {
     let begins_as_run = |c: &Candidate| {
+        if let Some(start) = c.start {
+            return start.one_shot == Some(true);
+        }
         let start = c.short.as_deref().filter(|_| !late());
         start.and_then(capture_start_one_shot) == Some(true)
     };
@@ -663,10 +949,10 @@ fn read_captures(
     list.sort_by_key(|(run, _)| *run);
     let mut found = Found::default();
     let mut ways: Vec<Way> = Vec::new();
-    // Read to their end, and they hold the words; and those of them that are no
-    // runs.
-    let mut read: HashSet<String> = HashSet::new();
-    let mut own_read: HashSet<String> = HashSet::new();
+    // Those whose lines are known, and they hold the words; and those of them that
+    // are no runs. Whether what tools said is known too.
+    let mut read: HashMap<String, bool> = HashMap::new();
+    let mut own_read: HashMap<String, bool> = HashMap::new();
     let answers = read_each(&list, asked, period, hands, late);
     for ((began_as_run, candidate), answer) in list.into_iter().zip(answers) {
         let Candidate {
@@ -674,14 +960,16 @@ fn read_captures(
             sources,
             cut,
             guess,
-            short: _,
             family,
             copied,
             mut head,
+            ..
         } = candidate;
         found.more |= cut;
         let WasRead {
             whole,
+            heard,
+            tools,
             one_shot,
             brief,
             lines,
@@ -699,6 +987,9 @@ fn read_captures(
             found.more = true;
             continue;
         }
+        // A tool may have said more; nothing that somebody said is missing.
+        found.more |= heard && !whole;
+        let whole = whole || heard;
         found.partial |= !whole;
         if whole && all.is_none() {
             continue;
@@ -707,9 +998,9 @@ fn read_captures(
         if whole && sources.iter().any(|s| s.helper.is_none()) {
             for id in [head.session_id.clone(), key] {
                 if !run {
-                    own_read.insert(id.clone());
+                    own_read.insert(id.clone(), tools);
                 }
-                read.insert(id);
+                read.insert(id, tools);
             }
         }
         found.named.insert(family.clone());
@@ -767,11 +1058,12 @@ fn order(s: &FoundConversation) -> impl Ord {
 }
 
 /// One result for the ways of a conversation, at the place of the best of them.
-/// `read`: those whose own lines are known; what they have in common with a copy
-/// is theirs. One that was read and does not hold the words takes nothing from a
+/// `read`: those whose own lines are known, and whether also those of their tools;
+/// what they have in common with a copy is theirs. One that was read and does not hold
+/// the words takes nothing from a
 /// copy that does, so what was found is never told of nobody. A way that was read
 /// and has no line of its own has nothing to add.
-fn one_for_each_family(mut ways: Vec<Way>, read: &HashSet<String>) -> Vec<FoundConversation> {
+fn one_for_each_family(mut ways: Vec<Way>, read: &HashMap<String, bool>) -> Vec<FoundConversation> {
     ways.sort_by_cached_key(|w| order(&w.head));
     let mut out: Vec<Vec<FoundConversation>> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -787,7 +1079,9 @@ fn one_for_each_family(mut ways: Vec<Way>, read: &HashSet<String>) -> Vec<FoundC
         });
         let was_read = !head.lines.is_empty();
         if was_read {
-            if let Some((_, own)) = older.into_iter().find(|(id, _)| read.contains(id)) {
+            let by_tools = head.lines.iter().any(|l| l.who >= FoundWho::Kb);
+            let knows = |id: &String| read.get(id).is_some_and(|tools| *tools || !by_tools);
+            if let Some((_, own)) = older.into_iter().find(|(id, _)| knows(id)) {
                 set_lines(&mut head, own);
             }
         }
@@ -875,6 +1169,79 @@ impl<'a> Reader<'a> {
     /// Of all of it first, then of what comes after each copied part.
     fn lines(self) -> Vec<Shown> {
         self.kept.into_iter().map(Kept::lines).collect()
+    }
+
+    /// Take what the index has of the conversation. `false`: one of its captures is
+    /// gone, or has less in it than when the index read it, so what was taken out of
+    /// it must not be shown from there; or nobody knows where its captures are.
+    fn hear(&mut self, one: &Candidate) -> bool {
+        if let Some(start) = one.start {
+            self.one_shot = start.one_shot;
+            self.brief = start.brief;
+        }
+        let (mut all, mut some) = (true, false);
+        for source in &one.sources {
+            let helper = source.helper.as_ref();
+            let files = source.sessions().into_iter().zip(&source.paths);
+            for (i, (session, path)) in files.enumerate() {
+                let hits = one.said.iter().filter(|h| h.session_id == session);
+                let mut hits = hits.peekable();
+                if hits.peek().is_none() {
+                    continue;
+                }
+                let size = std::fs::metadata(path).map_or(-1, |of| of.len() as i64);
+                for hit in hits {
+                    some = true;
+                    if size < hit.size {
+                        all = false;
+                        continue;
+                    }
+                    for message in &hit.messages {
+                        // As in `read_source`: the page of a helper has the text of
+                        // one that it started.
+                        let part = match (&message.helper, helper) {
+                            (Some(_), _) => helper.map(|_| source.own.as_str()),
+                            (None, _) => (i > 0).then_some(session),
+                        };
+                        self.heard(message, helper, part, source.ended);
+                    }
+                }
+            }
+        }
+        all && some
+    }
+
+    fn heard(
+        &mut self,
+        message: &SaidMessage,
+        helper: Option<&Helper>,
+        part: Option<&str>,
+        ended: i64,
+    ) {
+        let who = match message.by {
+            _ if helper.is_some() => FoundWho::Helper,
+            SaidBy::Person if self.one_shot == Some(true) => FoundWho::Brief,
+            SaidBy::Person => FoundWho::You,
+            SaidBy::Agent => FoundWho::Agent,
+            SaidBy::Helper => FoundWho::Helper,
+        };
+        if self.full_of(who) {
+            return;
+        }
+        // The rules of the scrub can be newer than the index.
+        let texts = message.texts.iter().filter_map(|t| scrub_text(t));
+        let texts: Vec<String> = texts.map(|(text, _)| text).collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let from = SaidAt {
+            message,
+            helper,
+            part,
+        };
+        let at = match message.at_unix {
+            0 => ended,
+            at => at,
+        };
+        self.message(&from, who, at, &texts);
     }
 
     /// `false` when it did not read everything there is: the time was up, or a
@@ -1019,15 +1386,7 @@ impl<'a> Reader<'a> {
             starts: parts,
             prompts: OnceCell::new(),
         };
-        // A turn without a time of its own has that of the one before it.
-        let mut at = turns.iter().find_map(time_of).unwrap_or(ended);
-        let times: Vec<i64> = turns
-            .iter()
-            .map(|t| {
-                at = time_of(t).unwrap_or(at);
-                at
-            })
-            .collect();
+        let times = times_of(turns, ended);
         let best = match helper {
             Some(_) => FoundWho::Helper,
             None => FoundWho::You,
@@ -1052,7 +1411,7 @@ impl<'a> Reader<'a> {
                 records: &records,
                 end: OnceCell::new(),
             };
-            for (who, texts) in said_in(turn, helper.is_some(), asker) {
+            for (who, texts) in said_in(turn, helper.is_some(), asker, true) {
                 self.message(&from, who, at, &texts);
             }
             // The view shortens what a tool was told and writes its answer as
@@ -1084,7 +1443,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Every list that a line of `from` belongs to.
-    fn each_of(&mut self, from: &Place<'_>, mut put: impl FnMut(&mut Kept<'a>)) {
+    fn each_of(&mut self, from: &dyn Stands, mut put: impl FnMut(&mut Kept<'a>)) {
         for kept in &mut self.kept {
             if kept.after.is_none_or(|until| from.is_after(until)) {
                 put(kept);
@@ -1093,7 +1452,7 @@ impl<'a> Reader<'a> {
     }
 
     /// One message, which may be in several pieces.
-    fn message(&mut self, from: &Place<'_>, who: FoundWho, at: i64, texts: &[&str]) {
+    fn message(&mut self, from: &dyn Stands, who: FoundWho, at: i64, texts: &[&str]) {
         let (first, last) = self.period;
         if first.is_some_and(|t| at < t) || last.is_some_and(|t| at >= t) || self.full_of(who) {
             return;
@@ -1200,7 +1559,47 @@ impl Kept<'_> {
     }
 }
 
-/// Where a line stands.
+/// Where a message stands.
+trait Stands {
+    /// Whether its turn is not in what was said until `until`. One without any time
+    /// counts as after it.
+    fn is_after(&self, until: &str) -> bool;
+    fn line(&self, who: FoundWho, at_unix: i64, text: String) -> FoundLine;
+}
+
+/// A message of the index of all that was said.
+struct SaidAt<'a> {
+    message: &'a SaidMessage,
+    /// Whose capture it is, when that is a helper's.
+    helper: Option<&'a Helper>,
+    /// See [`FoundLine::part`].
+    part: Option<&'a str>,
+}
+
+impl Stands for SaidAt<'_> {
+    fn is_after(&self, until: &str) -> bool {
+        parse_iso_utc_ms(until).is_none_or(|t| self.message.end_ms > t)
+    }
+
+    fn line(&self, who: FoundWho, at_unix: i64, text: String) -> FoundLine {
+        let beside = self.message.helper.as_ref();
+        let own = self.helper.filter(|_| beside.is_none());
+        let name = beside.map(|h| &h.name).or(own.map(|h| &h.name));
+        FoundLine {
+            who,
+            helper: name.cloned(),
+            helper_session: own.and_then(|h| h.session.clone()),
+            helper_agent: beside.map(|h| h.agent.clone()),
+            part: self.part.map(str::to_string),
+            turn: Some(self.message.turn.clone()),
+            at_unix,
+            text,
+            left_behind: self.message.left_behind,
+        }
+    }
+}
+
+/// A turn of a transcript that was read.
 struct Place<'a> {
     turn: &'a Turn,
     helper: Option<&'a Helper>,
@@ -1208,7 +1607,7 @@ struct Place<'a> {
     left: &'a LeftBehind<'a>,
     /// The lines of the transcript.
     records: &'a [&'a str],
-    /// See [`Place::end_of_turn`].
+    /// See [`end_of_turn`].
     end: OnceCell<Option<String>>,
 }
 
@@ -1273,27 +1672,27 @@ impl LeftBehind<'_> {
     }
 }
 
-impl Place<'_> {
-    /// Whether the turn is not in what was said until `until`. One without any
-    /// time counts as after it.
-    fn is_after(&self, until: &str) -> bool {
-        let end = self.end.get_or_init(|| self.end_of_turn());
-        end.as_deref().is_none_or(|at| at > until)
-    }
+/// The time of the last message of the turn: a copy can part in the middle of
+/// one, and then the turn is its own. A prompt has no `raw_lines`, only its own
+/// time; and what a tool notes beside the messages, such as how long a turn
+/// took, comes after the last message two ways share and says nothing of either.
+fn end_of_turn(turn: &Turn, records: &[&str]) -> Option<String> {
+    let said_at = |line: &u32| {
+        let record = records.get(*line as usize)?;
+        let record: Value = serde_json::from_str(record).ok()?;
+        record["message"]["role"].as_str()?;
+        Some(record["timestamp"].as_str()?.trim().to_string())
+    };
+    let last = turn.raw_lines.iter().filter_map(said_at).max();
+    last.or_else(|| turn.ts.clone())
+}
 
-    /// The time of the last message of the turn: a copy can part in the middle of
-    /// one, and then the turn is its own. A prompt has no `raw_lines`, only its own
-    /// time; and what a tool notes beside the messages, such as how long a turn
-    /// took, comes after the last message two ways share and says nothing of either.
-    fn end_of_turn(&self) -> Option<String> {
-        let said_at = |line: &u32| {
-            let record = self.records.get(*line as usize)?;
-            let record: Value = serde_json::from_str(record).ok()?;
-            record["message"]["role"].as_str()?;
-            Some(record["timestamp"].as_str()?.trim().to_string())
-        };
-        let last = self.turn.raw_lines.iter().filter_map(said_at).max();
-        last.or_else(|| self.turn.ts.clone())
+impl Stands for Place<'_> {
+    fn is_after(&self, until: &str) -> bool {
+        let end = self
+            .end
+            .get_or_init(|| end_of_turn(self.turn, self.records));
+        end.as_deref().is_none_or(|at| at > until)
     }
 
     fn line(&self, who: FoundWho, at_unix: i64, text: String) -> FoundLine {
@@ -1315,9 +1714,26 @@ fn time_of(turn: &Turn) -> Option<i64> {
     turn.ts.as_deref().and_then(parse_iso_utc)
 }
 
+/// The time of each turn. One without a time of its own has that of the one before
+/// it, and `ended` when there is none at all.
+fn times_of(turns: &[Turn], ended: i64) -> Vec<i64> {
+    let mut at = turns.iter().find_map(time_of).unwrap_or(ended);
+    let times = turns.iter().map(|t| {
+        at = time_of(t).unwrap_or(at);
+        at
+    });
+    times.collect()
+}
+
 /// What the conversation was asked, when that is one message and nobody answered
 /// a question in it: only then can it be a run.
 fn only_request(turns: &[Turn]) -> Option<String> {
+    let mut requests = requests_of(turns)?;
+    requests.pop().filter(|_| requests.is_empty())
+}
+
+/// What a person asked. `None`: they also answered a question.
+fn requests_of(turns: &[Turn]) -> Option<Vec<String>> {
     let answered = |item: &Item| matches!(item, Item::Decision { answer, .. } if answer.is_some());
     if turns.iter().flat_map(|t| &t.items).any(answered) {
         return None;
@@ -1325,7 +1741,7 @@ fn only_request(turns: &[Turn]) -> Option<String> {
     let by_a_human = turns
         .iter()
         .filter(|t| t.role == Role::Human && !t.sidechain);
-    let mut requests = by_a_human.filter_map(|t| {
+    let requests = by_a_human.filter_map(|t| {
         let texts = t.items.iter().filter_map(|item| match item {
             Item::Prose { text } if !put_in_by_kb(text) => Some(text.as_str()),
             _ => None,
@@ -1333,16 +1749,17 @@ fn only_request(turns: &[Turn]) -> Option<String> {
         let texts: Vec<&str> = texts.collect();
         (!texts.is_empty()).then(|| texts.join("\n"))
     });
-    requests.next().filter(|_| requests.next().is_none())
+    Some(requests.collect())
 }
 
 /// What was said in a turn, by whom, and what its commands answered. Without
 /// what its tools were told and answered. `asker`: whose words its prompts are,
-/// [`FoundWho::You`] or [`FoundWho::Brief`].
+/// [`FoundWho::You`] or [`FoundWho::Brief`]. `thoughts`: also what an agent thought.
 fn said_in<'t>(
     turn: &'t Turn,
     by_a_helper: bool,
     asker: FoundWho,
+    thoughts: bool,
 ) -> Vec<(FoundWho, Vec<&'t str>)> {
     use FoundWho::{Agent, Helper, Kb, Tool, You};
     // A helper works for the conversation, it is not a side of it. Who asks it
@@ -1369,7 +1786,7 @@ fn said_in<'t>(
             Item::Prose { text } => add(said, text),
             Item::Thinking {
                 text: Some(text), ..
-            } => add(said, text),
+            } if thoughts => add(said, text),
             Item::Command { args, stdout, .. } => {
                 if let Some(args) = args {
                     add(said, args);
@@ -1390,42 +1807,86 @@ fn said_in<'t>(
     texts
 }
 
-/// All that was said in a capture, in pieces and folded, for the index of it
-/// ([`crate::said`]): what the person and the agents wrote, to each other and to
-/// helpers. Not what an agent thought, what tools were told and answered, or what kb
-/// handed over. Empty when there is no transcript in it. After the secrets scrub, as
-/// everything here.
+/// All that was said in a capture, for the index of it ([`crate::said`]): what the
+/// person and the agents wrote, to each other and to helpers, each message with its
+/// turn, as [`Reader::read`] finds it there. Not what an agent thought, what tools were
+/// told and answered, or what kb handed over. Empty when there is no transcript in it.
+/// After the secrets scrub, as everything here.
 ///
-/// A helper that has a session of its own is in its own capture.
-pub(crate) fn spoken(html: &str) -> Vec<String> {
+/// A helper that has a session of its own is in the capture of that, when there is one:
+/// `captured`.
+pub(crate) fn spoken(html: &str, captured: impl Fn(&str) -> bool) -> (SaidKind, Vec<SaidMessage>) {
     let Some(jsonl) = recover_jsonl_from_capture(html) else {
-        return Vec::new();
+        return Default::default();
     };
-    let mut all: Vec<String> = Vec::new();
-    let mut add = |jsonl: &str| {
-        for turn in turns_of(jsonl).1 {
-            for item in &turn.items {
-                match item {
-                    Item::Prose { text } if !put_in_by_kb(text) => all.push(fold(text)),
-                    Item::Command {
-                        args: Some(args), ..
-                    } => all.push(fold(args)),
-                    Item::Decision { prompt, answer } => {
-                        all.push(fold(prompt));
-                        all.extend(answer.as_deref().map(fold));
-                    }
-                    _ => {}
-                }
-            }
+    let one_shot = transcript_one_shot(&jsonl);
+    let helper = works_for_another(&jsonl);
+    let (jsonl, turns) = turns_of(&jsonl);
+    let requests = requests_of(&turns).map_or(2, |r| r.len().min(2) as u8);
+    let kind = SaidKind {
+        helper,
+        one_shot,
+        requests,
+        brief: only_request(&turns).is_some_and(|r| looks_like_a_brief(&r)),
+    };
+    let mut all = messages_of(&jsonl, &turns, None);
+    let mut names = None;
+    for (agent, text) in stored_subagents(html) {
+        if own_session(&text).is_some_and(|s| captured(&s)) {
+            continue;
         }
-    };
-    add(&jsonl);
-    for (_, helper) in stored_subagents(html) {
-        if own_session(&helper).is_none() {
-            add(&helper);
+        let names = names.get_or_insert_with(|| names_of_helpers(&turns));
+        let name = names.get(&agent).unwrap_or(&agent).clone();
+        let (text, turns) = turns_of(&text);
+        all.extend(messages_of(&text, &turns, Some(SaidHelper { agent, name })));
+    }
+    (kind, all)
+}
+
+/// What [`spoken`] has of one transcript, which is `helper`'s when it is there.
+fn messages_of(jsonl: &str, turns: &[Turn], helper: Option<SaidHelper>) -> Vec<SaidMessage> {
+    let records: Vec<&str> = jsonl.lines().collect();
+    let left: HashSet<String> = rewound_turn_ids(jsonl, turns).into_iter().collect();
+    let mut all = Vec::new();
+    for (turn, at_unix) in turns.iter().zip(times_of(turns, 0)) {
+        let end = end_of_turn(turn, &records);
+        let end_ms = end.as_deref().and_then(parse_iso_utc_ms);
+        for (who, texts) in said_in(turn, helper.is_some(), FoundWho::You, false) {
+            let by = match who {
+                FoundWho::You => SaidBy::Person,
+                FoundWho::Agent => SaidBy::Agent,
+                FoundWho::Helper => SaidBy::Helper,
+                FoundWho::Brief | FoundWho::Kb | FoundWho::Tool => continue,
+            };
+            let texts = texts.into_iter();
+            let texts = texts.filter(|t| !t.trim().is_empty() && !put_in_by_kb(t));
+            let texts: Vec<String> = texts.map(str::to_string).collect();
+            if texts.is_empty() {
+                continue;
+            }
+            all.push(SaidMessage {
+                by,
+                at_unix,
+                end_ms: end_ms.unwrap_or(i64::MAX),
+                turn: turn.id.clone(),
+                left_behind: left.contains(&turn.id),
+                helper: helper.clone(),
+                texts,
+            });
         }
     }
     all
+}
+
+/// Whether the transcript is of a helper with a session of its own: an adapter writes
+/// so in the first line.
+fn works_for_another(jsonl: &str) -> bool {
+    let first = jsonl.lines().next().unwrap_or_default();
+    let Ok(first) = serde_json::from_str::<Value>(first) else {
+        return false;
+    };
+    let root = first["rootSessionId"].as_str();
+    first["type"] == "adapter-meta" && root.is_some() && root != first["sessionId"].as_str()
 }
 
 /// Whether kb put this prompt there: the brief of a conversation it goes on
@@ -1705,6 +2166,7 @@ mod tests {
 
     fn main_of(paths: Vec<PathBuf>) -> Source {
         Source {
+            own: "s1".to_string(),
             paths,
             parts: Vec::new(),
             ended: TEN,
@@ -1714,6 +2176,7 @@ mod tests {
 
     fn helper_of(session: &str, path: PathBuf) -> Source {
         Source {
+            own: session.to_string(),
             helper: Some(Helper {
                 name: format!("name of {session}"),
                 session: Some(session.to_string()),
@@ -1723,12 +2186,18 @@ mod tests {
         }
     }
 
-    fn candidate_of(id: &str, ended_unix: i64, sources: Vec<Source>) -> Candidate {
+    fn candidate_of(id: &str, ended_unix: i64, mut sources: Vec<Source>) -> Candidate {
+        for own in sources.iter_mut().filter(|s| s.helper.is_none()) {
+            own.own = id.to_string();
+        }
         Candidate {
             key: id.to_string(),
             sources,
             cut: false,
+            said: Vec::new(),
+            read: true,
             guess: false,
+            start: None,
             short: None,
             family: id.to_string(),
             copied: Vec::new(),
@@ -2010,14 +2479,347 @@ mod tests {
             user(8, crate::terminal::go_on::TEXT),
         ]);
         let page = with_helpers(&page, &[("a1", &kid), ("Digger", &own)]);
-        let all = spoken(&page);
-        assert_eq!(all.len(), 4, "{all:?}");
-        assert!(all[0].starts_with("perche ") && !all[0].contains(&fold(KEY)));
+        let (kind, all) = spoken(&page, |s| s == "kid");
+        let got: Vec<(FoundWho, &str, &str)> = all
+            .iter()
+            .map(|m| {
+                let who = match m.by {
+                    SaidBy::Person => You,
+                    SaidBy::Agent => Agent,
+                    SaidBy::Helper => ByHelper,
+                };
+                (who, m.turn.as_str(), m.texts[0].as_str())
+            })
+            .collect();
+        let ids: Vec<String> = [1, 2, 3, 4].map(turn_id).to_vec();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert!(got[0].2.starts_with("Perché ") && !got[0].2.contains(KEY));
+        assert_eq!((got[0].0, got[0].1), (You, ids[0].as_str()));
         assert_eq!(
-            all[1..],
-            ["an answer", "the helper was asked", "the helper said"]
+            got[1..],
+            [
+                (Agent, ids[1].as_str(), "An answer"),
+                (ByHelper, ids[2].as_str(), "the helper was asked"),
+                (ByHelper, ids[3].as_str(), "the helper said"),
+            ]
         );
-        assert!(spoken("<html><body>no transcript</body></html>").is_empty());
+        assert_eq!(all[0].at_unix, TEN + 60);
+        assert!(all[1].end_ms >= (TEN + 2 * 60 + 30) * 1000 && all[1].end_ms < i64::MAX);
+        assert!(all[1].helper.is_none());
+        assert_eq!(all[2].helper.as_ref().unwrap().agent, "a1");
+        assert_eq!(
+            (kind.helper, kind.one_shot, kind.requests),
+            (false, None, 1)
+        );
+        // omp: nobody captured the session of its own.
+        let (_, more) = spoken(&page, |_| false);
+        assert_eq!(more.len(), 5);
+        let of = |m: &&SaidMessage| m.helper.as_ref().is_some_and(|h| h.agent == "Digger");
+        let its: Vec<&SaidMessage> = more.iter().filter(of).collect();
+        assert_eq!(its.len(), 1);
+        assert_eq!(its[0].texts, ["in its own capture"]);
+        let none = "<html><body>no transcript</body></html>";
+        let (kind, all) = spoken(none, |_| true);
+        assert!(all.is_empty() && kind == SaidKind::default());
+        let omp = |root: &str| {
+            let first = json!({"type": "adapter-meta", "sessionId": "kid", "harness": "omp",
+                "rootSessionId": root});
+            spoken(&html(&[first, user(1, "go")]), |_| true).0.helper
+        };
+        assert!(omp("root") && !omp("kid"));
+    }
+
+    /// `list` with what an index of its captures has of `text`.
+    fn with_index(mut list: Vec<Candidate>, text: &str) -> Vec<Candidate> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("said.db");
+        let mut index = kb_core::storage::said::SaidIndex::open(&path).unwrap();
+        for source in list.iter().flat_map(|c| &c.sources) {
+            for (session, file) in source.sessions().into_iter().zip(&source.paths) {
+                let page = std::fs::read_to_string(file).unwrap();
+                let stamp = kb_core::storage::said::Stamp {
+                    size: page.len() as i64,
+                    modified_ns: 1,
+                    changed_ns: 1,
+                };
+                let (kind, all) = spoken(&page, |_| true);
+                index.put(session, session, stamp, kind, &all).unwrap();
+            }
+        }
+        let (asked, copied) = (asked(text), copied_of(&list));
+        let ask = kb_core::storage::said::SaidAsk {
+            asked: &asked,
+            within: None,
+            period: (None, None),
+            copied: &copied,
+            most: 50,
+            late: &|| false,
+        };
+        let found = kb_core::storage::said::find(&path, &ask).unwrap();
+        let mut hits: HashMap<String, Vec<SaidHit>> = HashMap::new();
+        for hit in found.hits {
+            hits.entry(hit.session_id.clone()).or_default().push(hit);
+        }
+        for one in &mut list {
+            let sessions: Vec<String> = one
+                .sources
+                .iter()
+                .flat_map(|s| s.sessions())
+                .map(str::to_string)
+                .collect();
+            let hits = sessions.iter().filter_map(|s| hits.remove(s));
+            one.said = hits.flatten().collect();
+            one.read = false;
+            one.start = start_of(one, &found.kinds);
+        }
+        list.retain(|one| !one.said.is_empty());
+        list
+    }
+
+    fn copied_of(list: &[Candidate]) -> HashMap<String, Vec<i64>> {
+        let of = |one: &Candidate| {
+            let times = one.copied.iter();
+            let times = times.filter_map(|(_, until)| parse_iso_utc_ms(until));
+            (one.head.session_id.clone(), times.collect())
+        };
+        list.iter().map(of).collect()
+    }
+
+    /// The answer out of the index, when no time is left to read a capture.
+    fn from_said(list: Vec<Candidate>, text: &str) -> Found {
+        let list = with_index(list, text);
+        let found = read_captures(list, &asked(text), (None, None), 1, &|| true);
+        assert!(!found.partial && found.unread.is_empty());
+        found
+    }
+
+    #[test]
+    fn what_was_said_is_answered_from_the_index_as_it_is_read_in_the_captures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kid = [
+            user(3, "a helper was asked for a needle and hay"),
+            says(4, "a pin"),
+        ];
+        let talk = with_helpers(
+            &html(&[
+                user(1, "where is\nthe needle, or the hay?"),
+                says(2, &format!("needle {KEY} here")),
+                user(5, "a pin"),
+                says(6, "hay and a needle"),
+            ]),
+            &[("a1", &kid)],
+        );
+        let header = json!({
+            "sessionId": "chain-p02", "type": "adapter-meta", "harness": "claude",
+            "segmentOf": "chain", "segmentIdx": 2, "rawSessionId": "chain",
+        });
+        let [left, _] = went_back();
+        let run = [by("sdk-cli", user(8, "find the needle and a pin"))];
+        let at = |name: &str, page: &str| file(tmp.path(), name, page);
+        let chain = [
+            at("c1", &html(&[user(1, "needle one")])),
+            at(
+                "c2",
+                &html(&[header, user(2, "needle two"), says(3, "a pin")]),
+            ),
+        ];
+        let digger = [
+            json!({"type": "adapter-meta", "sessionId": "digger", "harness": "omp",
+                "rootSessionId": "boss"}),
+            user(7, "dig for the needle and the pin"),
+        ];
+        let paths = [
+            at("talk", &talk),
+            at("left", &left),
+            at("run", &html(&run)),
+            at("boss", &html(&[user(1, "dig")])),
+            at("digger", &html(&digger)),
+        ];
+        let list = || {
+            let own = |path: &PathBuf| main_of(vec![path.clone()]);
+            let parts = Source {
+                parts: vec!["chain".to_string(), "chain-p02".to_string()],
+                ..main_of(chain.to_vec())
+            };
+            let boss = vec![own(&paths[3]), helper_of("digger", paths[4].clone())];
+            vec![
+                candidate_of("talk", TEN, vec![own(&paths[0])]),
+                candidate_of("chain", TEN, vec![parts]),
+                candidate_of("left", TEN, vec![own(&paths[1])]),
+                candidate_of("run", TEN, vec![own(&paths[2])]),
+                candidate_of("boss", TEN, boss),
+            ]
+        };
+        for text in [
+            "needle",
+            "the needle",
+            "needle hay",
+            "hay needle pin",
+            "needle here",
+            KEY,
+        ] {
+            let (read, heard) = (read(list(), text), from_said(list(), text));
+            let all = |f: &Found| serde_json::to_value((&f.sessions, &f.runs)).unwrap();
+            assert_eq!(all(&heard), all(&read), "{text}");
+            assert_eq!(heard.named, read.named);
+        }
+        assert_eq!(from_said(list(), "needle").sessions.len(), 4);
+        let found = from_said(ways_and_another(tmp.path()), "thread");
+        let read = read_ways(tmp.path(), "thread");
+        assert_eq!(told(&found.sessions), read);
+        for text in ["needle", "hook", "shared pin"] {
+            let found = from_said(ways_and_another(tmp.path()), text);
+            assert_eq!(told(&found.sessions), read_ways(tmp.path(), text), "{text}");
+        }
+    }
+
+    fn read_ways(dir: &Path, text: &str) -> Vec<(String, Vec<String>)> {
+        told(&read(ways_and_another(dir), text).sessions)
+    }
+
+    /// The sentence of the person in a conversation that nobody could read in time,
+    /// beside many short ones of helpers that have its words here and there.
+    #[test]
+    fn a_sentence_in_a_very_long_conversation_is_before_scattered_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sentence = "the walrus keeps a ladder behind the greenhouse";
+        let hay = "straw and hay and more of both ".repeat(400);
+        let tool = |n: u32| {
+            let mut record = tells(n % 60, "Bash", json!({"command": hay, "n": n}));
+            record["uuid"] = json!(uuid(1000 + n));
+            record["message"]["id"] = json!(format!("m{}", 1000 + n));
+            record
+        };
+        let mut records: Vec<Value> = (0..100).map(tool).collect();
+        records.insert(50, user(1, sentence));
+        records.insert(70, user(2, "and then?"));
+        let long = file(tmp.path(), "long", &html(&records));
+        assert!(std::fs::metadata(&long).unwrap().len() > 1_000_000);
+        let mut list = Vec::new();
+        for n in 0..40 {
+            let first = json!({"type": "adapter-meta", "sessionId": format!("kid{n:02}"),
+                "harness": "omp", "rootSessionId": "elsewhere"});
+            let page = html(&[
+                first,
+                user(20, "a walrus keeps the peace"),
+                says(21, "behind the ladder"),
+                says(22, "a greenhouse"),
+            ]);
+            let name = format!("kid{n:02}");
+            let source = helper_of(&name, file(tmp.path(), &name, &page));
+            list.push(candidate_of(&name, TEN + 99, vec![source]));
+        }
+        list.push(candidate_of("long", 1, vec![main_of(vec![long])]));
+        let mut list = with_index(list, sentence);
+        assert_eq!(list.len(), 41);
+        // Also where tools may have said it, and that cannot be read.
+        for one in &mut list {
+            one.read = true;
+        }
+        let found = read_captures(list, &asked(sentence), (None, None), 1, &|| true);
+        assert_eq!(found.sessions.len(), 41);
+        let first = &found.sessions[0];
+        assert_eq!(
+            (first.session_id.as_str(), first.how),
+            ("long", Some(Phrase))
+        );
+        let line = &first.lines[0];
+        assert_eq!((line.who, line.text.as_str()), (You, sentence));
+        assert_eq!(line.turn, Some(turn_id(1)));
+        let others = &found.sessions[1..];
+        assert!(others.iter().all(|s| s.how == Some(Conversation)));
+        assert!(found.more && !found.partial && found.unread.is_empty());
+    }
+
+    #[test]
+    fn a_long_conversation_is_not_read_for_its_tools_when_the_words_were_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let page = html(&[
+            user(1, "a red needle"),
+            tells(2, "Bash", json!({"command": "find red needle"})),
+        ]);
+        let path = file(tmp.path(), "s", &page);
+        let one = |id: &str| candidate_of(id, TEN, vec![main_of(vec![path.clone()])]);
+        let list = || {
+            let mut list = with_index(vec![one("said")], "red needle");
+            list[0].read = true;
+            list.push(one("tool"));
+            list
+        };
+        let mut all = list();
+        assert!(!leave_long(&mut all, page.len() as u64));
+        let found = read_captures(all, &asked("red needle"), (None, None), 1, &in_time);
+        assert_eq!(found.sessions.len(), 2);
+        assert_eq!(found.sessions[0].lines.len(), 2);
+
+        let mut short = list();
+        assert!(leave_long(&mut short, page.len() as u64 - 1));
+        let found = read_captures(short, &asked("red needle"), (None, None), 1, &in_time);
+        assert_eq!(found_ids(&found), ["said"]);
+        assert_eq!(found.sessions[0].lines.len(), 1);
+        assert!(!found.partial && found.unread.is_empty());
+    }
+
+    /// Something was taken out of it since: what the index still has is not shown, and
+    /// the file itself is read, or named when there is no time.
+    #[test]
+    fn a_capture_that_became_smaller_is_read_and_not_answered_from_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = file(
+            tmp.path(),
+            "s",
+            &html(&[user(1, "the word is swordfish today")]),
+        );
+        let list = || {
+            let list = vec![candidate_of("s1", TEN, vec![main_of(vec![path.clone()])])];
+            with_index(list, "the word")
+        };
+        let (one, two, three) = (list(), list(), list());
+        file(tmp.path(), "s", &html(&[user(1, "the word is out")]));
+        let look = |list: Vec<Candidate>, late: bool| {
+            read_captures(list, &asked("the word"), (None, None), 1, &|| late)
+        };
+        let found = look(one, false);
+        assert_eq!(found.sessions[0].lines[0].text, "the word is out");
+        let found = look(two, true);
+        assert!(found.sessions.is_empty() && found.partial);
+        assert_eq!(found.unread.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        let found = look(three, false);
+        assert!(found.sessions.is_empty() && found.partial);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_word_lane_is_waited_for_only_as_long_as_it_can_matter() {
+        let index = |tools: Tools, secs: u64| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            FromIndex {
+                groups: Vec::new(),
+                hits: HashMap::new(),
+                kinds: HashMap::new(),
+                rows: BTreeMap::new(),
+                tools,
+                more: false,
+                missing: Vec::new(),
+                silent: Vec::new(),
+            }
+        };
+        let lanes = |secs: u64| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            secs
+        };
+        for (tools, lane, want, took) in [
+            (Tools::All, 9, Some(9), 9000),
+            (Tools::Beside, 9, None, 1300),
+            (Tools::Beside, 0, Some(0), 1000),
+            (Tools::Not, 9, None, 1000),
+            (Tools::Not, 0, None, 1000),
+        ] {
+            let start = tokio::time::Instant::now();
+            let (_, got) = with_lanes(index(tools, 1), lanes(lane)).await;
+            assert_eq!(got, want);
+            assert_eq!(start.elapsed().as_millis() / 10 * 10, took);
+        }
     }
 
     /// omp: a helper has a session of its own, and its parent's capture holds the
@@ -2766,19 +3568,6 @@ mod tests {
                 group("old", 1, true),
             ]
         );
-    }
-
-    #[test]
-    fn words_here_and_there_come_after_what_the_word_lane_names() {
-        let order = [
-            rank_of(SaidHow::Phrase),
-            rank_of(SaidHow::Piece),
-            WORDS_FROM,
-            WORDS_FROM + 500,
-            rank_of(SaidHow::Capture),
-            GUESS,
-        ];
-        assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
     }
 
     #[test]

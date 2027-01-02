@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import { appBase, appScope, scopeFrom, scopeKey, type Scope } from "./scopeHere";
+import { toast } from "../../lib/toast";
 import { HUB_PATH, UNPLACED_PROJECT } from "./termHub";
 
 /** Encoded as the daemon does it: a browser compares the path with the scope letter by letter. */
@@ -76,9 +77,19 @@ export function install(): boolean {
   return true;
 }
 
+/** Where the browser itself has the entry, for one that makes no offer to the page. Firefox never makes one. */
+export const byHand = (): string =>
+  /Firefox\//.test(window.navigator.userAgent)
+    ? "the menu of Firefox, Add app to Home screen (or Install)."
+    : "the menu of Chrome, Add to Home screen, Install. If Chrome says it is installed already, remove the icon of kb first and add it again after this one.";
+
 /** The entry of the menus: install, where this page is that window and the browser offers it, else go there. */
 export function putOnPhone(scope: Scope): void {
-  if (scopeKey(appScope()) === scopeKey(scope) && install()) return;
+  if (scopeKey(appScope()) === scopeKey(scope)) {
+    // Here already: to load the page again would look as if nothing happened.
+    if (!install()) toast.info(`For the icon: ${byHand()}`);
+    return;
+  }
   const href = windowAppHref(scope);
   if (href !== null) window.location.assign(href);
 }

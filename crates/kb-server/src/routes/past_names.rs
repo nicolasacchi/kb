@@ -28,17 +28,19 @@ const ROWS_TIME: Duration = Duration::from_millis(1500);
 /// Parts and helpers of the named sessions that are read from one corpus.
 const MAX_ROWS: u32 = 1000;
 
-/// [`past_text::find`] and the conversations that are called `asked`.
+/// [`past_text::find`] and the conversations that are called `asked`. `most`: how many
+/// the caller shows.
 pub(crate) async fn find(
     state: &Arc<KbHandles>,
     text: &str,
     asked: &Asked,
     scope: &SessionScope,
     rule: &ProjectRule,
+    most: usize,
 ) -> Option<Found> {
     let names = state.session_names.seen();
     let (said, (called, silent)) = tokio::join!(
-        past_text::find(state, text, asked, scope, rule),
+        past_text::find(state, text, asked, scope, rule, most),
         called(state, &names, asked, scope, rule),
     );
     if called.is_empty() && silent.is_empty() {

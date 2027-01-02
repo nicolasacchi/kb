@@ -420,6 +420,88 @@ async fn a_sentence_in_the_middle_of_a_long_conversation_needs_the_index_of_all_
     .await;
 }
 
+/// What the person typed once in a long conversation in parts, and the words of it
+/// here and there in many newer ones: helpers of another project, and runs.
+#[tokio::test]
+async fn the_sentence_of_the_person_is_before_scattered_words_of_others() {
+    let sentence = "the axolotl naps beside the radiator";
+    let header = |sid: &str, more: Value| {
+        let mut line = json!({"sessionId": sid, "type": "adapter-meta", "harness": "omp"});
+        let more = more.as_object().unwrap().clone();
+        line.as_object_mut().unwrap().extend(more);
+        line
+    };
+    let filler: String = (0..60_000).map(|n| format!("filler{n} ")).collect();
+    let second = header(
+        "long-p02",
+        json!({"segmentOf": "long", "segmentIdx": 2, "rawSessionId": "long"}),
+    );
+    let mut files = vec![
+        capture("long", 8, &[prompt("long", 1, 7, "begin")]),
+        capture(
+            "long-p02",
+            9,
+            &[
+                second,
+                assistant("long-p02", 2, 8, json!([{"type": "text", "text": filler}])),
+                prompt("long-p02", 3, 8, sentence),
+                assistant("long-p02", 4, 8, json!([{"type": "text", "text": filler}])),
+            ],
+        ),
+    ];
+    for n in 0..30 {
+        let sid = format!("other-{n:02}");
+        let first = if n % 2 == 0 {
+            header(
+                &sid,
+                json!({"rootSessionId": "elsewhere", "parentSessionId": "elsewhere"}),
+            )
+        } else {
+            header(&sid, json!({"one_shot": true}))
+        };
+        let mut asked = prompt(&sid, 100 + 3 * n, 12, "an axolotl beside the door");
+        asked["cwd"] = json!("/work/other");
+        let said = json!([{"type": "text", "text": "it naps, and the radiator is on"}]);
+        files.push(capture(
+            &sid,
+            12,
+            &[first, asked, assistant(&sid, 101 + 3 * n, 12, said)],
+        ));
+    }
+    let sids: Vec<String> = (0..30).map(|n| format!("other-{n:02}")).collect();
+    let mut known: Vec<&str> = sids.iter().map(String::as_str).collect();
+    known.extend(["long", "long-p02"]);
+    let on = SessionsSection {
+        everything_said: Some(true),
+        ..Default::default()
+    };
+    let d = boot_with(&files, &known, on).await;
+    let reply = common::poll_until("every conversation to be in the index", || async {
+        let reply = find(&d, json!({"text": sentence})).await;
+        let mut lanes = reply["degraded"].as_array()?.iter();
+        let whole = !lanes.any(|d| d["lane"] == "said");
+        let all = ids(&reply, "sessions").len() > 1 && !ids(&reply, "runs").is_empty();
+        (whole && all && ids(&reply, "sessions").contains(&"long")).then_some(reply)
+    })
+    .await;
+    assert_eq!(ids(&reply, "sessions")[0], "long", "{reply}");
+    assert_eq!(lines(&reply, "long"), [("you", sentence)]);
+    let first = &reply["sessions"][0];
+    assert_eq!(first["how"], "phrase");
+    assert_eq!(first["lines"][0]["turn"], turn_id(3));
+    assert_eq!(first["lines"][0]["part"], "long-p02");
+    for other in &reply["sessions"].as_array().unwrap()[1..] {
+        assert_eq!(other["how"], "conversation", "{reply}");
+    }
+    assert!(ids(&reply, "unread").is_empty(), "{reply}");
+    // The list is full with what was said: nothing else is waited for.
+    let reply = find(&d, json!({"text": sentence, "limit": 1})).await;
+    assert_eq!(ids(&reply, "sessions"), ["long"], "{reply}");
+    assert_eq!(reply["more"], true);
+    let past = find_in_terminals(&d, sentence).await;
+    assert_eq!(ids(&past, "sessions")[0], "long", "{past}");
+}
+
 /// A part of the chain `whole`.
 fn part(whole: &str, idx: u32, n: u32, hour: u32, text: &str) -> (String, String) {
     let sid = format!("{whole}-p{idx:02}");

@@ -9,7 +9,7 @@ import { toast } from "../../lib/toast";
 import { changeGroup, groupRefusal } from "../groups/groupMoves";
 import { useGroups } from "../groups/useGroups";
 import { appScope, useScope, type Scope } from "./scopeHere";
-import { install, putOnPhone, runsAsApp, useOffer, windowAppHref } from "./windowApp";
+import { byHand, install, putOnPhone, runsAsApp, useOffer, windowAppHref } from "./windowApp";
 
 export function phoneEntries(scope: Scope, phone: boolean, go = (): void => putOnPhone(scope)): MenuEntry[] {
   if (!phone || windowAppHref(scope) === null || runsAsApp()) return [];
@@ -70,8 +70,7 @@ export function PhoneAppNote({ name }: { name: string | null }): ReactElement | 
         </>
       ) : (
         <p>
-          For an icon of <bdi>{name}</bdi>: the menu of Chrome, Add to Home screen, Install. If Chrome says it is installed already, remove
-          the icon of kb first and add it again after this one.
+          For an icon of <bdi>{name}</bdi>: {byHand()}
         </p>
       )}
     </div>

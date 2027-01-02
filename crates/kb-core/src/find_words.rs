@@ -22,6 +22,9 @@ use crate::invisible::is_format_char;
 /// in nearly every text.
 const WHOLE_WORD_CHARS: usize = 2;
 
+/// What Markdown writes around a word and a page does not show.
+const PAGE_MARKS: [char; 2] = ['*', '`'];
+
 /// `text` as it is compared.
 pub fn fold(text: &str) -> String {
     Folded::new(text).text
@@ -205,9 +208,15 @@ impl Asked {
     }
 
     /// Where the whole phrase stands, in the bytes of the written text: the
-    /// first place where it begins a word, else the first place at all.
+    /// first place where it begins a word, else the first place at all. A sentence
+    /// copied from a page is found where it was written with [`PAGE_MARKS`].
     pub fn phrase_in(&self, text: &Folded) -> Option<Range<usize>> {
-        let hay = text.text();
+        let at = self.place_in(text.text());
+        let at = at.or_else(|| self.place_without_marks(text.text()))?;
+        Some(text.written(at))
+    }
+
+    fn place_in(&self, hay: &str) -> Option<Range<usize>> {
         let first = hay.find(&self.phrase)?;
         let begins_word = |at: usize| {
             let before = hay[..at].chars().next_back();
@@ -218,7 +227,34 @@ impl Asked {
             .map(|(at, _)| at)
             .find(|at| begins_word(*at))
             .unwrap_or(first);
-        Some(text.written(at..at + self.phrase.len()))
+        Some(at..at + self.phrase.len())
+    }
+
+    fn place_without_marks(&self, hay: &str) -> Option<Range<usize>> {
+        let marked = hay.contains(PAGE_MARKS) && !self.phrase.contains(PAGE_MARKS);
+        if !marked || self.words.len() < 2 || !self.words.iter().all(|w| hay.contains(w)) {
+            return None;
+        }
+        let mut bare = String::with_capacity(hay.len());
+        // Where the text goes on after a mark: `(in bare, in hay)`.
+        let mut steps = vec![(0, 0)];
+        let mut from = 0;
+        for (at, mark) in hay.match_indices(PAGE_MARKS) {
+            bare.push_str(&hay[from..at]);
+            from = at + mark.len();
+            // A mark that stood alone leaves one blank, not two.
+            if bare.ends_with(' ') && hay[from..].starts_with(' ') {
+                from += 1;
+            }
+            steps.push((bare.len(), from));
+        }
+        bare.push_str(&hay[from..]);
+        let place = self.place_in(&bare)?;
+        let written = |at: usize| {
+            let (begun, there) = steps[steps.partition_point(|(b, _)| *b <= at) - 1];
+            there + (at - begun)
+        };
+        Some(written(place.start)..written(place.end - 1) + 1)
     }
 
     /// For each of [`Self::words`] the first word of the text that begins with
@@ -392,6 +428,29 @@ mod tests {
         // Inside a word is still a place.
         assert_eq!(phrase("reshol", text), Some("reshol"));
         assert_eq!(phrase("held", text), None);
+    }
+
+    #[test]
+    fn a_sentence_copied_from_a_page_is_found_where_it_was_written_with_marks() {
+        let text = "Così: the **red** `needle` is *here*, **per\u{300} ora**.";
+        assert_eq!(
+            phrase("the red needle is here", text),
+            Some("the **red** `needle` is *here")
+        );
+        assert_eq!(
+            phrase("red needle", text),
+            Some("red** `needle"),
+            "the marks around it are not part of it"
+        );
+        assert_eq!(
+            phrase("here, per ora.", text),
+            Some("here*, **per\u{300} ora**.")
+        );
+        assert_eq!(phrase("one two", "one ** two"), Some("one ** two"));
+        // As it was written is better, and a mark that was typed is looked for.
+        assert_eq!(phrase("a b", "a *b* and a b"), Some("a b"));
+        assert_eq!(phrase("red* needle", text), None);
+        assert_eq!(phrase("needle red", text), None);
     }
 
     #[test]

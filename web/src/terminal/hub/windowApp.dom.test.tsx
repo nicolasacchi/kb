@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Link, useLocation } from "react-router-dom";
+import { toast } from "../../lib/toast";
 import { yours } from "../push/PushHost";
 import { GROUPS_KEY } from "../groups/groupsApi";
 import { notePlaces } from "../notify/places";
@@ -27,6 +28,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   at("/");
   resetScopeForTest();
 });
@@ -153,6 +155,18 @@ describe("the way to the phone", () => {
     item(qc);
     fireEvent.click(screen.getByTestId("put-on-phone"));
     await waitFor(() => expect(order).toEqual(['{"keep":true}', "install"]));
+  });
+
+  // Before the next one: a page that was told "installed" keeps that.
+  it("names the entry of Firefox there, and a press in the window says it again and loads nothing", () => {
+    at(`/w/g/${G}/terminals`);
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0");
+    const said = vi.spyOn(toast, "info").mockImplementation(() => undefined as never);
+    render(<PhoneAppNote name="Fonts" />);
+    expect(screen.getByTestId("phone-app-note").textContent).toBe("For an icon of Fonts: the menu of Firefox, Add app to Home screen (or Install).");
+    phoneEntries({ group: G }, true)[0].onSelect();
+    expect(said).toHaveBeenCalledWith("For the icon: the menu of Firefox, Add app to Home screen (or Install).");
+    expect(window.location.pathname).toBe(`/w/g/${G}/terminals`);
   });
 
   it("says where to press until the browser offers it, then installs at a press", async () => {

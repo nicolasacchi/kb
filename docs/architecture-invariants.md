@@ -2647,28 +2647,34 @@ failure mode, since 916 rows already fit under lance's own 8192-row
 default).
 
 **All that was said (2027-01-01, `[sessions] everything_said`, off by default).** The
-cap above stays; the words of the middle of a long conversation are in an index of their
-own, `<state>/<kb>/said.db` (sqlite FTS5, `kb_core::storage::said`; filled by
-`kb_server::said`). What holds it together:
-- It only NAMES captures for `routes::past_text`, which reads them for the lines. It is in
-  no ranked search, no digest, no recall and on no reader or guest Host (R0 stands), and
-  nothing of it is shown, so a stale entry costs one reading and shows nothing.
+cap above stays; all that was said, the middle of a long conversation too, is in an index
+of its own, `<state>/<kb>/said.db` (sqlite FTS5 and the messages in zstd blocks,
+`kb_core::storage::said`; filled by `kb_server::said`). What holds it together:
+- `routes::past_text` takes what was SAID from it, lines, turns and times, and opens no
+  capture for that. It asks no clock for a phrase, so a conversation that has it is never
+  behind scattered words nor "not read in time". Only what tools said is read in the
+  captures, after it and within `READ_BESIDE`, and not at all when phrases fill the list.
+- It is in no ranked search, no digest, no recall and on no reader or guest Host (R0
+  stands). A line is scrubbed again on the way out, its session must still have a row, and
+  a capture that is now smaller than the index knew it is read instead: text that was
+  taken out of a file must not come back from here.
 - It has what people and agents wrote, after the secrets scrub: no tool text, no thinking,
-  nothing kb handed over. A helper with a session of its own is in its own capture only.
+  nothing kb handed over. A helper with a session of its own is in the capture of that, and
+  in its parent's only when that session has none.
 - It is derived. One task compares the newest capture of each session
   (`sessions_link_captures`) with the size and times of its file; a new, replaced, deleted
   or rescrubbed capture is that same comparison. So it is in none of the three lifecycle
   lists of #2 ON PURPOSE: a cascade that forgets it loses nothing. It never goes into
   `index.db`, has no migration (another `VERSION` = made again) and is in no backup.
-- A deleted FTS5 row leaves its words in the file. Whatever takes a piece out owes a
-  `clean` (merge, overwrite, empty the journal), which is remembered in the file itself;
-  without it `kb sessions rescrub` would leave the secret on the disk. Switched off, the
+- A deleted FTS5 row leaves its words in the file, a deleted block stays in the journal.
+  Whatever takes a message out owes a `clean` (merge, overwrite, empty the journal), which
+  is remembered in the file itself; without it `kb sessions rescrub` would leave the secret on the disk. Switched off, the
   file is deleted, because nobody would take a word out of it any more.
 - Until every old capture is in it as it is now, or while it takes nothing (a full disk),
-  the answer says so (lane `said` in `degraded`). A damaged file is thrown away.
-- Words that stand here and there in a conversation are read AFTER what the word lane
-  names: nearly every long one has them, and only the lane knows what tools said.
-  A question reaches no log, not even in an error of sqlite.
+  the answer says so (lane `said` in `degraded`). A damaged file is thrown away, also
+  when only a search met the damage; one that is only busy or has no room is not.
+- People, runs, conversations of one request and helpers have places of their own in its
+  answer (`SaidAsk::most`), so a flood of one sort hides no other. A question reaches no log, not even in an error of sqlite.
 
 **Canonical-join corollary (2026-07-21).** The trailing-dash incarnation of
 the capture-hook meta bug (jq's newline → `tr` → `<sid>-` on 804/804

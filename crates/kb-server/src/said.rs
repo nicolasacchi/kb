@@ -1,9 +1,9 @@
-//! Keeps the word index of all that was said in the captured conversations
-//! (`[sessions] everything_said`, [`kb_core::storage::said`]) and asks it which of
-//! them may hold a text. What is then shown is read in the captures themselves
-//! (`crate::routes::past_text`), so nothing of the index can be seen: an entry that
-//! is out of date names a conversation that does not have the words, and that one is
-//! not shown.
+//! Keeps the index of all that was said in the captured conversations (`[sessions]
+//! everything_said`, [`kb_core::storage::said`]) and asks it who said a text, when and
+//! where, so that `crate::routes::past_text` shows the lines without opening the
+//! captures. An entry can be a few seconds older than its capture: the session has to
+//! be there still, the text is scrubbed again, and of a capture that became smaller
+//! the file itself is read.
 //!
 //! One task fills it. It compares the newest capture of each session with what is in
 //! the index and reads those that are not, or not as they are now, the newest first. A
@@ -22,8 +22,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kb_core::find_words::Asked;
-use kb_core::storage::said::{self, SaidFound, SaidHow, SaidIndex, Stamp};
+use kb_core::sessions::shared::Shares;
+use kb_core::storage::said::{self, SaidAsk, SaidFound, SaidHit, SaidIndex, SaidKind, Stamp};
 use kb_core::storage::sqlite::SessionScope;
+use kb_core::timeparse::parse_iso_utc_ms;
 use kb_core::types::KbName;
 
 use crate::routes::context::{degraded_of, within_deadline, DegradedLane, QueryErrorClass};
@@ -35,10 +37,12 @@ use crate::state::{KbContext, KbHandles};
 pub(crate) const LANE: &str = "said";
 
 /// How long the index may take to answer.
-const FIND_TIME: Duration = Duration::from_secs(1);
-/// The most captures it names in one corpus. Many can be helpers of one
-/// conversation.
-const MOST: usize = 400;
+const FIND_TIME: Duration = Duration::from_secs(2);
+/// How much later than that its answer is taken: it looks at the clock between two
+/// steps only, and has the phrase first.
+const FIND_GRACE: Duration = Duration::from_secs(1);
+/// The most captures of each sort it names in one corpus, see [`SaidAsk::most`].
+const MOST: usize = 60;
 
 /// After a start the corpora have their own work to do first.
 const START_AFTER: Duration = Duration::from_secs(3);
@@ -70,6 +74,8 @@ pub(crate) struct Said {
     /// For each corpus that was compared, how many captures wait to be read, for the
     /// first time or as they are now.
     waiting: Mutex<HashMap<KbName, usize>>,
+    /// The corpora whose index could not answer a search: it may be damaged.
+    doubted: Mutex<HashSet<KbName>>,
 }
 
 impl Said {
@@ -90,36 +96,67 @@ impl Said {
         let all = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         all.get(kb).is_none_or(|count| *count > 0)
     }
+
+    fn doubt(&self, kb: &KbName) {
+        let mut all = self.doubted.lock().unwrap_or_else(PoisonError::into_inner);
+        all.insert(kb.clone());
+    }
+
+    fn take_doubt(&self, kb: &KbName) -> bool {
+        let mut all = self.doubted.lock().unwrap_or_else(PoisonError::into_inner);
+        all.remove(kb)
+    }
 }
 
 /// What the index says.
 #[derive(Default)]
 pub(crate) struct Heard {
-    /// How each session has it.
-    pub hits: Vec<(SaidHow, String)>,
+    /// It is switched on.
+    pub on: bool,
+    /// Best first.
+    pub hits: Vec<SaidHit>,
+    /// Of every session it has.
+    pub kinds: HashMap<String, SaidKind>,
     /// There are others.
     pub more: bool,
     /// The corpora of which not everything was looked at.
     pub missing: Vec<DegradedLane>,
 }
 
-/// The sessions `scope` keeps that have `asked` in what was said. Nothing when the
+/// What the sessions `scope` keeps have of `asked` in what was said. Nothing when the
 /// index is switched off. What was asked reaches no log, not even through an error.
-pub(crate) async fn find(state: &Arc<KbHandles>, asked: &Asked, scope: &SessionScope) -> Heard {
+pub(crate) async fn find(
+    state: &Arc<KbHandles>,
+    asked: &Asked,
+    scope: &SessionScope,
+    ways: &Shares,
+) -> Heard {
     let mut heard = Heard::default();
     if !state.config.read().await.sessions.everything_said() {
         return heard;
     }
+    heard.on = true;
     let by = Instant::now() + FIND_TIME;
     let corpora: Vec<(&KbName, &KbContext)> = state
         .kbs
         .iter()
         .filter(|(_, ctx)| ctx.storage.has_session_rows())
         .collect();
+    let copied: HashMap<String, Vec<i64>> = ways
+        .copied_until()
+        .into_iter()
+        .map(|(id, times)| {
+            let times = times.iter().filter_map(|t| parse_iso_utc_ms(t));
+            (id, times.collect())
+        })
+        .collect();
+    let copied = Arc::new(copied);
     let mut futs: Vec<CorpusFut<'_, Option<SaidFound>>> = Vec::new();
     for &(kb, ctx) in &corpora {
+        let copied = Arc::clone(&copied);
         futs.push(Box::pin(async move {
-            let answer = within_deadline(Some(by), find_in(state, kb, ctx, asked, scope, by));
+            let answer = find_in(state, kb, ctx, asked, scope, copied, by);
+            let answer = within_deadline(Some(by + FIND_GRACE), answer);
             answer.await.ok().flatten()
         }));
     }
@@ -136,9 +173,10 @@ pub(crate) async fn find(state: &Arc<KbHandles>, asked: &Asked, scope: &SessionS
             continue;
         };
         heard.more |= found.more;
-        let hits = found.hits.into_iter();
-        heard.hits.extend(hits.map(|h| (h.how, h.session_id)));
+        heard.hits.extend(found.hits);
+        heard.kinds.extend(found.kinds);
     }
+    heard.hits.sort_by_key(|h| h.order);
     heard
 }
 
@@ -148,6 +186,7 @@ async fn find_in(
     ctx: &KbContext,
     asked: &Asked,
     scope: &SessionScope,
+    copied: Arc<HashMap<String, Vec<i64>>>,
     by: Instant,
 ) -> Option<SaidFound> {
     let within: Option<HashSet<String>> = if scope.keeps_all() {
@@ -158,11 +197,23 @@ async fn find_in(
     };
     let path = state.paths.kb_said_file(kb);
     let asked = asked.clone();
+    let period = (scope.from, scope.until);
     let read = tokio::task::spawn_blocking(move || {
-        let late = || Instant::now() >= by;
-        said::find(&path, &asked, within.as_ref(), MOST, &late).ok()
+        let ask = SaidAsk {
+            asked: &asked,
+            within: within.as_ref(),
+            period,
+            copied: &copied,
+            most: MOST,
+            late: &|| Instant::now() >= by,
+        };
+        said::find(&path, &ask)
     });
-    read.await.ok().flatten()
+    let found = read.await.ok()?;
+    if found.is_err() {
+        state.said.doubt(kb);
+    }
+    found.ok()
 }
 
 /// Fill the index and keep it, or delete it where it is switched off or where no
@@ -201,6 +252,8 @@ struct Course {
     cleaned: Option<Instant>,
     /// Nothing is done before then, see [`HALTED`].
     halted: Option<Instant>,
+    /// When it was last looked at because a search had no answer from it.
+    examined: Option<Instant>,
 }
 
 impl Course {
@@ -225,6 +278,7 @@ async fn feed(state: &Arc<KbHandles>) {
             if !ctx.storage.has_session_rows() {
                 continue;
             }
+            examine_if_doubted(state, kb, course).await;
             // It was damaged, or somebody deleted it: all of it is to be read again.
             if !state.paths.kb_said_file(kb).exists() {
                 course.epoch = None;
@@ -238,6 +292,23 @@ async fn feed(state: &Arc<KbHandles>) {
     }
 }
 
+/// A page that only a search comes to can be damaged, and filling would not notice. All of
+/// it is read for that, so not at every search.
+async fn examine_if_doubted(state: &Arc<KbHandles>, kb: &KbName, course: &mut Course) {
+    let lately = course.examined.is_some_and(|at| at.elapsed() < HALTED);
+    if lately || !state.said.take_doubt(kb) {
+        return;
+    }
+    course.examined = Some(Instant::now());
+    let path = state.paths.kb_said_file(kb);
+    let look = tokio::task::spawn_blocking(move || said::delete_if_damaged(&path));
+    if matches!(look.await, Ok(Ok(true))) {
+        tracing::warn!(%kb, "said: the index was damaged and is made again");
+        state.said.set_unknown(kb);
+        course.halted = None;
+    }
+}
+
 /// A capture that is not in the index, or not as it is now.
 struct Job {
     artifact_id: String,
@@ -246,6 +317,8 @@ struct Job {
     stamp: Stamp,
     /// What was said in it since is in no search yet, and it was captured a while ago.
     missed: bool,
+    /// The sessions that have a capture.
+    captured: Arc<HashSet<String>>,
 }
 
 /// The index took nothing, or could not be opened: say that it is not whole, and begin
@@ -385,6 +458,8 @@ fn compare(
 ) -> kb_core::Result<Vec<Job>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |d| d.as_nanos() as i64);
+    let captured: HashSet<String> = captures.iter().map(|c| c.1.clone()).collect();
+    let captured = Arc::new(captured);
     let mut there = index.stamps()?;
     let mut jobs: Vec<Job> = Vec::new();
     for (artifact_id, session_id, file) in captures {
@@ -401,6 +476,7 @@ fn compare(
                 stamp,
                 missed: before.is_none_or(|b| b.modified_ns != stamp.modified_ns)
                     && now - stamp.modified_ns > ON_ITS_WAY_NS,
+                captured: Arc::clone(&captured),
             });
         }
     }
@@ -426,8 +502,15 @@ impl Job {
     /// is not read again.
     fn read_into(&self, index: &mut SaidIndex) -> kb_core::Result<()> {
         let bytes = std::fs::read(&self.path)?;
-        let pieces = spoken(&String::from_utf8_lossy(&bytes));
-        index.put(&self.artifact_id, &self.session_id, self.stamp, &pieces)
+        let page = String::from_utf8_lossy(&bytes);
+        let (kind, messages) = spoken(&page, |session| self.captured.contains(session));
+        index.put(
+            &self.artifact_id,
+            &self.session_id,
+            self.stamp,
+            kind,
+            &messages,
+        )
     }
 }
 
@@ -456,8 +539,16 @@ mod tests {
     }
 
     fn names(path: &Path, text: &str) -> Vec<String> {
-        let asked = Asked::new(text).unwrap();
-        let found = said::find(path, &asked, None, 9, &|| false).unwrap();
+        let (asked, copied) = (Asked::new(text).unwrap(), HashMap::new());
+        let ask = SaidAsk {
+            asked: &asked,
+            within: None,
+            period: (None, None),
+            copied: &copied,
+            most: 9,
+            late: &|| false,
+        };
+        let found = said::find(path, &ask).unwrap();
         found.hits.into_iter().map(|h| h.session_id).collect()
     }
 
@@ -532,6 +623,15 @@ mod tests {
         assert_eq!(look(true), [true]);
         written("first and more, just now", 0);
         assert_eq!(look(true), [false], "it is only on its way");
+    }
+
+    #[test]
+    fn a_doubt_is_about_one_corpus_and_taken_once() {
+        let (said, kb) = (Said::default(), KbName::new("talks").unwrap());
+        said.doubt(&kb);
+        assert!(!said.take_doubt(&KbName::new("others").unwrap()));
+        assert!(said.take_doubt(&kb));
+        assert!(!said.take_doubt(&kb));
     }
 
     #[test]

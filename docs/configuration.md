@@ -452,7 +452,7 @@ everywhere already.
 |---|---|---|---|
 | `live_transcripts_dir` | path | unset (Tier-1 off) | Directory holding `<claude-project-slug>/<session_id>.jsonl` live transcripts — point this at `~/.claude/projects` (Claude Code's own transcript dir). `~`/`~/rest` is tilde-expanded at read time; anything else is used verbatim (resolved against the daemon's cwd, like every other path in this file). |
 | `live_window_secs` | u64 | `120` | Seconds since a live transcript's last write before the presence probe drops it from the `live` set. `0` is accepted but warned on — it makes every transcript instantly read not-live regardless of recency (unset `live_transcripts_dir` instead to disable Tier-1). |
-| `everything_said` | bool | `false` | Keep a word index of all that was said in the captured conversations, so that a sentence is found in the middle of a long one too. See below. |
+| `everything_said` | bool | `false` | Keep an index of all that was said in the captured conversations, so that a sentence is found at once, in the middle of a long one too. See below. |
 
 ```toml
 [sessions]
@@ -463,11 +463,17 @@ live_transcripts_dir = "~/.claude/projects"
 
 **All that was said (`everything_said`).** The index of a corpus has 32 KiB of a long
 transcript, tool output included, so a sentence in the middle can be missed. With this key
-the daemon keeps `<state>/<kb>/said.db`, a word index of what the person and the agents
-wrote (no tool text, no thinking), after the secrets scrub. `POST /api/sessions/find`, and
-with it the page Search, `kb search` and the past conversations of the page Terminals, uses
-it to know which captures to read; what is shown is read in the capture as before.
+the daemon keeps `<state>/<kb>/said.db`: what the person and the agents wrote (no tool
+text, no thinking), after the secrets scrub, each message with its turn, who said it and
+when. `POST /api/sessions/find`, and with it the page Search, `kb search` and the past
+conversations of the page Terminals, takes the lines from it. No capture is opened for
+them, so the longest conversation answers as fast as a short one, and no limit of time
+hides a sentence that is in it.
 
+- Tool text is not in it. Captures are read for that as before, but only for a moment
+  (0.3 s, and none of more than 2 MB) when the words were said somewhere together, and not at all when as many
+  conversations as the list shows have the whole phrase: a tool's line stands behind each
+  of these. The answer then has `more`.
 - It is filled beside everything else, one capture at a time, the newest first, resting as
   long as it works (about 25 minutes for 12,700 captures of 6 GB), and goes on after a
   restart. Until the old ones are in it, the answer is
@@ -475,13 +481,16 @@ it to know which captures to read; what is shown is read in the capture as befor
 - It follows the captures within seconds: new, replaced, deleted, `kb sessions rescrub`.
   A word that was taken out is also removed from the bytes of the file, at most ten
   minutes later.
-- Size: about 0.7 byte for each byte said, that is about 80 MB for 12,700 captures of 6 GB.
+- Size: about 1 byte for each byte said, half of it the words and half the text, which is
+  compressed: about 140 MB for 12,700 captures of 6 GB.
+- A file of another version is thrown away and made again in the background. Until that is
+  done the answer says that it is not whole, as on the first day.
 - It can be deleted at any time and is made again. It is in no backup. Switched off, the
   next start deletes it. Before you go back to a version without this key, switch it off
   and start once, or delete `said.db*` by hand: that version does not know the file.
 - Damaged, it is made again. On a full disk it is tried again every ten minutes, and the
   answer says that it is not whole.
-- It has every word of the conversations and its place, so it is as private as they are:
+- It has the text of the conversations, so it is as private as they are:
   mode 0600, never on the reader or guest Host.
 
 **Security posture (LF-5):** both routes are **loopback-only, HARD, v1** —

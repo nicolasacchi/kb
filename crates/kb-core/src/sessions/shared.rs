@@ -432,6 +432,19 @@ impl Shares {
         row.flat_map(|row| row.older.iter().map(move |&i| &row.part.common[i]))
     }
 
+    /// For each stored part that is copied from older sessions, the times until which
+    /// it is, as [`Self::older`] has them.
+    pub fn copied_until(&self) -> HashMap<String, Vec<String>> {
+        let rows = self.rows.iter().filter(|(_, row)| !row.older.is_empty());
+        rows.map(|(id, _)| {
+            (
+                id.clone(),
+                self.older(id).map(|c| c.until.clone()).collect(),
+            )
+        })
+        .collect()
+    }
+
     /// What `session` (one stored part) repeats of an older one. In a tree of
     /// copies the most is all of it.
     pub fn repeats(&self, session: &str) -> Option<&Common> {

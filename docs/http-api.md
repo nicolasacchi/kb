@@ -9035,7 +9035,8 @@ it is there under its own id. `how` says how it matches, and that is the first o
 
 1. `name`: a person gave it a name with the text, or with all its words, in it. It
    has `lines` only where a message has them too. An automatic name is not looked at.
-2. `phrase`: the text as it was asked, in one message.
+2. `phrase`: the text as it was asked, in one message. The signs `*` and `` ` `` that
+   Markdown writes around words do not count, unless they were asked for.
 3. `message`: all its words, in one message.
 4. `conversation`: all its words, but not in one message.
 
@@ -9089,11 +9090,14 @@ when neither list was answered.
 The keyword index names the conversations (3.5 s), and the 24 best are then read, for
 2 s in all. The index has 32 KiB of a long transcript, so a conversation can be missed
 that has the words only in its middle. With `[sessions] everything_said` a second index
-has all that was said: conversations with the phrase, or with all words in one message, are
-read before those of the keyword index, those with the words here and there after them, up
-to 24 of each. While it does not have every conversation as it is now, `degraded` has its
-lane `said`. The keyword index has no word of what was left behind when a
-conversation went back, only that there is some: up to 24 more conversations, the newest
+has all that was said, with its lines: these come from there, whatever the length of the
+conversation, and none of them is missing because of the time. Captures are then read only
+for what tools were told and answered: as above when nobody said the words together in one
+message, for 0.3 s and none of more than 2 MB when somebody did, and not at all when `limit` conversations have the
+phrase. What was not read then is not in `unread`; `more` says that there may be others.
+While that index does not have every conversation as it is now, `degraded` has its lane
+`said`, and captures are read as without it. The keyword index has no word of what was
+left behind when a conversation went back, only that there is some: up to 24 more conversations, the newest
 that went back, are read after the best ones. When the time is up before one of these was
 read, `more` says so and it is not in `unread`. The lines are read after the secrets scrub: a
 secret is in no line and is not found. What a program or kb adds to a prompt that

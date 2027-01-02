@@ -303,7 +303,9 @@ pub async fn find(State(state): State<Arc<KbHandles>>, body: Bytes) -> Response<
         harness: ask.tool.iter().cloned().collect(),
     };
     let (words, near) = both(
-        Box::pin(past_names::find(&state, &ask.text, &asked, &scope, &rule)),
+        Box::pin(past_names::find(
+            &state, &ask.text, &asked, &scope, &rule, limit,
+        )),
         Box::pin(nearby(&state, &ask, &asked, &rule)),
         NEAR_TIME + NEAR_GRACE,
     )

@@ -47,6 +47,17 @@ pub fn parse_iso_utc(s: &str) -> Option<i64> {
     Some(days_from_civil(y, mo, d) * 86_400 + h * 3_600 + mi * 60 + se)
 }
 
+/// [`parse_iso_utc`] in milliseconds: digits after the third of the fraction are
+/// left out.
+pub fn parse_iso_utc_ms(s: &str) -> Option<i64> {
+    let digits = s.get(19..)?.strip_prefix('.').unwrap_or_default().bytes();
+    let mut digits = digits.take_while(u8::is_ascii_digit);
+    let ms = (0..3).fold(0, |ms, _| {
+        ms * 10 + digits.next().map_or(0, |d| i64::from(d - b'0'))
+    });
+    Some(parse_iso_utc(s)? * 1000 + ms)
+}
+
 /// Howard Hinnant's `days_from_civil` — Gregorian y/m/d → days since
 /// 1970-01-01.
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -83,6 +94,19 @@ mod tests {
             parse_compact_utc("20260524T100000Z"),
         );
         assert!(parse_iso_utc("nope").is_none());
+    }
+
+    #[test]
+    fn iso_in_milliseconds_keeps_three_digits() {
+        for (text, ms) in [
+            ("1970-01-01T00:00:01Z", 1000),
+            ("1970-01-01T00:00:01.5Z", 1500),
+            ("1970-01-01T00:00:01.023Z", 1023),
+            ("1970-01-01T00:00:01.023999Z", 1023),
+        ] {
+            assert_eq!(parse_iso_utc_ms(text), Some(ms), "{text}");
+        }
+        assert!(parse_iso_utc_ms("nope").is_none());
     }
 
     #[test]

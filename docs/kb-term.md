@@ -2070,7 +2070,7 @@ desktops, a key and an entry for the menu are in [desktop.md](desktop.md).
 
 #### An icon on the phone for one group
 
-On an Android phone with Chrome a group or a project can have an icon of its own beside the
+On an Android phone with Chrome or Firefox a group or a project can have an icon of its own beside the
 one of kb. It opens that group only, without an address bar, and is an entry of its own in the
 list of open apps. Nothing changes for who does not use it.
 
@@ -2081,6 +2081,8 @@ an address of its own, with a line at the top:
 
 - It has the button **Install**: press it.
 - It has no button: open the menu of Chrome, **Add to Home screen**, **Install**.
+- In Firefox there is never a button: open the menu of Firefox, **Add app to Home screen** (or
+  **Install**). The icon of kb can stay. Without the word *app* it would be a bookmark.
 
 A group that an agent made is kept by this, as with **Keep** in its menu: else kb would close it
 when its last terminal ends, and the icon would lead to nothing.
