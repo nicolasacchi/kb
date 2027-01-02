@@ -211,7 +211,7 @@ ts-rs = { version = "12", features = ["chrono-impl"] }
 boon = "0.6"
 
 # Filesystem
-walkdir = "2"
+walkdir = "3"
 tempfile = "3"
 
 # Test helpers
