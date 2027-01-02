@@ -161,7 +161,6 @@ skip = [
     { crate = "crypto-common", version = "0.1.7", reason = "digest 0.10 chain (sha1 0.10 / blake2)" },
     { crate = "digest", version = "0.10.7", reason = "sha1 0.10 / blake2" },
     { crate = "sha1", version = "0.10.7", reason = "axum 0.8 websockets / tungstenite" },
-    { crate = "core-foundation", version = "0.9.4", reason = "system-configuration (macOS)" },
     # lol_html 3.0 pins the older servo stack than scraper 0.29 / ammonia 4.2
     # (which share ONE html5ever 0.40 / markup5ever 0.40 / web_atoms 0.3 line,
     # so the former html5ever split is gone). The OLDER side of each pair is
@@ -210,6 +209,9 @@ skip = [
     { crate = "thiserror-impl", version = "1.0.69", reason = "via thiserror 1" },
     # windows platform crates: 0.52.6 family via tokio/mio-era consumers,
     # 0.53.x via windows-sys 0.60/0.61.
+    # windows-link: tokio 1.55 makes its Windows bindings on 0.101; chrono, jiff, parking_lot_core and the other
+    # windows-* crates are still on 0.2. Windows only, never compiled for the platforms kb supports.
+    { crate = "windows-link", version = "0.2.1", reason = "chrono / jiff / windows-sys 0.61 (tokio 1.55 uses 0.101)" },
     { crate = "windows-sys", version = "0.52.0", reason = "mio / older tokio chain" },
     { crate = "windows-sys", version = "0.60.2", reason = "windows 0.60 consumers" },
     { crate = "windows-targets", version = "0.52.6", reason = "via windows-sys 0.52" },

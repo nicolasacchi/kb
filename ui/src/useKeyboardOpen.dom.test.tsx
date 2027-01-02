@@ -22,6 +22,8 @@ beforeEach(() => {
   vv = new FakeVV();
   Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
   Object.defineProperty(window, "innerHeight", { value: 700, configurable: true });
+  // A finger: jsdom has a matchMedia of its own since 31.1, and it answers for a mouse.
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: (q: string) => ({ matches: q === "(pointer: coarse)" }) });
   input = document.createElement("input");
   document.body.appendChild(input);
 });
@@ -31,6 +33,7 @@ afterEach(() => {
   input.remove();
   root = host = null;
   Reflect.deleteProperty(window, "visualViewport");
+  Reflect.deleteProperty(window, "matchMedia");
 });
 
 const resize = (h: number) =>
