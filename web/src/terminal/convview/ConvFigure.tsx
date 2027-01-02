@@ -4,7 +4,7 @@
 //
 // SECURITY: neither kind adds a raw-markup sink to the page.
 //   mermaid - drawn by `Sketch`, the sandboxed frame (`sandbox="allow-scripts"`, opaque origin).
-//     This module never imports mermaid: the renderer lives in the frame's own Vite entry.
+//     This module never imports mermaid: it runs in that frame only.
 //   svg - drawn through `<img src="data:image/svg+xml,...">`. An SVG loaded as an image runs no
 //     script and loads no external resource, so there is no sanitizer to get wrong and no raw-SVG
 //     sink in the page: the source never becomes DOM of this document.
@@ -16,10 +16,10 @@
 // `dark` / `light` for the frame (is the view's background darker than its text). Both are
 // re-read when the app theme is applied and when the view's root restyles.
 //
-// THE FRAME MAY NEVER LOAD: its script graph is fetched from an opaque origin, without cookies
-// (an auth proxy in front of the daemon refuses that; an old daemon sends no CORS header for the
-// assets). A mounted frame that has not said it is ready within FRAME_READY_MS gives way to the
-// source with a note; it stays mounted, so a late ready still brings the diagram back.
+// THE FRAME MAY NEVER LOAD: the daemon is out of reach, a login ran out, or the page is older
+// than the daemon's frame (an upgrade since). A mounted frame that has not said it is ready within
+// FRAME_READY_MS gives way to the source with a note; it stays mounted, so a late ready still
+// brings the diagram back.
 
 import {
   useContext,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Several diagrams on one page share ONE renderer frame (the only one that loads
+// Several diagrams on one page share ONE renderer frame (the only one that runs
 // mermaid): made when the first diagram asks, sandboxed exactly like a diagram's
 // own frame, replaced when it does not start or does not answer, and gone with
 // the last diagram.
@@ -156,6 +156,73 @@ describe("diagrams of one page", () => {
     says(second.win, { ready: true });
     // The one that was failed is served as well.
     expect(got).toEqual([[DOWN, UP], [UP]]);
+  });
+});
+
+// The frame has an opaque origin, so what it asks for itself travels without cookies
+// and a login proxy refuses it. This page asks instead, and hands the text over.
+describe("the renderer's script", () => {
+  const answer = (body: string, type = "application/javascript; charset=utf-8", ok = true): Response =>
+    ({ ok, headers: new Headers({ "content-type": type }), text: async () => body }) as unknown as Response;
+  const settled = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is fetched by this page when the frame asks, and handed to that frame only", async () => {
+    const fetched = vi.fn(async (_url: string) => answer("var mermaid"));
+    vi.stubGlobal("fetch", fetched);
+    const { windows, got } = mount("a");
+    says(windows[0], { want: true });
+    const { win, jobs } = current();
+    // A diagram's own frame gets nothing for asking.
+    says(windows[0], { load: true });
+    expect(fetched).not.toHaveBeenCalled();
+    says(win, { load: true });
+    await settled();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // An ordinary request of this page, with its cookies.
+    expect(fetched.mock.calls[0]).toEqual([expect.stringContaining("mermaid.min")]);
+    expect(jobs).toEqual([{ type: PROTOCOL, code: "var mermaid" }]);
+    // Ready is the frame's word, not the download's.
+    expect(got[0]).toEqual([]);
+    says(win, { ready: true });
+    expect(got[0]).toEqual([UP]);
+    expect(document.querySelector("script")).toBeNull();
+  });
+
+  const REFUSED: Array<[name: string, get: () => Promise<Response>]> = [
+    ["a login page", async () => answer("<h1>log in</h1>", "text/html")],
+    ["an error", async () => answer("no", undefined, false)],
+    ["no answer", async () => Promise.reject(new TypeError("Failed to fetch"))],
+  ];
+  it.each(REFUSED)("%s in its place fails the ones waiting at once", async (_name, get) => {
+    vi.stubGlobal("fetch", vi.fn(get));
+    const { windows, got } = mount("a");
+    says(windows[0], { want: true });
+    const { win, jobs } = current();
+    says(win, { load: true });
+    await settled();
+    expect(jobs).toEqual([]);
+    expect(got[0]).toEqual([DOWN]);
+    expect(renderers()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(idleTimers);
+  });
+
+  it("arriving after its frame was given up on changes nothing for the next one", async () => {
+    let arrive: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (arrive = resolve))));
+    const { windows, got } = mount("a");
+    says(windows[0], { want: true });
+    const first = current();
+    says(first.win, { load: true });
+    pass(RENDERER_START_MS);
+    expect(got[0]).toEqual([DOWN]);
+    says(windows[0], { want: true });
+    const second = current();
+    arrive(answer("late"));
+    await settled();
+    expect(first.jobs).toEqual([]);
+    expect(second.jobs).toEqual([]);
+    expect(renderers().map((f) => f.contentWindow)).toEqual([second.win]);
   });
 });
 

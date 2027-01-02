@@ -1678,55 +1678,15 @@ tokens are the only machine attribution lane.
 
 Mermaid drawings (slate posts, and ` ```mermaid ` fences in a terminal's
 Conversation view) render inside `<iframe sandbox="allow-scripts"
-src="/sketch.html">`. That frame has an opaque origin, so the browser fetches
-its scripts from `/assets/` without cookies. A proxy that demands a session
-on every path answers those requests with its login redirect and the frame
-stays empty; the Conversation view then shows the fence's source with a note,
-and a slate drawing shows nothing.
+src="/sketch.html">`. They need no rule of their own at the proxy. The frame has
+an opaque origin, so a request it made would carry no cookies and get the
+proxy's login redirect; it makes none. Its page is complete in itself and is
+requested with the session's cookies, and the renderer is fetched by the web app
+and handed to the frame.
 
-To let drawings work, route `/assets/` around the authentication middleware.
-The files there are the content-hashed build output of the web app (scripts,
-styles, fonts): the same bytes for every user, with no corpus content. A
-missing file there answers 404, and a path with no file extension answers
-with the web app's static shell page, also the same for everyone. Every
-`/api` path stays behind your gate.
-
-```yaml
-- "traefik.http.routers.kb-assets.rule=Host(`kb.example.com`) && PathPrefix(`/assets/`)"
-- "traefik.http.routers.kb-assets.priority=100"
-- "traefik.http.routers.kb-assets.service=kb"
-```
-
-`kb` is the service your existing kb router points at. The router lists no
-authentication middleware, and its higher priority makes it win over the
-host-wide rule for this one prefix.
-
-The snippet leaves three things to your setup:
-
-- **Entry point and TLS.** Give the router the same `entrypoints` and `tls`
-  labels as your existing kb router, unless your entry point sets TLS for
-  every router. A Traefik router without TLS configuration answers plain HTTP
-  only, so the browser's HTTPS requests never reach it.
-- **Other middleware.** Once this router exists, every `/assets/` request
-  takes it, the web app's own bundles included. Repeat on it any middleware of
-  the main router that is not authentication. Compression is not needed here:
-  the scripts and styles are [compressed already](#compression).
-- **No credentials.** If your main router injects a bearer header, do not
-  inject it here, and blank the `Authorization`, `X-Kb-Token` and identity
-  headers a client may have sent. A request on this router then reaches the
-  daemon with no credential and no identity, whatever the client put in it:
-
-  ```yaml
-  - "traefik.http.routers.kb-assets.middlewares=kb-assets-anon"
-  - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Authorization="
-  - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.X-Kb-Token="
-  - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Remote-User="
-  ```
-
-To check it, request one file from `/assets/` with no cookie: it should
-answer 200 with `access-control-allow-origin: *`, where before it answered
-with the proxy's login redirect. `/api/kbs` without a cookie should still
-get that redirect.
+Up to v0.63 drawings worked only with a second router that let `/assets/` past
+the authentication (`kb-assets` in the earlier version of this page). Remove it
+if you have one: every path of kb can be behind the gate again.
 
 ### Compression behind Traefik
 
@@ -1737,8 +1697,7 @@ In Traefik one middleware covers the web app, the API and the artifacts:
 - "traefik.http.middlewares.kb-compress.compress.includedcontenttypes=text/html,text/css,text/plain,text/markdown,text/javascript,application/javascript,application/json,application/problem+json,application/manifest+json,image/svg+xml"
 ```
 
-Put it on every kb router, `kb-assets` included. Scripts and styles shrink to
-about a third.
+Put it on every kb router. Scripts and styles shrink to about a third.
 
 - **Name the types to compress.** With `compress=true` alone Traefik also
   compresses fonts, pictures, archives and PDFs. They are compressed already:

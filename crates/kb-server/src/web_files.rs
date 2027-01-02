@@ -20,8 +20,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-/// A larger file stays on the disk. The build has none among its compressed
-/// copies; without copies it is a handful that few pages load.
+/// A larger file stays on the disk. Among the build's compressed copies that is
+/// the diagram renderer alone; without copies it is a handful that few pages load.
 const MAX_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Default)]

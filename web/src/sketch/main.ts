@@ -1,5 +1,11 @@
-// The sketch frame's entry — the SECOND Vite build input, and the only entry
-// that reaches mermaid (through renderer.ts, on demand).
+// The sketch frame's script. The build puts it INTO dist/sketch.html
+// (`inlineSketch` in vite.config.ts), so the page is complete in one answer.
+//
+// NOTHING HERE MAY FETCH, and nothing may be split off into a file of its own:
+// a request from an opaque origin carries no cookies, so a login proxy in front
+// of the daemon answers it with its login page. The page's own document does get
+// through (the browser sends it the cookies of the page around it), and the one
+// large thing this needs, mermaid, is fetched by that page and handed over.
 //
 // It runs inside `<iframe sandbox="allow-scripts">` with NO
 // allow-same-origin, so:
@@ -12,18 +18,18 @@
 //     (`event.source === iframe.contentWindow`) rather than by origin.
 //
 // ONE FRAME DRAWS. Every opaque origin is its own world, so frames cannot share
-// a module: a frame per diagram that each loaded mermaid would evaluate 3 MB of
+// a module: a frame per diagram that each ran mermaid would evaluate megabytes of
 // script per diagram. So the same page plays one of two parts, by its hash:
-//   #renderer  the page's one hidden frame. Loads mermaid, answers
+//   #renderer  the page's one hidden frame. Asks for mermaid (`load`), runs the
+//              `{ code }` it is handed, says `ready`, and answers
 //              `{ render, source, theme, width }` with `{ rendered, svg | error }`.
-//   (none)     a diagram's own visible frame. Never loads mermaid: it asks for
+//   (none)     a diagram's own visible frame. Never runs mermaid: it asks for
 //              a renderer (`want`), says `ready` once there is one, hands its
 //              source back as `{ draw, source, theme, width }` and shows the svg
 //              text that comes back as `{ drawn, svg | error }`. Told there is no
 //              renderer (`renderer: false`) it says so, and is still not ready.
-// The parent (components/slate/sketchRenderer.ts) only passes those messages on.
-// Opened as a page of its own (`window.parent === window`) there is nobody to
-// ask, so it draws for itself.
+// The parent (components/slate/sketchRenderer.ts) passes those messages on.
+// Opened as a page of its own it has nobody to ask, and stays empty.
 //
 // CVRICH1 - a source may also name a `theme` ("dark" | "light"; the
 // Conversation view's figures send it, the slate board does not). A message
@@ -39,6 +45,7 @@ interface Envelope {
   theme?: unknown;
   width?: unknown;
   render?: unknown;
+  code?: unknown;
   renderer?: unknown;
   drawn?: unknown;
   svg?: unknown;
@@ -46,10 +53,9 @@ interface Envelope {
 }
 
 const root = document.getElementById("root")!;
-const alone = window.parent === window;
 let theme: SketchTheme = "dark";
-/** Something can draw: this page itself, or the renderer its parent told it about. */
-let up = alone;
+/** The parent said there is a renderer. */
+let up = false;
 /** The newest source this frame asked to have drawn; an older answer is dropped. */
 let latest = 0;
 
@@ -105,14 +111,8 @@ function onSource(source: string, named: unknown): void {
     document.documentElement.style.colorScheme = named;
     theme = named;
   }
-  const id = ++latest;
-  if (!alone) {
-    post({ draw: id, source, theme, width: document.body.clientWidth });
-    return;
-  }
-  void draw({ source, theme }).then((d) => {
-    if (id === latest) show(d);
-  });
+  latest += 1;
+  post({ draw: latest, source, theme, width: document.body.clientWidth });
 }
 
 function onFigureMessage(d: Envelope): void {
@@ -133,7 +133,16 @@ function onFigureMessage(d: Envelope): void {
   }
 }
 
-function onRenderJob(d: Envelope): void {
+function onRendererMessage(d: Envelope): void {
+  if (typeof d.code === "string") {
+    try {
+      loadRenderer(d.code);
+      post({ ready: true });
+    } catch {
+      post({ failed: true });
+    }
+    return;
+  }
   if (typeof d.render !== "number" || typeof d.source !== "string") return;
   const id = d.render;
   void draw({
@@ -143,7 +152,17 @@ function onRenderJob(d: Envelope): void {
   }).then((drawing) => post({ rendered: id, ...drawing }));
 }
 
-const isRenderer = !alone && window.location.hash === "#renderer";
+/**
+ * Not before this frame has a size: a browser that runs it in a process of its
+ * own starts it at 0 by 0, where mermaid cannot measure and some diagrams fail
+ * ("svg element not in render tree"). By a timer, which runs in a hidden tab too.
+ */
+function askForMermaid(): void {
+  if (window.innerWidth === 0) window.setTimeout(askForMermaid, 20);
+  else post({ load: true });
+}
+
+const isRenderer = window.location.hash === "#renderer";
 
 window.addEventListener("message", (e: MessageEvent) => {
   // Only the embedding parent can reach us; still, ignore anything that is
@@ -151,17 +170,11 @@ window.addEventListener("message", (e: MessageEvent) => {
   if (e.source !== window.parent) return;
   const d = e.data as Envelope | null;
   if (!d || d.type !== PROTOCOL) return;
-  if (isRenderer) onRenderJob(d);
+  if (isRenderer) onRendererMessage(d);
   else onFigureMessage(d);
 });
 
 // Announce LAST, so a message that arrives in the same tick as the reply
 // already has its listener attached.
-if (isRenderer) {
-  loadRenderer().then(
-    () => post({ ready: true }),
-    () => post({ failed: true }),
-  );
-} else if (!alone) {
-  post({ want: true });
-}
+if (isRenderer) askForMermaid();
+else post({ want: true });

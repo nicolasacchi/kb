@@ -44,7 +44,9 @@ const NO_FRAMING_CSP: &str = "frame-ancestors 'none'";
 /// The sketch page renders attacker-shaped text with a large third-party
 /// renderer. The SPA frames it with `sandbox="allow-scripts"`, but another
 /// embedder can leave that attribute out, so the response carries the same
-/// sandbox itself: the page has an opaque origin whoever opens it.
+/// sandbox itself: the page has an opaque origin whoever opens it. It asks
+/// this daemon for nothing: its script is inside it, and the page around it
+/// hands over the renderer.
 const SKETCH_CSP: &str = "sandbox allow-scripts; frame-ancestors 'self'";
 
 /// The sketch page's path inside the SPA dist.
@@ -574,22 +576,16 @@ fn file_response(rel: &Path, form: Form, request: &HeaderMap) -> Response<Body> 
         // revalidated (like the shell) so manifest edits propagate promptly
         // instead of sitting in a 1h browser/installed-app cache.
         "no-cache"
+    } else if rel == Path::new(SKETCH_PAGE) {
+        // It talks to the web app around it, so the two must be of one build.
+        "no-cache"
     } else if hashed {
         "public, max-age=31536000, immutable"
     } else {
         "public, max-age=3600"
     };
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    // The sandboxed drawing frame (`/sketch.html`, see `SKETCH_CSP`) has an
-    // opaque origin, so its module graph is a CORS-mode load of these files:
-    // without this header the frame never runs. The build output is public and
-    // is served without credentials, so `*` exposes nothing a plain `<script src>`
-    // could not already load.
     if hashed {
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static("*"),
-        );
         // On the plain answer too: a shared cache must not hand it, or a copy,
         // to a client that asked for the other.
         headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
@@ -917,10 +913,12 @@ mod tests {
             Some("sandbox allow-scripts; frame-ancestors 'self'")
         );
         assert_eq!(header_of(&sketch, "x-frame-options"), None);
+        assert_eq!(header_of(&sketch, "cache-control"), Some("no-cache"));
 
         let js = asset("assets/app-1.js");
         assert_eq!(header_of(&js, "content-security-policy"), None);
-        assert_eq!(header_of(&js, "access-control-allow-origin"), Some("*"));
+        // No page of another origin needs these, the sketch frame included.
+        assert_eq!(header_of(&js, "access-control-allow-origin"), None);
     }
 
     /// A small build: a script with both copies, one with only the gzip copy, a
