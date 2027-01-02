@@ -58,6 +58,7 @@ import { useDispatchEnabled } from "../hooks/useDispatch";
 import { sizeLabel, useColumnSize, type ColumnSize } from "../terminal/hub/columnSize";
 import { sizeKeyText, useJumpChord } from "../terminal/switcher/jumpChord";
 import UserChip from "./UserChip";
+import { openTab } from "../terminal/linksOut";
 
 // X2 — per federated group cap (matches RECENT_VISIBLE feel).
 const FED_VISIBLE = 8;
@@ -799,7 +800,7 @@ export default function Cmdk({
           case "code": {
             if (codeHref) {
               onClose();
-              window.open(codeHref, "_blank", "noopener,noreferrer");
+              openTab(codeHref);
             }
             return;
           }

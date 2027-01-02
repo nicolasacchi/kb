@@ -833,11 +833,17 @@ async fn wake(state: &Arc<KbHandles>) {
                     let name = name_of(&names, &rows, terms.as_deref(), term, session);
                     clip(&name, NAME_CHARS)
                 });
-                let group = match digest.alone(&left) {
-                    Some((term, session)) => super::groups::group_of(state, session, term).await,
-                    None => None,
+                let place = match digest.alone(&left) {
+                    Some((term, session)) => {
+                        let row = rows.iter().find(|r| Some(r.session_id.as_str()) == session);
+                        let cwd = row.and_then(|r| r.cwd.as_deref());
+                        let project = crate::routes::sessions::live_project(state, cwd);
+                        let group = super::groups::group_of(state, session, term).await;
+                        (group, project.map(|p| clip(&p, PROJECT_CHARS)))
+                    }
+                    None => (None, None),
                 };
-                digest.group = group;
+                (digest.group, digest.project) = place;
                 let Ok(message) = serde_json::to_vec(&digest) else {
                     continue;
                 };

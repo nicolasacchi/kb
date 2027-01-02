@@ -21,6 +21,7 @@ import { useDesk, type Correction, type RowState } from "./desk";
 import { askLine, flattenRef, memKey, openHref, reaches, reachesOthers, reportText, saidOf, type Memory } from "./knowledgeRows";
 import { NOTE_MAX } from "./knowledgeWrite";
 import { isOwn } from "./useSaved";
+import { openTab } from "../../linksOut";
 
 /** The keyboard goes to the first of these buttons that is there after the press. */
 export type Go = (...acts: string[]) => void;
@@ -194,7 +195,7 @@ export function Verdict({ m, judged, read, st, go }: { m: Memory; judged: Judged
           },
         ]
       : []),
-    ...(href === null ? [] : [{ id: "open", label: "Open in kb", attrs: { "data-testid": "kn-open" }, onSelect: () => void window.open(href, "_blank", "noopener,noreferrer") }]),
+    ...(href === null ? [] : [{ id: "open", label: "Open in kb", attrs: { "data-testid": "kn-open" }, onSelect: () => openTab(href) }]),
     { id: "correct", label: "Correct it myself", disabled: read === undefined, attrs: { "data-testid": "kn-correct" }, onSelect: () => correct("") },
   ];
   const onKey = (e: KeyboardEvent): void => {

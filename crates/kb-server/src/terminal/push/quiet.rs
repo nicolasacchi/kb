@@ -211,6 +211,9 @@ pub(super) struct Digest {
     /// The id of the open group of that terminal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) group: Option<String>,
+    /// And its project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) project: Option<String>,
     finished: usize,
     asks: usize,
     reopen: usize,
@@ -290,6 +293,7 @@ impl Digest {
                 _ => None,
             },
             group: None,
+            project: None,
             finished: terms.len() - asks - unsaved - stopped - told,
             asks,
             unsaved,

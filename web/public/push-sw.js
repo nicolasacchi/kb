@@ -161,7 +161,7 @@ function answers(pages, term) {
 
 /**
  * Where the app of the terminal's group, else of its project, stands on this phone (`noteApp` in windowApp.ts); null
- * when there is none. An address inside it opens in that app. Not in Firefox: it opens every notification in the browser.
+ * when there is none that was opened in the last two months. An address inside it opens in that app. Not in Firefox: it opens every notification in the browser.
  */
 async function appOf(home) {
   if (!home || !/Android/.test(self.navigator.userAgent) || /Firefox\//.test(self.navigator.userAgent)) return null;
@@ -169,7 +169,8 @@ async function appOf(home) {
     const kept = await self.caches.match("/window-apps", { cacheName: "kb-window-apps" });
     const apps = kept ? await kept.json() : {};
     const app = (home.group && apps[`group:${home.group}`]) || (home.project && apps[`project:${home.project}`]);
-    return app && /^\/w\/[gp]\/[^/]+\/$/.test(app.base) ? app.base : null;
+    const fresh = app && Date.now() - app.at < 60 * 24 * 60 * 60 * 1000;
+    return fresh && /^\/w\/[gp]\/[^/]+\/$/.test(app.base) ? app.base : null;
   } catch {
     return null;
   }

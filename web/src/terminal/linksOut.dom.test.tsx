@@ -18,6 +18,7 @@ const to = vi.fn();
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   to.mockClear();
   goForTest.to = to;
 });
@@ -57,6 +58,7 @@ describe("a link", () => {
     setLinksOut(true);
     const open = vi.fn();
     openExternal("https://a.dev/x", { open });
+    window.sessionStorage.clear();
     openInApp("/sessions/x", { open });
     openExternal("javascript:alert(1)", { open });
     openInApp("//evil", { open });
@@ -79,6 +81,29 @@ describe("a link", () => {
     expect(fireEvent.click(screen.getByText("out"))).toBe(false);
     for (const other of ["own", "file", "here"]) fireEvent.click(screen.getByText(other));
     expect(to.mock.calls.map((c) => c[0])).toEqual([expect.stringContaining("intent://a.dev/1#Intent;")]);
+  });
+});
+
+describe("when the browser did not take the last one", () => {
+  const MIN = 60_000;
+  const hide = (): void => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  it("the next ones open as without the choice, for an hour", () => {
+    as(FOX, true);
+    setLinksOut(true);
+    const t = Date.now();
+    expect([leaveApp("https://a.dev/1", t), leaveApp("https://a.dev/2", t + 5 * MIN), leaveApp("https://a.dev/3", t + 62 * MIN)]).toEqual([true, false, true]);
+  });
+  it("one that left the app is no refusal; only two right after each other are kept apart", () => {
+    as(FOX, true);
+    setLinksOut(true);
+    startLinksOut();
+    const t = Date.now();
+    expect(leaveApp("https://a.dev/1", t)).toBe(true);
+    hide();
+    expect([leaveApp("https://a.dev/2", t + 1000), leaveApp("https://a.dev/3", t + 10_000)]).toEqual([false, true]);
   });
 });
 

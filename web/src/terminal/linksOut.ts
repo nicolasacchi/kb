@@ -71,12 +71,46 @@ const go = { to: (href: string): void => window.location.assign(href) };
 /** Test seam: jsdom goes nowhere. */
 export const goForTest = go;
 
+// The browser may ask first. After a Cancel, Firefox takes no such address from this window for an hour, and for two
+// seconds after one that it took: it then loads the address itself, and an error page stands where the terminal was.
+// The page is not told. What it sees is whether it was hidden soon after: if not, links open as without the choice.
+const TRIED = "kb-term-links-tried";
+const AGAIN_MS = 2_500;
+const LEFT_WITHIN_MS = 15_000;
+const REFUSED_MS = 61 * 60 * 1000;
+
+interface Tried {
+  at: number;
+  left: boolean;
+}
+function lastTry(): Tried | null {
+  try {
+    const t = JSON.parse(window.sessionStorage.getItem(TRIED) ?? "null") as Partial<Tried> | null;
+    return t !== null && typeof t.at === "number" ? { at: t.at, left: t.left === true } : null;
+  } catch {
+    return null;
+  }
+}
+/** False: it cannot be remembered, so it is not tried either. */
+function keepTry(t: Tried): boolean {
+  try {
+    window.sessionStorage.setItem(TRIED, JSON.stringify(t));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function wouldTake(now: number): boolean {
+  const last = lastTry();
+  return last === null || now - last.at > (last.left ? AGAIN_MS : REFUSED_MS);
+}
+
 /** Gives the link to the other browser. False: it is for the caller to open. */
-export function leaveApp(url: string): boolean {
-  if (!linksOut() || !runsAsApp()) return false;
+export function leaveApp(url: string, now: number = Date.now()): boolean {
+  if (!linksOut() || !runsAsApp() || !wouldTake(now)) return false;
   const to = otherBrowser();
   const href = to === null ? null : intentFor(url, to);
-  if (href === null) return false;
+  if (href === null || !keepTry({ at: now, left: false })) return false;
   go.to(href);
   return true;
 }
@@ -88,6 +122,10 @@ export function openTab(url: string): void {
 
 /** Once: the links of the pages that open a new tab. Last in line, so a page that handles its own click keeps it. */
 export function startLinksOut(): void {
+  document.addEventListener("visibilitychange", () => {
+    const last = lastTry();
+    if (document.visibilityState === "hidden" && last !== null && !last.left && Date.now() - last.at < LEFT_WITHIN_MS) keepTry({ ...last, left: true });
+  });
   window.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || !(e.target instanceof Element)) return;
     const a = e.target.closest<HTMLAnchorElement>('a[href][target="_blank"]');

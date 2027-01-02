@@ -2108,7 +2108,9 @@ add kb again. A shortcut is no app: it opens in Chrome with its address bar.
   Settings > Terminal, **In the app on this phone, open links in Chrome** (in an app of Chrome:
   **in Firefox**). Off by default, and set in each browser. The link then has its own place among the
   open apps, and the terminal stays. That browser must be installed, you log in there once for links
-  to kb itself, and the browser of the app may ask first.
+  to kb itself, and the browser of the app may ask first. After a Cancel, or two links within
+  seconds, a link opens over the app as before, for an hour after a Cancel. So does a link inside a
+  document that leads out of kb.
 - **No other project is offered there.** Alt+J and the switcher still have the others, under
   Elsewhere, and one chosen there opens in the same app.
 - **A group that is closed or gone:** the page says so, and **Show everything** leads to all
@@ -2117,8 +2119,8 @@ add kb again. A shortcut is no app: it opens in Chrome with its address bar.
   Android renews the app: Chrome looks at most once a day, when the app is opened, and may wait
   until the phone is charging and on Wi-Fi. To have it at once, remove the icon and add it again.
 - **A notification** is the same one as before, and comes once. When an app of a group is open and
-  the terminal belongs to it, a tap opens it there. When no page of kb is open, Android chooses
-  among the installed apps of kb, which is not always the one of the group.
+  the terminal belongs to it, a tap opens it there. With Chrome it does so also when no page of kb
+  is open; Firefox then opens the browser.
 - **Settings are shared.** All of them are one site to Chrome: one login, one switch for
   notifications, one set of drafts.
 - **Needs** HTTPS, like every app of a browser. The entry is in the phone layout only, and not

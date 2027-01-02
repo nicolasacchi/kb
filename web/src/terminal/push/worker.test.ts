@@ -346,7 +346,7 @@ describe("a tap", () => {
     const base = `/w/g/${G}/`;
     const tapOf = (home: unknown, term: string | null = "t1") => start()("notificationclick", { notification: { close: vi.fn(), data: { term, review: false, home } } });
     beforeEach(() => {
-      apps = { [`group:${G}`]: { base, at: 1 }, "project:my site": { base: "/w/p/my%20site/", at: 1 } };
+      apps = { [`group:${G}`]: { base, at: Date.now() }, "project:my site": { base: "/w/p/my%20site/", at: Date.now() } };
     });
 
     it("opens in the app of its group, else of its project, else as before", async () => {
@@ -370,15 +370,17 @@ describe("a tap", () => {
       expect(openWindow.mock.calls).toEqual([[`${base}terminals/t1`]]);
     });
 
-    it("changes nothing in Firefox, on a computer, and for an address that is none of an app", async () => {
+    it("changes nothing in Firefox, on a computer, for an app nobody opened for two months, and for an address that is none of an app", async () => {
       for (const agent of ["Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0", "Mozilla/5.0 (X11; Linux x86_64) Chrome/150.0 Safari/537.36"]) {
         userAgent = agent;
         await tapOf({ group: G });
       }
       userAgent = CHROME;
-      apps = { [`group:${G}`]: { base: "https://elsewhere.test/", at: 1 } };
+      apps = { [`group:${G}`]: { base, at: Date.now() - 61 * 24 * 60 * 60 * 1000 } };
       await tapOf({ group: G });
-      expect(openWindow.mock.calls).toEqual([["/terminals/t1"], ["/terminals/t1"], ["/terminals/t1"]]);
+      apps = { [`group:${G}`]: { base: "https://elsewhere.test/", at: Date.now() } };
+      await tapOf({ group: G });
+      expect(openWindow.mock.calls).toEqual([["/terminals/t1"], ["/terminals/t1"], ["/terminals/t1"], ["/terminals/t1"]]);
     });
 
     it("the message says whose it is, also when Settings leaves the project out of the text", async () => {

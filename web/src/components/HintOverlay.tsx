@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { assignHints, type HintTarget } from "../lib/hints";
+import { openTab } from "../terminal/linksOut";
 
 export type HintActivateMode = "click" | "tab";
 
@@ -34,7 +35,7 @@ export default function HintOverlay({
   useEffect(() => {
     function activate(target: HintTarget) {
       if (mode === "tab" && target.href) {
-        window.open(target.href, "_blank", "noopener,noreferrer");
+        openTab(target.href);
       } else {
         target.element.click();
       }
