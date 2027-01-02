@@ -28,10 +28,13 @@ import { phoneFullscreenAvailable } from "../fullscreen";
 import { isCroppedX } from "../cropHint";
 import { FULLSCREEN_FAILED, useFullscreen, useToggleOrSay } from "../useFullscreen";
 import { FONT_STEPS, stepFont } from "./scrollerCore";
-import { readFont } from "./fontSteps";
-import { applyFont, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
+import { readFont, writeFont } from "./fontSteps";
+import { drawFont, relayoutWrap, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
 import { referenceCell } from "../fitHost";
-import type { PhoneMeasure } from "./fitPhone";
+import { cellSpan } from "../fitWindow";
+import { useKeptHeight } from "./fitKept";
+import { wholeFont, type PhoneMeasure } from "./fitPhone";
+import type { FitView } from "./useKeptFit";
 import { InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle } from "./InputProxy";
 import { DEFAULT_VARIANT, inputDebugEnabled, readVariant, writeVariant, type ProxyVariant } from "./inputProxy";
 import { createFollowGate } from "./cursorFollow";
@@ -185,7 +188,11 @@ export interface PhoneTerminalProps {
    * hidden, in Read mode so a half-typed message survives a mode switch).
    * `measure` reports the visible Watch area and one cell for "Fit to phone".
    */
-  renderDrive?: (api: { measure: () => PhoneMeasure | null; fullscreen: boolean }) => ReactNode;
+  renderDrive?: (api: { measure: () => PhoneMeasure | null; view: FitView | undefined; fullscreen: boolean }) => ReactNode;
+  /** The terminal a fit is remembered for (default: the one of the page around it). */
+  termId?: string;
+  /** Somebody else holds the grid: a kept fit does not take it again, so the text stays as small as the width asks. */
+  sizeHeld?: boolean;
   /**
    * PHIN0: one WS input frame (false when it was not sent). Used while the
    * `kb.term.phoneDirect` pref is on (the default; a stored `0` opts out);
@@ -268,7 +275,15 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     },
     [onStreamEl],
   );
+  // The size the reader chose. What is drawn is smaller while a kept fit could not show whole rows at it.
   const [font, setFont] = useState<number>(() => readFont());
+  const chooseFont = (px: number): void => {
+    writeFont(px);
+    setFont(px);
+  };
+  const [drawn, setDrawn] = useState(font);
+  // The width of the view, in CSS px, with the ratio it was read at.
+  const [box, setBox] = useState("");
   const [behind, setBehind] = useState(false);
   // The grid is wider than the screen (Watch pans it until Fit to phone).
   const [cropped, setCropped] = useState(false);
@@ -533,29 +548,92 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // Whether the grid is wider than the screen: no output changes that, only the grid, the text size
   // and the box, so it is measured with those.
   const measureCrop = useCallback((): void => {
-    if (viewport && wrap) setCropped(isCroppedX({ scrollWidth: viewport.scrollWidth, clientWidth: wrap.clientWidth }));
+    if (!viewport || !wrap) return;
+    const width = wrap.clientWidth;
+    const over = isCroppedX({ scrollWidth: viewport.scrollWidth, clientWidth: width });
+    setCropped(over);
+    if (!(width > 0)) return;
+    // A grid as wide as the view is never left panned by what was there before it.
+    if (!over && wrap.scrollLeft !== 0) wrap.scrollLeft = 0;
+    setBox(`${width}@${window.devicePixelRatio}`);
   }, [viewport, wrap]);
+
+  // The kept fit's first hand (`fitPhone.ts`): the text is drawn no larger than lets every column of the grid be
+  // in view. Looked at when the grid, the chosen size or the view changed, never per write.
+  const keptId = props.termId ?? rail.termId ?? "";
+  const kept = useKeptHeight(keptId) !== null;
+  const held = kept && props.sizeHeld === true;
+  const wholeAt = useCallback(
+    (px: number): number => {
+      const t = termRef.current;
+      const width = wrap?.clientWidth ?? 0;
+      if (!kept || !t || !wrap || !(width > 0)) return px;
+      return wholeFont(px, (size) => {
+        const cell = referenceCell(t, wrap, {}, size);
+        return cell === null ? null : cellSpan(t.cols, cell.w, cell.dpr) <= width;
+      });
+    },
+    [wrap, kept],
+  );
+  const refit = useCallback((): void => {
+    const t = termRef.current;
+    // Watch only: a hidden xterm cannot measure its cells.
+    if (!t || mode !== "watch") return;
+    const px = wholeAt(font);
+    if (drawFont(t, wrap, px)) t.refresh?.(0, Math.max(0, t.rows - 1));
+    // The height an earlier size wrote follows the rows of this grid.
+    else if (wrap && wrap.style.height !== "") relayoutWrap(t, wrap);
+    setDrawn(px);
+    refresh();
+    measureCrop();
+  }, [wholeAt, font, mode, wrap, refresh, measureCrop]);
+  const refitFrame = useRef(0);
+  const refitRef = useRef(refit);
+  refitRef.current = refit;
+  const refitSoon = useCallback((): void => {
+    if (refitFrame.current !== 0) return;
+    refitFrame.current = requestAnimationFrame(() => {
+      refitFrame.current = 0;
+      refitRef.current();
+    });
+  }, []);
+  // Back from another app, and after the Conversation view came or went: whatever moved meanwhile is put right.
+  const convOpen = conv.open;
+  useEffect(() => {
+    refitSoon();
+  }, [convOpen, refitSoon]);
+  useEffect(() => {
+    const onShown = (): void => {
+      if (document.visibilityState === "visible") refitSoon();
+    };
+    document.addEventListener("visibilitychange", onShown);
+    return () => {
+      document.removeEventListener("visibilitychange", onShown);
+      if (refitFrame.current !== 0) cancelAnimationFrame(refitFrame.current);
+      refitFrame.current = 0;
+    };
+  }, [refitSoon]);
   useEffect(() => {
     if (!term || !wrap) return;
     measureCrop();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measureCrop);
+    const ro = new ResizeObserver(() => {
+      measureCrop();
+      refitSoon();
+    });
     ro.observe(wrap);
     // The rendered grid: its box follows the text size and the columns, some of it a frame later.
     const screen = term.element?.querySelector(".xterm-screen");
     if (screen) ro.observe(screen);
     return () => ro.disconnect();
-  }, [term, wrap, measureCrop]);
+  }, [term, wrap, measureCrop, refitSoon]);
 
   // A grid change (Fit to phone, another viewer's take) changes the width the pan
   // has to cover; the screen repaints after the resize, so look again shortly after.
   useEffect(() => {
-    const id = window.setTimeout(() => {
-      refresh();
-      measureCrop();
-    }, 100);
+    const id = window.setTimeout(() => refitRef.current(), 100);
     return () => window.clearTimeout(id);
-  }, [profile?.cols, profile?.rows, refresh, measureCrop]);
+  }, [profile?.cols, profile?.rows]);
 
   const dispatchOn = useIdLinkDispatch();
   usePhoneScroller({
@@ -567,6 +645,14 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     ...(sendInput ? { onAltInput: sendAlt, altState: readAltState, agentOnAlt: props.agentOnAlt } : {}),
     onActivity: refreshSoon,
     onFont: setFont,
+    ...(kept
+      ? {
+          sizeFor: (px: number) => {
+            const whole = wholeAt(px);
+            return { chosen: held ? whole : px, drawn: whole };
+          },
+        }
+      : {}),
     onManual: () => {
       followGate.noteManual();
       conv.noteReading();
@@ -583,11 +669,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // measure its cells) and re-measure the wrapper height.
   useEffect(() => {
     if (!term || mode !== "watch") return;
-    applyFont(term, wrap, font);
+    refit();
     term.refresh?.(0, Math.max(0, term.rows - 1));
-    refresh();
-    measureCrop();
-  }, [term, wrap, font, mode, refresh, measureCrop]);
+  }, [term, mode, refit]);
 
   // Keyboard never resizes the pty: lay out from the visual viewport only.
   useVisualHeight(root);
@@ -595,17 +679,22 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // T18 — what "Fit to phone" fills: the wrapper's visible width and the Watch
   // area's allocated height, over the cell xterm renders at the phone's own font
   // (the desktop fit's `referenceCell`: one home for xterm's rounding). Measured
-  // on demand (a click), never observed: nothing here may drive a resize by itself.
+  // on demand (a press on Fit, and a kept fit's look once the view has settled),
+  // at the chosen size, also while a smaller one is drawn.
   const measure = useCallback((): PhoneMeasure | null => {
     const t = termRef.current;
-    const font = t?.options.fontSize;
-    if (!t || !wrap || font === undefined) return null;
-    const cell = referenceCell(t, wrap, {}, font);
+    const shown = t?.options.fontSize;
+    if (!t || !wrap || shown === undefined) return null;
+    const cell = referenceCell(t, wrap, {}, kept ? font : shown) ?? referenceCell(t, wrap, {}, shown);
     if (!cell) return null;
     return { visibleWidth: wrap.clientWidth, visibleHeight: wrap.parentElement?.clientHeight ?? 0, cell };
-  }, [wrap]);
+  }, [wrap, font, kept]);
+  const fitView = useMemo<FitView | undefined>(() => (box === "" || mode !== "watch" ? undefined : { box, font }), [box, font, mode]);
 
-  const fontIdx = FONT_STEPS.indexOf(font as (typeof FONT_STEPS)[number]);
+  // The size the stepper steps from. While somebody else holds the grid it ends at what shows whole rows.
+  const stepFrom = held ? drawn : font;
+  const fontIdx = FONT_STEPS.indexOf(stepFrom as (typeof FONT_STEPS)[number]);
+  const largerIsCut = moreOpen && held && wholeAt(stepFont(stepFrom, 1)) < stepFont(stepFrom, 1);
   return (
     <MoreActionsContext.Provider value={moreActions}>
     <div className="kb-term-phone" data-kb-term-root="" data-testid="kb-terminal" ref={setRoot}>
@@ -763,7 +852,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       {renderDrive ? (
         <div hidden={mode === "read"}>
           <PhoneFindContext.Provider value={mode === "watch" && term ? find : null}>
-            <DirectInputContext.Provider value={direct}>{withNoteKey(renderDrive({ measure, fullscreen: fs.on }), conv.noteKey)}</DirectInputContext.Provider>
+            <DirectInputContext.Provider value={direct}>{withNoteKey(renderDrive({ measure, view: fitView, fullscreen: fs.on }), conv.noteKey)}</DirectInputContext.Provider>
           </PhoneFindContext.Provider>
         </div>
       ) : null}
@@ -774,11 +863,11 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           grid={profile}
           cropped={cropped && mode === "watch"}
           font={{
-            size: font,
+            size: stepFrom,
             canDown: fontIdx !== 0,
-            canUp: fontIdx !== FONT_STEPS.length - 1,
-            down: () => setFont((f) => stepFont(f, -1)),
-            up: () => setFont((f) => stepFont(f, 1)),
+            canUp: fontIdx !== FONT_STEPS.length - 1 && !largerIsCut,
+            down: () => chooseFont(stepFont(stepFrom, -1)),
+            up: () => chooseFont(stepFont(stepFrom, 1)),
           }}
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           readMode={conv.offered ? { on: mode === "read", toggle: () => requestMode(mode === "read" ? "watch" : "read") } : undefined}

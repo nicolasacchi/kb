@@ -45,6 +45,20 @@ describe("the phone grid keeps its last columns", () => {
   it("xterm's own scrollbar (an overlay over the grid's right edge) is not drawn in the phone view", () => {
     expect(rule(FILES.phone, "[data-kb-term-viewport] .xterm-scrollable-element > .scrollbar")).toContain("display: none");
   });
+
+  it("the screen clips xterm's parked textarea: it cannot keep a grid that fits panned", () => {
+    expect(rule(FILES.phone, "[data-kb-term-viewport] .xterm-screen")).toMatch(/overflow: hidden;\s*overflow: clip;/);
+  });
+
+  it("two fingers do not zoom the page from the panel; a page that is zoomed already gets its way back", () => {
+    expect(rule(FILES.phone, "[data-kb-term-root]:not([data-kb-page-zoomed])")).toContain("touch-action: pan-x pan-y");
+    expect(rule(FILES.phone, "[data-kb-term-root][data-kb-page-zoomed] .kb-term-phone__bar")).toContain("touch-action: manipulation");
+  });
+
+  it("the sheet keeps clear of the notch at the sides too", () => {
+    const sheet = rule(FILES.phone, ".kb-sheet:has([data-kb-term-root])");
+    for (const side of ["top", "right", "bottom", "left"]) expect(sheet).toContain(`env(safe-area-inset-${side}, 0)`);
+  });
 });
 
 describe("the browser cannot scroll the phone grid up or down to show the input's caret", () => {

@@ -383,6 +383,14 @@ export async function installFakeTerminal(page, opts = {}) {
     release: () => {
       holdAt = null;
     },
+    /** Another client sets the grid: the row, every open socket and (with `followTakes`) every later one have it. */
+    resizeGrid: (cols, rows, owner = grid.owner) => {
+      grid.cols = cols;
+      grid.rows = rows;
+      grid.owner = owner;
+      resizeSeq += 1;
+      for (const entry of [...liveSockets]) entry.resize(resizeSeq, cols, rows);
+    },
   };
   let dropsLeft = opts.drops ?? 0;
   let restartDone = false;

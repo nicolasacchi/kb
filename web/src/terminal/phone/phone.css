@@ -127,6 +127,24 @@
   display: none;
 }
 
+/* xterm parks its helper textarea at the cursor and does not move it when the grid gets narrower: left outside the
+ * screen it kept the wrapper scrollable, and panned, over a grid that fits. `clip`: nothing may scroll in here. */
+[data-kb-term-viewport] .xterm-screen {
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* Two fingers never zoom the page from here (the grid and the Conversation view have their own text sizes): a zoomed
+ * page cuts the columns at either side, and stays so after the view is closed. Over the whole panel, since a zoom is
+ * allowed only where every box up to the root allows it. A page that was zoomed before gets its way back. */
+[data-kb-term-root]:not([data-kb-page-zoomed]) {
+  touch-action: pan-x pan-y;
+}
+
+[data-kb-term-root][data-kb-page-zoomed] .kb-term-phone__bar {
+  touch-action: manipulation;
+}
+
 [data-kb-term-viewport] {
   /* Nothing in it can make the wrapper scroll up or down (see the watch above). */
   overflow-y: clip;
@@ -177,11 +195,11 @@
 }
 
 /* FUTERMFULL — the full detent is the whole dynamic viewport, so the sheet
- * keeps clear of the notch and the home indicator itself. */
+ * keeps clear of the notch and the home indicator itself: at the sides too, where
+ * the notch of a turned phone lay over the first or the last columns. */
 .kb-sheet:has([data-kb-term-root]) {
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0);
-  padding-bottom: env(safe-area-inset-bottom, 0);
+  padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
 }
 
 /* BPHONE - while the dock shows, it owns the bottom inset (drive.css: its padding is

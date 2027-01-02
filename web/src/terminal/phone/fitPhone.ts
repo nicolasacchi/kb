@@ -1,7 +1,7 @@
 // T18 — "Fit to phone": the grid size that fills the visible Watch area.
 //
-// The pty is resized only by the explicit action that calls this; watching,
-// the composer and the soft keyboard never do.
+// The pty is resized by the explicit action that calls this, and by the kept fit
+// below; watching, the composer and the soft keyboard never do.
 //
 // The grid is planned from the cell xterm renders at the phone's own font
 // (`referenceCell`), with the arithmetic "Fit to window" uses (`cellsThatFit`):
@@ -11,7 +11,8 @@
 // at font 13 and scale 2.625 where 47 fit, and can ask for one column more than
 // fits when the grid on screen is much narrower than the one planned.
 
-import { cellsThatFit, type DeviceCell } from "../fitWindow";
+import { GRID_BOUNDS, cellsThatFit, type DeviceCell } from "../fitWindow";
+import { FONT_STEPS } from "./scrollerCore";
 
 export interface PhoneMeasure {
   /** Width of the horizontally pannable wrapper (what the eye sees), in CSS px. */
@@ -29,4 +30,44 @@ export function fitDims(m: PhoneMeasure | null): { cols: number; rows: number } 
   const rows = cellsThatFit(m.visibleHeight, m.cell.h, m.cell.dpr);
   if (cols < 1 || rows < 1) return null;
   return { cols, rows };
+}
+
+// THE KEPT FIT. A fit is right when it is made, and then the grid, the text size or the width of the view changes.
+// So an accepted "Fit to phone" is remembered (`fitKept.ts`) and ONE rule holds after every such change: every
+// column is inside the view. Two hands keep it, and both only when one of those changed, never per write:
+//   * the text is drawn no larger than the width allows (`wholeFont`; `PhoneTerminal.tsx`), at once and only here;
+//   * the grid is taken again at the chosen text size (`keptTake`; `useKeptFit.ts`), once, and only while the web
+//     owns it from here or nobody does.
+
+/** The text is never made smaller than this to show a whole row (a chosen 8 stays 8). */
+export const WHOLE_MIN_FONT = 9;
+
+/**
+ * The size to draw the text at: `wanted`, or the largest step below it at which the whole grid is as wide as the
+ * view. `wanted` too when no step does it (the view pans then) and while that cannot be told (`fits` is null).
+ */
+export function wholeFont(wanted: number, fits: (px: number) => boolean | null): number {
+  if (fits(wanted) !== false) return wanted;
+  for (let i = FONT_STEPS.length - 1; i >= 0; i -= 1) {
+    const px = FONT_STEPS[i];
+    if (px < wanted && px >= WHOLE_MIN_FONT && fits(px) === true) return px;
+  }
+  return wanted;
+}
+
+/**
+ * The grid a kept fit asks for, or null when the one on screen may stay: no column of it is cut, and (when the
+ * reader chose another text size) it fills the width. A grid that is merely narrower is left alone.
+ * The soft keyboard never counts: while it is up the rows are those of the height at the last fit.
+ */
+export function keptTake(
+  m: PhoneMeasure | null,
+  grid: { cols: number; rows: number },
+  o: { resized: boolean; keyboard: boolean; height: number },
+): { cols: number; rows: number } | null {
+  const dims = fitDims(m === null || !o.keyboard ? m : { ...m, visibleHeight: Math.max(m.visibleHeight, o.height) });
+  if (dims === null || dims.cols === grid.cols) return null;
+  if (dims.cols > grid.cols && !o.resized) return null;
+  // The daemon refuses a smaller one: the text is as large as it gets here.
+  return dims.cols < GRID_BOUNDS.minCols || dims.rows < GRID_BOUNDS.minRows ? null : dims;
 }

@@ -10,6 +10,7 @@ import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
 import { DriveDock } from "./DriveDock";
 import { tellQuotePlace } from "../quote/quotePlace";
 import { TermRailContext } from "../rail/context";
+import { __resetFitKept, keepFit } from "./fitKept";
 import { KeyBar } from "./KeyBar";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput, type DirectInput } from "./directInput";
@@ -138,6 +139,7 @@ afterEach(() => {
   host?.remove();
   root = host = null;
   window.localStorage.clear();
+  __resetFitKept();
 });
 
 const q = (sel: string) => host!.querySelector(sel) as HTMLElement;
@@ -298,6 +300,48 @@ describe("PhoneTerminal", () => {
     // cols/rows are the session grid, untouched by any of it.
     expect(f.term.cols).toBe(120);
     expect(f.term.rows).toBe(30);
+  });
+
+  it("a kept fit draws no larger than shows every column, and a pan does not outlive the grid that needed it", () => {
+    // A cell of 0.6 of the text size, and a view 393 px wide.
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        getContext() {
+          const ctx = {
+            font: "",
+            measureText: () => {
+              const px = parseFloat(ctx.font);
+              return { width: px * 0.6, fontBoundingBoxAscent: px, fontBoundingBoxDescent: px * 0.3 };
+            },
+          };
+          return ctx;
+        }
+      },
+    );
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 393 });
+    try {
+      keepFit("t-1", 800);
+      extraProps = { termId: "t-1" };
+      const f = fakeTerm(false);
+      (f.term as unknown as { cols: number }).cols = 54;
+      mount(f.term);
+      f.term.element!.querySelector(".xterm-screen")!.appendChild(Object.assign(document.createElement("div"), { className: "xterm-rows" }));
+      expect(f.term.options.fontSize).toBe(12);
+      q(".kb-term-phone__wrap").scrollLeft = 30;
+      openMore();
+      click('[data-testid="kb-term-phone-font-up"]');
+      // 13 is what was chosen; 54 columns are whole at 12 until the grid is taken at 13.
+      expect(q('[data-testid="kb-term-phone-font-size"]').textContent).toBe("13 px");
+      expect(window.localStorage.getItem("kb-term-phone-font")).toBe("13");
+      expect(f.term.options.fontSize).toBe(12);
+      expect(q(".kb-term-phone__wrap").scrollLeft).toBe(0);
+    } finally {
+      if (own) Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("a vertical drag of 170 px scrolls exactly 10 lines (the lock distance included)", () => {

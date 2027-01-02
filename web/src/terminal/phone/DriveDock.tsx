@@ -6,15 +6,17 @@
 // the key bar's pinned-left key.
 //
 // ONE grid per session: watching, the composer and the soft keyboard never
-// resize the pty. Only the Fit button calls take-size (the shared helper in
+// resize the pty. The Fit button calls take-size (the shared helper in
 // `../takeGrid.ts`: the web outranks a local attach, so it asks only for an
-// owner of any other class), and Release gives the grid back.
+// owner of any other class), Release gives the grid back, and between the two
+// the fit is kept (`useKeptFit.ts`).
 
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
+import { isHeldTerm } from "../useTerms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { AttachStatus } from "../attach/AttachStatus";
 import { dismissJustAttached } from "../files/justAttachedStore";
@@ -28,7 +30,9 @@ import { Composer, type ComposerHandle } from "./Composer";
 import { DriveError, sendText, type Drive } from "./driveApi";
 import { trustedOwner, webOwns } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
+import { dropFit, keepFit, useKeptHeight } from "./fitKept";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
+import { useKeptFit, type FitView } from "./useKeptFit";
 import { useDirectInput } from "./directInput";
 import { KeyBar } from "./KeyBar";
 import { LongMessageSheet } from "./LongMessageSheet";
@@ -47,6 +51,12 @@ export { LANDSCAPE_PHONE_QUERY };
 /** How long the guard line holds a key's answer while direct typing is on (no composer to keep it). */
 export const GUARD_LINE_MS = 5000;
 
+const FIT_COPY = { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" };
+/** Two fingers zoomed the whole page (somewhere else: not in here): no grid can undo that. */
+const PAGE_ZOOMED = "The page is zoomed in: pinch on the title bar to see every column.";
+const pageZoomed = (): boolean => (typeof window === "undefined" ? 1 : (window.visualViewport?.scale ?? 1)) > 1.01;
+
+const TERMS_QUERY = ["terms"] as const;
 const gridKey = (g: { cols: number; rows: number }): string => `${g.cols}x${g.rows}`;
 
 export interface DriveDockProps {
@@ -60,6 +70,8 @@ export interface DriveDockProps {
   grid?: { cols: number; rows: number } | null;
   /** Measure the visible Watch area and one cell; null when not measurable yet. */
   measure: () => PhoneMeasure | null;
+  /** The view that is measured; a fit is kept by its changes. Absent: a fit is not kept by taking the grid again. */
+  view?: FitView | undefined;
   /** The operator typed, sent, answered or fitted (the client half of the OSC 52 typing clock). */
   onTyped?: () => void;
   /**
@@ -79,7 +91,7 @@ export interface DriveDockProps {
 }
 
 export function DriveDock(props: DriveDockProps) {
-  const { termId, harness, viewer, row, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true, attachRef } = props;
+  const { termId, harness, viewer, row, measure, view, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true, attachRef } = props;
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { rows: live } = useLiveSessions();
@@ -160,7 +172,7 @@ export function DriveDock(props: DriveDockProps) {
   // grid when the take was accepted, `shown` says the live grid has been the take's since. Forgotten once the
   // live grid is neither (somebody else resized the session: a grid of the same size later is not ours) and
   // while the stream is not live.
-  const mine = useRef<{ termId: string; grid: string; then: string; shown: boolean; owner: string | null | undefined } | null>(null);
+  const mine = useRef<{ termId: string; grid: string; size: { cols: number; rows: number }; then: string; shown: boolean; owner: string | null | undefined } | null>(null);
   const liveKey = liveGrid ? gridKey(liveGrid) : "";
   const liveKeyRef = useRef(liveKey);
   useEffect(() => {
@@ -182,7 +194,7 @@ export function DriveDock(props: DriveDockProps) {
     sized: (set) => {
       const key = gridKey(set);
       const then = liveKeyRef.current;
-      mine.current = { termId, grid: key, then, shown: then === key, owner: undefined };
+      mine.current = { termId, grid: key, size: set, then, shown: then === key, owner: undefined };
     },
     owned: (owner) => {
       if (mine.current) mine.current.owner = owner;
@@ -190,6 +202,29 @@ export function DriveDock(props: DriveDockProps) {
     },
     refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
   };
+
+  // Our own take is the grid until the stream has followed it.
+  const taken = mine.current;
+  const ahead = taken !== null && taken.termId === termId && !taken.shown && taken.then === liveKey ? taken.size : null;
+  const kept = useKeptHeight(termId);
+  const fitAfresh = useKeptFit({
+    termId,
+    kept,
+    live: ownerKnown,
+    grid: ahead ?? liveGrid,
+    view,
+    owner: vouched,
+    measure,
+    readOwner: async () => {
+      const since = Date.now();
+      await queryClient.refetchQueries({ queryKey: TERMS_QUERY }, { cancelRefetch: false });
+      if ((queryClient.getQueryState(TERMS_QUERY)?.dataUpdatedAt ?? 0) < since || isHeldTerm(queryClient, termId)) return undefined;
+      return trustedOwner(queryClient.getQueryData<TermRow[]>(TERMS_QUERY)?.find((r) => r.id === termId), liveGrid);
+    },
+    take: async (dims, owner, height) => {
+      if (await takeGrid({ ...grid, owner }, dims, FIT_COPY, { current: liveGrid, follow: true })) keepFit(termId, height);
+    },
+  });
 
   // The shared take helper owns the ruling (no confirm for a free, web or
   // local-attach owner; one for any other class and for an unknown owner)
@@ -201,7 +236,8 @@ export function DriveDock(props: DriveDockProps) {
       setCaption(null);
       dismissJustAttached(termId);
     });
-    const dims = fitDims(measure());
+    const box = measure();
+    const dims = fitDims(box);
     if (dims === null) {
       setCaption("Cannot measure the screen yet.");
       return;
@@ -210,8 +246,11 @@ export function DriveDock(props: DriveDockProps) {
     try {
       // The list row is behind the grid of our own take for a moment: the runner's answer to that take holds.
       const owner = vouched === undefined && mine.current?.shown ? mine.current.owner : vouched;
-      if (await takeGrid({ ...grid, owner }, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) {
-        setFitLine(said.current);
+      if (await takeGrid({ ...grid, owner }, dims, FIT_COPY)) {
+        fitAfresh();
+        keepFit(termId, box?.visibleHeight ?? 0);
+        if (pageZoomed()) setCaption(PAGE_ZOOMED);
+        else setFitLine(said.current);
         onTyped?.();
       }
     } finally {
@@ -223,7 +262,7 @@ export function DriveDock(props: DriveDockProps) {
     setFitting(true);
     setCaption(null);
     try {
-      await releaseGrid(grid);
+      if (await releaseGrid(grid)) dropFit(termId);
     } finally {
       setFitting(false);
     }

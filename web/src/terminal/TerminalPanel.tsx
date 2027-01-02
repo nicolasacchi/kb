@@ -1211,7 +1211,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onFiles={(picked) => dockAttachRef.current?.(picked)}
           onPoke={() => engineRef.current?.nudge()}
           programCopy={facts.programCopy}
-          renderDrive={({ measure }) => (
+          termId={props.termId}
+          sizeHeld={["elsewhere", "local", "other"].includes(ownerClass(chipOwner))}
+          renderDrive={({ measure, view }) => (
             <DriveDock
               grid={grid}
               termId={props.termId}
@@ -1219,6 +1221,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
               viewer={viewer}
               row={termRow}
               measure={measure}
+              view={view}
               onTyped={() => engineRef.current?.noteTyped()}
               ownerHint={ownerHint}
               onOwner={onOwner}

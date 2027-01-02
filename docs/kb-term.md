@@ -628,8 +628,9 @@ to 20..=500 columns and 5..=200 rows.
 
 - **`kb-term attach`** takes the grid on attach and again on each window-size
   change (debounced); `--watch` never takes it and reads no stdin.
-- **The phone** takes it only through the explicit "Fit to phone" action. A
-  take that finds a local attach as owner needs no force and is never refused.
+- **The phone** takes it through the explicit "Fit to phone" action, and again by
+  itself only to keep that fit whole (see **The fit is kept** under [Phone](#phone)).
+  A press that finds a local attach as owner needs no force and is never refused.
   Watching, the composer and the soft keyboard never move it.
 - **The desktop panel** takes it on a Fit to window click or a text-size step,
   when the reader enters or leaves full screen in that window, and once when
@@ -6061,12 +6062,34 @@ composer stay and Fit to phone floats over the pane.
     rule (see [Desktop panel](#desktop-panel)): no confirmation for a free, web or
     local-attach owner, a confirmation for any other owner class or while the owner
     is not known. Release shows while
-    the web owns the grid, below Fit. The fit is the phone's only take: the grid
-    never follows the phone's window, the keyboard or a rotation by itself. It is
+    the web owns the grid, below Fit. A terminal that was never fitted on this phone
+    keeps the grid it has, and the view pans over it. The fit is
     planned at the phone's own text size (the More sheet's Text size, not the
     desktop's text size) from the cell xterm really renders, with the
     arithmetic Fit to window uses: the most columns and rows whose rendered
     screen is inside the visible Watch area.
+  - **The fit is kept.** From an accepted press on Fit until **Release grid**, for each
+    terminal and in this browser's storage (`kb-term-phone-fit`, the last 50), one rule
+    holds: every column of the grid is inside the view, and the view is not panned. It
+    is looked at after the grid, the text size, the width of the view or its pixel ratio
+    changed, when the page is shown again, after a reconnect and when the Conversation
+    view comes or goes; never for output. When a column would be cut, two things happen.
+    The text is at once drawn at the largest size from 9 px up at which the whole grid
+    shows (the chosen size stays the chosen one). And 300 ms after the last change the
+    grid is taken again, in silence, at the chosen size, if the list (read for it) says
+    that the web owns it from this browser or nobody does; the text then has its size
+    again. After a new text size the grid is also taken when it could be wider. The soft
+    keyboard never counts (the rows are then those of the height at the last fit), nor
+    does a view that became wider. The same grid is answered once until the page is
+    shown again, the connection is a new one, the view or the text size changes, or Fit
+    is pressed, so two clients never pull at it in turns. While another browser, a local
+    attach or another owner holds the size nothing is taken: the text stays small
+    enough, and the text size cannot be stepped past that. Where even 9 px does not show
+    the whole grid, the text keeps its size, the view pans, and More has its dot.
+  - **No page zoom in the panel.** Two fingers change the text size on the grid and do
+    nothing on the rest of the panel: a zoomed page would cut the columns at either side
+    whatever the fit. A page that was zoomed before can be zoomed out on the title bar,
+    and a press on Fit says so.
   - The composer sends by bracketed paste. A multi-line message is refused when
     the pane has not enabled bracketed paste. Text that begins with `/` or `@` is
     pasted and **not** sent (the menu or file picker would take an Enter blindly);
