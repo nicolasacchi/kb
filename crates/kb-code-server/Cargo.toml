@@ -176,7 +176,7 @@ libc = "0.2"
 zeroize = "1"
 # `store::packed` compresses what it extracts from a file version. Already in
 # the lockfile (lance).
-zstd = "0.13"
+zstd = "0.14"
 
 [features]
 ts-export = ["dep:ts-rs"]
