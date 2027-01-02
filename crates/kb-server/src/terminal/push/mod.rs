@@ -827,12 +827,17 @@ async fn wake(state: &Arc<KbHandles>) {
                 (gone, Some(until))
             }
             Step::Tell(left) => {
-                let digest = Digest::of(&left, facts.reopen, |h| {
+                let mut digest = Digest::of(&left, facts.reopen, |h| {
                     let term = h.term.as_deref().unwrap_or_default();
                     let session = h.session.as_deref();
                     let name = name_of(&names, &rows, terms.as_deref(), term, session);
                     clip(&name, NAME_CHARS)
                 });
+                let group = match digest.alone(&left) {
+                    Some((term, session)) => super::groups::group_of(state, session, term).await,
+                    None => None,
+                };
+                digest.group = group;
                 let Ok(message) = serde_json::to_vec(&digest) else {
                     continue;
                 };
