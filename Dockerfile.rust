@@ -54,7 +54,7 @@ RUN cargo build --release -p kb-lip
 # right call on a real dev box that already has rustup; inside a
 # single-purpose container it would mean shipping the entire rustup+cargo
 # toolchain for nothing.
-FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 ARG RUST_ANALYZER_VERSION=2026-08-24
 ARG RUST_ANALYZER_SHA256="c4d409690b98d84ce98174829362a59214825d72304fe2504f4b906a116b51fe"
