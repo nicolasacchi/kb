@@ -12034,17 +12034,14 @@ const SEED_MTIME_BACKDATE_SECS: u64 = 10;
 /// The backdate is load-bearing, not hygiene. Two tests in this family have
 /// the DAEMON rewrite a seeded source in place after boot (the MI-W3.2b
 /// salience splice, the MI-W2.3 soft-forget tombstone) and then wait for the
-/// reindex to surface in `/api/memory/census`. Two independent second-
-/// granularity gates decide whether that rewrite is ever noticed when the
-/// live fs event doesn't arrive:
+/// reindex to surface in `/api/memory/census`. A second-granularity gate
+/// decides whether that rewrite is ever noticed when the live fs event
+/// doesn't arrive:
 ///
 ///   * the reconcile safety net's G5 producer-side dedup skips a file whose
 ///     on-disk mtime EQUALS the mtime stored at last index, and both sides
 ///     are truncated to whole seconds (`kb_core::indexer::walk_core`,
-///     `disk_mtime == Some(stored)`, `.as_secs() as i64` on both);
-///   * `notify`'s own `PollWatcher` is no fallback — it compares
-///     `system_time_to_seconds(mtime)` too and only consults a content hash
-///     under `compare_contents`, which the daemon does not enable.
+///     `disk_mtime == Some(stored)`, `.as_secs() as i64` on both).
 ///
 /// So if the seed and the daemon's rewrite land in the SAME wall-clock
 /// second — a sub-second seed→boot→patch path, i.e. a FAST disk — the
@@ -12189,8 +12186,7 @@ async fn boot_memory_corpora_with_code_url(
         // (30s locally) when the live watcher event never lands. Backdated
         // seed mtimes are what make that pass actually EMIT; the two go
         // together. The watch backend stays `auto`/native — swapping it for
-        // `poll` would BOTH lose native-watcher coverage and fix nothing
-        // (`PollWatcher` has the same seconds-granularity blind spot).
+        // `poll` would lose native-watcher coverage.
         indexer: IndexerSection {
             reconcile_secs: Some(5),
             ..Default::default()

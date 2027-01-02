@@ -71,7 +71,7 @@ fastembed = { workspace = true, optional = true }
 # Same feature: fetches a pinned model revision for the sha256 check.
 hf-hub = { workspace = true, optional = true }
 
-# File watcher (notify + debouncer-full ≥0.7 for #711 dedup fix)
+# File watcher
 notify = { workspace = true }
 notify-debouncer-full = { workspace = true }
 walkdir = { workspace = true }

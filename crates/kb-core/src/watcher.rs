@@ -1,8 +1,7 @@
 //! Filesystem watcher built on `notify` + `notify-debouncer-full`.
 //!
 //! Topic 03 §Decisions: 400 ms debounce window (configurable via
-//! `KB_DEBOUNCE_MS`); pin `notify-debouncer-full ≥ 0.7` for the dedup
-//! bug #711 fix; recommended backend (inotify on Linux) with a
+//! `KB_DEBOUNCE_MS`); recommended backend (inotify on Linux) with a
 //! `PollWatcher` fallback for ENOSPC / WSL `/mnt/*` / SMB/NFS.
 //!
 //! Watches:
@@ -24,7 +23,7 @@ use crate::follow::Rename;
 use crate::indexer::{fs_id, IngestSink, RootDevice, WatchKind};
 use crate::types::KbName;
 use crate::Result;
-use notify::event::{CreateKind, EventKind, ModifyKind, RenameMode};
+use notify::event::{CreateKind, EventKind, EventKindMask, ModifyKind, RemoveKind, RenameMode};
 use notify::RecursiveMode;
 use notify_debouncer_full::{
     new_debouncer, new_debouncer_opt, DebounceEventResult, DebouncedEvent, RecommendedCache,
@@ -41,8 +40,8 @@ pub const DEFAULT_DEBOUNCE_MS: u64 = 400;
 /// keep it coarse; the reconcile pass is the heavier backstop.
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 2000;
 
-/// Pause after a catch-up rescan. It opens the whole corpus, and the backend
-/// reports opens too, so it can overflow the queue itself.
+/// Pause after a catch-up rescan. It reads the whole corpus, and what made the
+/// queue overflow can go on for a while.
 const RESCAN_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// Filesystem-watch backend selection.
@@ -232,6 +231,47 @@ fn arm_debouncer<T: notify::Watcher>(
     Ok(())
 }
 
+/// The debouncer settings of the polling backend. Without access events, as
+/// `new_debouncer` has it for the native one.
+pub fn poll_debouncer_config(
+    debounce: Duration,
+    poll_interval: Duration,
+) -> notify_debouncer_full::Config {
+    notify_debouncer_full::Config::default()
+        .with_timeout(debounce)
+        .with_notify_config(
+            notify::Config::default()
+                .with_event_kinds(EventKindMask::CORE)
+                .with_poll_interval(poll_interval),
+        )
+}
+
+/// Does `event` say that the file system under a watched path was unmounted?
+///
+/// inotify sends one for each watched directory. `notify` reports it as a
+/// removal, but no file was deleted.
+pub fn is_unmount(event: &notify::Event) -> bool {
+    matches!(event.kind, EventKind::Remove(RemoveKind::Other)) && event.info() == Some("unmount")
+}
+
+/// Warn about the unmounts of one flush, once: a large tree sends thousands.
+/// The watches went away with the file system.
+pub fn warn_unmounted(events: &[DebouncedEvent]) {
+    // A parent sorts before what is below it.
+    let first = events
+        .iter()
+        .filter(|e| is_unmount(e))
+        .filter_map(|e| e.paths.first())
+        .min();
+    if let Some(path) = first {
+        tracing::warn!(
+            path = %path.display(),
+            "watcher: a file system was unmounted; its files are not taken for deleted, and \
+             changes there are no longer seen live until a restart",
+        );
+    }
+}
+
 /// True when running under WSL (real Linux kernel, but `/mnt/*` Windows
 /// drives don't deliver inotify events). Best-effort; reads `/proc/version`.
 fn is_wsl() -> bool {
@@ -257,13 +297,10 @@ impl Watcher {
         let debouncer = if config.watch_mode == WatchMode::Poll {
             // Polling backend — re-stats the tree on `poll_interval`. For
             // filesystems where native events don't fire (WSL `/mnt/*`, SMB).
-            let ncfg = notify::Config::default().with_poll_interval(config.poll_interval);
             let mut d = new_debouncer_opt::<_, notify::PollWatcher, _>(
-                config.debounce,
-                None,
+                poll_debouncer_config(config.debounce, config.poll_interval),
                 tx,
                 RecommendedCache::new(),
-                ncfg,
             )
             .map_err(|e| crate::Error::Storage(format!("notify poll debouncer init: {e}")))?;
             arm_debouncer(&mut d, &config)?;
@@ -524,6 +561,7 @@ fn drain_loop(
     while let Ok(result) = rx.recv() {
         match result {
             Ok(mut events) => {
+                warn_unmounted(&events);
                 drop_unmounted_removals(&kb_name, &mut roots, &mut events);
                 // Once per flush: a full queue can block a send until after an
                 // unmount, and a root read then would hide it.
@@ -566,11 +604,12 @@ fn log_exit(kb_name: &KbName, stopping: bool) {
 }
 
 /// Drop the removals under a source root that is another directory than when
-/// its files were last seen.
+/// its files were last seen, and every event that only reports an unmount.
 ///
 /// The polling backend compares two scans, so an unmount reads as the removal
-/// of every file. inotify sends nothing for one. What was really deleted goes
-/// with the next reconcile pass.
+/// of every file. inotify reports one for each watched directory
+/// ([`is_unmount`]), and nothing when a bind mount goes. What was really
+/// deleted goes with the next reconcile pass.
 fn drop_unmounted_removals(
     kb_name: &KbName,
     roots: &mut [RootDevice],
@@ -608,6 +647,9 @@ fn drop_unmounted_removals(
             root.id = id;
         }
     }
+    // Also where the root is the same directory: a mount below it, or a disk
+    // that is back already.
+    events.retain(|e| !is_unmount(e));
 }
 
 /// Walk once per request, at least `pause` apart. Requests that come during a
@@ -1661,7 +1703,7 @@ mod tests {
         assert_eq!(walks, 2);
     }
 
-    /// A rescan can overflow the queue itself. The walk this asks for waits out
+    /// The queue can overflow again during a rescan. The walk this asks for waits out
     /// the pause, and the loop ends in that pause when the sender goes.
     #[test]
     fn a_rescan_requested_by_a_rescan_waits_for_the_pause() {
@@ -1712,7 +1754,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn removals_after_an_unmount_are_dropped() {
-        use notify::event::{CreateKind, MetadataKind, RemoveKind};
+        use notify::event::MetadataKind;
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
@@ -1758,13 +1800,69 @@ mod tests {
         )]
     }
 
+    /// An unmount as `notify` reports it on inotify.
+    fn unmounted(path: PathBuf) -> DebouncedEvent {
+        let event = notify::Event::new(EventKind::Remove(RemoveKind::Other))
+            .add_path(path)
+            .set_info("unmount");
+        DebouncedEvent::new(event, Instant::now())
+    }
+
+    /// inotify reports an unmount as a removal of each watched path. None of
+    /// them is a delete, whatever the path is named and also when the root is
+    /// the same directory again. A real delete in the same flush counts.
+    #[test]
+    fn an_unmount_deletes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        seed(&root, "sub.html/a.html");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let sink = IngestSink::new(tx, Arc::new(EventBus::default()), kb());
+        let (flushes, flushed) = std::sync::mpsc::channel();
+        let sources = vec![root.clone()];
+        let event_loop = std::thread::spawn(move || {
+            drain_loop(flushed, sink, sources, Vec::new(), HashMap::new())
+        });
+        assert_eq!(rx.blocking_recv().unwrap().kind, WatchKind::Created);
+
+        let deleted = root.join("deleted.html");
+        flushes
+            .send(Ok(vec![
+                unmounted(root.join("sub.html/deep")),
+                unmounted(root.join("sub.html")),
+                unmounted(root.join("kb.toml")),
+                unmounted(root.clone()),
+                debounced(
+                    EventKind::Remove(RemoveKind::File),
+                    std::slice::from_ref(&deleted),
+                ),
+            ]))
+            .unwrap();
+        drop(flushes);
+        event_loop.join().unwrap();
+
+        let sent = rx.blocking_recv().expect("the real delete is sent");
+        assert_eq!((sent.kind, sent.path), (WatchKind::Deleted, deleted));
+        assert!(rx.blocking_recv().is_none(), "no unmount is sent");
+    }
+
+    /// Only the unmount is left out: the polling backend reports the removal
+    /// of a link or a socket with the same kind.
+    #[test]
+    fn a_removal_of_another_kind_is_not_an_unmount() {
+        let path = PathBuf::from("/corpus/a");
+        assert!(is_unmount(&unmounted(path.clone())));
+        for kind in [RemoveKind::Other, RemoveKind::Folder, RemoveKind::Any] {
+            let event = debounced(EventKind::Remove(kind), std::slice::from_ref(&path));
+            assert!(!is_unmount(&event));
+        }
+    }
+
     /// The event loop itself drops such removals, and marks a delete it does
     /// send with the root it was seen on.
     #[cfg(unix)]
     #[test]
     fn the_event_loop_distrusts_deletes_under_a_replaced_root() {
-        use notify::event::RemoveKind;
-
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("src");
         fs::create_dir(&root).unwrap();

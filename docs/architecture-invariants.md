@@ -4034,9 +4034,9 @@ subscribers are unchanged. Consequences:
   (`watcher::send_new_dirs`). The rows of a renamed directory move along first
   (#27, manual renames); those of one that is removed or moved out go with the
   next reconcile pass.
-- **Overflow rescans pause.** A rescan opens the whole corpus, which can
-  overflow the event queue again. Rescans of one corpus never overlap, and each
-  is followed by a pause of 5 minutes (`watcher::rescan_loop`).
+- **Overflow rescans pause.** A rescan reads the whole corpus, and what made the
+  event queue overflow can go on for a while. Rescans of one corpus never
+  overlap, and each is followed by a pause of 5 minutes (`watcher::rescan_loop`).
 - Add a new producer ⇒ push through the kb's `IngestSink` (`KbContext.ingest`),
   never a bare `bus.emit("watch.*")` (the indexer won't see it). `run`
   (broadcast-receiver signature) is a back-compat TEST shim bridging
@@ -4110,18 +4110,21 @@ not count towards the limit. A folder that is removed as a whole goes through
 reconcile and does count. Each queued delete carries the root's device and
 inode from when the file was found missing (`WatchWork::seen_on`), and
 `process_delete` ignores it if the root is missing or another directory by then.
-inotify reports no removals for an unmount, but the polling backend reports one
-per file, so the watcher drops removals under a replaced root
-(`watcher::drop_unmounted_removals`). A smaller loss is NOT covered: a nested
-mount, or a refill that no pass saw begin, counts as deleted when neither rule
-above applies.
+For an unmount the polling backend reports a removal per file, and inotify one
+per watched directory (`Remove(Other)` with the info `unmount`, since notify 9).
+So the watcher drops removals under a replaced root, and every event that only
+reports an unmount (`watcher::drop_unmounted_removals`, `watcher::is_unmount`).
+kb-code drops the events that only report an unmount too. A smaller loss is NOT
+covered: a nested mount, or a refill that no pass saw begin, counts as deleted
+when neither rule above applies.
 Regressions: `renamed_root_keeps_every_document_until_it_is_back`,
 `emptied_root_keeps_every_document_across_passes`,
 `mass_delete_waits_for_the_operator`, `refill_past_the_half_mark_is_still_held`,
 `recreated_root_with_one_new_file_is_held`,
 `small_corpus_is_held_when_none_of_its_files_is_left`,
 `queued_delete_is_ignored_once_the_root_is_another_directory`,
-`last_file_deleted_live_still_removes_everything`.
+`last_file_deleted_live_still_removes_everything`,
+`an_unmount_deletes_nothing`.
 
 ### 18. Comment attachments — manifest under `review_lock`, sniff-gated upload, XSS-safe serve
 
@@ -6288,13 +6291,11 @@ together, with goldens.
   FOREVER: `kb_core::indexer::walk_core` compares `disk_mtime ==
   Some(stored)` with `.as_secs() as i64` on BOTH sides, so a same-second
   rewrite is indistinguishable from an untouched file and every later pass
-  re-stats the same second and skips again. `[indexer] watch_mode = "poll"`
-  is NOT an escape hatch here: `notify`'s `PollWatcher` truncates mtime the
-  same way (`system_time_to_seconds`, poll.rs) and only consults a content
-  hash under `compare_contents`, which the daemon doesn't enable — so the
-  live watcher (native fs events) is the ONLY thing that can heal such a
-  rewrite, and if that one event is missed the test waits out its whole
-  deadline. What the runner misses is narrower than "inotify is broken
+  re-stats the same second and skips again. So the live watcher is the ONLY
+  thing that can heal such a rewrite, and if that one event is missed the
+  test waits out its whole deadline. (Since notify 9 the polling backend
+  compares the full mtime and the size, so it sees such a rewrite too.) What
+  the runner misses is narrower than "inotify is broken
   there": `l6_link_mutation_emits_memory_linked_sse` is green in the same CI
   job and needs a live event for a post-boot file CREATE (`POST …/artifacts`
   → plain `std::fs::write`, artifacts.rs), whereas both failing tests mutate

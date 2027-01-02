@@ -387,9 +387,10 @@ fn drain_loop(
         match result {
             Ok(events) => {
                 for event in events {
-                    // Reading a transcript raises Access(Open) on it, so
-                    // tailing on Access would make this loop feed itself.
-                    // An append arrives as Modify, a new file as Create.
+                    // The debouncer asks for no access events. If one came,
+                    // tailing on it would make this loop feed itself, because
+                    // tailing reads. An append arrives as Modify, a new file
+                    // as Create.
                     if matches!(event.event.kind, EventKind::Access(_)) {
                         continue;
                     }
@@ -697,7 +698,8 @@ mod tests {
         );
     }
 
-    /// Counts the opens of `.jsonl` files under a directory, by file name.
+    /// Counts the opens of `.jsonl` files under a directory, by file name. The
+    /// default settings of `notify` itself, unlike the debouncer's, report opens.
     #[cfg(target_os = "linux")]
     struct OpenCounter {
         _watcher: notify::RecommendedWatcher,

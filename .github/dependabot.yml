@@ -91,14 +91,6 @@ updates:
       # arrow/lance set (arrow-ipc 60 is on 0.14).
       - dependency-name: "zstd"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # notify 9 and notify-debouncer-full 0.8 (#12) are one unit: the types
-      # of the two must match, and the call that makes a polling watcher
-      # changed. On inotify an unmount is now reported as a removal of each
-      # watched folder, which kb-code must not take for deleted files.
-      - dependency-name: "notify"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "notify-debouncer-full"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # gix from 0.91 on needs parking_lot 0.13 and jiff 1; parking_lot 0.12
       # stays for the crates named above, so it would be a second copy. Drop
       # this together with the parking_lot entry.
