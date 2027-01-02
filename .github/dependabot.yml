@@ -96,6 +96,16 @@ updates:
       # this together with the parking_lot entry.
       - dependency-name: "gix"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # jiff 1: gix-date (gix 0.90) and jsonb (lance) are on 0.2.
+      - dependency-name: "jiff"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # tower-http 0.7: reqwest is on 0.6, and 0.5 is here already for lance's
+      # axum 0.7. walkdir 3: notify, object_store, refinery and syntect are on
+      # 2. Each would be one more copy in the graph; they move when those do.
+      - dependency-name: "tower-http"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "walkdir"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: "/web"

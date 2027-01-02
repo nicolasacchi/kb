@@ -46,11 +46,18 @@ pub(super) async fn checks(
             ]
         }
     };
-    let identity = fetch_identity(&client, term).await.ok();
+    let identity = fetch_identity(&client, term).await;
+    // It is there, and turns this caller away: so it does with every beat.
+    let refused = matches!(&identity, Err(e) if e.downcast_ref::<reqwest::Error>().and_then(|e| e.status()) == Some(reqwest::StatusCode::UNAUTHORIZED));
+    let identity = identity.ok();
     let kbs = fetch_kbs(&client, term).await.ok();
     vec![
         address,
-        terminals_row(term, identity.as_ref(), main),
+        if refused {
+            refused_row(term)
+        } else {
+            terminals_row(term, identity.as_ref(), main)
+        },
         sessions_row(term, kbs.as_deref()),
     ]
 }
@@ -93,6 +100,16 @@ fn address_row(env: &TermEnv, token: &OwnToken) -> HookCheck {
         )
         .with_fix("give each daemon a token of its own"),
     }
+}
+
+fn refused_row(term: &str) -> HookCheck {
+    HookCheck::warn(
+        "term-daemon-terminals",
+        format!("{term} answers, but refuses this caller (401): no session is linked to its terminal until the saved copy is read"),
+    )
+    .with_fix(format!(
+        "a daemon in a container needs a token: `kb token issue <operator>` in ITS config directory, the token in a file of its own, and KB_TERM_TOKEN_FILE naming it in the runner's environment; {DOC}"
+    ))
 }
 
 fn terminals_row(term: &str, there: Option<&DaemonStamp>, main: Option<&DaemonStamp>) -> HookCheck {
@@ -169,6 +186,31 @@ mod tests {
         let old = stamp(serde_json::json!({"terminal":{"enabled":true}}));
         let row = terminals_row("http://127.0.0.1:4010", Some(&old), Some(&old));
         assert!(row.detail.contains("on too"), "{}", row.detail);
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_refuses_the_caller_is_not_called_absent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let term = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut peer, _)) = listener.accept().await {
+                let _ = peer.read(&mut [0u8; 4096]).await;
+                let _ = peer
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let env = TermEnv {
+            term: Some(term),
+            ..TermEnv::default()
+        };
+        let rows = checks(&env, "http://127.0.0.1:4000", None, None).await;
+        assert!(
+            rows[1].detail.contains("refuses this caller"),
+            "{}",
+            rows[1].detail
+        );
     }
 
     #[tokio::test]

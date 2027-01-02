@@ -144,7 +144,9 @@ impl VectorIndexState {
 /// Queries scan an unindexed column exactly, and growth past the threshold
 /// arrives with a write that marks the index behind again, so the caller
 /// treats this as nothing to do. (Observed: "Not enough rows to train PQ.
-/// Requires 256 rows but only 1 available".)
+/// Requires 256 rows but only 1 available"; and from a table of many rows none
+/// of which has a vector, as in a daemon without an embedding model: "KMeans
+/// cannot train 158 centroids with 0 vectors".)
 fn refuses_sparse_data(message: &str) -> bool {
     let lower = message.to_lowercase();
     [
@@ -154,6 +156,7 @@ fn refuses_sparse_data(message: &str) -> bool {
         "no rows",
         "zero",
         "at least",
+        "kmeans cannot train",
     ]
     .iter()
     .any(|phrase| lower.contains(phrase))
@@ -6111,6 +6114,17 @@ mod tests {
         d.title = title.into();
         d.body = body.into();
         d
+    }
+
+    #[test]
+    fn a_table_without_vectors_is_too_little_data_not_a_failure() {
+        for said in [
+            "lance error: Unprocessable: KMeans cannot train 158 centroids with 0 vectors; choose a smaller K (< 0)",
+            "Not enough rows to train PQ. Requires 256 rows but only 1 available",
+        ] {
+            assert!(refuses_sparse_data(said), "{said}");
+        }
+        assert!(!refuses_sparse_data("lance error: IO error: disk is full"));
     }
 
     // OL FX1 — one artifact, one row. A single `merge_insert` whose SOURCE
