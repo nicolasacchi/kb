@@ -58,6 +58,11 @@ export interface PhoneScrollerArgs {
   idLinks?: () => IdLinkCtx;
   /** Called after any scroll, pan or font change (attribute refresh). */
   onActivity?: () => void;
+  /**
+   * What a pinch to `px` comes to: the size that is chosen and the one the text is drawn at (a kept fit draws no
+   * larger than the width allows). Absent: both are `px`.
+   */
+  sizeFor?: (px: number) => { chosen: number; drawn: number };
   /** Called with the new size when a pinch changes the font step. */
   onFont?: (px: number) => void;
   /**
@@ -111,11 +116,10 @@ export function relayoutWrap(term: ScrollTerm, wrap: HTMLElement): void {
   if (h > 0) wrap.style.height = `${h}px`;
 }
 
-/** Set a font step: assign only on change, re-measure now and next frame, persist. */
-export function applyFont(term: ScrollTerm, wrap: HTMLElement | null, px: number): boolean {
+/** Draw the text at `px`: assign only on change, re-measure now and next frame. */
+export function drawFont(term: ScrollTerm, wrap: HTMLElement | null, px: number): boolean {
   if (term.options.fontSize === px) return false;
   (term.options as { fontSize?: number }).fontSize = px;
-  writeFont(px);
   if (wrap) {
     relayoutWrap(term, wrap);
     if (typeof requestAnimationFrame === "function") {
@@ -193,6 +197,8 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
   const activityRef = useRef(args.onActivity);
   const fontRef = useRef(args.onFont);
   fontRef.current = args.onFont;
+  const sizeForRef = useRef(args.sizeFor);
+  sizeForRef.current = args.sizeFor;
   const idLinksRef = useRef(args.idLinks);
   idLinksRef.current = args.idLinks;
   const tapFocusRef = useRef(args.onTapFocus);
@@ -214,7 +220,7 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     if (!term || !wrap || !viewport) return;
     const ptrs = new Map<number, { x: number; y: number }>();
     let drag: Drag | null = null;
-    let pinch: { d0: number; startFont: number } | null = null;
+    let pinch: { d0: number; startFont: number; px: number } | null = null;
     let acc = 0;
     let altKeyAcc = 0;
     /** ALTSCREEN1: the last touch point, where a wheel report lands. */
@@ -360,7 +366,8 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
         }, LONG_PRESS_MS);
       } else if (ptrs.size === 2) {
         drag = null;
-        pinch = { d0: dist(), startFont: term.options.fontSize ?? 0 };
+        const now = term.options.fontSize ?? 0;
+        pinch = { d0: dist(), startFont: now, px: now };
       }
     };
 
@@ -372,8 +379,12 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
         if (pinch.d0 > 0) {
           manualRef.current?.();
           const px = pinchFont(pinch.startFont, dist() / pinch.d0);
-          if (applyFont(term, wrap, px)) {
-            fontRef.current?.(px);
+          if (px !== pinch.px) {
+            pinch.px = px;
+            const size = sizeForRef.current?.(px) ?? { chosen: px, drawn: px };
+            drawFont(term, wrap, size.drawn);
+            writeFont(size.chosen);
+            fontRef.current?.(size.chosen);
             activity();
           }
         }

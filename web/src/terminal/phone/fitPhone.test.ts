@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { cellSpan } from "../fitWindow";
-import { fitDims, type PhoneMeasure } from "./fitPhone";
+import { fitDims, keptTake, wholeFont, type PhoneMeasure } from "./fitPhone";
 
 /** A view over a cell given in CSS px at scale factor `dpr` (the DOM renderer's width keeps its fraction). */
 const view = (w: number, h: number, cellW: number, cellH: number, dpr = 1): PhoneMeasure => ({
@@ -65,5 +65,62 @@ describe("fitDims", () => {
     ]) {
       expect(fitDims(bad)).toBeNull();
     }
+  });
+});
+
+describe("wholeFont: every column of a kept fit is in the view", () => {
+  /** A view of 393 px and a cell of 0.6 of the text size, as the terminal's own font has. */
+  const fits = (cols: number) => (px: number) => cols * px * 0.6 <= 393;
+
+  it("is the chosen size while the grid fits at it, and the largest smaller step at which it does otherwise", () => {
+    expect(wholeFont(12, fits(54))).toBe(12);
+    expect(wholeFont(13, fits(54))).toBe(12);
+    expect(wholeFont(12, fits(57))).toBe(11);
+    expect(wholeFont(24, fits(54))).toBe(12);
+  });
+
+  it("is the chosen size when no size from 9 up shows the whole grid: the view pans then", () => {
+    expect(wholeFont(12, fits(72))).toBe(9);
+    expect(wholeFont(12, fits(80))).toBe(12);
+    expect(wholeFont(8, fits(200))).toBe(8);
+  });
+
+  it("is the chosen size while the cell cannot be told", () => {
+    expect(wholeFont(12, () => null)).toBe(12);
+  });
+});
+
+describe("keptTake: when a kept fit takes the grid again", () => {
+  const v = view(393, 800, 7.2, 17);
+  const o = { resized: false, height: 800 };
+
+  it("does when a column is cut, at the chosen size", () => {
+    expect(keptTake(v, { cols: 57, rows: 50 }, o)).toEqual({ cols: 54, rows: 47 });
+    expect(keptTake(v, { cols: 200, rows: 50 }, o)).toEqual({ cols: 54, rows: 47 });
+  });
+
+  it("does when half the view is empty: the fit was made over the keyboard", () => {
+    expect(keptTake(v, { cols: 54, rows: 23 }, { ...o, height: 400 })).toEqual({ cols: 54, rows: 47 });
+    // Not in the browser's full screen: that height is gone again after it.
+    expect(keptTake(v, { cols: 54, rows: 23 }, { ...o, height: 400, grow: false })).toBeNull();
+  });
+
+  it("does not for a grid that is whole, a few rows more or less; a narrower one only once the text size was changed", () => {
+    expect(keptTake(v, { cols: 54, rows: 42 }, o)).toBeNull();
+    expect(keptTake(v, { cols: 50, rows: 47 }, o)).toBeNull();
+    expect(keptTake(v, { cols: 50, rows: 43 }, { ...o, resized: true })).toEqual({ cols: 54, rows: 47 });
+  });
+
+  it("the soft keyboard takes no rows", () => {
+    expect(keptTake(view(393, 400, 7.2, 17), { cols: 57, rows: 50 }, o)).toEqual({ cols: 54, rows: 47 });
+    // A view that is only a little shorter (the browser's own bar) is as high as it is; so is one of another width.
+    expect(keptTake(view(393, 740, 7.2, 17), { cols: 57, rows: 50 }, o)).toEqual({ cols: 54, rows: 43 });
+    expect(keptTake(view(393, 400, 7.2, 17), { cols: 57, rows: 50 }, { ...o, height: 0 })).toEqual({ cols: 54, rows: 23 });
+  });
+
+  it("asks for nothing that cannot be measured or that the daemon refuses", () => {
+    expect(keptTake(null, { cols: 57, rows: 50 }, o)).toBeNull();
+    expect(keptTake(view(0, 0, 7.2, 17), { cols: 57, rows: 50 }, o)).toBeNull();
+    expect(keptTake(view(200, 800, 14.4, 34), { cols: 57, rows: 50 }, o)).toBeNull();
   });
 });

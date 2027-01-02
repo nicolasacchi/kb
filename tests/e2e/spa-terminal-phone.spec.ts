@@ -504,6 +504,87 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     await expect(page.locator('[data-testid="kb-drive-caption"]')).toHaveText("Released the grid.");
   });
 
+  // The fit is kept: back from another app, over the Conversation view and at another text size, every column is whole.
+  test("a fitted grid stays whole: text size, another client's grid while the page was away, and a browser that holds the size", async ({ page }) => {
+    const stats = (await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: null, followTakes: true })) as DriveStats & {
+      resizeGrid(cols: number, rows: number, owner?: string | null): void;
+      listRow(patch: Record<string, unknown> | null): void;
+    };
+    const takes = (): number => ops(stats).filter((o) => o === "take-size").length;
+    /** "whole" when the screen lies inside the view and nothing is panned or can be. */
+    const edges = (): Promise<string> =>
+      page.evaluate(() => {
+        const wrap = document.querySelector<HTMLElement>(".kb-term-phone__wrap")!;
+        const s = document.querySelector("[data-kb-term-viewport] .xterm-screen")!.getBoundingClientRect();
+        const w = wrap.getBoundingClientRect();
+        const ok = s.left >= w.left - 0.5 && s.right <= w.right + 0.5 && wrap.scrollLeft === 0 && wrap.scrollWidth <= wrap.clientWidth;
+        return ok ? "whole" : `${s.left - w.left}..${w.right - s.right} sl ${wrap.scrollLeft} sw ${wrap.scrollWidth}/${wrap.clientWidth}`;
+      });
+    const away = (hidden: boolean): Promise<void> =>
+      page.evaluate((h) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (h ? "hidden" : "visible") });
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+
+    await tapMoreRow(page, "fit");
+    await expect.poll(() => num(page, "cols")).toBeLessThan(120);
+    const fitted = await num(page, "cols");
+    await expect.poll(edges).toBe("whole");
+    expect(takes()).toBe(1);
+
+    // A larger text takes the grid again for it, once.
+    await openMore(page);
+    await page.locator(MORE_ROW.fontUp).click();
+    await closeMore(page);
+    await expect.poll(() => num(page, "cols")).toBeLessThan(fitted);
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-font", "13");
+    await expect.poll(edges).toBe("whole");
+    expect(takes()).toBe(2);
+    const larger = await num(page, "cols");
+
+    // Another client left it wider while another app was in front.
+    await away(true);
+    stats.resizeGrid(larger + 4, 40, "kb-term");
+    await expect.poll(() => num(page, "cols")).toBe(larger + 4);
+    await away(false);
+    await expect.poll(() => num(page, "cols")).toBe(larger);
+    await expect.poll(edges).toBe("whole");
+    expect(takes()).toBe(3);
+
+    // A browser that is still there keeps its size: the text gives way, nothing is taken.
+    await away(true);
+    stats.listRow({ grid_browser: { id: "0123456789abcdef", here: true } });
+    stats.resizeGrid(larger + 4, 40, "kb-term");
+    await away(false);
+    await expect.poll(() => num(page, "font")).toBeLessThan(13);
+    await expect.poll(edges).toBe("whole");
+    await page.waitForTimeout(1_000);
+    expect(await num(page, "cols")).toBe(larger + 4);
+    expect(takes()).toBe(3);
+  });
+
+  test("fitted over the keyboard, the grid fills the view once the keyboard is down, and keeps its rows when it is back", async ({ page }) => {
+    const stats = await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: null, followTakes: true });
+    const takes = (): number => ops(stats).filter((o) => o === "take-size").length;
+    const full = page.viewportSize()!;
+    const half = { width: full.width, height: Math.round(full.height * 0.55) };
+    await page.setViewportSize(half);
+    await tapMoreRow(page, "fit");
+    await expect.poll(() => num(page, "cols")).toBeLessThan(120);
+    await expect.poll(takes).toBe(1);
+    const [cols, rows] = [await num(page, "cols"), await num(page, "rows")];
+    await page.setViewportSize(full);
+    await expect.poll(() => num(page, "rows")).toBeGreaterThan(rows * 1.4);
+    const whole = await num(page, "rows");
+    expect(await num(page, "cols")).toBe(cols);
+    expect(takes()).toBe(2);
+    await page.setViewportSize(half);
+    await page.waitForTimeout(1_000);
+    expect(await num(page, "rows")).toBe(whole);
+    expect(takes()).toBe(2);
+  });
+
   // FUTERMFULL — the full detent is the whole dynamic viewport, the title lives in the phone
   // bar only, and the full-screen button follows the browser's own feature detect.
   test("FUTERMFULL: the sheet covers the viewport, one visible title, the bar still works, the full-screen button follows the feature detect", async ({ page }) => {

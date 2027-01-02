@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T18 — the dock: "Fit to phone" is the ONLY thing that resizes the pty, and it
+// T18 — the dock: "Fit to phone" (and the fit it keeps) is the ONLY thing that resizes the pty, and it
 // asks first only when another viewer owns the grid.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +25,7 @@ import { quoteOnPrompt } from "../quote/quote";
 import { tellQuotePlace } from "../quote/quotePlace";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import type { ConfirmFn } from "./driveApi";
+import { __resetFitKept, keptFit } from "./fitKept";
 import type { PhoneMeasure } from "./fitPhone";
 import { byId, click, maybeById, mount, press, rigFetch, settle, tap, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
 
@@ -64,6 +65,7 @@ afterEach(() => {
   m = null;
   // The unsent message is kept when the dock goes away: the next case would find it.
   window.localStorage.clear();
+  __resetFitKept();
   live.rows = [];
   resetUploads();
   resetRecent();
@@ -373,6 +375,21 @@ describe("DriveDock: Fit to phone", () => {
     (window.visualViewport ?? window).dispatchEvent(new Event("resize"));
     await settle();
     expect(rig.calls).toHaveLength(0);
+  });
+});
+
+describe("DriveDock: the fit is kept", () => {
+  it("from an accepted press until the grid is released; a refused one keeps nothing", async () => {
+    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+    dock(row({ grid_owner: "kb-term" }));
+    await fit();
+    expect(keptFit("abcd1234")).toBeNull();
+    rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
+    await fit();
+    expect(keptFit("abcd1234")).toEqual({ width: MEASURE.visibleWidth, height: MEASURE.visibleHeight });
+    act(() => releaseAction()!());
+    await settle(10);
+    expect(keptFit("abcd1234")).toBeNull();
   });
 });
 
