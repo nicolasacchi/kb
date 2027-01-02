@@ -4,7 +4,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ELSEWHERE_OWNER, WEB_OWNER } from "../gridOwner";
-import { KEPT_RETRY_MS, KEPT_SETTLE_MS, useKeptFit, type KeptFitArgs } from "./useKeptFit";
+import { KEPT_RETRY_MS, KEPT_SETTLE_MS, KEPT_SHORT_MS, useKeptFit, type KeptFitArgs } from "./useKeptFit";
 
 const WIDTH = 393;
 let visibility: DocumentVisibilityState = "visible";
@@ -168,6 +168,31 @@ describe("useKeptFit", () => {
       await settle();
     }
     expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second failure has a second try of its own, and a small change does not use it up", async () => {
+    const h = renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args() });
+    await settle();
+    for (const cols of [60, 70]) {
+      take.mockClear();
+      take.mockImplementationOnce(async () => false);
+      h.rerender(args({ grid: { cols, rows: 50 } }));
+      await settle();
+      expect(take).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(KEPT_RETRY_MS));
+      expect(take).toHaveBeenCalledTimes(2);
+      h.rerender(args());
+      await settle();
+    }
+  });
+
+  it("a view that stays short with no keyboard on it (split screen) is as high as it is, after a while", async () => {
+    height = 350;
+    renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args({ grid: WIDE }) });
+    await settle();
+    expect(take).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(KEPT_SHORT_MS));
+    expect(take.mock.calls).toEqual([[{ cols: 54, rows: 20 }, WEB_OWNER, { width: WIDTH, height: 350 }]]);
   });
 
   it("does nothing for a terminal this phone did not fit, and nothing after it is gone", async () => {

@@ -11,12 +11,14 @@ import { useCallback, useEffect, useRef } from "react";
 import { ownerClass } from "../gridOwner";
 import type { KeptFit } from "./fitKept";
 import { fitDims, keptTake, type PhoneMeasure } from "./fitPhone";
-import { keyboardOpen } from "./keyboardOpen";
+import { KB_MIN_DELTA_PX, keyboardOpen } from "./keyboardOpen";
 
 /** The view turns, the keyboard goes and a pinch ends within this; a change starts it over. */
 export const KEPT_SETTLE_MS = 300;
 /** A list that could not be read, or a take that failed (a network that is just waking up), is tried once more. */
 export const KEPT_RETRY_MS = 3000;
+/** A view that stays short for this long with no keyboard on it is as high as it is (split screen). */
+export const KEPT_SHORT_MS = 1500;
 
 /** What the view was when it was last looked at; the width and the ratio in `box`. */
 export interface FitView {
@@ -50,8 +52,9 @@ const viewKey = (v: FitView | undefined): string => (v ? `${v.box}|${v.font}` : 
 export function useKeptFit(args: KeptFitArgs): () => void {
   const latest = useRef(args);
   latest.current = args;
-  const st = useRef({ answered: new Set<string>(), seen: "", font: null as number | null, busy: false, again: false, retried: false });
+  const st = useRef({ answered: new Set<string>(), seen: "", font: null as number | null, busy: false, again: false, retried: false, shortSince: null as number | null });
   const timer = useRef<number | null>(null);
+  const retryTimer = useRef<number | null>(null);
   const alive = useRef(true);
 
   const soon = useRef((_ms?: number) => {});
@@ -73,19 +76,35 @@ export function useKeptFit(args: KeptFitArgs): () => void {
     const retry = (): void => {
       if (s.retried) return;
       s.retried = true;
-      soon.current(KEPT_RETRY_MS);
+      // A timer of its own: a small change in between must not use it up at once.
+      retryTimer.current = window.setTimeout(() => void look(), KEPT_RETRY_MS);
     };
     const m = a.measure();
     // Not on show (Read mode): there is nothing to look at yet.
     if (m === null || fitDims(m) === null) return;
     const known = Math.abs(a.kept.width - m.visibleWidth) <= 1;
-    const dims = keptTake(m, a.grid, { resized: s.font !== null && s.font !== a.view.font, height: known ? a.kept.height : 0 });
+    const short = known && a.kept.height - m.visibleHeight >= KB_MIN_DELTA_PX && !keyboardOpen();
+    if (!short) s.shortSince = null;
+    else s.shortSince ??= Date.now();
+    const wait = s.shortSince === null ? 0 : s.shortSince + KEPT_SHORT_MS - Date.now();
+    const stays = short && wait <= 0;
+    const dims = keptTake(m, a.grid, {
+      resized: s.font !== null && s.font !== a.view.font,
+      height: known && !stays ? a.kept.height : 0,
+      // The browser's full screen gives height that is gone again after it.
+      grow: !document.fullscreenElement,
+    });
     if (dims === null) {
       s.font = a.view.font;
       return;
     }
     const grid = gridKey(a.grid);
     if (s.answered.has(grid)) return;
+    // Back from another app the keyboard slides away while nothing has the focus.
+    if (short && !stays) {
+      soon.current(wait);
+      return;
+    }
     // The phone was turned with the keyboard up: how high the view is without it is seen when it goes.
     if (!known && keyboardOpen()) return;
     s.busy = true;
@@ -102,11 +121,14 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       if (cls !== "web" && cls !== "free") return;
       s.answered.add(grid);
       // A fit pressed with the keyboard up remembered the height above it.
-      const better = !known || m.visibleHeight > a.kept.height;
+      const better = !known || stays || m.visibleHeight > a.kept.height;
       if (!(await now.take(dims, owner, better ? { width: m.visibleWidth, height: m.visibleHeight } : null))) {
         s.answered.delete(grid);
         retry();
-      } else s.font = a.view.font;
+      } else {
+        s.font = a.view.font;
+        s.retried = false;
+      }
     } finally {
       s.busy = false;
       if (s.again) {
@@ -148,6 +170,8 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       document.removeEventListener("visibilitychange", onShown);
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
+      if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
     };
   }, [fresh]);
   // What a connection before this one was answered with says nothing of the grid that is there now.

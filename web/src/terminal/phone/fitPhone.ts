@@ -59,7 +59,7 @@ export function wholeFont(wanted: number, fits: (px: number) => boolean | null):
 /**
  * The grid a kept fit asks for, or null when the one on screen may stay: no column of it is cut, and (when the
  * reader chose another text size) it fills the width. A grid that is merely narrower is left alone. One that leaves
- * as much height empty as a keyboard takes is not: it was fitted while the keyboard was up, and now it is down.
+ * as much height empty as a keyboard takes is not: it was fitted while the keyboard was up, and now it is down (`grow`).
  * The soft keyboard never counts: a view much shorter than at the last fit has one over it, whether or not the
  * page can tell yet (back from another app it slides away while nothing has the focus), and the rows are then
  * those of the height at that fit (`height`; 0 when it was made at another width).
@@ -67,14 +67,14 @@ export function wholeFont(wanted: number, fits: (px: number) => boolean | null):
 export function keptTake(
   m: PhoneMeasure | null,
   grid: { cols: number; rows: number },
-  o: { resized: boolean; height: number },
+  o: { resized: boolean; height: number; grow?: boolean },
 ): { cols: number; rows: number } | null {
   const covered = m !== null && o.height - m.visibleHeight >= KB_MIN_DELTA_PX;
   const dims = fitDims(covered ? { ...m, visibleHeight: o.height } : m);
   if (m === null || dims === null) return null;
   const cut = dims.cols < grid.cols;
   const wider = dims.cols > grid.cols && o.resized;
-  const halfEmpty = m.visibleHeight - cellSpan(grid.rows, m.cell.h, m.cell.dpr) >= KB_MIN_DELTA_PX;
+  const halfEmpty = o.grow !== false && m.visibleHeight - cellSpan(grid.rows, m.cell.h, m.cell.dpr) >= KB_MIN_DELTA_PX;
   if (!cut && !wider && !halfEmpty) return null;
   // The daemon refuses a smaller one: the text is as large as it gets here.
   return dims.cols < GRID_BOUNDS.minCols || dims.rows < GRID_BOUNDS.minRows ? null : dims;

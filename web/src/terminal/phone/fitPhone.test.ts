@@ -101,6 +101,8 @@ describe("keptTake: when a kept fit takes the grid again", () => {
 
   it("does when half the view is empty: the fit was made over the keyboard", () => {
     expect(keptTake(v, { cols: 54, rows: 23 }, { ...o, height: 400 })).toEqual({ cols: 54, rows: 47 });
+    // Not in the browser's full screen: that height is gone again after it.
+    expect(keptTake(v, { cols: 54, rows: 23 }, { ...o, height: 400, grow: false })).toBeNull();
   });
 
   it("does not for a grid that is whole, a few rows more or less; a narrower one only once the text size was changed", () => {
