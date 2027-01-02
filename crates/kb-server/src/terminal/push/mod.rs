@@ -12,7 +12,8 @@
 //! be reopened. And once in a while one that says how many memories wait for an
 //! answer on the Memory page ([`super::tell`]).
 //!
-//! * A message says a kind, the terminal's id, its name and its project. Never
+//! * A message says a kind, the terminal's id, its name, its project and the id
+//!   of its group. Never
 //!   the question, a command, an answer or any other text of the session. ONE
 //!   exception: the line an agent addressed to the operator with `kb tell`
 //!   ([`super::tell`]), which was checked for secrets before it got here.
@@ -240,6 +241,9 @@ struct Message<'a> {
     busy: Option<usize>,
     name: String,
     project: String,
+    /// The id of its open group: on a phone that group can be an app of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     /// Only of [`Kind::Told`]: what the agent addressed to the operator.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<&'a str>,
@@ -730,6 +734,10 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) -> Reached {
         }
         (None, None) => String::new(),
     };
+    let group = match &note.term {
+        Some(term) => super::groups::group_of(state, note.session.as_deref(), term).await,
+        None => None,
+    };
     let message = Message {
         v: 1,
         kind: note.kind,
@@ -743,6 +751,7 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) -> Reached {
         },
         name: clip(&name, NAME_CHARS),
         project: clip(&note.project, PROJECT_CHARS),
+        group,
         text: note.text.as_deref(),
     };
     let Ok(message) = serde_json::to_vec(&message) else {
@@ -1312,6 +1321,7 @@ pub async fn test(
         busy: None,
         name: String::new(),
         project: String::new(),
+        group: None,
         text: None,
     };
     let Ok(message) = serde_json::to_vec(&message) else {
@@ -1658,6 +1668,7 @@ mod tests {
             busy: None,
             name: clip("Synthetic\u{1b}[31m task", NAME_CHARS),
             project: clip(&"p".repeat(90), PROJECT_CHARS),
+            group: None,
             text: None,
         };
         let value = serde_json::to_value(&message).unwrap();
@@ -1673,6 +1684,7 @@ mod tests {
             kind: Kind::Told,
             name: "Task".into(),
             project: "demo".into(),
+            group: Some("g_0123456789ab".into()),
             text: Some("It is live"),
             ..message
         };
@@ -1680,7 +1692,8 @@ mod tests {
             serde_json::to_value(&told).unwrap(),
             serde_json::json!({
                 "v": 1, "kind": "told", "term": "t1", "name": "Task",
-                "project": "demo", "text": "It is live",
+                "project": "demo", "group": "g_0123456789ab",
+                "text": "It is live",
             })
         );
     }

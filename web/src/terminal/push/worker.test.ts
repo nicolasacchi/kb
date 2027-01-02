@@ -1,5 +1,6 @@
 // The service worker as the browser runs it: its file, with a stand-in for its global scope.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { APPS_CACHE, APPS_URL } from "../hub/windowApp";
 import { NOTIFY_SAYS_CACHE, NOTIFY_SAYS_URL } from "../notify/notifyPref";
 
 // Node's fs via `process.getBuiltinModule`, typed by hand: web/ carries no Node typings, and Vite does not import
@@ -30,6 +31,8 @@ let pages: Page[];
 let userAgent: string;
 /** What was chosen in Settings; null: nothing. */
 let says: string | null;
+/** The windows that are apps on this device, as the page wrote them; null: none was ever. */
+let apps: Record<string, { base: string; at: number }> | null;
 const showNotification = vi.fn(async (_title: string, _options: Record<string, unknown>) => undefined);
 const skipWaiting = vi.fn(async () => undefined);
 const openWindow = vi.fn(async (_url: string) => undefined);
@@ -42,6 +45,7 @@ function start(): (type: string, event: Record<string, unknown>) => Promise<unkn
     clients: { matchAll: async () => pages, openWindow },
     caches: {
       match: async (url: string, { cacheName }: { cacheName: string }) =>
+        apps !== null && url === APPS_URL && cacheName === APPS_CACHE ? new Response(JSON.stringify(apps)) :
         says !== null && url === NOTIFY_SAYS_URL && cacheName === NOTIFY_SAYS_CACHE ? new Response(says) : undefined,
     },
     registration: { showNotification },
@@ -62,6 +66,7 @@ beforeEach(() => {
   pages = [];
   userAgent = CHROME;
   says = null;
+  apps = null;
   showNotification.mockClear();
   openWindow.mockClear();
 });
@@ -146,8 +151,8 @@ describe("a push message", () => {
     await push({ v: 1, kind: "finished", term: "t1", name: "Synthetic task", project: "demo" });
     const shown = showNotification.mock.calls.map((c) => [c[0], c[1].body, c[1].data]);
     expect(shown.slice(0, 2)).toEqual([
-      ["Synthetic task", "It is live <b>now</b>", { term: "t1", review: false }],
-      ["Synthetic task", "The build is there", { term: "t1", review: false }],
+      ["Synthetic task", "It is live <b>now</b>", { term: "t1", review: false, home: { project: "demo" } }],
+      ["Synthetic task", "The build is there", { term: "t1", review: false, home: { project: "demo" } }],
     ]);
     expect(new Set(showNotification.mock.calls.map((c) => c[1].tag)).size).toBe(3);
   });
@@ -333,6 +338,53 @@ describe("a tap", () => {
         expect(sent(pages[0])).toEqual([{ type: "kb-open-terminal", term: "t1" }]);
       }
       expect(openWindow).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("with a group or a project as an app on the phone", () => {
+    const G = "g_0123456789ab";
+    const base = `/w/g/${G}/`;
+    const tapOf = (home: unknown, term: string | null = "t1") => start()("notificationclick", { notification: { close: vi.fn(), data: { term, review: false, home } } });
+    beforeEach(() => {
+      apps = { [`group:${G}`]: { base, at: 1 }, "project:my site": { base: "/w/p/my%20site/", at: 1 } };
+    });
+
+    it("opens in the app of its group, else of its project, else as before", async () => {
+      await tapOf({ group: G, project: "my site" });
+      await tapOf({ group: "g_ffffffffffff", project: "my site" });
+      await tapOf({ project: "other" });
+      await tapOf({ group: G }, null);
+      expect(openWindow.mock.calls.map((c) => c[0])).toEqual([`${base}terminals/t1`, "/w/p/my%20site/terminals/t1", "/terminals/t1", "/terminals"]);
+    });
+
+    it("goes to a page of the app that is open, not to a tab of the browser", async () => {
+      const tab = page("/terminals/t1");
+      const app = page(`${base}terminals/t2`);
+      pages = [tab, app];
+      await tapOf({ group: G });
+      expect(app.postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: "t1" });
+      expect(app.focus).toHaveBeenCalledOnce();
+      pages = [tab];
+      await tapOf({ group: G });
+      expect(tab.focus).not.toHaveBeenCalled();
+      expect(openWindow.mock.calls).toEqual([[`${base}terminals/t1`]]);
+    });
+
+    it("changes nothing in Firefox, on a computer, and for an address that is none of an app", async () => {
+      for (const agent of ["Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0", "Mozilla/5.0 (X11; Linux x86_64) Chrome/150.0 Safari/537.36"]) {
+        userAgent = agent;
+        await tapOf({ group: G });
+      }
+      userAgent = CHROME;
+      apps = { [`group:${G}`]: { base: "https://elsewhere.test/", at: 1 } };
+      await tapOf({ group: G });
+      expect(openWindow.mock.calls).toEqual([["/terminals/t1"], ["/terminals/t1"], ["/terminals/t1"]]);
+    });
+
+    it("the message says whose it is, also when Settings leaves the project out of the text", async () => {
+      says = "someone";
+      await push({ v: 1, kind: "asks", term: "t1", name: "Task", project: "my site", group: G });
+      expect(showNotification.mock.calls[0]).toEqual(["A terminal needs you", expect.objectContaining({ body: "", data: expect.objectContaining({ home: { group: G, project: "my site" } }) })]);
     });
   });
 });

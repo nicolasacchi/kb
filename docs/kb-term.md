@@ -2103,6 +2103,12 @@ add kb again. A shortcut is no app: it opens in Chrome with its address bar.
 - **What opens with a thin bar, or in Chrome.** Everything outside that address: **Show
   everything**, a link that opens a new tab, a site that is not kb. Back or the cross of the bar leads
   back to the group.
+- **Links beside the app.** Such a link lies over the app and hides the terminal. The browser of the
+  app does that, and a page cannot ask it for a real tab. It can give the link to another browser:
+  Settings > Terminal, **In the app on this phone, open links in Chrome** (in an app of Chrome:
+  **in Firefox**). Off by default, and set in each browser. The link then has its own place among the
+  open apps, and the terminal stays. That browser must be installed, you log in there once for links
+  to kb itself, and the browser of the app may ask first.
 - **No other project is offered there.** Alt+J and the switcher still have the others, under
   Elsewhere, and one chosen there opens in the same app.
 - **A group that is closed or gone:** the page says so, and **Show everything** leads to all
@@ -4725,7 +4731,7 @@ me**, off by default and set on each device.
   again, also when omp says them again to the new daemon. A snooze is of one
   browser, so it does not stop a message.
 - **What it says.** That it needs you or finished its turn, the terminal's name
-  (your label, else the session's title, else the agent) and the project, or less with
+  (your label, else the session's title, else the agent), the project and the id of its group, or less with
   **A notification says** (see [above](#when-you-are-in-no-kb-window)). Never the
   question, a command or an answer. The one text of a session it can carry is a line
   that its agent wrote for you, see
@@ -4735,7 +4741,9 @@ me**, off by default and set on each device.
 - **On the device.** One notification per terminal, a newer one in the place of the
   older; each line that an agent wrote for you has its own. A tap opens the terminal, in the page that is open if there is one. With several
   windows it is the one of its group, else of its project, else one about everything; when all of
-  them are about something else, a new one opens. While a
+  them are about something else, a new one opens. On an Android phone with Chrome it is the
+  [app of its group or project](#an-icon-on-the-phone-for-one-group), when it has one that was opened
+  in the last two months. Firefox opens every notification in the browser, and a page cannot change that. While a
   page of kb has the focus the device shows no notification, because the page says it
   itself; Safari shows it all the same, or it would take the permission away.
   A message waits four hours for a device that is off (the end of a turn one hour).

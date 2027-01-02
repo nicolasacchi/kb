@@ -10,6 +10,12 @@ import { appBase, appScope, scopeFrom, scopeKey, type Scope } from "./scopeHere"
 import { toast } from "../../lib/toast";
 import { HUB_PATH, UNPLACED_PROJECT } from "./termHub";
 
+/** Where the service worker reads which windows are apps on this device (`public/push-sw.js`). */
+export const APPS_CACHE = "kb-window-apps";
+export const APPS_URL = "/window-apps";
+/** An app that was not opened for so long may be gone: the page is not told when one is removed. */
+const APP_KEPT_MS = 60 * 24 * 60 * 60 * 1000;
+
 /** Encoded as the daemon does it: a browser compares the path with the scope letter by letter. */
 const segment = (s: string): string => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
@@ -26,6 +32,22 @@ export function windowAppHref(scope: Scope): string | null {
 export function runsAsApp(): boolean {
   if ((window.navigator as Navigator & { standalone?: boolean }).standalone === true) return true;
   return typeof window.matchMedia === "function" && window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+}
+
+/** This window runs as an app: a notification about its project or group can open it. */
+export async function noteApp(now: number = Date.now()): Promise<void> {
+  const scope = appScope();
+  if (scope === null || !runsAsApp()) return;
+  try {
+    const cache = await globalThis.caches?.open(APPS_CACHE);
+    if (!cache) return;
+    const kept = await cache.match(APPS_URL);
+    const was = (kept ? await kept.json().catch(() => null) : null) as Record<string, { base: string; at: number }> | null;
+    const all = Object.entries(was ?? {}).filter(([, app]) => now - app.at < APP_KEPT_MS);
+    await cache.put(APPS_URL, new Response(JSON.stringify({ ...Object.fromEntries(all), [scopeKey(scope)]: { base: appBase(), at: now } })));
+  } catch {
+    // The worker opens the terminal in the browser, as before.
+  }
 }
 
 interface InstallPrompt extends Event {
@@ -48,6 +70,7 @@ function say(next: Offer, prompt: InstallPrompt | null): void {
  */
 export function startWindowApp(): void {
   if (appScope() === null) return;
+  void noteApp();
   const { pathname, search, hash } = window.location;
   if (pathname === appBase() && window.history.state === null) window.history.replaceState(null, "", appBase() + HUB_PATH.slice(1) + search + hash);
   window.addEventListener("beforeinstallprompt", (e) => {
