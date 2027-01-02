@@ -84,7 +84,7 @@ jobs:
 
       - name: Cache cargo + target (restore-only, the `fast` family)
         # build-fast in ci.yml is the one writer of this family.
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           shared-key: fast
           save-if: "false"
