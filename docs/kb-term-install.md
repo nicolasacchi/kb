@@ -451,7 +451,11 @@ harness's own environment.
   falls back to the shared daemon then.
 - A daemon that runs on this host needs no token. For one in a container, put its
   token in a file of its own (mode 0600) and name it with
-  `KB_TERM_TOKEN_FILE=/absolute/path`; the first line is used.
+  `KB_TERM_TOKEN_FILE=/absolute/path`; the first line is used. It must not be the
+  token of the shared daemon: `KB_CONFIG_DIR=<its config directory> kb token issue
+  <operator>` makes one more for it. Without one it answers every beat with 401, and
+  a session is linked to its terminal only from its saved copy, late
+  (`kb doctor --hooks` says so).
 - No hook and none of `kb tell`, `kb idea`, `kb group`, `kb dispatch` gives the
   token of one daemon to the other: the private one never gets `~/.config/kb/token` from them,
   and a `KB_TERM_TOKEN_FILE` with the same value in it is not used. Any other verb
