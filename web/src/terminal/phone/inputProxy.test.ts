@@ -40,9 +40,11 @@ describe("diffValue / encodeDiff golden table", () => {
     ["empty to emoji", "", "😀", 0, "😀"],
     ["deleting an emoji is ONE delete, not two", "😀", "", 1, ""],
     ["emoji after text", "a😀", "a", 1, ""],
+    ["an emoji of two code points is one letter", "ab\u2764\ufe0f", "ab", 1, ""],
+    ["a family of emoji is one letter", "ab\u{1f468}\u200d\u{1f469}", "ab", 1, ""],
     ["two different emoji never split a surrogate pair", "😀", "😁", 1, "😁"],
     ["precomposed e-acute vs e", "café", "cafe", 1, "e"],
-    ["decomposed e + accent is two code points", "café", "café", 2, "é"],
+    ["decomposed e + accent is one letter", "café", "café", 1, "é"],
     ["CJK replace", "你好", "你们", 1, "们"],
     ["CJK append", "你", "你好", 0, "好"],
     ["no change", "same", "same", 0, ""],
@@ -1096,7 +1098,7 @@ describe("the keyboard puts another word in the place of the one before the care
     const r = field();
     r.line.configure("omp", null, "beside-1");
     r.type("word");
-    lineFact.feed("beside-1", { kind: "paste" });
+    lineFact.moved("beside-1");
     expect(r.el.value).toBe("");
     lineFact.clear("beside-1");
   });
@@ -1124,6 +1126,35 @@ describe("the keyboard puts another word in the place of the one before the care
     r.key("Tab");
     r.type("c");
     expect(r.sent).toEqual(["a", "\t", "bc"]);
+  });
+
+  it("text that was kept while the connection was away is not taken for text the program has", () => {
+    let live = false;
+    const r = field({ accept: () => live, hold: () => true });
+    r.type("e");
+    live = true;
+    r.line.elsewhere();
+    r.replace(1, "è");
+    expect(r.sent).toEqual(["è"]);
+  });
+
+  it("an Enter that waited for an answer does not spoil the next word", async () => {
+    let yes!: (v: boolean) => void;
+    const r = field();
+    r.line.configure("claude", () => new Promise<boolean>((res) => (yes = res)), "beside-3");
+    r.core.onCompositionStart();
+    r.type("/bg");
+    r.core.onBeforeInput({ inputType: "insertLineBreak", data: null, isComposing: true });
+    // The dialog takes the focus.
+    r.core.reset();
+    yes(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    const before = r.sent.length;
+    r.type("e");
+    r.replace(1, "è");
+    expect(r.sent.slice(before)).toEqual(["e", "\x7fè"]);
+    lineFact.clear("beside-3");
   });
 
   it("a long line does not stay for ever: dropped at a space, and at the latest at 400 characters", () => {

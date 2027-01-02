@@ -254,6 +254,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong, onAttach
           failed(new Error("not live"));
           return false;
         }
+        direct.line.elsewhere();
         onTyped?.();
         return true;
       });

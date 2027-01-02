@@ -87,12 +87,14 @@ export interface Drive {
 export async function paste(d: Drive, text: string): Promise<void> {
   const composer = composerOf(d.termId);
   if (composer !== null) return composer.insert(text);
+  lineFact.moved(d.termId);
   await inLine(d.termId, { send: (signal) => postJson(d.termId, "paste", withViewer({ text }, d.viewer), signal) });
   lineFact.feed(d.termId, { kind: "paste" });
 }
 
 /** `POST …/enter`: the runner waits for a quiet pane and refuses (409) while the session is blocked. */
 export async function pressEnter(d: Drive): Promise<void> {
+  lineFact.moved(d.termId);
   await inLine(d.termId, {
     enter: true,
     empties: true,
@@ -119,6 +121,7 @@ function empties(key: KeyName): boolean {
 
 /** One named key, no guard. `overtakes`: see `inputLine.ts`. */
 async function postKey(d: Drive, key: KeyName, overtakes?: Overtakes): Promise<void> {
+  lineFact.moved(d.termId);
   await keysInLine(d.termId, d.viewer, [key], {
     empties: empties(key),
     overtakes,
@@ -190,6 +193,7 @@ function overtakes(key: KeyName): Overtakes | undefined {
 export async function sendKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<SendKeyResult> {
   const asked = confirmKeys(d, keys);
   if (asked !== null && !(await asked)) return { kind: "declined" };
+  lineFact.moved(d.termId);
   await inLine<void>(d.termId, {
     empties: keys.some(empties),
     send: (signal) => postKeys(d, keys, signal, prompt),
@@ -248,6 +252,7 @@ export async function sendText(
   }
   const copy = needsConfirm(d.harness, { kind: "text", text });
   if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
+  lineFact.moved(d.termId);
   const reply = await inLine<PasteReply>(d.termId, {
     enter: opts.enter,
     empties: opts.enter,

@@ -9,6 +9,7 @@
 // variant choice.
 
 import { NO_AGENT_KEYS, agentKeyBytes, type AgentKeys } from "../agentKeys";
+import { letters } from "../browser/typed";
 import { clipboardAction } from "../input";
 import type { ConfirmFn } from "./driveApi";
 import { initialInputText } from "../initialInput";
@@ -176,13 +177,14 @@ export function effectiveVariant(v: ProxyVariant, suggestionsOff: boolean, p: Kb
 }
 
 /**
- * What changed between two values: the common prefix is measured in CODE
- * POINTS (a surrogate pair is never split), `del` counts the code points of
- * `prev` after the prefix and `ins` is the rest of `next`.
+ * What changed between two values, in letters as a person counts them: `del`
+ * is how many of `prev` come after the common start, `ins` is the rest of
+ * `next`. An emoji of several code points is one letter: a program takes it
+ * away with one DEL, and a second one would take the letter before it.
  */
 export function diffValue(prev: string, next: string): { del: number; ins: string } {
-  const a = Array.from(prev);
-  const b = Array.from(next);
+  const a = letters(prev);
+  const b = letters(next);
   let i = 0;
   const n = Math.min(a.length, b.length);
   while (i < n && a[i] === b[i]) i += 1;
@@ -194,7 +196,7 @@ export function newlinesToCr(s: string): string {
   return s.replace(/\r\n|\n/g, "\r");
 }
 
-/** DELs for the removed code points, then the inserted text (newlines as Enter). */
+/** DELs for the removed letters, then the inserted text (newlines as Enter). */
 export function encodeDiff(d: { del: number; ins: string }): string {
   return "\x7f".repeat(d.del) + newlinesToCr(d.ins);
 }
@@ -447,7 +449,7 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
     line.enter(() => {
       const ok = emit("\r", type, inputType, data, keyCode, comp);
       // The composition that this Enter cut short still ends by itself, with its text in the element.
-      if (comp) done = true;
+      if (comp && mirror !== rest) done = true;
       else forget();
       return ok;
     });
