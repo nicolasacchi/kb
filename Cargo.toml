@@ -122,7 +122,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Filesystem watcher (debouncer pinned ≥0.7 per topic 03 / dedup bug #711 fix)
 notify = "8"
-notify-debouncer-full = "0.7"
+notify-debouncer-full = "0.8"
 
 # XDG paths
 directories = "6"
