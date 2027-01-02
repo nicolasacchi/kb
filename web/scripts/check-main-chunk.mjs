@@ -113,7 +113,10 @@ const assets = readdirSync(join(DIST, "assets"))
   });
 
 for (const { name, marker, hint, apart, files } of LAZY_ONLY) {
-  const chunks = assets.filter((a) => a.src.includes(marker)).map((a) => a.rel);
+  // Mermaid's self-contained build carries its own copy of other libraries; it must not stand in for ours.
+  const chunks = assets
+    .filter((a) => a.src.includes(marker) && (name === "mermaid" || !a.src.includes("mermaidAPI")))
+    .map((a) => a.rel);
   if (chunks.length === 0) {
     console.error(`::error::check-main-chunk: no chunk under dist/assets contains "${marker}"; the guard cannot find ${name} (${hint})`);
     process.exit(1);
