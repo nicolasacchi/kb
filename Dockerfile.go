@@ -52,7 +52,7 @@ ARG GOPLS_VERSION=v0.23.0
 RUN go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"
 
 # --- Runtime: the compiled kb-lip + the compiled gopls -------------------
-FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 RUN useradd --create-home --uid 1000 lsp
 
