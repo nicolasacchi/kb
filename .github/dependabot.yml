@@ -114,12 +114,6 @@ updates:
       # this together with that change. /web-code is not affected.
       - dependency-name: "@tanstack/react-virtual"
         update-types: ["version-update:semver-minor", "version-update:semver-patch"]
-      # mermaid 13 (#6) is a rewrite: other themes under the old names, links
-      # and remote images in labels, no HTML-label switch, another way to give
-      # a gantt its width. It is its own unit, with a look at every drawing
-      # (web/src/sketch/renderer.ts, scripts/check-main-chunk.mjs).
-      - dependency-name: "mermaid"
-        update-types: ["version-update:semver-major"]
       # @types/node must track the Node RUNTIME major (22: setup-node 22,
       # node:22 Dockerfile stages, engines ^22.22.2 || >=24.15.0), or
       # typecheck passes on APIs that do not exist at runtime. Dependabot

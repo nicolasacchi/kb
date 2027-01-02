@@ -304,9 +304,9 @@ because an opaque origin has no literal string to name; the parent
 authenticates instead by OBJECT IDENTITY — `event.source ===
 iframe.contentWindow`, a window reference no other document can forge.
 `src/sketch/renderer.ts` is the only module in the repo that runs mermaid
-(`securityLevel: "strict"`, `htmlLabels: false`, `startOnLoad: false`), and it
-runs inside that frame, so the SPA never executes it and the "no `rehype-raw`,
-no raw-HTML sink" posture of `CommentBody.tsx` is intact.
+(`securityLevel: "stricter"`, `startOnLoad: false`; its labels are svg text,
+never HTML), and it runs inside that frame, so the SPA never executes it and the
+"no `rehype-raw`, no raw-HTML sink" posture of `CommentBody.tsx` is intact.
 
 Mermaid is loaded once per page, not once per diagram. Frames with an opaque
 origin cannot share a module, so `components/slate/sketchRenderer.ts` keeps one
@@ -334,8 +334,10 @@ that script needs a second file), and mermaid comes from the page: the renderer
 frame says `{load: true}`, `sketchRenderer.ts` fetches mermaid's own
 self-contained build (`mermaid/dist/mermaid.min.js?url`, a hashed file under
 `/assets/`) and posts its text as `{code}`, the frame runs it and says `ready`.
-The page only ever holds that text and never runs it. `/assets/` needs no
-CORS header for any of this, and has none.
+The page only ever holds that text and never runs it. A drawing cannot ask for
+anything either: `src/sketch/main.ts` takes the address from every link and image
+of the svg before it shows it, except a picture that is a `data:` address in the
+source. `/assets/` needs no CORS header for any of this, and has none.
 The Conversation view draws ` ```mermaid ` fences through the same frame and
 falls back to the fence's source when the frame does not load.
 

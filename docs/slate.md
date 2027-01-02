@@ -287,8 +287,8 @@ size from tier, an icon per kind (`lib/slateGlyphs.ts`, one file,
 the word always shown beside it), a quieter ink with age, a mark ring, liveness/
 contested badges, `(was #n)` links. A `` ```mermaid `` fence in any
 post's body renders in a sandboxed `<iframe sandbox="allow-scripts">`
-(strict mode, no HTML labels, postMessage-only, never inlined into the
-text any harness reads) — the board's ONE concession to drawings; the
+(no HTML labels, no working links, no remote images, postMessage-only,
+never inlined into the text any harness reads) — the board's ONE concession to drawings; the
 injected digest gets arrow chains in the line instead
 (`auth -> refresh-mw -> token-store`). The composer, history drawer, and
 every mutating action share the SPA's ordinary `useConfirm` friction for

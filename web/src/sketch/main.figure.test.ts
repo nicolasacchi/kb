@@ -70,4 +70,22 @@ describe("a diagram's own sketch frame", () => {
     expect(root().querySelector(".sketch-err")?.textContent).toBe("Parse error <b>");
     expect(root().querySelector("b")).toBeNull();
   });
+
+  it("takes the address from every link and image, but not from a picture that is in the source", () => {
+    fromParent({ source: "links" });
+    const { draw } = sent[0] as { draw: number };
+    const picture = "data:image/png;base64,AAAA";
+    fromParent({
+      drawn: draw,
+      svg:
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+        '<a href="/away"><text>one</text></a><g><a xlink:href="#there"><text>two</text></a></g>' +
+        `<image href="/p.png"/><image xlink:href="https://a.example/p.png"/><image href="${picture}"/></svg>`,
+    });
+    expect(root().textContent).toBe("onetwo");
+    const addresses = [...root().querySelectorAll("a, image")].map(
+      (e) => e.getAttribute("href") ?? e.getAttribute("xlink:href"),
+    );
+    expect(addresses).toEqual([null, null, null, null, picture]);
+  });
 });

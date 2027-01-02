@@ -348,7 +348,7 @@ into `web/sketch.html` → `dist/sketch.html` (`inlineSketch` in
 `web/vite.config.ts`). It is the slate board's drawing frame: it is loaded ONLY
 by URL, into an `<iframe sandbox="allow-scripts">`, and it is where mermaid runs.
 Mermaid is not in any chunk. Its own self-contained build is copied to
-`dist/assets/` as one file (~5.8 MB, 1.3 MB as brotli), which the page fetches when the
+`dist/assets/` as one file (~2.7 MB, 0.7 MB as brotli), which the page fetches when the
 first diagram is drawn and hands to the frame as text (see
 [web-internals.md](web-internals.md)). Never `import` mermaid anywhere: that
 bundles it a second time, and `web/scripts/check-main-chunk.mjs` fails the build

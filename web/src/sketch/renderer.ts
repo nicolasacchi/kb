@@ -2,18 +2,18 @@
 // not fetch it. This frame has an opaque origin, so its requests carry no cookies,
 // and a login proxy in front of the daemon answers each of them with its login
 // page. The page around it fetches mermaid's own self-contained build and hands
-// over the text (components/slate/sketchRenderer.ts); it is run here once, one
-// initialise configures it, and every diagram after that reuses both.
+// over the text (components/slate/sketchRenderer.ts); it is run and configured here
+// once, and every diagram after that reuses it.
 //
 // It runs in the sketch entry (main.ts) and nowhere else, so always inside the
 // sandboxed, opaque-origin frame; see that file for which frame draws.
 //
-// mermaid runs with `securityLevel: "strict"` (HTML labels off, click handlers
-// and `%%{init}%%` directives refused) and `htmlLabels: false`, so a post body
-// cannot smuggle markup through a node label. `startOnLoad` is false: nothing
-// renders until a source is handed over. A theme only picks which of mermaid's
-// own built-in themes draws: every security setting is applied unchanged on each
-// initialise.
+// mermaid runs with `securityLevel: "stricter"`: no click handlers, and no link or
+// image with an address outside the daemon's own. The ones it still writes (relative
+// addresses) lose theirs in main.ts. Its labels are svg text, never HTML, and a
+// source cannot change the security settings. `startOnLoad` is false: nothing
+// renders until a source is handed over. A drawing only adds the name of one of
+// mermaid's own themes and its width to that.
 
 import type { Mermaid } from "mermaid";
 
@@ -27,23 +27,9 @@ export interface SketchJob {
 }
 
 let loaded: Mermaid | null = null;
-let applied: SketchTheme | null = null;
 let seq = 0;
-let tail: Promise<unknown> = Promise.resolve();
 
-function initialize(mermaid: Mermaid, theme: SketchTheme): void {
-  applied = theme;
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    htmlLabels: false,
-    theme: theme === "light" ? "default" : "dark",
-    flowchart: { htmlLabels: false },
-    fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
-  });
-}
-
-/** Run mermaid's self-contained build, which names itself `globalThis.mermaid`. Throws when it did not. */
+/** Run mermaid's self-contained build, which names itself `globalThis.mermaid`, and configure it. Throws when it did not run. */
 export function loadRenderer(code: string): void {
   const script = document.createElement("script");
   script.textContent = code;
@@ -51,32 +37,28 @@ export function loadRenderer(code: string): void {
   script.remove();
   const { mermaid } = globalThis as { mermaid?: Mermaid };
   if (!mermaid) throw new Error("the renderer's script did not run");
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "stricter",
+    fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+  });
   loaded = mermaid;
 }
 
-async function drawNow({ source, theme, width }: SketchJob): Promise<SketchDrawing> {
-  const id = `sketch-${++seq}`;
+/** Draw one diagram. Never rejects. */
+export async function draw({ source, theme, width }: SketchJob): Promise<SketchDrawing> {
   try {
     if (!loaded) throw new Error("The diagram renderer did not load.");
-    if (applied !== theme) initialize(loaded, theme);
-    if (width !== undefined) document.body.style.width = `${width}px`;
-    const { svg } = await loaded.render(id, source);
+    const { svg } = await loaded.render(`sketch-${++seq}`, source, {
+      config: {
+        // The looks that were "default" and "dark" up to mermaid 12.
+        theme: theme === "light" ? "classic" : "classic-dark",
+        // The one diagram that lays out to a width.
+        ...(width ? { gantt: { useWidth: width } } : {}),
+      },
+    });
     return { svg };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
-  } finally {
-    // mermaid leaves its measuring element in the page when a source does not
-    // parse; in a frame that draws every diagram those would pile up.
-    document.getElementById(`d${id}`)?.remove();
   }
-}
-
-/**
- * Draw one diagram. Jobs run one at a time, in the order asked: the theme is
- * mermaid's global state, so two themes must not overlap. Never rejects.
- */
-export function draw(job: SketchJob): Promise<SketchDrawing> {
-  const next = tail.then(() => drawNow(job));
-  tail = next;
-  return next;
 }

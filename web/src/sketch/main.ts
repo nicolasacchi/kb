@@ -82,13 +82,27 @@ function showError(message: string): void {
   postHeight();
 }
 
+/**
+ * A link would take this frame away from its drawing, and an image would be
+ * fetched: neither keeps its address. Only a picture that is in the source itself
+ * (a data: address) stays. Done before the svg is part of a page, so nothing has
+ * been asked for yet.
+ */
+function unlink(svg: Element): void {
+  for (const el of svg.querySelectorAll("a, image")) {
+    for (const name of ["href", "xlink:href"]) {
+      if (el.localName === "a" || !el.getAttribute(name)?.startsWith("data:")) el.removeAttribute(name);
+    }
+  }
+}
+
 function show(drawing: SketchDrawing): void {
   if ("error" in drawing) {
     showError(drawing.error);
     return;
   }
-  // The svg is what mermaid produced under securityLevel "strict"
-  // (DOMPurify-sanitised inside mermaid). Parse it as XML and adopt the ELEMENT
+  // The svg is what mermaid produced under securityLevel "stricter" (it writes only
+  // elements and attributes of its own list). Parse it as XML and adopt the ELEMENT
   // rather than assigning innerHTML, so nothing here is a string-to-markup sink
   // even inside the sandbox.
   const el = new DOMParser().parseFromString(drawing.svg, "image/svg+xml").documentElement;
@@ -96,6 +110,7 @@ function show(drawing: SketchDrawing): void {
     showError("could not parse the rendered diagram");
     return;
   }
+  unlink(el);
   root.replaceChildren(document.importNode(el, true));
   postHeight();
 }
@@ -152,16 +167,6 @@ function onRendererMessage(d: Envelope): void {
   }).then((drawing) => post({ rendered: id, ...drawing }));
 }
 
-/**
- * Not before this frame has a size: a browser that runs it in a process of its
- * own starts it at 0 by 0, where mermaid cannot measure and some diagrams fail
- * ("svg element not in render tree"). By a timer, which runs in a hidden tab too.
- */
-function askForMermaid(): void {
-  if (window.innerWidth === 0) window.setTimeout(askForMermaid, 20);
-  else post({ load: true });
-}
-
 const isRenderer = window.location.hash === "#renderer";
 
 window.addEventListener("message", (e: MessageEvent) => {
@@ -176,5 +181,4 @@ window.addEventListener("message", (e: MessageEvent) => {
 
 // Announce LAST, so a message that arrives in the same tick as the reply
 // already has its listener attached.
-if (isRenderer) askForMermaid();
-else post({ want: true });
+post(isRenderer ? { load: true } : { want: true });

@@ -4335,8 +4335,9 @@ page.
   origin of its own, so no cookies, no storage and no way into the page around
   it). The page itself never runs mermaid. The frame is created the first time
   the figure is on screen and kept from then on, and it draws in mermaid's light
-  or dark theme, whichever the view is. A diagram taller than 480 px scrolls
-  inside the frame.
+  or dark theme (`classic` and `classic-dark`), whichever the view is. Links in a
+  diagram do nothing, pictures from an address are not loaded, and `$$` math is
+  shown as written. A diagram taller than 480 px scrolls inside the frame.
 - **svg** is drawn as an image whose address is a `data:` URI of the source. An
   SVG shown as an image runs no script and loads nothing from the network. The
   source can be up to 262,144 bytes and has to be an `<svg>` document: an XML
