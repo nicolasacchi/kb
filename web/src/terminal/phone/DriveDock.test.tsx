@@ -386,7 +386,7 @@ describe("DriveDock: the fit is kept", () => {
     expect(keptFit("abcd1234")).toBeNull();
     rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
     await fit();
-    expect(keptFit("abcd1234")).toBe(MEASURE.visibleHeight);
+    expect(keptFit("abcd1234")).toEqual({ width: MEASURE.visibleWidth, height: MEASURE.visibleHeight });
     act(() => releaseAction()!());
     await settle(10);
     expect(keptFit("abcd1234")).toBeNull();

@@ -322,7 +322,7 @@ describe("PhoneTerminal", () => {
     const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 393 });
     try {
-      keepFit("t-1", 800);
+      keepFit("t-1", { width: 393, height: 800 });
       extraProps = { termId: "t-1" };
       const f = fakeTerm(false);
       (f.term as unknown as { cols: number }).cols = 54;

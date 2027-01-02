@@ -30,8 +30,9 @@ import { Composer, type ComposerHandle } from "./Composer";
 import { DriveError, sendText, type Drive } from "./driveApi";
 import { trustedOwner, webOwns } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
-import { dropFit, keepFit, useKeptHeight } from "./fitKept";
+import { dropFit, keepFit, useKept } from "./fitKept";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
+import { keyboardOpen } from "./keyboardOpen";
 import { useKeptFit, type FitView } from "./useKeptFit";
 import { useDirectInput } from "./directInput";
 import { KeyBar } from "./KeyBar";
@@ -206,7 +207,7 @@ export function DriveDock(props: DriveDockProps) {
   // Our own take is the grid until the stream has followed it.
   const taken = mine.current;
   const ahead = taken !== null && taken.termId === termId && !taken.shown && taken.then === liveKey ? taken.size : null;
-  const kept = useKeptHeight(termId);
+  const kept = useKept(termId);
   const fitAfresh = useKeptFit({
     termId,
     kept,
@@ -221,8 +222,10 @@ export function DriveDock(props: DriveDockProps) {
       if ((queryClient.getQueryState(TERMS_QUERY)?.dataUpdatedAt ?? 0) < since || isHeldTerm(queryClient, termId)) return undefined;
       return trustedOwner(queryClient.getQueryData<TermRow[]>(TERMS_QUERY)?.find((r) => r.id === termId), liveGrid);
     },
-    take: async (dims, owner, height) => {
-      if (await takeGrid({ ...grid, owner }, dims, FIT_COPY, { current: liveGrid, follow: true })) keepFit(termId, height);
+    take: async (dims, owner, fit) => {
+      const ok = await takeGrid({ ...grid, owner }, dims, FIT_COPY, { current: liveGrid, follow: true });
+      if (ok && fit) keepFit(termId, fit);
+      return ok;
     },
   });
 
@@ -248,7 +251,8 @@ export function DriveDock(props: DriveDockProps) {
       const owner = vouched === undefined && mine.current?.shown ? mine.current.owner : vouched;
       if (await takeGrid({ ...grid, owner }, dims, FIT_COPY)) {
         fitAfresh();
-        keepFit(termId, box?.visibleHeight ?? 0);
+        // With the keyboard up the height is not the view's own: the one that is known for this width stays.
+        if (box) keepFit(termId, { width: box.visibleWidth, height: Math.max(box.visibleHeight, keyboardOpen() && kept?.width === box.visibleWidth ? kept.height : 0) });
         if (pageZoomed()) setCaption(PAGE_ZOOMED);
         else setFitLine(said.current);
         onTyped?.();

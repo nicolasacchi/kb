@@ -6079,8 +6079,9 @@ composer stay and Fit to phone floats over the pane.
     grid is taken again, in silence, at the chosen size, if the list (read for it) says
     that the web owns it from this browser or nobody does; the text then has its size
     again. After a new text size the grid is also taken when it could be wider. The soft
-    keyboard never counts (the rows are then those of the height at the last fit), nor
-    does a view that became wider. The same grid is answered once until the page is
+    keyboard never counts (the rows are then those of the height at the last fit at this
+    width), nor does a view that became wider. A list that cannot be read or a take that
+    fails is tried once more, 3 s later. The same grid is answered once until the page is
     shown again, the connection is a new one, the view or the text size changes, or Fit
     is pressed, so two clients never pull at it in turns. While another browser, a local
     attach or another owner holds the size nothing is taken: the text stays small

@@ -92,7 +92,7 @@ describe("wholeFont: every column of a kept fit is in the view", () => {
 
 describe("keptTake: when a kept fit takes the grid again", () => {
   const v = view(393, 800, 7.2, 17);
-  const o = { resized: false, keyboard: false, height: 800 };
+  const o = { resized: false, height: 800 };
 
   it("does when a column is cut, at the chosen size", () => {
     expect(keptTake(v, { cols: 57, rows: 50 }, o)).toEqual({ cols: 54, rows: 47 });
@@ -106,7 +106,10 @@ describe("keptTake: when a kept fit takes the grid again", () => {
   });
 
   it("the soft keyboard takes no rows", () => {
-    expect(keptTake(view(393, 400, 7.2, 17), { cols: 57, rows: 50 }, { ...o, keyboard: true })).toEqual({ cols: 54, rows: 47 });
+    expect(keptTake(view(393, 400, 7.2, 17), { cols: 57, rows: 50 }, o)).toEqual({ cols: 54, rows: 47 });
+    // A view that is only a little shorter (the browser's own bar) is as high as it is; so is one of another width.
+    expect(keptTake(view(393, 740, 7.2, 17), { cols: 57, rows: 50 }, o)).toEqual({ cols: 54, rows: 43 });
+    expect(keptTake(view(393, 400, 7.2, 17), { cols: 57, rows: 50 }, { ...o, height: 0 })).toEqual({ cols: 54, rows: 23 });
   });
 
   it("asks for nothing that cannot be measured or that the daemon refuses", () => {

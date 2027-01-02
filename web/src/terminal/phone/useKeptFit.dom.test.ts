@@ -4,7 +4,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ELSEWHERE_OWNER, WEB_OWNER } from "../gridOwner";
-import { KEPT_SETTLE_MS, useKeptFit, type KeptFitArgs } from "./useKeptFit";
+import { KEPT_RETRY_MS, KEPT_SETTLE_MS, useKeptFit, type KeptFitArgs } from "./useKeptFit";
 
 const WIDTH = 393;
 let visibility: DocumentVisibilityState = "visible";
@@ -12,7 +12,7 @@ let owner: string | null | undefined = WEB_OWNER;
 let font = 12;
 let width = WIDTH;
 const readOwner = vi.fn(async () => owner);
-const take = vi.fn(async () => {});
+const take = vi.fn(async () => true);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -22,7 +22,8 @@ beforeEach(() => {
   font = 12;
   width = WIDTH;
   readOwner.mockClear();
-  take.mockClear();
+  take.mockReset();
+  take.mockImplementation(async () => true);
 });
 afterEach(() => {
   cleanup();
@@ -32,7 +33,7 @@ afterEach(() => {
 
 const args = (over: Partial<KeptFitArgs> = {}): KeptFitArgs => ({
   termId: "t1",
-  kept: 800,
+  kept: { width: WIDTH, height: 800 },
   live: true,
   grid: { cols: 54, rows: 47 },
   view: { box: `${width}@1`, font },
@@ -72,7 +73,7 @@ describe("useKeptFit", () => {
     await show("visible");
     h.rerender(args({ grid: WIDE }));
     await settle();
-    expect(take.mock.calls).toEqual([[{ cols: 54, rows: 47 }, WEB_OWNER, 800]]);
+    expect(take.mock.calls).toEqual([[{ cols: 54, rows: 47 }, WEB_OWNER, null]]);
   });
 
   it("a grid that comes back after the take is not answered again, until the page is shown again", async () => {
@@ -130,6 +131,22 @@ describe("useKeptFit", () => {
     h.rerender(args({ grid: { cols: 118, rows: 20 } }));
     await settle();
     expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it("a take that failed, or a list that could not be read, is tried once more and no further", async () => {
+    take.mockImplementation(async () => false);
+    renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args({ grid: WIDE }) });
+    await settle();
+    expect(take).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i += 1) await act(() => vi.advanceTimersByTimeAsync(KEPT_RETRY_MS + 10));
+    expect(take).toHaveBeenCalledTimes(2);
+  });
+
+  it("a view of another width than the fit's has its own height, and it is remembered with the take", async () => {
+    const turned = { width: 800, height: 300 };
+    renderHook((a: KeptFitArgs) => useKeptFit(a), { initialProps: args({ grid: WIDE, kept: turned }) });
+    await settle();
+    expect(take.mock.calls).toEqual([[{ cols: 54, rows: 47 }, WEB_OWNER, { width: WIDTH, height: 800 }]]);
   });
 
   it("does nothing for a terminal this phone did not fit, and nothing after it is gone", async () => {

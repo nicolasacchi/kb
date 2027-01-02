@@ -32,7 +32,7 @@ import { readFont, writeFont } from "./fontSteps";
 import { drawFont, relayoutWrap, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
 import { referenceCell } from "../fitHost";
 import { cellSpan } from "../fitWindow";
-import { useKeptHeight } from "./fitKept";
+import { useKept } from "./fitKept";
 import { wholeFont, type PhoneMeasure } from "./fitPhone";
 import type { FitView } from "./useKeptFit";
 import { InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle } from "./InputProxy";
@@ -561,7 +561,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // The kept fit's first hand (`fitPhone.ts`): the text is drawn no larger than lets every column of the grid be
   // in view. Looked at when the grid, the chosen size or the view changed, never per write.
   const keptId = props.termId ?? rail.termId ?? "";
-  const kept = useKeptHeight(keptId) !== null;
+  const kept = useKept(keptId) !== null;
   const held = kept && props.sizeHeld === true;
   const wholeAt = useCallback(
     (px: number): number => {
@@ -649,7 +649,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       ? {
           sizeFor: (px: number) => {
             const whole = wholeAt(px);
-            return { chosen: held ? whole : px, drawn: whole };
+            // Somebody else holds the grid: a size that cannot be shown is not chosen, and the one before stays.
+            return { chosen: held && whole < px ? font : px, drawn: whole };
           },
         }
       : {}),

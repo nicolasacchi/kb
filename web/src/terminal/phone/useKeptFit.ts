@@ -9,11 +9,14 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { ownerClass } from "../gridOwner";
+import type { KeptFit } from "./fitKept";
 import { fitDims, keptTake, type PhoneMeasure } from "./fitPhone";
 import { keyboardOpen } from "./keyboardOpen";
 
 /** The view turns, the keyboard goes and a pinch ends within this; a change starts it over. */
 export const KEPT_SETTLE_MS = 300;
+/** A list that could not be read, or a take that failed (a network that is just waking up), is tried once more. */
+export const KEPT_RETRY_MS = 3000;
 
 /** What the view was when it was last looked at; the width and the ratio in `box`. */
 export interface FitView {
@@ -23,8 +26,8 @@ export interface FitView {
 
 export interface KeptFitArgs {
   termId: string;
-  /** The height at the last fit; null: this phone does not keep the terminal fitted. */
-  kept: number | null;
+  /** The view at the last fit; null: this phone does not keep the terminal fitted. */
+  kept: KeptFit | null;
   live: boolean;
   grid: { cols: number; rows: number } | null;
   /** Absent: nothing is known of the view, and nothing is taken. */
@@ -34,7 +37,8 @@ export interface KeptFitArgs {
   measure: () => PhoneMeasure | null;
   /** The owner by a list read made now; undefined when nobody can say. */
   readOwner: () => Promise<string | null | undefined>;
-  take: (dims: { cols: number; rows: number }, owner: string | null, height: number) => Promise<void>;
+  /** `fit` is the view to remember with it: only for a width that had none. False when it was not taken. */
+  take: (dims: { cols: number; rows: number }, owner: string | null, fit: KeptFit | null) => Promise<boolean>;
 }
 
 const gridKey = (g: { cols: number; rows: number } | null): string => (g ? `${g.cols}x${g.rows}` : "");
@@ -44,11 +48,11 @@ const viewKey = (v: FitView | undefined): string => (v ? `${v.box}|${v.font}` : 
 export function useKeptFit(args: KeptFitArgs): () => void {
   const latest = useRef(args);
   latest.current = args;
-  const st = useRef({ answered: new Set<string>(), seen: "", font: null as number | null, busy: false, again: false });
+  const st = useRef({ answered: new Set<string>(), seen: "", font: null as number | null, busy: false, again: false, retried: false, waits: false });
   const timer = useRef<number | null>(null);
   const alive = useRef(true);
 
-  const soon = useRef(() => {});
+  const soon = useRef((_ms?: number) => {});
 
   const look = useCallback(async (): Promise<void> => {
     const s = st.current;
@@ -59,29 +63,50 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       return;
     }
     const seen = `${a.termId}|${viewKey(a.view)}`;
-    if (seen !== s.seen) s.answered.clear();
+    if (seen !== s.seen) {
+      s.answered.clear();
+      s.retried = false;
+    }
     s.seen = seen;
+    s.waits = false;
+    const retry = (): void => {
+      if (s.retried) return;
+      s.retried = true;
+      soon.current(KEPT_RETRY_MS);
+    };
     const m = a.measure();
     // Not on show (Read mode): there is nothing to look at yet.
     if (m === null || fitDims(m) === null) return;
-    const dims = keptTake(m, a.grid, { resized: s.font !== null && s.font !== a.view.font, keyboard: keyboardOpen(), height: a.kept });
+    const known = Math.abs(a.kept.width - m.visibleWidth) <= 1;
+    const dims = keptTake(m, a.grid, { resized: s.font !== null && s.font !== a.view.font, height: known ? a.kept.height : 0 });
     if (dims === null) {
       s.font = a.view.font;
       return;
     }
     const grid = gridKey(a.grid);
     if (s.answered.has(grid)) return;
+    // The phone was turned with the keyboard up: how high the view is without it is seen when it goes.
+    if (!known && keyboardOpen()) {
+      s.waits = true;
+      return;
+    }
     s.busy = true;
     try {
       const owner = await a.readOwner();
       const now = latest.current;
       const same = now.termId === a.termId && gridKey(now.grid) === grid && viewKey(now.view) === viewKey(a.view);
       if (!alive.current || !same || now.kept === null || !now.live || document.visibilityState !== "visible") return;
+      if (owner === undefined) {
+        retry();
+        return;
+      }
       const cls = ownerClass(owner);
-      if (owner === undefined || (cls !== "web" && cls !== "free")) return;
+      if (cls !== "web" && cls !== "free") return;
       s.answered.add(grid);
-      s.font = a.view.font;
-      await now.take(dims, owner, Math.max(m.visibleHeight, keyboardOpen() ? a.kept : 0));
+      if (!(await now.take(dims, owner, known ? null : { width: m.visibleWidth, height: m.visibleHeight }))) {
+        s.answered.delete(grid);
+        retry();
+      } else s.font = a.view.font;
     } finally {
       s.busy = false;
       if (s.again) {
@@ -91,16 +116,19 @@ export function useKeptFit(args: KeptFitArgs): () => void {
     }
   }, []);
 
-  soon.current = () => {
+  soon.current = (ms = KEPT_SETTLE_MS) => {
     if (!alive.current) return;
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       timer.current = null;
       void look();
-    }, KEPT_SETTLE_MS);
+    }, ms);
   };
 
-  const fresh = useCallback((): void => st.current.answered.clear(), []);
+  const fresh = useCallback((): void => {
+    st.current.answered.clear();
+    st.current.retried = false;
+  }, []);
 
   const { termId, live, owner } = args;
   const kept = args.kept !== null;
@@ -113,10 +141,16 @@ export function useKeptFit(args: KeptFitArgs): () => void {
       fresh();
       soon.current();
     };
+    const onViewport = (): void => {
+      if (st.current.waits && !keyboardOpen()) soon.current();
+    };
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", onViewport);
     document.addEventListener("visibilitychange", onShown);
     return () => {
       alive.current = false;
       document.removeEventListener("visibilitychange", onShown);
+      vv?.removeEventListener("resize", onViewport);
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
     };
